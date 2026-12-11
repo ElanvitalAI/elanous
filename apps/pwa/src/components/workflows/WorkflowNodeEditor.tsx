@@ -34,6 +34,8 @@ import { SchemaForm, type SchemaValue } from './SchemaForm';
 import { ExpressionInput } from './ExpressionInput';
 import type { GraphKindEntry, NexusClient } from '@/nexus/client';
 import { PluginCredentialsField } from './PluginCredentialsField';
+import { setNodeBodyBrain } from './node-body-brain';
+import { NodeBodyBrainFold, type NodeBodyBrainContext } from './NodeBodyBrainFold';
 
 interface WorkflowNodeEditorProps {
   /** Parsed workflow definition the form pulls the current node from. */
@@ -56,6 +58,8 @@ interface WorkflowNodeEditorProps {
   palette?: GraphKindEntry[];
   /** W7 — when the node's kind comes from a plugin, its credential status/inputs show under the form. */
   credentialsClient?: Pick<NexusClient, 'getPluginCredentials' | 'putPluginCredentials'>;
+  /** CANVAS-NODE-BODY-BRAIN — inheritance sources ⊕ choices for the «몸·두뇌» fold. */
+  bodyBrain?: NodeBodyBrainContext;
 }
 
 const AUTO_SAVE_DEBOUNCE_MS = 500;
@@ -77,6 +81,7 @@ export function WorkflowNodeEditor({
   onDelete,
   palette,
   credentialsClient,
+  bodyBrain,
 }: WorkflowNodeEditorProps) {
   const node = useMemo(
     () => (definition.nodes ?? []).find((n) => n.id === nodeId) ?? null,
@@ -447,6 +452,14 @@ export function WorkflowNodeEditor({
             onChange={setDraftDeps}
           />
         </Field>
+        <NodeBodyBrainFold
+          node={node as Record<string, unknown>}
+          context={bodyBrain}
+          onPick={(choice) => onChange({
+            ...definition,
+            nodes: (definition.nodes ?? []).map((n) => (n.id === nodeId ? setNodeBodyBrain(n as Record<string, unknown>, choice) as typeof n : n)),
+          })}
+        />
       </div>
     </div>
   );

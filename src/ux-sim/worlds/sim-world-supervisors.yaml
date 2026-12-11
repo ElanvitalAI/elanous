@@ -20,6 +20,7 @@ scenarios:
   - { id: SUP-LANE-POLICY, module: src/ux-sim/sim-world/supervisors/delegates.ts }
   - { id: SUP-LAND-KIND-PARAMS, module: src/ux-sim/sim-world/supervisors/land-kind.ts }
   - { id: LAND-DECIDE-OVERLAY-KNOB, module: src/ux-sim/sim-world/supervisors/land-decide-overlay-knob.ts }
+  - { id: LAND-DIRECT-FOLLOWS-LEASE, module: src/ux-sim/sim-world/supervisors/land-direct-follows-lease.ts }
   - { id: SUP-LAND-ABSORB-ONE-TICK, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
   - { id: SUP-LAND-TICK-RECORD, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
   - { id: SUP-LAND-ABSORB-ADDRESS, module: src/ux-sim/sim-world/supervisors/land-absorb.ts }
@@ -33,6 +34,7 @@ scenarios:
   - { id: CUT-NEXT-BOARD, module: src/ux-sim/sim-world/supervisors/cut-next-board.ts }
   - { id: ASSIGN-ONE-WRITER, module: src/ux-sim/sim-world/supervisors/assign-one-writer.ts }
   - { id: WORK-NEXT-HOST-DISK-GATE, module: src/ux-sim/sim-world/supervisors/work-next-host-disk-gate.ts }
+  - { id: GUARDIAN-DISK-FLEET-WORK-REAP, module: src/ux-sim/sim-world/supervisors/guardian-disk-fleet-work-reap.ts }
   - { id: RELEASE-CUT-OWNER, module: src/ux-sim/sim-world/supervisors/release-cut-owner.ts }
   - { id: SUP-SUBJECT-LOST, module: src/ux-sim/sim-world/supervisors/common.ts }
   - { id: SUP-GUARDIAN-PULSE, module: src/ux-sim/sim-world/supervisors/common.ts }

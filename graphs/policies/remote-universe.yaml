@@ -11,10 +11,11 @@ version: 1
 repo_url: https://github.com/joosung80/elanous-agent.git
 # the worker's fleet checkout — its object store backs every cached tree (git worktree) · its node_modules are linked when the
 # cached tree's bun.lock is byte-identical, otherwise the tree gets its own `bun install --frozen-lockfile`.
-repo_dir: ~/fleet-repo
-cache_dir: ~/fleet-repo/.universe-cache
+# HOST-LAYOUT-YAML: the paths are elan-workdir.yaml host_layout's (a kind here · never a home literal).
+repo_dir: { host: repo }
+cache_dir: { host: repo, path: .universe-cache }
 # one directory per remote run, removed when the run ends (success, failure or signal).
-state_root_dir: ~/.elanous-remote-universes
+state_root_dir: { host: universes }
 # a run whose launcher was killed before its exit trap leaves its state root — any older than this is swept by the next run.
 stale_state_min: 720
 # the parent re-reads its tree (HEAD · diff) at most this often — a fan-out of N children captures once.

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAgentEventEmitter } from '../agent-events/emit.js';
+import { MsgStore } from '../msg/msg-store.js';
 import { __stopDesktopPaneEventHostForTest, DesktopPaneEventStore, desktopPaneEventEnv, desktopPaneEvents, desktopPaneEventSocketPath, ensureDesktopPaneEventHost } from './pane-events-host.js';
 
 const roots: string[] = [];
@@ -46,6 +47,23 @@ test('a pane keeps only the newest children (policy panes.children_kept)', () =>
     store.apply({ op: 'event', v: 1, ws: 'desktop', pane: 'split-1', sid: 's', seq, at: 1, event: { kind: 'child', action: 'start', id, source: 'subagent', label: id } });
   }
   expect(store.get('split-1').children.map((c) => c.id)).toEqual(['c2', 'c3']);
+});
+
+test('handoff remains available after recreating the pane event store', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dpe-handoff-'));
+  roots.push(root);
+  const path = join(root, 'messages.db');
+  const panes = ['split-a', 'split-b'];
+  new DesktopPaneEventStore(2, path).receiveHandoff({ from: panes[0], to: panes[1], message: 'Review this.' }, panes);
+  const reopened = new DesktopPaneEventStore(2, path);
+  expect(reopened.readHandoffs(panes)).toEqual([{ from: 'split-a', to: 'split-b', message: 'Review this.' }]);
+  const mail = new MsgStore(path);
+  try {
+    const messages = mail.list('session:split-b');
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ from: 'session:split-a', to: 'session:split-b', body: 'Review this.', kind: 'desktop-pane-handoff' });
+    expect(mail.listReceipts({ messageId: messages[0]!.id }).map(receipt => receipt.state)).toEqual(['posted']);
+  } finally { mail.close(); }
 });
 
 test('a long instance root moves the socket under the temp dir (sun_path limit)', () => {

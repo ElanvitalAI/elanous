@@ -110,3 +110,23 @@ export function busyModelCommand(text: string): Extract<NextTuiModelCommand, { k
   const parsed = parseNextTuiModelCommand(text);
   return parsed.kind === 'tier' ? parsed : null;
 }
+
+/** A model-id choice during a running seat turn changes only the desired ledger; convergence is at the next boundary. */
+export function writeBusySeatModel(text: string, opts: { seat?: string; stateRoot?: string } = {}):
+  | { ok: true; model: string }
+  | { ok: false; message: string }
+  | null {
+  const seat = opts.seat ?? liveSeat();
+  if (!seat || !/^\/model\s+\S+\s*$/u.test(text.trim())) return null;
+  const parsed = parseNextTuiModelCommand(text);
+  if (parsed.kind !== 'provider' || !parsed.providerCommand.startsWith('use ')) return null;
+  try {
+    const { writeSeatModelDesired, seatModelWriter } = require('../../seat/seat-model-desired.js') as typeof import('../../seat/seat-model-desired.js');
+    const { elanousStateRoot } = require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js');
+    const result = writeSeatModelDesired({ stateRoot: opts.stateRoot ?? elanousStateRoot(), seat,
+      model: text.trim().split(/\s+/u)[1]!, by: seatModelWriter(null)!, reason: `/model in the ${seat} TUI` });
+    return result.ok ? { ok: true, model: result.choice.id } : { ok: false, message: result.message };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}

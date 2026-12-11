@@ -1,0 +1,33 @@
+# NEXUS-PORT-POLICY — one table of Nexus ports per universe (대표 12-11 23:4x «운영 우주의 포트는 31415»).
+# Why: on 11-16 the HQ nexus moved to 31416 with no rule or guard, so the hand wrapper and mail stream
+# (https://<hq>:31415 · DEFAULT_NEXUS_HTTP_PORT) met an empty 127.0.0.1:31415 → 502 → ssh door for every call.
+# The 31416 move dodged the 09-18 shadowing (a test daemon on 127.0.0.1:31415 takes loopback traffic from a
+# prod bound on *:31415 · MANUAL-isolation-and-config §0-3). The prod nexus binds 127.0.0.1 itself, so a second
+# loopback bind on the same port fails (EADDRINUSE) instead of shadowing — and test universes keep their own bands.
+# Readers: src/nexus/universe-ports.ts (boot check) · cells NEXUS-PORT-PLIST-FROM-POLICY · NEXUS-PORT-LITERAL-LINT ·
+# GUARDIAN-NEXUS-DOOR-PROBE.
+version: 1
+production:
+  # The door every client knocks on (Tailnet HTTPS Serve) and the main loopback listener — the same number.
+  nexus: 31415
+  # Loopback Tailnet identity gate (NEXUS-TAILNET-LOOPBACK-GATE · policy `listen.port` must equal this).
+  tailnet_gate: 31414
+  # State roots that are the production universe (~ = the daemon user's home).
+  state_roots: ['~/.elanous', '~/.elanous-hqstate']
+  # Ports a production nexus must never take (retired · kept while old clients migrate).
+  retired: [31416]
+test:
+  # `nexus run --test` auto fallback start (MANUAL-pwa-start-vs-test) and the leased isolated band (control-plane/ports.ts).
+  fallback_start: 31420
+  band: { start: 31450, end: 31499 }
+# Bands are NOT mutually exclusive: isolated_build overlaps test.band, test.fallback_start and the retired 31416 —
+# each allocator probes before binding. The only hard rule (checked by the loader): production.nexus and
+# production.tailnet_gate sit outside every band.
+isolated_build:
+  # autopilot isolated instances (autopilot/build/isolated-instance.ts ISOLATED_PORT_BASE · SPAN).
+  band: { start: 31416, end: 31499 }
+offline:
+  band: { start: 31500, end: 31509 }
+# What a mismatched production boot does: warn (loud banner ⊕ nexus.port-policy event) | refuse.
+# warn until NEXUS-PORT-PLIST-FROM-POLICY lands (HQ promote/standby still start 31416), then refuse.
+on_mismatch: warn

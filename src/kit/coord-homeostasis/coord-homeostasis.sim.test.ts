@@ -494,6 +494,18 @@ describe('COORD-PROBE-30M · verify reads GUARDIAN consumption (#42826 ⊕ #4283
     expect(r3.diagnosis.prescriptions.map(x => `${x.state}:${fk(x.finding)} ${x.verifyWhy}`)).toEqual(['verified:brd:wired 재배정 뒤 회복 · 수호자 집행 불가: GUARDIAN unsupported re-register-trigger/wired']);
   });
 
+  test('a terminated host resolves its hold-out prescription instead of escalating a no-target receipt', async () => {
+    const p = (n: number, status: string) => ports(() => [], () => pulse(at(n), [host('spot1', status)]));
+    await cycle(at(0), p(0, 'unreachable'));
+    const finding = rawRx().find(r => fk(r.finding) === 'host:spot1:reach')?.finding;
+    expect(finding).toBeDefined();
+    writeFileSync(consumedFile(), `${JSON.stringify({ finding, host: 'spot1', agent: '', action: 'hold-out-of-placement', executed: false, by: 'GUARDIAN', trail: ['no-target'], at: at(5).toISOString() })}\n`);
+    const r = await cycle(at(10), p(10, 'terminated'));
+    expect(r.diagnosis.prescriptions.map(x => ({ state: x.state, why: x.verifyWhy }))).toEqual([{ state: 'resolved', why: 'retired: host observation' }]);
+    expect(r.diagnosis.state.prescriptions).toEqual({});
+    expect(sent.filter(m => m.key.startsWith('homeostasis:escalate:'))).toHaveLength(0);
+  });
+
   test('the NEWEST row speaks: executed:true then a later executed:false (a failed sub-run) = not healed → re-assigned now', async () => {
     const p = (n: number) => ports(() => [{ id: 'dsp', liveness: 'stalled', lastTickAgeMin: 200 + n }], () => pulse(at(n), [host('hq')]));
     await cycle(at(0), p(0));
@@ -574,4 +586,34 @@ describe('COORD-PROBE-30M · light budget (incremental cursor over a large cases
       expect(s1.bytes + s2.bytes).toBeLessThan(policy.lightBudgetReadBytes);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+test('a registered retired host closes its placement hold without re-routing a failed consumption', async () => {
+  const id = 'spot-retired';
+  const first = await cycle(at(0), ports(() => [], () => pulse(at(0), [host(id, 'unreachable')])));
+  const finding = first.diagnosis.prescriptions[0]!.finding;
+  const next = await cycle(at(120), ports(() => [], () => pulse(at(120), []), {
+    retiredHosts: () => new Set([id]),
+    consumed: () => ({ complete: true, rows: [{ finding, executed: false, by: 'GUARDIAN', trail: ['no-target'], at: at(30).toISOString() }] }),
+  }));
+  expect(next.diagnosis.prescriptions.map(r => [r.finding, r.state, r.verifyWhy])).toEqual([[finding, 'resolved', 'retired: host registry']]);
+  expect(next.mail.escalations).toBe(0);
+  expect(next.diagnosis.state.prescriptions).toEqual({});
+  expect(next.diagnosis.state.open[`host:${id}:reach`]).toBeUndefined();
+
+  // Once restored to service, the same unreachable host is a fresh episode.
+  const restored = await cycle(at(150), ports(() => [], () => pulse(at(150), [host(id, 'unreachable')]), {
+    retiredHosts: () => new Set(),
+  }));
+  expect(restored.diagnosis.newFindings.map(f => f.key)).toContain(`host:${id}:reach`);
+  expect(restored.diagnosis.prescriptions.filter(r => r.state === 'open').map(r => r.finding)).toHaveLength(1);
+  expect(restored.diagnosis.prescriptions.find(r => r.state === 'open')!.finding).not.toBe(finding);
+});
+
+test('retiring one host preserves unknown reach findings for other hosts', async () => {
+  const first = await cycle(at(0), ports(() => [], () => pulse(at(0), [host('retired', 'unreachable'), host('other', 'unreachable')])));
+  expect(Object.keys(first.diagnosis.state.open)).toContain('host:other:reach');
+  const next = await cycle(at(10), ports(() => [], () => pulse(at(10), []), { retiredHosts: () => new Set(['retired']) }));
+  expect(next.diagnosis.state.open['host:retired:reach']).toBeUndefined();
+  expect(next.diagnosis.state.open['host:other:reach']).toEqual(first.diagnosis.state.open['host:other:reach']);
 });

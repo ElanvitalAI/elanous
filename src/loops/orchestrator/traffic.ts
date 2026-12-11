@@ -27,7 +27,8 @@ export function isLaunchEligible(row: Pick<TrafficSeatRow, 'nextCell' | 'running
 }
 
 export type DispatchCycle = {
-  at: string; source: 'traffic' | 'tick'; mode: 'shadow' | 'live'; runId: string;
+  /** `observe` = the traffic tick (measurement only since NO-SHADOW-CLEANUP · 대표 12-06); the tick keeps its own mode. */
+  at: string; source: 'traffic' | 'tick'; mode: 'shadow' | 'live' | 'observe'; runId: string;
   supply: number; capacity: number; eligible: number; skipped: Record<string, number>;
   dispatch: OrchestratorLoopConfig['dispatch'];
 };
@@ -115,60 +116,31 @@ export function withFinishAdvice(result: TrafficResult, deps: MeasureFinishDeps 
   return { ...result, finish: { metrics, advice: finishAdvice(metrics, totalSlots) } };
 }
 
-export type TrafficRequest = { key: string; receiptId: string; seat: OrchestratorSeat; text: string; status: 'queued'; queuedAt: string; source: 'orchestrator-traffic' };
 export interface TrafficApplyDeps {
-  mode?: 'shadow' | 'live';
   root?: string;
   log?: (category: string, event: string, data: Record<string, unknown>) => void;
 }
 
-/** Only the live branch opens the journal. The lock serializes hourly-key checks across CLI processes. */
-export function applyTraffic(result: TrafficResult, deps: TrafficApplyDeps = {}): number {
+/** NO-SHADOW-CLEANUP (대표 12-06): the traffic tick only measures. Its former live branch (an `orchestrator-traffic` seat request
+ *  for an idle seat) duplicated graphs/triggers/idle-with-work-wake.yaml and was never turned on — idle seats are logged. */
+export function applyTraffic(result: TrafficResult, deps: TrafficApplyDeps = {}): void {
   const log = deps.log ?? ((category: string, event: string, data: Record<string, unknown>) => debug.log(category, event, data));
-  const mode = deps.mode ?? 'shadow';
-  log('loop.orchestrator', 'tick', { mode, seats: result.seats.map(({ seat, running, cap, baseShare, borrowed, lent, launchCap, idleFor, idle }) =>
+  log('loop.orchestrator', 'tick', { seats: result.seats.map(({ seat, running, cap, baseShare, borrowed, lent, launchCap, idleFor, idle }) =>
     ({ seat, running, cap, baseShare, borrowed, lent, launchCap, idleFor, idle })), unassigned: result.unassigned });
   if (result.finish) {
     const { finishSlots, launchSlots, state, reasons } = result.finish.advice;
-    log('loop.orchestrator', 'would-rebalance', { finishSlots, launchSlots, state, reasons });
+    log('loop.orchestrator', 'finish-advice', { finishSlots, launchSlots, state, reasons });
   }
-  let queued = 0;
   for (const row of result.seats) {
     if (!row.idle) continue;
-    const data = { seat: row.seat, running: row.running, cap: row.cap, idleMinutes: row.idleFor, nextCell: row.nextCell };
-    if (mode !== 'live') {
-      log('loop.orchestrator', 'would-nudge', data);
-      continue;
-    }
-    if (!row.nextCell) {
-      log('loop.orchestrator', 'exchange', { ...data, outcome: 'no-cell' });
-      continue;
-    }
-    const path = join(deps.root ?? effectiveInstanceRoot(), 'seat-requests', 'requests.jsonl');
-    const key = `orch-traffic:${row.seat}:${result.now.toISOString().slice(0, 13)}`;
-    mkdirSync(dirname(path), { recursive: true });
-    const appended = withFileLockSync(`${path}.lock`, () => {
-      const previous = existsSync(path) ? readFileSync(path, 'utf8') : '';
-      if (previous.split('\n').some(line => {
-        if (!line) return false;
-        try { return (JSON.parse(line) as { key?: string }).key === key; } catch { throw new Error('invalid seat request journal'); }
-      })) return false;
-      const request: TrafficRequest = { key, receiptId: key, seat: row.seat,
-        text: `다음 칸 쏘라: ${row.nextCell!.id} ${row.nextCell!.title.slice(0, 60)} (지금 ${row.running}/${row.cap} · ${row.idleFor}분 놂)`,
-        status: 'queued', queuedAt: result.now.toISOString(), source: 'orchestrator-traffic' };
-      appendFileSync(path, JSON.stringify(request) + '\n');
-      return true;
-    });
-    if (appended) queued++;
-    log('loop.orchestrator', 'exchange', { ...data, key, outcome: appended ? 'queued' : 'duplicate' });
+    log('loop.orchestrator', 'idle-seat', { seat: row.seat, running: row.running, cap: row.cap, idleMinutes: row.idleFor, nextCell: row.nextCell });
   }
-  return queued;
 }
 
-export function trafficLine(result: TrafficResult, mode: 'shadow' | 'live'): string {
+export function trafficLine(result: TrafficResult): string {
   const parts = result.seats.map(row => `${row.seat} ${row.running}/${row.cap}`);
   const idle = result.seats.filter(row => row.idle).map(row => row.seat);
-  const prefix = `traffic ${parts.join(' · ')} · idle=${idle.length ? idle.join(',') : '없음'} · mode=${mode}`;
+  const prefix = `traffic ${parts.join(' · ')} · idle=${idle.length ? idle.join(',') : '없음'}`;
   if (!result.finish) return prefix;
   const { metrics, advice } = result.finish;
   const rate = (value: number | null) => value === null ? '?' : value.toFixed(2);
@@ -178,26 +150,25 @@ export function trafficLine(result: TrafficResult, mode: 'shadow' | 'live'): str
 export type AuthorShadow = { cells: number; held: number; queuedForAuthor: number; status: 'complete' | 'incomplete'; receiptFailures: number };
 
 /** Traffic stays authoritative: shadow collection and its ledger cannot change its decision or exit status. */
-export function runTrafficTick({ processes, now, caps, openCells, nextRound, totalSlots, mode, finishDeps, applyDeps, authorDeps, collectAuthor = collectAuthorDepth, log = debug.log.bind(debug) }: {
+export function runTrafficTick({ processes, now, caps, openCells, nextRound, totalSlots, finishDeps, applyDeps, authorDeps, collectAuthor = collectAuthorDepth, log = debug.log.bind(debug) }: {
   processes: readonly TrafficProcess[];
   now: Date;
   caps: Readonly<Record<OrchestratorSeat, number>>;
   openCells: readonly TrafficCell[];
   nextRound?: readonly TrafficCell[];
   totalSlots?: number;
-  mode: 'shadow' | 'live';
   finishDeps?: MeasureFinishDeps;
   applyDeps?: TrafficApplyDeps;
   authorDeps?: Omit<CollectAuthorDepthDeps, 'caps' | 'running' | 'now'>;
   collectAuthor?: (deps: CollectAuthorDepthDeps) => AuthorDepthResult;
   log?: (category: string, event: string, data: Record<string, unknown>) => void;
-}): { result: TrafficResult; queued: number; authorShadow: AuthorShadow | null } {
+}): { result: TrafficResult; authorShadow: AuthorShadow | null } {
   const metrics = measureFinish(finishDeps, now);
   const advice = finishAdvice(metrics, TRAFFIC_SEATS.reduce((sum, seat) => sum + caps[seat], 0));
   const result = { ...trafficTick({ processes, now, caps, openCells, nextRound, totalSlots: totalSlots ?? advice.launchSlots }),
     finish: { metrics, advice } };
   const root = applyDeps?.root ?? effectiveInstanceRoot();
-  const queued = applyTraffic(result, { ...applyDeps, root, mode });
+  applyTraffic(result, { ...applyDeps, root });
   {
     const skipped: Record<string, number> = {};
     const suppliedSeats = new Set(openCells.filter(cell => cell.status !== 'done').map(cell => cell.owner?.split('/')[0]));
@@ -207,7 +178,7 @@ export function runTrafficTick({ processes, now, caps, openCells, nextRound, tot
       if (reason) skipped[reason] = (skipped[reason] ?? 0) + 1;
     }
     recordDispatchCycle(root, {
-      at: now.toISOString(), source: 'traffic', mode, runId: now.toISOString(),
+      at: now.toISOString(), source: 'traffic', mode: 'observe', runId: now.toISOString(),
       supply: result.seats.filter(row => suppliedSeats.has(row.seat)).length,
       capacity: result.seats.reduce((sum, row) => sum + Math.max(0, row.launchCap - row.running), 0),
       eligible: result.seats.filter(row => row.idle && isLaunchEligible(row)).length,
@@ -236,7 +207,7 @@ export function runTrafficTick({ processes, now, caps, openCells, nextRound, tot
     try { log('loops.author-depth', 'shadow-failed', shadowFailure); }
     catch { /* Shadow logging cannot change traffic's outcome. */ }
   }
-  return { result, queued, authorShadow };
+  return { result, authorShadow };
 }
 
 export type GateObservation = { at: string; level: 'L1' | 'L2' | null };
@@ -377,13 +348,13 @@ if (import.meta.main) {
       .sort((a, b) => Date.parse(a.cutAt) - Date.parse(b.cutAt));
     const currentIndex = upcoming.findIndex(row => row.version === version);
     const nextVersion = currentIndex < 0 ? upcoming[0]?.version : upcoming[currentIndex + 1]?.version;
-    const { result, queued, authorShadow } = runTrafficTick({
+    const { result, authorShadow } = runTrafficTick({
       processes, now, caps: cfg.seatCaps, openCells: listChecklist(version).items,
-      ...(nextVersion ? { nextRound: listChecklist(nextVersion).items } : {}), mode: cfg.trafficMode,
+      ...(nextVersion ? { nextRound: listChecklist(nextVersion).items } : {}),
       applyDeps: { root: effectiveInstanceRoot() },
     });
-    if (args.includes('--json')) console.log(JSON.stringify({ ...result, mode: cfg.trafficMode, queued, version, authorShadow }));
-    else console.log(trafficLine(result, cfg.trafficMode));
+    if (args.includes('--json')) console.log(JSON.stringify({ ...result, version, authorShadow }));
+    else console.log(trafficLine(result));
     }
   } catch (error) {
     console.error(`traffic: ${error instanceof Error ? error.message : String(error)}`);

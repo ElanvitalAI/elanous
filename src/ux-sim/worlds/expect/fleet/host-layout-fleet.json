@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOST-LAYOUT-FLEET": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "The fleet conductor's checkout · batch work dir and the remote universe's repo · cache · state roots are decided by elan-workdir.yaml host_layout: a layout without pre-layout rows moves all of them under the one root, the shipped layout keeps today's places, and a producer ref with a path escape is refused.",
+      "redReason": "fleet placement paths are still home literals in fleet-conductor.yaml / remote-universe.yaml — the host layout does not move them"
+    }
+  }
+}

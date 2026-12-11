@@ -151,9 +151,9 @@ import type { TabRegistry } from "../state/tab-registry.js";
 import type { FeedbackEnvelope } from "../../feedback/envelope.js";
 import type { Supervisor } from "../supervisor/index.js";
 import {
-  isTailnetProtectedPath,
   isVerifiedTailnetRequest,
   loadTailnetAccessPolicy,
+  mainListenerRequiresTailnetIdentity,
   startTailnetAccess,
 } from "./tailnet-auth.js";
 import { debug } from "../../debug/log.js";
@@ -316,6 +316,7 @@ import { dispatchPersonaRoute } from "./personas.js";
 import { handleMe, operatorSignal } from "./operator.js";
 import { requestDebugAudience } from "./debug-audience.js";
 import { handleGraphRunRoute } from "../../graph-runner/graph-run-api.js";
+import { handleGraphsV2, isGraphsV2Route } from "./graphs-v2-api.js";
 import { handlePluginGraphApiRun } from "../../graph-runner/plugin-graph-entry.js";
 import { isSelfVerifiedGraphWebhookRequest } from "./graph-route-allowlist.js";
 import { handleOpsApi } from "./ops-api.js";
@@ -2489,9 +2490,25 @@ export function startNexusHttpServer(
   if (tailnetPolicyPath) {
     try {
       const policy = loadTailnetAccessPolicy(tailnetPolicyPath);
-      tailnetServer = startTailnetAccess(policy, (req) =>
-        routeRequest(req, opts, {} as BunServerLike, null, devProxyRef));
-      debug.log("nexus.tailnet-auth", "listening", { grants: policy.routes.length });
+      const bindInfo = { hostname, port: resolvedPort };
+      // NEXUS-TAILNET-LOOPBACK-GATE — a `listen.passThrough` gate is the Tailnet front door: verified
+      // protected routes and every other route share the main handler, WebSocket bridge included.
+      const frontDoorFetch = (req: Request, srv: unknown) => routeRequest(
+        req, opts, srv as BunServerLike, boundBridge, devProxyRef, bindInfo,
+        gridDataSource, loopEdgesDataSource, remoteElsCapabilities);
+      tailnetServer = startTailnetAccess(policy, (req, srv) => policy.listen?.passThrough && srv
+        ? frontDoorFetch(req, srv)
+        : routeRequest(req, opts, {} as BunServerLike, null, devProxyRef), {
+        fetch: frontDoorFetch,
+        websocket: boundBridge?.websocket,
+        idleTimeout: 255,
+        maxRequestBodySize: FIELD_SERVER_MAX_BODY_BYTES,
+      });
+      debug.log("nexus.tailnet-auth", "listening", {
+        grants: policy.routes.length,
+        socket: Boolean(policy.socket),
+        ...(tailnetServer.port !== undefined ? { loopbackPort: tailnetServer.port } : {}),
+      });
     } catch (error) {
       debug.log("nexus.tailnet-auth", "listener-failed", { error: String(error) });
       console.error("[nexus] Tailnet authorization listener failed:", error);
@@ -2908,9 +2925,7 @@ export async function routeRequest(
   remoteElsCapabilities?: RemoteElsCapabilities,
 ): Promise<Response | undefined> {
   const inboundPath = new URL(req.url).pathname;
-  const requireTailnetIdentity = inboundPath.startsWith("/hq/") ||
-    inboundPath === OPS_BOARD_PATH || Boolean(process.env.ELANOUS_NEXUS_TAILNET_POLICY);
-  if (requireTailnetIdentity && isTailnetProtectedPath(inboundPath) && !isVerifiedTailnetRequest(req)) {
+  if (mainListenerRequiresTailnetIdentity(inboundPath) && !isVerifiedTailnetRequest(req)) {
     return jsonResponse({ error: "forbidden" }, 403);
   }
   // Register peer context before any HTTP handler reaches checkAuth. Missing
@@ -3276,6 +3291,24 @@ export async function routeRequest(
     const routed = handleGraphRunRoute(method, pathname);
     if (routed) return routed;
     return jsonResponse({ error: "method-not-allowed" }, 405);
+  }
+  // CANVAS-EDIT-DIFF ⊕ CANVAS-IMPORT-DROP — the v2 canvas door (read · apply · history · rollback · import). Applying publishes
+  // the version runs pick up, so it takes the same operator gate as «run» (explicit token always).
+  if (isGraphsV2Route(pathname)) {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    const signal = operatorSignal(req, opts.metaApi);
+    const credential = bearerCredential(req, opts.metaApi);
+    if (
+      !signal.operator ||
+      (signal.operatorSource !== "op-proxy" &&
+        credential !== "bearer-match" &&
+        credential !== "temp-token")
+    ) {
+      debug.log("graphs.v2", "refused", { path: pathname, source: signal.operatorSource });
+      return jsonResponse({ error: "forbidden" }, 403);
+    }
+    return handleGraphsV2(method, pathname, req);
   }
 
   // The authenticated operator proxy and a verified browser session authorize a human's explicit read grant.
@@ -4776,6 +4809,13 @@ retry.addEventListener('click',async()=>{
     return method === "GET"
       ? handleProjectsGet()
       : handleProjectsPost(req, opts.projectFolderRoots);
+  }
+  // DESKTOP-DIRECTOR-CHAT — a picture/PDF/HTML page a project-bound turn wrote, shown in the chat (project-file-route.ts).
+  if (pathname === "/v1/project-files/raw") {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    const { handleProjectFileRaw } = await import("./project-file-route.js");
+    return handleProjectFileRaw(req);
   }
   // DESKTOP-PROJECT-CONTEXT — the Project screen's context files ⊕ «Read: <file>» evidence (project-context-route.ts).
   if (pathname.startsWith("/v1/projects/") && pathname.includes("/context")) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SIM-ISOLATION-CAPABILITY-ROUTING": {
+      "expect": "green",
+      "reason": "Sim and E4 jobs wait for confirmed user namespaces without spending attempts; unrelated jobs retain their routing.",
+      "greenSince": "2026-12-11 SIM-ISOLATION-CAPABILITY-ROUTING"
+    }
+  }
+}

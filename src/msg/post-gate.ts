@@ -7,7 +7,7 @@ import { debug } from '../debug/log.js';
 import { assessSeatSurge, SEAT_SURGE_WINDOW_MS, type SeatSurgeEvent } from './seat-surge-monitor.js';
 import type { MessageEnvelope } from './msg-store.js';
 import {
-  backpressureConfigFrom, backpressureVerdict, proxyLaneEligible, postKindlessWarning, BACKPRESSURE_DEFAULTS, foldedLine, isUrgentPost, postDestination, resolvePostShape,
+  backpressureConfigFrom, backpressureVerdict, proxyLaneEligible, postKindlessWarning, BACKPRESSURE_DEFAULTS, foldedLine, isUrgentPost, isPulseBeat, postDestination, resolvePostShape,
   type BackpressureConfig, type MsgPostKind, type PostEntrance, type PostShapeRule,
 } from './post-discipline.js';
 import { appendDiverted, divertedRoot, divertedSendersSince, pendingDiverted, turnsLastHour, type DivertedEntry, type DivertedLedger } from './diverted-mail.js';
@@ -17,6 +17,7 @@ import { cancelProxyLane, commitProxyLane, proxyDedupeKey, proxyLaneBatches, pro
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isFirstClassMail } from '../kit/first-class-lane/index.js';
+import { readPrescriptionMailPolicy, requestDuty, type PrescriptionMailPolicy } from '../kit/mail-door/prescription-mail.js';
 
 export interface PostGateDeps {
   /** Receiver's unacked passive mail ⊕ unread folded entries. */
@@ -43,6 +44,9 @@ export interface PostGateDeps {
   proxyDigestQueued?(to: string): number;
   now?: () => Date;
   log?: (event: string, data: Record<string, unknown>) => void;
+  /** PRESCRIPTION-TO-OWNER-KPI ②: graphs/policies/prescription-mail.yaml — an ask from a prescription sender gets a reply duty ⊕ a
+   *  deadline (kit/mail-door/prescription-mail requestDuty) · absent / null = no duty rule (the live deps read the policy). */
+  prescription?: PrescriptionMailPolicy | null;
 }
 
 export interface PostGateInput {
@@ -71,7 +75,7 @@ const isSeatAddress = (to: string): boolean => to !== 'ALL' && !to.startsWith('g
 export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutcome {
   // CLAUDE-OP-PROXY-LANE — the lane ref is stamped only by this gate: a sender-written one is dropped.
   const env0 = input.envelope;
-  const env: MessageEnvelope = env0.refs?.includes(PROXY_LANE_REF) ? { ...env0, refs: env0.refs.filter((r) => r !== PROXY_LANE_REF) } : env0;
+  let env: MessageEnvelope = env0.refs?.includes(PROXY_LANE_REF) ? { ...env0, refs: env0.refs.filter((r) => r !== PROXY_LANE_REF) } : env0;
   const log = deps.log ?? ((event, data) => { try { debug.log('msg', event, data); } catch { /* fail-open */ } });
   const shapeIn = {
     from: env.from, to: env.to, kind: env.kind ?? null, needsReply: input.needsReply ?? (env.needsAck ?? null), intent: env.intent ?? null,
@@ -81,7 +85,16 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   };
   const resolved = resolvePostShape(shapeIn, input.entrance);
   if (!resolved.ok) { log('msg.post.refused', { from: env.from, to: env.to, entrance: input.entrance }); return { action: 'refuse', error: resolved.error }; }
-  const shape: GateShape = { kind: resolved.kind, cls: resolved.cls, needsReply: resolved.needsReply, rule: resolved.rule };
+  // PRESCRIPTION-TO-OWNER-KPI ②: an ask from a prescription sender (OP) is never stored as information — reply duty ⊕ deadline
+  // (an explicit «no reply needed» or a sender's own deadline still wins · graphs/policies/prescription-mail.yaml)
+  const duty = requestDuty({ from: env.from, to: env.to, cls: resolved.cls, intent: env.intent ?? null, explicitNeedsReply: input.needsReply ?? env.needsAck ?? null,
+    deadlineAt: env.deadlineAt ?? null, named: resolved.rule === 'explicit' || resolved.rule === 'intent' }, deps.prescription ?? null, (deps.now ?? (() => new Date()))());
+  if (duty) {
+    env = { ...env, intent: duty.intent, deadlineAt: duty.deadlineAt };
+    Object.assign(shapeIn, { intent: duty.intent, deadlineAt: duty.deadlineAt, needsReply: true });
+    log('msg.post.request-duty', { from: env.from, to: env.to, kind: resolved.kind, deadlineAt: duty.deadlineAt });
+  }
+  const shape: GateShape = { kind: resolved.kind, cls: resolved.cls, needsReply: duty ? true : resolved.needsReply, rule: resolved.rule };
   // RAIL30 ① — a result answering the receiver's own ask (replyTo its mail · result/pr/receipt for its cell) is urgent.
   const answersAsk = isSeatAddress(env.to) && answersReceiverAsk(deps.delegation, { to: env.to, replyTo: env.replyTo ?? null, refs: env.refs ?? null });
   // RAIL30 ② — G never folds what Q9's flood rule would let through (crown · human · ✋ · alert · P0): one owner each.
@@ -93,8 +106,8 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   const append = deps.append ?? ((ledger: DivertedLedger, entry: DivertedEntry) => appendDiverted(ledger, entry));
   const entry = (seat: string): DivertedEntry => ({ seat, from: env.from, kind: shape.kind, body: env.body, at: now.toISOString(), ...(env.refs?.length ? { refs: [...env.refs] } : {}) });
   // F — self-mail / coach injection leave the mailbox (a failed append keeps it as mail: nothing is dropped).
-  const selfPulseBeat = env.from.toUpperCase() === 'OP' && env.to.toUpperCase() === 'OP'
-    && shape.kind === 'beat' && /\[pulse [^\]\s]+\]/.test(env.body);
+  const pulseBeat = isPulseBeat({ from: env.from, to: env.to, kind: shape.kind, body: env.body });
+  const selfPulseBeat = pulseBeat && env.to.toUpperCase() === 'OP';
   let dest = selfPulseBeat ? 'mailbox' : postDestination({ ...shapeIn, cls: shape.cls, needsReply: shape.needsReply, ...(answersAsk ? { answersReceiverAsk: true } : {}) });
   // CLAUDE-OP-PROXY-LANE ⊕ PROXY-LANE-P0-EXEMPT — a proxy post of a lane kind is never folded by a count: duplicate →
   // refused · info at normal priority → the receiver's next-turn digest (a mail row) · everything else → mail at once.
@@ -146,7 +159,7 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     } catch (error) { log('msg.post.divert-failed', { from: env.from, to: env.to, ledger: dest, error: String(error).slice(0, 160) }); }
   }
   // Preserve urgent and actionable messages; fold only passive chatter from a looping pair.
-  if (dest === 'mailbox' && lane === null && !urgent && isSeatAddress(env.to) && env.from !== env.to) {
+  if (dest === 'mailbox' && lane === null && !urgent && !pulseBeat && isSeatAddress(env.to) && env.from !== env.to) {
     try {
       if (deps.pairLoop?.(env.from, env.to, now.getTime())) {
         append('folded', entry(env.to));
@@ -156,7 +169,7 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     } catch (error) { log('msg.pair-loop.failed', { error: String(error).slice(0, 160) }); }
   }
   // G — back-pressure on a saturated seat receiver (a proxy lane post has its own budget above).
-  if (isSeatAddress(env.to) && !urgent && lane === null && !selfPulseBeat) {
+  if (isSeatAddress(env.to) && !urgent && lane === null && !pulseBeat) {
     let correspondents: number | null = null;
     try { correspondents = deps.correspondentsLastHour ? deps.correspondentsLastHour(env.to) : null; } catch { correspondents = null; }
     const verdict = backpressureVerdict({ urgent, pendingPassive: deps.pendingPassive(env.to), turnsLastHour: deps.turnsLastHour(env.to), correspondentsLastHour: correspondents }, deps.config ?? BACKPRESSURE_DEFAULTS);
@@ -194,6 +207,7 @@ export function storeGateDeps(store: { unreadCount(to: string): number; actionab
     proxyLane: { reserve: (to, post, nowMs) => reserveProxyLane(root, to, post, nowMs), cancel: (to, token) => cancelProxyLane(root, to, token), commit: (to, token) => commitProxyLane(root, to, token) },
     proxyDigestQueued: (to) => pendingDiverted('proxy-digest', to, root).length,
     append: (ledger, entry) => appendDiverted(ledger, entry, root),
+    prescription: readPrescriptionMailPolicy(),
   };
 }
 

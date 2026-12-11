@@ -17,7 +17,8 @@ import { addsRecipeScene, coreProofSettled, edgeRecipes, legacyReviewSecurity, o
 //
 // index.ts 의 액션은 옵션 파싱과 실제 의존 배선만 남는다(얇은 껍데기).
 
-import type { PlacedReviewBrain } from './review-brain-placement.js';
+import { RELAY_REVIEW_REFUSAL, relayFailureCode, relayReviewModel, type PlacedReviewBrain } from './review-brain-placement.js';
+import { HQ_RELAY_PROVIDER_NAME } from '../llm/brain-relay/client.js';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -2906,6 +2907,9 @@ function recordSavedReviewStage(
 function placementReviewOpts(opts: SelfReviewCliOpts, pr: number): SelfReviewCliOpts {
   const brain = opts.placedBrain;
   if (!brain) return opts;
+  // REVIEW-ON-SPOT-VIA-RELAY: the relay is this body's brain — `hq:<backend>` on the API lane (pinned · no other channel).
+  if (brain.relay) return { ...opts, acp: false, acpBackend: undefined, acpModel: undefined, model: relayReviewModel(brain.relay),
+    nativeSubscriptionProvider: undefined, reviewChannel: undefined, disableClaudeGlmFallback: true };
   const explicit = !brain.decision && !brain.fallback;
   if (explicit) return { ...opts, disableClaudeGlmFallback: true };
   const reviewer = brain.reviewer;
@@ -2945,9 +2949,9 @@ export async function runSelfReviewCliCommand(
     };
     // The route is chosen outside the existing single-review pipeline so explicit CLI flags retain
     // their exact behavior. A failed reviewer is retried on the same pinned PR diff by the next lane.
-    if (placed?.fallback || placed?.decision) opts = { ...opts, model: undefined, acp: false, acpBackend: undefined, acpModel: undefined };
+    if (placed?.fallback || placed?.decision || placed?.relay) opts = { ...opts, model: undefined, acp: false, acpBackend: undefined, acpModel: undefined };
     if (!opts.sinceReview && !opts.full && (policyMix || reviewerMix) && (opts.save === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)) &&
-        !opts.model?.trim() && !opts.acp && !opts.acpBackend && !opts.acpModel && (placed?.fallback || placed?.decision || !deps.envModel())) {
+        !opts.model?.trim() && !opts.acp && !opts.acpBackend && !opts.acpModel && (placed?.fallback || placed?.decision || placed?.relay || !deps.envModel())) {
       const results: Array<Record<string, unknown>> = [];
       let failed = 0;
       for (const arg of prArgs) {
@@ -3012,7 +3016,8 @@ export async function runSelfReviewCliCommand(
         let pendingFallback: { from: ReviewLane; reason: string } | undefined;
         // REVIEW-NATIVE-ACP-CHANNELS: each policy reviewer expands into its channels (try order from the policy). The second
         //   channel is the SAME subscription — tried right after the first fails, before the next reviewer. Legacy lanes: one.
-        const attempts: Array<{ lane: ReviewLane; channel?: ReviewChannel }> = lanes.flatMap((lane) =>
+        // REVIEW-ON-SPOT-VIA-RELAY: a relayed body has one channel — the relay (its subscription channels live on HQ).
+        const attempts: Array<{ lane: ReviewLane; channel?: ReviewChannel }> = placed?.relay ? [{ lane: placed.reviewer }] : lanes.flatMap((lane) =>
           (decision || placed) && (lane === 'terra' || lane === 'grok' || lane === 'claude-acp' || lane === 'gemini-acp')
             ? mixChannelsOf(lane, Number(pr)).map((channel) => ({ lane, channel }))
             : [{ lane }]);
@@ -3038,6 +3043,8 @@ export async function runSelfReviewCliCommand(
               lane === 'terra' || lane === 'grok' ? { acp: false, acpBackend: undefined, model: mixModelOf(lane),
                 ...(channel === 'native' ? { nativeSubscriptionProvider: NATIVE_REVIEW_PROVIDER[lane] } : {}) } :
               { acp: false, acpBackend: undefined, model: lane === 'sol' ? 'gpt-6-sol' : ROLE_REVIEWER_FALLBACK_MODEL }),
+            ...(placed?.relay ? { acp: false, acpBackend: undefined, acpModel: undefined, model: relayReviewModel(placed.relay),
+              nativeSubscriptionProvider: undefined, reviewChannel: undefined } : {}),
           };
           let reviewerStarted = false;
           const laneDeps: SelfReviewCliDeps = { ...deps,
@@ -3055,6 +3062,12 @@ export async function runSelfReviewCliCommand(
             last = { pr, reviewed: false, failureReason: safeLogText(error instanceof Error ? error.message : String(error), 400) };
           } finally {
             for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+          }
+          // REVIEW-ON-SPOT-VIA-RELAY: the relay refused / dropped the turn — a refusal class (retry wait), not a reviewer failure.
+          const relayCode = placed?.relay && last?.reviewed !== true ? relayFailureCode(last?.failureReason ?? last?.error) : null;
+          if (relayCode) {
+            last = { ...last, pr, reviewed: false, refusal: RELAY_REVIEW_REFUSAL, relayCode, relayBackend: placed!.relay!.backend, retryable: true };
+            deps.log('review.relay-retry-wait', { pr, reviewer: placed!.reviewer, relayBackend: placed!.relay!.backend, relayCode }, { level: 'warn' });
           }
           if (last?.refusal === 'reviewer-mix-head-changed' || last?.refusal === 'cap-refused' || last?.stale === true) break;
           // REVIEW-MIX-GEMINI-ACP: an agy quota/limit or login failure blocks gemini-acp until its reset (the next PRs go elsewhere).
@@ -4402,8 +4415,11 @@ async function runSelfReviewCliCommandPinned(
     //   route (claude-acp · api/terra `--model` · role lane · acp fallback). Verdict and fields stay (readers keep
     //   parsing); the run fails (rc≠0) and the land reader refuses it (src/cli/pr-land-overlap-evidence.ts).
     //   ⛔ 경로와 응답자의 출처가 맞을 때만 믿는다 — API 1차가 시도 전에 적은 값이 ACP 폴백 판정에 붙지 않게.
+    // REVIEW-ON-SPOT-VIA-RELAY: a relayed turn is asked on the API lane (`hq:<backend>`) and answered by the relay provider (`acp:hq`
+    //   · the model = the HQ route's ref) — that responder belongs to this route.
+    const relayResponded = reviewRoute === 'api' && Boolean(opts.placedBrain?.relay) && responded.provider === HQ_RELAY_PROVIDER_NAME;
     const respondedMatchesRoute = Boolean(responded.provider)
-      && (reviewRoute === 'api') !== Boolean(responded.provider?.startsWith('acp:'));
+      && (relayResponded || (reviewRoute === 'api') !== Boolean(responded.provider?.startsWith('acp:')));
     const respondedModel = respondedMatchesRoute ? responded.model : undefined;
     // #38365 Terra r2 mustFix 1 — with no explicit flag the command still requested an engine: its own default
     //   (`primaryModel`). That default is compared too, so «default API → ACP fallback answered by claude» is invalid.
@@ -4589,6 +4605,7 @@ async function runSelfReviewCliCommandPinned(
       shouldFix: classified.filter(f => f.class === 'edge').map(f => f.text),
       ...loopBreakerOutput,
       ...(placedBrain ? { reviewer: placedBrain.reviewer, ...(placedBrain.fallback ? { fallback: placedBrain.fallback } : {}) } : {}),
+      ...(placedBrain?.relay ? { relayed: responded.provider === HQ_RELAY_PROVIDER_NAME, relayBackend: placedBrain.relay.backend } : {}),
       at: new Date().toISOString(),
       reviewCapPolicy: loopBreakerOutput.reviewCapPolicy ?? loopPolicy, reviewInputChars, reviewDurationMs,
       ...(deltaBase ? deltaReceipt : {}), ...deltaHealOutput, ...(designTransition ? { designTransition } : {}), ...reviewProvenance, ...respondedOutput, ...reviewerSelection,

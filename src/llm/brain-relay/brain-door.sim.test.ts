@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { runHeadlessGoalLoopPty } from '../../self-implement/headless-elanous-driver';
-import { hostPlacement, relayBodyEnv } from './body-door';
+import { hostPlacement, liveRelayBodyEnv, ownBrainFor, placementWithInheritedPin, relayBodyEnv } from './body-door';
 import { makeHqRelayProvider } from './client';
 import { RELAY_OFF, type RelayPolicy } from './policy';
 
@@ -24,7 +24,8 @@ const policy: RelayPolicy = {
   bodies: { 'self-implement': 'remote' },
 };
 
-async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | null, hasToken: boolean, down = false) {
+async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | null, hasToken: boolean, down = false,
+  door?: (kind: string, prior: string | null | undefined) => Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'brain-door-sim-'));
   const workdir = join(root, 'checkout');
   mkdirSync(workdir);
@@ -66,6 +67,7 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
       },
       relayBodyEnv: (kind, prior) => {
         asked.push(kind);
+        if (door) return door(kind, prior);
         return relayBodyEnv({ policy: relayPolicy, kind, onHq, url, hasToken, priorModel: prior ?? null }).env;
       },
     });
@@ -173,6 +175,40 @@ describe('BRAIN-DOOR core scenes', () => {
     const failed = await launch(policy, false, URL, true, true);
     expect(failed.audit).toEqual([{ transport: 'unreachable' }, { fallback: 'fixture/own' }]);
   }, 180_000);
+});
+
+describe('RELAY-BODY-CHILD-HARNESS-DETACHED spot capsule without HQ identity', () => {
+  // A spot capsule's test universe has world facts without an HQ row (body-door «no hq row») — the conductor's relay pin decides.
+  const spotFacts = () => ({ hosts: [{ host: 'spot-fixture', hq: false }] });
+  const hqOf = (f: ReturnType<typeof spotFacts>) => f.hosts.filter(h => h.hq).map(h => h.host);
+  const pinned = { ELANOUS_LLM_MODEL: 'hq:fixture-a', ELANOUS_BRAIN_RELAY_URL: URL, ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: OWN_MODEL };
+
+  test('the launcher pin places it remote; without both halves it stays unknown; an hq: prior falls back to the pinned brain', () => {
+    const unknown = hostPlacement(spotFacts, hqOf, () => 'spot-fixture');
+    expect(unknown.onHq).toBeNull();
+    expect(placementWithInheritedPin(unknown, pinned)).toMatchObject({ onHq: false, why: expect.stringContaining('launcher pinned hq:fixture-a') });
+    expect(placementWithInheritedPin(unknown, { ELANOUS_LLM_MODEL: 'hq:fixture-a' }).onHq).toBeNull();
+    expect(placementWithInheritedPin(unknown, { ELANOUS_LLM_MODEL: OWN_MODEL, ELANOUS_BRAIN_RELAY_URL: URL }).onHq).toBeNull();
+    expect(placementWithInheritedPin({ onHq: true, why: 'on HQ' }, pinned).onHq).toBe(true); // a known placement is never overridden
+    expect(ownBrainFor('hq:fixture-a', pinned)).toBe(OWN_MODEL);
+    expect(ownBrainFor('fixture/role', pinned)).toBe('fixture/role');
+    expect(ownBrainFor(undefined, {})).toBeNull();
+  });
+
+  // The live door itself (liveRelayBodyEnv) with only its ports faked: the spot's facts have no HQ row, the env carries the pin.
+  const spotDoor = (env: Record<string, string>) => (kind: string, prior: string | null | undefined) => liveRelayBodyEnv(kind, prior, {
+    policy: () => policy, placement: () => hostPlacement(spotFacts, hqOf, () => 'spot-fixture'), env,
+    advertisedUrl: () => null, hasToken: () => true,
+  });
+
+  test('B5 the pinned spot body completes one goal through the relay; relay down → the own brain completes it', async () => {
+    expect(spotDoor(pinned)('self-implement', 'hq:fixture-a')).toEqual({ ELANOUS_LLM_MODEL: 'hq:fixture-a', ELANOUS_BRAIN_RELAY_URL: URL, ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: OWN_MODEL });
+    expect(spotDoor({ ELANOUS_LLM_MODEL: OWN_MODEL })('self-implement', OWN_MODEL)).toEqual({}); // no pin → unknown → own brain
+    const relayed = await launch(policy, false, URL, true, false, spotDoor(pinned));
+    expect(relayed.audit).toContainEqual({ backend: 'fixture-a', outcome: 'ok', peer: '100.64.0.20' });
+    const down = await launch(policy, false, URL, true, true, spotDoor(pinned));
+    expect(down.audit).toEqual([{ transport: 'unreachable' }, { fallback: 'fixture/own' }]);
+  }, 120_000);
 });
 
 describe('BRAIN-DOOR host placement', () => {

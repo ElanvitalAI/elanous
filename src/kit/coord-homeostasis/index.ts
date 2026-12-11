@@ -294,7 +294,7 @@ export interface Prescription {
    *  `key` = the stable `<agent:sign>` (the cycle state map key · absent on rows written before episodes) */
   readonly v: 1; readonly finding: string; readonly key?: string; readonly kind: 'coord' | 'infra'; readonly agent: string; readonly address: string; readonly host: string; readonly sign: string; readonly why: string;
   readonly action: string; readonly restorer: string; readonly deputy: string; readonly openedAt: string; readonly deadline: string;
-  readonly state: 'open' | 'verified' | 'escalated'; readonly at: string; readonly verifyWhy?: string;
+  readonly state: 'open' | 'verified' | 'escalated' | 'resolved'; readonly at: string; readonly verifyWhy?: string;
   /** what GUARDIAN reported for this row (its consumption ledger) — set on the verify step */
   readonly consumed?: { readonly executed: boolean; readonly by: string; readonly trail: readonly string[]; readonly at: string; readonly before?: string | null; readonly after?: string | null };
 }
@@ -389,9 +389,10 @@ const trailLine = (c: ConsumedRow): string => `${c.by} ${c.trail.slice(-3).join(
 
 const isReroute = (p: Prescription): boolean => Date.parse(p.at) < Date.parse(p.deadline);
 export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: HomeostasisPolicy, now: Date, fleet: FleetOutcome | null, infraSrc: InfraSource | null = null,
-  consumed: ConsumedRead | null = null): Diagnosis {
+  consumed: ConsumedRead | null = null, retiredHosts: ReadonlySet<string> = new Set()): Diagnosis {
   const at = now.toISOString(); const nowMs = now.getTime();
-  const infra = infraSrc ? infraOf(infraSrc, policy, now, prev.reach) : [];
+  const infra = (infraSrc ? infraOf(infraSrc, policy, now, prev.reach) : []).filter(r =>
+    !(r.kind === 'host' && r.cls === 'reach' && policy.infra.classes.reach.prescribe === 'hold-out-of-placement' && retiredHosts.has(r.subject)));
   const subjectKeys = [...new Set(infra.map(r => `${r.kind}\u0000${r.subject}`))];
   const hosts: HostHealth[] = subjectKeys.map(k => {
     const [kind, subject] = k.split('\u0000') as ['host' | 'account' | 'source', string];
@@ -435,8 +436,16 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     // GUARDIAN's report for this row (its consumption ledger · #42826) — the measurement still decides; the report says who did what
     const c = consumedFor(consumed?.rows ?? [], p);
     const cx = c ? { consumed: { executed: c.executed, by: c.by, trail: c.trail, at: c.at, ...(c.before !== undefined ? { before: c.before, after: c.after ?? null } : {}) } } : {};
+    if (p.kind === 'infra' && p.sign === 'reach' && p.action === 'hold-out-of-placement' && retiredHosts.has(p.host)) {
+      rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: 'retired: host registry' });
+      continue;
+    }
     // «no record» only from a complete read — an unreadable ledger or one longer than the tail window says it does not know
     const by = c ? ` · 수호자 ${c.executed ? '집행' : '집행 불가'}: ${trailLine(c)}` : consumed?.complete ? ' · 수호자 소비 기록 없음' : ' · 수호자 소비 기록 모름(원장 못 읽음 · 읽은 범위 밖)';
+    // A confirmed retired host is no longer a placement target; no-target is not a failed restoration.
+    const retiredHost = p.kind === 'infra' && p.sign === 'reach' && p.action === 'hold-out-of-placement' && infraSrc?.ok && sourceFresh
+      && infraSrc.rows.some(r => r.kind === 'host' && r.id === p.host && r.status.toLowerCase() === 'terminated');
+    if (retiredHost) { rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: 'retired: host observation' }); continue; }
     if (p.state === 'escalated') { if (healedNow(key)) rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${isReroute(p) ? '재배정 뒤 회복' : '기한 넘긴 뒤 회복'}${c ? by : ''}` }); else escalated[key] = p; continue; }
     const f = findingsNow.find(x => x.key === key);
     if (healedNow(key)) { rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${f ? `경고로 내려옴 — ${f.why}` : '징후 정상'}${c ? by : ''}` }); continue; }
@@ -489,7 +498,10 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     .sort((a, b) => GRADE_RANK[b.grade] - GRADE_RANK[a.grade] || a.name.localeCompare(b.name));
   const openMap: Record<string, { since: string; state: 'warn' | 'fail' }> = {};
   for (const f of findingsNow) openMap[f.key] = { since: prev.open[f.key]?.since ?? at, state: f.state };
-  for (const [k, o] of Object.entries(prev.open)) if (!openMap[k] && measured.get(k) !== 'ok') openMap[k] = o;   // not measured ok → no false «cleared»
+  const retiredReachKeys = new Set(policy.infra.classes.reach.prescribe === 'hold-out-of-placement'
+    ? [...retiredHosts].map(host => `host:${host}:reach`) : []);
+  // Retirement closes this placement episode, not the host's other unknown findings.
+  for (const [k, o] of Object.entries(prev.open)) if (!openMap[k] && !retiredReachKeys.has(k) && measured.get(k) !== 'ok') openMap[k] = o;   // not measured ok → no false «cleared»
   const reach: Record<string, readonly boolean[]> = { ...prev.reach };
   const reachKnown = (st: string): boolean => policy.infra.classes.reach.okStatus.includes(st.toLowerCase()) || policy.infra.classes.reach.failStatus.includes(st.toLowerCase());
   if (infraSrc?.ok && sourceFresh) for (const r of infraSrc.rows) if (r.kind === 'host' && reachKnown(r.status)) reach[r.id] = [...(prev.reach[r.id] ?? []), policy.infra.classes.reach.okStatus.includes(r.status.toLowerCase())].slice(-policy.infra.flapCycles);

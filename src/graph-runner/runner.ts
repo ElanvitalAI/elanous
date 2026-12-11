@@ -24,6 +24,7 @@ import { observeModelInputTokens } from '../harness/model-input-observation.js';
 import { publishInsideEvent } from '../nexus/api/inside-events.js';
 import { getTestStateRoot } from '../nexus/paths.js';
 import { getSecretAsync } from '../nexus/config/secrets/index.js';
+import { GraphConnectorUnavailableError, connectorCard } from './connector-unavailable.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { listInstalledPlugins } from '../plugins/install/plugin-install.js';
 import { credentialStatus, pluginEnv } from '../plugins/install/plugin-credentials.js';
@@ -36,6 +37,7 @@ import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { loadNodeCatalog } from '../self-implement/graph-catalog.js';
 import { recordFailureEvent } from '../self-implement/heal-intake.js';
 import { growthApprovalRef, proposeGrowth, type GrowthProposer, type GrowthRecipeEffect, type GrowthDecisionDeps, type GrowthCommand } from './graph-grow.js';
+import { emitSignal } from '../kit/supervision/signals.js';
 import { DecisionLedger, type DecisionEntry } from '../decisions/decision-ledger.js';
 import { createLLMGrowthProposer } from './graph-grow-llm.js';
 import type { ResearchEdgeDecisionRegistry } from '../research/edge-decision.js';
@@ -112,7 +114,7 @@ import { fanOutGraphSource, graphWhenConditionState, nextNode, planHarnessLoopRo
 import { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 import { runStructuredPrompt } from './prompt-output.js';
 import { declaredHealEdges, graphHealManifest, type DeclaredHealEdge } from './declared-heal-edges.js';
-import { executeMapChildRuns, isSeparateChildRunFanOutNode, parseMapChildRunsSpec } from './map-child-runs.js';
+import { executeMapChildRuns, isSeparateChildRunFanOutNode, parseMapChildRunsSpec, pickMapChildAttempt } from './map-child-runs.js';
 import { GH_ACTOR_ENV, graphRunActor } from '../kit/gh-governor/index.js';
 import { MAIL_DOOR_ENV } from '../kit/mail-door/index.js';
 import { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
@@ -177,6 +179,8 @@ export { RELEASE_NODE_COMMANDS } from '../../scripts/release-loop/runner-release
 export { activeReleaseCloudDeadline } from '../../scripts/release-loop/cloud-lease-deadline.js';
 export { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBlockedError, type ResumeBlockedSummary, type ResumePrecheckBlockKind, type ResumePrecheckBoardContext, type ResumePrecheckOptions, type ResumePrecheckRecord, type ResumePrecheckVerdict } from './resume-precheck.js';
 import { resolveUnit, resolveUnitInputBinding, validateUnitCalls, validateUnitCallsWithResolver, type ResolvedUnit } from './runner/subgraph.js';
+import { isOrganCall } from './runner/organ-unit.js';
+import { isElanCall } from './runner/elan-unit.js';
 export { resolveUnit, validateUnitCalls } from './runner/subgraph.js';
 import { bindGraphV2StaticMapItemWithInput, fanOutFailureDiagnostics } from './runner/fan-out.js';
 export { bindGraphV2StaticMapItem } from './runner/fan-out.js';
@@ -788,7 +792,30 @@ function recordReleaseRunFailure(state: GraphRunState, root: string, summary: st
   }
 }
 
-function alertHealLoopFailure(state: GraphRunState, summary: string, postOpAlert?: (body: string) => void): void {
+/** HEAL-LOOP-SKIP-ABORTED-RUNS — one OP mail per (host, failure shape) per sig/v1 fold window (the ledger's own
+ *  default, no new knob here); repeats fold into the ledger.
+ *  The failure shape drops the per-run id so every heal-<hash> failing the same way folds together. */
+export function healLoopFailureShape(state: Pick<GraphRunState, 'runId' | 'path'>, summary: string): string {
+  return `${state.path.at(-1) ?? 'unknown'} · ${summary.split(state.runId).join('<run>')}`;
+}
+
+function healLoopAlertFolded(state: GraphRunState, summary: string, root: string): boolean {
+  try {
+    const result = emitSignal({ type: 'run.failed', subject: { kind: 'heal-loop-alert', id: hostname() },
+      severity: 'warn', evidenceRef: state.statePath, source: 'loop:heal-loop@1',
+      signature: healLoopFailureShape(state, summary), summary }, { stateRoot: root });
+    if (result.folded) debug.log('heal.intake', 'op-alert-folded', { runId: state.runId, count: result.signal.count,
+      dedupeKey: result.signal.dedupeKey });
+    return result.folded;
+  } catch (error) {
+    // Fail open: a broken fold ledger must not silence the alert.
+    debug.log('heal.intake', 'op-alert-fold-failed', { runId: state.runId, error: String(error) }, { level: 'warn' });
+    return false;
+  }
+}
+
+function alertHealLoopFailure(state: GraphRunState, summary: string, root: string, postOpAlert?: (body: string) => void): void {
+  if (healLoopAlertFolded(state, summary, root)) return;
   const body = `heal-loop 실패 · ${state.runId} · ${state.path.at(-1) ?? 'unknown'} · ${summary} · ${state.statePath}`;
   try {
     if (postOpAlert) {
@@ -1034,9 +1061,9 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     for (const [envName, secretName] of Object.entries(node.secrets ?? {})) {
       let value: string | undefined;
       try { value = await (options.deps?.resolveGraphSecret ?? getSecretAsync)(secretName); }
-      catch { throw new Error(`graph secret unavailable for node ${node.nodeId} (${envName})`); }
+      catch { throw new GraphConnectorUnavailableError(node.nodeId, envName, secretName); }
       if (typeof value !== 'string' || value.length === 0)
-        throw new Error(`graph secret unavailable for node ${node.nodeId} (${envName})`);
+        throw new GraphConnectorUnavailableError(node.nodeId, envName, secretName);
       resolved[envName] = value;
       graphSecretValues.add(value);
     }
@@ -3172,7 +3199,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
             // A snapshot captured at dispatch cannot detect a competing run update.
             const saved = readGraphRun(graphId, runId, root);
             const supervisorRecord = saved.nodes.at(-1);
-            if (supervisorRecord?.nodeId !== S2_GRAPH_IDENTITY.supervisorNodeId || !supervisorRecord.ok
+            if (!supervisorRecord || supervisorRecord.nodeId !== S2_GRAPH_IDENTITY.supervisorNodeId || !supervisorRecord.ok
               || !options.verifiedOwnerId || saved.s2CorrectionOwnerId !== options.verifiedOwnerId
               || !saved.s2CorrectionBudget || saved.s2CorrectionBudget.deadlineAtMs <= Date.now()) return undefined;
             const supervisorOutput = lastJsonObject(supervisorRecord.output);
@@ -3442,7 +3469,11 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         ok = false;
         exit = 1;
         error = redactCredentials(cause instanceof Error ? cause.message : String(cause));
-        output = JSON.stringify({ outcome: 'fail', error });
+        if (cause instanceof GraphConnectorUnavailableError) {
+          // CANVAS-PORT-SECRET E1: the vault does not hold this connector → the node never runs; a person connects it.
+          reportedNodeOutcome = 'needs-human';
+          output = JSON.stringify({ outcome: 'needs-human', error, card: connectorCard(cause.connector) });
+        } else output = JSON.stringify({ outcome: 'fail', error });
       }
       debug.log('graph.run', 'handler-result', { graphId, runId, nodeId: current, recipe: node.recipe, ok,
         outcome: lastJsonObject(output)?.outcome ?? null, ...(error ? { error } : {}) });
@@ -3797,10 +3828,9 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
             graphInput: state.input,
             signal: options.signal,
             launchChild: async (req) => {
-              const childRunId = graphLaunchKeyRunId(req.launchKey);
-              const existingChild = existsSync(graphRunPath(unit.template.graphId, childRunId, root))
-                ? readGraphRun(unit.template.graphId, childRunId, root)
-                : undefined;
+              // WEAVE-SWARM-MAP: a re-entered map reuses the shards that ended well and re-runs only the failed ones.
+              const { childRunId, existing: existingChild } = pickMapChildAttempt(graphLaunchKeyRunId(req.launchKey),
+                (id) => existsSync(graphRunPath(unit.template.graphId, id, root)) ? readGraphRun(unit.template.graphId, id, root) : undefined);
               const visitIndex = (unitVisits.get(unit.template.graphId) ?? 0) + 1;
               unitVisits.set(unit.template.graphId, visitIndex);
               (state.unitVisitSeq ??= {})[unit.template.graphId] = visitIndex;
@@ -3938,7 +3968,8 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       }
       // Graph-v2 unit nodes carry authoring metadata in their input payload. Keep it
       // available to the called unit's prompt without changing the public unit contract.
-      const graphNodeMetadata = Object.fromEntries(['type', 'skill', 'uses', 'packs']
+      // WEAVE-ELAN-NODE: `with: { goal }` (the hire wizard's cell goal) rides the same context.graphNode metadata
+      const graphNodeMetadata = Object.fromEntries(['type', 'skill', 'uses', 'packs', 'goal']
         .filter(key => Object.hasOwn(callMetadata, key)).map(key => [key, callMetadata[key]]));
       if (Object.keys(graphNodeMetadata).length > 0 && contract.inputs.includes('context')) {
         const context = inputs.context && typeof inputs.context === 'object' && !Array.isArray(inputs.context)
@@ -4001,7 +4032,9 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         for (const key of contract.inputs) if (!Object.hasOwn(inputs, key)) throw new Error(`unit input missing: ${current}.${key}`);
         if (contract.inputSchema && !graphContractValueMatches(contract.inputSchema, inputs))
           throw new Error(`unit input schema mismatch: ${current}`);
-        const currentUnit = resolveGraphUnit(`${unit.template.graphId}@${unit.template.version}`, path);
+        // WEAVE-ORGAN-NODE: an organ unit re-resolves through its own call (organ.yaml ⊕ the synthesized unit · same hash rule)
+        // WEAVE-ELAN-NODE: an Elan cell re-resolves through its own call the same way
+        const currentUnit = isOrganCall(node.call) || isElanCall(node.call) ? resolveGraphUnit(node.call!, path) : resolveGraphUnit(`${unit.template.graphId}@${unit.template.version}`, path);
         if (currentUnit.path !== unit.path || currentUnit.hash !== unit.hash)
           throw new Error(`unit source changed before call: ${current}`);
         const visitIndex = (unitVisits.get(unit.template.graphId) ?? 0) + 1;
@@ -4053,6 +4086,11 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
           ...(unit.shapeHash === undefined ? {} : { shapeHash: unit.shapeHash }),
           visit: visitIndex, enteredAtMs, exitedAtMs, durationMs,
           ...(recordEntry ? { entry: selectedEntry } : {}) });
+        // WEAVE-ORGAN-NODE: the organ call's row names the organ generation it ran (organ:<id>#g<n>) · the child graph run stays traceable
+        // WEAVE-ELAN-NODE: an Elan cell's row names its instance (elan:<template>#<instance>) the same way
+        const organRun = (isOrganCall(node.call) || isElanCall(node.call)) && values.evidence && typeof values.evidence === 'object'
+          ? (values.evidence as Record<string, unknown>)[isOrganCall(node.call) ? 'organRun' : 'elanRun'] : undefined;
+        if (typeof organRun === 'string') Object.assign(state.unitCalls.at(-1)!, { childRunId: organRun, graphRunId: childRunId });
         if (child.status === 'awaiting-approval') throw new Error(`unit cannot pause for approval: ${current}`);
         if (child.status === 'budget-exceeded' || steps > allowance.granted || steps > remaining) {
           debug.log('graph.unit', 'budget-exhausted', { ...info, steps, innerSteps: node.budget!.innerSteps });
@@ -4079,7 +4117,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
           const exitedAtMs = monotonicMs();
           const durationMs = Math.max(0, exitedAtMs - span.enteredAtMs);
           const call = state.unitCalls?.at(-1);
-          if (call && call.childRunId === childRunId) {
+          if (call && (call.childRunId === childRunId || (call as { graphRunId?: string }).graphRunId === childRunId)) {
             call.exitedAtMs = exitedAtMs;
             call.durationMs = durationMs;
           }
@@ -4549,7 +4587,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         recordReleaseRunFailure(state, root, `Graph ${graphId}/${runId} failed at ${current}`);
       }
       if (state.status === 'failed' && !state.dryRun && graphId === 'heal-loop') {
-        alertHealLoopFailure(state, `Graph ${graphId}/${runId} failed at ${current}`, options.deps?.postOpAlert);
+        alertHealLoopFailure(state, `Graph ${graphId}/${runId} failed at ${current}`, root, options.deps?.postOpAlert);
       }
       break;
     }
@@ -5043,7 +5081,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         recordReleaseRunFailure(state, root, `Graph ${graphId}/${runId} failed after ${fromNodeId} (no outgoing edge)`);
       }
       if (!state.dryRun && graphId === 'heal-loop') {
-        alertHealLoopFailure(state, `Graph ${graphId}/${runId} failed after ${fromNodeId} (no outgoing edge)`, options.deps?.postOpAlert);
+        alertHealLoopFailure(state, `Graph ${graphId}/${runId} failed after ${fromNodeId} (no outgoing edge)`, root, options.deps?.postOpAlert);
       }
     }
   }

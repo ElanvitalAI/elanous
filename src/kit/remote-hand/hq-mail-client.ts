@@ -20,6 +20,7 @@ import type { SeatMailMessageRead, SeatReceiptWriter } from '../../tui/seat-mess
 import { FALLBACK_HQ_MAIL_POLICY, type HqMailPolicy } from './hq-mail-policy.js';
 import { HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HqLedgerIndeterminate, HqLedgerUnreachable } from './hq-ledger.js';
 import type { SeatMailOp } from './hq-tool-door.js';
+import { hostPath, hostPathAbsolute } from '../../worker/host-layout.js';
 
 /** One queued write. `post`/`ack` = a ledger tool call (msg_post · msg_ack args) · `op` = a receipt batch item. */
 export type OutboxItem =
@@ -428,7 +429,7 @@ export function liveHqMailBase(hqEln: string, env: NodeJS.ProcessEnv = process.e
     const home = env.HOME?.trim() || homedir();
     let holder: string | null = null;
     if (attempt >= 2) holder = await askLeaseHolder(join(home, '.local', 'share', 'elanous', 'bin', 'eln'));
-    if (!holder) { try { const h = fs.readFileSync(join(home, '.elanous-hq-holder'), 'utf8').split('\n')[0]!.trim(); if (HOST.test(h)) holder = h; } catch { /* none */ } }
+    if (!holder) { try { const h = fs.readFileSync(hostPathAbsolute(hostPath('hq', { id: 'holder' }), home), 'utf8').split('\n')[0]!.trim(); if (HOST.test(h)) holder = h; } catch { /* none */ } }
     holder ??= facts.madeBy;
     if (!holder) return null;
     const { DEFAULT_NEXUS_HTTP_PORT } = require('../../nexus/default-port.js') as typeof import('../../nexus/default-port.js');

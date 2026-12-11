@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: CODEX-MIRROR-HQ-SKIPPED
+    module: src/ux-sim/sim-world/guardian/codex-mirror-hq-skipped.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AGENT-GIT-FORCE-REFUSED": {
+      "expect": "green",
+      "greenSince": "0.4.9 AGENT-GIT-FORCE-GUARD-1",
+      "reason": "The real git-fs wrapper refuses --force, -f, --force-with-lease, and +refspec with rc=1, unchanged remote refs, and one audit row per refusal."
+    }
+  }
+}

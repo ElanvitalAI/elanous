@@ -38,16 +38,19 @@ stem:
 progenitors:
   pwa-build:
     parent: stem
+    hosts: [spot] # heavy pool; spot is the large-host class for this policy
     min: 0
     max: 2
     needs: [pwa_dependencies, nexus_build_cache]
   browser:
     parent: stem
+    hosts: [spot]
     min: 0
     max: 2
     needs: [chrome, browser_profile, browser_extension]
   sim:
     parent: stem
+    hosts: [spot]
     min: 0
     max: 2
     needs: [userns, sim_world]

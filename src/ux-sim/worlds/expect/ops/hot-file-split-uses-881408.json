@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-USES-881408": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The overlap ledger emits one seven-day receipt from 4.69 to 1.5 for synthetic concurrent changes after review policy is extracted."
+    }
+  }
+}

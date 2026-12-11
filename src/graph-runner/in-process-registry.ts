@@ -14,6 +14,9 @@ import { taExecuteHandler } from './ta-execute-handler.js';
 import { taDecideHandler, taMakeHandler } from './ta-decide-make-handlers.js';
 import { classifyFailureHandler } from './classify-failure-handler.js';
 import { organAggregateHandler } from '../kit/elan-organ/aggregate.js';
+import { organUnitHandler } from './runner/organ-unit.js';
+import { elanUnitHandler } from './runner/elan-unit.js';
+import { swarmReduceHandler } from './runner/swarm-reduce.js';
 import { organHtmlReportHandler } from '../kit/elan-organ/html-report.js';
 import { runRecoverHandler } from './run-recover-handler.js';
 import { mapReduceDecideHandler, mapReduceMapHandler } from './map-reduce-handlers.js';
@@ -196,6 +199,12 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     'classify-failure': classifyFailureHandler,
     // ELAN-ORGAN-AGGREGATE — graphs/units/aggregate.yaml (the organ captain's merge ⊕ consistency checks)
     'organ-aggregate': organAggregateHandler,
+    // WEAVE-ORGAN-NODE — a weave node `call: organ:<id>@^1` (runner/organ-unit.ts · the live organ driver over boundary units)
+    'organ-unit': organUnitHandler,
+    // WEAVE-ELAN-NODE — a weave node `call: elan:<template>@^1` (runner/elan-unit.ts · one task Elan through the template door)
+    'elan-unit': elanUnitHandler,
+    // WEAVE-SWARM-MAP — the reduce after a swarm map (graphs/units/swarm-reduce.yaml · presets in graphs/policies/swarm-reduce.yaml)
+    'swarm-reduce': swarmReduceHandler,
     'run-recover-decide': runRecoverHandler,
     // MAP-REDUCE@1 — graphs/units/map-reduce.yaml (SUBAGENT-SCALE-OUT core: split → fan-out → fan-in → reduce → decide)
     'map-reduce-map': mapReduceMapHandler,

@@ -323,7 +323,9 @@ export function liveHostHealthTick(now = new Date(), opts: { ledgerPath?: string
     now, policy,
     rows: () => {
       const actors = wr.foldWorld(rl.readResourceLedger(path), now).actors;
-      return rf.resourceFacts().hosts.filter(f => (f.state ?? 'active') === 'active').map(f => {
+      // GUARDIAN-OP-ANSWER-NOT-APPLIED: only registry rows are judged — a code-default seed host that was never registered cannot be
+      // written (refused «not in the registry»), and judging it re-appended the same refusal every tick (12-11 ~680×/day).
+      return rf.resourceFacts().hosts.filter(f => (f.state ?? 'active') === 'active' && hr.hostRowOf(actors, f.host)?.registered === true).map(f => {
         const row = hr.hostRowOf(actors, f.host);
         const reason = row ? actors.find(a => a.id === `host:${f.host}` || a.id === `vm:${f.host}`)?.meta.registryReason : null;
         return { host: f.host, health: row?.health ?? null, reason: typeof reason === 'string' ? reason : null, hq: f.hq };

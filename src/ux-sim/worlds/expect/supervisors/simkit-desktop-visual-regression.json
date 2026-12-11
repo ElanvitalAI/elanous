@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIMKIT-DESKTOP-VISUAL-REGRESSION": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A desktop PR (apps/desktop/src/design/pick-to-layer.ts · apps/desktop/src/main.ts) makes sim run --touched bind design/DESIGN-PICK-TO-LAYER and desktop/DESKTOP-MAIN-BOOTS-UNDER-NODE; a change outside apps/desktop binds none"
+    }
+  }
+}

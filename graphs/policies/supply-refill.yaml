@@ -1,0 +1,102 @@
+# DSP supply refill (DSP-CONDUCTOR-QUEUE-PIN-REFILL · 0.4.12 P0) — the fleet conductor's goal queue refilled from the board by DSP.
+# S: 12-11 the supply line (pipeline-check.yaml stages.supply conductor_queue ≥ N) stood at 0 all day while the board held 1000+ yellow
+#    cells · Claude OP refilled it by hand 6 times (seat-state/OP/goals-1211/sup gen_scale · inject-conductor).
+# Lessons kept here (measured 12-11): fleet goals WITH target files (a «pin») landed PRs 44–70% · without 0% (completed-without-changes) ·
+#    a pin is a starting point (+expand_files allowed) · every pinned path must exist on origin/main · one goal per file group ·
+#    every goal carries ## CONTRACT (FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT).
+# The line N is NOT here — it is pipeline-check.yaml stages[supply].checks conductor_queue at_least (one source).
+version: 1
+owner: DSP
+require_idle_host: true          # the cell's C1: refill when conductor_queue < N AND idle_hosts > 0
+max_goals_per_tick: 12           # at most this many goals injected in one DSP tick (fills N − queue, never more)
+author_max_per_tick: 40          # cells whose pin is authored (git grep) in one tick — the time bound of the pin node
+budget_sec: 60                   # per priority tier: the pin node stops authoring that tier past this wall time (what it found so far is used)
+# board cells eligible (yellow · dispatchKind code) by priority TIER (SUPPLY-CANDIDATE-TIER-WIDEN · 0.4.12 P0): tier 0 first · the next
+# tier is authored in the same tick only while the goals so far stay under the line (N − queue) · each tier has its own author budget
+# (author_max_per_tick). Measured 12-11 23:50: P0/P1 fresh cells 0 (carded 209 · excluded-id 345 · landed 156) while 267 P2/unset
+# cells passed every other filter → conductor queue 2/6 with 7 idle spot hosts. `none` = a cell with no priority (mostly next boards).
+priority_tiers: [[P0, P1], [P2], [none]]
+unset_priority_as: none
+lookahead_boards: 2              # current board ⊕ this many next boards (release line order)
+exclude_id_patterns:             # cells another door owns (PR repair · supersede · crown) or that need a person (prod · signing · customer · live device)
+  - '^LAND-REPAIR-'
+  - '^SUPERSEDE-'
+  - '^CROWN-'
+  - 'PROD-DEPLOY|^ENT-.*PROD|CUSTOMER|KYUNGDONG|^KD-|BOOTH-|^DESKTOP-.*(WIN|MAC|SIGN)'
+human_text_pattern: '사람\s*(결정|승인|판단)|결정 카드|decision card|고객|customer|notariz|서명 인증서|signing cert|로그인|login|credential|자격 증명|구매|결제|purchase|billing|실기 테스트|녹화|촬영|Figma|피그마|1Password'
+main_window_days: 14             # a cell id named in an origin/main subject this recent = already worked → skipped
+refire_after_h: 24               # a cell this node injected is not injected again inside this window (pin store `injectedAt`)
+conductor_lock_stale_min: 30     # another run's conductor.lock younger than this = busy (the inject defers to the next tick)
+goal_status_queued: [routed, written, verified]          # conductor ledger rows counted as «queue» (= pipeline-check probe)
+goal_status_live: [routed, written, verified, placed, running, done]   # a cell with a row in one of these is not injected again
+pin:
+  max_files: 3                   # files pinned per goal (the starting point)
+  expand_files: 3                # the capsule may touch this many more existing files to wire the change (PR «범위 확장» line)
+  accept: [high, medium]         # confidences that become goals · low = recorded in the pin store only (needs a human or BRD split)
+  path_roots: [src/, graphs/, scripts/, apps/, plugins/, packages/, bin/]
+  path_exts: [ts, tsx, yaml, yml, json, sh, mjs, js, py]
+  terms_max: 6                   # identifiers git-grepped per cell
+  term_min_len: 6
+  grep_hits_max: 10              # a term hitting more files than this is too generic (ignored)
+  name_word_min_len: 3           # cell id words matched against file paths
+  stop_words: [the, and, for, with, from, into, new, run, all, not, via, land, fix, add, use, cell, live, test, out, its, when, then, that, this, one]
+  score_high: 7                  # top file score at or above → high (a rare term = 3 · a common one = 2 · each cell-id word in the path = 1)
+  score_medium: 4                # … at or above → medium · below → low (one rare term alone is not enough — 12-11 dry run: «win-zero:2» pinned a desktop file)
+  skip_path_parts: [_archive, __snapshots__, /fixtures/, src/ux-sim/]   # scene shards are proof, not the implementation
+  never_pin: [bin/elanous.mjs]   # the CLI launcher is never a target
+# The authoring ladder (12-11 19:20 latest «exhausted · queue 0 < 6 · no pinnable cell (candidates 164 · authored 40 · low 40)» →
+# conductor queue 0 · capsules 0 · idle hosts 5). Measured the same day: low-confidence pin goals with the «pin = starting point ·
+# +expand · out of range → minimal change in the nearest file» brief finished 3/5 on spot. When high/medium cannot reach the line:
+#   (a) promote — each low cell's text ⊕ its candidate files (grep-ranked ⊕ cell-id words in the path) go to ONE brain question →
+#       1..max_files files · tests · world → every file checked on origin/main → «medium» (ladder: promoted) · else refused (why)
+#   (b) low brief — promotion refused / no answer (or rung (a) off) → the top candidates as a low pin with the brief below,
+#       at most low_max_per_tick per tick. Every grade and reason goes to the pin store ⊕ ledger.jsonl (RefillResult.ladder).
+ladder:
+  candidates_max: 12               # candidate files shown to the brain (and the low pin's source)
+  promote:
+    enabled: true
+    max_per_tick: 8                # low cells asked per tick (one parallel round · answers kept per cell text for refire_after_h)
+    timeout_sec: 90                # per brain call — our wall clock (an ACP child that ignores the abort still ends the call here)
+    concurrency: 4                 # brain turns at once (each ACP turn is a child process · 12-11 dry run 20 at once: 9–83 s each)
+    cell_text_max: 2400            # cell text characters in the question
+    # authoring brains = agy (Gemini ACP subscription) then codex luna — ⛔ GLM (authoring · review GLM 금지 · the loader refuses it)
+    brain_routes: [gemini-neon-acp-medium, luna]
+  allow_low_when_exhausted: true
+  low_max_per_tick: 4              # low-brief goals per tick (the rest wait for the next tick or BRD)
+  low_brief:
+    - '이 칸의 pin 은 낮은 확신이다 — 바꿀 파일은 출발점 후보다. 먼저 origin/main 에서 완료 조건이 걸린 실제 코드 위치를 git grep 으로 찾는다.'
+    - '후보가 맞지 않으면 완료 조건에 가장 가까운 기존 파일에 최소 구현한다 · 기존 파일 최대 {expand}개 확장 허용(PR 본문 «범위 확장: <경로> · 이유»).'
+    - '«범위 밖» · «pin 불일치» 로 변경 0 종료 금지 — 정말 이미 main 에 있으면 «already-on-main: <sha> · <파일:줄>» 로 끝낸다.'
+store:
+  dir: '{stateRoot}/loop-agents/dsp/supply-refill'   # pins.json (cell → files · confidence · why · injectedAt) ⊕ ledger.jsonl ⊕ latest.json
+cell_ledger_line: true           # a high/medium pin is written to the cell body as its first line «대상 경로: a · b» (the board's own pin)
+goal:
+  title_tag: 'DSP supply-refill'
+  # GOAL-LINT-TEST-FILE at authoring (12-11 18:36: refill goals with a test-less pin were refused at launch «declares no *.test.*»)
+  # a code pin with no *.test.* → (a) the pin file's existing sibling tests on origin/main (<name><suffix> in the same directory) ·
+  # (b) none → one newFiles candidate «<first code pin dir>/<cell id lower-kebab>.test.ts» · then the launch door's own test-file lint
+  # runs on the goal here — a goal it would refuse is never injected (the ledger row carries the reason).
+  test_file:
+    sibling_suffixes: ['.test.ts', '.test.tsx', '.sim.test.ts']
+    new_candidate_suffix: '.test.ts'   # '' = no newFiles candidate (only existing siblings)
+  default_world: supervisors     # sim device when the cell has no contract and no path rule matches
+  world_by_path:                 # first match wins (path prefix → sim world)
+    - { prefix: src/kit/gate-desk, world: gate-host }
+    - { prefix: src/land-graph, world: land }
+    - { prefix: src/res-graphs, world: guardian }
+    - { prefix: src/self-implement, world: self-implement }
+    - { prefix: src/worker, world: fleet }
+    - { prefix: src/kit/fleet-conductor, world: fleet }
+    - { prefix: src/els, world: els }
+    - { prefix: apps/desktop, world: desktop }
+    - { prefix: apps/pwa, world: pwa }
+    - { prefix: graphs/loop-agents/dsp, world: dsp }
+    - { prefix: src/nexus, world: nexus }
+  rules:                         # lines every refill goal carries (the capsule's operating rules · one place)
+    - 'No shadow mode — 만든 경로는 기본 활성 · 기본 꺼짐 플래그 금지.'
+    - '첫 단계: origin/main 에서 재현을 RED 로 기록 → 구현 → GREEN. PR = «바꿀 파일» 실구현 diff ⊕ 시험(시험·장면 파일만 PR 금지).'
+    - 'main 이 이미 완료 조건을 만족하면 PR 없이 «already-on-main: <sha> · <파일:줄>» 보고로 끝낸다. 그 밖의 변경 0 종료(completed-without-changes)는 실패다.'
+    - '장면은 per-slug 샤드(packs/<세계>/<slug>.yaml ⊕ expect/<세계>/<slug>.json ⊕ sim-world/<세계>/<slug>.ts)로만 등록한다 · 공용 색인은 건드리지 않는다.'
+    - '숫자·호스트·모델·경로는 정책 YAML 에서 읽는다(코드 리터럴 금지) · 모델 id 리터럴 금지.'
+    - '작업 디렉토리는 eln 이 준 경로만(배치 작업대 · worktree · TMPDIR) · 홈(~) 바로 아래 새 폴더·파일 금지.'
+    - 'PR 제목 접두 `[OP] <CELL>` · 본문 «칸: <CELL>» ⊕ ## CONTRACT ⊕ RED/GREEN 출력. ⛔ force push · gh pr merge · waive-review · pkill · git stash.'

@@ -132,7 +132,7 @@ export function parsePhasePolicy(doc: unknown): PhasePolicy {
 
 /** A capacity source: a JSON (or JSONL newest row) file under the state root · a key path · optionally the sum of a field over a list ·
  *  or (jsonl) `count` = the rows whose fields equal `count.where` inside the last `count.window_min` minutes (by their `at`) — a rate. */
-export interface CapacitySource { readonly file: string; readonly path: readonly string[]; readonly sum?: string; readonly jsonl?: boolean; readonly count?: { readonly where: Readonly<Record<string, string>>; readonly windowMin: number } }
+export interface CapacitySource { readonly file: string; readonly path: readonly string[]; readonly sum?: string; readonly staleAfterMin?: number; readonly jsonl?: boolean; readonly count?: { readonly where: Readonly<Record<string, string>>; readonly windowMin: number } }
 // PIPELINE-RNR-ONE-STREAM: running · executed · failed — the pipeline board tells saturation (running = cap) from failure (failed ÷
 // executed) · graphs/contracts/pipeline.yaml balance.
 export const CAPACITY_FIELDS = ['rate_per_h', 'room', 'queue', 'queue_age_min', 'ceiling', 'running', 'executed', 'failed'] as const;
@@ -174,7 +174,8 @@ export function parsePhaseSubscription(doc: unknown, phases: readonly string[]):
       if (s.jsonl !== true || typeof c.window_min !== 'number' || !(c.window_min > 0) || !Object.keys(w).length || !Object.values(w).every(v => typeof v === 'string')) throw new Error(`${agentId} phase.capacity.${f}.count: { where: { field: value }, window_min: N } on a jsonl file`);
       count = { where: w as Record<string, string>, windowMin: c.window_min };
     }
-    capacity[f as CapacityField] = { file: s.file, path: s.path.map(String), ...(typeof s.sum === 'string' ? { sum: s.sum } : {}), ...(s.jsonl === true ? { jsonl: true } : {}), ...(count ? { count } : {}) };
+    if (s.stale_after_min !== undefined && (typeof s.stale_after_min !== 'number' || !Number.isFinite(s.stale_after_min) || s.stale_after_min <= 0)) throw new Error(`${agentId} phase.capacity.${f}.stale_after_min: positive number required`);
+    capacity[f as CapacityField] = { ...(typeof s.stale_after_min === 'number' ? { staleAfterMin: s.stale_after_min } : {}), file: s.file, path: s.path.map(String), ...(typeof s.sum === 'string' ? { sum: s.sum } : {}), ...(s.jsonl === true ? { jsonl: true } : {}), ...(count ? { count } : {}) };
   }
   return { actor, agentId, knobs, capacity };
 }
@@ -389,13 +390,15 @@ export function observedRowFor(sub: PhaseSubscription, active: ActivePhase, base
   return { v: 1, id: rowId('observed', at, sub.actor.toLowerCase()), type: 'observed', at, by: sub.actor, why: ok ? `국면 ${active.phase} 손잡이 수렴` : '손잡이가 결정값과 다름', actor: sub.actor, phase: active.phase, desiredId: active.desiredId, knobs, ok, ...(dissent ? { dissent } : {}) };
 }
 
-export function capacityRowFor(sub: PhaseSubscription, phase: string, fields: Readonly<Partial<Record<CapacityField, number | null>>>, inForce: Readonly<Record<string, number>>, last: CapacityRow | null, everyMin: number, now: Date): CapacityRow | null {
+export function capacityRowFor(sub: PhaseSubscription, phase: string, fields: Readonly<Partial<Record<CapacityField, number | null>>>, inForce: Readonly<Record<string, number>>, last: CapacityRow | null, everyMin: number, now: Date, stale: readonly string[] = []): CapacityRow | null {
   const knobs: Record<string, number> = {};
   for (const k of Object.keys(sub.knobs)) if (typeof inForce[k] === 'number') knobs[k] = inForce[k]!;
-  const same = last && last.phase === phase && JSON.stringify(last.fields) === JSON.stringify(fields) && JSON.stringify(last.knobs) === JSON.stringify(knobs);
+  const why = stale.length ? `stale capacity source: ${stale.join(' · ')}; refresh source and retry` : '틱 끝 용량 공개';
+  const sameReason = last && (stale.length ? last.why === why : !last.why.startsWith('stale capacity source:'));
+  const same = last && sameReason && last.phase === phase && JSON.stringify(last.fields) === JSON.stringify(fields) && JSON.stringify(last.knobs) === JSON.stringify(knobs);
   if (same && now.getTime() - Date.parse(last!.at) < everyMin * MIN) return null;
   const at = now.toISOString();
-  return { v: 1, id: rowId('capacity', at, sub.actor.toLowerCase()), type: 'capacity', at, by: sub.actor, why: '틱 끝 용량 공개', actor: sub.actor, phase, fields, knobs };
+  return { v: 1, id: rowId('capacity', at, sub.actor.toLowerCase()), type: 'capacity', at, by: sub.actor, why, actor: sub.actor, phase, fields, knobs };
 }
 
 /** Read one key path (and an optional sum over a list) out of a parsed JSON value · null = absent / not a number. */

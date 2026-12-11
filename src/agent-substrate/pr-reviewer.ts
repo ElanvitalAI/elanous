@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from 'node:path';
 import type { ReviewFinding, ReviewProof } from '../kit/review-loop/proof.js';
 // ── PR 리뷰어 substrate (C 작전 다음 컷 · PLAN-reviewer-substrate-unification 2026-07-20) ──
 //
@@ -578,11 +579,11 @@ function referencedRepositoryPaths(prDiff: string): string[] {
 
 const REVIEWER_CONTEXT_MAX_CHARS = 12_000;
 
-/** Decode the a-side of a diff header, including Git's quoted UTF-8 octal paths. */
-function reviewerContextDiffPath(chunk: string): string | undefined {
-  const header = /^diff --git ("(?:\\.|[^"\\])*"|a\/[^ \n]+) (?:"(?:\\.|[^"\\])*"|b\/[^ \n]+)(?:\r?\n|$)/.exec(chunk);
+/** Decode either side of a diff header, including Git's quoted UTF-8 octal paths. */
+function reviewerContextDiffPath(chunk: string, side: 'a' | 'b' = 'a'): string | undefined {
+  const header = /^diff --git ("(?:\\.|[^"\\])*"|a\/[^ \n]+) ("(?:\\.|[^"\\])*"|b\/[^ \n]+)(?:\r?\n|$)/.exec(chunk);
   if (!header) return undefined;
-  const token = header[1]!;
+  const token = header[side === 'a' ? 1 : 2]!;
   if (!token.startsWith('"')) return token.slice(2);
   const bytes: number[] = [];
   const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
@@ -599,7 +600,7 @@ function reviewerContextDiffPath(chunk: string): string | undefined {
     else bytes.push(...Buffer.from(next, 'utf8'));
   }
   const path = Buffer.from(bytes).toString('utf8');
-  return path.startsWith('a/') ? path.slice(2) : undefined;
+  return path.startsWith(`${side}/`) ? path.slice(2) : undefined;
 }
 
 /** Bound each ordered human-supplied item independently so an early large item cannot evict later context. */
@@ -673,6 +674,27 @@ function budgetReviewerContextWithParts(
     },
     partsByItem,
   };
+}
+
+function contextMatchesDiffPath(label: string, paths: ReadonlySet<string>): boolean {
+  return paths.has(label.replace(/^\.\//, ''))
+    || (isAbsolute(label) && [...paths].some(path => resolve(path) === resolve(label)));
+}
+
+function budgetContextWithDiffFiles(items: readonly ReviewerContextItem[], paths: ReadonlySet<string>) {
+  const protectedIndices = items.flatMap((item, index) => !item.image && contextMatchesDiffPath(item.label, paths) ? [index] : []);
+  if (!protectedIndices.length) return budgetReviewerContextWithParts(items, REVIEWER_CONTEXT_MAX_CHARS);
+  const protectedSet = new Set(protectedIndices);
+  const otherIndices = items.flatMap((_, index) => protectedSet.has(index) ? [] : [index]);
+  const other = budgetReviewerContextWithParts(otherIndices.map(index => items[index]!), REVIEWER_CONTEXT_MAX_CHARS);
+  const partsByItem: (string | undefined)[] = items.map((item, index) => protectedSet.has(index) ? `### ${item.label}\n${item.body}` : undefined);
+  otherIndices.forEach((index, position) => { partsByItem[index] = other.partsByItem[position]; });
+  const parts = partsByItem.filter((part): part is string => part !== undefined);
+  const fullyIncludedItems = partsByItem.filter((part, index) => part === `### ${items[index]!.label}\n${items[index]!.body}`).length;
+  const text = parts.join('\n\n');
+  const totalChars = items.map(item => `### ${item.label}\n${item.body}`).join('\n\n').length;
+  return { partsByItem, budget: { text, itemCount: items.length, shownChars: text.length, totalChars,
+    truncated: text.length < totalChars, fullyIncludedItems, truncatedItems: parts.length - fullyIncludedItems, omittedItems: items.length - parts.length } };
 }
 
 export function budgetReviewerContext(
@@ -1174,12 +1196,55 @@ export const NO_VERDICT_LINE_REASON = 'no-verdict-line';
  *   ⛔ 계약: `reviewed:false` 일 때 `verdict` 는 «의미 없는 자리값»(`pass`)이다 — catch·미주입 경로와 같다.
  *      소비처는 `reviewed` 를 «먼저» 본다(`renderReview`·`self-review-cli`·`review-adapter`·orchestrator).
  */
+function fullyDeliveredDiffPaths(original: string, delivered: string): string[] {
+  const sent = splitDiffByFile(delivered);
+  return splitDiffByFile(original).flatMap(chunk => sent.includes(chunk)
+    ? (['a', 'b'] as const).flatMap(side => {
+      const path = reviewerContextDiffPath(chunk, side);
+      return path ? [path] : [];
+    }) : []);
+}
+
+function fullyDeliveredSourcePaths(diff: string, prompt: string, items: readonly ReviewerContextItem[], paths: readonly string[]): string[] {
+  return paths.filter(path => items.some(item => !item.image && contextMatchesDiffPath(item.label, new Set([path]))
+    && prompt.includes(`### ${item.label}\n${item.body}`))
+    || splitDiffByFile(diff).some(chunk => /^new file mode /m.test(chunk)
+      && reviewerContextDiffPath(chunk, 'b') === path && prompt.includes(chunk)));
+}
+
 function reviewedResultFromRaw(
   raw: string,
   runId: string | undefined,
   round?: number,
   pass?: { index: number; of: number },
+  fullyDeliveredPaths: readonly string[] = [],
+  allDiffPaths: readonly string[] = fullyDeliveredPaths,
+  fullyDeliveredSources: readonly string[] = [],
 ): ReviewResult {
+  const missingClaim = /\b(?:not|never)\s+(?:been\s+)?(?:provided|supplied|included|shown|available)\b|제공되지\s*않|제공되지\s*않아|제공되지\s*않았|제공되지\s*않은/i;
+  const contradicted = fullyDeliveredPaths.find(path => raw.split(/[\r\n;,]+/).some(clause => {
+    if (!missingClaim.test(clause)) return false;
+    const cited: readonly string[] = clause.match(/(?:[\w.-]+\/)+[\w.-]+/g) ?? [];
+    const name = path.split('/').pop()!;
+    const hasPath = cited.includes(path);
+    if (!hasPath && allDiffPaths.filter(candidate => candidate.split('/').pop() === name).length !== 1) return false;
+    const token = hasPath ? path : name;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = new RegExp(`(?:^|[^\\w./-])(${escaped})(?![\\w./-])`).exec(clause);
+    if (!match) return false;
+    const end = match.index + match[0].length;
+    const after = clause.slice(end).replace(/^[`'"\s]+/, '');
+    if (/^(?:(?:full\s+)?(?:source|code)\b|(?:의\s*)?(?:전체\s*)?(?:소스|코드)(?:이|가|은|는)?(?:\s|$))/i.test(after) && !fullyDeliveredSources.includes(path)) return false;
+    const before = clause.slice(0, end - token.length);
+    return /^(?:(?:file|source|implementation)\s+)?(?:(?:is|was|were|has|had)\s+)?(?:not|never)\s+(?:been\s+)?(?:provided|supplied|included|shown|available)\b/i.test(after)
+      || /^(?:의\s*)?(?:(?:파일|구현|소스|코드)(?:이|가|은|는)?\s*)?(?:(?:이|가|은|는)\s*)?제공되지\s*않/.test(after)
+      || /\b(?:not|never)\s+(?:been\s+)?(?:provided|supplied|included|shown|available)\s*[:\-]\s*[`'"]?$/i.test(before);
+  }));
+  if (contradicted && VERDICT_LINE.test(raw)) {
+    const failureReason = `review claims fully delivered diff file not provided: ${contradicted}; retry review with the diff`;
+    try { debug.log('review.verdict', 'contradicted-missing-file', { path: contradicted, ...(runId !== undefined ? { runId } : {}) }); } catch { /* Observation must not prevent the review. */ }
+    return { verdict: 'pass', mustFix: [], shouldFix: [], reviewed: false, failureReason };
+  }
   if (VERDICT_LINE.test(raw)) {
     const parsed = parseReviewResult(raw, round);
     const result = { ...parsed, reviewed: true };
@@ -1273,19 +1338,24 @@ export async function reviewPullRequest(
     const plan = planReviewChunks(input.prDiff);
     const chunked = plan.passes.length > 1;
     const contextItems = input.reviewerContext ?? [];
+    const singlePaths = new Set(splitDiffByFile(input.prDiff).flatMap(chunk => (['a', 'b'] as const).flatMap(side => {
+      const path = reviewerContextDiffPath(chunk, side);
+      return path ? [path] : [];
+    })));
     const passPaths = chunked ? plan.passes.map((pass) => new Set(
-      splitDiffByFile(pass).flatMap((chunk) => {
+      splitDiffByFile(pass).flatMap((chunk) => (['a', 'b'] as const).flatMap(side => {
         // self-review-cli.ts runSelfReviewCliCommand → deps.reviewPullRequest(reviewInput, llmReview) → this pass.
-        const path = reviewerContextDiffPath(chunk);
+        const path = reviewerContextDiffPath(chunk, side);
         return path === undefined ? [] : [path];
-      }),
+      })),
     )) : [];
     const matchedLabels = new Set(passPaths.flatMap((paths) => [...paths]));
     const passContext = chunked && contextItems.length ? passPaths.map((paths, passIndex) => {
-      const indices = contextItems.flatMap((item, index) =>
-        item.image ? (passIndex === 0 ? [index] : [])
-          : !matchedLabels.has(item.label) || paths.has(item.label) ? [index] : []);
-      const { budget, partsByItem } = budgetReviewerContextWithParts(indices.map((index) => contextItems[index]!), REVIEWER_CONTEXT_MAX_CHARS);
+      const indices = contextItems.flatMap((item, index) => {
+        return item.image ? (passIndex === 0 ? [index] : [])
+          : !contextMatchesDiffPath(item.label, matchedLabels) || contextMatchesDiffPath(item.label, paths) ? [index] : [];
+      });
+      const { budget, partsByItem } = budgetContextWithDiffFiles(indices.map((index) => contextItems[index]!), singlePaths);
       return { indices, budget, partsByItem };
     }) : [];
     const chunkContextBudget = passContext.length ? (() => {
@@ -1317,7 +1387,7 @@ export async function reviewPullRequest(
         fullyIncludedItems, truncatedItems, omittedItems,
       };
     })() : undefined;
-    const singleContextBudget = !chunked && contextItems.length ? budgetReviewerContext(contextItems) : undefined;
+    const singleContextBudget = !chunked && contextItems.length ? budgetContextWithDiffFiles(contextItems, singlePaths).budget : undefined;
     const reviewerContextBudget = chunkContextBudget ?? singleContextBudget;
     if (reviewerContextBudget) {
       try {
@@ -1397,7 +1467,7 @@ export async function reviewPullRequest(
         const passImages = reviewImages.length > 0 && index === 0 ? reviewImages : undefined;
         const passRaw = await llmReview(passPrompt, passImages);
         logReviewPromptSize(passPrompt, passRaw, { pass: index + 1, chunked: true }, input.reviewContext?.runId);
-        const passResult = reviewedResultFromRaw(passRaw, input.reviewContext?.runId, input.reviewContext?.round, { index, of: plan.passes.length });
+        const passResult = reviewedResultFromRaw(passRaw, input.reviewContext?.runId, input.reviewContext?.round, { index, of: plan.passes.length }, fullyDeliveredDiffPaths(input.prDiff, passDiff), [...singlePaths], fullyDeliveredSourcePaths(passDiff, passPrompt, passInput.reviewerContext ?? [], [...singlePaths]));
         passResults.push(passResult);
       }
       const folded = foldReviewResults(passResults);
@@ -1431,7 +1501,7 @@ export async function reviewPullRequest(
     const prompt = buildReviewPrompt(input, diffBudget, referencedContext.text, singleContextBudget);
     const raw = await llmReview(prompt, reviewImages.length > 0 ? reviewImages : undefined);
     logReviewPromptSize(prompt, raw, { pass: 1, chunked: false }, input.reviewContext?.runId);
-    const result = reviewedResultFromRaw(raw, input.reviewContext?.runId, input.reviewContext?.round);
+    const result = reviewedResultFromRaw(raw, input.reviewContext?.runId, input.reviewContext?.round, undefined, fullyDeliveredDiffPaths(input.prDiff, diffBudget.text), [...singlePaths], fullyDeliveredSourcePaths(diffBudget.text, prompt, contextItems, [...singlePaths]));
     observeReauthorClassification(input, result);
     return {
       ...result,

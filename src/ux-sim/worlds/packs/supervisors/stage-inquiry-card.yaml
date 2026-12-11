@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: STAGE-INQUIRY-CARD, module: src/ux-sim/sim-world/supervisors/stage-inquiry-card.ts }

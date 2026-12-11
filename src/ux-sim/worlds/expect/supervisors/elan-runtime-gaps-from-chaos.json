@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-RUNTIME-GAPS-FROM-CHAOS": {
+      "expect": "green",
+      "reason": "A same-size lesson correction changes the chaos drill memory fingerprint; a missing file and an unchanged file remain distinct and stable.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

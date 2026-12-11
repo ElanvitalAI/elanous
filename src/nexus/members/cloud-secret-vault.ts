@@ -1,11 +1,41 @@
 /** Member-owned cloud credentials. This service receives a principal from a trusted
  * server caller; the authentication route and live cloud binding are later slices. */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { Database } from 'bun:sqlite';
 import type { SecretBackend } from '../config/secrets/types.js';
 import type { MemberStore, MemberPlanEntitlements } from './member-store.js';
+import type { MemberDeviceStore } from './member-devices.js';
+import { encryptMemberBackup, type BackupSenderKeyPair, type EncryptedMemberBackup } from './cloud-backup-e2e.js';
+
+/** Client-side only. The key resolver must supply public keys bound to the device ledger's SHA-256 fingerprints. */
+export async function encryptApprovedDeviceBackup(input: {
+  readonly memberId: string;
+  readonly devices: Pick<MemberDeviceStore, 'list'>;
+  readonly publicKeyForDevice: (deviceId: string) => Uint8Array | undefined;
+  readonly plaintext: Uint8Array;
+  readonly recoveryPublicKey: Uint8Array;
+  readonly sender: BackupSenderKeyPair;
+  readonly id?: string;
+  readonly generation?: number;
+}): Promise<EncryptedMemberBackup> {
+  if (!input.memberId) throw new Error('BACKUP_DEVICE_DENIED');
+  const selected = input.devices.list(input.memberId).filter(device => device.status === 'approved');
+  const keys = selected.map(device => {
+    const key = input.publicKeyForDevice(device.deviceId);
+    if (device.memberId !== input.memberId || !(key instanceof Uint8Array)
+      || createHash('sha256').update(key).digest('hex') !== device.pubkeyFpr) throw new Error('BACKUP_DEVICE_DENIED');
+    return new Uint8Array(key);
+  });
+  const envelope = await encryptMemberBackup(input.plaintext, input.recoveryPublicKey, input.sender,
+    { id: input.id, generation: input.generation, recipients: keys });
+  const current = input.devices.list(input.memberId).filter(device => device.status === 'approved');
+  if (current.length !== selected.length || current.some((device, index) =>
+    device.memberId !== input.memberId || device.deviceId !== selected[index]?.deviceId
+      || device.pubkeyFpr !== selected[index]?.pubkeyFpr)) throw new Error('BACKUP_DEVICE_CHANGED');
+  return envelope;
+}
 
 export interface TrustedVaultPrincipal {
   readonly memberId: string;
@@ -89,7 +119,7 @@ export function createCloudSecretVault(options: CloudSecretVaultOptions) {
   mkdirSync(dirname(options.dbPath), { recursive: true, mode: 0o700 });
   const db = new Database(options.dbPath, { create: true });
   chmodSync(options.dbPath, 0o600);
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+  db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
   db.exec(`CREATE TABLE IF NOT EXISTS vault_secrets (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, provider TEXT NOT NULL, purposes TEXT NOT NULL,
     generation INTEGER NOT NULL, pending_generation INTEGER, state TEXT NOT NULL,
@@ -333,6 +363,7 @@ export function createCloudSecretVault(options: CloudSecretVaultOptions) {
       deny('ROTATE_FAILED');
     }
     await reconcile();
+    principal(p);
     return metadata(row(secretId)!);
   }
 

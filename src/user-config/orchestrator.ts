@@ -2,8 +2,6 @@ import { isAbsolute } from 'node:path';
 
 export type OrchestratorSeat = 'OP' | 'TC' | 'MK' | 'UX';
 export interface OrchestratorLoopConfig {
-  /** ORCH1 graph mode — shadow writes observations only; live appends delegations (default shadow). */
-  mode: 'off' | 'shadow' | 'live';
   seatTrees: Partial<Record<OrchestratorSeat, string[]>>;
   seatCaps: Record<OrchestratorSeat, number>;
   /** Max new delegations per tick; absent means no limit. */
@@ -12,10 +10,6 @@ export interface OrchestratorLoopConfig {
   dispatch: { podTarget: number; localLane: number };
   /** Per-seat release gate; absent seats retain the spawn-budget default. */
   releaseGate?: Partial<Record<OrchestratorSeat, number>>;
-  trafficMode: 'shadow' | 'live';
-  idleRequest?: 'off' | 'shadow' | 'live';
-  /** FINISH-RATE — the queue tick reads finish metrics before launching; shadow logs the hold only, on holds (default shadow). */
-  finishGate?: 'off' | 'shadow' | 'on';
   /** ORCH-TA-HAND — the delegate node hands its picked cell to TASK-AGENT (`handTask`). Absent = off · shadow = card only ·
    *  live = launch (only when the tick mode is live too; a live hand skips the seat journal so the cell launches once). */
   handToTaskAgent?: 'off' | 'shadow' | 'live';
@@ -27,9 +21,11 @@ export interface OrchestratorLoopConfig {
 }
 
 export const ORCHESTRATOR_DEFAULTS: OrchestratorLoopConfig = {
-  mode: 'shadow', seatTrees: {}, seatCaps: { TC: 8, UX: 6, MK: 6, OP: 4 }, dispatch: { podTarget: 18, localLane: 1 }, trafficMode: 'shadow', idleRequest: 'shadow', finishGate: 'shadow',
+  seatTrees: {}, seatCaps: { TC: 8, UX: 6, MK: 6, OP: 4 }, dispatch: { podTarget: 18, localLane: 1 },
 };
 
+/** NO-SHADOW-CLEANUP (대표 12-06): the retired keys `mode` · `trafficMode` · `idleRequest` · `finishGate` are ignored when an
+ *  older config.json still carries them — they are not read, not echoed back, and never fail the parse. */
 export function parseOrchestratorLoopConfig(raw: unknown): OrchestratorLoopConfig {
   const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const rawTrees = value.seatTrees && typeof value.seatTrees === 'object' && !Array.isArray(value.seatTrees)
@@ -48,7 +44,6 @@ export function parseOrchestratorLoopConfig(raw: unknown): OrchestratorLoopConfi
     const gate = rawGate[seat];
     if (typeof gate === 'number' && Number.isSafeInteger(gate) && gate >= 0) releaseGate[seat] = gate;
   }
-  const mode = value.mode === 'off' || value.mode === 'live' ? value.mode : 'shadow';
   const maxDelegatePerTick = value.maxDelegatePerTick;
   const rawDispatch = value.dispatch && typeof value.dispatch === 'object' && !Array.isArray(value.dispatch)
     ? value.dispatch as Record<string, unknown> : {};
@@ -57,12 +52,9 @@ export function parseOrchestratorLoopConfig(raw: unknown): OrchestratorLoopConfi
     const setting = rawDispatch[field];
     if (typeof setting === 'number' && Number.isSafeInteger(setting) && setting >= 0) dispatch[field] = setting;
   }
-  return { mode, seatTrees, seatCaps, dispatch,
+  return { seatTrees, seatCaps, dispatch,
     ...(typeof maxDelegatePerTick === 'number' && Number.isSafeInteger(maxDelegatePerTick) && maxDelegatePerTick >= 0 ? { maxDelegatePerTick } : {}),
     ...(Object.keys(releaseGate).length ? { releaseGate } : {}),
-    trafficMode: value.trafficMode === 'live' ? 'live' : 'shadow',
-    idleRequest: value.idleRequest === 'off' || value.idleRequest === 'live' ? value.idleRequest : 'shadow',
-    finishGate: value.finishGate === 'off' || value.finishGate === 'on' ? value.finishGate : 'shadow',
     ...(value.handToTaskAgent === 'shadow' || value.handToTaskAgent === 'live' ? { handToTaskAgent: value.handToTaskAgent } : {}),
     ...(typeof value.handToTaskAgentCell === 'string' && value.handToTaskAgentCell.trim() ? { handToTaskAgentCell: value.handToTaskAgentCell.trim() } : {}),
     ...(value.degradationSignal === 'off' || value.degradationSignal === 'shadow' || value.degradationSignal === 'live' ? { degradationSignal: value.degradationSignal } : {}) };

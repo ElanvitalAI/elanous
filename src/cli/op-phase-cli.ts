@@ -89,7 +89,7 @@ export function registerPhaseCommands(program: Command): void {
           out.push(`${knob.padEnd(25)} ${Object.keys(policy.phases).map(p => String(tbl[p] ?? '·').padEnd(13)).join('')}${String(base ?? '?').padEnd(6)} ${String(base === undefined ? '?' : k.knobValue(sub, active, knob, base)).padEnd(6)} ${obs?.knobs[knob]?.actual ?? '?'}`);
         }
         out.push(`observed: ${obs ? `${obs.at} · ${obs.ok ? '수렴' : '다름'}${obs.dissent ? ` · 반대 의견 «${obs.dissent}»` : ''}` : '없음'}`);
-        out.push(`capacity: ${cap ? `${cap.at} · ${Object.entries(cap.fields).map(([f, v]) => `${f}=${v ?? '?'}`).join(' ')}` : '없음'}`);
+        out.push(`capacity: ${cap ? `${cap.at} · ${Object.entries(cap.fields).map(([f, v]) => `${f}=${v ?? '?'}`).join(' ')}${cap.why.startsWith('stale capacity source:') ? ` · ${cap.why}` : ''}` : '없음'}`);
         for (const p of props) if (p.type === 'proposal') out.push(`제안 ${p.at.slice(5, 16)} ${JSON.stringify(p.knobs)} «${p.why.slice(0, 80)}»`);
         for (const c of cals) if (c.type === 'calibration') out.push(`보정 ${c.id} ${JSON.stringify(c.diff?.[sub.actor] ?? {})}`);
         console.log(out.join('\n'));

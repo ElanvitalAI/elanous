@@ -70,19 +70,29 @@ symptoms:
 # guardian-no-acts: acts over the last N brain turns at most this many → no-acts
 no_acts: { turns: 48, acts_max: 2 }
 # HQ overload: load/cpu at or over load_per_cpu → rank the causes (value / min · at least 1 to count) and order the top `top` owners.
-# measure cpu = cores of the processes whose command matches `match` (first cause in this order wins a process · ps pcpu / 100);
-# measure worktrees = worktree dirs per seat under <HQ root>/worktrees.seats/<seat>/worktrees.sub ({subject} = the seat with the most).
+# measure cpu = cores of the processes whose command matches `match` (first cause in this order wins a process · ps pcpu / 100) · with
+#   `ancestor`, only processes under an ancestor whose command matches it ({count} = how many);
+# measure worktrees = worktree dirs per seat under <HQ root>/worktrees.seats/<seat>/worktrees.sub ({subject} = the seat with the most);
+# measure tui-evidence = cores of hand TUI sessions (els ls --local · `kinds`) with stall evidence only — stalled screen · turn over and
+#   silent ≥ stall_min · a second session of one seat ({subject} = SEAT(pid why)). A TUI alive and working is never a cause, whatever its
+#   CPU (OP-ORDER-HAND-TUI-FALSE-STALE: 12-11 the order «손 TUI N코어» went out every 30 min while HAND-02/04/05/06 worked and the real load
+#   was the remote hands' ssh door — every `bin/elanous.mjs` CLI call matched the old hand-tuis regex).
+# `cell` = the cell that already owns the cause: open (not green) → the order is held, not reissued.
 # No cause over its min → no_cause (the guardian reads its own diagnosis) — still no promotion.
 hq_overload:
   load_per_cpu: 1.6
   top: 3
   worktrees: { seats: seats, sub: .claude/wt }   # under the HQ root (ELANOUS_HQ_ROOT · default the home HQ)
-  no_cause: { owner: GUARDIAN, order: "본부 과부하 · 원인 미관측 — 부하 원인 상위 3 관측(파일 감시 · worktree · 시험·게이트 · 손 TUI) 뒤 주인 문 · 승격 아님" }
+  no_cause: { owner: GUARDIAN, order: "본부 과부하 · 원인 미관측 — 부하 원인 상위 3 관측(원격 손 ssh 문 · 파일 감시 · worktree · 시험·게이트 · 멈춘 손 TUI) 뒤 주인 문 · 승격 아님" }
+  # reissue guard: the same cause to the same owner inside cooldown_min is held · a threaded reply to an order matching decline_match
+  # («정리 안 함 · 근거») holds that cause for decline_hold_min · held orders are recorded on the tick row, never sent
+  reissue: { cooldown_min: 120, decline_hold_min: 720, decline_match: "(정리 안 함|정리하지 않|재발행 안 함|재발행 금지|조치 안 함|원인 아님|살아서 일하는|not stale|no action)" }
   causes:
+    ssh-fallback: { measure: cpu, ancestor: '^sshd(-session)?\b', match: '(^|/)(bun|node|eln|elanous)( |$)|elanous\.mjs', min: 1.0, owner: TC, cell: HQ-REMOTE-HANDS-403-SSH-FALLBACK, order: "원격 손 ssh 문 우회 {value}코어(bun {count}개 · sshd-session 자식) — 넥서스 원격 문(403) 수리가 주범 · 칸 {cell} · 손 TUI 정리 아님 · 승격 아님" }
     worktrees:   { measure: worktrees, min: 40, owner: "{subject}", order: "worktree 정리 — {subject} 자리 .claude/wt {value}개 · 착지·닫힌 가지부터 제거(eln git worktree remove) · 승격 아님" }
     tests-gates: { measure: cpu, match: "(bun test|bun run test|tsc( |$)|tsgo|self gate|pregate|vitest|jest)", min: 1.0, owner: GATE-DESK, order: "본부 시험·게이트 {value}코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님" }
     file-watch:  { measure: cpu, match: "(fswatch|watchman|chokidar|fsevents|file-?watch|--watch( |$))", min: 1.0, owner: RUN-DOCTOR, order: "파일 감시 데몬 {value}코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님" }
-    hand-tuis:   { measure: cpu, match: '(^|/)(eln|elanous|codex|claude|agy|grok)(\.mjs)?( |$)', min: 2.0, owner: RUN-DOCTOR, order: "손 TUI {value}코어 — 멈춘·중복 손 세션 정리(정확한 PID · 턴 끝난 뒤 /exit) · 승격 아님" }
+    hand-tuis:   { measure: tui-evidence, kinds: [codex, claude, agy, grok, eln], stall_min: 20, min: 2.0, owner: RUN-DOCTOR, order: "손 TUI {value}코어 — 멈춤 증거 세션만 정리: {subject} (정확한 PID · 턴 끝난 뒤 /exit) · 일하는 세션 제외 · 승격 아님" }
 # KPI stage owners for kpi-below-target (the pipeline stage → its A · liaison-map R&R)
 stage_owners: { review: REVIEW-LOOP, pregate: GATE-DESK, land: TRAIN-MANAGER, supply: DSP, release: RELEASE-ROCKET }
 # ── revival chain (direction 12-09 09:5x «the nexus only has to keep OP alive; OP then revives COS and the guardian itself») ──

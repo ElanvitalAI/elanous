@@ -3,7 +3,7 @@ import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './design-project-link.js';
 
 test('desktop/design-project-link scenarios exercise exported entry points', async () => {
-  expect(simWorldScenarios).toHaveLength(4);
+  expect(simWorldScenarios).toHaveLength(5);
   for (const scenario of simWorldScenarios) {
     const events: unknown[] = [];
     const recorder = { event(name: string, data: unknown) { events.push({ name, data }); } } as SimWorldScenarioContext['recorder'];

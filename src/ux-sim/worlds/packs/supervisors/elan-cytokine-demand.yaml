@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-CYTOKINE-DEMAND
+    module: src/ux-sim/sim-world/supervisors/elan-cytokine-demand.ts

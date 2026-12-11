@@ -41,7 +41,8 @@ export function registerPulseCommands(program: Command): void {
     const { MsgStore, defaultMsgStorePath } = await import('../msg/msg-store.js');
     const store = new MsgStore(defaultMsgStorePath());
     let mails;
-    try { mails = store.listCreatedBetween(new Date(Date.parse(o.window) - 60_000).toISOString(), new Date(now.getTime() + 1000).toISOString()); } finally { store.close(); }
+    const windowTime = o.window.startsWith('SYN-') ? o.window.slice('SYN-'.length) : o.window;
+    try { mails = store.listCreatedBetween(new Date(Date.parse(windowTime) - 60_000).toISOString(), new Date(now.getTime() + 1000).toISOString()); } finally { store.close(); }
     const r = verifyBeats({ ledger: p.ledger, window: o.window, mails, now });
     console.log(r.ok ? `pulse ${o.window}: beats ${r.beats.map(b => `#${b.id}→${b.to}`).join(' ')} — goal met` : `pulse ${o.window}: no beat mail with [pulse ${o.window}] yet`);
     process.exitCode = r.ok ? 0 : 3;

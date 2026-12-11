@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/M4-RESERVED-PLACEMENT-HOLD": {
+      "expect": "green",
+      "reason": "A cloud hold activated inside PodPoolScheduler placement observation refuses admission with a reason and releases inflight capacity.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

@@ -180,4 +180,48 @@ describe('withDeclaredOrgans (review-loop path)', () => {
     expect(obs.facts).toEqual(['body', '엘란 기관 capsule-scale 못 함 — 캡슐 12 돌았고 서명 0 — door-failed/exit-2: delta-diff-unavailable ×1']);
     expect(state.acted).toEqual({});
   });
+
+  test('graph organ choices propagate into runListedElan brain table and prevent missing-organ naming', async () => {
+    const w = world();
+    const prompts: string[] = [];
+    const deps: ElanOrganDeps = {
+      ...w.deps,
+      brain: () => ({
+        async complete(_sys, user) {
+          prompts.push(user);
+          return {
+            model: 'fake',
+            text: JSON.stringify({ picks: [{ action: 'yellow-green-judge', target: 'CELL-1', why: 'sign' }], missing: [] }),
+          };
+        },
+      }),
+    };
+    const spec: ElanResidentSpec = {
+      ...SPEC,
+      contract: {
+        ...SPEC.contract!,
+        organs: { greens_per_hour: ['yellow-green-judge', 'capsule-scale'], judge_capsule_success_ratio: ['capsule-scale'] },
+        graphOrgans: { ...SPEC.contract!.graphOrgans!, 'yellow-green-judge': { graph: 'judge-butler', file: 'organs/yellow-green-judge.json' } },
+      },
+    };
+    const writeYgj = (t: Date) => {
+      mkdirSync(join(w.home, 'organs'), { recursive: true });
+      writeFileSync(join(w.home, 'organs', 'yellow-green-judge.json'), JSON.stringify({
+        at: t.toISOString(),
+        graph: 'yellow-green.judge',
+        acted: [],
+        declined: 'REVIEW-LOOP review_waiting=17',
+        choices: [{ action: 'yellow-green-judge', target: 'CELL-1', why: '완료 조건 충족 노랑 칸 초록 서명' }],
+      }));
+    };
+    tickFiles(w.home, T0, 0, 0.9);
+    writeYgj(T0);
+    await runListedElan({ agentId: 'judge-butler', address: 'JUDGE-BUTLER', supervisor: 'OP', stateRoot: w.root, home: w.home, now: T0, spec, kpis: KPIS, actions: ['yellow-green-judge'], ran: [], maxAgeMin: 60, deps });
+    tickFiles(w.home, at(35), 0, 0.9);
+    writeYgj(at(35));
+    const res = await runListedElan({ agentId: 'judge-butler', address: 'JUDGE-BUTLER', supervisor: 'OP', stateRoot: w.root, home: w.home, now: at(35), spec, kpis: KPIS, actions: ['yellow-green-judge'], ran: [], maxAgeMin: 60, deps });
+    expect(prompts.length).toBe(1);
+    expect(prompts[0]).toContain('- yellow-green-judge CELL-1 — 완료 조건 충족 노랑 칸 초록 서명');
+    expect(res?.picks).toEqual(['yellow-green-judge CELL-1']);
+  });
 });

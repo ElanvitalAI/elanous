@@ -68,7 +68,7 @@ test('runFleetBatch: the body params ride the spawn · a refused goal never spaw
     kind: 'child-harness', fleet, host: HOST, policy: POLICY, params: { repo: '/r' }, bodyKinds: KINDS });
   expect(out.envelopes.map((e) => e.state)).toEqual(['done', 'done', 'refused']);
   expect(out.envelopes[2]!.summary).toContain('unknown completion poem');
-  expect(seen).toEqual([{ goal: 'brief', repo: '/r', deliverable: 'document' }, { goal: 'fix', repo: '/r' }]);
+  expect(seen).toEqual([{ goal: 'brief', repo: '/r', deliverable: 'document', goalId: 'doc' }, { goal: 'fix', repo: '/r', goalId: 'code' }]);
   const dry = await runFleetBatch({ goals: [{ goal: 'brief', completion: 'content' }, { goal: 'x', deliverable: 'hologram' }], kind: 'child-harness', fleet, host: HOST, policy: POLICY, bodyKinds: KINDS, dryRun: true });
   expect(dry.envelopes.map((e) => e.state)).toEqual(['planned', 'refused']);
   expect(dry.envelopes[0]!.summary).toContain('document body · completion content');

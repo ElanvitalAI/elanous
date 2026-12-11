@@ -6,9 +6,10 @@ import { buildUserConfig, saveUserConfig } from '../src/user-config.js';
 
 const root = mkdtempSync(join(tmpdir(), 'user-config-seat-loop-'));
 const path = join(root, 'config.json');
-const base = { mode: 'shadow' as const, seats: ['MK'], podPool: 'pool-msb1@msb1:8', questions: 'shadow' as const };
-// ORCH2 (#23660) parses the orchestrator loop block with defaults even when it is absent · ORCH1 adds mode (default shadow).
-const orchestrator = { mode: 'shadow' as const, seatCaps: { MK: 6, OP: 4, TC: 8, UX: 6 }, seatTrees: {}, trafficMode: 'shadow' as const, idleRequest: 'shadow' as const, finishGate: 'shadow' as const, dispatch: { podTarget: 18, localLane: 1 } };
+// NO-SHADOW-CLEANUP (대표 12-06): `loops.seat.mode` / `questions` are retired — parsed away, never written back.
+const base = { seats: ['MK'], podPool: 'pool-msb1@msb1:8' };
+// ORCH2 (#23660) parses the orchestrator loop block with defaults even when it is absent (its mode keys are retired).
+const orchestrator = { seatCaps: { MK: 6, OP: 4, TC: 8, UX: 6 }, seatTrees: {}, dispatch: { podTarget: 18, localLane: 1 } };
 const ownership = { owners: {}, defaultOwner: 'OP' as const };
 function parse(loops: unknown) {
   writeFileSync(path, JSON.stringify({ loops }));
@@ -17,19 +18,19 @@ function parse(loops: unknown) {
 afterEach(() => rmSync(path, { force: true }));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-test('absent file and absent seat default to shadow alongside steward', () => {
+test('absent file and absent seat parse to the seat defaults alongside steward', () => {
   expect(buildUserConfig(path).loops).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow' }, persona: { enabled: false }, seat: base });
   expect(parse(undefined)).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow' }, persona: { enabled: false }, seat: base });
   expect(parse({})).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow' }, persona: { enabled: false }, seat: base });
 });
 
-test('seat accepts the four explicit modes', () => {
+test('a retired seat mode or questions key is ignored, never an error', () => {
   for (const mode of ['off', 'shadow', 'on', 'live-safe'] as const) {
-    expect(parse({ seat: { mode } })?.seat).toEqual({ ...base, mode });
+    expect(parse({ seat: { mode, questions: 'on' } })?.seat).toEqual(base);
   }
 });
 
-test('invalid seat mode or shape cannot arm live-safe execution', () => {
+test('an invalid seat shape parses to the defaults', () => {
   for (const seat of [{ mode: 'act' }, { mode: 'ON' }, { mode: true }, { mode: null }, {}, null, [], 'on']) {
     expect(parse({ seat })?.seat).toEqual(base);
   }
@@ -40,9 +41,9 @@ test('seat parsing preserves steward normalization independently', () => {
   const steward = { mode: 'live', linearTeam: ' team ', roles: { OP: { maxConcurrent: 2 } }, budget: 3, tracks: { OP: ' Operations ' }, alertAfterFailures: 4 };
   const expected = { mode: 'live', linearTeam: 'team', roles: { OP: { maxConcurrent: 2 } }, budget: 3, tracks: { OP: 'Operations' }, alertAfterFailures: 4 } as const;
   expect(parse({ steward })?.steward).toEqual(expected);
-  expect(parse({ steward, seat: { mode: 'shadow' } })).toEqual({ ...ownership, orchestrator, steward: expected, persona: { enabled: false }, seat: { ...base, mode: 'shadow' } });
+  expect(parse({ steward, seat: { mode: 'shadow' } })).toEqual({ ...ownership, orchestrator, steward: expected, persona: { enabled: false }, seat: base });
   expect(parse({ steward, seat: { mode: 'invalid' } })).toEqual({ ...ownership, orchestrator, steward: expected, persona: { enabled: false }, seat: base });
-  expect(parse({ seat: { mode: 'on' }, steward: null })).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow' }, persona: { enabled: false }, seat: { ...base, mode: 'on' } });
+  expect(parse({ seat: { mode: 'on' }, steward: null })).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow' }, persona: { enabled: false }, seat: base });
 });
 
 test('steward mode accepts only off, shadow, live and defaults invalid values to shadow', () => {
@@ -63,11 +64,11 @@ test('seat fields persist through save while steward and unknown loop keys survi
     futureLoop: { enabled: true }, seat: { mode: 'shadow', unused: 'drop' },
   } }));
   const cfg = buildUserConfig(path);
-  cfg.loops!.seat = { mode: 'on', seats: ['TC'], podPool: 'pool-x', reportPr: 12 };
+  cfg.loops!.seat = { seats: ['TC'], podPool: 'pool-x', reportPr: 12 };
   saveUserConfig(cfg, path);
   const saved = JSON.parse(readFileSync(path, 'utf8')).loops;
   expect(saved).toEqual({ steward: { mode: 'shadow', linearTeam: ' team ', futureSteward: 'keep' }, futureLoop: { enabled: true }, seat: cfg.loops!.seat });
-  expect(buildUserConfig(path).loops).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow', linearTeam: 'team' }, persona: { enabled: false }, seat: { ...cfg.loops!.seat, questions: 'shadow' } });
+  expect(buildUserConfig(path).loops).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow', linearTeam: 'team' }, persona: { enabled: false }, seat: cfg.loops!.seat });
   const typed = buildUserConfig(path);
   typed.loops!.steward!.mode = 'off';
   saveUserConfig(typed, path);
@@ -81,7 +82,7 @@ test('partial config save without cfg.loops preserves raw steward and unknown lo
   cfg.loops = undefined;
   saveUserConfig(cfg, path);
   expect(JSON.parse(readFileSync(path, 'utf8')).loops).toEqual(loops);
-  expect(buildUserConfig(path).loops).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow', linearTeam: 'team' }, persona: { enabled: false }, seat: { ...base, mode: 'shadow' } });
+  expect(buildUserConfig(path).loops).toEqual({ ...ownership, orchestrator, steward: { mode: 'shadow', linearTeam: 'team' }, persona: { enabled: false }, seat: base });
 });
 
 test('saving typed steward mode preserves unrelated steward and loop keys', () => {
@@ -101,6 +102,6 @@ test('saving typed steward mode preserves unrelated steward and loop keys', () =
 
 test('invalid seat parameters cannot enable new seats, and valid values normalize', () => {
   expect(parse({ seat: { mode: 'on', seats: ['TC', 'UX'], podPool: ' custom ', reportPr: 16815 } })?.seat)
-    .toEqual({ mode: 'on', seats: ['TC', 'UX'], podPool: 'custom', reportPr: 16815, questions: 'shadow' });
+    .toEqual({ seats: ['TC', 'UX'], podPool: 'custom', reportPr: 16815 });
   expect(parse({ seat: { mode: 'ON', seats: ['bad'], podPool: '', reportPr: -1 } })?.seat).toEqual(base);
 });

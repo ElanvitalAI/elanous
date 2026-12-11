@@ -1,7 +1,8 @@
 // SIMKIT-DESIGN-AB-VERDICT-3 — Processed metric events reach the A/B verdict.
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { parse as parseYaml } from 'yaml';
 import { runSimKitAb } from '../../simkit/ab.js';
 import {
   contrastRatio,
@@ -14,6 +15,48 @@ import {
 import { loadSimKitPolicy } from '../../simkit/policy.js';
 import { readSceneMetrics, SIMKIT_METRIC_EVENT, type SimKitReceipt } from '../../simkit/receipt.js';
 import type { SimWorldScenario } from '../types.js';
+
+/** Report missing scene registrations without treating absent evidence as coverage. */
+export function desktopDesignScenes(required: readonly string[], registered: readonly string[]): {
+  readonly status: 'covered' | 'missing';
+  readonly missing: readonly string[];
+  readonly reason: string;
+  readonly nextAction: string;
+} {
+  const known = new Set(registered);
+  const missing = [...new Set(required.filter((scene) => !known.has(scene)))].sort();
+  return missing.length
+    ? { status: 'missing', missing, reason: 'desktop design scenes are not registered', nextAction: 'register the missing scenes' }
+    : { status: 'covered', missing, reason: 'all required desktop design scenes are registered', nextAction: 'run the registered scenes' };
+}
+
+export const JUDGING_POLICY_FILE = resolve(import.meta.dir, '../../../../graphs/policies/judging.yaml');
+
+export interface DesktopPrPolicy {
+  readonly paths: readonly string[];
+  readonly worlds: readonly string[];
+}
+
+/** judging.sim_evidence.desktop_pr — a missing or malformed block binds nothing (paths []). */
+export function loadDesktopPrPolicy(file: string = JUDGING_POLICY_FILE): DesktopPrPolicy {
+  const doc = parseYaml(readFileSync(file, 'utf8')) as { sim_evidence?: { desktop_pr?: { paths?: unknown; worlds?: unknown } } } | null;
+  const block = doc?.sim_evidence?.desktop_pr;
+  const strings = (v: unknown) => (Array.isArray(v) && v.every((s) => typeof s === 'string') ? (v as string[]) : []);
+  return { paths: strings(block?.paths), worlds: strings(block?.worlds) };
+}
+
+/** Scenes a desktop PR binds: registered scenes of the policy worlds whose id carries a changed desktop file's stem as whole tokens. */
+export function desktopPrScenes(files: readonly string[], index: ReadonlyMap<string, string>, policy: DesktopPrPolicy = loadDesktopPrPolicy()): string[] {
+  const stems = [...new Set(files.filter((f) => policy.paths.some((p) => f.startsWith(p))).map((f) => basename(f).split('.')[0]!.toLowerCase()).filter(Boolean))];
+  if (!stems.length) return [];
+  const worlds = new Set(policy.worlds);
+  const out: string[] = [];
+  for (const [scene, world] of index) {
+    const tokens = `-${scene.toLowerCase()}-`;
+    if (worlds.has(world) && stems.some((stem) => tokens.includes(`-${stem}-`))) out.push(scene);
+  }
+  return out.sort();
+}
 
 interface DesignFixture {
   readonly colorPairs: ReadonlyArray<readonly [string, string]>;

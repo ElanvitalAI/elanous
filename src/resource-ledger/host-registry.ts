@@ -89,6 +89,31 @@ export function hostRowOf(actors: readonly Pick<WorldActor, 'id' | 'kind' | 'hos
   };
 }
 
+/** Read explicit placement retirement from the current registry. Missing or unreadable evidence cannot retire a host. */
+export function readRetiredPlacementHosts(stateRoot: string, now: Date): ReadonlySet<string> {
+  try {
+    const rl = require('./resource-ledger.js') as typeof import('./resource-ledger.js');
+    const { foldWorld } = require('./world-registry.js') as typeof import('./world-registry.js');
+    const events = rl.readResourceLedgerShared(rl.resourceLedgerPath(stateRoot));
+    const declarations = events.filter(e => e.event === 'world-actor' && e.actor.mode === 'owner' && (e.actor.kind === 'host' || e.actor.kind === 'vm'));
+    const actors = foldWorld(declarations, now).actors;
+    const retired = new Set<string>();
+    const active = new Set<string>();
+    for (const actor of actors) {
+      if ((actor.kind !== 'host' && actor.kind !== 'vm') || !actor.registered || !actor.host) continue;
+      if (actor.id === hostActorId(actor.kind, actor.host) && actor.declaredState === 'off' && actor.meta.registryState === 'retired') {
+        retired.add(actor.host);
+      } else {
+        active.add(actor.host);
+      }
+    }
+    for (const host of active) retired.delete(host);
+    return retired;
+  } catch {
+    return new Set();
+  }
+}
+
 const sameRow = (a: HostRow | null, b: HostRow): boolean => !!a && a.registered === b.registered && a.state === b.state && a.health === b.health
   && JSON.stringify([...a.tags].sort()) === JSON.stringify([...b.tags].sort()) && JSON.stringify(a.guardian) === JSON.stringify(b.guardian);
 
@@ -171,6 +196,16 @@ export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
   let plan = null as HostWritePlan | null;
   r.recordWorldEventsWith(path, events => {
     plan = planHostWrite(hostRowOf(wr.foldWorld(events, now).actors, w.host), w, schema, now.toISOString());
+    // GUARDIAN-OP-ANSWER-NOT-APPLIED: a non-applied row equal to one written within proposals.dedupe_min appends nothing
+    // (12-11: one standing refusal re-appended ~680×/day and buried the proposals GUARDIAN must answer).
+    const ev = plan.events[0];
+    if ((plan.result === 'proposed' || plan.result === 'refused') && ev?.event === 'world-host-proposal') {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const hp = require('./host-proposals.js') as typeof import('./host-proposals.js');
+      const pol = hp.tryProposalPolicy();
+      const prev = pol ? hp.repeatOf(events, ev, pol.dedupeMin) : null;
+      if (prev) { plan = { ...plan, why: `${plan.why} (folded — same row at ${prev.at})`, events: [] }; return []; }
+    }
     return plan.events;
   });
   if (!plan) throw new Error('host registry: the ledger lock was refused (test-to-production guard?)');
@@ -281,7 +316,7 @@ export interface ReconcileReport {
 }
 
 export interface ReconcileDeps {
-  readonly census?: () => Promise<{ instances: CloudInstance[]; measured: string[]; unavailable: string[] }>;
+  readonly census?: () => Promise<CloudCensus>;
   readonly facts?: () => { active: HostFact[]; retired: HostFact[] };
   readonly write?: (w: HostWrite) => HostWritePlan;
   /** Deliver one escalation · return false when the delivery failed (reported, and the reconcile run fails). */
@@ -295,6 +330,29 @@ export interface ReconcileDeps {
   readonly recentlyProposed?: (host: string, op: string) => boolean;
   /** HOST-CHANGE-RECORD power reconcile over the same census · default: live only when census and write are live too · false = off. */
   readonly power?: import('./host-change.js').PowerReconcileDeps | false;
+}
+
+export interface CloudCensus { instances: CloudInstance[]; measured: string[]; unavailable: string[] }
+
+/** The live read-only census of the reconcile providers (aws ec2 describe-instances · gcloud compute instances list). */
+export async function liveCloudCensus(schema: HostTagSchema): Promise<CloudCensus> {
+  const { cloudHostInventory } = await import('../fleet/cloud-host-inventory.js');
+  const snap = await cloudHostInventory();
+  const want = new Set(schema.reconcile.providers);
+  return {
+    instances: snap.hosts.filter(h => want.has(h.provider)).map(h => ({ provider: h.provider, id: h.id, name: h.name, state: h.state })),
+    measured: snap.providers.filter(p => p.status === 'measured' && want.has(p.provider)).map(p => p.provider),
+    unavailable: snap.providers.filter(p => p.status !== 'measured' && want.has(p.provider)).map(p => p.provider),
+  };
+}
+
+/** The live registry rows (active ⊕ retired) as resource-facts folds them. */
+export function liveRegistryFacts(now: Date): { active: HostFact[]; retired: HostFact[] } {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const rf = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
+  rf.resetResourceFactsCache();
+  const f = rf.resourceFacts({ now });
+  return { active: [...f.hosts], retired: [...(f.retiredHosts ?? [])] };
 }
 
 const DAY_MS = 24 * 3600_000;
@@ -314,23 +372,8 @@ export async function reconcileClouds(deps: ReconcileDeps = {}): Promise<Reconci
   const schema = deps.schema ?? loadHostTagSchema();
   const now = deps.now ?? new Date();
   const by = deps.by ?? 'loop:guardian';
-  const census = deps.census ?? (async () => {
-    const { cloudHostInventory } = await import('../fleet/cloud-host-inventory.js');
-    const snap = await cloudHostInventory();
-    const want = new Set(schema.reconcile.providers);
-    return {
-      instances: snap.hosts.filter(h => want.has(h.provider)).map(h => ({ provider: h.provider, id: h.id, name: h.name, state: h.state })),
-      measured: snap.providers.filter(p => p.status === 'measured' && want.has(p.provider)).map(p => p.provider),
-      unavailable: snap.providers.filter(p => p.status !== 'measured' && want.has(p.provider)).map(p => p.provider),
-    };
-  });
-  const facts = deps.facts ?? (() => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const rf = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
-    rf.resetResourceFactsCache();
-    const f = rf.resourceFacts({ now });
-    return { active: [...f.hosts], retired: [...(f.retiredHosts ?? [])] };
-  });
+  const census = deps.census ?? (() => liveCloudCensus(schema));
+  const facts = deps.facts ?? (() => liveRegistryFacts(now));
   const write = deps.write ?? ((w: HostWrite) => writeHost(w, { now, schema }));
   const recent = deps.recentlyProposed ?? (deps.write ? () => false : liveRecentlyProposed(now));
   const c = await census();

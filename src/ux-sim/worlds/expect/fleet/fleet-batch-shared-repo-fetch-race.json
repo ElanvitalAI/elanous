@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-SHARED-REPO-FETCH-RACE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Concurrent shallow base fetches sharing a bare Git repository are serialized."
+    }
+  }
+}

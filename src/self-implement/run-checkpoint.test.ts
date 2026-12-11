@@ -9,11 +9,36 @@ import {
   bundleSha256,
   checkpointPath,
   readCheckpoint,
+  recordDailyCanaryCheckpoint,
   sha256Hex,
   writeCheckpoint,
 } from './run-checkpoint.js';
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'run-checkpoint-test-'));
+
+test('hint-free daily canary persists completion KPI and routes zero to run doctor', () => {
+  const checkpointDirectory = join(tmpRoot, 'daily-checkpoints');
+  const ledgerDirectory = join(tmpRoot, 'daily-ledger');
+  mkdirSync(ledgerDirectory, { recursive: true });
+  const canaryRunId = 'run-12345678-89ab-4cde-8f01-23456789abcd';
+  writeFileSync(join(ledgerDirectory, `${canaryRunId}.jsonl`), '');
+  const input = {
+    facts: { runId: canaryRunId, goalText: 'daily canary', verdictStatus: 'failed' },
+    window: '2026-12-11', organization: 'test-organization', completed: false,
+    completionRate: 0, owner: 'HAND-29', deadline: '2026-12-11T23:00:00.000Z',
+    checkpointDirectory, ledgerDirectory,
+  };
+  const result = recordDailyCanaryCheckpoint(input);
+  expect(result.doctorStatus).toBe('recorded');
+  expect(readCheckpoint(canaryRunId, checkpointDirectory).roundCards).toContainEqual({
+    kind: 'daily-canary', window: input.window, elanCount: 1, organization: input.organization,
+    organizationCount: 1, hintFree: true, completed: false, completionRate: 0,
+  });
+  expect(recordDailyCanaryCheckpoint(input).doctorStatus).toBe('already-recorded');
+  const entries = readFileSync(join(ledgerDirectory, `${canaryRunId}.jsonl`), 'utf8').trim().split('\n');
+  expect(entries).toHaveLength(1);
+  expect(JSON.parse(entries[0]!).data.symptom).toBe('canary-zero-rate');
+});
 afterAll(() => rmSync(tmpRoot, { recursive: true, force: true }));
 
 const runId = 'run-01234567-89ab-4cde-8f01-23456789abcd';

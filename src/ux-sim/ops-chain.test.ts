@@ -120,11 +120,13 @@ test('SIM-CHAIN-OPS: Pod leak holds dispatch; idle traffic queues work; quota ex
       config: { mode: 'shadow', seats: ['TC'] }, versions: () => [], schedules: () => [], pendingDecisions: () => [] });
     expect(consumedLaunch).toMatchObject({ status: 'shadow', action: 'harness', item: { source: 'request', id: 'orch:card-SIM-POD-LEAK:SIM-POD-LEAK' } });
 
-    // Scenario 2: production traffic policy sees a quiet seat and writes one durable request.
+    // Scenario 2: the traffic tick sees a quiet seat and reports it — it writes no request (NO-SHADOW-CLEANUP 대표 12-06:
+    // waking an idle seat with work is graphs/triggers/idle-with-work-wake.yaml's job, not a second traffic writer).
     const trafficRoot = podRoot;
+    const before = readFileSync(join(trafficRoot, 'seat-requests', 'requests.jsonl'), 'utf8');
     const idle = runTrafficTick({ now: NOW, processes: [{ seat: 'TC', command: 'bun bin/elanous.mjs harness say prior', elapsedSeconds: 2_400 }],
       caps: { OP: 4, TC: 4, MK: 6, UX: 6 }, openCells: [{ id: 'SIM-IDLE', title: '유휴 TC 기계의 다음 칸', owner: 'TC', status: 'yellow' }],
-      mode: 'live', applyDeps: { root: trafficRoot, log: () => {} },
+      applyDeps: { root: trafficRoot, log: () => {} },
       finishDeps: { listStarts: () => ({ starts: [], unreadable: [] }), runGh: () => {
         const result = gh.run('gh', ['pr', 'list', '--limit', '1']);
         return result.stdout;
@@ -132,14 +134,8 @@ test('SIM-CHAIN-OPS: Pod leak holds dispatch; idle traffic queues work; quota ex
       collectAuthor: () => ({ seats: [], unreadable: [], receiptCounts: { held: 0, queuedForAuthor: 0 } }),
     });
     expect(idle.result.seats.find(row => row.seat === 'TC')).toMatchObject({ idle: true, nextCell: { id: 'SIM-IDLE' } });
-    expect(idle.queued).toBe(1);
-    const trafficRequest = JSON.parse(readFileSync(join(trafficRoot, 'seat-requests', 'requests.jsonl'), 'utf8').trim().split('\n').at(-1)!) as { key: string };
-    expect(trafficRequest)
-      .toMatchObject({ seat: 'TC', source: 'orchestrator-traffic', status: 'queued' });
+    expect(readFileSync(join(trafficRoot, 'seat-requests', 'requests.jsonl'), 'utf8')).toBe(before);
     expect(gh.calls.some(args => args[0] === 'pr' && args[1] === 'list')).toBe(true);
-    const consumedTraffic = await runSeatLoopOnce('TC', { root: trafficRoot, now: () => NOW,
-      config: { mode: 'shadow', seats: ['TC'] }, versions: () => [], schedules: () => [], pendingDecisions: () => [] });
-    expect(consumedTraffic).toMatchObject({ status: 'shadow', action: 'harness', item: { source: 'request', id: trafficRequest.key } });
 
     // Scenario 3: an exhausted provider is measured as L1; the actual dispatcher can still route rule-based work.
     const quota = llm.config.test?.remainingQuota;

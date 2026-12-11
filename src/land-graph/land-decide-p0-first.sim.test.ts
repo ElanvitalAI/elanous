@@ -118,3 +118,71 @@ test('LAND-DECIDE-P0-FIRST follow-up: loadReviewHoldPolicy and createReviewIndex
     readSpy.mockRestore();
   }
 });
+
+for (const fanout of [false, true]) {
+  test(`live ${fanout ? 'fanout' : 'inline'}: a second p0 is parked if the first p0 exhausts the same tick budget`, async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'land-p0-spent-')); dirs.push(stateRoot);
+    const prs = [pr(90_001, 'p0 first'), pr(90_002, 'p0 second')];
+    let clockMs = 0;
+    const measured: number[] = [];
+    const spend = (n: number) => { measured.push(n); clockMs += 10_000; };
+    const desk: NonNullable<LandDeps['factsDesk']> = {
+      collect: () => [], open: () => [],
+      submit: ({ pr: item }) => {
+        spend(item.number);
+        return { key: String(item.number), reused: false, terminal: false, status: 'queued' };
+      },
+    };
+    const result = await tickLand({
+      now: () => new Date('2026-12-10T12:00:00Z'), stateRoot, mode: 'live', slots: 2,
+      listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
+      receipt: n => { spend(n); return null; }, olderReceiptHead: () => null,
+      focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+      land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {},
+      clock: () => clockMs, decideBudgetSec: 10, orderPriority: /(?:^|\b)p0\b/iu,
+      ...(fanout ? { factsDesk: desk } : {}),
+    });
+    expect(measured).toEqual([prs[0]!.number]);
+    expect(result.decisions.find(d => d.pr === prs[1]!.number)?.why).toMatch(/^decide budget 10 s spent/);
+    expect(result.budget?.deferredDecides).toBe(1);
+  }, 60_000);
+
+  test(`live ${fanout ? 'fanout' : 'inline'}: p0 beats 640 budget parks and 312 other PRs`, async () => {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'land-p0-live-')); dirs.push(stateRoot);
+    const old = Array.from({ length: 641 }, (_, i) => pr(100_000 + i));
+    const fresh = Array.from({ length: 312 }, (_, i) => pr(200_000 + i));
+    const priority = pr(300_000, '[OP] p0 fix: unblock land');
+    let prs = old;
+    let clockMs = 0;
+    const measured: number[] = [];
+    const incremental: IncrementalDecideDeps = {
+      mainSha: () => sha('m', 1), mainChangedFiles: () => new Set(),
+      receiptFingerprint: (n, h) => `none:${n}:${h.slice(0, 12)}`,
+    };
+    const desk: NonNullable<LandDeps['factsDesk']> = {
+      collect: () => [], open: () => [],
+      submit: ({ pr: item }) => {
+        measured.push(item.number); clockMs += 10_000;
+        return { key: String(item.number), reused: false, terminal: false, status: 'queued' };
+      },
+    };
+    const deps = (): LandDeps => ({
+      now: () => new Date('2026-12-10T12:00:00Z'), stateRoot, mode: 'live', slots: 2,
+      listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
+      receipt: n => { measured.push(n); clockMs += 10_000; return null; },
+      olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+      land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {},
+      incremental, clock: () => clockMs, decideBudgetSec: 10, orderPriority: /(?:^|\b)p0\b/iu,
+      ...(fanout ? { factsDesk: desk } : {}),
+    });
+    const cold = await tickLand(deps());
+    expect(cold.decisions.filter(d => (d.why ?? '').startsWith('decide budget '))).toHaveLength(640);
+    prs = [...old, ...fresh, priority]; measured.length = 0; clockMs = 0;
+    const warm = await tickLand(deps());
+    console.log(`P0 scene ${fanout ? 'fanout' : 'inline'}: first PR=${warm.decisions[0]?.pr} why=${warm.decisions[0]?.why} budgetPark=${(warm.decisions[0]?.why ?? '').startsWith('decide budget ')}`);
+    expect(warm.decisions[0]?.pr).toBe(priority.number);
+    expect(measured[0]).toBe(priority.number);
+    expect(warm.decisions[0]?.why ?? '').not.toMatch(/^decide budget /);
+    expect(warm.budget?.deferredDecides).toBeGreaterThan(0);
+  }, 60_000);
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/PULSE-SELF-BEAT-VERIFY-1129": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Self and leader pulse beats are verified from the mailbox in an isolated universe."
+    }
+  }
+}

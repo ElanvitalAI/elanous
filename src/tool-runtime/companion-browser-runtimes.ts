@@ -54,10 +54,16 @@ export async function callCompanion(name: CompanionBrowserToolName, args: Record
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // The hub resolves the saved sign-in locally. Keep the relay payload limited to controls.
+    const payload = name === 'companion_browser_fill_credential' ? {
+      ...(typeof args.tabId === 'number' ? { tabId: args.tabId } : {}),
+      ...(typeof args.submit === 'boolean' ? { submit: args.submit } : {}),
+      ...(typeof args.cursorMember === 'string' ? { cursorMember: args.cursorMember } : {}),
+    } : args;
     const res = await deps.fetchImpl(`http://127.0.0.1:${hub.port}/v1/companion/${ACTION[name]}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${hub.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify(args),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
     const body = await res.json().catch(() => ({ ok: false, code: 'bad-response', error: `HTTP ${res.status}` })) as Record<string, unknown>;

@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { LlmKeyError, type LlmKeysClient } from '../../kit/compute-grant/llm-keys.js';
+import { endOfDay, usd, type GrantPolicy } from '../../kit/compute-grant/policy.js';
 import { Database } from 'bun:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -168,9 +170,17 @@ export interface MemberStore extends OrgLedgerMethods, EnterpriseTermsMethods {
   provisionEventCode(input: {
     readonly code: string;
     readonly maxUses: number;
+    readonly benefitKind?: 'non-monetary' | 'api-key-grant';
     readonly startsAt?: string;
     readonly endsAt?: string;
   }): void;
+  reconcileEventApiKey(input: { code: string; memberId: string; issuer: Pick<LlmKeysClient, 'list' | 'disable'> }): Promise<
+    { ok: true; status: 'released' | 'completed' } | { ok: false; reason: 'invalid' | 'pending' }
+  >;
+  redeemEventApiKey(input: { code: string; memberId: string; issuer: Pick<LlmKeysClient, 'create' | 'disable'> & Partial<Pick<LlmKeysClient, 'list'>>; policy: GrantPolicy }): Promise<
+    | { ok: true; key: string; expiresAt: string }
+    | { ok: false; reason: 'invalid' | 'inactive' | 'exhausted' | 'already-redeemed' | 'provider-error' | 'pending' }
+  >;
   recordSignupStart(networkKey: string, at: string, windowStartsAt: string, limit: number): boolean;
   consumeOAuthState(state: string, expiresAt: string, now?: string): boolean;
   createAppAuthCode?(input: { readonly code: string; readonly state: string; readonly codeChallenge: string; readonly memberId: string; readonly appId: string; readonly expiresAt: string }, now?: string): void;
@@ -395,11 +405,17 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     );
     CREATE TABLE IF NOT EXISTS member_event_codes (
       code TEXT PRIMARY KEY COLLATE NOCASE, starts_at TEXT NOT NULL, ends_at TEXT NOT NULL,
-      max_uses INTEGER NOT NULL CHECK(max_uses > 0), benefit_kind TEXT NOT NULL CHECK(benefit_kind = 'non-monetary')
+      max_uses INTEGER NOT NULL CHECK(max_uses > 0), benefit_kind TEXT NOT NULL CHECK(benefit_kind IN ('non-monetary', 'api-key-grant'))
     );
     CREATE TABLE IF NOT EXISTS member_event_uses (
       code TEXT NOT NULL COLLATE NOCASE REFERENCES member_event_codes(code),
       member_id TEXT NOT NULL REFERENCES members(id), used_at TEXT NOT NULL, finalizes_at TEXT NOT NULL,
+      PRIMARY KEY (code, member_id)
+    );
+    CREATE TABLE IF NOT EXISTS member_event_key_reservations (
+      code TEXT NOT NULL COLLATE NOCASE REFERENCES member_event_codes(code),
+      member_id TEXT NOT NULL REFERENCES members(id), name TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL, provider_hash TEXT,
       PRIMARY KEY (code, member_id)
     );
     CREATE TABLE IF NOT EXISTS member_app_slots (
@@ -469,6 +485,24 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     CREATE INDEX IF NOT EXISTS member_owner_unlock_attempts_member ON member_owner_unlock_attempts(member_id, at);
     DROP TABLE IF EXISTS member_signup_states;
   `);
+  const eventCodeSchema = () => (db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'member_event_codes'").get() as { sql: string }).sql;
+  if (!eventCodeSchema().includes("'api-key-grant'")) {
+    db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+    try {
+      if (!eventCodeSchema().includes("'api-key-grant'")) db.exec(`
+        CREATE TABLE member_event_codes_new (
+          code TEXT PRIMARY KEY COLLATE NOCASE, starts_at TEXT NOT NULL, ends_at TEXT NOT NULL,
+          max_uses INTEGER NOT NULL CHECK(max_uses > 0),
+          benefit_kind TEXT NOT NULL CHECK(benefit_kind IN ('non-monetary', 'api-key-grant'))
+        );
+        INSERT INTO member_event_codes_new SELECT code, starts_at, ends_at, max_uses, benefit_kind FROM member_event_codes;
+        DROP TABLE member_event_codes;
+        ALTER TABLE member_event_codes_new RENAME TO member_event_codes;
+      `);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    finally { db.exec('PRAGMA foreign_keys = ON'); }
+  }
   migrateOrgLedger(db);
   // Old referral tables used NOCASE, which made each mixed-case secret accept many spellings.
   // Rebuild both linked tables once, preserving the exact bytes of every issued code and ledger row.
@@ -774,8 +808,9 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       if (kind === 'referral') return { valid: false, reason: 'invalid' };
     }
     const eventCode = normalizeEventCode(code);
-    const event = db.query('SELECT starts_at, ends_at, max_uses FROM member_event_codes WHERE code = ? COLLATE NOCASE').get(eventCode) as { starts_at: string; ends_at: string; max_uses: number } | null;
+    const event = db.query('SELECT starts_at, ends_at, max_uses, benefit_kind FROM member_event_codes WHERE code = ? COLLATE NOCASE').get(eventCode) as { starts_at: string; ends_at: string; max_uses: number; benefit_kind: string } | null;
     if (event) {
+      if (event.benefit_kind !== 'non-monetary') return { valid: false, reason: 'invalid' };
       if (at < event.starts_at || at >= event.ends_at) return { valid: false, reason: 'inactive' };
       const uses = db.query('SELECT COUNT(*) AS count FROM member_event_uses WHERE code = ? COLLATE NOCASE').get(eventCode) as { count: number };
       if (Number(uses.count) >= Number(event.max_uses)) return { valid: false, reason: 'exhausted' };
@@ -845,9 +880,93 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       const startsAt = eventWindowTimestamp(input.startsAt, EVENT_START);
       const endsAt = eventWindowTimestamp(input.endsAt, EVENT_END);
       if (!startsAt || !endsAt || startsAt >= endsAt) throw new Error('invalid event code configuration');
-      db.query(`INSERT INTO member_event_codes (code, starts_at, ends_at, max_uses, benefit_kind)
-        VALUES (?, ?, ?, ?, 'non-monetary') ON CONFLICT(code) DO UPDATE SET
-        starts_at = excluded.starts_at, ends_at = excluded.ends_at, max_uses = excluded.max_uses`).run(normalizeEventCode(input.code), startsAt, endsAt, input.maxUses);
+      const result = db.query(`INSERT INTO member_event_codes (code, starts_at, ends_at, max_uses, benefit_kind)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET
+        starts_at = excluded.starts_at, ends_at = excluded.ends_at, max_uses = excluded.max_uses
+        WHERE ? IS NULL OR member_event_codes.benefit_kind = excluded.benefit_kind`)
+        .run(normalizeEventCode(input.code), startsAt, endsAt, input.maxUses, input.benefitKind ?? 'non-monetary', input.benefitKind ?? null);
+      if (!result.changes) throw new Error('event code benefit cannot be changed');
+    },
+    async reconcileEventApiKey(input) {
+      assertOpen();
+      const code = normalizeEventCode(input.code);
+      const row = db.query('SELECT name, expires_at, provider_hash FROM member_event_key_reservations WHERE code = ? AND member_id = ?').get(code, input.memberId) as { name: string; expires_at: string; provider_hash: string | null } | null;
+      if (!row) return { ok: false, reason: 'invalid' };
+      if (db.query('SELECT 1 FROM member_event_uses WHERE code = ? AND member_id = ?').get(code, input.memberId)) return { ok: true, status: 'completed' };
+      // Do not race an in-flight create: an absent provider listing is conclusive only after expiry.
+      if (iso(nowMs()) < row.expires_at) return { ok: false, reason: 'pending' };
+      try {
+        const matches = (await input.issuer.list()).filter(key => key.name === row.name || (row.provider_hash !== null && key.hash === row.provider_hash));
+        for (const key of matches) if (!key.disabled) await input.issuer.disable(key.hash);
+        db.query(`DELETE FROM member_event_key_reservations WHERE code = ? AND member_id = ? AND name = ?
+          AND NOT EXISTS (SELECT 1 FROM member_event_uses WHERE code = ? AND member_id = ?)`)
+          .run(code, input.memberId, row.name, code, input.memberId);
+        return { ok: true, status: 'released' };
+      } catch {
+        return { ok: false, reason: 'pending' };
+      }
+    },
+    async redeemEventApiKey(input) {
+      assertOpen();
+      const code = normalizeEventCode(input.code);
+      const spec = input.policy.llmKeys.openrouter;
+      if (!code || code.length > 80 || !spec || spec.delivery !== 'key') return { ok: false, reason: 'invalid' };
+      if (input.issuer.list && activeForAuth(input.memberId)) {
+        const reservation = db.query('SELECT expires_at FROM member_event_key_reservations WHERE code = ? AND member_id = ? AND provider_hash IS NULL').get(code, input.memberId) as { expires_at: string } | null;
+        if (reservation && iso(nowMs()) >= reservation.expires_at) {
+          await this.reconcileEventApiKey({ code, memberId: input.memberId, issuer: { list: input.issuer.list.bind(input.issuer), disable: input.issuer.disable.bind(input.issuer) } });
+        }
+      }
+      const at = iso(nowMs());
+      const localDate = new Date(Date.parse(at) + input.policy.display.expiryUtcOffsetMinutes * 60_000).toISOString().slice(0, 10);
+      const dayEnd = endOfDay(localDate, input.policy.display.expiryUtcOffsetMinutes);
+      let expiresAt = dayEnd;
+      const name = `${spec.keyNamePrefix}-${randomUUID()}`;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const event = db.query('SELECT starts_at, ends_at, max_uses, benefit_kind FROM member_event_codes WHERE code = ? COLLATE NOCASE').get(code) as { starts_at: string; ends_at: string; max_uses: number; benefit_kind: string } | null;
+        let reason: 'invalid' | 'inactive' | 'exhausted' | 'already-redeemed' | undefined;
+        if (!event || event.benefit_kind !== 'api-key-grant' || !activeForAuth(input.memberId)) reason = 'invalid';
+        else if (at < event.starts_at || at >= event.ends_at || at >= dayEnd) reason = 'inactive';
+        else if (db.query('SELECT 1 FROM member_event_key_reservations WHERE code = ? AND member_id = ? UNION SELECT 1 FROM member_event_uses WHERE code = ? AND member_id = ?').get(code, input.memberId, code, input.memberId)) reason = 'already-redeemed';
+        else {
+          const count = db.query(`SELECT (SELECT COUNT(*) FROM member_event_uses WHERE code = ?) +
+            (SELECT COUNT(*) FROM member_event_key_reservations WHERE code = ? AND provider_hash IS NULL) AS n`).get(code, code) as { n: number };
+          if (count.n >= event.max_uses) reason = 'exhausted';
+          expiresAt = event.ends_at < dayEnd ? event.ends_at : dayEnd;
+        }
+        if (reason) { db.exec('COMMIT'); return { ok: false, reason }; }
+        db.query('INSERT INTO member_event_key_reservations (code, member_id, name, expires_at) VALUES (?, ?, ?, ?)').run(code, input.memberId, name, expiresAt);
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      let issued: { hash: string; key: string };
+      try {
+        issued = await input.issuer.create({ name, expiresAt, limitUsd: Number(usd(spec.maxPerSeatMicros).slice(1)) });
+      } catch (error) {
+        if (error instanceof LlmKeyError && error.definitive) {
+          db.query('DELETE FROM member_event_key_reservations WHERE code = ? AND member_id = ? AND name = ?').run(code, input.memberId, name);
+          return { ok: false, reason: 'provider-error' };
+        }
+        return { ok: false, reason: 'pending' };
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = db.query('SELECT starts_at, ends_at, benefit_kind FROM member_event_codes WHERE code = ?').get(code) as { starts_at: string; ends_at: string; benefit_kind: string } | null;
+        const completedAt = iso(nowMs());
+        if (!activeForAuth(input.memberId) || !current || current.benefit_kind !== 'api-key-grant' || completedAt < current.starts_at || completedAt >= current.ends_at || completedAt >= expiresAt) {
+          db.exec('ROLLBACK');
+          try { await input.issuer.disable(issued.hash); } catch { /* keep the reservation for reconciliation */ }
+          return { ok: false, reason: 'pending' };
+        }
+        db.query('UPDATE member_event_key_reservations SET provider_hash = ? WHERE name = ?').run(issued.hash, name);
+        db.query('INSERT INTO member_event_uses (code, member_id, used_at, finalizes_at) VALUES (?, ?, ?, ?)').run(code, input.memberId, at, expiresAt);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        try { await input.issuer.disable(issued.hash); } catch { /* keep the reservation for reconciliation */ }
+        return { ok: false, reason: 'pending' };
+      }
+      return { ok: true, key: issued.key, expiresAt };
     },
     recordSignupStart(networkKey, at, windowStartsAt, limit) {
       assertOpen();

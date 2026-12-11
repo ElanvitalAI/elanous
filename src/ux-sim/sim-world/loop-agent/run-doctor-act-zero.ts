@@ -2,10 +2,12 @@
 // run() drives the real entry point from src/loop-agent/cli.ts against devices in ctx.universeRoot
 // and asserts fixed literals for skipped overlapping ticks, state.json continuity, the hand lease,
 // and the existing hung-PID kill ladder (SIGTERM → grace → SIGKILL).
+import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { terminateMissionProcessTree } from '../../../agent-mission/driver.js';
 import { runLockedTick } from '../../../kit/tick-lock/locked-tick.js';
+import { withHandActionLease } from '../../../kit/elan-resident/hand-action-lease.js';
 import { terminateGraceMs } from '../../../shell-primitive/terminate-tree.js';
 import { registerAgentCommands } from '../../../loop-agent/cli.js';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
@@ -13,7 +15,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 
 const AGENT = 'run-doctor';
 const SKIPPED = 'tick-running';
-const LEASE = 'HAND-T8 lease is held';
+const LEASE = 'HAND-T8: hand action lease is held';
 const STATE_BEFORE = '{"ticks":1,"lastKpi":"held","marker":"before-overlap"}';
 
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
@@ -23,7 +25,7 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
 });
 
 /** The real CLI entry (src/loop-agent/cli.ts registerAgentCommands), pointed at the synthetic universe. */
-async function driveRealTick(universeRoot: string): Promise<{ code: number; out: string; err: string }> {
+export async function driveRealTick(universeRoot: string): Promise<{ code: number; out: string; err: string }> {
   const previous = {
     state: process.env.ELANOUS_STATE_DIR,
     config: process.env.ELANOUS_CONFIG_DIR,
@@ -32,6 +34,7 @@ async function driveRealTick(universeRoot: string): Promise<{ code: number; out:
   };
   const lines: string[] = [];
   const errors: string[] = [];
+  let code = 0;
   const log = console.log;
   const error = console.error;
   process.env.ELANOUS_STATE_DIR = universeRoot;
@@ -46,7 +49,9 @@ async function driveRealTick(universeRoot: string): Promise<{ code: number; out:
     const loop = program.command('loop');
     registerAgentCommands(loop);
     await program.parseAsync(['node', 'elanous', 'loop', 'agent', AGENT, 'tick', '--json']);
+    code = Number(process.exitCode ?? 0);
   } catch (cause) {
+    code = 1;
     errors.push(cause instanceof Error ? cause.message : String(cause));
   } finally {
     console.log = log;
@@ -56,7 +61,7 @@ async function driveRealTick(universeRoot: string): Promise<{ code: number; out:
     if (previous.home === undefined) delete process.env.HOME; else process.env.HOME = previous.home;
     process.exitCode = previous.exit;
   }
-  return { code: errors.length ? 1 : 0, out: lines.join('\n'), err: errors.join('\n') };
+  return { code, out: lines.join('\n'), err: errors.join('\n') };
 }
 
 async function runScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
@@ -65,7 +70,6 @@ async function runScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   mkdirSync(home, { recursive: true });
   const statePath = join(home, 'state.json');
   writeFileSync(statePath, STATE_BEFORE);
-  writeFileSync(join(home, 'leases.json'), JSON.stringify({ 'HAND-T8': LEASE }));
 
   const lastTickPath = join(home, 'last-tick.json');
   const lastTickBefore = existsSync(lastTickPath) ? readFileSync(lastTickPath, 'utf8') : null;
@@ -77,19 +81,37 @@ async function runScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
     return { at: 'holder-still-running' };
   });
   await started.promise;
-  let skipped: { code: number; out: string; err: string };
+  let lastTickDuringSkip: string | null = null;
+  let competingActionRan = false;
+  let skipped: { code: number; out: string; err: string } | undefined;
+  let competing: Awaited<ReturnType<typeof withHandActionLease<void>>> | undefined;
   try {
-    skipped = await driveRealTick(root);
+    const lease = await withHandActionLease(root, 'HAND-T8', new Date(), async () => {
+      const db = new Database(join(root, 'hand-action-leases.sqlite'), { readonly: true });
+      try {
+        const token = () => (db.query('SELECT token FROM leases WHERE seat = ?').get('HAND-T8') as { token: string } | null)?.token;
+        const leaseBefore = token();
+        skipped = await driveRealTick(root);
+        if (!leaseBefore || token() !== leaseBefore) throw new Error('skipped tick modified hand lease');
+      } finally {
+        db.close();
+      }
+      lastTickDuringSkip = existsSync(lastTickPath) ? readFileSync(lastTickPath, 'utf8') : null;
+      competing = await withHandActionLease(root, 'HAND-T8', new Date(), async () => { competingActionRan = true; });
+    });
+    if (!lease.acquired) return fail('hand-lease-not-acquired', lease);
   } finally {
-    // Read before releasing the holder: releasing lets the holder write last-tick.json.
+    held.resolve();
+    await holder;
   }
-  const lastTickDuringSkip = existsSync(lastTickPath) ? readFileSync(lastTickPath, 'utf8') : null;
-  held.resolve();
-  await holder;
-
-  const printed = `${skipped.out}\n${skipped.err}`;
-  if (!printed.includes(`"skipped":"${SKIPPED}"`) && !printed.includes(SKIPPED)) {
-    return fail('overlapping-tick-not-skipped', { printed, code: skipped.code });
+  if (!skipped) return fail('overlapping-tick-not-run', 'missing CLI result');
+  let parsed: { skipped?: string };
+  try { parsed = JSON.parse(skipped.out); } catch { return fail('overlapping-tick-invalid-json', skipped); }
+  if (skipped.code !== 0 || parsed.skipped !== SKIPPED) {
+    return fail('overlapping-tick-not-skipped', skipped);
+  }
+  if (!competing || competing.acquired || competing.reason !== LEASE || competingActionRan) {
+    return fail('hand-lease-not-held', { competing, competingActionRan });
   }
   if (readFileSync(statePath, 'utf8') !== STATE_BEFORE) {
     return fail('state.json-continuity-broken', readFileSync(statePath, 'utf8'));
@@ -98,9 +120,6 @@ async function runScene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   if (lastTickDuringSkip !== lastTickBefore) {
     return fail('skipped-tick-wrote-last-tick', lastTickDuringSkip);
   }
-  const lease = readFileSync(join(home, 'leases.json'), 'utf8');
-  if (!lease.includes(LEASE)) return fail('hand-lease-not-held', lease);
-
   const memory = fileAgentMemory(root, AGENT, 'OP');
   const cursor = memory.readState() as { ticks?: number; marker?: string };
   if (cursor.ticks !== 1 || cursor.marker !== 'before-overlap') {

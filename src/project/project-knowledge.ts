@@ -37,6 +37,8 @@ export interface ProjectKnowledgePolicy {
   readonly candidatePool: number;
   readonly minVectorSimilarity: number;
   readonly maxFileBytes: number;
+  /** The largest project file the desktop chat serves raw (GET /v1/project-files/raw). */
+  readonly maxChatRawBytes: number;
   readonly maxContextChars: number;
   readonly maxInstructionsChars: number;
   readonly maxFilesPerFolder: number;
@@ -68,6 +70,7 @@ export function parseProjectKnowledgePolicy(raw: unknown): ProjectKnowledgePolic
     candidatePool: int('candidate_pool', 1),
     minVectorSimilarity: sim,
     maxFileBytes: int('max_file_bytes', 1),
+    maxChatRawBytes: int('max_chat_raw_bytes', 1),
     maxContextChars: int('max_context_chars', 200),
     maxInstructionsChars: int('max_instructions_chars', 1),
     maxFilesPerFolder: int('max_files_per_folder', 1),

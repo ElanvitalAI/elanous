@@ -245,6 +245,8 @@ export async function dispatchDeclaredGraphExternalEvent(graphPath: string, even
   createRunId?: () => string;
   eventNow?: () => Date;
   graphRunOptions?: Pick<import('./runner.js').GraphRunOptions, 'eventBus' | 'quiet' | 'deps' | 'routeGraphEvents'>;
+  /** WEAVE-ORGAN-SIGNAL-TRIGGER: where the started weave's own `weave:<id>.done` is announced (passed to dispatchGraphTriggerRun). */
+  weaveSignalDirs?: readonly string[] | false;
 } = {}): Promise<GraphExternalTriggerDispatchResult> {
   if (!event || typeof event !== 'object' || Array.isArray(event))
     throw new Error('external graph event requires an object envelope');

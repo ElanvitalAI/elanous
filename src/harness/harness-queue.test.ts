@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { installHarnessCliCommand } from './harness-cli-command.js';
 import { getUserConfig } from '../user-config.js';
-import { addHarnessQueue, harnessQueueCountingLimits, queueLaunchTime, HarnessQueueDuplicateError, queueCellId, harnessQueueIdForKey, harnessQueueOutcome, harnessQueuePath, harnessQueueReceiptPath, listHarnessQueue, queueLaunchArgs, queueSeatForCwd, queuePodRunsFromJobs, queueRunLabelValue, readHarnessQueuePodRuns, readHarnessQueueProcesses, queueCellRubricPriority, queueHeadBefore, QUEUE_CEO_PRIORITY_BONUS, reconcileHarnessQueue, removeHarnessQueue, requestIdleSeats, setHarnessQueuePriority, tickHarnessQueue, type HarnessQueueDeps, type QueueItem } from './harness-queue.js';
+import { addHarnessQueue, harnessQueueCountingLimits, queueLaunchTime, HarnessQueueDuplicateError, queueCellId, harnessQueueIdForKey, harnessQueueOutcome, harnessQueuePath, harnessQueueReceiptPath, listHarnessQueue, queueLaunchArgs, queueSeatForCwd, queuePodRunsFromJobs, queueRunLabelValue, readHarnessQueuePodRuns, readHarnessQueueProcesses, queueCellRubricPriority, queueHeadBefore, QUEUE_CEO_PRIORITY_BONUS, reconcileHarnessQueue, removeHarnessQueue, setHarnessQueuePriority, tickHarnessQueue, type HarnessQueueDeps, type QueueItem } from './harness-queue.js';
 import { checkpointDependenciesForRun, loadSelfDevRun, processBirthId, saveSelfDevRun, selfDevRunsDir } from '../self-dev/run-store.js';
 import { bindOrchestrateRunLedger } from '../self-dev/self-orchestrate-runtime.js';
 import { debug } from '../debug/log.js';
@@ -29,7 +29,7 @@ function fixture(dir: string, launches: string[][], pool = { running: 0, pending
   let nextPid = 101;
   // One launch per tick and no stagger keep the single-launch contracts below; QUEUE-BURST tests opt in.
   return { root: dir, pool: () => pool, cap: () => 2, alive: () => true, processes: () => [], burstMax: 1, launchStaggerMs: 0,
-    authorShadow: () => {}, idleRequest: () => {}, launch: async (_item, args) => { launches.push(args); return nextPid++; }, log: () => {} };
+    authorShadow: () => {}, launch: async (_item, args) => { launches.push(args); return nextPid++; }, log: () => {} };
 }
 
 test('queue dispatcher holds TC at 16 needs-owner drafts but launches TC at 15; other seat unaffected', async () => {
@@ -160,10 +160,10 @@ test('queue freeze held tick never invokes launch or lease, and unreadable freez
   } finally { (debug as { log: typeof debug.log }).log = original; }
 });
 
-test('queue freeze turned on while the tick awaits (idle request) still holds the launch right before spawning', async () => {
+test('queue freeze turned on mid-tick (after the tick-start check, during the pool read) still holds the launch right before spawning', async () => {
   const dir = root(), launches: string[][] = [];
   const deps: HarnessQueueDeps = { ...fixture(dir, launches),
-    idleRequest: async () => { enableLandingFreeze({ reason: 'late hold', holdLaunches: true }, dir); } };
+    pool: () => { enableLandingFreeze({ reason: 'late hold', holdLaunches: true }, dir); return { running: 0, pending: 0, reserved: 0, limit: 2 }; } };
   const item = await addHarnessQueue({ seat: 'MK', say: 'late' }, deps);
   const result = await tickHarnessQueue(deps);
   expect(result).toMatchObject({ outcome: 'waiting', item: { id: item.id }, reason: '동결 — late hold' });
@@ -823,7 +823,7 @@ test('default queue launcher runs the stored launch args in the stored cwd under
   const stub = join(dir, 'stub.ts');
   writeFileSync(stub, "console.log('STUB ' + JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) })); process.exitCode = 7;\n");
   const deps: HarnessQueueDeps = { root: dir, pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 2 }), cap: () => 2,
-    alive: () => true, processes: () => [], authorShadow: () => {}, idleRequest: () => {}, log: () => {}, launchCommand: stub,
+    alive: () => true, processes: () => [], authorShadow: () => {}, log: () => {}, launchCommand: stub,
     draftMetrics: (at) => collectDraftMetrics('owner/repo', {
       listDrafts: async () => [], listRecentClosed: async () => [], getActiveClaimOwner: async () => undefined,
     }, at) };
@@ -1278,95 +1278,6 @@ test('two independent tick processes serialize against the same queue file', asy
   expect(listHarnessQueue({ root: dir })).toMatchObject([{ id: item.id, status: 'launched' }]);
 });
 
-test('CLI queue tick requests first evidence-free yellow cell after 31 idle minutes once per KST day; shadow and off do not write', async () => {
-  for (const mode of ['live', 'shadow', 'off'] as const) {
-    const dir = root(), configPath = join(dir, 'config.json'), events: Array<{ event: string; data: Record<string, unknown> }> = [];
-    writeFileSync(configPath, JSON.stringify({ loops: { orchestrator: { idleRequest: mode } } }));
-    const cells = { current: [
-      { id: 'UX-RUN', title: 'already running', owner: 'UX', status: 'yellow' as const, evidence: 'run: run-abc' },
-      { id: 'UX-NEXT', title: 'Search history', owner: 'UX', status: 'yellow' as const, evidence: '' },
-      { id: 'UX-LATER', title: 'later', owner: 'UX', status: 'yellow' as const, evidence: '' },
-    ], next: [{ id: 'MK-NEXT', title: 'next round', owner: 'MK', status: 'yellow' as const, evidence: '' }] };
-    let clock = new Date('2026-10-05T00:00:00Z');
-    const deps: HarnessQueueDeps = { ...fixture(dir, []), idleRequest: requestIdleSeats, configPath, now: () => clock,
-      idleCells: () => cells, idleLog: (_category, event, data) => { events.push({ event, data }); },
-      processes: () => [{ pid: 123, seat: 'OP' }, { pid: 124, seat: 'TC' }] };
-    const program = new Command().exitOverride();
-    installHarnessCliCommand(program, { registerSink: async () => {}, resolveSurface: async () => 'cli', queue: deps });
-    const original = console.log;
-    console.log = () => {};
-    try {
-      for (const minutes of [0, 16, 31, 47]) {
-        clock = new Date(Date.parse('2026-10-05T00:00:00Z') + minutes * 60_000);
-        await program.parseAsync(['node', 'elanous', 'harness', 'queue', 'tick']);
-      }
-    } finally { console.log = original; }
-    const journal = join(dir, 'seat-requests', 'requests.jsonl');
-    if (mode === 'live') {
-      const rows = readFileSync(journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-      expect(rows).toHaveLength(2);
-      expect(rows).toMatchObject([
-        { seat: 'MK', text: '다음 칸: MK-NEXT next round — 30분 놀았다', source: 'orchestrator-idle' },
-        { seat: 'UX', text: '다음 칸: UX-NEXT Search history — 30분 놀았다', source: 'orchestrator-idle' },
-      ]);
-      expect(events.filter(row => row.event === 'idle-requested' && row.data.seat === 'UX')).toEqual([
-        { event: 'idle-requested', data: { seat: 'UX', idleMinutes: 30, cell: 'UX-NEXT Search history', mode: 'live', outcome: 'queued' } },
-      ]);
-      expect(rows[1].key).toBe('orch-idle:UX:2026-10-05:UX-NEXT');
-    } else {
-      expect(existsSync(journal)).toBe(false);
-      expect(events.filter(row => row.event === 'idle-requested' && row.data.seat === 'UX')).toHaveLength(mode === 'shadow' ? 1 : 0);
-    }
-    expect(listHarnessQueue({ root: dir })).toEqual([]);
-  }
-});
-
-test('idle requests remain idempotent across queue tick processes for one KST day', async () => {
-  const dir = root(), configPath = join(dir, 'config.json');
-  writeFileSync(configPath, JSON.stringify({ loops: { orchestrator: { idleRequest: 'live' } } }));
-  const first = new Date('2026-10-05T00:00:00Z');
-  const deps: HarnessQueueDeps = { root: dir, configPath, processes: () => [], idleLog: () => {},
-    idleCells: () => ({ current: [{ id: 'UX-1', title: 'one', owner: 'UX', status: 'yellow', evidence: '' }], next: [] }) };
-  requestIdleSeats(dir, first, [], deps);
-  const clock = new Date('2026-10-05T00:31:00Z');
-  const script = `import {tickHarnessQueue} from ${JSON.stringify(resolve(import.meta.dir, 'harness-queue.ts'))};`
-    + `await tickHarnessQueue({root:${JSON.stringify(dir)},configPath:${JSON.stringify(configPath)},now:()=>new Date(${JSON.stringify(clock.toISOString())}),authorShadow:()=>{},processes:()=>[],idleCells:()=>({current:[{id:'UX-1',title:'one',owner:'UX',status:'yellow',evidence:''}],next:[]}),idleLog:()=>{}});`;
-  const results = await Promise.all(Array.from({ length: 2 }, () => new Promise<number | null>((done, reject) => {
-    const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore' });
-    child.once('error', reject);
-    child.once('close', done);
-  })));
-  expect(results).toEqual([0, 0]);
-  expect(readFileSync(join(dir, 'seat-requests', 'requests.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
-});
-
-test('idle requests fail closed on unknown inventory, count queue reservations, reset on activity, and record no-cell once', () => {
-  const dir = root(), configPath = join(dir, 'config.json');
-  writeFileSync(configPath, JSON.stringify({ loops: { orchestrator: { idleRequest: 'live' } } }));
-  let clock = new Date('2026-10-05T00:00:00Z');
-  let busy = true;
-  const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-  const deps: HarnessQueueDeps = { root: dir, configPath, processes: () => [],
-    idleCells: () => ({ current: [], next: [] }), idleLog: (_category, event, data) => events.push({ event, data }) };
-  const item = { id: 'hq-reserved', seat: 'UX' as const, kind: 'say' as const, input: 'work', hold: false, heavy: false,
-    at: clock.toISOString(), status: 'launching' as const };
-  requestIdleSeats(dir, clock, busy ? [item] : [], deps);
-  clock = new Date('2026-10-05T00:31:00Z');
-  requestIdleSeats(dir, clock, [item], deps);
-  expect(events.some(row => row.data.seat === 'UX')).toBe(false);
-  busy = false;
-  requestIdleSeats(dir, clock, [], deps);
-  clock = new Date('2026-10-05T01:02:00Z');
-  requestIdleSeats(dir, clock, [], deps);
-  expect(events.filter(row => row.data.seat === 'UX')).toMatchObject([{ event: 'idle-requested', data: { cell: '칸 없음', idleMinutes: 30 } }]);
-  expect(existsSync(join(dir, 'seat-requests', 'requests.jsonl'))).toBe(false);
-  const before = readFileSync(join(dir, 'orchestrator', 'idle-request.json'), 'utf8');
-  expect(() => requestIdleSeats(dir, new Date('2026-10-05T02:00:00Z'), [], {
-    ...deps, processes: () => { throw Error('inventory unavailable'); },
-  })).toThrow('inventory unavailable');
-  expect(readFileSync(join(dir, 'orchestrator', 'idle-request.json'), 'utf8')).toBe(before);
-});
-
 test('bin CLI --test harness queue tick reaches tickHarnessQueue and writes its shadow marker', () => {
   const dir = root();
   const cli = resolve(import.meta.dir, '../../bin/elanous.mjs');
@@ -1377,7 +1288,6 @@ test('bin CLI --test harness queue tick reaches tickHarnessQueue and writes its 
   expect(result.stdout.trim()).toBe('skipped: empty');
   expect(Number.isFinite(Date.parse(readFileSync(join(dir, 'orchestrator', 'author-depth-shadow-at'), 'utf8')))).toBe(true);
   expect(listHarnessQueue({ root: dir })).toEqual([]);
-  expect(Number.isFinite(Date.parse((JSON.parse(readFileSync(join(dir, 'orchestrator', 'idle-request.json'), 'utf8')) as { checkedAt: string }).checkedAt))).toBe(true);
 }, 35_000);
 
 test('CLI queue tick runs the durable author-depth shadow at 0 and 31 minutes, not 10, without enqueueing', async () => {
@@ -1483,168 +1393,9 @@ test('CLI add/list/remove/tick routes through the persisted queue and injected l
 test('a test process never runs the real author shadow when none is injected', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hq-shadow-guard-'));
   const before = debug.events(500).filter(entry => entry.category === 'loops.author-depth' && entry.event === 'shadow-skipped-test').length;
-  await tickHarnessQueue({ root: dir, processes: () => [], idleRequest: () => {}, log: () => {} });
+  await tickHarnessQueue({ root: dir, processes: () => [], log: () => {} });
   const after = debug.events(500).filter(entry => entry.category === 'loops.author-depth' && entry.event === 'shadow-skipped-test').length;
   expect(after).toBe(before + 1);
-});
-
-const backlogged = { launched: 10, landed: 3, landingRate: 0.3, staleDrafts: 40, conflictRatio: 0.1, unknownMergeable: 0, reasons: {} };
-const healthy = { launched: 10, landed: 8, landingRate: 0.8, staleDrafts: 2, conflictRatio: 0.1, unknownMergeable: 0, reasons: {} };
-function finishFixture(mode: 'off' | 'shadow' | 'on', metrics: typeof healthy, running: number) {
-  const dir = root(), launches: string[][] = [], calls: Date[] = [];
-  const configPath = join(dir, 'config.json');
-  writeFileSync(configPath, JSON.stringify({ loops: { orchestrator: { finishGate: mode } } }));
-  let clock = new Date('2026-10-05T09:00:00Z');
-  const deps: HarnessQueueDeps = { ...fixture(dir, launches, { running, pending: 0, reserved: 0, limit: 10 }), configPath,
-    now: () => clock, finishMetrics: (now) => { calls.push(now); return metrics; } };
-  return { dir, deps, launches, calls, advance: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
-}
-const rebalanced = () => debug.events(1000).filter(entry => entry.category === 'loop.orchestrator' && entry.event === 'finish-rebalanced');
-
-test('FINISH-RATE on: a backlogged board with running = launchSlots holds the launch with a finish-first reason and one log', async () => {
-  const { deps, launches } = finishFixture('on', backlogged, 4);
-  await addHarnessQueue({ seat: 'MK', say: 'held' }, deps);
-  const before = rebalanced().length;
-  const tick = await tickHarnessQueue(deps);
-  expect(tick.outcome).toBe('waiting');
-  expect(tick.reason).toStartWith('마무리 우선 — finish=6/10 · 사유 ');
-  expect(tick.reason).toContain('landingRate below threshold');
-  expect(launches).toHaveLength(0);
-  const logs = rebalanced().slice(before);
-  expect(logs).toHaveLength(1);
-  expect(logs[0]!.data).toMatchObject({ finishSlots: 6, launchSlots: 4, running: 4, mode: 'on' });
-});
-
-test('QUEUE-HOL ⊕ FINISH-RATE: candidates pass seat caps first, then one finish-gate measurement holds every seat', async () => {
-  const { deps, launches, calls } = finishFixture('on', backlogged, 4);
-  await addHarnessQueue({ seat: 'UX', say: 'ux head' }, deps);
-  await addHarnessQueue({ seat: 'MK', say: 'mk next' }, deps);
-  const before = rebalanced().length;
-  const tick = await tickHarnessQueue(deps);
-  expect(tick.outcome).toBe('waiting');
-  expect(tick.reason.split('\n')).toHaveLength(2);
-  expect(tick.reason.split('\n').every((line) => line.startsWith('마무리 우선 — finish=6/10'))).toBe(true);
-  expect(launches).toHaveLength(0);
-  expect(calls).toHaveLength(1);
-  expect(rebalanced().slice(before)).toHaveLength(1);
-});
-
-test('FINISH-RATE: healthy metrics, a backlogged board below launchSlots, and off all launch as before', async () => {
-  for (const [mode, metrics, running] of [['on', healthy, 4], ['on', backlogged, 3], ['off', backlogged, 4]] as const) {
-    const { deps, launches, calls } = finishFixture(mode, metrics, running);
-    await addHarnessQueue({ seat: 'MK', say: 'go' }, deps);
-    expect((await tickHarnessQueue(deps)).outcome).toBe('launched');
-    expect(launches).toHaveLength(1);
-    expect(calls).toHaveLength(mode === 'off' ? 0 : 1);
-  }
-});
-
-test('FINISH-RATE shadow logs the would-be hold but still launches', async () => {
-  const { deps, launches } = finishFixture('shadow', backlogged, 4);
-  await addHarnessQueue({ seat: 'MK', say: 'shadow' }, deps);
-  const before = rebalanced().length;
-  expect((await tickHarnessQueue(deps)).outcome).toBe('launched');
-  expect(launches).toHaveLength(1);
-  expect(rebalanced().slice(before).map(entry => (entry.data as { mode: string }).mode)).toEqual(['shadow']);
-});
-
-test('FINISH-RATE re-measures at most once per 10 minutes', async () => {
-  const { deps, calls, advance } = finishFixture('on', backlogged, 4);
-  await addHarnessQueue({ seat: 'MK', say: 'cached' }, deps);
-  await tickHarnessQueue(deps);
-  advance(9 * 60_000);
-  await tickHarnessQueue(deps);
-  expect(calls).toHaveLength(1);
-  advance(2 * 60_000);
-  await tickHarnessQueue(deps);
-  expect(calls).toHaveLength(2);
-  // A fresh but malformed cache row is re-measured, not trusted (ACP should-fix).
-  writeFileSync(join(deps.root!, 'harness', 'finish-metrics.json'), JSON.stringify({ at: new Date(deps.now!().getTime() - 60_000).toISOString(), metrics: { landingRate: 0.1 } }));
-  await tickHarnessQueue(deps);
-  expect(calls).toHaveLength(3);
-});
-
-test('FINISH-RATE history: only a fresh measurement writes an hourly row; off writes nothing', async () => {
-  const worse = { ...backlogged, landingRate: 0.2, staleDrafts: 45 };
-  let metrics: typeof healthy = backlogged;
-  const { dir, deps, advance } = finishFixture('on', backlogged, 0);
-  deps.finishMetrics = () => metrics;
-  const history = join(dir, 'harness', 'finish-history.jsonl');
-  const rows = () => existsSync(history) ? readFileSync(history, 'utf8').trimEnd().split('\n').map((line) => JSON.parse(line)) : [];
-  await addHarnessQueue({ seat: 'MK', say: 'one' }, deps);
-  await tickHarnessQueue(deps);
-  expect(rows()).toHaveLength(1);
-  advance(5 * 60_000);
-  await addHarnessQueue({ seat: 'MK', say: 'two' }, deps);
-  await tickHarnessQueue(deps);
-  expect(rows()).toHaveLength(1);
-  advance(60 * 60_000);
-  metrics = worse;
-  await addHarnessQueue({ seat: 'UX', say: 'three' }, deps);
-  await tickHarnessQueue(deps);
-  expect(rows()).toHaveLength(2);
-  expect(rows()[1]).toMatchObject({ hour: '2026-10-05T10', trend: 'worsening' });
-  const off = finishFixture('off', backlogged, 0);
-  await addHarnessQueue({ seat: 'MK', say: 'off' }, off.deps);
-  await tickHarnessQueue(off.deps);
-  expect(existsSync(join(off.dir, 'harness', 'finish-history.jsonl'))).toBe(false);
-});
-
-test('FINISH-RATE history: a failed history append (and a throwing failure log) leaves the finish-first hold unchanged', async () => {
-  const { dir, deps, launches } = finishFixture('on', backlogged, 4);
-  // The history path is a symlink into a missing directory — the append itself fails (ENOENT), even as root.
-  mkdirSync(join(dir, 'harness'), { recursive: true });
-  const history = join(dir, 'harness', 'finish-history.jsonl');
-  symlinkSync(join(dir, 'no-such-dir', 'history.jsonl'), history);
-  const original = debug.log.bind(debug);
-  const spy = spyOn(debug, 'log').mockImplementation(((category: string, event: string, data?: Record<string, unknown>) => {
-    if (event === 'finish-history-write-failed') throw new Error('log sink down');
-    return original(category, event, data);
-  }) as typeof debug.log);
-  try {
-    await addHarnessQueue({ seat: 'MK', say: 'held' }, deps);
-    const tick = await tickHarnessQueue(deps);
-    expect(tick.outcome).toBe('waiting');
-    expect(tick.reason).toStartWith('마무리 우선 — finish=6/10');
-    expect(launches).toHaveLength(0);
-    expect(spy.mock.calls.some(([, event]) => event === 'finish-history-write-failed')).toBe(true);
-    expect(existsSync(join(dir, 'no-such-dir'))).toBe(false);
-  } finally { spy.mockRestore(); }
-});
-
-test('FINISH-RATE: a test process without injected metrics skips the real measurement', async () => {
-  const { dir, deps, launches } = finishFixture('on', backlogged, 4);
-  delete deps.finishMetrics;
-  // A fresh cached backlogged measurement must not bypass the test-process skip (ACP review must-fix).
-  mkdirSync(join(dir, 'harness'), { recursive: true });
-  writeFileSync(join(dir, 'harness', 'finish-metrics.json'), JSON.stringify({ at: '2026-10-05T08:58:00Z', metrics: backlogged }));
-  await addHarnessQueue({ seat: 'MK', say: 'skip' }, deps);
-  // Count via a pass-through spy: a fixed-size ring window shifts when other lines (e.g. launch advice) are logged.
-  let skipped = 0;
-  const original = debug.log;
-  (debug as { log: typeof debug.log }).log = ((category, event, ...rest) => {
-    if (category === 'loop.orchestrator' && event === 'finish-skipped-test') skipped++;
-    return original.call(debug, category, event, ...rest);
-  }) as typeof debug.log;
-  try {
-    expect((await tickHarnessQueue(deps)).outcome).toBe('launched');
-  } finally { (debug as { log: typeof debug.log }).log = original; }
-  expect(launches).toHaveLength(1);
-  expect(skipped).toBe(1);
-});
-
-test('FINISH-RATE: the CLI harness queue tick path reaches the finish gate', async () => {
-  const { deps, launches } = finishFixture('on', backlogged, 4);
-  const program = new Command().exitOverride();
-  installHarnessCliCommand(program, { registerSink: async () => {}, resolveSurface: async () => 'cli', queue: deps });
-  const old = console.log, lines: string[] = [];
-  console.log = (...args) => { lines.push(args.join(' ')); };
-  try {
-    await program.parseAsync(['node', 'elanous', 'harness', 'queue', 'add', '--seat', 'MK', '--say', 'cli held']);
-    await program.parseAsync(['node', 'elanous', 'harness', 'queue', 'tick']);
-  } finally { console.log = old; }
-  expect(lines.at(-1)).toContain('마무리 우선 — finish=6/10');
-  expect(launches).toHaveLength(0);
 });
 
 describe('SEAT-CAP-STALE: seat caps count only live, progressing runs of that seat', () => {

@@ -50,7 +50,7 @@ export interface WorldRowsPolicy {
   /** BODY-WIDE (대표 09:2x «몸 = 엘란이 기거하는 곳 전부»): the body kinds the world ledger tracks and how many broken ones are tolerated */
   /** memory → reflex (CHAOS-ARMY reinjection: «사건 뒤 기억을 안 씀 → MTTR 감소 0»): every healed outcome is a lesson `world:<action>` ·
    *  promote_after of them = one learned.md item · a learned action in reflex_actions runs at once on its row (no brain turn) */
-  readonly learn: { readonly promoteAfter: number; readonly reflexActions: readonly string[] };
+  readonly learn: { readonly promoteAfter: number; readonly reflexActions: readonly string[]; readonly demoteAfter: number; readonly retireAfter: number; readonly hostActions: readonly string[] };
   /** LAUNCH-ON-LIVE-SUPPLY: a body receipt's life and the load a handed-out host may carry */
   readonly bodyReceipt: { readonly ttlMin: number; readonly loadPerCpuMax: number };
   /** WORKTREE-CHURN-FSEVENTS: the trees of one repo (count over count_max = worktree-reclaim) */
@@ -114,8 +114,13 @@ export function parseWorldRowsPolicy(text: string, vars: Readonly<Record<string,
     keepPrefixes: (Array.isArray(wj.keep_prefixes) ? wj.keep_prefixes : []).map(expand).filter(Boolean) };
   if (!worktrees.repoGit || /\{\w+\}/u.test(worktrees.repoGit) || !worktrees.originMain || !worktrees.countMax || !worktrees.minAgeH || !worktrees.maxPerRun) errors.push('worktrees: repo_git · origin_main · count_max · min_age_h · max_per_run required');
   const lj = isObj(j.learn) ? j.learn : {};
-  const learn = { promoteAfter: num(lj.promote_after, 0), reflexActions: list(lj.reflex_actions).filter(a => (WORLD_ACTIONS as readonly string[]).includes(a)) };
+  const learn = { promoteAfter: num(lj.promote_after, 0), reflexActions: list(lj.reflex_actions).filter(a => (WORLD_ACTIONS as readonly string[]).includes(a)),
+    demoteAfter: num(lj.demote_after, 0), retireAfter: num(lj.retire_after, 0), hostActions: list(lj.host_actions).filter(a => (WORLD_ACTIONS as readonly string[]).includes(a)) };
   if (!learn.promoteAfter) errors.push('learn.promote_after: number required');
+  // WORLD-REFLEX-DEMOTE: a reflex without an end retried 524× per spot — the end is required, never a code default
+  if (!learn.demoteAfter) errors.push('learn.demote_after: number required');
+  if (!learn.retireAfter || learn.retireAfter <= learn.demoteAfter) errors.push('learn.retire_after: number above demote_after required');
+  if (!learn.hostActions.length) errors.push('learn.host_actions: the actions whose target is a host (at least one)');
   const bj2 = isObj(j.body_receipt) ? j.body_receipt : {};
   const bodyReceipt = { ttlMin: num(bj2.ttl_min, 0), loadPerCpuMax: num(bj2.load_per_cpu_max, 0) };
   if (!bodyReceipt.ttlMin || !bodyReceipt.loadPerCpuMax) errors.push('body_receipt: ttl_min · load_per_cpu_max required');
@@ -277,7 +282,7 @@ export function worldRows(input: WorldInput, p: WorldRowsPolicy): WorldRowsResul
         add({ action: 'host-quarantine', target: h.host, why: `${h.host} ${h.health} 인데 ${leaseDown ? `임대 ${h.leaseState}` : seen === null ? '탐침이 한 번도 못 닿음' : `${r1(seen!)}분 못 닿음`} — 모든 레인에서 뺀다` });
       } else if (h.spot && inLane && !leaseDown && !unseen && (!h.onboard || !h.onboard.ok)) {
         status = 'onboard-incomplete'; unboarded++;
-        add({ action: 'spot-onboard', target: h.host, why: `스팟 ${h.host} 편입 미완 — ${h.onboard ? `실패 ${h.onboard.failed.join('·')}` : '검사 기록 없음'} (hq seen · gh · codex 임대 미러 · 크레딧 경로 꺼짐)` });
+        add({ action: 'spot-onboard', target: h.host, why: `스팟 ${h.host} 편입 미완 — ${h.onboard ? `실패 ${h.onboard.failed.join('·')}` : '검사 기록 없음'} (정의 = guardian-spot-workers.yaml onboard.done · 릴레이 호스트)` });
       }
       if (h.hq && ratio !== null && ratio > p.hqLoadPerCpuMax) { hot++; incidents.push(`hq-overload: 본부 ${h.host} load/ncpu ${ratio.toFixed(2)} > ${p.hqLoadPerCpuMax}`); }
       if (status !== 'ok' || h.spot || h.hq) rows.push({ kind: 'world-host', id: h.host, owner: 'GUARDIAN', status, lastSeen: h.lastSeenAt,
@@ -470,6 +475,57 @@ export function runSuspect(hs: readonly Hypothesis[], vars: Readonly<Record<stri
 
 // ── memory → reflex ─────────────────────────────────────────────────────────────────────────────────────────────────────
 export const worldLessonPattern = (action: string): string => `world:${action}`;
+// WORLD-REFLEX-DEMOTE (RCA-1211 R4 d): promote_after had no way down — spot-onboard ran 3,927 times (failed 967 · no-effect 885),
+// 524 on each of two 12-06 spots, with 0 quarantine and 0 incident. A reflex now has an end: strikes per (action, target) = judged
+// failed/no-effect outcomes in a row (newest back to the last healed) · demote_after → the reflex stops for that target and the target
+// is quarantined · retire_after → spot-retire · one incident line each · an action whose last demote_after outcomes are all bad leaves
+// the reflex set (the brain may still pick it · a healed outcome promotes it back).
+const bad = (o: OutcomeRow): boolean => o.outcome !== 'healed';
+/** Failed/no-effect outcomes in a row for each `action:target` (newest back to the last healed). Pure. */
+export function reflexStrikes(outcomes: readonly OutcomeRow[]): Map<string, number> {
+  const by = new Map<string, OutcomeRow[]>();
+  for (const o of outcomes) { const k = `${o.action}:${o.target}`; (by.get(k) ?? by.set(k, []).get(k)!).push(o); }
+  const out = new Map<string, number>();
+  for (const [k, rows] of by) {
+    const sorted = [...rows].sort((a, b) => b.actAt.localeCompare(a.actAt));
+    let n = 0; for (const o of sorted) { if (!bad(o)) break; n++; }
+    out.set(k, n);
+  }
+  return out;
+}
+/** Actions whose last `n` judged outcomes (any target) are all failed/no-effect — out of the reflex set. Pure. */
+export function demotedActions(outcomes: readonly OutcomeRow[], n: number): Set<string> {
+  const by = new Map<string, OutcomeRow[]>();
+  for (const o of outcomes) (by.get(o.action) ?? by.set(o.action, []).get(o.action)!).push(o);
+  const out = new Set<string>();
+  for (const [a, rows] of by) { const last = [...rows].sort((x, y) => y.actAt.localeCompare(x.actAt)).slice(0, n); if (last.length >= n && last.every(bad)) out.add(a); }
+  return out;
+}
+export interface HeldChoice { readonly choice: Choice; readonly strikes: number; readonly step: 'quarantine' | 'retire' }
+/** Pure: learned reflexes minus demoted actions → now · choices whose target struck out → held (never re-run: the pulse quarantines or
+ *  retires the target and writes one incident) · the rest → brain. */
+export function reflexLadder(choices: readonly Choice[], learned: ReadonlySet<string>, outcomes: readonly OutcomeRow[], learn: WorldRowsPolicy['learn'], hostTargets: ReadonlySet<string> = new Set(), spotTargets: ReadonlySet<string> = new Set()): { now: Choice[]; brain: Choice[]; held: HeldChoice[]; demoted: string[]; incidents: string[] } {
+  const strikes = reflexStrikes(outcomes);
+  const demoted = demotedActions(outcomes, learn.demoteAfter);
+  const held: HeldChoice[] = [];
+  const rest: Choice[] = [];
+  const struckOther: Choice[] = [];
+  for (const c of choices) {
+    const n = strikes.get(`${c.action}:${c.target}`) ?? 0;
+    // only a repeatable act on a HOST row strikes out into quarantine (quarantine / retire are the ladder's own steps) · retire only for
+    // a spot · a non-host target (a clamp · a sweep · a tick) that struck out is not re-run as a reflex but never becomes a host door
+    if (n >= learn.demoteAfter && learn.hostActions.includes(c.action) && hostTargets.has(c.target)) held.push({ choice: c, strikes: n, step: n >= learn.retireAfter && spotTargets.has(c.target) ? 'retire' : 'quarantine' });
+    else if (n >= learn.demoteAfter) { struckOther.push(c); rest.push(c); }
+    else rest.push(c);
+  }
+  const live = new Set([...learned].filter(a => !demoted.has(a)));
+  const picked = reflexPicks(rest, live, learn.reflexActions);
+  // a struck-out non-host choice goes to the brain (never an automatic re-run)
+  const now = picked.now.filter(c => !struckOther.includes(c));
+  const brain = [...picked.brain, ...picked.now.filter(c => struckOther.includes(c))];
+  const incidents = held.map(h => `reflex-demoted: ${h.choice.action} ${h.choice.target} ${h.strikes}회 연속 실패 → ${h.step === 'retire' ? '퇴역' : '격리'} (OP)`);
+  return { now, brain, held, demoted: [...demoted].filter(a => learned.has(a)).sort(), incidents };
+}
 /** Pure: the choices a learned reflex runs now (action learned ⊕ allowed as a reflex) — the rest stay for the brain. */
 export function reflexPicks(choices: readonly Choice[], learned: ReadonlySet<string>, reflexActions: readonly string[]): { now: Choice[]; brain: Choice[] } {
   const now = choices.filter(c => learned.has(c.action) && reflexActions.includes(c.action));

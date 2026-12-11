@@ -2,11 +2,11 @@
 //   eln land train plan <pr…>   the trains the queue would form (cars · p · deferred) — reads only
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
-import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import type { LandTrainPolicy } from '../land-graph/train/plan.js';
 import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
 import type { GreenGitHub, LivePaths } from '../land-graph/train/live.js';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { HOUR_MS } from '../kit/kpi/index.js';
 import type { Command } from 'commander';
 import { prsOf, registerLandTrainPlanCommand } from './land-train-cli-commands.js';
@@ -41,10 +41,20 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   const { serveQueue, lastIntakeHolds } = await import('../land-graph/train/queue.js');
   const now = deps.now ?? Date.now;
   const source = liveGreenSource(paths, github, env);
+  // TRAIN-STALE-PR-EVICT (graphs/policies/land-train.yaml intake.stale_evict): old PRs refused for one cause N× leave the queue → BRD.
+  const se = policy.intake.staleEvict;
+  const evictMod = se ? await import('../land-graph/train/stale-evict.js') : undefined;
+  const landLedger = join(paths.stateRoot, 'land-graph', 'ledger.jsonl');
+  // not-policy: read size — ~24 h of the land body's ledger (12-11: ~16 MB/day) ⊕ the train ledger tail
+  const evictRows = () => evictMod!.evictRowsOf(`${readLedgerTail(landLedger, 32 * 1024 * 1024)}\n${readLedgerTail(paths.ledgerFile, 16 * 1024 * 1024)}`);
+  // read once per serve process · each new eviction is added as it is written (the green intake asks every sweep)
+  let evictedBook: Map<number, { head: string; at: number }> | undefined;
+  const evictedNow = () => (evictedBook ??= evictMod!.evictionsOf(evictMod!.evictRowsOf(readLedgerTail(paths.ledgerFile, 16 * 1024 * 1024))));
   const cap = policy.intake.greenReadmitCap;
   if (cap === undefined) throw new Error('land-train policy: intake.green_readmit_cap is required for serve');
   const tickMs = policy.intake.idleSec * 1000;
-  const intake = createGreenIntake({ ...deps, ...source, ledgerFile: paths.ledgerFile }, {
+  const intake = createGreenIntake({ ...deps, ...source, ledgerFile: paths.ledgerFile,
+    ...(evictMod ? { evicted: evictedNow } : {}) }, {
     cap, tickMs, windowMs: policy.train.receiptMaxAgeMin * 60_000,
     ...(policy.intake.greenOrphanLookbackH === undefined ? {} : { orphanLookbackMs: policy.intake.greenOrphanLookbackH * HOUR_MS }),
     ...(policy.intake.greenOrphanPerSweep === undefined ? {} : { orphanPerSweep: policy.intake.greenOrphanPerSweep }),
@@ -57,6 +67,16 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
     ...deps,
     recentHolds: deps.recentHolds ?? (() => lastIntakeHolds(readLedgerTail(paths.ledgerFile))),
     greenDeparture: intake.departure,
+    ...(se && evictMod ? { staleEvict: evictMod.createStaleEvictPort({
+      policy: se, now, rows: evictRows, queue: deps.queue,
+      headOf: (pr) => source.headAge(pr),
+      ledger: (e) => {
+        deps.ledger(e);
+        if (e.event === 'train.stale-evict' && typeof e.pr === 'number' && typeof e.head === 'string') evictedNow().set(e.pr, { head: e.head, at: now() });
+      },
+      disposition: (row) => appendFileSync(join(paths.stateRoot, 'land-graph', se.dispositionFile), `${JSON.stringify(row)}\n`),
+      ...(deps.card ? { card: deps.card } : {}),
+    }) } : {}),
     async greenIntake(busy, parked) {
       if (!watcher && existsSync(source.dir)) {
         const watchError = (e: unknown) => {
@@ -138,26 +158,37 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const managed = process.env.ELANOUS_LAND_TRAIN_WORKER === '1' && !!process.send;
         delete process.env.ELANOUS_LAND_TRAIN_WORKER;
         const { superviseTrainServe, trainWorker } = await import('../land-graph/train/upgrade-handoff.js');
-        if (probe && !managed && upgradePolicy.enabled) {
+        if (!managed) {
           process.exitCode = await superviseTrainServe({
             lock: `${file}.serve.lk`,
             versions: resolve(realpathSync(import.meta.dir), '../../../../../'),
-            runningDir: probe.running.versionDir,
-            runningId: probe.running.id,
+            runningDir: probe?.running.versionDir ?? '',
+            runningId: probe?.running.id ?? 'source',
+            preserveCleanExit: !probe || !upgradePolicy.enabled,
+            ...(!probe ? { directEntry: resolve(import.meta.dir, '../land-graph/train/upgrade-worker.ts') } : {}),
             args: process.argv.slice(2),
             startupTimeoutMs: upgradePolicy.drainWarnSec * 1000,
             handoffTimeoutMs: policy.intake.idleSec * 1000,
+            stallSec: policy.intake.stallSec,
+            requeueStalled: lines => {
+              if (!lines.length) return;
+              if (!queue.transact(before => {
+                const existing = new Set(before.split('\n').map(line => Number(line.split('|', 1)[0])));
+                const missing = lines.filter(line => !existing.has(line.pr));
+                return missing.length ? missing.map(line => `${line.pr}|${line.note.replace(/\n/g, ' ')}\n`).join('') + before : undefined;
+              })) throw new Error('queue lock busy during stall recovery');
+            },
             ledger,
           });
           return;
         }
-        if (managed && !probe) throw new Error('land train worker requires an installed version');
         const upgrade = suw.createUpgradeWatch({ service: 'land-train-serve', probe, policy: upgradePolicy, eventPrefix: 'train', ledger });
-        const handoff = managed && probe ? trainWorker({
-          identity: probe.running.id, installed: () => probe.installed(), retryMs: upgradePolicy.checkEverySec * 1000, ledger,
+        const handoff = managed ? trainWorker({
+          identity: probe?.running.id ?? 'source', installed: () => probe?.installed(), retryMs: upgradePolicy.checkEverySec * 1000, ledger,
           reserveFile: `${file}.handoff.json`,
         }) : undefined;
         await handoff?.ready;
+        const landDeps = (await import('./land-graph-cli.js')).defaultLandDeps();
         const res = await serveLandTrain(policy, paths, {
           queue,
           stacks: (reservedPrs) => {
@@ -166,7 +197,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
             releaseStacks({ ...stackStore, ...edges, read, queue, needsMerge: (child, base) => ports.ledger({ event: 'train.stack-needs-merge', child, base }), ledger: (e) => ports.ledger(e),
               childState: (c) => ns.childState(c), stackPolicy: () => ns.stackPolicy(), breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner });
           },
-          resolve: (prs) => live.resolveCars(prs, paths),
+          resolve: (prs) => live.resolveCars(prs, paths, landDeps, undefined, undefined, { ledger, rehome: landDeps.rehome }),
           landed: (pr) => edges.baseLanded(pr),
           reviewAskAhead: live.liveReviewAskAhead(policy, paths),
           ...trainIdentityPorts(live, paths),

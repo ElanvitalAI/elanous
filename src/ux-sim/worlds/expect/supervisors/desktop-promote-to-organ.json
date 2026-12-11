@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-PROMOTE-TO-ORGAN": {
+      "expect": "green",
+      "reason": "Overview selects three panes and confirms real stored membership, preserving pane output through write and read faults.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

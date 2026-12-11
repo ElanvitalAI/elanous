@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-CONTEXT-MISSING-FILES": {
+      "expect": "green",
+      "greenSince": "REVIEW-CONTEXT-MISSING-FILES",
+      "reason": "The real review handler rejects a missing-file verdict contradicted by the delivered diff."
+    }
+  }
+}

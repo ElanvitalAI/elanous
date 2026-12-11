@@ -16,6 +16,7 @@ export interface EncryptedMemberBackup {
   readonly ciphertext: string;
   readonly sealedKey: string;
   readonly recoveryPublicKey: string;
+  readonly recipients?: readonly { readonly publicKey: string; readonly sealedKey: string }[];
   readonly sha256: string;
   readonly senderPublicKey: string;
   readonly senderSignature: string;
@@ -37,8 +38,11 @@ const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 const aad = (id: string, generation: number) => Buffer.from(`elanous-member-backup-v1:${id}:${generation}`, 'utf8');
 
 function signatureMessage(item: Omit<EncryptedMemberBackup, 'senderSignature'>): Uint8Array {
-  return Buffer.from(JSON.stringify(['elanous-member-backup-v1-signature', item.version, item.id, item.generation,
-    item.nonce, item.ciphertext, item.sealedKey, item.recoveryPublicKey, item.sha256, item.senderPublicKey]), 'utf8');
+  const fields: unknown[] = ['elanous-member-backup-v1-signature', item.version, item.id, item.generation,
+    item.nonce, item.ciphertext, item.sealedKey, item.recoveryPublicKey, item.sha256, item.senderPublicKey];
+  if (item.recipients !== undefined) fields.push(item.recipients);
+
+  return Buffer.from(JSON.stringify(fields), 'utf8');
 }
 
 /** Exact JSON/base64 transport ceiling; this is not the proposed free-tier quota. */
@@ -63,16 +67,27 @@ function validate(value: unknown): EncryptedMemberBackup {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('BACKUP_INVALID');
   const item = value as Record<string, unknown>;
   const keys = ['version', 'id', 'generation', 'dataKind', 'nonce', 'ciphertext', 'sealedKey', 'recoveryPublicKey',
-    'sha256', 'senderPublicKey', 'senderSignature'];
+    'sha256', 'senderPublicKey', 'senderSignature', 'recipients'];
   // dataKind is required on writes; legacy stored rows predate it, so reads tolerate its absence.
   const itemKeys = Object.keys(item);
-  if ((itemKeys.length !== keys.length && itemKeys.length !== keys.length - 1)
+  if (keys.filter(key => key !== 'dataKind' && key !== 'recipients').some(key => !(key in item))
     || itemKeys.some(key => !keys.includes(key))
     || item.version !== 1 || typeof item.id !== 'string' || !ID.test(item.id)
     || !Number.isSafeInteger(item.generation) || (item.generation as number) < 1
     || typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)) throw new Error('BACKUP_INVALID');
-  if (itemKeys.length === keys.length && (typeof item.dataKind !== 'string' || item.dataKind.length === 0
+  if ('dataKind' in item && (typeof item.dataKind !== 'string' || item.dataKind.length === 0
     || item.dataKind.length > 64 || item.dataKind.trim() !== item.dataKind)) throw new Error('BACKUP_INVALID');
+  if (item.recipients !== undefined) {
+    if (!Array.isArray(item.recipients) || item.recipients.length === 0) throw new Error('BACKUP_INVALID');
+    const seen = new Set<string>();
+    for (const recipient of item.recipients) {
+      if (!recipient || typeof recipient !== 'object' || Object.keys(recipient).length !== 2
+        || !('publicKey' in recipient) || !('sealedKey' in recipient)) throw new Error('BACKUP_INVALID');
+      decode(recipient.publicKey, 32, 32); decode(recipient.sealedKey, 80, 80);
+      if (seen.has(recipient.publicKey) || recipient.publicKey === item.recoveryPublicKey) throw new Error('BACKUP_INVALID');
+      seen.add(recipient.publicKey);
+    }
+  }
   decode(item.nonce, 24, 24);
   const ciphertext = decode(item.ciphertext, 17, MAX_REQUEST_BYTES);
   decode(item.sealedKey, 80, 80); // sealed 32-byte key plus crypto_box_SEALBYTES
@@ -100,7 +115,7 @@ export async function createBackupSenderKeyPair(): Promise<BackupSenderKeyPair> 
 /** Client only: encrypt before any network request. No plaintext or secret key enters the API body. */
 export async function encryptMemberBackup(
   plaintext: Uint8Array, recoveryPublicKey: Uint8Array, sender: BackupSenderKeyPair,
-  input: { id?: string; generation?: number; dataKind?: string } = {},
+  input: { id?: string; generation?: number; dataKind?: string; recipients?: readonly Uint8Array[] } = {},
 ): Promise<EncryptedMemberBackup> {
   await sodium.ready;
   if (!(plaintext instanceof Uint8Array) || plaintext.length === 0
@@ -120,9 +135,14 @@ export async function encryptMemberBackup(
   try {
     const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plaintext, aad(id, generation), null, nonce, key);
     const sealedKey = sodium.crypto_box_seal(key, recoveryPublicKey);
-    const unsigned = { version: 1 as const, id, generation, dataKind, nonce: encode(nonce), ciphertext: encode(ciphertext),
+    const recipients = input.recipients?.map(publicKey => {
+      if (!(publicKey instanceof Uint8Array) || publicKey.length !== sodium.crypto_box_PUBLICKEYBYTES) throw new Error('BACKUP_INVALID');
+      return { publicKey: encode(publicKey), sealedKey: encode(sodium.crypto_box_seal(key, publicKey)) };
+    });
+    const unsigned = { ...(recipients?.length ? { recipients } : {}), version: 1 as const, id, generation, dataKind, nonce: encode(nonce), ciphertext: encode(ciphertext),
       sealedKey: encode(sealedKey), recoveryPublicKey: encode(recoveryPublicKey), sha256: digest(ciphertext),
       senderPublicKey: encode(sender.publicKey) };
+    validate({ ...unsigned, senderSignature: encode(new Uint8Array(64)) });
     const message = signatureMessage(unsigned);
     const senderSignature = sodium.crypto_sign_detached(message, sender.privateKey);
     if (!sodium.crypto_sign_verify_detached(senderSignature, message, sender.publicKey)) throw new Error('BACKUP_INVALID');
@@ -143,7 +163,6 @@ export async function decryptMemberBackup(
     || expected.minGeneration < 1 || item.generation < expected.minGeneration
     || !(recovery.publicKey instanceof Uint8Array) || recovery.publicKey.length !== 32
     || !(recovery.secretKey instanceof Uint8Array) || recovery.secretKey.length !== 32
-    || encode(recovery.publicKey) !== item.recoveryPublicKey
     || !(expected.trustedSenderPublicKey instanceof Uint8Array)
     || expected.trustedSenderPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES
     || encode(expected.trustedSenderPublicKey) !== item.senderPublicKey) throw new Error('BACKUP_RECOVERY_DENIED');
@@ -152,7 +171,11 @@ export async function decryptMemberBackup(
     const { senderSignature, ...unsigned } = item;
     if (!sodium.crypto_sign_verify_detached(decode(senderSignature, 64, 64), signatureMessage(unsigned),
       expected.trustedSenderPublicKey)) throw new Error('BACKUP_RECOVERY_DENIED');
-    const opened = sodium.crypto_box_seal_open(decode(item.sealedKey, 80, 80), recovery.publicKey, recovery.secretKey);
+    const publicKey = encode(recovery.publicKey);
+    const sealedKey = publicKey === item.recoveryPublicKey ? item.sealedKey
+      : item.recipients?.find(recipient => recipient.publicKey === publicKey)?.sealedKey;
+    if (!sealedKey) throw new Error('BACKUP_RECOVERY_DENIED');
+    const opened = sodium.crypto_box_seal_open(decode(sealedKey, 80, 80), recovery.publicKey, recovery.secretKey);
     if (!opened) throw new Error('BACKUP_RECOVERY_DENIED');
     key = opened;
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, decode(item.ciphertext, 17, MAX_REQUEST_BYTES),
@@ -300,6 +323,13 @@ export function createMemberCloudBackupApi(options: {
           raw = body.raw;
           item = validate(body.value);
         } catch { return response({ error: 'invalid-request' }, 400); }
+        // Reading a streamed body yields control; the session may have been
+        // revoked or expired before any backup or retry record is committed.
+        try {
+          const token = session(request);
+          if (!token || options.memberStore.memberForSession(token, now())?.id !== owner)
+            return response({ error: 'unauthorized' }, 401);
+        } catch { return response({ error: 'unavailable' }, 503); }
         if (id !== null && item.id !== id) return response({ error: 'invalid-request' }, 400);
         const requestSha = digest(Buffer.from(`${request.method}:${item.id}:${expected}:${raw}`, 'utf8'));
         try {

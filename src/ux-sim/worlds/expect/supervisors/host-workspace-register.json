@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-WORKSPACE-REGISTER": {
+      "expect": "green",
+      "greenSince": "HOST-WORKSPACE-REGISTER",
+      "reason": "A hand pane registers its workspace in the isolated CLI ledger; an ordinary pane leaves it unchanged."
+    }
+  }
+}

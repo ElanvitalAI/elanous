@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-WORK-CHECKPOINT-TO-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A spot capsule names its in-flight work as a local checkpoint ref (interval and at once on the interruption notice), HQ pulls it into its bare store over its own door, and a goal lost with its spot is placed again on another host from that checkpoint — the continued branch holds both spot commits and the uncommitted file.",
+      "redReason": "a spot capsule's work lives only on the spot until its end — a reclaim loses it and the goal starts again from main"
+    }
+  }
+}

@@ -610,7 +610,9 @@ export function parseGraphTemplateYaml(source: string, label = '<inline>'): Grap
       } else errors.push({ path: `${at}/call`, message: 'call 은 unit id 문자열 또는 { unit, shape } 맵이어야 한다' });
     }
     if (kind === 'subgraph' && (n.call !== undefined || n.budget !== undefined || n.allowance !== undefined || n.call_entry !== undefined)) {
-      if (!call || !/^[A-Za-z0-9][A-Za-z0-9._-]*@(?:\^?[1-9]\d*)$/.test(call))
+      // WEAVE-ORGAN-NODE · WEAVE-ELAN-NODE: `organ:<id>@^1` · `elan:<template>@^1` are the resolver's branches (graph-runner/runner/
+      // organ-unit.ts · elan-unit.ts) — same version grammar
+      if (!call || !/^(?:organ:|elan:)?[A-Za-z0-9][A-Za-z0-9._-]*@(?:\^?[1-9]\d*)$/.test(call))
         errors.push({ path: `${at}/call`, message: 'call 은 id@정수판 또는 id@^주판이어야 한다' });
       const budget = n.budget as Record<string, unknown> | undefined;
       if (!budget || typeof budget !== 'object' || Array.isArray(budget) ||

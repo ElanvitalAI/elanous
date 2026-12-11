@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-PLACE-SPOT-ELIGIBLE-FIRST
+    module: src/ux-sim/sim-world/fleet/fleet-place-spot-eligible-first.ts

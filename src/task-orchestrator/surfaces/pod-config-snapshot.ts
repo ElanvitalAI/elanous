@@ -27,8 +27,7 @@ const POD_CONFIG_ALLOWLIST = {
     exposeGate: true, difficultyRouter: true, failureOracle: true, windowAccounts: true, routerMix: true, substrate: true, authorOnPod: true },
   tools: { selfImplement: { childInstanceMode: true, observeOnly: true, fabricDecompose: true,
     autoOpenPr: true } },
-  loops: { orchestrator: { enabled: true, mode: true, trafficMode: true, idleRequest: true,
-    finishGate: true, handToTaskAgent: true, degradationSignal: true, maxDelegatePerTick: true,
+  loops: { orchestrator: { enabled: true, handToTaskAgent: true, degradationSignal: true, maxDelegatePerTick: true,
     dispatch: { podTarget: true, localLane: true } } },
 } as const satisfies Allowlist;
 

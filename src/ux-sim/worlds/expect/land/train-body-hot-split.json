@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HOT-FILE-SPLIT-BODY-E2226B": {
+      "expect": "green",
+      "reason": "Synthetic shard work moves off the train body and seven-day overlap drops from 5.29 to 0.90",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

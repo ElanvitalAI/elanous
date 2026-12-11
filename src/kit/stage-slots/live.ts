@@ -26,13 +26,17 @@ export function liveStageSlotsPolicy(path = stageSlotsPolicyPath()): StageSlotsP
 export function withGuardianHeadroom(policy: StageSlotsPolicy, headroom: () => number = () => (require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js')).gp('scale_headroom'),
   // LAND-SLOTS-CAPACITY-ROOM: the guardian's overload line (host_load_per_cpu_max) bounds the capacity room basis · unreadable → null (free rule).
   overloadLine: () => number = () => (require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js')).gp('host_load_per_cpu_max')): StageSlotsPolicy {
-  const land = policy.stages.land;
-  if (!land?.remoteLane || land.remoteLane.slotsPerHost !== null) return policy;
-  let h: number | null = null;
-  try { h = headroom(); } catch { h = null; }
-  let o: number | null = null;
-  if (land.remoteLane.roomBasis === 'capacity') { try { o = overloadLine(); } catch { o = null; } }
-  return { ...policy, stages: { ...policy.stages, land: { ...land, remoteLane: { ...land.remoteLane, headroom: h, overloadLine: o } } } };
+  const stages = { ...policy.stages };
+  for (const stage of ['land', 'impl'] as const) {
+    const current = stages[stage];
+    if (!current?.remoteLane || current.remoteLane.slotsPerHost !== null) continue;
+    let h: number | null = null;
+    try { h = headroom(); } catch { h = null; }
+    let o: number | null = null;
+    if (current.remoteLane.roomBasis === 'capacity') { try { o = overloadLine(); } catch { o = null; } }
+    stages[stage] = { ...current, remoteLane: { ...current.remoteLane, headroom: h, overloadLine: o } };
+  }
+  return { ...policy, stages };
 }
 
 const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };

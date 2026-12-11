@@ -1,0 +1,131 @@
+import { createHash } from 'node:crypto';
+import { createReadStream, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { stringify, parse } from 'yaml';
+import type { ReleaseManifest } from '../../src/cli/release-cli.js';
+import { errorResult, finishNode, nodeOutput, readGraphContext, runCommand, type CommandRunner, type GraphContext } from './node-verdict.js';
+
+interface DesktopReleasePolicy {
+  desktop_dir: string;
+  checkout_dir: string;
+  assets_dir: string;
+  staged_feed_dir: string;
+  dependencies_dir: string;
+  builder_output: string;
+  cli_dir: string;
+  cli_package: string;
+  release_manifest: string;
+  notice_file: string;
+  notice: string;
+  install_timeout_ms: number;
+  build_timeout_ms: number;
+  command_timeout_ms: number;
+  upload_timeout_ms: number;
+  feed_target: string;
+  feed_manifest: string;
+  feed_channel: 'dev';
+  feed_signing_key_env: string;
+  feed_signing_kid_env: string;
+}
+
+export function desktopReleasePolicy(): DesktopReleasePolicy {
+  return parse(readFileSync(new URL('../../graphs/policies/desktop-release-assets.yaml', import.meta.url), 'utf8'));
+}
+
+export function desktopReleaseManifest(context: GraphContext, policy: DesktopReleasePolicy): ReleaseManifest {
+  if (context.graphId !== 'release-loop' || context.outputs.verify?.outcome !== 'ok')
+    throw new Error('Desktop publishing requires the verified release-loop visit');
+  const out = nodeOutput(context, 'prepare', 'out');
+  if (!isAbsolute(out)) throw new Error('Expected an absolute prepared release directory');
+  const manifest = JSON.parse(readFileSync(join(out, policy.release_manifest), 'utf8')) as ReleaseManifest;
+  const commit = nodeOutput(context, 'version-release', 'commit');
+  if (manifest.version !== context.input.version || manifest.tag !== `v${manifest.version}` ||
+      manifest.sourceCommit !== commit || nodeOutput(context, 'prepare', 'commit') !== commit ||
+      !/^[0-9a-f]{40}$/.test(commit) || manifest.distDir !== join(out, policy.cli_dir) ||
+      !/^[\w.-]+\/[\w.-]+$/.test(manifest.publicRepo)) throw new Error('Prepared release identity mismatch');
+  return manifest;
+}
+
+export function desktopCommand(run: CommandRunner, program: string, args: string[], cwd: string | undefined, timeout: number): string {
+  const result = run(program, args, cwd, timeout);
+  if (result.status !== 0) throw new Error(`${program} exited ${result.status}: ${result.stderr.trim().slice(-2000)}`);
+  return result.stdout.trim();
+}
+
+export async function desktopDigest(file: string, algorithm: 'sha256' | 'sha512', encoding: 'hex' | 'base64'): Promise<string> {
+  if (!lstatSync(file).isFile()) throw new Error(`Desktop artifact must be a regular file: ${file}`);
+  const hash = createHash(algorithm);
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest(encoding);
+}
+
+function singleArtifact(dir: string, extension: string): string {
+  const names = readdirSync(dir).filter(name => name.endsWith(extension));
+  const [name] = names;
+  if (names.length !== 1 || !name || !/^[\w.+-]+$/.test(name))
+    throw new Error(`Expected one safe ${extension} artifact`);
+  return name;
+}
+
+export async function runDesktopBuild(context: GraphContext, run = runCommand) {
+  if (context.nodeId !== 'desktop-build') throw new Error('Wrong desktop-build graph visit');
+  const policy = desktopReleasePolicy();
+  const manifest = desktopReleaseManifest(context, policy);
+  const work = mkdtempSync(join(nodeOutput(context, 'prepare', 'out'), 'desktop-'));
+  const tree = join(work, policy.checkout_dir);
+  const app = join(tree, policy.desktop_dir);
+  const output = join(app, policy.builder_output);
+  const assetsDir = join(work, policy.assets_dir);
+  const stagedDir = join(work, policy.staged_feed_dir);
+  try {
+    desktopCommand(run, 'git', ['clone', '--shared', '--no-checkout', '.', tree], undefined, policy.command_timeout_ms);
+    desktopCommand(run, 'git', ['checkout', '--detach', manifest.sourceCommit], tree, policy.command_timeout_ms);
+    symlinkSync(join(process.cwd(), policy.dependencies_dir), join(tree, policy.dependencies_dir), 'dir');
+    mkdirSync(join(tree, policy.cli_dir), { recursive: true });
+    copyFileSync(join(manifest.distDir, policy.cli_package), join(tree, policy.cli_dir, policy.cli_package));
+    const buildEnv = ['-u', policy.feed_signing_key_env, '-u', policy.feed_signing_kid_env];
+    desktopCommand(run, 'env', [...buildEnv, 'bun', 'install', '--no-save'], app, policy.install_timeout_ms);
+    // Developer ID approval is pending. The existing afterPack hook verifies the ad-hoc app signature.
+    for (const target of ['mac', 'win']) {
+      desktopCommand(run, 'env', [...buildEnv, '-u', 'CSC_LINK', '-u', 'CSC_NAME', '-u', 'WIN_CSC_LINK', '-u', 'ELANOUS_NOTARY_PROFILE',
+        'CSC_IDENTITY_AUTO_DISCOVERY=false', `ELANOUS_RELEASE_VERSION=${manifest.version}`,
+        'bun', 'run', `dist:${target}`, '--publish', 'never', ...(target === 'mac' ? ['--config.dmg.sign=false'] : [])],
+      app, policy.build_timeout_ms);
+    }
+
+    mkdirSync(assetsDir);
+    const installers = ['.dmg', '.exe'].map(ext => singleArtifact(output, ext));
+    for (const name of installers) copyFileSync(join(output, name), join(assetsDir, name));
+    writeFileSync(join(assetsDir, policy.notice_file), policy.notice);
+    const assets = await Promise.all([...installers, policy.notice_file].map(async name => ({
+      name, sha256: await desktopDigest(join(assetsDir, name), 'sha256', 'hex'),
+    })));
+
+    const targetDir = join(stagedDir, policy.feed_channel, policy.feed_target);
+    mkdirSync(targetDir, { recursive: true });
+    const zip = singleArtifact(output, '.zip');
+    for (const name of [zip, `${zip}.blockmap`]) copyFileSync(join(output, name), join(targetDir, name));
+    const zipPath = join(targetDir, zip);
+    const sha512 = await desktopDigest(zipPath, 'sha512', 'base64');
+    writeFileSync(join(targetDir, policy.feed_manifest), stringify({
+      version: manifest.version, files: [{ url: zip, sha512, size: lstatSync(zipPath).size }], path: zip, sha512,
+    }));
+    return { outcome: 'ok' as const, verdict: 'pass' as const, version: manifest.version,
+      commit: manifest.sourceCommit, assetsDir, stagedDir, assets, signing: 'mac-ad-hoc/windows-unsigned',
+      summary: 'Desktop installers and macOS update staged with signing notice' };
+  } catch (error) {
+    rmSync(work, { recursive: true, force: true });
+    throw error;
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const context = readGraphContext();
+    process.exitCode = finishNode('desktop-build', context.input.version, await runDesktopBuild(context));
+  } catch (error) {
+    process.exitCode = finishNode('desktop-build', '', errorResult(error));
+  }
+}

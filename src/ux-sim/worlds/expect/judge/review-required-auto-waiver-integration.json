@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-REQUIRED-AUTO-WAIVER-INTEGRATION": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "Live non-security mustFix lands while a security-4 finding is refused."
+    }
+  }
+}

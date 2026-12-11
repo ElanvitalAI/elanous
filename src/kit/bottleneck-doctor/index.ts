@@ -54,9 +54,27 @@ export interface DoctorPolicy {
   train_tail_bytes?: number;
   unobserved_owner?: string;
   land_stage?: LandStagePolicy;
+  /** BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: a tick whose `required` metrics are null is «unmeasured», never «clear» ·
+   *  a probe slower than `slow_probe_ms` is named in the report */
+  measure?: { required: string[]; slow_probe_ms: number };
 }
+
+/** The required metrics the tick could not read (null) — non-empty = the tick cannot call the pipeline clear. */
+export function missingRequired(facts: Facts, policy: DoctorPolicy): string[] {
+  return (policy.measure?.required ?? []).filter(metric => facts.metrics[metric] == null);
+}
+
+/** Probes that failed or ran past `slow_probe_ms` — the «why» of a slow or incomplete tick, by source name. */
+export function probeTrouble(facts: Facts, policy: DoctorPolicy): { failed: string[]; slow: string[] } {
+  const rows = Object.entries(facts.probes ?? {});
+  const limit = policy.measure?.slow_probe_ms ?? Infinity;
+  return { failed: rows.filter(([, p]) => !p.ok).map(([name]) => name), slow: rows.filter(([, p]) => p.ms > limit).map(([name]) => name) };
+}
+/** one observation source read: elapsed ms · ok · the error when it threw (BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ②) */
+export interface Probe { ms: number; ok: boolean; error?: string }
 export interface Facts {
   at: number;
+  probes?: Record<string, Probe>;
   metrics: Record<string, number | null>;
   risk: Snapshot;
   overloadedHosts: string[];

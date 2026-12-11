@@ -21,12 +21,12 @@ manifest:
   requires:
     executor: loop-agent@3
     kits: [kpi]
-    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond, dsp.supply-watermark]
+    node_kinds: [dsp.observe, loop-agent.act, loop-agent.learn, loop-agent.judge, loop-agent.finish, gate, reflect, plan, learn-knowhow, retro, risk-report.respond, dsp.supply-watermark, dsp.supply-refill]
     facts: []
   provides:
     agent: dsp
     kpis: [idle_hands_with_ready_cells, blocked_hands, working_hands_ratio]
-    nodes: [dsp.observe, dsp.supply-watermark]   # hand-steward body and kit/supply-watermark
+    nodes: [dsp.observe, dsp.supply-watermark, dsp.supply-refill]   # hand-steward body · kit/supply-watermark · kit/supply-refill
 identity:
   id: dsp
   address: DSP            # DSP-DISPATCHER (대표 11-30 10:0x) · DSP-RENAME (대표 12-01 10:5x «바로 처분») — id · trigger id · KPI files · state home = dsp
@@ -54,6 +54,9 @@ card:
     - pull 이 기본 — 칸을 밀어 넣지 않고 힌트를 건다(손이 eln work next 로 잡는다) · 힌트가 claim_after_hint_min 넘게 안 잡히면 같은 문으로 대신 잡고 깨운다(두 번째 힌트 없음)
     - 소총 일에 탱크 금지 — 일꾼 종류와 모델은 칸 성격·난이도대로(graphs/policies/dispatch.yaml 한 표)
     - 배정은 DSP 하나 — TC 는 배정하지 않는다(기술 질문 1차 응답자) · 칸 부족은 BRD · 일꾼 부족은 수호자 · 기술 막힘은 TC · 런 실패는 DOC · 착지는 열차 관리자
+    - 배정 대상은 몸 전체 — 손탭 · 엘란 연합 함대(fleet batch · 캡슐 자식) · TA · Pod · 하니스 자식 · 스팟. 예보 수요가 손 처리량을 넘으면 보급관에 청구서(shape impl · how_many N)로 함대 배치를 발사한다
+    - 칸 성격별 몸 — 파일 지정 가능한 작은 칸 = 함대 · 분해 필요 = 본부 연결 호스트 · 대화형 = 손탭 · 두뇌는 pace 로 다양화(codex · agy · Claude ACP)
+    - 시도 다양화 — 같은 칸 실패 2회 = 다른 몸·두뇌로 재시도 · 쪼개기는 BRD 로 · 소통은 원장 행(배정 행)만 · 예외 우편은 COS
   subject: 연방 일꾼 풀(놀고 있는 구현 일꾼 — 로컬 손 탭 · 원격 손 · Claude 손 · TA 런(예약)) ⊕ 지금 판 체크리스트의 주인 없는 준비 칸(노랑 · 선행 닫힘 · umbrella/decision 아님) ⊕ priority-order 힌트
   actions:
     - assign
@@ -93,6 +96,9 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # (대표 12-06 «op_branches_new ≥ 15 / 30분» for 30→50 lands/h)
   fleet_goals_to_pr_ratio_min: 0.3
   fleet_prs_30m_min: 15
+  # DSP-CONDUCTOR-QUEUE-PIN-REFILL: kpis ready_digest_per_hour (#44652) named this ref without the policy → `loop agent lint dsp` REFUSED
+  # since 12-11 13:24 KST (the v3 body · supply watermark · elan organs stopped). Same source as BRD's line.
+  ready_to_claim_per_hour_min: $targets.lands_per_hour   # Source: graphs/policies/throughput-targets.yaml
   blocked_hands_max: 0   # STUCK-HAND-DETECTION (대표 12-01): hands waiting on someone (✋ · work block · blocked screen) — target 0
   blocked_hands_incident_min: 30   # … a hand waiting this long → one incident per awaited owner (blocked-hands:<owner>)
   hand_switch_p50_max_min: 3     # WIP-GUARD-AUTOPARK (대표 12-01 06:1x «작업 완료 뒤 다음 배정이 빠르게 안 된다»): hand-off (PR ready ⊕ green receipt · block) → the same hand's next claim, p50
@@ -163,18 +169,21 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
-  - { name: hand_switch_p50_min, tier: primary, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
-  - { name: idle_hands_with_ready_cells, tier: info, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
-  - { name: blocked_hands, tier: info, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
-  - { name: working_hands_ratio, tier: info, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
-  - { name: elan_contract_defects, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
+  - { name: hand_switch_p50_min, consumer: DSP, tier: primary, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
+  - { name: idle_hands_with_ready_cells, consumer: DSP, definition: "화면 있음·살아 있음·배정 가능 손 × 조율자 보유가 아닌 ready 칸 (min) — 손 모자람은 GUARDIAN · 멈춘 손은 RUN-DOCTOR 몫이라 세지 않는다 (12-09 실측 225 = 준비 225 중 조율자 보유 219 · 노는 손 0 · 손 모자람 225 를 섞어 셈 — 측정원 정정 DSP-IDLE-DEFINITION)", tier: info, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
+  - { name: blocked_hands, consumer: RUN-DOCTOR, tier: info, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
+  - { name: working_hands_ratio, consumer: DSP, tier: info, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
+  - { name: elan_contract_defects, consumer: FED-AUDITOR, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
   # FLEET-YIELD-KPI (대표 12-06 23:4x «공급·구현 단계가 연방에 의해 돌아가게»): the fleet conductor's implement funnel (its report node
   # writes fleet-yield.json here · top_drops = the classes its autopsy acts on: salvage→repair · split · infra requeue)
-  - { name: fleet_goals_to_pr_ratio, tier: info, at_least: $policies.fleet_goals_to_pr_ratio_min, unit: "비율", from: { file: fleet-yield.json, path: kpi.goals_to_pr_ratio } }
-  - { name: fleet_prs_30m, tier: info, at_least: $policies.fleet_prs_30m_min, unit: "PR", from: { file: fleet-yield.json, path: kpi.prs_short } }
-  - { name: assign_to_pr_45m_ratio, tier: info, at_least: $policies.assign_to_pr_45m_ratio_min, unit: "비율", source: pending, note: "배정 → 45분 안 PR 비율 · 측정원 없음(DSP-LESSON-FILTER-DIRECT-ASSIGN 후속)" }
-  - { name: thread_assign_lag_min, tier: info, at_most: $policies.thread_assign_lag_target_min, unit: "분", from: { file: threads.json, path: kpi.threadLagMin.assign } }
-  - { name: thread_claim_lag_min, tier: info, at_most: $policies.thread_claim_lag_target_min, unit: "분", from: { file: threads.json, path: kpi.threadLagMin.claim } }
+  - { name: fleet_goals_to_pr_ratio, consumer: DSP, tier: info, at_least: $policies.fleet_goals_to_pr_ratio_min, unit: "비율", from: { file: fleet-yield.json, path: kpi.goals_to_pr_ratio } }
+  - { name: fleet_prs_30m, consumer: DSP, tier: info, at_least: $policies.fleet_prs_30m_min, unit: "PR", from: { file: fleet-yield.json, path: kpi.prs_short } }
+  - { name: assign_to_pr_45m_ratio, consumer: DSP, tier: info, at_least: $policies.assign_to_pr_45m_ratio_min, unit: "비율", source: pending, note: "배정 → 45분 안 PR 비율 · 측정원 없음(DSP-LESSON-FILTER-DIRECT-ASSIGN 후속)" }
+  - { name: thread_assign_lag_min, consumer: DSP, tier: info, at_most: $policies.thread_assign_lag_target_min, unit: "분", from: { file: threads.json, path: kpi.threadLagMin.assign } }
+  # THREE-ELAN-RNR (CEO 12-09 14:3x «DSP 와 연합 함대 · 용량 큰 목표면 함대도 쓰고 다양한 시도»): DSP KPI 를 «노는 손 0» → «ready 칸 소화율(칸/h · 몸 종류별)» 로 확장 ·
+  # 몸 = 손탭 · 엘란 연합 함대(fleet batch · 캡슐 자식) · TA · Pod · 하니스 자식 · 스팟 · 측정원 = DSP 배정 행 ⊕ fleet-yield (DSP-DIGEST-BY-BODY)
+  - { name: ready_digest_per_hour, consumer: DSP, tier: info, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: pending, note: "ready 칸 소화율 · 몸 종류별(hand-tab · fleet · ta · pod · harness-child · spot) · 측정원 = DSP-DIGEST-BY-BODY" }
+  - { name: thread_claim_lag_min, consumer: DSP, tier: info, at_most: $policies.thread_claim_lag_target_min, unit: "분", from: { file: threads.json, path: kpi.threadLagMin.claim } }
 done_when:
   - "idle_hands_with_ready_cells == 0 for one tick"
 never_auto: &never
@@ -235,6 +244,7 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { node_id: finish, kind: loop-agent.finish, max_visits: 1 }
     - { node_id: risk-respond, kind: risk-report.respond, max_visits: 1 }   # RISK-REPORT-RESPONDERS: 10분 안 자동 응답
     - { node_id: supply-watermark, kind: dsp.supply-watermark, max_visits: 1 }
+    - { node_id: supply-refill, kind: dsp.supply-refill, max_visits: 1 }   # DSP-CONDUCTOR-QUEUE-PIN-REFILL: pipeline-check supply line → pinned goals (graphs/policies/supply-refill.yaml)
     - { node_id: done, kind: gate }
     - { node_id: reflect, kind: reflect, optional: true }        # v3: did my actions work? same failure N× → a pattern with its cause
     - { node_id: plan, kind: plan, optional: true }              # v3: the body plan ⊕ learned knowhow → fallback · soul do_not · cited memory
@@ -247,7 +257,8 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: judge, on: outcome, map: { ok: finish } }
     - { from: finish, on: outcome, map: { ok: risk-respond } }
     - { from: risk-respond, on: outcome, map: { ok: supply-watermark } }
-    - { from: supply-watermark, on: outcome, map: { ok: done, error: done } }
+    - { from: supply-watermark, on: outcome, map: { ok: supply-refill, error: supply-refill } }
+    - { from: supply-refill, on: outcome, map: { ok: done, error: done } }
 actions:   # v3 plan (LOOP-AGENT-V3-SMART-2): the card rights as plan choices · fallback = what the plan runs once a knowhow line says the action keeps failing
   - { id: assign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act, default: true }
   - { id: unassign, channel: self, target: self, serves: [idle_hands_with_ready_cells], cost: $policies.cost_act }

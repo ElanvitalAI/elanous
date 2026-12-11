@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the real conductor nodes carry a board cell's goal-contract@1 into the spot goal as ## CONTRACT (the launch lint accepts it; the same text without it is refused by core-edge-proof) and refuse a contractless cell at verify with one goal-rejected row — never launched."
+    }
+  }
+}

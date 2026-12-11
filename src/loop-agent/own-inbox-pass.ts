@@ -349,13 +349,26 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
       // GUARDIAN-CAPACITY-DOOR: the doors the agent declares (agent.yaml `doors:`) act on a ref-tagged mail before the voice
       const dk = require('../kit/mail-act-door/index.js') as typeof import('../kit/mail-act-door/index.js');
       const doors = o.acts === false ? [] : dk.agentDoors(id);
-      const door = doors.length ? async (m: Message) => {
+      const argvDoor = doors.length ? async (m: Message) => {
         const match = dk.matchDoor(doors, { refs: m.refs ?? [] });
         if (!match) return null;
         const ports = (require('../kit/mail-act-door/live.js') as typeof import('../kit/mail-act-door/live.js')).liveDoorPorts({ agent: id, address: a.address, stateRoot: o.stateRoot, store, msgId: m.id });
         if (!ports) return null;
         const r = await dk.runDoor(match, { id: m.id, from: m.from, body: m.body, refs: m.refs ?? [] }, ports);
         return { reply: r.reply, refs: r.refs };
+      } : undefined;
+      // PRESCRIPTION-TO-OWNER-KPI ③: a fan-out actor (prescription-mail.yaml fanout.actors · COS) spreads a multi-owner ask — one row in
+      // each owner's box (from the original sender) ⊕ one reply listing them — before the argv doors and the voice
+      const pm = require('../kit/mail-door/prescription-mail.js') as typeof import('../kit/mail-door/prescription-mail.js');
+      const pmPolicy = o.acts === false ? null : pm.readPrescriptionMailPolicy();
+      const fanout = pmPolicy?.fanout.actors.includes(a.address.toUpperCase()) ? (m: Message) => {
+        const r = pm.fanoutDoor(store, a.address, { id: m.id, from: m.from, body: m.body, refs: m.refs ?? [], deadlineAt: m.deadlineAt ?? null }, pm.liveKnownAddresses(), pmPolicy, o.now);
+        return r ? { reply: r.reply, refs: r.refs, ...(r.retry ? { retry: true } : {}) } : null;
+      } : undefined;
+      const door = fanout || argvDoor ? async (m: Message) => {
+        const spread = fanout ? fanout(m) : null;
+        if (spread) return spread;
+        return argvDoor ? await argvDoor(m) : null;
       } : undefined;
       return await runOwnInboxPass({ address: a.address, aliases: a.aliases, l0: o.l0 ?? a.l0, space: a.space, store, stateRoot: o.stateRoot, now: o.now, voice: (m) => o.voice(recipeVoiceMessage(m)), ...(door ? { door } : {}),
         ...(o.max ? { max: o.max } : {}), ...(ladder && o.acts !== false ? { ladder } : {}), ...(o.acts === false ? { noFold: true } : {}),

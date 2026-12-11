@@ -65,7 +65,7 @@ export function cardFromCompiled(card: AgentCard, c: CompiledAgent, orgPath?: st
 
 export interface SupervisorDef {
   readonly workers?: import('./worker-watch-kind.js').WorkersTarget;
-  readonly card: AgentCard; readonly graph?: TickGraph; readonly policies?: Readonly<Record<string, number>>; readonly refused?: { key: string; to: string; body: string }; readonly unsafeFallback?: boolean;
+  readonly card: AgentCard; readonly graph?: TickGraph; readonly policies?: Readonly<Record<string, number>>; readonly refused?: { key: string; to: string; body: string; errors?: readonly string[] }; readonly unsafeFallback?: boolean;
   /** LOOP-AGENT-V3-SMART-2: the hook nodes the shell runs (null = the agent.yaml declares none) · the soul block voice loads. */
   readonly smart?: ShellSmart | null; readonly soul?: AgentSoul;
   /** LOOP-AGENT-MEMORY v3.4: 5-layer memory contract declared under agent.yaml memory:. */
@@ -101,7 +101,7 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
   if (!r.ok || !r.compiled) {
     const unsafeFallback = r.errors.some(error => error.includes('subgraph calls are not supported by the supervisor tick executor'));
     const refused = refusalReport(card.id, r.errors, card.supervisor);
-    return { card, refused: unsafeFallback ? { ...refused, body: refused.body.replace('정의 전 기본 몸으로만 돈다', '기본 몸으로도 돌지 않는다') } : refused, unsafeFallback };
+    return { card, refused: { ...(unsafeFallback ? { ...refused, body: refused.body.replace('정의 전 기본 몸으로만 돈다', '기본 몸으로도 돌지 않는다') } : refused), errors: r.errors }, unsafeFallback };
   }
   const cfg = smartConfig(r.compiled);
   return {
@@ -124,6 +124,12 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
  *  the sims call this one function, so «one L0 card on refusal» is proven on the real path (Terra #40447 r2). */
 export async function supervisorTick(card: AgentCard, body: AgentBody, ports: AgentPorts, now: Date, root = cardsRoot(), orgPath?: string, nodeRunners?: Readonly<Record<string, import('../runtime.js').TickNodeRunner>>, workerWatch?: WorkerWatchDeps): Promise<{ def: SupervisorDef; report: TickReport }> {
   const def = supervisorDef(card, root, orgPath);
+  // AGENT-LINT-REFUSED-SILENT: a refused definition is one incident row (merged while open) — never only a deduped L0 mail — and the
+  // first clean tick resolves it (src/loop-agent/v3/agent-lint-gate.ts · the fleet audit counts the open row as «틱 정지»).
+  const lintRefusal = require('./agent-lint-gate.js') as typeof import('./agent-lint-gate.js');
+  const who = { id: card.id, address: card.address || card.id.toUpperCase(), name: card.name || card.id, supervisor: card.supervisor };
+  if (def.refused) lintRefusal.raiseLintRefused(ports.incidents, who, def.refused.errors ?? [], now);
+  else lintRefusal.resolveLintRefused(ports.incidents, who, now);
   if (def.refused) {
     ports.post(def.refused.key, def.refused.to, def.refused.body, 'request');
     // An unsupported subgraph must not fall back to a different executable v2 body.

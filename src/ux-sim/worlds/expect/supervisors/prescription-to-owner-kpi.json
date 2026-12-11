@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRESCRIPTION-TO-OWNER-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-11 PRESCRIPTION-TO-OWNER-KPI (this PR)",
+      "reason": "S1 pipeline-check stage line (supply idle_hosts ≤0) → DSP contract KPI row → brain cause «계약 위반» (old path: periodic «위반 없이») · S2 OP coord ask → needsAck ⊕ default deadline → one «미회신» row to OP after the deadline (old gate: info) · S3 OP → COS «→ TRAIN-MANAGER·GATE-DESK·BRD» → one row per owner box ⊕ COS reply (old door: voice only)"
+    }
+  }
+}

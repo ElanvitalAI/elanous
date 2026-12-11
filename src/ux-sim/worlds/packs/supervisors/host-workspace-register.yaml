@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOST-WORKSPACE-REGISTER
+    module: src/ux-sim/sim-world/supervisors/host-workspace-register.ts

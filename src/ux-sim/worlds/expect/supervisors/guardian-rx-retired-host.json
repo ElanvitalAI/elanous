@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-RX-RETIRED-HOST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-11 GUARDIAN-RX-RETIRED-HOST",
+      "reason": "An explicit owner retirement closes the placement hold without a placement write or escalation. An omitted host and discovery-only retirement still follow normal escalation."
+    }
+  }
+}

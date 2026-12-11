@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FLEET-HARVEST-SHELL-RETIRE
+    module: src/ux-sim/sim-world/supervisors/fleet-harvest-shell-retire.ts

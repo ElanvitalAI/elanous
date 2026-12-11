@@ -12,13 +12,21 @@ check:
   - "eln land graph status"
 device:
   state: present
-  name: "carryProof — patch-id 같으면 옛 head 영수 유효 · 자기 파일 델타면 그 파일 focused 만"
-  evidence: "src/kit/smart-merge/delta.ts"
+  name: "carryProof와 gate desk 델타 pregate"
+  evidence: "src/kit/gate-desk/live.ts"
 manual:
-  - "git patch-id 로 옛 head 와 새 head 의 PR 자기 diff 를 비교 — 같으면 영수 그대로 · 다르면 바뀐 파일 focused 만 다시"
+  - "gate desk가 같은 PR의 이전 GREEN과 head를 비교한다. 범위가 증명되면 changed-tsc와 영향받는 focused 테스트를 실행하고 부모 영수의 해시를 기록한다."
+  - "사슬 상한에 닿거나 영향 범위가 불명확하면 기존 pregate를 실행한다."
 owner: "JUDGE-BUTLER (판정 집사)"
 lesson: "main 병합으로 head 가 바뀌어도 자기 diff 가 같으면 같은 영수 — 전체 재시험은 낭비"
 source:
   date: "2026-12-01"
   refs: ["#40358 reuseByPatchId", "graphs/policies/judging.yaml carry rule"]
 related: [L-STALE-HEAD-HOTLOOP, L-GREEN-BATCH]
+delta:
+  max_depth: 3
+  max_files: 5
+  max_lines: 120
+  max_affected: 40
+  source_prefixes: [src/]
+  full_prefixes: [src/kit/, src/security/, src/ux-sim/, src/self-implement/, src/land-guard/]

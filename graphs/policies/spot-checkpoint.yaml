@@ -1,0 +1,54 @@
+# SPOT-WORK-CHECKPOINT-TO-HQ (0.4.12 P0 · owner GUARDIAN · 12-11: 11 spot workers vanished mid-work — AWS
+# Server.SpotInstanceTermination · some unreachable over ssh — and the goals and branches running on them were lost).
+#
+# S: a preemptible (spot) capsule keeps its work in the spot's own fleet checkout until its end; HQ fetches it only then
+#    (SPOT-SHIP-VIA-HQ). A spot taken back mid-run takes every commit with it, and the conductor places the goal again from main.
+# C: a spot has no credentials by design (HQ-ACP-RELAY · WORKER-UNIFY §20) — it cannot push anywhere, to GitHub or to HQ.
+# Q: how does in-flight spot work survive a reclaim without a credential on the spot?
+# A: HQ PULLS. The capsule supervisor on the spot only writes local refs (a snapshot commit of its work every `capsule.every_min`
+#    and at once on the cloud's interruption notice) under `capsule.ref_prefix`. HQ fetches those refs over its own ssh alias into
+#    its bare checkpoint store (`hq.store` · host layout) every `hq.every_min`, and every minute for a host with a going-away fact.
+#    When the conductor loses the spot's batch, the goal is placed again WITH its checkpoint: HQ pushes the checkpoint commit over
+#    its own ssh into the next host's fleet checkout (`hq.resume_ref_prefix`) and the goal text tells the capsule to continue it.
+#    Code: src/worker/spot-checkpoint.ts (spot side) · src/kit/fleet-conductor/spot-checkpoint-hq.ts (HQ side) · trigger
+#    graphs/triggers/spot-checkpoint.yaml. Sim: eln sim run fleet/SPOT-WORK-CHECKPOINT-TO-HQ. Live by default — no shadow mode.
+# 세 얼굴: 관측 = {stateRoot}/loop-agents/fleet-conductor/checkpoints.json ⊕ conductor events (checkpoint · checkpoint-notice ·
+#          resume-seeded) ⊕ the capsule's «child harness CHECKPOINT» output lines /
+#          판단 근거 = this policy ⊕ the going-away facts (guardian-spot-watch) ⊕ the conductor ledger /
+#          수복과 인계 = a fetch that fails is tried next tick (the spot's refs stay) · a resume seed that fails places the goal from
+#          main as before (named on the goal's why) · a lost spot with no checkpoint = the old path.
+schema: 1
+
+capsule:
+  # spot side — the capsule supervisor of a ship-mode (preemptible) capsule
+  ref_prefix: refs/elanous-checkpoint/   # <goal id> · local to the spot's fleet checkout (shared by its worktrees) · never pushed
+  every_min: 3                           # snapshot cadence while the capsule runs (only when the work moved since the last one)
+  interruption:
+    # EC2 instance metadata (IMDSv2): token PUT, then GET instance-action — 404 = no notice · {"action","time"} = ~2 min left
+    token_url: http://169.254.169.254/latest/api/token
+    token_ttl_s: 60
+    action_url: http://169.254.169.254/latest/meta-data/spot/instance-action
+    poll_s: 5
+    timeout_ms: 1000
+
+hq:
+  # HQ side — the pull, the store and the resume
+  store: { host: hq, id: spot-checkpoints }   # bare repo on HQ (elan-workdir.yaml host_layout · `eln host path hq --id spot-checkpoints`)
+  # the store borrows HQ's own object database (git alternates) so a pull moves only the spot's new objects, never the history
+  objects_from: '{seatState}/../seats/OP'      # the HQ checkout (the same one fleet-conductor.yaml ship.cwd fetches into)
+  fetch_ref_prefix: refs/spot-checkpoint/      # <host>/<goal id> in the store
+  every_min: 2                                 # a placed preemptible batch's host is pulled at most this often
+  notice_every_min: 0                          # a host with a going-away fact is pulled on every tick (the trigger runs each minute)
+  git_ssh: 'ssh -o ConnectTimeout=10 -o BatchMode=yes'
+  # one tick ends inside its minute (recipe bound 55 s): no two pulls overlap on checkpoints.json · a host that times out is tried
+  # again only after the others (oldest pull first)
+  timeout_sec: 20                              # one fetch / one resume push
+  budget_sec: 30                               # no new host fetch past this much of the tick (the rest next minute)
+  after_lost_min: 30                           # a host whose batch the conductor lost is still pulled this long (it may answer again)
+  resume_wait_min: 3                           # its goal waits this long for that first pull after the loss before it is placed again
+  resume_ref_prefix: refs/elanous-resume/      # <goal id> · pushed by HQ into the next host's fleet checkout
+  resume_preface: >-
+    RESUME FROM CHECKPOINT — an earlier capsule of this goal ran on a preemptible host that was taken back mid-work ({reason}).
+    HQ saved its work and placed it in this repository as commit {head} (ref {ref}). Start there: `git merge --ff-only {head}`
+    (or `git cherry-pick {base}..{head}` when it does not fast-forward), read `git log --oneline -5` and the diff, then continue
+    the goal below from that state instead of starting over.

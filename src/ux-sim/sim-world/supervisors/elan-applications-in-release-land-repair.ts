@@ -2,13 +2,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { simCli } from '../../in-process-cli.js';
-import type { SimWorldScenario } from '../types.js';
+import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const HEAD_OID = 'abcdef0123456789abcdef0123456789abcdef01';
 // Source: synthetic test-universe host matching src/loop-agent/v5/elan-templates.test.ts:97.
 const SIM_HOST = { hostname: 'sim-host', totalRamMb: 65_536, freeRamMb: 65_536, cpus: 16, load1: 0 };
+type SimHostSpec = { readonly hostname: string; readonly totalRamMb: number; readonly freeRamMb: number; readonly cpus: number; readonly load1: number };
 
-function prepareConfig(root: string, name: string, opts: { fault?: { target: 'organ' | 'judge'; reason: string } | null; withGreen?: boolean }) {
+function prepareConfig(root: string, name: string, opts: { fault?: { target: 'organ' | 'judge'; reason: string } | null; withGreen?: boolean; host?: SimHostSpec }) {
   const stateDir = join(root, `${name}-state`);
   const cfgDir = join(root, `${name}-cfg`);
   mkdirSync(stateDir, { recursive: true });
@@ -21,7 +22,7 @@ function prepareConfig(root: string, name: string, opts: { fault?: { target: 'or
   }
   writeFileSync(join(cfgDir, 'elan-test-sim.json'), JSON.stringify({
     locations: { train: join(stateDir, 'train.json'), gate: 'pregate@sim-host' },
-    host: SIM_HOST,
+    host: opts.host ?? SIM_HOST,
     prReady: { '1234': { state: 'OPEN', isDraft: false, headRefOid: HEAD_OID } },
     greenDir,
     ...(opts.fault ? { fault: opts.fault } : {}),
@@ -29,14 +30,10 @@ function prepareConfig(root: string, name: string, opts: { fault?: { target: 'or
   return { stateDir, cfgDir };
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
-  {
-    id: 'ELAN-APPLICATIONS-IN-RELEASE-LAND-REPAIR',
-    title: 'land-repair-task elan run passes in the test universe and fails with a reason under one injected fault',
-    async run(ctx) {
+export async function runLandRepairScenario(ctx: SimWorldScenarioContext, host: SimHostSpec = SIM_HOST): Promise<SimWorldScenarioOutcome> {
       const root = mkdtempSync(join(ctx.universeRoot, `elan-repair-s${ctx.seed}-${ctx.engine}-`));
       try {
-        const passEnv = prepareConfig(root, 'pass', { withGreen: true });
+        const passEnv = prepareConfig(root, 'pass', { withGreen: true, host });
         const passCli = await simCli(
           ['--test', passEnv.stateDir, '--config-dir', passEnv.cfgDir, 'elan', 'run', 'land-repair-task',
             '--goal', 'PR 1234 refused: stale-base — repair to ready',
@@ -53,8 +50,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           return { ok: false, reason: 'pass-run-failed', diff: `exit=${passCli.exitCode} receipt=${passCli.stdout} stderr=${passCli.stderr}` };
         }
 
+        const faultReason = 'injected fault: pregate check red on PR 1234';
         const failEnv = prepareConfig(root, 'fail', {
-          fault: { target: 'organ', reason: 'injected fault: pregate check red on PR 1234' },
+          fault: { target: 'organ', reason: faultReason },
+          host,
         });
         const failCli = await simCli(
           ['--test', failEnv.stateDir, '--config-dir', failEnv.cfgDir, 'elan', 'run', 'land-repair-task',
@@ -67,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           template?: string;
           reason?: string;
         };
-        if (failCli.exitCode === 0 || failReceipt.verdict !== 'failed' || !failReceipt.reason?.trim()) {
+        if (failCli.exitCode === 0 || failReceipt.verdict !== 'failed' || !failReceipt.reason?.includes(faultReason)) {
           return { ok: false, reason: 'fail-run-missing-reason', diff: `exit=${failCli.exitCode} receipt=${failCli.stdout} stderr=${failCli.stderr}` };
         }
 
@@ -76,15 +75,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           passWeight: passReceipt.weight,
           failVerdict: failReceipt.verdict,
           failReason: failReceipt.reason,
+          hostRamMb: host.totalRamMb,
         });
         ctx.recorder.event('simkit.metric', {
           name: 'elan_land_repair_sim_verified',
           value: passReceipt.verdict === 'done' && failReceipt.verdict === 'failed' ? 1 : 0,
         });
-        return { ok: true, reason: 'land-repair-task elan run emits PASS receipt in test universe and FAIL receipt with reason on injected fault' };
+        return { ok: true };
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
-    },
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  {
+    id: 'ELAN-APPLICATIONS-IN-RELEASE-LAND-REPAIR',
+    title: 'land-repair-task elan run passes in the test universe and fails with a reason under one injected fault',
+    run: ctx => runLandRepairScenario(ctx),
   },
 ];

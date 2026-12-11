@@ -1,0 +1,5 @@
+schema: 1
+world: train-manager
+scenarios:
+  - id: NO-PROGRESS-20M-DEADLOCK
+    module: src/ux-sim/sim-world/train-manager/no-progress-20m-deadlock.ts

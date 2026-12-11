@@ -18,6 +18,7 @@ import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { isProxySeat } from '../../msg/proxy-lane.js';
 import { roleOf } from '../qa-ledger/ledger.js';
+import { isHandQuestionRecipient } from './hand-classifier.js';
 import type { JevQuestion } from '../../decide/jev.js';
 import { jevDecide, jevSite, jevTopChoice, readJevSites, type JevDecideDeps } from '../jev-decide/index.js';
 
@@ -47,6 +48,7 @@ export interface PeerQuestionPolicy {
 
 export interface QuestionPolicy {
   readonly peerQuestions?: PeerQuestionPolicy;
+  readonly handCoordinatorQuestions?: PeerQuestionPolicy & { readonly recipients: readonly string[] };
   readonly targets: ReadonlySet<string>;
   readonly passSenders: ReadonlySet<string>;
   /** Rule owners that mean «the asker runs the door itself» (YAML `asker_owners`). */
@@ -100,6 +102,10 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   const rules = list(o.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
   if (!targets.length || !rules.length) return null;
   const peer = obj(o.peer_questions);
+  const coordinator = obj(o.hand_coordinator_questions);
+  const coordinatorRole = up(coordinator.role);
+  const coordinatorRecipients = list(coordinator.recipients).map(up).filter((seat) => SEAT.test(seat));
+  const coordinatorRules = list(coordinator.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
   const peerRole = up(peer.role);
   const peerRules = list(peer.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
   const gapO = obj(o.policy_gap);
@@ -113,6 +119,7 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   return {
     targets: new Set(targets),
     ...(SEAT.test(peerRole) && peerRules.length ? { peerQuestions: { role: peerRole, rules: peerRules } } : {}),
+    ...(SEAT.test(coordinatorRole) && coordinatorRecipients.length && coordinatorRules.length ? { handCoordinatorQuestions: { role: coordinatorRole, recipients: coordinatorRecipients, rules: coordinatorRules } } : {}),
     passSenders: new Set(list(o.pass_senders).map(up).filter(Boolean)),
     askerOwners: new Set(list(o.asker_owners).map(up).filter(Boolean)),
     questionKinds: new Set(words(o.question_kinds)),
@@ -275,8 +282,10 @@ export type QuestionVerdict =
 export function questionPolicyVerdict(p: QuestionPolicy, m: QuestionProbe): QuestionVerdict {
   const to = up(m.to);
   if (!p.targets.has(to)) {
-    const peer = p.peerQuestions;
-    if (!peer || roleOf(m.from) !== peer.role || roleOf(to) !== peer.role) {
+    const coordinator = p.handCoordinatorQuestions;
+    const peer = coordinator && roleOf(m.from) === coordinator.role && isHandQuestionRecipient(to, coordinator.recipients)
+      ? coordinator : p.peerQuestions;
+    if (!peer || roleOf(m.from) !== peer.role || (peer !== coordinator && roleOf(to) !== peer.role)) {
       return { action: 'pass', why: 'not a guarded target' };
     }
     const bypass = questionBypassReason(p, m);

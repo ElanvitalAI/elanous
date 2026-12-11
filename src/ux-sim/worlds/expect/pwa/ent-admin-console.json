@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/ENT-ADMIN-CONSOLE": {
+      "expect": "green",
+      "reason": "The isolated organization CLI creates the organization and promotes its member; the member ledger supplies the signup code and usage count to the real admin view. Credit, Pod and locked-policy inputs are synthetic; member access is denied.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

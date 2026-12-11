@@ -13,9 +13,12 @@
 // 세 얼굴: 관측 = each verb returns the reason with the value (route.why · verify errors · failure class) / 판단 근거 = the policy
 //          (no constant here) / 수복과 인계 = an unknown failure class or an unparseable batch output is `human`, never a guess.
 import { bodyRoom, loadFleetPoolPolicy, type BodyFact } from '../../worker/fleet-pool.js';
+import { resolveHostRef, type HostLayout } from '../../worker/host-layout.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../resource-facts/defaults.js';
 import { parse as parseYaml } from 'yaml';
 import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
+import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
+import { repairCellContract } from '../../land-graph/repair-cell.js';
 
 export type GoalKind = string;
 export type Route = 'goal' | 'decompose' | 'human';
@@ -35,6 +38,9 @@ export interface BoardItem {
   readonly writer?: { readonly seat?: string; readonly at?: string } | null;
   readonly dispatchKind?: string | null;
   readonly disposition?: string | null;
+  /** FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the cell's goal-contract@1 (the cell door's core-edge-proof) — the goal carries it as
+   *  its `## CONTRACT` block, because `eln mission run` / `eln fleet batch` refuse a goal without one at launch */
+  readonly contract?: unknown;
 }
 
 export interface Candidate {
@@ -45,6 +51,8 @@ export interface Candidate {
   readonly done: string;
   readonly kind: GoalKind;
   readonly world: string;
+  /** the cell's complete goal-contract@1 · absent = the cell has none (the verify node refuses the goal — never a launch) */
+  readonly contract?: GoalContract;
 }
 
 export interface RouteRule { readonly route: Route; readonly id?: RegExp; readonly text?: RegExp; readonly why: string }
@@ -104,6 +112,9 @@ export interface FleetConductorPolicy {
     /** a launch that failed moves to the next host; no new host is started past this many seconds of the place node */
     readonly placeBudgetSec: number;
     readonly hostLoadPerCpuMax: number;
+    /** FLEET-HOST-MULTI-BATCH: placed batches one host runs at once — min(hostBatchesMax, ⌊ncpu ÷ hostCoresPerBatch⌋), ≥ 1 */
+    readonly hostBatchesMax: number;
+    readonly hostCoresPerBatch: number;
     readonly remoteWork: string;
     readonly sshArgv: readonly string[];
     readonly scpArgv: readonly string[];
@@ -140,6 +151,9 @@ export interface FleetConductorPolicy {
    *  failure — it never spends `placement.retry_max`, the host leaves placement for `hostCooldownMin`, the goal is placed again
    *  (at most `requeueMax` such re-places, then one card). */
   readonly infraFailure: { readonly patterns: readonly RegExp[]; readonly noHoldPatterns: readonly RegExp[]; readonly legacyTrySegment: RegExp; readonly hostCooldownMin: number; readonly requeueMax: number };
+  /** LAUNCH-REFUSED-REWRITE: autopsy.rewrite_on_retry — retry classes whose goal text itself was refused → retried from `routed`
+   *  (rewritten), not `verified` */
+  readonly autopsyRewriteOnRetry: readonly string[];
   readonly pregate: {
     readonly purpose: string;
     readonly script: string;
@@ -201,7 +215,8 @@ function eligibleOf(e: Rec): FleetConductorPolicy['board']['eligible'] {
 }
 const ACTIONS: readonly FailureAction[] = ['retry', 'organ', 'human', 'next', 'repair'];
 
-export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
+/** `layout` = the host layout `{host: kind}` paths resolve through (graphs/policies/elan-workdir.yaml · HOST-LAYOUT-YAML). */
+export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): FleetConductorPolicy {
   const d = rec(doc, 'root');
   if (d.schema !== 1) throw new Error('fleet-conductor policy: schema must be 1');
   const b = rec(d.board, 'board');
@@ -288,8 +303,9 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
         ...(acc.mix === undefined ? {} : ((m) => ({ mix: { use: str(m, 'use', 'placement.account.mix'), payers: strs(m, 'payers', 'placement.account.mix'),
           providerEnv: str(m, 'provider_env', 'placement.account.mix'), modelEnv: str(m, 'model_env', 'placement.account.mix'),
           brainRole: str(m, 'brain_role', 'placement.account.mix') } }))(rec(acc.mix, 'placement.account.mix'))) },
-      remoteRepo: str(p, 'remote_repo', 'placement'), repoUrl: str(p, 'repo_url', 'placement'),
-      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), hostLoadPerCpuMax: num(p, 'host_load_per_cpu_max', 'placement'), remoteWork: str(p, 'remote_work', 'placement'),
+      remoteRepo: resolveHostRef(p.remote_repo, 'fleet-conductor policy: placement.remote_repo', layout), repoUrl: str(p, 'repo_url', 'placement'),
+      placeBudgetSec: num(p, 'place_budget_sec', 'placement'), hostLoadPerCpuMax: num(p, 'host_load_per_cpu_max', 'placement'),
+      hostBatchesMax: Math.max(1, Math.floor(num(p, 'host_batches_max', 'placement'))), hostCoresPerBatch: num(p, 'host_cores_per_batch', 'placement'), remoteWork: resolveHostRef(p.remote_work, 'fleet-conductor policy: placement.remote_work', layout),
       sshArgv: strs(p, 'ssh_argv', 'placement'), scpArgv: strs(p, 'scp_argv', 'placement'),
       launchTimeoutSec: num(p, 'launch_timeout_sec', 'placement'), readTimeoutSec: num(p, 'read_timeout_sec', 'placement'),
       spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), unreachableTicks: num(p, 'unreachable_ticks', 'placement'),
@@ -301,6 +317,7 @@ export function parseFleetConductorPolicy(doc: unknown): FleetConductorPolicy {
         .map((v, i) => re(v, `infra_failure.no_hold_patterns[${i}]`)),
       legacyTrySegment: re(x.legacy_try_segment, 'infra_failure.legacy_try_segment'),
       hostCooldownMin: num(x, 'host_cooldown_min', 'infra_failure'), requeueMax: num(x, 'requeue_max', 'infra_failure', false) }))(rec(d.infra_failure, 'infra_failure')),
+    autopsyRewriteOnRetry: strs(a, 'rewrite_on_retry', 'autopsy', true),
     pregate: {
       purpose: str(g, 'purpose', 'pregate'), script: str(g, 'script', 'pregate'), cwd: str(g, 'cwd', 'pregate'),
       timeoutSec: num(g, 'timeout_sec', 'pregate'), timeoutExit: num(g, 'timeout_exit', 'pregate'), requeueExits,
@@ -388,8 +405,19 @@ export function pickCandidates(version: string, items: readonly BoardItem[], tak
     .map((x, i) => ({ x, i }))
     .sort((a, b) => prio(a.x) - prio(b.x) || kindRank(a.x) - kindRank(b.x) || a.i - b.i)
     .slice(0, Math.max(0, limit))
-    .map(({ x }) => ({ id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
-      kind: kindOf(x.id, p), world: worldOf(x.id, p) }));
+    .map(({ x }) => {
+      const contract = cellContractOf(x);
+      return { id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
+        kind: kindOf(x.id, p), world: worldOf(x.id, p), ...(contract ? { contract } : {}) };
+    });
+}
+
+/** FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the board cell's goal-contract@1 when it is complete (sim ⊕ edges ⊕ universe — what the
+ *  launch lint asks) · null = none or incomplete (the goal is refused at verify, before any host is spent on it). */
+export function cellContractOf(x: Pick<BoardItem, 'contract'>): GoalContract | null {
+  if (x.contract === undefined || x.contract === null) return null;
+  const r = parseGoalContract(x.contract);
+  return 'value' in r && !r.legacy && !r.incomplete?.length ? r.value : null;
 }
 
 /** Candidates from several boards (working board first, then the future boards in release order) → one list: priority first
@@ -436,9 +464,10 @@ export function mixBatch<T>(queue: readonly T[], size: number, isFeature: (x: T)
 
 /** Why the room is what it is: the hand hosts the resource facts route `placement.purpose` to, the busy ones (the batch each holds
  *  and its age) and the goals waiting — written next to the numbers so «room 0» is never a bare zero. */
-export function roomWhy(input: { hosts: readonly string[]; busy: ReadonlyArray<{ host: string; batch: string; at: string }>; queued: number; room: number }, p: FleetConductorPolicy, now: Date): string {
+export function roomWhy(input: { hosts: readonly string[]; busy: ReadonlyArray<{ host: string; batch: string; at: string }>; queued: number; room: number; full?: readonly string[] }, p: FleetConductorPolicy, now: Date): string {
   const busyOn = input.busy.filter(b => input.hosts.includes(b.host));
-  const free = input.hosts.filter(h => !busyOn.some(b => b.host === h));
+  // FLEET-HOST-MULTI-BATCH: a host with a batch running is still free while it has batch room (`full` = the hosts with none left)
+  const free = input.hosts.filter(h => input.full ? !input.full.includes(h) : !busyOn.some(b => b.host === h));
   const head = input.hosts.length === 0 ? `no host for ${p.placement.purpose} in the resource facts`
     : `${p.placement.purpose} hosts ${input.hosts.join(',')} · free ${free.length ? free.join(',') : 'none'}`;
   const busy = busyOn.map(b => `${b.host} batch ${b.batch} ${Math.round((now.getTime() - Date.parse(b.at)) / 60_000)}m`).join(' · ');
@@ -492,7 +521,10 @@ export function writeGoal(c: Candidate, brief: string, p: FleetConductorPolicy):
     id: c.id, version: c.version, priority: c.priority, title: c.title || '(none)', done: c.done || '(none written — derive 2–4 observable done-when lines from the title)',
     world: c.world, branch: branchOf(c), brief, rules: p.templates.rules ?? '',
   };
-  return fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars);
+  const goal = fillTemplate(p.templates[c.kind] ?? p.templates[p.board.defaultKind]!, vars);
+  // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (12-11: 27 hand missions and every capsule LAND-REPAIR goal refused at launch by
+  // principles-lint core-edge-proof «Add one ## CONTRACT section» — the cell had the contract, the goal text dropped it)
+  return c.contract ? `${goal.trimEnd()}\n\n${contractDocumentBlock(c.contract)}\n` : goal;
 }
 
 // ── verify (goal contract) ──────────────────────────────────────────────────────────────────────────────────────────
@@ -504,6 +536,11 @@ export function verifyGoal(id: string, goal: string, p: FleetConductorPolicy): s
   }
   const left = goal.match(/\{\{[a-z][a-z0-9_]*\}\}/g);
   if (left) errors.push(`unfilled ${[...new Set(left)].join(' ')}`);
+  // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the launch lint (principles-lint core-edge-proof @launch) refuses a goal without a complete
+  // contract on the host — refuse it here instead, one row naming the cell, before a host slot and a launch are spent
+  const contract = contractFromDocument(goal);
+  if ('error' in contract) errors.push(`contract: ${contract.error} — the cell has no complete goal-contract@1 on the board`);
+  else if (contract.legacy || contract.incomplete?.length) errors.push(`contract: incomplete ${(contract.incomplete ?? []).join(', ')}`);
   return errors;
 }
 
@@ -608,10 +645,13 @@ export function fleetYield(input: { events: ReadonlyArray<{ ts?: string; kind?: 
 export function salvageRepairOf(g: Pick<Candidate, 'id' | 'version' | 'priority' | 'title' | 'done' | 'world'>, pr: number, cls: string, p: FleetConductorPolicy): Candidate | null {
   const k = p.board.kinds.find(x => x.repairsPr);
   if (!k) return null;
+  const id = `${k.prefix}${pr}`;
   return {
-    id: `${k.prefix}${pr}`, version: g.version, priority: g.priority, kind: k.kind, world: g.world,
+    id, version: g.version, priority: g.priority, kind: k.kind, world: g.world,
     title: `${cls} #${pr} of ${g.id} — ${g.title}`.slice(0, 300),
     done: `#${pr} passes the light pregate at its head and leaves draft · ${g.id} done-when: ${g.done}`.slice(0, 1200),
+    // the same contract a LAND-REPAIR cell carries on the board (land-graph repair-cell) — the launch lint asks for it
+    contract: repairCellContract(id, pr, cls),
   };
 }
 

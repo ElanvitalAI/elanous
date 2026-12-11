@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/TC-WAKE-HUMAN-PANE-OPT-IN": {
+      "expect": "green",
+      "reason": "TC mail is stored and its loop agent is signalled without injecting into a human pane.",
+      "greenSince": "2026-12-11 TC-WAKE-HUMAN-PANE-OPT-IN"
+    }
+  }
+}

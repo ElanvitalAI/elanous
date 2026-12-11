@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-DOGFOOD-DESKTOP": { "expect": "green", "reason": "apps/desktop links to Design, a DESKTOP goal cites the Design link, and the running dev window shows the live preview; no link is refused.", "greenSince": "2026-12-11" }
+  }
+}

@@ -29,6 +29,7 @@ import { CARD_BATCH_REF_PREFIX, CARD_DETAIL_MARKER, CARD_V2_REF, CROWN_SIGN_PRIV
 import { appendLedger, readLedger, type PrInfo } from './land-graph.js';
 import { loadReviewHoldPolicy, readReviewWaivers, writeReviewWaiver, type ReviewAdmission, type ReviewHoldPolicy } from './review-hold.js';
 import { security4Hits } from '../judge-butler/done-when.js';
+import { loadInterRoundPolicy, readSavedRounds, triageRound } from '../kit/review-loop/inter-round.js';
 
 export const REVIEW_WAIVER_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/review-waiver-delegation.yaml');
 export const REVIEW_WAIVER_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-waiver.yaml');
@@ -91,6 +92,18 @@ export interface ReviewWaiverPolicy {
   readonly auditLedger: string;
   readonly statePath: string;
   readonly digest: { readonly hourKst: number; readonly kind: string; readonly sendWhenEmpty: boolean };
+  /** REVIEW-WAIVER-COLLECT-THROUGHPUT (12-11 03:39 · 3/406 PRs measured a run · p0 ⊕ over-strict PRs never judged): the PRs measured
+   *  and judged first, on their current head, outside the budget deferral (at most `maxPerRun`) · null = section absent (no priority). */
+  readonly priority: {
+    /** Tags of a land lane queue line (`<pr>|<text>`) that make the PR a priority (e.g. p0). */
+    readonly laneTags: readonly string[];
+    /** A FAIL PR with an authorized rationale comment (require.rationale_*) written after its newest FAIL is a priority. */
+    readonly overStrict: boolean;
+    /** Comment reads (one PR each) per run spent finding over-strict PRs · a read is reused until the PR's activity or FAIL changes. */
+    readonly commentReadsPerRun: number;
+    /** Priority PRs measured ⊕ judged ⊕ waived regardless of the budget per run (the rest of the priority set waits like any PR). */
+    readonly maxPerRun: number;
+  } | null;
   /** One run's health: a run at least `slowAfterMs` long is named in the tick line · the run lock is broken by age only after
    *  `lockStaleMs` (a dead holder is broken at once). */
   readonly run: {
@@ -228,6 +241,9 @@ export function parseReviewWaiverPolicy(text: string): ReviewWaiverPolicy {
     auditLedger: str(audit, 'ledger', 'audit.'),
     statePath: str(audit, 'state', 'audit.'),
     digest: { hourKst, kind: str(digest, 'kind', 'digest.'), sendWhenEmpty: bool(digest, 'send_when_empty', 'digest.') },
+    priority: root.priority === undefined ? null : (() => { const r = sect(root, 'priority'); const w = 'priority.';
+      return { laneTags: strs(r, 'lane_tags', w).map(t => t.trim().toLowerCase()), overStrict: bool(r, 'over_strict', w),
+        commentReadsPerRun: int(r, 'comment_reads_per_run', w), maxPerRun: int(r, 'max_per_run', w, 1) }; })(),
     run: (() => { const r = sect(root, 'run'); return { slowAfterMs: int(r, 'slow_after_sec', 'run.', 1) * 1000, lockStaleMs: int(r, 'lock_stale_min', 'run.', 1) * 60_000,
       tickEveryMin: int(r, 'tick_every_min', 'run.', 1), staleAlarmMin: int(r, 'stale_alarm_min', 'run.', 1), landTickFallback: bool(r, 'land_tick_fallback', 'run.'),
       budgetSec: int(r, 'budget_sec', 'run.', 10), admissionCacheMin: int(r, 'admission_cache_min', 'run.'),
@@ -294,7 +310,9 @@ export type WaiverJudgement =
   | { readonly kind: 'check' };
 
 /** The rationale comment for a FAIL: the newest comment carrying a marker (written at/after the FAIL when the policy asks). */
-export function pickRationale(comments: readonly RationaleFact[], failAt: string | null, policy: ReviewWaiverPolicy): RationaleFact | null {
+const CONTRADICTION_RATIONALE = '[review-waiver:contradiction]';
+
+export function pickRationale(comments: readonly RationaleFact[], failAt: string | null, policy: ReviewWaiverPolicy, head?: string): RationaleFact | null {
   const failMs = failAt ? Date.parse(failAt) : NaN;
   // A marker alone is no rationale: the comment must say why, in at least rationale_min_chars characters besides the markers.
   const substance = (t: string) => {
@@ -306,6 +324,8 @@ export function pickRationale(comments: readonly RationaleFact[], failAt: string
   const hits = comments.filter(c => policy.rationaleAuthors.includes(c.author.toLowerCase())
     // The train manager's own AI-drafted rationale is posted under the same account: never a human rationale.
     && !c.text.toLowerCase().includes(policy.autoRationale.marker)
+    && (!c.text.startsWith(CONTRADICTION_RATIONALE)
+      || (head && failAt && c.text.startsWith(`${CONTRADICTION_RATIONALE} ${head} ${failAt}\n`)))
     && policy.rationaleMarkers.some(m => c.text.toLowerCase().includes(m)) && substance(c.text) >= policy.rationaleMinChars
     && (!policy.rationaleAfterReview || (Number.isFinite(failMs) && Date.parse(c.at) >= failMs)));
   return hits.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1) ?? null;
@@ -539,6 +559,10 @@ export interface ReviewWaiverPorts {
   admissionKey?(pr: PrInfo): string | null;
   /** Wall clock for the run budget (ms) — tests drive it · default Date.now. */
   clock?(): number;
+  /** REVIEW-WAIVER-COLLECT-THROUGHPUT: the land lane queue lines (`<pr>|<text>`) · absent / throws = no lane priority. */
+  laneLines?(): readonly string[];
+  /** REVIEW-WAIVER-COLLECT-THROUGHPUT: the newest FAIL time of this PR in the review ledger (any head) · null = none / unknown. */
+  lastFailAt?(pr: number): string | null;
   pregate(pr: PrInfo): PregateFact | null;
   /** The residual findings of the FAIL measured on `failHead` (existing classifier) · null = unreadable. */
   review(pr: number, failHead: string): ReviewFact | null;
@@ -592,7 +616,11 @@ export interface ReviewWaiverResult {
   landed: { pr: number; decision: string; state: PrState }[];
   digest: { sent: boolean; count: number } | null;
   /** How the run spent its time: open PRs ⊕ admissions measured ⊕ collect / whole-run milliseconds (the tick line shows a slow run). */
-  timing?: { prs: number; measured: number; collectMs: number; totalMs?: number; slow?: boolean; cached?: number; deferred?: { measure: number; judge: number; waive: number } };
+  timing?: { prs: number; measured: number; collectMs: number; totalMs?: number; slow?: boolean; cached?: number; deferred?: { measure: number; judge: number; waive: number };
+    /** REVIEW-WAIVER-COLLECT-THROUGHPUT: the priority set this run (lane-tagged · over-strict) · measured · heads refreshed to the current one. */
+    priority?: { lane: number; overStrict: number; measured: number; cached: number; refreshed: number; held: number; commentReads: number;
+      /** REVIEW-WAIVER-PRIORITY-SLOT-WASTE: priority PRs left out because their admission on this head is already settled (not review-fail). */
+      settled?: number } };
   /** `locked`: who holds the review-waiver lock and for how long (a run stuck behind it is visible in the tick line, not silent). */
   lockHeld?: { pid: number | null; ageMin: number };
 }
@@ -606,6 +634,10 @@ interface AutoRationale { at: string; text: string }
 interface CachedAdmission { key: string; at: string; a: ReviewAdmission }
 interface RunState { settled: Record<string, Settled>; mailed: Record<string, true>; commented?: Record<string, true>; finished: Record<string, PrState>; digestDay?: string; autoRationale?: Record<string, AutoRationale>;
   admissions?: Record<string, CachedAdmission>; measuredAt?: Record<string, string>; judgedAt?: Record<string, string>;
+  /** REVIEW-WAIVER-COLLECT-THROUGHPUT: the last over-strict comment read per PR (key = activity ⊕ newest FAIL). */
+  overStrict?: Record<string, { key: string; at: string; hit: boolean }>;
+  /** REVIEW-WAIVER-COLLECT-THROUGHPUT: when each PR last took a priority slot (the slots rotate · oldest first). */
+  priorityAt?: Record<string, string>;
   /** DELEGATION-SEC4-EDGE: the independent check per `pr:head:failAt` (reused for security4_rule.check.cache_min). */
   sec4Checks?: Record<string, Sec4Check>;
   /** DELEGATION-SEC4-EDGE: OP notices not delivered yet (correlation id → notice) — retried every run until delivered. */
@@ -617,6 +649,8 @@ function readState(p: string): RunState {
       finished: isObj(j.finished) ? j.finished as Record<string, PrState> : {}, ...(isObj(j.commented) ? { commented: j.commented as Record<string, true> } : {}), ...(typeof j.digestDay === 'string' ? { digestDay: j.digestDay } : {}), ...(isObj(j.autoRationale) ? { autoRationale: j.autoRationale as Record<string, AutoRationale> } : {}),
       ...(isObj(j.admissions) ? { admissions: j.admissions as Record<string, CachedAdmission> } : {}), ...(isObj(j.measuredAt) ? { measuredAt: j.measuredAt as Record<string, string> } : {}),
       ...(isObj(j.judgedAt) ? { judgedAt: j.judgedAt as Record<string, string> } : {}),
+      ...(isObj(j.overStrict) ? { overStrict: j.overStrict as RunState['overStrict'] & object } : {}),
+      ...(isObj(j.priorityAt) ? { priorityAt: j.priorityAt as Record<string, string> } : {}),
       ...(isObj(j.sec4Checks) ? { sec4Checks: j.sec4Checks as Record<string, Sec4Check> } : {}),
       ...(isObj(j.sec4Notices) ? { sec4Notices: j.sec4Notices as RunState['sec4Notices'] & object } : {}) };
   } catch { return { settled: {}, mailed: {}, finished: {} }; }
@@ -660,6 +694,18 @@ const kstClock = (d: Date): string => new Date(d.getTime() + 9 * 3600_000).toISO
 // ── handlers ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 interface Candidate { pr: PrInfo; failHead: string; reviewed: WaiverFacts['reviewed']; why: string }
+
+/** REVIEW-WAIVER-COLLECT-THROUGHPUT: the PRs whose land lane queue line (`<pr>|<text>`) carries one of `tags` as a word. */
+export function lanePriorityPrs(lines: readonly string[], tags: readonly string[]): Set<number> {
+  const out = new Set<number>();
+  for (const line of lines) {
+    const m = /^\s*(\d+)\|(.*)$/.exec(line);
+    if (!m) continue;
+    const words = m[2]!.toLowerCase().split(/[\s·|,]+/);
+    if (tags.some(t => words.includes(t))) out.add(Number(m[1]));
+  }
+  return out;
+}
 
 /** The handlers bound to one run (exported for the graph runner registry and tests). */
 export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWaiverPolicy, out: ReviewWaiverResult): Record<string, InProcessHandler> {
@@ -712,6 +758,8 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
   const label = (c: string | null) => (c ? policy.classes[c] ?? c : policy.unclassifiedLabel);
   let prs: PrInfo[] = [];
   const candidates: Candidate[] = [];
+  /** REVIEW-WAIVER-COLLECT-THROUGHPUT: this run's priority PRs (measured ⊕ judged ⊕ waived first and outside the budget deferral). */
+  const priority = new Set<number>();
   let cards: DecisionEntry[] = [];
   const toWaive: { c: Candidate; j: Extract<WaiverJudgement, { kind: 'waive' }>; review: ReviewFact; rationale: RationaleFact }[] = [];
   const toEscalate: { c: Candidate; j: Extract<WaiverJudgement, { kind: 'escalate' }>; review: ReviewFact; rationale: RationaleFact | null }[] = [];
@@ -811,6 +859,82 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
       let measured = 0, cached = 0;
       const open = new Set(prs.map(p => String(p.number)));
       for (const k of Object.keys(state.admissions ?? {})) if (!open.has(k)) { delete state.admissions![k]; dirty = true; }
+      for (const k of Object.keys(state.overStrict ?? {})) if (!open.has(k)) { delete state.overStrict![k]; dirty = true; }
+      for (const k of Object.keys(state.priorityAt ?? {})) if (!open.has(k)) { delete state.priorityAt![k]; dirty = true; }
+      const failMemo = new Map<number, boolean>();
+      const hasFailOf = (n: number): boolean => {
+        if (!failMemo.has(n)) { let f = true; try { f = ports.hasFail ? ports.hasFail(n) : true; } catch { f = true; } failMemo.set(n, f); }
+        return failMemo.get(n)!;
+      };
+      // REVIEW-WAIVER-COLLECT-THROUGHPUT: the priority set — lane-tagged (p0) ∪ over-strict rationale after the newest FAIL — is read
+      // on the PR's current head (prNow · the land's own latest source) and measured first, outside the budget deferral.
+      const pol = policy.priority;
+      const pstat = { lane: 0, overStrict: 0, measured: 0, cached: 0, refreshed: 0, held: 0, commentReads: 0, settled: 0 };
+      if (pol) {
+        const lane = (() => { try { return lanePriorityPrs(ports.laneLines?.() ?? [], pol.laneTags); } catch { return new Set<number>(); } })();
+        const eligible = prs.filter(p => !p.draft && hasFailOf(p.number));
+        const laneHit = eligible.filter(p => lane.has(p.number));
+        const overHit: PrInfo[] = [];
+        if (pol.overStrict) {
+          // The longest unread first (never read = first · every read moves a PR to the back: the reads rotate through all FAIL PRs),
+          // then the most recently active (a new rationale comment bumps the PR's activity).
+          const seenAt = (n: number) => Date.parse(state.overStrict?.[n]?.at ?? '') || 0;
+          const active = (p: PrInfo) => Date.parse(p.updatedAt ?? '') || 0;
+          for (const p of eligible.filter(x => !lane.has(x.number)).sort((a, b) => seenAt(a.number) - seenAt(b.number) || active(b) - active(a))) {
+            const failAt = (() => { try { return ports.lastFailAt?.(p.number) ?? null; } catch { return null; } })();
+            const key = `${p.updatedAt ?? ''}|${failAt ?? ''}`;
+            const prev = state.overStrict?.[p.number];
+            // Reused while the PR's activity (a new comment bumps it) ⊕ newest FAIL are unchanged · without an activity time, up to admission_cache_min.
+            const fresh = !!prev && prev.key === key && (!!p.updatedAt || now.getTime() - Date.parse(prev.at) < policy.run.admissionCacheMin * 60_000);
+            // A cached hit counts only while its key holds: a changed activity / FAIL is no priority until the comments are read again.
+            let hit = fresh ? prev!.hit : false;
+            if (!fresh && pstat.commentReads < pol.commentReadsPerRun) {
+              pstat.commentReads++;
+              try { hit = !!pickRationale(await ports.comments(p.number), failAt, policy); (state.overStrict ??= {})[p.number] = { key, at, hit }; dirty = true; } catch {
+                // Unreadable → no hit · its read time still moves it to the back (an empty key never matches: read again on its next turn).
+                hit = false; (state.overStrict ??= {})[p.number] = { key: '', at, hit }; dirty = true;
+              }
+            }
+            if (hit) overHit.push(p);
+          }
+        }
+        pstat.lane = laneHit.length; pstat.overStrict = overHit.length;
+        // The slots rotate: the PR that took a slot longest ago first (lane before over-strict on a tie) — more than max_per_run
+        // priority PRs all get their turn.
+        const slotAt = (n: number) => Date.parse(state.priorityAt?.[n] ?? '') || 0;
+        const ranked = [...laneHit.map((p, k) => ({ p, k })), ...overHit.map((p, k) => ({ p, k: laneHit.length + k }))]
+          .sort((a, b) => slotAt(a.p.number) - slotAt(b.p.number) || a.k - b.k).map(x => x.p);
+        // REVIEW-WAIVER-PRIORITY-SLOT-WASTE (12-10 22:27Z: 6 slots went to PRs already waived on their head · not-required · another
+        // class → measured 6 · judged 0, while the p0 review-fail PRs held at 22:03 had lost their turn):
+        //   ② a PR whose admission on this head (same key: head ⊕ reviews ⊕ waivers) is already settled — admitted (waiver ·
+        //     not-required) or any class but review-fail — takes no slot: nothing to judge. The normal measure re-reads it in
+        //     fair order, and a changed key (new head · review · waiver) makes it a candidate again.
+        //   ① a slot is stamped only after its current head was read: a held PR keeps its turn for the next run.
+        const settledOn = (pr: PrInfo): boolean => {
+          let key: string | null = null;
+          try { key = ports.admissionKey ? ports.admissionKey(pr) : null; } catch { key = null; }
+          const hit = key ? state.admissions?.[pr.number] : undefined;
+          if (!hit || hit.key !== key || !hit.a) return false;
+          const a = hit.a;
+          return a.admit || a.cls !== 'review-fail';
+        };
+        let used = 0;
+        for (const p of ranked) {
+          if (used >= pol.maxPerRun) break;
+          if (settledOn(p)) { pstat.settled++; continue; }
+          used++;
+          const fresh = await ports.prNow(p.number).catch(() => null);
+          const i = prs.findIndex(x => x.number === p.number);
+          // No current head (unreadable · empty) → held this run, never measured on the snapshot head · read again next run.
+          if (!fresh || !fresh.head) { if (i >= 0) prs.splice(i, 1); pstat.held++; continue; }
+          if (fresh.state !== 'OPEN') { if (i >= 0) prs.splice(i, 1); continue; }
+          const cur: PrInfo = fresh.head !== p.head ? { ...p, ...fresh, files: fresh.files?.length ? fresh.files : p.files } : p;
+          if (cur !== p && settledOn(cur)) { if (i >= 0) prs[i] = cur; pstat.settled++; pstat.refreshed++; continue; }
+          (state.priorityAt ??= {})[p.number] = at; dirty = true;
+          if (cur !== p && i >= 0) { prs[i] = cur; pstat.refreshed++; }
+          priority.add(p.number);
+        }
+      }
       const keyOf = (pr: PrInfo): string | null => { try { return ports.admissionKey ? ports.admissionKey(pr) : null; } catch { return null; } };
       const take = (pr: PrInfo, a: ReviewAdmission | null) => {
         if (!a || a.admit || a.cls !== 'review-fail') return;
@@ -821,22 +945,24 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         if (pr.draft) continue;
         // Only a PR with a FAIL somewhere in the review ledger can be `review-fail` (review-hold.ts reviewAdmission): the rest skip
         // the admission, whose receipt identity costs several git calls per head (12-06: 219 open PRs · 49 with a FAIL · collect 15m+).
-        let failed = true;
-        try { failed = ports.hasFail ? ports.hasFail(pr.number) : true; } catch { failed = true; }
-        if (!failed) continue;
+        if (!hasFailOf(pr.number)) continue;
         // REVIEW-WAIVER-BUDGET: an admission measured on this head with the same reviews ⊕ waivers is reused (bounded age).
         const key = keyOf(pr);
         const hit = key ? state.admissions?.[pr.number] : undefined;
-        if (hit && hit.key === key && now.getTime() - Date.parse(hit.at) < policy.run.admissionCacheMin * 60_000) { cached++; take(pr, hit.a); continue; }
+        if (hit && hit.key === key && now.getTime() - Date.parse(hit.at) < policy.run.admissionCacheMin * 60_000) { cached++; if (priority.has(pr.number)) pstat.cached++; take(pr, hit.a); continue; }
         misses.push({ pr, key });
       }
       // DELEGATION-SEC4-EDGE (12-06 06:33Z «measured 0 · deferred 89»): the measure window starts here — listing the open PRs is not
       // measuring — and at least run.measure_min_per_run admissions are measured every run (the oldest first: nothing starves).
       const measureStart = clock();
-      for (const { pr, key } of fairOrder(misses, m => m.pr.number, state.measuredAt)) {
+      const first = fairOrder(misses.filter(m => priority.has(m.pr.number)), m => m.pr.number, state.measuredAt);
+      for (const { pr, key } of [...first, ...fairOrder(misses.filter(m => !priority.has(m.pr.number)), m => m.pr.number, state.measuredAt)]) {
         // Collect gets half the budget: judge always keeps the other half (re-measuring can never starve the decisions).
-        if (measured >= policy.run.measureMinPerRun && clock() - measureStart >= policy.run.budgetSec * 500) { deferred.measure++; continue; }
+        // A priority PR (at most priority.max_per_run) is always measured.
+        const prio = priority.has(pr.number);
+        if (!prio && measured >= policy.run.measureMinPerRun && clock() - measureStart >= policy.run.budgetSec * 500) { deferred.measure++; continue; }
         measured++;
+        if (prio) pstat.measured++;
         let a: ReviewAdmission | null;
         try { a = ports.admission(pr); } catch { a = null; }
         (state.measuredAt ??= {})[pr.number] = at; dirty = true;
@@ -844,7 +970,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         take(pr, a);
       }
       cards = ports.ledger.list({ status: 'all' }).filter(e => parseReviewWaiverRef(e.refs));
-      out.timing = { prs: prs.length, measured, cached, collectMs: Date.now() - t0, deferred };
+      out.timing = { prs: prs.length, measured, cached, collectMs: Date.now() - t0, deferred, ...(pol ? { priority: pstat } : {}) };
       save();
       return ok({ prs: prs.length, measured, candidates: candidates.length, cards: cards.length });
     },
@@ -992,25 +1118,51 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         || (e.status === 'decided' && (!state.settled[e.id] || state.settled[e.id] === 'held')))
         .map(e => { const r = parseReviewWaiverRef(e.refs)!; return `${r.pr}:${r.head}:${cardFailAtOf(e) ?? FAIL_AT_UNKNOWN}`; }));
       let judgedThisRun = 0;
-      for (const c of fairOrder(candidates, x => x.pr.number, state.judgedAt)) {
-        // At least one candidate is judged every run, whatever collect spent.
-        if (judgedThisRun > 0 && overBudget()) { deferred.judge++; continue; }
+      const prioFirst = [...fairOrder(candidates.filter(x => priority.has(x.pr.number)), x => x.pr.number, state.judgedAt),
+        ...fairOrder(candidates.filter(x => !priority.has(x.pr.number)), x => x.pr.number, state.judgedAt)];
+      for (const c of prioFirst) {
+        // At least one candidate is judged every run, whatever collect spent · a priority PR is always judged.
+        if (!priority.has(c.pr.number) && judgedThisRun > 0 && overBudget()) { deferred.judge++; continue; }
         judgedThisRun++;
         (state.judgedAt ??= {})[c.pr.number] = at; dirty = true;
         let review: ReviewFact | null; try { review = ports.review(c.pr.number, c.failHead); } catch { review = null; }
         if (answered.has(`${c.pr.number}:${c.pr.head}:${review?.failAt ?? FAIL_AT_UNKNOWN}`)) continue;
         const pregate = (() => { try { return ports.pregate(c.pr); } catch { return null; } })();
+        const contact = (() => { try { return ports.securityPathContact(c.pr); } catch { return true; } })();
         // Comments are read for every readable FAIL: they decide the auto-waiver and put OP's rationale and classes on the card
         // (a security finding still never auto-waives nor batch-signs).
         let rationale: RationaleFact | null = null;
         if (review) {
-          try { rationale = pickRationale(await ports.comments(c.pr.number), review.failAt, policy); } catch { rationale = null; }
+          try {
+            rationale = pickRationale(await ports.comments(c.pr.number), review.failAt, policy,
+              c.failHead === c.pr.head && !contact && !review.securityFindings.length ? c.pr.head : undefined);
+          } catch { rationale = null; }
         }
-        const contact = (() => { try { return ports.securityPathContact(c.pr); } catch { return true; } })();
         const rule = policy.security4Rule;
         const facts: WaiverFacts = { pr: c.pr.number, head: c.pr.head, failHead: c.failHead, reviewed: c.reviewed, pregate, review,
           securityPathContact: contact, rationale, ...(rule?.enabled ? { sec4: { alwaysCrown: sec4AlwaysCrown(c.pr.files ?? [], rule) } } : {}) };
-        let j = judgeWaiver(facts, policy, now);
+        if (!rationale && review?.failAt && c.failHead === c.pr.head && !contact && !review.securityFindings.length) {
+          const saved = readSavedRounds(c.pr.number, ports.stateRoot);
+          const latest = saved.rounds.at(-1);
+          if (latest?.head === c.pr.head && latest.verdict.toLowerCase() === 'fail'
+            && latest.mustFix.length === review.mustFix.length
+            && latest.mustFix.every((finding, i) => finding === review.mustFix[i])) {
+            const triage = triageRound({ pr: c.pr.number, ...saved }, loadInterRoundPolicy(), now);
+            if (triage?.verdict === 'delegate' && triage.findings.every(finding => finding.contradiction)) {
+              const text = [`${CONTRADICTION_RATIONALE} ${c.pr.head} ${review.failAt}`, '[review-over-strict]',
+                ...triage.findings.map(finding => `[over-strict] ${finding.contradiction!.replace(/\s+/g, ' ')}`)].join('\n');
+              const proposed = { at, author: 'review-loop', text };
+              if (judgeWaiver({ ...facts, rationale: proposed }, policy, now).kind === 'waive'
+                && await ports.comment(c.pr.number, text).catch(() => false)) {
+                try { rationale = pickRationale(await ports.comments(c.pr.number), review.failAt, policy, c.pr.head); } catch { /* retry on the next tick */ }
+                if (rationale?.text === text) {
+                  try { ports.event?.({ event: 'review-waiver.contradiction', status: 'rationale-accepted', pr: c.pr.number, head: c.pr.head }); } catch { /* observation only */ }
+                }
+              }
+            }
+          }
+        }
+        let j = judgeWaiver({ ...facts, rationale }, policy, now);
         // REVIEW-WAIVER-OWN-TICK ③: the only thing missing is a rationale → an AI-drafted one (posted, then waited on).
         if (j.kind === 'repair' && review && policy.autoRationale.enabled && j.reasons.length === 1 && j.reasons[0] === NO_RATIONALE) {
           const auto = await autoRationale(c, review);
@@ -1034,9 +1186,10 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
       return ok({ act: toWaive.length + toEscalate.length, waive: toWaive.length, escalate: toEscalate.length, waiting: out.waiting.length });
     },
     'review-waiver-waive': async () => {
-      for (const { c, j, review, rationale } of toWaive) {
-        // The AI reason may take tens of seconds per PR: past twice the budget the rest wait for the next run (judged again first).
-        if (overBudget(2)) { deferred.waive++; out.waiting.push({ pr: c.pr.number, head: c.pr.head, why: 'run budget spent · waived next run' }); continue; }
+      for (const { c, j, review, rationale } of [...toWaive.filter(x => priority.has(x.c.pr.number)), ...toWaive.filter(x => !priority.has(x.c.pr.number))]) {
+        // The AI reason may take tens of seconds per PR: past twice the budget the rest wait for the next run (judged again first) ·
+        // a priority PR is waived in this run.
+        if (!priority.has(c.pr.number) && overBudget(2)) { deferred.waive++; out.waiting.push({ pr: c.pr.number, head: c.pr.head, why: 'run budget spent · waived next run' }); continue; }
         const actor = `delegation:${j.delegation.id}`;
         // Always the AI reason on the delegation path (template when the AI fails) · OP's classes first, the AI's for the rest.
         const ai = await draft(c.pr, review, rationale);
@@ -1237,6 +1390,8 @@ export function reviewWaiverLine(r: ReviewWaiverResult): string {
     // A slow run is named, not hidden: every waiver waits for it (the land tick runs this first).
     r.timing?.deferred && (r.timing.deferred.measure + r.timing.deferred.judge + r.timing.deferred.waive) > 0
       ? `budget: deferred measure ${r.timing.deferred.measure} · judge ${r.timing.deferred.judge} · waive ${r.timing.deferred.waive} (next run first)` : '',
+    r.timing?.priority && (r.timing.priority.lane + r.timing.priority.overStrict) > 0
+      ? `priority p0 ${r.timing.priority.lane} · over-strict ${r.timing.priority.overStrict} · measured ${r.timing.priority.measured} · cached ${r.timing.priority.cached} · head refreshed ${r.timing.priority.refreshed}${r.timing.priority.held ? ` · held ${r.timing.priority.held} (head unreadable)` : ''}${r.timing.priority.settled ? ` · settled ${r.timing.priority.settled} (not review-fail on head)` : ''}` : '',
     r.timing?.slow
       ? `slow ${Math.round((r.timing.totalMs ?? r.timing.collectMs) / 60_000)}m (collect ${Math.round(r.timing.collectMs / 1000)}s · ${r.timing.measured}/${r.timing.prs} PRs measured)` : '',
   ].filter(Boolean);

@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
 import { parseDenylist, scanForNames } from '../customer-name-guard/index.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { evaluatePerceptionFreshness } from '../../perception/freshness-contract.js';
 
 export type Severity = 'high' | 'low' | 'info' | 'warn';
 export interface SourceDecl { readonly adapter: string; readonly entity: string; readonly url?: string; readonly query?: string; readonly vars?: Record<string, string | number> }
@@ -176,8 +177,8 @@ export function readPerception(o: { stateRoot: string; policy: ReceptorPolicy; r
   const signals = withJudgments(rows).filter(r => Array.isArray(r.routes) && r.routes.includes(o.route) && Date.parse(r.at) >= since);
   const freshness = o.policy.receptors.filter(r => r.routes.includes(o.route) || o.route === 'GUARDIAN').map(r => {
     const lastOk = rows.filter((x): x is RunRow => x.t === 'run' && x.receptor === r.id && x.ok).at(-1);
-    const ageMin = lastOk ? Math.round((o.now.getTime() - Date.parse(lastOk.at)) / 60_000) : null;
-    return { receptor: r.id, lastOkAt: lastOk?.at ?? null, ageMin, stale: ageMin === null || ageMin > (r.freshness_slo_min ?? o.policy.defaults.freshness_slo_min) };
+    const assessment = evaluatePerceptionFreshness({ observedAt: lastOk?.at ?? null, now: o.now, maxAgeMin: r.freshness_slo_min ?? o.policy.defaults.freshness_slo_min });
+    return { receptor: r.id, lastOkAt: lastOk?.at ?? null, ageMin: assessment.ageMin, stale: assessment.status === 'stale' };
   });
   return { signals, freshness };
 }

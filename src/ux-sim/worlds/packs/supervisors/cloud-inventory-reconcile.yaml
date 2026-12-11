@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CLOUD-INVENTORY-RECONCILE
+    module: src/ux-sim/sim-world/supervisors/cloud-inventory-reconcile.ts

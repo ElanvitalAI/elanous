@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Command } from 'commander';
+import { registerAiConnectCommand } from '../../cli/ai-connect-cli.js';
 import { _resetKeyCacheForTests, getOpenRouterApiKey } from '../../config.js';
 import { checkSetupStatus, readNexusSetupMode } from '../../nexus/setup-status.js';
 import { hydrateEnvFromVault, liveVaultKeyDeps } from '../../nexus/boot-vault-keys.js';
@@ -88,15 +90,15 @@ function world(seats = 2) {
 }
 
 /** The daemon booting after the code: env ⊳ key cache (an empty temp dir here) ⊳ the vault (ai-connect.yaml key rows). */
-async function bootDaemon(vault: Map<string, string>, cfgProvider: 'auto' | 'openrouter') {
+async function bootDaemon(vault: Map<string, string>, cfgProvider: 'auto' | 'openrouter', vaultGet = async (id: string) => vault.get(id)) {
   const names = (await liveVaultKeyDeps()).names();
-  const filled = await hydrateEnvFromVault({ names: () => names, vaultGet: async (id) => vault.get(id) }, process.env);
+  const filled = await hydrateEnvFromVault({ names: () => names, vaultGet }, process.env);
   _resetKeyCacheForTests();
   const cfg = buildUserConfig();
   cfg.llm = { ...cfg.llm, provider: cfgProvider, apiKey: '' };
   const check = () => checkSetupStatus({ cfg, pwaBuilt: true, codexOAuthAvailable: () => false, resolveGrokCredential: (() => null) as never, exists: () => false });
   // the supervisor started it in setup mode (no brain at the first boot) — the flag is still in its environment
-  return { filled, setup: readNexusSetupMode({ ELANOUS_NEXUS_SETUP_MODE: '1' }, check) };
+  return { filled, cfg, setup: readNexusSetupMode({ ELANOUS_NEXUS_SETUP_MODE: '1' }, check) };
 }
 
 const KEEP = ['ELANOUS_KEY_CACHE_DIR', 'OPENROUTER_API_KEY', 'XAI_API_KEY', 'GROK_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'ZAI_API_KEY', 'OPENGATEWAY_API_KEY', OR_ENV];
@@ -231,14 +233,75 @@ describe('GRANT-REDEEM-IDEMPOTENT-DEVICE — the same device keeps its one seat'
 });
 
 describe('DESKTOP-HUB-KEY-NOT-BRAIN — a key from «Connect your AI» is the brain', () => {
+  test('eln ai key vault write failure → restart has no key and remains in setup', async () => {
+    const vault = new Map<string, string>();
+    const lines: string[] = [];
+    let writes = 0;
+    let wired = false;
+    const cli = new Command();
+    registerAiConnectCommand(cli, { out: (s) => lines.push(s), key: () => ({
+      promptSecret: async () => 'sk-or-v1-synthetic-failure',
+      validate: async () => true,
+      vaultIds: async () => [...vault.keys()],
+      storeKey: async () => { writes++; throw new Error('vault unavailable'); },
+      wireTool: async () => { wired = true; return null; },
+      print: (s) => lines.push(s),
+    }) });
+    await expect(cli.parseAsync(['node', 'eln', 'ai', 'key'])).rejects.toThrow('vault unavailable');
+    expect(writes).toBe(1);
+    expect(wired).toBe(false);
+    expect(vault.size).toBe(0);
+    expect(lines.join('\n')).not.toContain('sk-or-v1-synthetic-failure');
+    expect(lines.join('\n')).not.toContain('connected — saved in the vault');
+    const boot = await bootDaemon(vault, 'openrouter');
+    expect(boot.filled).toEqual([]);
+    expect(boot.setup).toEqual({ setupMode: true, setupMissing: ['LLM provider'] });
+  });
+
+  test('eln ai key empty input → no validation or save → restart remains in setup', async () => {
+    const vault = new Map<string, string>();
+    const lines: string[] = [];
+    let exit = 0;
+    let validates = 0;
+    let writes = 0;
+    const cli = new Command();
+    registerAiConnectCommand(cli, { out: (s) => lines.push(s), setExitCode: (code) => { exit = code; }, key: () => ({
+      promptSecret: async () => '   ',
+      validate: async () => { validates++; return true; },
+      vaultIds: async () => [...vault.keys()],
+      storeKey: async () => { writes++; },
+      print: (s) => lines.push(s),
+    }) });
+    await cli.parseAsync(['node', 'eln', 'ai', 'key']);
+    expect(exit).toBe(1);
+    expect(lines).toContain('no key pasted');
+    expect(validates).toBe(0);
+    expect(writes).toBe(0);
+    const boot = await bootDaemon(vault, 'openrouter');
+    expect(boot.filled).toEqual([]);
+    expect(boot.setup).toEqual({ setupMode: true, setupMissing: ['LLM provider'] });
+  });
+
   test('`eln ai key` stores it in the vault → boot loads it → provider openrouter (no config key) leaves setup mode → first chat', async () => {
     const or = fakeOpenRouter();
     // a key the provider knows (made through provisioning), typed by the person into the hub
     const made = await (await or.fetch(`${API}/keys`, { method: 'POST', headers: { authorization: `Bearer ${MGMT}` }, body: JSON.stringify({ name: 'own', limit: 5 }) })).json() as { key: string };
-    const vault = new Map([[OR_ENV, made.key]]);
+    const vault = new Map<string, string>();
+    const lines: string[] = [];
+    const cli = new Command();
+    registerAiConnectCommand(cli, {
+      out: (s) => lines.push(s),
+      detect: () => ({ platform: 'linux', env: {}, home: '/h', exists: () => false, loginState: async () => 'not-installed', vaultIds: async () => [...vault.keys()], totalMemoryGb: () => 16 }),
+      key: () => ({ promptSecret: async () => made.key, validate: async () => true, vaultIds: async () => [...vault.keys()],
+        storeKey: async (id, value) => { vault.set(id, value); }, wireTool: async () => null, print: (s) => lines.push(s) }),
+    });
+    await cli.parseAsync(['node', 'eln', 'ai', 'key']);
+    expect(vault.get(OR_ENV)).toBe(made.key);
+    expect(lines.join('\n')).not.toContain(made.key);
     const boot = await bootDaemon(vault, 'openrouter');
+    expect(boot.filled).toContain(OR_ENV);
     expect(boot.setup).toEqual({ setupMode: false, setupMissing: [] });
-    expect(or.chat(getOpenRouterApiKey())).toBe('ok');
+    expect(await chatOnce(boot.cfg, or)).toContain('hello from the class key');
   });
 
   test('a provider the runtime decision does not know (glm · env key only) → the setup check answers, never throws', () => {
@@ -257,10 +320,10 @@ describe('DESKTOP-HUB-KEY-NOT-BRAIN — a key from «Connect your AI» is the br
   });
 
   test('a vault that cannot be read at boot → nothing filled, the boot goes on (setup mode says what is missing)', async () => {
-    const env: NodeJS.ProcessEnv = {};
-    const filled = await hydrateEnvFromVault({ names: () => [OR_ENV], vaultGet: async () => { throw new Error('vault locked'); } }, env);
-    expect(filled).toEqual([]);
-    expect(env[OR_ENV]).toBeUndefined();
+    const boot = await bootDaemon(new Map([[OR_ENV, 'sk-or-v1-unreadable']]), 'openrouter', async () => { throw new Error('vault locked'); });
+    expect(boot.filled).toEqual([]);
+    expect(process.env[OR_ENV]).toBeUndefined();
+    expect(boot.setup).toEqual({ setupMode: true, setupMissing: ['LLM provider'] });
   });
 
   test('no key anywhere → still setup mode with «LLM provider» (the check is not loosened)', async () => {

@@ -28,6 +28,7 @@ export interface InterRoundPolicy {
   readonly classOrder: readonly Classed[];
   readonly patterns: Readonly<Record<Exclude<Classed, 'security4'>, readonly RegExp[]>>;
   readonly security4: Readonly<Record<string, readonly RegExp[]>>;
+  readonly contradiction?: Readonly<Record<'retain' | 'remove' | 'above' | 'below', readonly RegExp[]>>;
   readonly proofDemand: readonly RegExp[];
   readonly verdictOrder: readonly RoundVerdict[];
   readonly brainSwapSameCoreRounds: number;
@@ -81,6 +82,8 @@ export function parseInterRoundPolicy(text: string): InterRoundPolicy {
     patterns: { stale: res(c.stale, 'classes.stale'), 'over-strict': res(c['over-strict'], 'classes.over-strict'),
       scope: res(c.scope, 'classes.scope'), edge: res(c.edge, 'classes.edge') },
     security4,
+    contradiction: { retain: res(c.contradiction?.retain ?? [], 'classes.contradiction.retain'), remove: res(c.contradiction?.remove ?? [], 'classes.contradiction.remove'),
+      above: res(c.contradiction?.above ?? [], 'classes.contradiction.above'), below: res(c.contradiction?.below ?? [], 'classes.contradiction.below') },
     proofDemand: res(c.proof_demand, 'classes.proof_demand'),
     verdictOrder,
     brainSwapSameCoreRounds: num(v.brain_swap_same_core_rounds, 'verdict.brain_swap_same_core_rounds'),
@@ -145,7 +148,7 @@ export function sameFinding(a: string, b: string, p: Pick<InterRoundPolicy, 'sam
   return shared / Math.max(1, Math.min(A.size, B.size)) >= p.sameOverlap;
 }
 
-export interface ClassedFinding { readonly text: string; readonly class: FindingClass; readonly security4?: string; readonly proofDemand: boolean; readonly repeated: boolean }
+export interface ClassedFinding { readonly text: string; readonly class: FindingClass; readonly security4?: string; readonly proofDemand: boolean; readonly repeated: boolean; readonly contradiction?: string }
 
 export function classifyFinding(text: string, p: InterRoundPolicy, ctx: { rejected?: readonly string[]; contractNames?: readonly string[] } = {}): Omit<ClassedFinding, 'repeated'> {
   const claim = findingClaim(text);
@@ -201,10 +204,43 @@ export function triageRound(i: InterRoundInput, p: InterRoundPolicy, now: Date):
   const cur = i.rounds[n - 1]!;
   const prev = i.rounds[n - 2]!;
   const delta = roundDelta(cur.mustFix, prev.mustFix, p);
-  const findings: ClassedFinding[] = cur.mustFix.map(t => ({
-    ...classifyFinding(t, p, { rejected: i.rejected, contractNames: i.contractNames }),
-    repeated: delta.repeated.includes(t),
-  }));
+  const contradictions: string[] = [];
+  const action = (text: string): 'retain' | 'remove' | 'above' | 'below' | null => {
+    const claim = findingClaim(text);
+    // A negated action or multiple actions is ambiguous, not evidence of opposition.
+    if (/\b(?:not|never|do not|don't)\b|않|말아|금지/iu.test(claim)) return null;
+    const matches = (['retain', 'remove', 'above', 'below'] as const).filter(k => p.contradiction?.[k].some(re => re.test(claim)));
+    return matches.length === 1 ? matches[0]! : null;
+  };
+  const opposite = { retain: 'remove', remove: 'retain', above: 'below', below: 'above' } as const;
+  const context = (text: string, kind: keyof typeof opposite): string => {
+    let claim = findingClaim(text).toLowerCase();
+    for (const re of p.contradiction?.[kind] ?? []) claim = claim.replace(re, ' ');
+    // Grammatical connectors differ between inverse commands; all substantive context must agree.
+    return [...tokens(claim, p.tokenMin)].filter(t => t !== 'the' && t !== 'from').join('\u0000');
+  };
+  const target = (text: string): string | null => {
+    const names = [...findingClaim(text).matchAll(/`([^`]+)`/gu)].map(m => m[1]!.toLowerCase());
+    return names.length === 1 ? names[0]! : null;
+  };
+  const findings: ClassedFinding[] = cur.mustFix.map((t, index) => {
+    const classified = classifyFinding(t, p, { rejected: i.rejected, contractNames: i.contractNames });
+    const claimAction = action(t);
+    const claimTarget = target(t);
+    if (classified.class !== 'security4' && claimAction && claimTarget) {
+      for (let r = 0; r < n - 1; r += 1) {
+        const prior = i.rounds[r]!;
+        const j = prior.mustFix.findIndex(old => target(old) === claimTarget && action(old) === opposite[claimAction]
+          && context(old, opposite[claimAction]) === context(t, claimAction) && sameFinding(old, t, p) && classifyFinding(old, p).class !== 'security4');
+        if (j >= 0) {
+          const contradiction = `review-inter-round.yaml classes.contradiction: r${r + 1} #${j + 1} ${findingClaim(prior.mustFix[j]!)} ↔ r${n} #${index + 1} ${findingClaim(t)}`;
+          contradictions.push(contradiction);
+          return { ...classified, class: 'over-strict', contradiction, repeated: delta.repeated.includes(t) };
+        }
+      }
+    }
+    return { ...classified, repeated: delta.repeated.includes(t) };
+  });
   const classes = Object.fromEntries(FINDING_CLASSES.map(k => [k, findings.filter(f => f.class === k).length])) as Record<FindingClass, number>;
   const growth = cur.diffChars && prev.diffChars ? cur.diffChars / prev.diffChars : null;
   const facts: RoundFacts = {
@@ -256,6 +292,13 @@ export function triageRound(i: InterRoundInput, p: InterRoundPolicy, now: Date):
   for (const v of p.verdictOrder) {
     const hit = rules[v]();
     if (hit) { verdict = v; why = hit; break; }
+  }
+  // An entirely non-binding contradictory round goes straight to the existing delegation tick.
+  if (contradictions.length && !binding.length) {
+    verdict = 'delegate';
+    why = contradictions.join('; ');
+  } else if (contradictions.length) {
+    why += `; ${contradictions.join('; ')}`;
   }
   const rx = p.prescriptions[verdict];
   return { pr: i.pr, head: cur.head, facts, findings, verdict, why,

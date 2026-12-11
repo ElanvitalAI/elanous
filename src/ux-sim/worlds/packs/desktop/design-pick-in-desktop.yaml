@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-PICK-IN-DESKTOP
+    module: src/ux-sim/sim-world/desktop/design-pick-in-desktop.ts

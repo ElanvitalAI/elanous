@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GRANT-RELAY-DEPLOY, module: src/ux-sim/sim-world/supervisors/grant-relay-deploy.ts }

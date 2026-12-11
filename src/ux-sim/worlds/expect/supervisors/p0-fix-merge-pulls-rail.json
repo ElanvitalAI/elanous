@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/P0-FIX-MERGE-PULLS-RAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A merge immediately dispatches the rail trigger. The repair cell remains yellow before a containing install. Routine and non-main landings emit no rail request."
+    }
+  }
+}

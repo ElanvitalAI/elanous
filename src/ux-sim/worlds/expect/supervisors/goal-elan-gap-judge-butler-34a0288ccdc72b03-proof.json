@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-JUDGE-BUTLER-34A0288CCDC72B03-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-09 ELAN-GAP-JUDGE-BUTLER-34A0288CCDC72B03",
+      "reason": "Replays greens_per_hour 3 191m breach; offers yellow-hold-observer and yellow-hold/capsule-scale rows in the table, moves greens_per_hour to 11, and brain stops naming missing yellow-hold-observer (5 seeds, both engines)"
+    }
+  }
+}

@@ -16,9 +16,9 @@ loop:
   description: >-
     Every window the conductor (one run at a time — a held lock = busy) reads the release board, routes each candidate cell
     (small → goal · organ/live/umbrella → decompose card · design → human card), writes the goal from the policy template with a
-    2–4 line brief from the authoring door, checks the goal contract, routes verified goals by measured yield, then places a hand mission or capsule batch on each available host
-    (resource-facts route purpose · account pin from the llm-accounts route), harvests finished batches (CHILD_RESULT → pregate
-    queue · no slots → the next host · failures → autopsy), runs light pregates on gate hosts (timeout → the next host), and on
+    2–4 line brief from the authoring door, checks the goal contract, harvests finished batches first (a finished batch frees its host this tick), routes verified goals by measured yield, then places hand missions or capsule batches on each host up to its batch room
+    (resource-facts route purpose · account pin from the llm-accounts route) — the harvest: CHILD_RESULT → pregate
+    queue · no slots → the next host · failures → autopsy — then runs light pregates on gate hosts (timeout → the next host), and on
     LIGHT_PASS readies the PR at the same head, writes the cell's evidence command onto the board and tells the landing lane.
     Every number lives in graphs/policies/fleet-conductor.yaml. Live by default — no shadow mode.
   owner: DSP
@@ -51,13 +51,15 @@ nodes:
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
   - { from: read, on: outcome, map: { candidates: route, none: route, busy: done, error: route } }   # route also re-cards fixed failures (FLEET-AUTOPSY-RECARD)
-  - { from: route, on: outcome, map: { goals: write, cards: execution, none: execution, error: report } }
-  - { from: write, on: outcome, map: { ok: verify, none: execution, error: report } }
-  - { from: verify, on: outcome, map: { pass: execution, fail: execution, error: report } }
+  # FLEET-HOST-MULTI-BATCH ⊕ CONDUCTOR-HARVEST-BEFORE-PLACE (#43208's intent): harvest runs before execution ⊕ place, so a batch
+  # that finished frees its host's batch room (and a retried goal is verified again) in the same tick — not one tick later.
+  - { from: route, on: outcome, map: { goals: write, cards: harvest, none: harvest, error: report } }
+  - { from: write, on: outcome, map: { ok: verify, none: harvest, error: report } }
+  - { from: verify, on: outcome, map: { pass: harvest, fail: harvest, error: report } }
+  - { from: harvest, on: outcome, map: { failures: autopsy, ok: execution, none: execution, error: execution } }
+  - { from: autopsy, on: outcome, map: { ok: execution, error: execution } }
   - { from: execution, on: outcome, map: { ok: place, error: report } }
-  - { from: place, on: outcome, map: { placed: harvest, none: harvest, refused: harvest, error: harvest } }
-  - { from: harvest, on: outcome, map: { failures: autopsy, ok: cards, none: cards, error: cards } }
-  - { from: autopsy, on: outcome, map: { ok: cards, error: cards } }
+  - { from: place, on: outcome, map: { placed: cards, none: cards, refused: cards, error: cards } }
   - { from: cards, on: outcome, map: { ok: pregate, error: pregate } }
   - { from: pregate, on: outcome, map: { ok: pass, error: pass } }
   - { from: pass, on: outcome, map: { ready: notify, none: report, error: report } }

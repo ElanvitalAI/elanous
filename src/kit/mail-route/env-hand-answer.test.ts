@@ -8,6 +8,27 @@ import { handClosedOn, readHandMail } from '../../msg/hand-raise-ladder.js';
 import type { WorldEntry } from '../../guardian-agent/world.js';
 import { BUILTIN_HAND_ROUTES_FILE, readHandRoutes } from './hand-routes.js';
 import { answerEnvHandFromFacts, reconcileGuardianEnvHands, type GuardianEnvFacts } from './env-hand-answer.js';
+import { routeAtEntrance, type EntranceEnvelope } from './entrance.js';
+import { loadQuestionPolicy } from './question-policy.js';
+import { readMailQuestions } from '../qa-ledger/ledger-live.js';
+import { mailRows } from '../qa-ledger/ledger.js';
+import { readQaRetroPolicy } from '../qa-ledger/policy.js';
+
+test('HAND prerequisite question to TC gets the delegated policy door; unrelated and urgent mail stays addressed', async () => {
+  const options = { classifyHand: null, cells: null, parentOf: null, upwardPolicy: null, upwardLadder: null, isLive: () => true, questionPolicy: loadQuestionPolicy(), questionLedgerDir: null, questionJev: null };
+  const make = (over: Partial<EntranceEnvelope> = {}): EntranceEnvelope => ({ from: 'HAND-20', to: 'TC', kind: 'question', body: 'May I open a prerequisite?', refs: ['cause:missing-prereq-cell'], ...over });
+  const mail = make();
+  const moves = await routeAtEntrance(mail, options);
+  expect(moves).toEqual([expect.objectContaining({ kind: 'policy-batch', to: 'TC', into: 'COS', owner: 'HAND-20', rule: 'hand-coordinator-open-prerequisite', door: 'eln release checklist add <id> <title>' })]);
+  expect(mail.refs).toContain('policy-answer:hand-coordinator-open-prerequisite');
+  expect(mail.body).toContain('delegated authority');
+  for (const over of [{ refs: ['cause:unknown'] }, { priority: 1 }, { from: 'OP' }, { replyTo: 42 }]) {
+    const control = make(over);
+    const original = structuredClone(control);
+    expect(await routeAtEntrance(control, options)).toEqual([]);
+    expect(control).toEqual(original);
+  }
+});
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -17,6 +38,28 @@ const makeStore = (): MsgStore => {
   dirs.push(dir);
   return new MsgStore(join(dir, 'messages.db'));
 };
+
+test('QA ledger compares a nonempty same-window HAND→TC sample and separately counts rerouted questions', async () => {
+  const policy = readQaRetroPolicy();
+  const stores = [makeStore(), makeStore()];
+  const options = { classifyHand: null, cells: null, parentOf: null, upwardPolicy: null, upwardLadder: null, isLive: () => true, questionLedgerDir: null, questionJev: null };
+  try {
+    for (const [index, store] of stores.entries()) {
+      for (const ref of ['cause:missing-prereq-cell', 'cause:missing-subcell', 'cause:unknown']) {
+        const envelope: EntranceEnvelope = { from: 'HAND-20', to: 'TC', kind: 'question', body: 'Where is the next door?', refs: [ref] };
+        await routeAtEntrance(envelope, { ...options, questionPolicy: index === 0 ? null : loadQuestionPolicy() });
+        const posted = store.append({ from: envelope.from, to: envelope.to, body: envelope.body, refs: envelope.refs, kind: 'question' });
+        if (ref === 'cause:unknown') store.append({ from: 'TC', to: 'HAND-20', kind: 'reply', replyTo: posted.id, body: 'Proceed via the owner.' });
+      }
+    }
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const since = new Date(Date.now() - 4 * 60 * 60_000).toISOString();
+    const rows = stores.map(store => mailRows(readMailQuestions(store, since, until, policy.ledger.mail, { machines: new Set() }), { cos: policy.ledger.cos, docPrefixes: policy.ledger.docPrefixes, machines: new Set() }));
+    const target = rows.map(part => part.filter(row => row.cause === 'mail:question:HAND→TC'));
+    expect(target.map(part => [part.length, part.filter(row => row.unanswered || row.closedWithout).length])).toEqual([[3, 2], [1, 0]]);
+    expect(rows[1]!.filter(row => row.cause === 'mail:question:HAND→COS').length).toBe(2);
+  } finally { for (const store of stores) store.close(); }
+});
 
 const ageMail = (store: MsgStore, id: number, nowMs: number, minutesAgo: number): void => {
   store.db.query('UPDATE msg_messages SET created_at = ? WHERE id = ?')

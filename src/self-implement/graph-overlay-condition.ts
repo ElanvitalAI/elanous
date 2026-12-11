@@ -96,7 +96,8 @@ export interface L1OverlayProducerReadings {
   /** Result of listMachineResources (Nexus live membership), not fleet intent. */
   readonly machineResources?: readonly Pick<ResourceView, 'machine' | 'expired'>[];
   /** Resolved loop modes; do not pass an unreadable config as a default measurement. */
-  readonly seatConfig?: NonNullable<UserConfig['loops']>['seat'];
+  /** The seat loop's run-time mode reading (config.json no longer carries it since NO-SHADOW-CLEANUP · the caller names it). */
+  readonly seatConfig?: { readonly mode?: import('../user-config/types.js').SeatLoopMode };
   readonly stewardConfig?: NonNullable<UserConfig['loops']>['steward'];
 }
 

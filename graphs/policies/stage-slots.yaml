@@ -144,7 +144,9 @@ stages:
     gh_min_share_left: 0
     remote_lane:
       route_purpose: hand-placement
-      slots_per_host: 6
+      room_basis: capacity
+      # Preserve the previous impl slots_per_host when load or cores are unmeasured.
+      unmeasured_slots_per_host: 6
       min_open_hosts: 1
       incident_severity: P2
     silence: { incident_after_min: 20, owner: HAND-STEWARD, severity: P2 }

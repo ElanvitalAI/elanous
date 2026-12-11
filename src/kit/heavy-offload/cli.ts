@@ -32,7 +32,9 @@ export async function runOffloadCli(args: readonly string[]): Promise<number> {
     return 0;
   }
   if (sub === 'shims' && args[1] === 'install') {
-    const r = live.installShims({ eln: [process.execPath, process.argv[1] ?? ''], dir: flag('--dir', args) });
+    const { elanousBinDir } = await import('../../instance/cli-bin.js');
+    const { join } = await import('node:path');
+    const r = live.installShims({ eln: [join(elanousBinDir(), 'eln')], dir: flag('--dir', args) });
     process.stdout.write(args.includes('--json') ? `${JSON.stringify(r)}\n` : `shims ${r.tools.join(' · ')} → ${r.dir} · rules ${r.rules} (put ${r.dir} first on the HQ PATH)\n`);
     return 0;
   }

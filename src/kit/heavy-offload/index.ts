@@ -93,7 +93,8 @@ export function globRegex(glob: string): RegExp {
 /** The class a tool call belongs to (first class of that tool whose glob matches the args joined by one space) · null = light. Pure. */
 export function classify(policy: OffloadPolicy, tool: string, args: readonly string[]): OffloadClass | null {
   const line = args.join(' ');
-  return policy.classes.find((c) => c.tool === tool && c.match.some((m) => globRegex(m).test(line))) ?? null;
+  const matched = policy.classes.find((c) => c.tool === tool && c.match.some((m) => globRegex(m).test(line))) ?? null;
+  return matched?.id === 'bun-test' && args.includes('--watch') ? null : matched;
 }
 
 /** Is this the HQ? role env «hq» → yes · any other value → no · unset → the short hostname is an HQ host. Pure. */

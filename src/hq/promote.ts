@@ -14,6 +14,7 @@ import { parseLease, sshLeaseStore, defaultSshRunner, localShellRunner } from '.
 import { holdEventsPath } from '../hold-ledger/hold-ledger.js';
 import { DEVICES_RECONCILE_NODE, parseTemporaryHoldEvents, reconcileTemporaryDevices, type TemporaryDeviceSnapshot } from './temporary-devices.js';
 import { checkStandbyServicePlists } from './standby-services.js';
+import { hostPath, hostPathShell } from '../worker/host-layout.js';
 
 export interface PromoteRunner {
   lease(): { holder: string | null; generation: number | null; expired: boolean };
@@ -26,7 +27,8 @@ export interface PromoteLine { step: string; status: 'ready' | 'done' | 'failed'
 export interface PromoteResult { ok: boolean; apply: boolean; host: string; lines: PromoteLine[] }
 
 const install = '"$HOME/.local/share/elanous/current/node_modules/elanous"';
-const state = '"$HOME/.elanous-hqstate"';
+// HOST-LAYOUT-YAML: the standby HQ state dir is elan-workdir.yaml host_layout's (kind hq · id state).
+const state = hostPathShell(hostPath('hq', { id: 'state' }));
 const cli = 'elanous';
 // A bind to the same address as nexus distinguishes an available socket from an
 // occupied or uninspectable one; lsof's exit 1 alone cannot make that distinction.

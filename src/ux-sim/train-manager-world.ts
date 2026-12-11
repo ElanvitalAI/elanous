@@ -1,3 +1,4 @@
+import { createTrainNoProgressDetector, probeInheritedQueueLockHolder } from '../self-implement/train-no-progress.js';
 import { debug } from '../debug/log.js';
 import { forecastPrPushConflicts, type PrPushConflictForecast } from '../cli/pr-land-overlap-evidence.js';
 import type { CmdRunner } from '../autopilot/pr-manager.js';
@@ -185,4 +186,20 @@ export async function simulateTrainManagerWorld(input: TrainManagerWorldInput): 
     landing,
     trace,
   };
+}
+
+/** A simulated clock and synthetic /proc tree; no live train, locks, or processes are touched. */
+export function simulateInheritedFdDeadlock(input: {
+  procRoot: string; lockPath: string; servePid: number; holderPid: number; baseMs: number;
+}) {
+  const detector = createTrainNoProgressDetector();
+  const queueLock = probeInheritedQueueLockHolder(input);
+  const serveEvent = { event: 'train.serve-pick', at: new Date(input.baseMs).toISOString(), pid: input.servePid };
+  const evaluations = Array.from({ length: 21 }, (_, minute) => detector.evaluate({
+    nowMs: input.baseMs + minute * 60_000, thresholdMin: 20, queued: 4,
+    lastLandingAtMs: input.baseMs, serveEvent, queueLock,
+  }));
+  const repeat = detector.evaluate({ nowMs: input.baseMs + 21 * 60_000, thresholdMin: 20,
+    queued: 4, lastLandingAtMs: input.baseMs, serveEvent, queueLock });
+  return { queueLock, serveEvent, evaluations, repeat, incidents: evaluations.flatMap(row => row.emittedIncident ? [row.emittedIncident] : []) };
 }

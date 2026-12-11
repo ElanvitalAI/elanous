@@ -43,6 +43,9 @@ import { gitAt } from '../../git-fs/smart-run.js';
 import { budgetWaits, identityMemo } from './review-loop-budget.js';
 
 import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
+import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
+import { seatStateRoot } from '../../loops/trigger-cli.js';
+import { greenReceiptIn } from '../../land-graph/train/green-intake.js';
 
 export const REVIEW_LOOP_KIND = 'review-loop.observe';
 
@@ -67,6 +70,8 @@ export interface ReviewLoopDeps {
   /** JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests in the review ledger (kit/review-loop judgeRequestWaits) ·
    *  absent = none (old deps). */
   judgeRequests?(): ReviewWait[];
+  /** P0 GREEN intake receipts waiting for their first review of this head. */
+  p0GreenWaits?(): ReviewWait[];
   /** TRAIN-REVIEW-SELF-DISPATCH: the land train's requests in the review ledger (kit/review-loop trainRequestWaits) · absent = none. */
   trainRequests?(nowMs: number, maxAgeMin: number): ReviewWait[];
   /** TRAIN-REVIEW-SELF-DISPATCH: why the review door refuses this head over its round cap with no OP allow-list grant (the door's own
@@ -137,12 +142,14 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     // TRAIN-REVIEW-SELF-DISPATCH: the land train's held security-4 heads (review ledger · via land-train) join the same queue
     let trainWaits: ReviewWait[] = [];
     try { trainWaits = deps.trainRequests?.(ctx.now.getTime(), policy.trainRequestMaxAgeMin) ?? []; } catch { trainWaits = []; }
-    if (!rows && !judgeWaits.length && !trainWaits.length) return { kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음'], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
+    let p0Waits: ReviewWait[] = [];
+    try { p0Waits = deps.p0GreenWaits?.() ?? []; } catch { p0Waits = []; }
+    if (!rows && !judgeWaits.length && !trainWaits.length && !p0Waits.length) return { kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음'], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
     // REVIEW-CAP-ZERO-1209 E3: a wait still on a head a stale-head run moved past is keyed by the PR's current head
     const rekeyed = rekeyStaleWaits(rows ? reviewWaitsFromLedger(rows as Parameters<typeof reviewWaitsFromLedger>[0]) : [], st.headNow);
     const landWaits = rekeyed.waits;
     if (rows) st.headNow = rekeyed.keep;
-    waits = mergeWaits(mergeWaits(landWaits, judgeWaits, memo.warm.sameIdentity), trainWaits, memo.warm.sameIdentity);
+    waits = mergeWaits(mergeWaits(mergeWaits(landWaits, judgeWaits, memo.warm.sameIdentity), trainWaits, memo.warm.sameIdentity), p0Waits, memo.warm.sameIdentity);
     // REVIEW-STAGE-ONE-LEDGER: record requested PR×head entries in the ONE review stage ledger (owner = REVIEW-LOOP).
     try {
       const rio = liveReviewIo(env.stateRoot);
@@ -798,6 +805,23 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
         const rows = parseQueue(readFileSync(landTrainQueuePath(env.stateRoot), 'utf8'));
         return new Set(rows.filter(row => /^p0\b/u.test(row.note)).map(row => row.pr));
       } catch { return null; }
+    },
+    p0GreenWaits() {
+      // A P0 car with a GREEN receipt must enter review even without a review-required ledger row.
+      // Bind it to the receipt head, so a new head gets one new request, never a stale one.
+      try {
+        const receipts = liveGreenDir(seatStateRoot());
+        return parseQueue(readFileSync(landTrainQueuePath(env.stateRoot), 'utf8')).flatMap(row => {
+          if (!/^p0\b/u.test(row.note)) return [];
+          const head = row.note.match(/\bhead=([a-f0-9]{12,40})\b/iu)?.[1];
+          const receipt = row.note.match(/\breceipt=([\w.-]+)(?=\s|$)/u)?.[1];
+          if (!head || !receipt || !receipt.startsWith(`${row.pr}-`)) return [];
+          const green = greenReceiptIn(join(receipts, receipt), row.pr);
+          if (!green || green.receipt !== receipt || !green.head.toLowerCase().startsWith(head.toLowerCase())) return [];
+          if (readReviewResultView(resultsDir(), row.pr, green.head)) return [];
+          return [{ pr: row.pr, head: green.head, since: new Date(green.at).toISOString() }];
+        });
+      } catch { return []; }
     },
     trainRequests(nowMs, maxAgeMin) {
       const rio = liveReviewIo(env.stateRoot);

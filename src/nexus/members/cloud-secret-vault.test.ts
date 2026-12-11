@@ -2,6 +2,8 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, decryptMemberBackup } from './cloud-backup-e2e.js';
 import {
   deleteSecret,
   deleteSecretAsync,
@@ -18,9 +20,11 @@ import {
 } from '../config/secrets/index.js';
 import type { SecretBackend } from '../config/secrets/types.js';
 import { createMemberStore } from './member-store.js';
+import { createMemberDeviceStore } from './member-devices.js';
 import {
   CLOUD_VAULT_TIER_POLICIES,
   createCloudSecretVault,
+  encryptApprovedDeviceBackup,
   resolveCloudVaultTierPolicy,
   type TrustedVaultPrincipal,
 } from './cloud-secret-vault.js';
@@ -799,4 +803,68 @@ test('DESKTOP-SECRET-VAULT-1: member login and secret values with spaces and uni
   expect(f.values.get(`member-vault/${loginItem.id}/v1`)).toBe(loginValue);
   expect(f.values.get(`member-vault/${secretItem.id}/v1`)).toBe(secretValue);
   expect(f.vault.list(f.alice).map(x => x.id).sort()).toEqual([loginItem.id, secretItem.id].sort());
+});
+
+test('revoked session cannot receive rotation metadata after an in-flight sync', async () => {
+  const f = fixture();
+  const item = await f.vault.register(f.alice, { provider: 'gcp', purposes: ['cloud.deploy'], value: 'initial' });
+  const originalDelete = f.backend.delete.bind(f.backend);
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const proceed = new Promise<void>(resolve => { release = resolve; });
+  f.backend.delete = async key => { entered(); await proceed; return originalDelete(key); };
+  const rotation = f.vault.rotate(f.alice, item.id, 'updated');
+  await started;
+  f.revokeSession(f.alice.memberId);
+  release();
+  await expect(rotation).rejects.toThrow('CLOUD_VAULT_SESSION_DENIED');
+  await expect(f.vault.use(f.alice, item.id, 'cloud.deploy', async value => value)).rejects.toThrow('CLOUD_VAULT_SESSION_DENIED');
+});
+
+test('replacement after loss of the last device remains pending until approval', () => {
+  const db = new Database(':memory:');
+  try {
+    const devices = createMemberDeviceStore(db);
+    const input = { pubkeyFpr: 'first-device', name: 'First', platform: 'desktop', appVersion: 'test' };
+    const limits = { devicesMax: Number.MAX_SAFE_INTEGER };
+    const first = devices.bind('member', input, limits);
+    if (first.outcome !== 'bound') throw new Error('first device was not bound');
+    expect(first.device.status).toBe('approved');
+    devices.revoke(first.device.deviceId);
+    const replacement = devices.bind('member', { ...input, pubkeyFpr: 'replacement' }, limits);
+    if (replacement.outcome !== 'bound') throw new Error('replacement device was not bound');
+    expect(replacement.device.status).toBe('pending');
+    expect(devices.approve(replacement.device.deviceId, 'recovery')?.status).toBe('approved');
+  } finally { db.close(); }
+});
+
+
+test('client backup rejects mismatched device keys and revocation while sealing', async () => {
+  const db = new Database(':memory:');
+  try {
+    const devices = createMemberDeviceStore(db);
+    const key = await createBackupRecoveryKeyPair();
+    const other = await createBackupRecoveryKeyPair();
+    const recovery = await createBackupRecoveryKeyPair();
+    const sender = await createBackupSenderKeyPair();
+    const bound = devices.bind('member', { pubkeyFpr: createHash('sha256').update(key.publicKey).digest('hex'),
+      name: 'device', platform: 'desktop', appVersion: 'test' }, { devicesMax: 2 });
+    if (bound.outcome !== 'bound') throw new Error('device binding failed');
+    const input = { memberId: 'member', devices, publicKeyForDevice: () => key.publicKey,
+      plaintext: new TextEncoder().encode('synthetic'), recoveryPublicKey: recovery.publicKey, sender };
+    await expect(encryptApprovedDeviceBackup({ ...input, publicKeyForDevice: () => other.publicKey })).rejects.toThrow('BACKUP_DEVICE_DENIED');
+    await expect(encryptApprovedDeviceBackup({ ...input, publicKeyForDevice: () => undefined })).rejects.toThrow('BACKUP_DEVICE_DENIED');
+    const mutablePublic = new Uint8Array(key.publicKey);
+    const immutable = encryptApprovedDeviceBackup({ ...input, publicKeyForDevice: () => mutablePublic });
+    mutablePublic.fill(0);
+    const sealed = await immutable;
+    expect(await decryptMemberBackup(sealed, key, { id: sealed.id, minGeneration: sealed.generation,
+      trustedSenderPublicKey: sender.publicKey })).toEqual(input.plaintext);
+    const pending = encryptApprovedDeviceBackup(input);
+    devices.revoke(bound.device.deviceId);
+    await expect(pending).rejects.toThrow('BACKUP_DEVICE_CHANGED');
+    const rotated = await encryptApprovedDeviceBackup(input);
+    expect(rotated.recipients).toBeUndefined();
+  } finally { db.close(); }
 });

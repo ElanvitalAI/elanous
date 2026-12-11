@@ -39,6 +39,9 @@ export interface JobKind {
   readonly maxAttempts: number;
   /** The run's door only reaches hosts of the nexus host registry (e4-evidence) — the room is narrowed to those. */
   readonly hostRegistry: boolean;
+  /** Explicit host registry tag required before placement; missing facts do not qualify. */
+  readonly requiredHostTag?: string;
+  readonly excludedHostTag?: string;
   /** false = a declared seat whose executor has not landed — submit is refused with the reason (never queued to fail). */
   readonly wired: boolean;
   /** GATE-DESK-INFRA-REQUEUE: a measuring kind (`infra_requeue: true`) whose infra outcome the desk re-queues itself and that
@@ -136,9 +139,11 @@ export function parseJobKinds(text: string): JobKinds {
     const dedupe = raw.dedupe;
     if (!Array.isArray(dedupe) || !dedupe.length || !dedupe.every((d) => typeof d === 'string')) throw new Error(`job-kinds.yaml: ${id}.dedupe must list param names`);
     if (typeof raw.lane !== 'string' || !raw.lane) throw new Error(`job-kinds.yaml: ${id}.lane required`);
+    if (raw.required_host_tag !== undefined && (typeof raw.required_host_tag !== 'string' || !raw.required_host_tag.trim())) throw new Error(`job-kinds.yaml: ${id}.required_host_tag must be a non-empty string`);
+    if (raw.excluded_host_tag !== undefined && (typeof raw.excluded_host_tag !== 'string' || !raw.excluded_host_tag.trim())) throw new Error(`job-kinds.yaml: ${id}.excluded_host_tag must be a non-empty string`);
     const express = raw.express as { slots?: unknown; paths?: unknown } | undefined;
     if (express && (!Array.isArray(express.paths) || !express.paths.length || !express.paths.every((p) => typeof p === 'string' && p.length > 0))) throw new Error(`job-kinds.yaml: ${id}.express.paths must list prefixes`);
-    kinds.set(id, { id, ...(express ? { express: { slots: intOf(express.slots, `${id}.express.slots`), paths: express.paths as string[] } } : {}), dedupe, lane: raw.lane, slots: Math.max(1, posInt(raw.slots, `${id}.slots`)), timeoutMin: posInt(raw.timeout_min, `${id}.timeout_min`),
+    kinds.set(id, { id, ...(typeof raw.required_host_tag === 'string' ? { requiredHostTag: raw.required_host_tag } : {}), ...(typeof raw.excluded_host_tag === 'string' ? { excludedHostTag: raw.excluded_host_tag } : {}), ...(express ? { express: { slots: intOf(express.slots, `${id}.express.slots`), paths: express.paths as string[] } } : {}), dedupe, lane: raw.lane, slots: Math.max(1, posInt(raw.slots, `${id}.slots`)), timeoutMin: posInt(raw.timeout_min, `${id}.timeout_min`),
       priority: posInt(raw.priority, `${id}.priority`), minShare: posInt(raw.min_share, `${id}.min_share`), retryAfterMin: posInt(raw.retry_after_min, `${id}.retry_after_min`),
       maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false, installPwa: boolFlag(raw.install_pwa, `${id}.install_pwa`), infraRequeue: boolFlag(raw.infra_requeue, `${id}.infra_requeue`),
       staggerSec: raw.stagger_sec === undefined ? 0 : posInt(raw.stagger_sec, `${id}.stagger_sec`),
@@ -375,7 +380,7 @@ export function requeueBusy(store: DeskStore, key: string, attempt: number, why:
 /** `free` = the host's room for this lane. GATE-DESK-UNDERFILL-1209: when `slotCap` is set, `free` is the MEASURED room (free cores
  *  from load1 — the desk's own runs there are already in that load) and `slotCap` the host's gate-remote flock pool; the desk's
  *  own runs are subtracted from the pool only. Absent = `free` is a slot count (a leased room row) and the runs come off it. */
-export interface RoomHost { readonly host: string; readonly free: number; readonly slotCap?: number; readonly hq?: boolean; readonly fleet?: boolean; readonly roles?: readonly string[] }
+export interface RoomHost { readonly host: string; readonly free: number; readonly slotCap?: number; readonly hq?: boolean; readonly fleet?: boolean; readonly roles?: readonly string[]; readonly tags?: readonly string[] }
 export interface DeskDeps {
   readonly nowMs: number;
   readonly runnerHost: string;
@@ -424,6 +429,7 @@ export interface DispatchReport {
   /** OP-PHASE RECOVERY: queued jobs left waiting this pass by kind (absent = none held). */
   readonly held?: Record<string, number>;
   readonly avoidOnlyRoom?: Array<{ key: string; why: string }>;
+  readonly capabilityWaiting?: Array<{ key: string; why: string; hosts: Array<{ host: string; tags: readonly string[] }> }>;
   /** GATE-DESK-LAUNCH-ZERO: lanes that had room > 0 and launchable (not held) jobs queued yet launched 0 this pass — with the
    *  reason read from the plan (12-03: an empty host registry on the new HQ narrowed every host away · room 9 · launched []). */
   readonly stalled?: Record<string, LaneStall>;
@@ -578,6 +584,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   for (const job of running) if (job.host === expressHost && (job.slot === 'express' || (job.slot === undefined && isExpress(job)))) expressUsed.set(job.kind, (expressUsed.get(job.kind) ?? 0) + (kinds.kinds.get(job.kind)?.slots ?? 0));
   const assignedSlots = new Map<string, 'express' | 'standard'>();
   const avoidOnlyRoom: Array<{ key: string; why: string }> = [];
+  const capabilityWaiting: NonNullable<DispatchReport['capabilityWaiting']> = [];
   const avoidLastResort = new Set<string>();
   const avoidRelaxed = new Set<string>();
   const take = (job: Job): string | null => {
@@ -607,6 +614,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       if (reg && !reg.has(h)) return false;
       if (kind.lane === 'pregate' && hostHolds.has(h)) return false;
       const rh = meta?.get(h);
+      if (kind.requiredHostTag && !rh?.tags?.includes(kind.requiredHostTag)) return false;
+      if (kind.excludedHostTag && rh?.tags?.includes(kind.excludedHostTag)) return false;
       if (rh) {
         if (excludeHq && (rh.hq === true || rh.roles?.includes('hq'))) return false;
         if (excludeFleet && (rh.fleet === true || rh.roles?.includes('hand') || rh.roles?.includes('fleet'))) return false;
@@ -625,6 +634,13 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       .sort((a, b) => (express ? Number(b[0] === expressHost) - Number(a[0] === expressHost) : 0) || b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]))[0];
     if (best && lastResort && avoid.has(best[0])) avoidLastResort.add(job.key);
     if (!best) {
+      if (kind.requiredHostTag && ![...m.keys()].some((h) => meta?.get(h)?.tags?.includes(kind.requiredHostTag!) && (!kind.excludedHostTag || !meta?.get(h)?.tags?.includes(kind.excludedHostTag)))) {
+        const why = `requires ${kind.requiredHostTag}: no confirmed host; update host capability facts or obtain a capable host`;
+        const item = { key: job.key, why, hosts: [...(meta?.values() ?? [])].map((h) => ({ host: h.host, tags: h.tags ?? [] })) };
+        capabilityWaiting.push(item);
+        store.event({ ev: 'capability-wait', ...item });
+        debug.log('gate-desk', 'capability-wait', item);
+      }
       if ([...m.entries()].some(([h, f]) => f >= kind.slots && eligible(h) && avoid.has(h)))
         avoidOnlyRoom.push({ key: job.key, why: 'avoid-only-room: obtain non-avoided capacity or follow existing policy' });
       return null;
@@ -692,7 +708,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const room = roomTotal[lane] ?? 0;
     const waiting = queued.filter((j) => { const k = kinds.kinds.get(j.kind); return !!k && k.room === 'lane' && k.lane === lane && !deps.held?.(j); });
     if (room <= 0 || !waiting.length || launched.some((l) => kinds.kinds.get(l.kind)?.lane === lane)) continue;
-    stalled[lane] = { queued: waiting.length, room, why: avoidOnlyRoom.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? laneStallWhy(lane, waiting.map((j) => kinds.kinds.get(j.kind)!), [...(free.get(lane)?.keys() ?? [])], registry, laneBudget.get(lane)) };
+    stalled[lane] = { queued: waiting.length, room, why: capabilityWaiting.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? avoidOnlyRoom.find((entry) => waiting.some((j) => j.key === entry.key))?.why ?? laneStallWhy(lane, waiting.map((j) => kinds.kinds.get(j.kind)!), [...(free.get(lane)?.keys() ?? [])], registry, laneBudget.get(lane)) };
   }
   for (const item of avoidOnlyRoom) {
     store.event({ ev: 'avoid-only-room', key: item.key, why: item.why });
@@ -722,7 +738,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const row = q[j.kind] ?? { count: 0, oldestMin: 0 };
     q[j.kind] = { count: row.count + 1, oldestMin: Math.max(row.oldestMin, Math.round(age * 10) / 10) };
   }
-  return { at: iso(now), reaped, ...(infraRequeued.length ? { infraRequeued } : {}), launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(avoidOnlyRoom.length ? { avoidOnlyRoom } : {}), ...(Object.keys(stalled).length ? { stalled } : {}) };
+  return { at: iso(now), reaped, ...(infraRequeued.length ? { infraRequeued } : {}), launched, queued: q, running: after.filter((x) => x.status === 'running').length, room: roomTotal, removed, ...(Object.keys(held).length ? { held } : {}), ...(avoidOnlyRoom.length ? { avoidOnlyRoom } : {}), ...(capabilityWaiting.length ? { capabilityWaiting } : {}), ...(Object.keys(stalled).length ? { stalled } : {}) };
 }
 
 /** Why a lane with room launched nothing — stable words (no counts) so the same cause is the same incident. Pure. */

@@ -354,6 +354,6 @@ test('live facts: the land ledger lists PRs whose latest event is refused · res
     expect(f.members).toEqual({ convener: 'up', doctor: 'down' });
     expect(f.hands).toBe(null);
     const other = parseOrganSpec(yaml(LR).replace('source: land-ledger-refused', 'source: nope')).spec!;
-    expect((await liveOrganFacts(other, root, new Date())).unreadable).toBe('no source adapter named nope (known: land-ledger-refused, elan-escalation, land-stage, op-intake, fed-health-sweep, seat-cells:<arg>)');
+    expect((await liveOrganFacts(other, root, new Date())).unreadable).toBe('no source adapter named nope (known: land-ledger-refused, elan-escalation, land-stage, op-intake, fed-health-sweep, seat-cells:<arg>, weave:<arg>)');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -23,7 +23,6 @@ function fixture(dir: string, recommended: number | null, hostLoad: number | nul
     burstMax: 1,
     launchStaggerMs: 0,
     authorShadow: () => {},
-    idleRequest: () => {},
     launch: async () => { launched.push(1); return 101; },
     log: () => {},
   };

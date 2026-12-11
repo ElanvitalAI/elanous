@@ -15,7 +15,7 @@
 //          수복과 인계 = no warm cell or no exec path → the existing cold smart-merge child · runaway → that recipe stops differentiating.
 import { loadHematopoiesisPolicy, type HematopoiesisPolicy } from '../smart-merge/index.js';
 
-export interface LineageDecl { readonly min: number; readonly max: number; readonly weights: Readonly<Record<string, number>> }
+export interface LineageDecl { readonly min: number; readonly max: number; readonly weights: Readonly<Record<string, number>>; readonly hosts?: readonly string[] }
 
 export interface StemPolicy {
   readonly hosts: readonly string[];
@@ -47,7 +47,11 @@ export function stemPolicyFrom(p: HematopoiesisPolicy): StemPolicy {
   const signals = (cyto.signals ?? {}) as Record<string, Record<string, number>>;
   const lineages: Record<string, LineageDecl> = { stem: { min: num(stem.min, 'stem.min'), max: num(stem.max, 'stem.max'), weights: signals.stem ?? {} } };
   for (const [name, raw] of Object.entries(p.progenitors as Record<string, Record<string, unknown>>)) {
-    lineages[name] = { min: num(raw.min, `progenitors.${name}.min`), max: num(raw.max, `progenitors.${name}.max`), weights: signals[name] ?? {} };
+    const hosts = raw.hosts;
+    if (hosts !== undefined && (!Array.isArray(hosts) || hosts.length === 0 || hosts.some(host => typeof host !== 'string' || !(pool.hosts as string[]).includes(host) || (pool.refuse_hosts as string[]).includes(host)))) {
+      throw new Error(`Invalid hematopoiesis progenitors.${name}.hosts: expected eligible pool hosts`);
+    }
+    lineages[name] = { min: num(raw.min, `progenitors.${name}.min`), max: num(raw.max, `progenitors.${name}.max`), weights: signals[name] ?? {}, ...(hosts === undefined ? {} : { hosts: hosts as string[] }) };
   }
   for (const name of Object.keys(signals)) if (!lineages[name]) throw new Error(`Invalid hematopoiesis cytokines.signals.${name}: no such lineage`);
   const recipes: Record<string, string> = {};
@@ -130,6 +134,8 @@ export interface PlanInput {
 export interface PoolPlan {
   readonly targets: Readonly<Record<string, number>>;
   readonly spawn: readonly { lineage: string; n: number }[];
+  /** Placement class for each requested spawn; the executor must honor this class. */
+  readonly spawnHosts: Readonly<Record<string, string>>;
   readonly shrink: readonly string[];
   readonly differentiate: readonly { cellId: string; recipe: string; input: string }[];
   readonly refuse: readonly { cellId?: string; recipe?: string; input?: string; why: string }[];
@@ -140,7 +146,7 @@ export interface PoolPlan {
 /** Pure: one tick of the pool — no IO, same input ⇒ same plan. */
 export function planHematopoiesis(i: PlanInput): PoolPlan {
   const p = i.policy;
-  const eligibleClass = (c: string): boolean => p.hosts.includes(c) && !p.refuseHosts.includes(c);
+  const eligibleClass = (c: string, lineage?: string): boolean => p.hosts.includes(c) && !p.refuseHosts.includes(c) && (!lineage || !p.lineages[lineage]?.hosts || p.lineages[lineage]!.hosts!.includes(c));
   const refuse: { cellId?: string; recipe?: string; input?: string; why: string }[] = [];
   const usable = i.cells.filter((c) => {
     if (eligibleClass(c.hostClass)) return true;
@@ -150,23 +156,24 @@ export function planHematopoiesis(i: PlanInput): PoolPlan {
   const idleMinutes = i.lastDemandMs === null ? Number.POSITIVE_INFINITY : Math.max(0, (i.nowMs - i.lastDemandMs) / 60_000);
   const targets: Record<string, number> = {};
   const spawn: { lineage: string; n: number }[] = [];
+  const spawnHosts: Record<string, string> = {};
   const shrink: string[] = [];
-  const placeClass = i.placeClass ?? p.hosts[0] ?? '';
   let hostRoom = Math.max(0, i.hostRoom ?? Number.POSITIVE_INFINITY);
   let budgetRoom = Math.max(0, i.budgetRoom ?? Number.POSITIVE_INFINITY);
   for (const [name, decl] of Object.entries(p.lineages)) {
+    const placeClass = i.placeClass ?? decl.hosts?.[0] ?? p.hosts[0] ?? '';
     const mine = usable.filter((c) => c.lineage === name);
     const busy = mine.filter((c) => c.jobs > 0).length;
     const jobDemand = i.jobs.filter((j) => p.recipes[j.recipe] === name).length;
     const requests = Math.max(requestsFor(decl.weights, i.signals), jobDemand);
     const t = lineageTarget({
       min: decl.min, max: decl.max, requests, idleMinutes, idleZeroMinutes: p.idleZeroMinutes, count: mine.length, busy,
-      hostRoom, budgetRoom, eligible: eligibleClass(placeClass),
+      hostRoom, budgetRoom, eligible: eligibleClass(placeClass, name),
     });
     hostRoom -= t.grow;
     budgetRoom -= t.grow;
     targets[name] = t.target;
-    if (t.grow) spawn.push({ lineage: name, n: t.grow });
+    if (t.grow) { spawn.push({ lineage: name, n: t.grow }); spawnHosts[name] = placeClass; }
     if (t.cool) shrink.push(...mine.filter((c) => c.jobs === 0).slice(0, t.cool).map((c) => c.id));
   }
   // differentiate: one job per idle cell of the recipe's lineage · the runaway supervisor first
@@ -190,7 +197,7 @@ export function planHematopoiesis(i: PlanInput): PoolPlan {
     differentiate.push({ cellId: cell.id, recipe: j.recipe, input: j.input });
     seen.set(k, (seen.get(k) ?? 0) + 1);
   }
-  return { targets, spawn, shrink, differentiate, refuse, waiting };
+  return { targets, spawn, spawnHosts, shrink, differentiate, refuse, waiting };
 }
 
 export interface CytokineObservation {

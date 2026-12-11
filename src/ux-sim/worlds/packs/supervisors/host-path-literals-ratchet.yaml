@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOST-PATH-LITERALS-RATCHET
+    module: src/ux-sim/sim-world/supervisors/host-path-literals-ratchet.ts

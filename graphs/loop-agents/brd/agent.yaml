@@ -47,6 +47,19 @@ rights_turn:
     then: ask-dsp                                   # claims are DSP's — one ask after every pull (stock enough → the miss is on the claim side)
     priorities: [P0, P1]
     max: 30                                         # ≤ 30 cells a turn (turn_every_min 30)
+  # BRD-RATE-VS-STOCK-CONFUSION (12-11 20:50 «준비 칸 52개는 목표 50을 넘고 … 추가 조치는 없다» — flow 11/h < 50 for 42h read as the
+  # stock): the turn sees the flow and the stock as two labelled fields, and while the flow misses «no action» is refused.
+  frame:
+    flow_label: "흐름 — 지난 1h 동안 준비 칸이 claim 된 수 · 시간당"
+    stock: readyCells
+    stock_label: "재고 — 지금 판에 쌓인 준비 칸 수 · 지금 이 순간 · 흐름 아님"
+  breach:                                           # flow miss → the answer carries ≥ policies.breach_commands_min commands from these rows
+    candidates:
+      - { row: ask-dsp, hint: "DSP supply-refill 사다리 위임 — 재고가 있는데 claim 이 안 되면 배정 쪽을 움직인다" }
+      - { row: cell-add, hint: "큰 칸 쪼개기 — 손이 한 번에 못 무는 칸을 작은 준비 칸으로" }
+      - { row: cell-body, hint: "본문 경로 보강 — 손이 바로 시작하게 파일·명령·완료조건 경로를 본문에" }
+      - { row: cell-move, hint: "다음 판 당기기 — 다음 판의 준비 칸을 지금 판으로" }
+    fallback: ask-dsp                               # the answer still empty after one retry → this row runs by policy (never «조치 없음»)
   tab: BRD                                          # the seat tab this loop replaces — live tab = it works and answers · the loop observes
   context:                                          # read-only facts that ride the KPI turn
     - [release, checklist, green-triage, --json]
@@ -66,6 +79,7 @@ card:
     - 조정이 생성보다 먼저 — 오컴(삭제 > 병합 > 유지 > 신규) · 코어만 칸 · 엣지는 칸으로 만들지 않는다
     - 완료조건은 합성 E4(시뮬 월드·시험 우주 이벤트 주입)로 — live 꼴은 고쳐 쓴다
     - 준비 칸 공급은 내 KPI — 모자라면 선행 비우기·당김·쪼개기로 내가 메운다(요청하고 기다리지 않는다)
+    - 나는 «무엇» — ready 공급 · 우선순위 · 다음 판 당겨오기(SUPPLY-AUTO-PULL-NEXT-VERSIONS) · 런 닥터가 되돌린 칸은 쪼개거나 고쳐 다시 ready · 소통은 원장 행(ready 큐)만 · 예외 우편은 COS
     - 내 영역(판·칸) 결정은 내가 닫는다 · 판 발행·컷 시각·돈·보안·비가역만 OP 카드
   subject: 지금 판 체크리스트(노랑 칸 · 선행 · 주인 · 우선순위 · 완료조건) ⊕ 다음 판 로스터 ⊕ 상황판 준비 칸 수(readyCells) ⊕ BRD 앞 우편·✋
   actions:
@@ -81,6 +95,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pv())
   evidence_cmd_share: 0.7   # OP-PHASE-CALIBRATE-V4-KNOBS: share of yellow cells carrying an executable done-when evidence command
   turn_every_min: 30        # one KPI turn (one LLM call) at most this often while the KPI misses
   turn_commands_max: 6      # commands one turn may run (each through the rights table)
+  breach_commands_min: 1    # BRD-RATE-VS-STOCK-CONFUSION — while the flow KPI misses a turn answer carries at least this many commands (else one retry → rights_turn.breach.fallback)
   context_chars_max: 4000   # each context argv output is cut here before it rides the turn
   max_per_tick: 1           # one rights-turn per tick
   cooldown_min: 30
@@ -100,10 +115,10 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
-  - { name: ready_to_claim_per_hour, tier: primary, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: situation }
-  - { name: ready_cells, tier: info, at_least: $policies.ready_cells_min, unit: "칸" }
-  - { name: oldest_p0_age_min, tier: info, at_most: $policies.oldest_p0_age_max_min, unit: "분", source: pending, note: "열린 P0 칸 최고령 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
-  - { name: cells_without_evidence_cmd_ratio, tier: info, at_most: $policies.cells_without_evidence_cmd_ratio_max, unit: "비율", source: pending, note: "준비 칸 중 증거 명령 없는 비율 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
+  - { name: ready_to_claim_per_hour, consumer: BRD, tier: primary, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: situation }
+  - { name: ready_cells, consumer: BRD, target_note: "목표 = 다음 2h 소화 예보(DSP ready_digest_per_hour × 2) — 지금 숫자(20)는 국면 손잡이 하한일 뿐 · 예보 연동 = BRD-READY-FORECAST · 모자라면 SUPPLY-AUTO-PULL-NEXT-VERSIONS(다음·다다음 판 당겨오기)", tier: info, at_least: $policies.ready_cells_min, unit: "칸" }
+  - { name: oldest_p0_age_min, consumer: BRD, tier: info, at_most: $policies.oldest_p0_age_max_min, unit: "분", source: pending, note: "열린 P0 칸 최고령 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
+  - { name: cells_without_evidence_cmd_ratio, consumer: BRD, tier: info, at_most: $policies.cells_without_evidence_cmd_ratio_max, unit: "비율", source: pending, note: "준비 칸 중 증거 명령 없는 비율 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
 done_when:
   - "상황판 준비 칸(readyCells) ≥ ready_cells_min 한 틱"
   - "BRD 앞 요청 우편마다 행동권 표의 행동 ⊕ 답, 또는 거부 목록이면 OP 카드 한 장"

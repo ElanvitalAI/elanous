@@ -15,6 +15,7 @@ import { HQ_FEDERATION_WORDS } from './cli-forward.js';
 import { spawnSync } from 'node:child_process';
 import { remoteEnsureCommand } from '../hand-workspace/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../resource-facts/defaults.js';
+import { hostPath, hostPathShell } from '../../worker/host-layout.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../../nexus/default-port.js';
 
 const SEAT = /^[A-Z][A-Z0-9_-]{0,63}$/;
@@ -110,7 +111,8 @@ export function remoteHandWrapper(
     '  done',
     '  set -- "${args[@]}"',
     'fi',
-    'CACHE="$HOME/.elanous-hq-holder"',
+    `CACHE=${hostPathShell(hostPath('hq', { id: 'holder' }))}`, // HOST-LAYOUT-YAML: elan-workdir.yaml host_layout decides
+    'mkdir -p "$(dirname "$CACHE")" 2>/dev/null || true', // a layout dir (after HOST-LAYOUT-MIGRATE) may not exist yet
     "printf -v q '%q ' \"$@\"",
     'if [ "${ELANOUS_HQ_FORWARDED:-}" = 1 ]; then budget=${ELANOUS_HQ_WAIT_SECONDS:-40}; else budget=${ELANOUS_HQ_WAIT_SECONDS:-100}; fi',
     'deadline=$(( $(date +%s) + budget ))',

@@ -1,0 +1,669 @@
+{
+ "generatedFrom": "src/graph-v2/lower.ts at 338372e98b6b60b66aac3d50d59914a35267404b (the PR base) · cwd = repository root · 2026-12-12 · regenerate: check that commit's lower.ts out next to this test and run the scenes() of unit-lookup-root.test.ts through it from the repository root",
+ "scenes": {
+  "graphs/demo/kd-event-prep/kd-event-prep.yaml#all-exits": {
+   "sourceSha": "66c0f807af583b0b",
+   "errors": [],
+   "hash": "6b7e8d558b900c26"
+  },
+  "graphs/demo/kd-event-prep/kd-event-prep.yaml#first-exit": {
+   "sourceSha": "66c0f807af583b0b",
+   "errors": [
+    "graphs/demo/kd-event-prep/kd-event-prep.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/demo/persona-teacher/lesson-pack.yaml#all-exits": {
+   "sourceSha": "2fcf1f96106cc008",
+   "errors": [],
+   "hash": "13dab5089fbbe8c5"
+  },
+  "graphs/demo/persona-teacher/lesson-pack.yaml#first-exit": {
+   "sourceSha": "2fcf1f96106cc008",
+   "errors": [
+    "graphs/demo/persona-teacher/lesson-pack.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/journey/units/author-dialogue/author-dialogue.yaml#all-exits": {
+   "sourceSha": "bff75f9c99efd676",
+   "errors": [],
+   "hash": "091e7fba70d6d21b"
+  },
+  "graphs/journey/units/author-dialogue/author-dialogue.yaml#first-exit": {
+   "sourceSha": "bff75f9c99efd676",
+   "errors": [
+    "graphs/journey/units/author-dialogue/author-dialogue.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/journey/units/author/author.yaml#all-exits": {
+   "sourceSha": "d68728d07ceda03e",
+   "errors": [],
+   "hash": "56687ea4b1f233c9"
+  },
+  "graphs/journey/units/author/author.yaml#first-exit": {
+   "sourceSha": "d68728d07ceda03e",
+   "errors": [
+    "graphs/journey/units/author/author.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/journey/units/green/green.yaml#all-exits": {
+   "sourceSha": "2079f80ef9084f9d",
+   "errors": [],
+   "hash": "e567e60f6a79418c"
+  },
+  "graphs/journey/units/green/green.yaml#first-exit": {
+   "sourceSha": "2079f80ef9084f9d",
+   "errors": [
+    "graphs/journey/units/green/green.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/journey/units/pr/pr.yaml#all-exits": {
+   "sourceSha": "0cea467e001206dd",
+   "errors": [],
+   "hash": "8ccfc42bb466ce4b"
+  },
+  "graphs/journey/units/pr/pr.yaml#first-exit": {
+   "sourceSha": "0cea467e001206dd",
+   "errors": [
+    "graphs/journey/units/pr/pr.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/journey/units/remember/remember.yaml#all-exits": {
+   "sourceSha": "277d0d6f00e35e5f",
+   "errors": [],
+   "hash": "39c3ac1da0b9b654"
+  },
+  "graphs/journey/units/remember/remember.yaml#first-exit": {
+   "sourceSha": "277d0d6f00e35e5f",
+   "errors": [
+    "graphs/journey/units/remember/remember.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/review/cell-review.yaml#all-exits": {
+   "sourceSha": "4e46fcd4f5c821a9",
+   "errors": [],
+   "hash": "08103b64627a93cc"
+  },
+  "graphs/review/cell-review.yaml#first-exit": {
+   "sourceSha": "4e46fcd4f5c821a9",
+   "errors": [
+    "graphs/review/cell-review.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/review/post-impl.yaml#all-exits": {
+   "sourceSha": "5a7ff58e86a68403",
+   "errors": [],
+   "hash": "b2365a0fdc3c7fc1"
+  },
+  "graphs/review/post-impl.yaml#first-exit": {
+   "sourceSha": "5a7ff58e86a68403",
+   "errors": [
+    "graphs/review/post-impl.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/review/pre-impl.yaml#all-exits": {
+   "sourceSha": "2a8affb132943d07",
+   "errors": [],
+   "hash": "cbf7ba653b353882"
+  },
+  "graphs/review/pre-impl.yaml#first-exit": {
+   "sourceSha": "2a8affb132943d07",
+   "errors": [
+    "graphs/review/pre-impl.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/self-implement/verify-loop.yaml#all-exits": {
+   "sourceSha": "19680a3b007de52c",
+   "errors": [],
+   "hash": "c71686a7a476fd1c"
+  },
+  "graphs/self-implement/verify-loop.yaml#first-exit": {
+   "sourceSha": "19680a3b007de52c",
+   "errors": [
+    "graphs/self-implement/verify-loop.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/aggregate.yaml#all-exits": {
+   "sourceSha": "3b507908b31ba59d",
+   "errors": [],
+   "hash": "6ef6f93f0809e87f"
+  },
+  "graphs/units/aggregate.yaml#first-exit": {
+   "sourceSha": "3b507908b31ba59d",
+   "errors": [
+    "graphs/units/aggregate.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/allocate-brain/allocate-brain.yaml#all-exits": {
+   "sourceSha": "e5a1261f6ff5a764",
+   "errors": [],
+   "hash": "e6596d4b45ddf2e7"
+  },
+  "graphs/units/allocate-brain/allocate-brain.yaml#first-exit": {
+   "sourceSha": "e5a1261f6ff5a764",
+   "errors": [
+    "graphs/units/allocate-brain/allocate-brain.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/allocate-resource/allocate-resource.yaml#all-exits": {
+   "sourceSha": "16c0a96c11edf7c0",
+   "errors": [],
+   "hash": "3a9ef0c90f1adc34"
+  },
+  "graphs/units/allocate-resource/allocate-resource.yaml#first-exit": {
+   "sourceSha": "16c0a96c11edf7c0",
+   "errors": [
+    "graphs/units/allocate-resource/allocate-resource.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/autopsy.yaml#all-exits": {
+   "sourceSha": "6d6decad4fbb9f3f",
+   "errors": [],
+   "hash": "2971468bc286ca71"
+  },
+  "graphs/units/autopsy.yaml#first-exit": {
+   "sourceSha": "6d6decad4fbb9f3f",
+   "errors": [
+    "graphs/units/autopsy.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/dispatch-pod/dispatch-pod.yaml#all-exits": {
+   "sourceSha": "4f31a3b28292ddb5",
+   "errors": [],
+   "hash": "004a138d00c8bfb6"
+  },
+  "graphs/units/dispatch-pod/dispatch-pod.yaml#first-exit": {
+   "sourceSha": "4f31a3b28292ddb5",
+   "errors": [
+    "graphs/units/dispatch-pod/dispatch-pod.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/entry/entry.yaml#all-exits": {
+   "sourceSha": "aa0b1db2a41ec839",
+   "errors": [],
+   "hash": "d9ad435a1b8e4c87"
+  },
+  "graphs/units/entry/entry.yaml#first-exit": {
+   "sourceSha": "aa0b1db2a41ec839",
+   "errors": [
+    "graphs/units/entry/entry.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/fed-health-recover/fed-health-recover.yaml#all-exits": {
+   "sourceSha": "e5bd462dfaa6c5a4",
+   "errors": [],
+   "hash": "9705b876b071987d"
+  },
+  "graphs/units/fed-health-recover/fed-health-recover.yaml#first-exit": {
+   "sourceSha": "e5bd462dfaa6c5a4",
+   "errors": [
+    "graphs/units/fed-health-recover/fed-health-recover.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/gate/gate.yaml#all-exits": {
+   "sourceSha": "35cef10f16b23da0",
+   "errors": [],
+   "hash": "06bf24b553b23111"
+  },
+  "graphs/units/gate/gate.yaml#first-exit": {
+   "sourceSha": "35cef10f16b23da0",
+   "errors": [
+    "graphs/units/gate/gate.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/git/git.yaml#all-exits": {
+   "sourceSha": "09fa0a149c6bbf2b",
+   "errors": [],
+   "hash": "94a49b47387f9d1f"
+  },
+  "graphs/units/git/git.yaml#first-exit": {
+   "sourceSha": "09fa0a149c6bbf2b",
+   "errors": [
+    "graphs/units/git/git.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/harvest/harvest.yaml#all-exits": {
+   "sourceSha": "795701e998fe0a12",
+   "errors": [],
+   "hash": "d69aa29d08862832"
+  },
+  "graphs/units/harvest/harvest.yaml#first-exit": {
+   "sourceSha": "795701e998fe0a12",
+   "errors": [
+    "graphs/units/harvest/harvest.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/implement/implement.yaml#all-exits": {
+   "sourceSha": "a188782ceb6b07d8",
+   "errors": [],
+   "hash": "cb0d670f34163000"
+  },
+  "graphs/units/implement/implement.yaml#first-exit": {
+   "sourceSha": "a188782ceb6b07d8",
+   "errors": [
+    "graphs/units/implement/implement.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/land-stage-captain/land-stage-captain.yaml#all-exits": {
+   "sourceSha": "a8496cce6231160e",
+   "errors": [],
+   "hash": "245cec4eb6d429be"
+  },
+  "graphs/units/land-stage-captain/land-stage-captain.yaml#first-exit": {
+   "sourceSha": "a8496cce6231160e",
+   "errors": [
+    "graphs/units/land-stage-captain/land-stage-captain.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/land/land.yaml#all-exits": {
+   "sourceSha": "e3de48f2d052e464",
+   "errors": [],
+   "hash": "85dbe1b9d9ee2804"
+  },
+  "graphs/units/land/land.yaml#first-exit": {
+   "sourceSha": "e3de48f2d052e464",
+   "errors": [
+    "graphs/units/land/land.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/landing/landing.yaml#all-exits": {
+   "sourceSha": "713b76595a117e74",
+   "errors": [],
+   "hash": "85563e514a81f408"
+  },
+  "graphs/units/landing/landing.yaml#first-exit": {
+   "sourceSha": "713b76595a117e74",
+   "errors": [
+    "graphs/units/landing/landing.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/map-reduce.yaml#all-exits": {
+   "sourceSha": "d7a9995bf8a6c025",
+   "errors": [],
+   "hash": "3e27de20671f3be9"
+  },
+  "graphs/units/map-reduce.yaml#first-exit": {
+   "sourceSha": "d7a9995bf8a6c025",
+   "errors": [
+    "graphs/units/map-reduce.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/pod-reuse-prep.yaml#all-exits": {
+   "sourceSha": "355466b2d0204e3c",
+   "errors": [],
+   "hash": "ca42acfebbad722a"
+  },
+  "graphs/units/pod-reuse-prep.yaml#first-exit": {
+   "sourceSha": "355466b2d0204e3c",
+   "errors": [
+    "graphs/units/pod-reuse-prep.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/recover.yaml#all-exits": {
+   "sourceSha": "1b2cbe1f41b69ae1",
+   "errors": [],
+   "hash": "f8a6889e4cfd458d"
+  },
+  "graphs/units/recover.yaml#first-exit": {
+   "sourceSha": "1b2cbe1f41b69ae1",
+   "errors": [
+    "graphs/units/recover.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/reflect/reflect.yaml#all-exits": {
+   "sourceSha": "76cb76253d8ac460",
+   "errors": [],
+   "hash": "8d72d0dad6174101"
+  },
+  "graphs/units/reflect/reflect.yaml#first-exit": {
+   "sourceSha": "76cb76253d8ac460",
+   "errors": [
+    "graphs/units/reflect/reflect.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/release-gate-recheck.yaml#all-exits": {
+   "sourceSha": "9e6a67f0e99b8227",
+   "errors": [],
+   "hash": "2c1f4432b12d3ad2"
+  },
+  "graphs/units/release-gate-recheck.yaml#first-exit": {
+   "sourceSha": "9e6a67f0e99b8227",
+   "errors": [
+    "graphs/units/release-gate-recheck.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/review-inter-round.yaml#all-exits": {
+   "sourceSha": "c9e42190dbf11434",
+   "errors": [],
+   "hash": "291f53d8c0bee5f0"
+  },
+  "graphs/units/review-inter-round.yaml#first-exit": {
+   "sourceSha": "c9e42190dbf11434",
+   "errors": [
+    "graphs/units/review-inter-round.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/review/review.yaml#all-exits": {
+   "sourceSha": "a16d9f85d30e50fa",
+   "errors": [],
+   "hash": "bd39ca03e43d7f9c"
+  },
+  "graphs/units/review/review.yaml#first-exit": {
+   "sourceSha": "a16d9f85d30e50fa",
+   "errors": [
+    "graphs/units/review/review.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/run-recover.yaml#all-exits": {
+   "sourceSha": "be2aff00f36fdfc8",
+   "errors": [],
+   "hash": "8ad09585dd002a97"
+  },
+  "graphs/units/run-recover.yaml#first-exit": {
+   "sourceSha": "be2aff00f36fdfc8",
+   "errors": [
+    "graphs/units/run-recover.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/si-land.yaml#all-exits": {
+   "sourceSha": "d64fcbac7b8ffc33",
+   "errors": [],
+   "hash": "da9af215aa6ac7a0"
+  },
+  "graphs/units/si-land.yaml#first-exit": {
+   "sourceSha": "d64fcbac7b8ffc33",
+   "errors": [
+    "graphs/units/si-land.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/si-pipeline/si-pipeline.yaml#all-exits": {
+   "sourceSha": "a1814b4067a99961",
+   "errors": [],
+   "hash": "0b139b6287351017"
+  },
+  "graphs/units/si-pipeline/si-pipeline.yaml#first-exit": {
+   "sourceSha": "a1814b4067a99961",
+   "errors": [
+    "graphs/units/si-pipeline/si-pipeline.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/decide.yaml#all-exits": {
+   "sourceSha": "f66a46d1ed62a3f0",
+   "errors": [],
+   "hash": "144421cef744d556"
+  },
+  "graphs/units/verbs/decide.yaml#first-exit": {
+   "sourceSha": "f66a46d1ed62a3f0",
+   "errors": [
+    "graphs/units/verbs/decide.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/execute.yaml#all-exits": {
+   "sourceSha": "2c1778fbd3b6c948",
+   "errors": [],
+   "hash": "7ac3f3fcf9adb109"
+  },
+  "graphs/units/verbs/execute.yaml#first-exit": {
+   "sourceSha": "2c1778fbd3b6c948",
+   "errors": [
+    "graphs/units/verbs/execute.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/make-code.yaml#all-exits": {
+   "sourceSha": "19b7ebdceb7f8c7e",
+   "errors": [],
+   "hash": "29ae48ec45d06ba7"
+  },
+  "graphs/units/verbs/make-code.yaml#first-exit": {
+   "sourceSha": "19b7ebdceb7f8c7e",
+   "errors": [
+    "graphs/units/verbs/make-code.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/make-doc.yaml#all-exits": {
+   "sourceSha": "31407e46adf52e31",
+   "errors": [],
+   "hash": "07bdc6a8cf309642"
+  },
+  "graphs/units/verbs/make-doc.yaml#first-exit": {
+   "sourceSha": "31407e46adf52e31",
+   "errors": [
+    "graphs/units/verbs/make-doc.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/make.yaml#all-exits": {
+   "sourceSha": "741d5927a5f377d9",
+   "errors": [],
+   "hash": "b49826205ea24815"
+  },
+  "graphs/units/verbs/make.yaml#first-exit": {
+   "sourceSha": "741d5927a5f377d9",
+   "errors": [
+    "graphs/units/verbs/make.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/remember.yaml#all-exits": {
+   "sourceSha": "34b721d3f3ee8c38",
+   "errors": [],
+   "hash": "8a7afd050361c2d1"
+  },
+  "graphs/units/verbs/remember.yaml#first-exit": {
+   "sourceSha": "34b721d3f3ee8c38",
+   "errors": [
+    "graphs/units/verbs/remember.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/research.yaml#all-exits": {
+   "sourceSha": "39f15f3b3d575026",
+   "errors": [],
+   "hash": "54d3dd8c23373747"
+  },
+  "graphs/units/verbs/research.yaml#first-exit": {
+   "sourceSha": "39f15f3b3d575026",
+   "errors": [
+    "graphs/units/verbs/research.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/verify.yaml#all-exits": {
+   "sourceSha": "8c0820f756d6ef08",
+   "errors": [],
+   "hash": "99164d635a9563be"
+  },
+  "graphs/units/verbs/verify.yaml#first-exit": {
+   "sourceSha": "8c0820f756d6ef08",
+   "errors": [
+    "graphs/units/verbs/verify.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/verbs/watch.yaml#all-exits": {
+   "sourceSha": "50f57ca32fbf7fda",
+   "errors": [],
+   "hash": "9dec4da53bd1c2db"
+  },
+  "graphs/units/verbs/watch.yaml#first-exit": {
+   "sourceSha": "50f57ca32fbf7fda",
+   "errors": [
+    "graphs/units/verbs/watch.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "graphs/units/web-app.yaml#all-exits": {
+   "sourceSha": "644d35f9725ed417",
+   "errors": [],
+   "hash": "436fbead9dc8c4d4"
+  },
+  "graphs/units/web-app.yaml#first-exit": {
+   "sourceSha": "644d35f9725ed417",
+   "errors": [
+    "graphs/units/web-app.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "plugins/absorb/graph/absorb-brief.yaml": {
+   "sourceSha": "8c12e24c015c03f1",
+   "errors": [],
+   "hash": "ede80523510d267b"
+  },
+  "plugins/absorb/graph/absorb-build.yaml": {
+   "sourceSha": "dd0828c83afeb2cb",
+   "errors": [],
+   "hash": "f55e4b3a822fbeec"
+  },
+  "plugins/absorb/graph/absorb-ingest.yaml": {
+   "sourceSha": "6e0ac7095283a66c",
+   "errors": [],
+   "hash": "05ebfbd2b3b7218c"
+  },
+  "plugins/absorb/graph/absorb-suggest-list.yaml": {
+   "sourceSha": "0323639ce423c084",
+   "errors": [],
+   "hash": "046b9052bb797a78"
+  },
+  "plugins/architecture-deliverables/graphs/architecture-deliverables.yaml": {
+   "sourceSha": "2175a7e0a4232974",
+   "errors": [],
+   "hash": "e5c72498f780e742"
+  },
+  "plugins/bookforge/graphs/app-docs-pdf.yaml": {
+   "sourceSha": "8b95721836665e9d",
+   "errors": [],
+   "hash": "a4a033031447adb8"
+  },
+  "plugins/bookforge/graphs/pdf.yaml": {
+   "sourceSha": "73fa5487847a7030",
+   "errors": [],
+   "hash": "ebcefa075bec4e74"
+  },
+  "plugins/brave-search/graphs/brave-search.yaml": {
+   "sourceSha": "be27b9c4d0a87e5e",
+   "errors": [],
+   "hash": "198a7ea1822c63f2"
+  },
+  "plugins/demo-brief-to-requirements/graphs/scene4-architecture.yaml": {
+   "sourceSha": "ff9249bff7f90b9b",
+   "errors": [],
+   "hash": "001f8d206e88d34a"
+  },
+  "plugins/elanous-app-build/graph/app-build-plan.yaml": {
+   "sourceSha": "0adf3b8e885cc49d",
+   "errors": [],
+   "hash": "70b725cf30eb1b13"
+  },
+  "plugins/elanous-app-build/graph/app-build.yaml": {
+   "sourceSha": "c1cf499d77b0eaea",
+   "errors": [],
+   "hash": "61d65527d4f2e926"
+  },
+  "plugins/exa-search/graphs/exa-search.yaml": {
+   "sourceSha": "ef2264a89d20e32e",
+   "errors": [],
+   "hash": "9fed38f5a01cf585"
+  },
+  "plugins/gcp-architect-expand/graph.yaml": {
+   "sourceSha": "7d076e2c001ca5a0",
+   "errors": [],
+   "hash": "ffa4dced9bc0b5ba"
+  },
+  "plugins/gcp-architect-expand/tiered-graph.yaml": {
+   "sourceSha": "59403fe4bb5f96c4",
+   "errors": [],
+   "hash": "5af198568b7991e0"
+  },
+  "plugins/market-playbooks/graphs/playbook-general.yaml": {
+   "sourceSha": "54c95c890be50783",
+   "errors": [],
+   "hash": "fca6e15253c773d9"
+  },
+  "plugins/marketplace-market-data/graphs/units/market-ohlcv.yaml#all-exits": {
+   "sourceSha": "47c1f736e86f7944",
+   "errors": [],
+   "hash": "4ae5e2a32762fb87"
+  },
+  "plugins/marketplace-market-data/graphs/units/market-ohlcv.yaml#first-exit": {
+   "sourceSha": "47c1f736e86f7944",
+   "errors": [
+    "plugins/marketplace-market-data/graphs/units/market-ohlcv.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "plugins/marketplace-market-data/graphs/units/market-quote.yaml#all-exits": {
+   "sourceSha": "f26771a0cb5496f6",
+   "errors": [],
+   "hash": "4336659353bde48e"
+  },
+  "plugins/marketplace-market-data/graphs/units/market-quote.yaml#first-exit": {
+   "sourceSha": "f26771a0cb5496f6",
+   "errors": [
+    "plugins/marketplace-market-data/graphs/units/market-quote.yaml#first-exit/nodes/n/exit-map: unit exits(done/rework/needs-human/failed 등)는 부모 outcome map에 모두 명시해야 한다"
+   ],
+   "hash": null
+  },
+  "plugins/mkt-playbook-screen/graphs/playbook-screen-flow.yaml": {
+   "sourceSha": "cef3b0b56794cfc1",
+   "errors": [],
+   "hash": "3d8fb95fb910e1e3"
+  },
+  "plugins/mkt-provider-gdelt/graphs/gdelt-events.yaml": {
+   "sourceSha": "ecbe3449dadab959",
+   "errors": [],
+   "hash": "2866c11c2b478e9b"
+  },
+  "plugins/release-win-smoke/graphs/release-win-smoke.yaml": {
+   "sourceSha": "40dad005d621980a",
+   "errors": [],
+   "hash": "4020c395b2efcc01"
+  },
+  "plugins/upstage-embeddings/graphs/embeddings.yaml": {
+   "sourceSha": "f614c5c71faf1bbc",
+   "errors": [],
+   "hash": "2c78cec74ea76956"
+  },
+  "plugins/upstage-information-extract/graphs/information-extract.yaml": {
+   "sourceSha": "67e4edc1d556af22",
+   "errors": [],
+   "hash": "5249616d67a4e16a"
+  }
+ }
+}

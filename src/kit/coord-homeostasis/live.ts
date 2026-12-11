@@ -21,6 +21,8 @@ import {
 export const AUDITOR_ID = 'fed-auditor';
 export const AUDITOR_ADDRESS = 'FED-AUDITOR';
 
+import { readRetiredPlacementHosts } from '../../resource-ledger/host-registry.js';
+
 const REPO = resolve(import.meta.dir, '../../..');
 export const homeostasisPolicyPath = (root = REPO): string => join(root, 'graphs', 'policies', 'coord-homeostasis.yaml');
 export const loadHomeostasisPolicy = (path = homeostasisPolicyPath()): HomeostasisPolicy => parseHomeostasisPolicy(readFileSync(path, 'utf8'));
@@ -36,6 +38,7 @@ export interface CyclePorts {
   /** open commitments of an address past checkAt + grace (null = ledger unreadable) */
   overduePromises(address: string, graceMin: number, now: Date): number | null;
   infra(): InfraSource;
+  retiredHosts(now: Date): ReadonlySet<string>;
   /** GUARDIAN's consumption rows (#42826 · #42836) — missing ledger = complete and empty · longer than the tail window = incomplete ·
    *  unreadable (or a malformed row) = null (the verify step then says «모름», never «없음») */
   consumed(): ConsumedRead | null;
@@ -115,7 +118,7 @@ async function observeLocked(o0: CycleInput, now: Date, policy: HomeostasisPolic
     return vitalsOf(d, policy, now, { owner: l.owner, slaMin: l.slaMin, overduePromises: ports.overduePromises(d.identity.address, policy.signs.promises.n.overdue_grace_min!, now) });
   });
   // a corrupt state = an empty baseline: findings card as usual this cycle (cap · storm fold · queue are the flood guard) ⊕ one note
-  const raw = diagnose(rows, prevState, policy, now, ports.fleet(), ports.infra(), ports.consumed());
+  const raw = diagnose(rows, prevState, policy, now, ports.fleet(), ports.infra(), ports.consumed(), ports.retiredHosts(now));
   const dx: Diagnosis = raw;
   return { t0, now, policy, ports, home, statePath, stateCorrupt, prevState, raw, dx, run, stateRoot: o.stateRoot, lock };
 }
@@ -251,6 +254,7 @@ export function liveCyclePorts(stateRoot: string, msgPath: string = msgStoreOf(s
       if (!j || !Array.isArray(j.entries)) return null;
       return j.entries.filter(e => e.status === 'open' && typeof e.checkAt === 'string' && now.getTime() - Date.parse(e.checkAt) > graceMin * 60_000).length;
     },
+    retiredHosts: now => readRetiredPlacementHosts(stateRoot, now),
     infra() {
       const policy = selected ?? loadHomeostasisPolicy();
       const p = join(stateRoot, policy.infra.source);

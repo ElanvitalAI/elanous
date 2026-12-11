@@ -152,7 +152,12 @@ export function registerGuardianCommands(loop: Command): void {
     .action(async (action: string, o: { vars: string; json?: boolean }) => {
       const wl = await import('../kit/res-organs/world-rows-live.js');
       const root = stateRoot();
-      const vars = JSON.parse(o.vars) as Record<string, string>;
+      // SPOT-ONBOARD-ONE-DEFINITION: the door process fills {onboard_check} from onboard.done itself (every caller · one definition)
+      const od = await import('../kit/onboard-done/index.js');
+      const raw = JSON.parse(o.vars) as Record<string, string>;
+      const filled = od.withOnboardCheck(action, raw, (() => { try { return od.loadOnboardDone(); } catch { return null; } })());
+      if (!filled) { console.log(o.json ? JSON.stringify({ action, ok: false, line: 'onboard.done unreadable', failed: [action] }) : `${action} fail — onboard.done 정의를 못 읽음 (guardian-spot-workers.yaml)`); process.exitCode = 1; return; }
+      const vars = filled;
       const policy = wl.loadWorldRowsPolicy();
       const door = policy.doors[action];
       const wr = await import('../kit/res-organs/world-rows.js');

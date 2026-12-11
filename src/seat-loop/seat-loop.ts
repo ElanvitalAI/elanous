@@ -21,7 +21,7 @@ import { effectiveInstanceRoot, releaseLedgerRoot } from '../instance/resolve.js
 import { loopEvent } from '../loops/observe.js';
 import { runtimeUniverse } from '../provenance/provenance.js';
 import { getUserConfig } from '../user-config/reader.js';
-import type { PersonaLoopConfig, SeatLoopConfig, UserConfig } from '../user-config/types.js';
+import type { PersonaLoopConfig, SeatLoopConfig, SeatLoopMode, UserConfig } from '../user-config/types.js';
 import { checkSeatBudget, type RunningSeatPod } from '../org/seat-budget.js';
 import { DEFAULT_STALL_PARENTS, findStalls } from '../org/stall-escalation.js';
 import { openMsgStore, type MessageEnvelope } from '../msg/msg-store.js';
@@ -64,6 +64,15 @@ export function seatLoopTickLine(result: SeatLoopResult): string {
   return `seat loop ${result.seat}: ${result.status}${'runId' in result && result.runId ? ` ${result.runId}` : ''}${suffix}`;
 }
 export type PersonaShadowEntry = { personaId: string; ts: string; status: 'shadow' | 'skipped-empty'; todo: PersonaTodo | null; action?: 'decision' | 'harness' | 'wait'; what?: string };
+/** The seat loop's run-time profile. NO-SHADOW-CLEANUP (대표 12-06): config.json no longer carries `loops.seat.mode` /
+ *  `questions` — the caller names the mode (orchestrator tick · `elanous seat loop` = live-safe · hook wake = off). An
+ *  unnamed mode is off. `questions` and the shadow / on modes are reachable only from tests and the OP behaviour sim now;
+ *  deleting those branches is the listed follow-up. */
+export type SeatRunConfig = SeatLoopConfig & { mode: SeatLoopMode; questions?: 'shadow' | 'on' };
+export function seatRunConfig(deps: Pick<SeatDeps, 'config'>, mode: SeatLoopMode = 'off'): SeatRunConfig {
+  return deps.config ?? { ...getUserConfig().loops?.seat, mode };
+}
+
 export type SeatDeps = {
   /** Version stamp for decision cards the seat loop raises. Default = the ledger's resolver (`git reflog` on the repo, up to 10 s) — tests inject a fixed one. */
   resolveDecisionVersion?: (at: string) => { released: string | null; dev: string | null; codename: string | null };
@@ -73,7 +82,7 @@ export type SeatDeps = {
   appendPersona?: (path: string, entry: PersonaShadowEntry) => void;
   root?: string;
   repo?: string;
-  config?: SeatLoopConfig;
+  config?: SeatRunConfig;
   budgetConfig?: Pick<UserConfig, 'org'>;
   running?: () => readonly RunningSeatPod[];
   escalate?: (parent: string, line: string) => Promise<void>;
@@ -262,7 +271,7 @@ export async function runSeatLoopTurn(seat: string, deps: SeatDeps = {}): Promis
   try { await runPersonaShadowOnce(deps); }
   catch (error) { observe('persona-shadow-error', { error: String(error).slice(0, 200) }); }
   try {
-    const config = deps.config ?? getUserConfig().loops?.seat ?? { mode: 'off' };
+    const config = seatRunConfig(deps);
     const profile = result.status === 'skipped-off' ? 'off' : config.mode;
     const context = { runId: 'runId' in result && result.runId ? result.runId : `seat-turn-${randomUUID()}`,
       profile, sourceRef: `docs/roles/${seat}.md` };
@@ -313,7 +322,7 @@ function cardLedger(root: string, deps: SeatDeps, now?: Date): DecisionLedger {
 
 const DEFAULT_REPEAT_STOP = 3;
 
-function repeatStopLimit(config: SeatLoopConfig): number {
+function repeatStopLimit(config: SeatRunConfig): number {
   const value = config.repeatStop;
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_REPEAT_STOP;
 }
@@ -510,7 +519,7 @@ export async function gatherSeatInputs(seat: string, deps: SeatDeps = {}, ledger
   const read = deps.read ?? defaultRead;
   const root = deps.root ?? effectiveInstanceRoot();
   const activeLedger = ledger ?? readSeatLedger(seat, deps, (deps.now ?? (() => new Date()))());
-  const mode = (deps.config ?? getUserConfig().loops?.seat)?.mode;
+  const mode = seatRunConfig(deps).mode;
   const consumed = handledKeys(activeLedger, mode === 'shadow', root, mode === 'live-safe');
   const requests = new Map<string, Record<string, unknown>>();
   for (const row of rows(read(join(root, 'seat-requests', 'requests.jsonl')))) {
@@ -537,7 +546,7 @@ export async function gatherSeatInputs(seat: string, deps: SeatDeps = {}, ledger
   } finally { store.close(); }
   for (const message of hookMessages) {
     const item: SeatItem = { source: 'hook', kind: 'hook-task', id: String(message.id), title: message.body, text: message.body, queuedAt: message.createdAt, createdAt: message.createdAt };
-    if (eligibleItem(item, activeLedger, consumed, (deps.config ?? getUserConfig().loops?.seat)?.mode === 'shadow')) ordinary.push(item);
+    if (eligibleItem(item, activeLedger, consumed, mode === 'shadow')) ordinary.push(item);
   }
   ordinary.sort((a, b) => (a.queuedAt ?? '').localeCompare(b.queuedAt ?? '') || a.id.localeCompare(b.id));
   pending.push(...ordinary);
@@ -638,7 +647,7 @@ export async function gatherSeatInputs(seat: string, deps: SeatDeps = {}, ledger
 }
 
 /** OP-LOOP-DECIDE: filter open decision cards each OP turn. Shadow records; live decides/routes. A failure never blocks the turn. */
-function opDecidePass(config: SeatLoopConfig, deps: SeatDeps, now: Date, path: string, stateRoot: string, ledger: readonly SeatEntry[]): void {
+function opDecidePass(config: SeatRunConfig, deps: SeatDeps, now: Date, path: string, stateRoot: string, ledger: readonly SeatEntry[]): void {
   const mode = config.opDecide?.mode === 'live' ? 'live' : 'shadow';
   let owners: Map<string, SeatId> | undefined;
   try {
@@ -914,7 +923,7 @@ function deliverStall(message: MessageEnvelope, key: string, root: string): bool
   } finally { store.close(); }
 }
 
-function escalateStalls(seat: string, deps: SeatDeps, config: SeatLoopConfig, now: Date): void {
+function escalateStalls(seat: string, deps: SeatDeps, config: SeatRunConfig, now: Date): void {
   const root = deps.root ?? releaseLedgerRoot();
   const schedules = (deps.schedules ?? (() => readSchedules(root)))();
   const shipped = releasedVersion(root);
@@ -1110,7 +1119,7 @@ function neighborSeat(id: string): string | null {
   return resolved && isSeatId(resolved) ? resolved : null;
 }
 
-function judgeSeatNeighbors(seat: string, config: SeatLoopConfig, deps: SeatDeps, root: string, now: Date): void {
+function judgeSeatNeighbors(seat: string, config: SeatRunConfig, deps: SeatDeps, root: string, now: Date): void {
   const neighbors = config.neighbors?.[seat as keyof NonNullable<SeatLoopConfig['neighbors']>] ?? [];
   if (!neighbors.length) return;
   let seen = new Map<string, string>();
@@ -1237,7 +1246,7 @@ function pickIdleWork(seat: SeatId, deps: SeatDeps, ledger: readonly SeatEntry[]
 
 export async function runSeatLoopOnce(seat: string, deps: SeatDeps = {}): Promise<SeatLoopResult> {
   if (!isSeatId(seat) || !registeredSeats().some(({ id }) => id === seat)) throw new Error(`unknown seat: ${seat}`);
-  const config = deps.config ?? getUserConfig().loops?.seat ?? { mode: 'shadow' };
+  const config = seatRunConfig(deps);
   if (config.mode === 'off') {
     observe('skipped-off', { seat });
     return { seat, status: 'skipped-off' };
@@ -1418,7 +1427,7 @@ export async function runSeatLoopOnce(seat: string, deps: SeatDeps = {}): Promis
   }
   if (seat === 'OP' && !seatQuestions(stateRoot, 'OP').some((question) =>
     !hasSeatAnswer(stateRoot, question)
-    && !handledKeys(ledger, config.mode !== 'on' || (config.questions ?? 'shadow') !== 'on', stateRoot).has(`seat-question::${question.id}`))) {
+    && !handledKeys(ledger, config.mode !== 'on' || config.questions !== 'on', stateRoot).has(`seat-question::${question.id}`))) {
     const append = deps.append ?? defaultAppend;
     const candidates = opCandidates(deps, now);
     const assigned = candidates.filter((candidate): candidate is Extract<OpCandidate, { kind: 'unassigned-cell' }> => candidate.kind === 'unassigned-cell' && candidate.verdict === 'assign');
@@ -1476,7 +1485,7 @@ export async function runSeatLoopOnce(seat: string, deps: SeatDeps = {}): Promis
   const inputs = await gatherSeatInputs(seat, deps, ledger);
   inputs.requests = inputs.requests.filter((candidate) => !failedDecisions.has(itemKey(candidate)));
   inputs.checklist = inputs.checklist.filter((candidate) => !failedDecisions.has(itemKey(candidate)));
-  const questionsMode = config.mode === 'on' ? config.questions ?? 'shadow' : 'shadow';
+  const questionsMode = config.mode === 'on' && config.questions === 'on' ? 'on' : 'shadow';
   const questionHandled = handledKeys(ledger, questionsMode !== 'on', stateRoot);
   const pendingQuestion = inputs.requests.find((candidate) => candidate.source === 'seat-question'
     && eligibleItem(candidate, ledger, questionHandled, questionsMode !== 'on')

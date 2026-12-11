@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMissionOutStore, registerMissionOutCommand, runMissionOutWorker } from './mission-out.js';
 import { RelayAdmission } from '../llm/brain-relay/admission.js';
-import { RELAY_OFF } from '../llm/brain-relay/policy.js';
+import { RELAY_OFF, liveRelayPolicy, type RelayPolicy } from '../llm/brain-relay/policy.js';
 import { makeBrainRelayHandler, type RelayAuditRow } from '../llm/brain-relay/server.js';
 import { makeMissionShipper } from '../llm/brain-relay/mission-shipping.js';
 import { loadShipToHqPolicy } from '../worker/capsule-ship-to-hq.js';
-import { prepareHqRelayMission, relayMissionWorkerEnv, runRelayMissionShell } from './hq-relay-mission.js';
+import { classifyEnvelope } from '../kit/fleet-conductor/index.js';
+import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
+import { prepareHqRelayMission, relayFailoverOrder, relayMissionWorkerEnv, runRelayMissionShell } from './hq-relay-mission.js';
 
 test('spot mission CLI accepts the HQ relay hand with no local agent CLI', async () => {
   const program = new Command();
@@ -17,7 +19,17 @@ test('spot mission CLI accepts the HQ relay hand with no local agent CLI', async
   registerMissionOutCommand(program, { write: text => { output += text; }, error: text => { output += text; } });
   const previous = process.exitCode;
   try {
-    await program.parseAsync(['mission', 'run', '--agent', 'acp-hq-relay', '--prompt', 'edit', '--out', 'result', '--dry-run', '--json'], { from: 'user' });
+    // the launch door (principles-lint core-edge-proof @launch) refuses a goal without a complete contract — the bare «edit» prompt
+    // this test sent since the door landed failed on main too; the prompt now carries one (proofs = this file)
+    const ref = 'src/agent-mission/hq-relay-mission.sim.test.ts';
+    const proof = { kind: 'test', ref, command: `bun test ${ref}`, status: 'exists' };
+    const contract = { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+      core: [{ id: 'C1', claim: 'the relay hand resolves with no local agent CLI', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'no local agent CLI on the spot', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'dry-run of eln mission run --agent acp-hq-relay', proof: { kind: 'synthetic', ref: `bun test ${ref}`, command: `bun test ${ref}`, status: 'exists' } }],
+      proof_budget: { scenes_max: 1, seeds: 1 } };
+    const prompt = `edit\n\n## CONTRACT\n\n\`\`\`yaml\n${JSON.stringify(contract, null, 1)}\n\`\`\`\n`;
+    await program.parseAsync(['mission', 'run', '--agent', 'acp-hq-relay', '--prompt', prompt, '--out', 'result', '--dry-run', '--json'], { from: 'user' });
     expect(JSON.parse(output)).toMatchObject({ agent: 'acp-hq-relay', resolved: true });
   } finally {
     process.exitCode = previous ?? 0;
@@ -90,6 +102,116 @@ test('a login-less spot edits and commits locally, then HQ receives the exact br
     expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'completed' });
     expect(s.store.replies(s.record.missionId).at(-1)).toMatchObject({ done: true });
     expect(readFileSync(s.record.targetOutputPath, 'utf8')).toContain('https://github.example/owner/repo/pull/17');
+  } finally { s.dispose(); }
+});
+
+// RELAY-MISSION-BACKEND-FAILOVER (12-11 relay audit: agy 25/25 first turns answered with no tool call → «no tool ran on this host»)
+function relayScript(s: ReturnType<typeof spot>, script: (backend: string, turn: number) => object, relayPolicy?: RelayPolicy) {
+  const seen: string[] = [];
+  const turnsBy: Record<string, number> = {};
+  let shipped = false;
+  const fetchRelay = (async (input, init) => {
+    if (String(input).endsWith('/close')) return Response.json({ parkedEnded: 0 });
+    const request = JSON.parse(String(init?.body));
+    if (String(input).endsWith('/ship-mission')) {
+      shipped = true;
+      return Response.json({ head: request.expectedHead, url: 'https://github.example/owner/repo/pull/18' });
+    }
+    seen.push(request.backend);
+    const turn = turnsBy[request.backend] = (turnsBy[request.backend] ?? 0) + 1;
+    return new Response([JSON.stringify({ admitted: { ref: `${request.backend}:sim` } }), JSON.stringify({ event: script(request.backend, turn) }), JSON.stringify({ done: true })].join('\n'),
+      { headers: { 'content-type': 'application/x-ndjson' } });
+  }) as typeof fetch;
+  const run = () => runMissionOutWorker(s.root, s.record.missionId, undefined, {
+    relay: { env: s.env, slotsDir: join(s.root, 'slots'), ...(relayPolicy ? { relayPolicy } : {}), relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: fetchRelay } },
+  });
+  return { seen, run, shipped: () => shipped };
+}
+const editTool = { type: 'tool_call', id: 'tool', name: 'RunShell', args: { command: 'printf "hello spot\n" > greeting.txt && git add greeting.txt && git -c user.email=t@spot.invalid -c user.name=Sim commit -qm edit' } };
+
+test('a backend that ran no tool on this host hands the mission to the next relay backend, which ships it', async () => {
+  const s = spot();
+  // hq:claude pins claude first; claude answers turn 1 with text only (the 12-11 agy pattern) → the next enabled backend runs it
+  const r = relayScript(s, (backend, turn) => backend === 'claude' ? { type: 'text', delta: 'I will start by reading the repo.' }
+    : turn === 1 ? editTool : { type: 'text', delta: 'Edited and verified greeting.txt.' });
+  try {
+    await r.run();
+    expect(r.seen[0]).toBe('claude');
+    expect(r.seen.filter(b => b !== 'claude').length).toBe(2);
+    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'completed' });
+    expect(r.shipped()).toBe(true);
+    expect(readFileSync(s.record.targetOutputPath, 'utf8')).toContain('https://github.example/owner/repo/pull/18');
+  } finally { s.dispose(); }
+});
+
+test('a backend that already ran a tool here is never restarted under another brain', async () => {
+  const s = spot();
+  // claude edits the checkout then stops answering with tools until the turn bound — the work is its own, no failover
+  const r = relayScript(s, (backend, turn) => backend !== 'claude' ? { type: 'text', delta: 'should never run' }
+    : turn === 1 ? editTool : { type: 'tool_call', id: `t${turn}`, name: 'RunShell', args: { command: 'true' } });
+  try {
+    await r.run();
+    expect(new Set(r.seen)).toEqual(new Set(['claude']));
+    expect(r.seen).toHaveLength(200);
+    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('max turns') });
+    expect(r.shipped()).toBe(false);
+  } finally { s.dispose(); }
+}, 60_000);
+
+test('every backend answering with no tool fails with the first-class reason and names the backends tried', async () => {
+  const s = spot();
+  const r = relayScript(s, () => ({ type: 'text', delta: 'no tools today' }));
+  try {
+    await r.run();
+    expect(r.seen.length).toBe(3);   // mission-hq-relay.yaml backend_attempts
+    expect(new Set(r.seen).size).toBe(3);
+    const err = String((s.store.read(s.record.missionId) as { error?: string }).error);
+    expect(err).toContain('no tool ran on this host');
+    expect(err).toMatch(/backends tried: claude → \w+ → \w+\)$/);
+  } finally { s.dispose(); }
+});
+
+test('r1: failover takes the relay order AFTER the pinned backend (wrapping) · a later max-turns failure is the reason, not the earlier no-tool', async () => {
+  const s = spot();
+  const order = liveRelayPolicy().policy.order.filter(id => liveRelayPolicy().policy.backends[id]?.enabled);
+  const pin = order[1]!;   // a middle pin: the next one is order[2], never order[0]
+  s.env.ELANOUS_LLM_MODEL = `hq:${pin}`;
+  // pin answers with no tool · the next one edits then never stops calling tools (max turns)
+  const r = relayScript(s, (backend, turn) => backend === pin ? { type: 'text', delta: 'plan only' }
+    : turn === 1 ? editTool : { type: 'tool_call', id: `t${turn}`, name: 'RunShell', args: { command: 'true' } });
+  try {
+    await r.run();
+    expect([...new Set(r.seen)]).toEqual([pin, order[2]!]);
+    const err = String((s.store.read(s.record.missionId) as { error?: string }).error);
+    expect(err).toContain('max turns');
+    expect(err).not.toContain('no tool ran on this host');
+    expect(classifyEnvelope(`Error: agent exited with code 1: ${err.replace(/^Error: agent exited with code 1: /, '')}`, loadFleetConductorPolicy()).cls).toBe('relay-max-turns');
+  } finally { s.dispose(); }
+}, 60_000);
+
+test('r2: failover order — middle pin continues after its place and wraps · disabled backends skipped · pin outside the order · bound', () => {
+  const on = { enabled: true }, off = { enabled: false };
+  const relay = { order: ['a', 'b', 'c', 'd'], backends: { a: on, b: on, c: off, d: on } };
+  expect(relayFailoverOrder(relay, 'b', 3)).toEqual(['b', 'd', 'a']);      // c disabled · wraps to a
+  expect(relayFailoverOrder(relay, 'd', 3)).toEqual(['d', 'a', 'b']);      // last pin wraps to the front
+  expect(relayFailoverOrder(relay, 'a', 2)).toEqual(['a', 'b']);           // bound
+  expect(relayFailoverOrder(relay, 'c', 3)).toEqual(['c', 'd', 'a']);      // a pinned disabled backend still goes first (the env asked for it)
+  expect(relayFailoverOrder(relay, 'z', 3)).toEqual(['z', 'a', 'b']);      // pin outside the order → the enabled order
+  expect(relayFailoverOrder(relay, 'b', 1)).toEqual(['b']);
+});
+
+test('r3: a real worker with a middle pin and a disabled next backend skips it and wraps (policy b · c off → d → a)', async () => {
+  const s = spot();
+  const live = liveRelayPolicy().policy;
+  const b = (id: string, enabled: boolean) => ({ ...Object.values(live.backends)[0]!, id, enabled });
+  const relayPolicy = { ...live, order: ['a', 'b', 'c', 'd'], backends: { a: b('a', true), b: b('b', true), c: b('c', false), d: b('d', true) } };
+  s.env.ELANOUS_LLM_MODEL = 'hq:b';
+  // every backend answers with no tool → the worker walks b → d → a (backend_attempts 3) and never asks the disabled c
+  const r = relayScript(s, () => ({ type: 'text', delta: 'plan only' }), relayPolicy);
+  try {
+    await r.run();
+    expect(r.seen).toEqual(['b', 'd', 'a']);
+    expect(String((s.store.read(s.record.missionId) as { error?: string }).error)).toContain('(backends tried: b → d → a)');
   } finally { s.dispose(); }
 });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TEST-UNIVERSE-GUARD-MAIL-LEAK": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "The alert threshold writes one alert to the isolated inbox with zero installed eln calls."
+    }
+  }
+}

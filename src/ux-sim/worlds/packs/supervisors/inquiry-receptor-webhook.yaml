@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: INQUIRY-RECEPTOR-WEBHOOK, module: src/ux-sim/sim-world/supervisors/inquiry-receptor-webhook.ts }

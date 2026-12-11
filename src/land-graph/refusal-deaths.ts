@@ -29,6 +29,12 @@ function extractLandRefusalDeathsCore(
 ): { deaths: LandRefusalDeath[]; lastRefusal: Map<number, string> } {
   const landedAtByPr = new Map<number, number>();
   const healedHeads = new Set<string>();
+  const healedAtByHead = new Map<string, number>();
+  const recordHealedAt = (key: string, at: string | undefined): void => {
+    // Legacy callers may omit time; preserve their existing head-only semantics.
+    const time = at === undefined ? Infinity : Date.parse(at);
+    if (!Number.isNaN(time) && time > (healedAtByHead.get(key) ?? -Infinity)) healedAtByHead.set(key, time);
+  };
   const autoMergedKeys = new Set<string>();
   for (const r of rows) {
     if (r.synthetic || r.mode !== 'live') continue;
@@ -37,6 +43,7 @@ function extractLandRefusalDeathsCore(
       if (Number.isFinite(t) && t > (landedAtByPr.get(r.pr) ?? -Infinity)) landedAtByPr.set(r.pr, t);
     } else if (r.event === 'smart-merge' && r.result === 'auto-merged') {
       healedHeads.add(`${r.pr}:${r.head}`);
+      recordHealedAt(`${r.pr}:${r.head}`, r.at);
     } else if (r.event === 'refused' && r.autoMerge && r.cls) {
       autoMergedKeys.add(`${r.pr}:${r.head}:${r.cls}`);
     }
@@ -44,6 +51,7 @@ function extractLandRefusalDeathsCore(
   for (const rr of repairRows) {
     if (!rr.synthetic && REPAIR_HEALED_RESULTS.has(rr.result)) {
       healedHeads.add(`${rr.pr}:${rr.head}`);
+      recordHealedAt(`${rr.pr}:${rr.head}`, rr.at);
     }
   }
   const deaths: LandRefusalDeath[] = [];
@@ -63,11 +71,13 @@ function extractLandRefusalDeathsCore(
     if (cls === 'pregate-red' && isLauncherInfraFailure(r.why)) continue;
     if (r.autoMerge) continue;
     if (r.event === 'decision' && cls && (r.why ?? '').startsWith('gate refused this head: ') && autoMergedKeys.has(`${r.pr}:${r.head}:${cls}`)) continue;
-    if (cls) lastRefusal.set(r.pr, cls);
     const atMs = Date.parse(r.at);
+    const healedPregate = cls === 'pregate-red' && isHealablePregateMergeMain(r.why)
+      && Number.isFinite(atMs) && ((landedAtByPr.get(r.pr) ?? -Infinity) >= atMs || (healedAtByHead.get(`${r.pr}:${r.head}`) ?? -Infinity) >= atMs);
+    if (cls && !healedPregate) lastRefusal.set(r.pr, cls);
     if (!Number.isFinite(atMs) || atMs < sinceMs) continue;
     const healableConflict = !!cls && (HEALABLE_LAND_CONFLICTS.has(cls) || (cls === 'pregate-red' && isHealablePregateMergeMain(r.why)));
-    if (healableConflict && ((landedAtByPr.get(r.pr) ?? -Infinity) >= atMs || healedHeads.has(`${r.pr}:${r.head}`))) continue;
+    if (cls === 'pregate-red' ? healedPregate : healableConflict && ((landedAtByPr.get(r.pr) ?? -Infinity) >= atMs || healedHeads.has(`${r.pr}:${r.head}`))) continue;
     const id = `land:${r.pr}:${String(r.head).slice(0, 12)}:${cls ?? '?'}`;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -80,6 +90,7 @@ export interface RepairOutcomeSummary {
   readonly pr: number;
   readonly head: string;
   readonly result: string;
+  readonly at?: string;
   readonly synthetic?: boolean;
 }
 

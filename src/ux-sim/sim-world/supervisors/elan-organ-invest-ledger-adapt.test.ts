@@ -14,6 +14,8 @@ test('ELAN-ORGAN-INVEST-LEDGER-ADAPT-1 records the origin/main YAML boundary thr
   tempDirs.push(configDir);
   const obs = await probeInvestLedgerAdapt(configDir);
 
+  expect(obs.inputFailures.readError).toContain('EISDIR');
+  expect(obs.inputFailures.emptyErrors).not.toEqual([]);
   expect(obs.declaredOrganLoaded).toBe(true);
   expect(obs.declaredCliExitCode).toBe(0);
   expect(obs.outOfCondition.unknownOrganRefused).toBe(true);

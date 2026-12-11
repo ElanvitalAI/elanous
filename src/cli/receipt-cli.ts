@@ -1,5 +1,11 @@
 // RECEIPT-LEDGER-ONE — `eln receipt put`: the one door that writes a receipt row (pregate · review · …) into the receipt ledger
 // (<state>/land-graph/receipts.jsonl · graphs/policies/receipt-ledger.yaml). Prints the row id, so a GREEN report names its row.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { gitAt } from '../git-fs/smart-run.js';
+import { listPregateReceiptDirs, readPregateReceipt } from '../kit/receipt/index.js';
+import { greenPregateSteps, loadReceiptDeltaPolicy, planPregateDelta, type PregateDeltaLink } from './receipt-delta.js';
 import type { Command } from 'commander';
 import { CliUserError } from './cli-user-error.js';
 import { writeStdoutJson } from './stdout-json.js';
@@ -41,6 +47,33 @@ export async function runReceiptPutPregate(opts: { lane: string; json?: boolean 
   if (opts.json) await writeStdoutJson(`${JSON.stringify({ lane: opts.lane, note })}\n`);
   else (deps.print ?? console.log)(note);
   return 0;
+}
+
+// Select a retained GREEN of this PR. A saturated chain needs a fresh full
+// receipt so future heads can inherit again.
+export function selectPregateDelta(repo: string, seatState: string, pr: number, head: string): PregateDeltaLink | null {
+  const git = gitAt(repo);
+  const main = git(['rev-parse', '--verify', 'refs/remotes/origin/main^{commit}']);
+  const measuredMain = main.stdout.trim();
+  if (main.status !== 0 || git(['merge-base', '--is-ancestor', measuredMain, head]).status !== 0) return null;
+  const limits = loadReceiptDeltaPolicy();
+  const candidates: PregateDeltaLink[] = [];
+  for (const dir of listPregateReceiptDirs(pr, 'PREGATE-GREEN', seatState)) {
+    try {
+      const bytes = readFileSync(join(dir, 'receipt.json'));
+      const parent = JSON.parse(bytes.toString());
+      const summary = JSON.parse(readFileSync(join(dir, 'SUMMARY.json'), 'utf8'));
+      const parentDigest = createHash('sha256').update(bytes).digest('hex');
+      if (summary.receiptSha256 !== parentDigest || parent.pr !== pr || parent.failure ||
+          parent.status !== 'LIGHT_PASS_NOT_FULL_GATE' || parent.measuredMain !== measuredMain) continue;
+      const verified = readPregateReceipt(dir, { expectedPr: pr }, bytes.toString());
+      if (!verified || (verified.deltaDepth ?? 0) >= limits.max_depth ||
+          !greenPregateSteps(parent.steps, parent.delta === undefined)) continue;
+      const plan = planPregateDelta(repo, parent.head, head, limits);
+      if (plan) candidates.push({ ...plan, parentLane: basename(dir), parentDigest, measuredMain });
+    } catch { /* An unreadable parent is ineligible. */ }
+  }
+  return candidates.sort((a, b) => a.files.length - b.files.length)[0] ?? null;
 }
 
 export function registerReceiptCommands(program: Command): void {

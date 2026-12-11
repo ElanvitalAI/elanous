@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-ORDER-HAND-TUI-FALSE-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "OP-ORDER-HAND-TUI-FALSE-STALE: working hand TUIs are never an HQ load cause (stall evidence only) · the ssh door (sshd-session → bun) is its own cause · an open cell, cooldown or decline holds the reissue — the 12-11 world sends 0 orders."
+    }
+  }
+}

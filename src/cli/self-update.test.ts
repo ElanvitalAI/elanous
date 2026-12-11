@@ -1524,7 +1524,7 @@ describe('self-update — relay (T5 · 2026-09-24)', () => {
 });
 
 import { debug } from '../debug/log.js';
-import { formatUpdateNotice } from './self-update.js';
+import { formatUpdateNotice, proveDevOverRelease, DEV_OVER_RELEASE_ENV } from './self-update.js';
 describe('self-update --dev and --rollback (temp install root only)', () => {
   const sha12 = sha.slice(0, 12);
   function devRoot() {
@@ -1609,6 +1609,44 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       expect(lstatSync(join(root, 'versions', `0.2.16-dev.0-${sha12}`, 'node_modules', 'elanous', 'bin', 'elanous.mjs')).isFile()).toBe(true);
       const record = JSON.parse(readFileSync(join(root, 'install.json'), 'utf8')) as { channel?: string; previous?: string; versionDir?: string; commit?: string };
       expect(record).toMatchObject({ channel: 'dev', previous: 'versions/0.2.15-aaaaaaaaaaaa', versionDir: `versions/0.2.16-dev.0-${sha12}`, commit: sha12 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // SELF-UPDATE-DEV-OVER-RELEASE (mbpo 12-06): release 0.2.16 installed, dev 0.2.16-dev.0 past it → the installer gets the proof env.
+  const releaseRoot = (commit: string) => {
+    const root = devRoot();
+    writeFileSync(join(root, 'install.json'), JSON.stringify({ version: '0.2.16', versionDir: 'versions/0.2.15-aaaaaaaaaaaa', source: 'https://example.invalid/elanous.tgz', channel: 'official', commit }));
+    return root;
+  };
+  const withEnvCapture = (deps: SelfUpdateDeps, envs: Array<Record<string, string> | undefined>, gitAnswers: (args: string[]) => { status: number; stdout: string } | undefined): SelfUpdateDeps => ({
+    ...deps,
+    run: (cmd, args, cwd, options) => { if (cmd === 'bash') envs.push(options?.env); return deps.run!(cmd, args, cwd, options); },
+    git: (cwd, args) => gitAnswers(args) ? { ...gitAnswers(args)!, stderr: '' } : deps.git!(cwd, args),
+  });
+
+  test('a dev build whose commit descends from the installed release gets the proof env (no --allow-downgrade needed)', async () => {
+    const releaseCommit = 'b'.repeat(40);
+    const root = releaseRoot(releaseCommit);
+    const envs: Array<Record<string, string> | undefined> = [];
+    try {
+      const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, withEnvCapture(devDeps(root), envs, (args) =>
+        args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === releaseCommit && args[3] === 'HEAD' ? { status: 0, stdout: '' } : undefined));
+      expect(result.exitCode, result.reason).toBe(0);
+      expect(envs).toEqual([{ [DEV_OVER_RELEASE_ENV]: '0.2.16' }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a dev build NOT past the installed release gets no proof env — the installer refusal stands', async () => {
+    const root = releaseRoot('c'.repeat(40));
+    const envs: Array<Record<string, string> | undefined> = [];
+    try {
+      await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, withEnvCapture(devDeps(root), envs, (args) => {
+        if (args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[3] === 'HEAD') return { status: 1, stdout: '' };
+        if (args[0] === 'rev-parse' && args.includes('refs/tags/v0.2.16^{commit}')) return { status: 0, stdout: `${'d'.repeat(40)}\n` };
+        if (args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === 'HEAD') return { status: 0, stdout: '' }; // HEAD before the release
+        return undefined;
+      }));
+      expect(envs).toEqual([undefined]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -1906,4 +1944,40 @@ test('판올림 알림 — 재시작이면 «새로고침» 두 줄 · 판이 �
   expect(t).toContain('새로고침');
   expect(formatUpdateNotice({ installedVersion: 'x', restarted: false, decision: null })).toContain('재시작 안 함');
   expect(formatUpdateNotice({ installedVersion: null, restarted: false, decision: null })).toBeNull();
+});
+
+describe('proveDevOverRelease — SELF-UPDATE-DEV-OVER-RELEASE', () => {
+  const release = { version: '0.4.6', commit: 'a'.repeat(40) };
+  const git = (answers: Record<string, { status: number; stdout?: string }>) => (args: string[]) => {
+    const hit = answers[args.join(' ')];
+    return { status: hit?.status ?? 1, stdout: hit?.stdout ?? '' };
+  };
+  test('installed commit is an ancestor of HEAD → ok (installed-commit)', () => {
+    expect(proveDevOverRelease(release, '0.4.6-dev.0', git({ [`merge-base --is-ancestor ${'a'.repeat(40)} HEAD`]: { status: 0 } })))
+      .toEqual({ ok: true, releaseVersion: '0.4.6', via: 'installed-commit' });
+  });
+  test('public release commit absent, tag v0.4.6 present and HEAD past it → ok (release-tag)', () => {
+    const tag = 't'.repeat(40);
+    expect(proveDevOverRelease(release, '0.4.6-dev.0', git({
+      'rev-parse --verify --quiet refs/tags/v0.4.6^{commit}': { status: 0, stdout: `${tag}\n` },
+      [`merge-base HEAD ${tag}`]: { status: 0, stdout: 'b'.repeat(40) },
+    }))).toEqual({ ok: true, releaseVersion: '0.4.6', via: 'release-tag' });
+  });
+  test('HEAD before the release tag → refused (a real step back)', () => {
+    const tag = 't'.repeat(40);
+    const proof = proveDevOverRelease(release, '0.4.6-dev.0', git({
+      'rev-parse --verify --quiet refs/tags/v0.4.6^{commit}': { status: 0, stdout: tag },
+      [`merge-base --is-ancestor HEAD ${tag}`]: { status: 0 },
+      [`merge-base HEAD ${tag}`]: { status: 0, stdout: 'x' },
+    }));
+    expect(proof.ok).toBe(false);
+  });
+  test('another line, a release over a release, an installed dev build, or no proof → refused', () => {
+    const always = () => ({ status: 0, stdout: 'x' });
+    expect(proveDevOverRelease(release, '0.4.5-dev.0', always).ok).toBe(false);
+    expect(proveDevOverRelease(release, '0.4.7', always).ok).toBe(false);
+    expect(proveDevOverRelease({ version: '0.4.6-dev.0', commit: 'a'.repeat(40) }, '0.4.6-dev.1', always).ok).toBe(false);
+    expect(proveDevOverRelease(release, '0.4.6-dev.0', () => ({ status: 1, stdout: '' })).ok).toBe(false);
+    expect(proveDevOverRelease(null, '0.4.6-dev.0', always).ok).toBe(false);
+  });
 });

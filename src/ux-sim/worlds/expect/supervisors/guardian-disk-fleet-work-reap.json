@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-DISK-FLEET-WORK-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-10 GUARDIAN-DISK-FLEET-WORK-REAP",
+      "reason": "Pressure reaps only completed fleet-work capsules, preserves batch provenance, and releases a disk hold above the floor."
+    }
+  }
+}

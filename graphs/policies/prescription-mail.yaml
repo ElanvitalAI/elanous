@@ -1,0 +1,33 @@
+# PRESCRIPTION-TO-OWNER-KPI ②③ (0.4.12 P0 · 주인 OP) — a prescription mail is an obligation with a deadline, and a multi-owner ask
+# reaches every owner. Reader: src/kit/mail-door/prescription-mail.ts (one parser · numbers only here).
+#
+# S: 12-11 (seat-state/OP/COORDINATOR-ELAN-RCA-1211.md S2) — all 115 of OP's mails were stored needsAck false: #354811 (OP → DSP,
+#    kind coord, «02:30 기한» in the prose) became info, consumed on delivery, never answered. #357665 «→ DSP·GUARDIAN» and #358025
+#    «→ TRAIN-MANAGER·GATE-DESK·BRD» went to COS, which acked them — no owner's box ever held them, nobody noticed the silence.
+# C: the post gate gives a request a reply duty only when the sender typed a deadline; coord is a passive kind; COS has no door
+#    that spreads a mail to the owners it names, and no row tells OP «this ask has no answer past its deadline».
+# A: ① request_duty — the gate (src/msg/post-gate.ts) gives a request/coord from these senders a reply duty (needsAck · intent
+#    request) and a deadline when none was given · an explicit --no-needs-reply still wins. ② overdue — the COS tick
+#    (mail-queue.observe) writes ONE «미회신» row per such mail to `notify` once its deadline passed with no reply and no terminal
+#    receipt. ③ fanout — a mail to a fan-out actor whose first line addresses owners («→ A·B·C:» · every name a liaison-map actor ·
+#    or refs owner:<ADDR>) becomes one row per owner (from the original sender · refs fanout-by:<actor> ⊕ msg:<id>) and the
+#    original gets one reply listing them.
+version: 1
+
+request_duty:
+  senders: [OP]                 # whose asks always carry a reply duty (the prescription writer)
+  kinds: [request, coord]       # canonical post kinds (src/msg/post-discipline.ts) that are asks when these senders write them
+  default_deadline_min: 60      # Source: RCA #354811 — OP's own prescriptions named «1 h» (01:3x → 02:30); a sender's --deadline wins
+
+overdue:
+  watch_senders: [OP]           # asks from these senders are watched (fan-out rows keep the original sender, so they are too)
+  notify: OP                    # who gets the «미회신» row (the prescription writer reads its own silence)
+  lookback_h: 24                # Source: steward-mail agent.yaml kpi_window_h — an ask older than a day is the KPI's, not a row
+  rows_per_tick_max: 10         # Source: steward-mail agent.yaml op_inbound_from_cos_per_hour_max 6 ⊕ headroom — one tick never floods OP
+
+fanout:
+  actors: [COS]                 # the doors that spread a multi-owner ask (liaison-map: COS = «주인 직배송 · 처방 이행 추적»)
+  owner_ref: 'owner:'           # structured: refs owner:<ADDR> (one per owner) — read first
+  arrow: '→'                    # the addressing header: first line «… → A·B·C: …» (every name must be a liaison-map actor)
+  separators: ['·', ',', '/', '&', ' ']
+  default_deadline_min: 60      # Source: request_duty.default_deadline_min — a fanned row without the original's deadline gets the same hour

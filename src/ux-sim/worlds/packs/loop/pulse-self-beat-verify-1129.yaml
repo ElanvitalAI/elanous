@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: PULSE-SELF-BEAT-VERIFY-1129
+    module: src/ux-sim/sim-world/loop/pulse-self-beat-verify-1129.ts

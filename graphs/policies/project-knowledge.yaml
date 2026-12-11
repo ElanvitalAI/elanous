@@ -12,6 +12,8 @@ project_knowledge:
   min_vector_similarity: 0.25
   # Size limits — one file, and the injected knowledge block per turn.
   max_file_bytes: 20971520
+  # A project file the desktop chat shows raw (GET /v1/project-files/raw · picture · PDF · HTML) — larger = 413.
+  max_chat_raw_bytes: 33554432
   max_context_chars: 9000
   # Instructions written in the desktop Project panel.
   max_instructions_chars: 20000

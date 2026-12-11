@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/STOP-DOOR-CROSS-PROCESS": {
+      "expect": "green",
+      "greenSince": "2026-12-11 STALL-DOOR-CROSS-PROCESS-2",
+      "reason": "Cross-process worker stop request via defaultStopDoors() queues a pending remote stop row with refused=not-owner and reason=pending, the owning process acks and stops w1 with a stopped ledger row, and injected ledger read/write failures fail open and converge to stopped across seeds 1-5 on legacy and graph engines."
+    }
+  }
+}

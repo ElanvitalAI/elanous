@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAVY-OFFLOAD-SHIM-HARDEN": {
+      "expect": "green",
+      "greenSince": "HEAVY-OFFLOAD-SHIM-HARDEN",
+      "reason": "Interactive invocations and broken rules fall through to the real tool."
+    }
+  }
+}

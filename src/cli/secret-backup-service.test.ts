@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, fsyncSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, fsyncSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -10,6 +10,131 @@ import { MAX_BACKUP_WIRE_BYTES } from '../nexus/members/cloud-backup-e2e.js';
 import { createDevProxyRuntimeRef } from '../nexus/api/admin-dev-proxy.js';
 import { routeRequest, type NexusHttpServerOpts } from '../nexus/api/http-server.js';
 import { pushSecretBackup, restoreSecretBackup, statusSecretBackup } from './secret-backup-service.js';
+import * as backupService from './secret-backup-service.js';
+const { drillSecretBackup } = backupService;
+import { createHash } from 'node:crypto';
+import { simCli } from '../ux-sim/in-process-cli.js';
+import { DecisionLedger } from '../decisions/decision-ledger.js';
+import * as generation from '../secret/sync/generation.js';
+const { requestSecretCloudScope } = generation;
+
+test('new organization cloud scope raises one owner card through the isolated CLI', async () => {
+  expect(typeof requestSecretCloudScope).toBe('function');
+  const dir = mkdtempSync(join(tmpdir(), 'secret-cloud-scope-'));
+  try {
+    const run = (names: string[]) => simCli(['--test', dir, '--config-dir', dir, 'secret', 'backup', 'request-org-scope',
+      '--bucket', 'synthetic-bucket', '--names', ...names],
+    { mode: 'spawn', stateRoot: dir, configRoot: dir, allowPaths: [['secret', 'backup', 'request-org-scope']] });
+    const first = await run(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY']);
+    const second = await run(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
+    expect(first.exitCode).toBe(0);
+    expect(second.exitCode).toBe(0);
+    expect(first.stdout).toContain('cloud-scope\topen');
+    const cards = new DecisionLedger({ stateDir: dir }).list({ status: 'all' });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.category).toBe('secret');
+    const policy = Bun.YAML.parse(readFileSync(new URL('../../graphs/policies/secret-ssot.yaml', import.meta.url), 'utf8')) as { ssot: { project: string } };
+    expect(cards[0]?.scqa.s).toContain(`project ${policy.ssot.project}`);
+    expect(cards[0]?.scqa.s).toContain('ANTHROPIC_API_KEY, OPENAI_API_KEY');
+    expect(() => requestSecretCloudScope(dir, 'synthetic-bucket', ['INVALID\nNAME'])).toThrow('BACKUP_CLOUD_SCOPE_INVALID');
+    expect(() => requestSecretCloudScope(dir, 'synthetic-bucket', ['OPENAI_API_KEY', 'OPENAI_API_KEY'])).toThrow('BACKUP_CLOUD_SCOPE_INVALID');
+    const another = requestSecretCloudScope(dir, 'synthetic-bucket', ['OPENAI_API_KEY']);
+    expect(another.id).not.toBe(cards[0]?.id);
+    expect(new DecisionLedger({ stateDir: dir }).list({ status: 'all' })).toHaveLength(2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 70000);
+
+test('backup drill command verifies the encrypted remote in an isolated CLI universe', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secret-backup-drill-cli-'));
+  let envelope: Record<string, unknown> | undefined;
+  let unavailable = false;
+  const server = Bun.serve({ hostname: 'localhost', port: 0, async fetch(request) {
+    if (unavailable) return Response.json({ error: 'unavailable' }, { status: 503 });
+    if (request.method === 'POST') {
+      envelope = await request.json() as Record<string, unknown>;
+      return Response.json({ id: envelope.id, generation: envelope.generation, sha256: envelope.sha256 });
+    }
+    return envelope ? Response.json({ backup: envelope }) : Response.json({ error: 'not-found' }, { status: 404 });
+  } });
+  try {
+    const sessionFile = join(dir, 'session');
+    const identityFile = join(dir, 'identity');
+    const digestFile = join(dir, 'digest');
+    const ledgerFile = join(dir, 'drill.jsonl');
+    writeFileSync(sessionFile, 'synthetic-session', { mode: 0o600 });
+    const options = { baseUrl: `http://localhost:${server.port}`, sessionFile, identityFile };
+    await pushSecretBackup(options, { listSecrets: async () => ['OPENAI_API_KEY'], getSecret: async () => 'synthetic-value' });
+    const digest = createHash('sha256').update(JSON.stringify({ version: 1, entries: { OPENAI_API_KEY: 'synthetic-value' } })).digest('hex');
+    writeFileSync(digestFile, digest, { mode: 0o600 });
+    const result = await simCli(['--test', dir, '--config-dir', dir, 'secret', 'backup', 'drill', '--url', options.baseUrl,
+      '--session-file', sessionFile, '--identity-file', identityFile, '--digest-file', digestFile, '--ledger-file', ledgerFile],
+    { mode: 'spawn', stateRoot: dir, configRoot: dir, allowPaths: [['secret', 'backup', 'drill']] });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('drill\tok\tgeneration=1');
+    expect(result.stdout + result.stderr).not.toContain('synthetic-value');
+    const ledger = readFileSync(ledgerFile, 'utf8');
+    expect(JSON.parse(ledger).action).toBe('drill');
+    unavailable = true;
+    const offline = await simCli(['--test', dir, '--config-dir', dir, 'secret', 'backup', 'drill', '--url', options.baseUrl,
+      '--session-file', sessionFile, '--identity-file', identityFile, '--digest-file', digestFile, '--ledger-file', ledgerFile],
+    { mode: 'spawn', stateRoot: dir, configRoot: dir, allowPaths: [['secret', 'backup', 'drill']] });
+    expect(offline.exitCode).toBe(1);
+    expect(offline.stderr).toContain('reason=BACKUP_REMOTE_UNAVAILABLE:503:unavailable');
+    expect(offline.stderr).toContain('retry=keep-identity-and-retry');
+    expect(offline.stdout + offline.stderr).not.toContain('synthetic-value');
+    expect(readFileSync(ledgerFile, 'utf8')).toBe(ledger);
+  } finally { server.stop(true); rmSync(dir, { recursive: true, force: true }); }
+}, 70000);
+
+test('restore drill verifies recovered data and records a value-free ledger row', async () => {
+  expect(typeof drillSecretBackup).toBe('function');
+  const dir = mkdtempSync(join(tmpdir(), 'secret-backup-drill-'));
+  try {
+    const sessionFile = join(dir, 'session');
+    const identityFile = join(dir, 'identity');
+    const ledgerFile = join(dir, 'drill.jsonl');
+    writeFileSync(sessionFile, 'synthetic-session', { mode: 0o600 });
+    let envelope: Record<string, unknown> | undefined;
+    const fakeFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        envelope = JSON.parse(String(init.body));
+        return Response.json({ id: envelope!.id, generation: envelope!.generation, sha256: envelope!.sha256 });
+      }
+      return envelope ? Response.json({ backup: envelope }) : Response.json({ error: 'not-found' }, { status: 404 });
+    }) as typeof fetch;
+    const options = { baseUrl: 'https://api.example.test', sessionFile, identityFile };
+    const deps = { fetch: fakeFetch, listSecrets: async () => ['OPENAI_API_KEY'], getSecret: async () => 'synthetic-value',
+      now: () => new Date('2026-12-11T00:00:00.000Z') };
+    await pushSecretBackup(options, deps);
+    const expectedDigest = createHash('sha256').update(JSON.stringify({ version: 1, entries: { OPENAI_API_KEY: 'synthetic-value' } })).digest('hex');
+    expect(await drillSecretBackup({ ...options, ledgerFile, expectedDigest }, deps)).toEqual({ status: 'ok', generation: 1 });
+    const ledger = readFileSync(ledgerFile, 'utf8');
+    expect(JSON.parse(ledger)).toEqual({ action: 'drill', at: '2026-12-11T00:00:00.000Z', status: 'ok', generation: 1 });
+    expect(ledger).not.toContain('synthetic-value');
+    await expect(drillSecretBackup({ ...options, ledgerFile, expectedDigest: '0'.repeat(64) }, deps))
+      .rejects.toThrow('BACKUP_DRILL_MISMATCH');
+    await expect(drillSecretBackup({ ...options, ledgerFile, expectedDigest }, {
+      ...deps, fetch: (async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ error: 'unavailable' }, { status: 503 })) as typeof fetch,
+    })).rejects.toThrow('BACKUP_REMOTE_UNAVAILABLE:503:unavailable');
+    expect(readFileSync(ledgerFile, 'utf8')).toBe(ledger);
+    await expect(drillSecretBackup({ ...options, ledgerFile, expectedDigest }, {
+      ...deps, fetch: (async (_input: RequestInfo | URL, _init?: RequestInit) => { throw new TypeError('network unavailable'); }) as unknown as typeof fetch,
+    })).rejects.toThrow('BACKUP_REMOTE_UNAVAILABLE');
+    expect(readFileSync(ledgerFile, 'utf8')).toBe(ledger);
+    const originalEnvelope = envelope!;
+    envelope = { ...originalEnvelope, ciphertext: 'invalid' };
+    await expect(drillSecretBackup({ ...options, ledgerFile, expectedDigest }, deps)).rejects.toThrow();
+    expect(readFileSync(ledgerFile, 'utf8')).toBe(ledger);
+    envelope = originalEnvelope;
+    const linkedLedger = join(dir, 'linked-ledger');
+    symlinkSync(sessionFile, linkedLedger);
+    await expect(drillSecretBackup({ ...options, ledgerFile: linkedLedger, expectedDigest }, deps)).rejects.toThrow();
+    expect(readFileSync(sessionFile, 'utf8')).toBe('synthetic-session');
+    chmodSync(ledgerFile, 0o644);
+    await expect(drillSecretBackup({ ...options, ledgerFile, expectedDigest }, deps)).rejects.toThrow('BACKUP_PRIVATE_FILE_REQUIRED');
+    expect(readFileSync(ledgerFile, 'utf8')).toBe(ledger);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('member route and secret backup CLI service keep values client-side and enforce member ownership and rollback', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'secret-backup-cli-'));
@@ -91,6 +216,13 @@ test('member route and secret backup CLI service keep values client-side and enf
       const row = db.query('SELECT owner,envelope FROM member_backup WHERE id=?').get(first.id) as { owner: string; envelope: string };
       expect(row.owner).toBe(alice.profile.id);
       expect(row.envelope).not.toContain('SYNTHETIC-STATIC-KEY');
+      const identity = JSON.parse(readFileSync(identityFile, 'utf8')) as { recoverySecretKey: string; senderSecretKey: string };
+      expect(row.envelope).not.toContain(identity.recoverySecretKey);
+      expect(row.envelope).not.toContain(identity.senderSecretKey);
+      expect(Object.keys(JSON.parse(row.envelope)).sort()).toEqual([
+        'ciphertext', 'dataKind', 'generation', 'id', 'nonce', 'recoveryPublicKey', 'sealedKey',
+        'senderPublicKey', 'senderSignature', 'sha256', 'version',
+      ]);
       priorEnvelope = row.envelope;
     } finally { db.close(); }
     const otherMember = await throughNexus(new Request(`https://api.example.test/v1/members/secret-backups/${first.id}`,
@@ -351,4 +483,26 @@ test('cross-process push waits until restore imports the authenticated generatio
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('backup recipient keys allow approved devices and exclude a revoked device on the next generation', async () => {
+  const { createBackupRecoveryKeyPair, createBackupSenderKeyPair, encryptMemberBackup, decryptMemberBackup } = await import('../nexus/members/cloud-backup-e2e.js');
+  const recovery = await createBackupRecoveryKeyPair();
+  const first = await createBackupRecoveryKeyPair();
+  const second = await createBackupRecoveryKeyPair();
+  const sender = await createBackupSenderKeyPair();
+  const payload = new TextEncoder().encode('synthetic device backup');
+  await expect(encryptMemberBackup(payload, recovery.publicKey, sender, { recipients: [first.publicKey, first.publicKey] })).rejects.toThrow('BACKUP_INVALID');
+  await expect(encryptMemberBackup(payload, recovery.publicKey, sender, { recipients: [recovery.publicKey] })).rejects.toThrow('BACKUP_INVALID');
+  const initial = await encryptMemberBackup(payload, recovery.publicKey, sender, { recipients: [first.publicKey, second.publicKey] });
+  const expected = { id: initial.id, minGeneration: 1, trustedSenderPublicKey: sender.publicKey };
+  expect(await decryptMemberBackup(initial, first, expected)).toEqual(payload);
+  expect(await decryptMemberBackup(initial, second, expected)).toEqual(payload);
+  await expect(decryptMemberBackup(initial, { publicKey: first.publicKey, secretKey: second.secretKey }, expected)).rejects.toThrow('BACKUP_RECOVERY_DENIED');
+  const tampered = { ...initial, recipients: initial.recipients?.slice(1) };
+  await expect(decryptMemberBackup(tampered, second, expected)).rejects.toThrow('BACKUP_RECOVERY_DENIED');
+  const rotated = await encryptMemberBackup(payload, recovery.publicKey, sender, { id: initial.id, generation: 2, recipients: [second.publicKey] });
+  expect(await decryptMemberBackup(rotated, second, expected)).toEqual(payload);
+  expect(await decryptMemberBackup(rotated, recovery, expected)).toEqual(payload);
+  await expect(decryptMemberBackup(rotated, first, expected)).rejects.toThrow('BACKUP_RECOVERY_DENIED');
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LATEST-REFRESH-TIMEOUT-UNREADABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Two fetch timeouts leave a four-minute-old successful snapshot readable at train intake and record one warning."
+    }
+  }
+}

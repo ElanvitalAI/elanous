@@ -249,6 +249,14 @@ export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'fil
   return null;
 }
 
+/** A clear verdict with explicit zero counts and an edge-only proof can clear without scene settlement. */
+function proofAdvisory(r: ReviewRecord, policy: ReviewHoldPolicy): boolean {
+  const verdict = r.verdict.toLowerCase();
+  return r.settled !== true && r.must === 0 && r.security === 0
+    && policy.clearVerdicts.includes(verdict) && !policy.failVerdicts.includes(verdict)
+    && r.proof?.invalidFindings !== true && r.proof?.findings?.every(f => f.class === 'edge') === true;
+}
+
 /** Pure admission decision (order: held → waiver → FAIL → not required → clear → wait). LAND-SMART-RECEIPT-PATCHID: «this head»
  *  means every head with the same PR-own diff identity (`carries`) — a waiver, a FAIL and a clear all carry across a main merge,
  *  symmetrically; only a real own-diff change starts the head over. */
@@ -279,7 +287,8 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
     && (r.security === 0 || postLandSecurityFail(r));
   // SEC4-REVIEW-PATH-ONLY: a classified PASS/WARN with 0 security-4 findings clears when the policy says so (core proof → FU).
   // Only a counted 0 clears — an unknown count (no securityFindings on the row) blocks, fail closed like nonSecurityFail.
-  const proofClear = (r: ReviewRecord) => !!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && r.security === 0;
+  const proofClear = (r: ReviewRecord) => proofAdvisory(r, policy)
+    || (!!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && r.security === 0);
   const isFail = (r: ReviewRecord) => r.proof ? r.settled !== true && !proofClear(r) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
   const mine = f.reviews.filter(r => r.head === f.head || (!r.proof && ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same));
   const fails = mine.filter(isFail);
@@ -396,7 +405,7 @@ export function createReviewIndex(configRoot: string, accept: Accept,
           if (previous >= 0) list.splice(previous, 1);
         }
         list.push({ head: m.head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at: String(row.at ?? ''),
-          ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), must, ...(proof.findings ? { proof } : {}) });
+          ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), ...(!proof.findings || Array.isArray(m.must) ? { must } : {}), ...(proof.findings ? { proof } : {}) });
         byPr.set(m.pr, list);
       }
     }
@@ -688,7 +697,8 @@ export function receiptSourceFp(dirs: readonly string[]): string {
 /** A short fingerprint of everything the admission reads besides the receipt (incremental decide cache key). */
 export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers'>, policy: ReviewHoldPolicy): string {
   return `rh:${JSON.stringify([heldMark(f, policy),
-    f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null]),
+    f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null,
+      ...(r.proof ? [proofAdvisory(r, policy)] : [])]),
     f.waivers.map(w => [w.head, w.by, w.via, w.at])])}`;
 }
 

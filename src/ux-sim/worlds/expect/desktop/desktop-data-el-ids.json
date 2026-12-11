@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-DATA-EL-IDS": {
+      "expect": "green",
+      "reason": "Desktop region and component IDs are checked through the production design lint and board save path.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

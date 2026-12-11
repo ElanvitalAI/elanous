@@ -56,13 +56,13 @@ test('launchKey: only the dedupe params count · a missing one throws', () => {
   expect(() => launchKey(k, { cell: 'C-1' })).toThrow('param build is required');
 });
 
-test('e4-evidence lands only on a registry host; sim-scene may use any room host', () => {
+test('e4-evidence requires a registry host; sim-scene may use any capable room host', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
   const store = fileDeskStore(dir, () => 0);
   submit(store, kinds, { kind: 'e4-evidence', by: 'JUDGE-BUTLER', params: { cell: 'C-1', build: 'abc', version: '0.4.3' } }, 0);
   submit(store, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER', params: { world: 'w', scene: 's', pr: '1', head: 'h' } }, 0);
   const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7,
-    room: () => [{ host: 'vm1', free: 1 }, { host: 'vm3', free: 1 }], registryHosts: () => new Set(['vm3']) });
+    room: () => [{ host: 'vm1', free: 1, tags: ['capability:userns'] }, { host: 'vm3', free: 1, tags: ['capability:userns'] }], registryHosts: () => new Set(['vm3']) });
   expect(r.launched.map((l) => `${l.kind}@${l.host}`).sort()).toEqual(['e4-evidence@vm3', 'sim-scene@vm1']);
 });
 
@@ -83,7 +83,7 @@ test('GATE-DESK-LAUNCH-ZERO: an empty host registry with room 9 launches nothing
   const store = fileDeskStore(dir, () => 0);
   submit(store, kinds, { kind: 'pregate-light', by: 'TC', params: { pr: '1', head: 'a'.repeat(40) } }, 0);
   submit(store, kinds, { kind: 'e4-evidence', by: 'JUDGE-BUTLER', params: { cell: 'C-1', build: 'abc', version: '0.4.3' } }, 0);
-  const deps = { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7, room: () => [{ host: 'mbp', free: 2 }, { host: 'aws2', free: 5 }] };
+  const deps = { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7, room: () => [{ host: 'mbp', free: 2, tags: ['capability:userns'] }, { host: 'aws2', free: 5, tags: ['capability:userns'] }] };
   const r = dispatchOnce(store, kinds, { ...deps, registryHosts: () => new Set<string>() });
   expect(r.launched).toEqual([]);
   expect(r.room).toEqual({ pregate: 7, 'test-run': 7 });

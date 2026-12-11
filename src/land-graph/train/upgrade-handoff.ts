@@ -3,6 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import type { UpgradePending } from '../../kit/serve-upgrade-watch/index.js';
+import type { QueueLine } from './queue.js';
 
 export interface TrainReservations {
   files: string[];
@@ -26,7 +27,9 @@ type FromWorker =
   | { kind: 'prepare'; upgrade: UpgradePending; versionDir: string }
   | { kind: 'retiring'; transfer: Transfer }
   | { kind: 'started' }
-  | { kind: 'cancel' };
+  | { kind: 'cancel' }
+  | { kind: 'scan-start'; back: readonly QueueLine[]; repairing: readonly number[] }
+  | { kind: 'scan-end' };
 
 const emptyReservations = (): TrainReservations => ({ files: [], prs: [] });
 
@@ -60,9 +63,15 @@ export async function superviseTrainServe(o: {
   versions: string;
   runningDir: string;
   runningId: string;
+  /** Source-tree entry when there is no installed version to supervise. */
+  directEntry?: string;
+  /** Preserve the old direct-serve clean exit when supervision was not previously enabled. */
+  preserveCleanExit?: boolean;
   args: string[];
   startupTimeoutMs: number;
   handoffTimeoutMs: number;
+  stallSec?: number;
+  requeueStalled?: (lines: readonly QueueLine[]) => void;
   ledger: (row: Record<string, unknown>) => void;
 }): Promise<number> {
   const unlock = tryAdvisoryFileLock(o.lock);
@@ -89,11 +98,13 @@ export async function superviseTrainServe(o: {
   process.once('SIGINT', stop);
 
   const start = (versionDir: string, identity: string, upgrade?: UpgradePending) => {
-    const entry = join(o.versions, versionDir, 'node_modules/elanous/src/land-graph/train/upgrade-worker.ts');
+    const entry = !upgrade && o.directEntry ? o.directEntry : join(o.versions, versionDir, 'node_modules/elanous/src/land-graph/train/upgrade-worker.ts');
     const child = spawn(process.execPath, [entry, ...o.args], {
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     warming = child;
+    let scanTimer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut: Extract<FromWorker, { kind: 'scan-start' }> | undefined;
     const fail = (error: string) => o.ledger({ event: 'train.upgrade-error', to: identity, error });
 
     timer = setTimeout(() => {
@@ -104,7 +115,24 @@ export async function superviseTrainServe(o: {
     child.on('message', (value: unknown) => {
       if (stopping) return;
       const message = value as FromWorker;
-      if (message.kind === 'ready' && child === warming) {
+      if (message.kind === 'scan-start' && child === active && o.stallSec && o.requeueStalled) {
+        clearTimeout(scanTimer);
+        const expire = () => {
+          if (stopping || active !== child || !child.kill('SIGSTOP')) return;
+          try {
+            o.requeueStalled!(message.back);
+            timedOut = message;
+            child.kill('SIGKILL');
+          } catch (error) {
+            o.ledger({ event: 'train.serve-stall-requeue-error', stage: 'intake', prs: message.back.map(b => b.pr), error: String(error) });
+            child.kill('SIGCONT');
+            scanTimer = setTimeout(expire, o.stallSec! * 1000);
+          }
+        };
+        scanTimer = setTimeout(expire, o.stallSec * 1000);
+      } else if (message.kind === 'scan-end' && child === active && !timedOut) {
+        clearTimeout(scanTimer);
+      } else if (message.kind === 'ready' && child === warming) {
         if (message.identity !== identity) {
           fail('successor booted a different install');
           child.kill('SIGTERM');
@@ -145,6 +173,13 @@ export async function superviseTrainServe(o: {
       }
     });
     child.once('close', (code) => {
+      clearTimeout(scanTimer);
+      if (timedOut && active === child) {
+        o.ledger({ event: 'train.serve-stall', stage: 'intake', quietSec: o.stallSec, stallSec: o.stallSec,
+          requeued: timedOut.back.map(b => b.pr), repairing: timedOut.repairing,
+          next: { owner: 'TRAIN-MANAGER', action: 'exit 75 → launchd restart · inspect the stalled GREEN sweep' } });
+        code = 75;
+      }
       if (warming === child) {
         if (!stopping) fail(`successor exited before activation (code ${code ?? 'signal'})`);
         clearTimeout(timer);
@@ -159,7 +194,7 @@ export async function superviseTrainServe(o: {
       }
       if (active === child) {
         active = undefined;
-        exitCode = code || 1;
+        exitCode = code === 0 && o.preserveCleanExit ? 0 : code || 1;
         // A successor only starts after an explicit release of the baton.
         warming?.kill('SIGTERM');
       }
@@ -276,6 +311,12 @@ export function trainWorker(o: {
       firstCompose = true;
       const { from, to, releasedAt } = transfer;
       o.ledger({ event: 'train.upgrade-first-compose', from, to, releasedAt, elapsedSec: Math.max(0, Date.now() - releasedAt) / 1000 });
+    },
+    scanStart(back: readonly QueueLine[], repairing: readonly number[]) {
+      send({ kind: 'scan-start', back, repairing });
+    },
+    scanEnd() {
+      send({ kind: 'scan-end' });
     },
     intake() {
       if (!transfer || firstIntake) return;

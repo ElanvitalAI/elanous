@@ -39,27 +39,85 @@ export interface Mandate {
   };
 }
 /** HQ overload (cell OP-CEO-TICK-OVERLOAD-DOOR): load alone never promotes the standby — the tick ranks the observed load causes and
- *  orders each cause's owner door. measure cpu = cores of matching processes · worktrees = worktree dirs per seat. */
-export interface HqCause { readonly measure: 'cpu' | 'worktrees'; readonly match?: string; readonly min: number; readonly owner: string; readonly order: string }
+ *  orders each cause's owner door. measure cpu = cores of matching processes (with `ancestor`: only processes under an ancestor whose
+ *  command matches it — e.g. the remote hands' ssh door) · worktrees = worktree dirs per seat · tui-evidence = cores of hand TUI
+ *  sessions with stall evidence only (stalled screen · turn over and silent ≥ stall_min · a second session of the same seat) — a TUI that
+ *  is alive and working is never a cause, whatever its CPU (OP-ORDER-HAND-TUI-FALSE-STALE · 12-11 #361631…#362421). */
+export interface HqCause {
+  readonly measure: 'cpu' | 'worktrees' | 'tui-evidence'; readonly match?: string; readonly ancestor?: string; readonly min: number; readonly owner: string; readonly order: string;
+  /** the cell that already owns this cause — open (not green) = the order is held (no reissue while the owner works it) */
+  readonly cell?: string;
+  /** tui-evidence: pane kinds that are hand TUIs · minutes after a turn without output that count as a stall */
+  readonly kinds?: readonly string[]; readonly stall_min?: number;
+}
 export interface HqOverloadPolicy {
   readonly load_per_cpu: number; readonly top: number;
   readonly worktrees: { readonly seats: string; readonly sub: string };
   readonly no_cause: { readonly owner: string; readonly order: string };
   readonly causes: Readonly<Record<string, HqCause>>;
+  /** reissue guard: the same cause to the same owner within cooldown_min is not sent again · a threaded reply matching decline_match
+   *  («정리 안 함 · 근거») holds that cause for decline_hold_min */
+  readonly reissue?: { readonly cooldown_min: number; readonly decline_hold_min: number; readonly decline_match: string };
 }
-/** one observed load cause (value in the cause's measure unit · subject = the seat owning the worktrees) */
-export interface HqCauseSample { readonly cause: string; readonly value: number; readonly subject?: string }
-export interface HqOrder { readonly cause: string; readonly owner: string; readonly value: number; readonly order: string; readonly argv: readonly string[] }
+/** one observed load cause (value in the cause's measure unit · subject = the seat owning the worktrees / the TUI sessions with evidence · count = processes) */
+export interface HqCauseSample { readonly cause: string; readonly value: number; readonly subject?: string; readonly count?: number }
+/** held = why this order was not sent (open-cell:<id> · cooldown · declined) · msgId = the posted order's id (read back for declines) ·
+ *  failed = the door's rc when the post failed (a failed post neither starts a cooldown nor counts as a repeat — the next tick retries) */
+export interface HqOrder { readonly cause: string; readonly owner: string; readonly value: number; readonly order: string; readonly argv: readonly string[]; readonly held?: string; msgId?: number; failed?: string }
+/** one process (ps) — pid/ppid let a cause look at the ancestry */
+export interface HqProc { readonly pcpu: number; readonly cmd: string; readonly pid?: number; readonly ppid?: number }
+/** one hand TUI session on this host (els ls --local: title/seat · pid · stalled · status · last output) */
+export interface HqTui { readonly seat: string; readonly pid: number; readonly kind: string; readonly stalled: boolean; readonly working: boolean; readonly idleMin: number | null }
 
-/** pure: processes (ps pcpu ⊕ command) and per-seat worktree counts → cause samples. A process counts for the first cause (policy order)
- *  whose `match` hits its command; worktrees report the seat with the most. */
-export function groupLoadCauses(p: HqOverloadPolicy, procs: readonly { readonly pcpu: number; readonly cmd: string }[], worktrees: readonly { readonly seat: string; readonly count: number }[]): HqCauseSample[] {
-  const cpu = Object.entries(p.causes).filter(([, c]) => c.measure === 'cpu' && c.match).map(([id, c]) => ({ id, re: new RegExp(c.match!, 'u'), cores: 0 }));
-  for (const pr of procs) { const hit = cpu.find(c => c.re.test(pr.cmd)); if (hit) hit.cores += pr.pcpu / 100; } // not-policy: ps percent → cores
-  const out: HqCauseSample[] = cpu.map(c => ({ cause: c.id, value: Math.round(c.cores * 10) / 10 }));
+/** pure: the TUI sessions with stall evidence (stalled · turn over and silent ≥ stallMin · a second session of one seat — the extra ones,
+ *  keeping the working / most recently active one). A session alive and working has no evidence. */
+export function tuiEvidence(tuis: readonly HqTui[], kinds: readonly string[], stallMin: number): { tui: HqTui; why: 'stalled' | 'silent' | 'duplicate' }[] {
+  // a session in a running turn is never a cause here, not even with a stalled busy screen (the els stall alert owns that one and
+  // mails the pane's owner) — this cause is only «the turn is over and the session sits silent» or «a second session of one seat»
+  const mine = tuis.filter(t => kinds.includes(t.kind) && !t.working);
+  const out = new Map<number, { tui: HqTui; why: 'stalled' | 'silent' | 'duplicate' }>();
+  for (const t of mine) {
+    if (t.stalled) out.set(t.pid, { tui: t, why: 'stalled' });
+    else if (!t.working && t.idleMin !== null && t.idleMin >= stallMin) out.set(t.pid, { tui: t, why: 'silent' });
+  }
+  const bySeat = new Map<string, HqTui[]>();
+  for (const t of tuis.filter(x => kinds.includes(x.kind))) bySeat.set(t.seat, [...(bySeat.get(t.seat) ?? []), t]);
+  for (const group of bySeat.values()) {
+    if (group.length < 2) continue;
+    const keep = [...group].sort((a, b) => Number(b.working) - Number(a.working) || (a.idleMin ?? Infinity) - (b.idleMin ?? Infinity))[0]!;
+    for (const t of group) if (t !== keep && !t.working && !out.has(t.pid)) out.set(t.pid, { tui: t, why: 'duplicate' }); // a working session is never the extra one
+  }
+  return [...out.values()];
+}
+
+/** pure: processes (ps pcpu ⊕ command ⊕ pid/ppid), per-seat worktree counts and hand TUI sessions → cause samples. A process counts for
+ *  the first cpu cause (policy order) whose `match` hits its command (and whose `ancestor`, if any, is above it); worktrees report the
+ *  seat with the most; tui-evidence counts only the sessions with stall evidence (their processes never count for a cpu cause). */
+export function groupLoadCauses(p: HqOverloadPolicy, procs: readonly HqProc[], worktrees: readonly { readonly seat: string; readonly count: number }[], tuis: readonly HqTui[] = []): HqCauseSample[] {
+  const byPid = new Map<number, HqProc>();
+  for (const pr of procs) if (pr.pid !== undefined) byPid.set(pr.pid, pr);
+  const under = (pr: HqProc, re: RegExp): boolean => {
+    let cur = pr.ppid; // not-policy: ancestry walk bound (a ps snapshot can carry a cycle)
+    for (let hop = 0; hop < 16 && cur !== undefined && cur > 1; hop++) { const a = byPid.get(cur); if (!a) return false; if (re.test(a.cmd)) return true; cur = a.ppid; }
+    return false;
+  };
+  const tuiPids = new Set(tuis.map(t => t.pid));
+  const cpu = Object.entries(p.causes).filter(([, c]) => c.measure === 'cpu' && c.match)
+    .map(([id, c]) => ({ id, re: new RegExp(c.match!, 'u'), anc: c.ancestor ? new RegExp(c.ancestor, 'u') : null, cores: 0, count: 0 }));
+  for (const pr of procs) {
+    if (pr.pid !== undefined && tuiPids.has(pr.pid)) continue;
+    const hit = cpu.find(c => c.re.test(pr.cmd) && (!c.anc || under(pr, c.anc)));
+    if (hit) { hit.cores += pr.pcpu / 100; hit.count++; } // not-policy: ps percent → cores
+  }
+  const out: HqCauseSample[] = cpu.map(c => ({ cause: c.id, value: Math.round(c.cores * 10) / 10, ...(c.anc ? { count: c.count } : {}) }));
   const wt = Object.entries(p.causes).find(([, c]) => c.measure === 'worktrees');
   const most = [...worktrees].sort((a, b) => b.count - a.count)[0];
   if (wt && most) out.push({ cause: wt[0], value: most.count, subject: most.seat });
+  for (const [id, c] of Object.entries(p.causes).filter(([, c]) => c.measure === 'tui-evidence')) {
+    const ev = tuiEvidence(tuis, c.kinds ?? [], c.stall_min ?? 0);
+    const cores = ev.reduce((n, e) => n + (byPid.get(e.tui.pid)?.pcpu ?? 0) / 100, 0); // not-policy: ps percent → cores
+    out.push({ cause: id, value: Math.round(cores * 10) / 10, count: ev.length, ...(ev.length ? { subject: ev.map(e => `${e.tui.seat}(${e.tui.pid} ${e.why})`).join(', ') } : {}) });
+  }
   return out;
 }
 
@@ -87,7 +145,13 @@ export interface CeoFacts {
     readonly harmful: { readonly act: string; readonly kpi: string } | null; readonly ledgerSplit: string | null;
   };
   /** unresponsive/rebooting = the only facts that earn a standby promotion · causes = observed load causes (overload only) */
-  readonly hq: { readonly loadPerCpu: number | null; readonly rebooting: boolean; readonly unresponsive?: boolean; readonly causes?: readonly HqCauseSample[] };
+  readonly hq: {
+    readonly loadPerCpu: number | null; readonly rebooting: boolean; readonly unresponsive?: boolean; readonly causes?: readonly HqCauseSample[];
+    /** the causes' cells (hq_overload.causes.*.cell) that are still open — such a cause's order is held */
+    readonly openCells?: readonly string[];
+    /** threaded replies to earlier orders that declined with a reason (decline_match) — the cause is held for decline_hold_min */
+    readonly declines?: readonly { readonly cause: string; readonly atMs: number }[];
+  };
   readonly elans: readonly { readonly address: string; readonly tickAgeMin: number | null; readonly freshMin: number }[];
   readonly kpis: readonly { readonly name: string; readonly stage: string; readonly value: number | null; readonly target: number }[];
   /** org sensor candidates (op.pattern rows) */
@@ -168,7 +232,15 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   // ── cognize ──
   const top = dev[0] ?? null;
   let repeats = 0;
-  if (top) for (let k = i.prev.length - 1; k >= 0; k--) { const h = i.prev[k]!.heal; if (h?.key === top.key) repeats++; else break; }
+  // a tick whose orders were all held (open cell · cooldown · declined) acted on nothing — it is not a repeat, so a hold never climbs the
+  // ladder to a new owner that the cooldown would not cover (review r1 · OP-ORDER-HAND-TUI-FALSE-STALE)
+  if (top) for (let k = i.prev.length - 1; k >= 0; k--) {
+    const h = i.prev[k]!.heal;
+    if (h?.key !== top.key) break;
+    // the repeat is the ladder order's (the first one) — held or failed, it reached nobody, so the retry stays with the same owner
+    if (h.orders && h.orders.length && (h.orders[0]!.held || h.orders[0]!.failed)) continue;
+    repeats++;
+  }
   const l4 = top && repeats > 0 ? { symptom: top.key, repeats } : null;
   const l6 = l4 ? `${top!.symptom} survived ${repeats} order(s) to ${i.prev.at(-1)?.heal?.owner ?? '?'} — the owner itself is the problem (structure), the order climbs the ladder` : null;
 
@@ -189,16 +261,27 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     const reviveArgv = (m.revival.revive_ladder ?? [m.revival.revive_door])[Math.min(repeats, (m.revival.revive_ladder?.length ?? 1) - 1)]!;
     const revive = top.symptom === 'elans-down' && owner === 'OP'
       ? rollDown.map(address => ({ address, argv: fill(reviveArgv, { agent: m.revival.agents[address] ?? address.toLowerCase(), trigger: m.revival.triggers?.[address] ?? m.revival.agents[address] ?? address.toLowerCase() }) })) : undefined;
+    // reissue guard (OP-ORDER-HAND-TUI-FALSE-STALE): a cause whose cell is open, a cause declined with a reason, or the same cause to the
+    // same owner inside the cooldown is held — recorded on the row, never sent (the owner already has it)
+    const rg = m.hq_overload.reissue;
+    const holdReason = (cause: string, owner: string, cellId: string | undefined): string | undefined => {
+      if (cellId && f.hq.openCells?.includes(cellId)) return `open-cell:${cellId}`;
+      if (rg && f.hq.declines?.some(d => d.cause === cause && i.nowMs - d.atMs <= rg.decline_hold_min * 60_000)) return 'declined'; // not-policy: unit conversion
+      if (rg && i.prev.some(r => i.nowMs - Date.parse(r.at) <= rg.cooldown_min * 60_000 && r.heal?.orders?.some(o => o.cause === cause && o.owner === owner && !o.held && !o.failed))) return 'cooldown'; // not-policy: unit conversion
+      return undefined;
+    };
     // HQ overload: one order per ranked cause (the first climbs the ladder on a repeat) · none of them a promotion
     const orders: HqOrder[] | undefined = top.symptom === 'hq-overload'
       ? (hqCauses.length ? hqCauses : [null]).map((c, n) => {
         const pc = c ? m.hq_overload.causes[c.cause]! : null;
         const o = n === 0 ? owner : pc!.owner.replace('{subject}', c!.subject ?? '?');
-        const text = pc ? pc.order.replaceAll('{subject}', c!.subject ?? '?').replaceAll('{value}', String(c!.value)) : m.hq_overload.no_cause.order;
-        return { cause: c?.cause ?? 'unobserved', owner: o, value: c?.value ?? 0, order: text,
+        const text = pc ? pc.order.replaceAll('{subject}', c!.subject ?? '?').replaceAll('{value}', String(c!.value)).replaceAll('{count}', String(c!.count ?? 0)).replaceAll('{cell}', pc.cell ?? '') : m.hq_overload.no_cause.order;
+        const causeId = c?.cause ?? 'unobserved';
+        const held = holdReason(causeId, o, pc?.cell);
+        return { cause: causeId, owner: o, value: c?.value ?? 0, order: text, ...(held ? { held } : {}),
           argv: fill(m.doors[door]!, { from: m.from, to: o, due_min: String(m.order_due_min), body: `${text} · ${top.detail}`, title: text, cell, version: i.version }) };
       }) : undefined;
-    heal = { symptom: top.symptom, key: top.key, power: s.power, door: revive ? 'revive' : door, owner, argv: revive ? revive[0]!.argv : orders ? orders[0]!.argv : argv,
+    heal = { symptom: top.symptom, key: top.key, power: s.power, door: revive ? 'revive' : door, owner, argv: revive ? revive[0]!.argv : orders ? (orders.find(o => !o.held) ?? orders[0]!).argv : argv,
       standIn: guardianDown ? [...(s.stand_in ?? [])] : [], ...(revive ? { revive } : {}), ...(orders ? { orders } : {}) };
   }
   return {

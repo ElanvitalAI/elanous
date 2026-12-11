@@ -32,8 +32,15 @@ function writeTick(root: string, value: unknown) {
  *  and the audit read that stale cause as live. A completed tick overwrites the whole file (no `degraded` key). */
 export function stampTick(root: string, now: number) {
   const prev = readTick(root);
-  const reportAt = typeof prev.report_at === 'string' ? prev.report_at : typeof prev.at === 'string' && prev.degraded === undefined ? prev.at : null;
-  writeTick(root, { ...prev, at: new Date(now).toISOString(), stage: 'observe', degraded: 'tick-incomplete', report_at: reportAt });
+  // a completed report has no `stage` (the observe stamp and the mid-tick brain note do) — a «brain-failed» final report is completed too
+  const completed = typeof prev.at === 'string' && prev.stage === undefined;
+  const reportAt = completed ? prev.at as string : typeof prev.report_at === 'string' ? prev.report_at : null;
+  // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ①: a tick in flight (or one that dies before its report) is «unmeasured», never the
+  // previous «clear» — 12-11 03:46·04:20 a reader saw `degraded: tick-incomplete · outcome: clear` for the ~2 min a tick runs and read
+  // «no bottleneck» at lands 10/h. The previous report stays under `previous` for context.
+  const previous = completed ? { outcome: prev.outcome ?? null, cause: prev.cause ?? null } : (prev.previous as unknown) ?? null;
+  writeTick(root, { at: new Date(now).toISOString(), stage: 'observe', degraded: 'tick-incomplete', outcome: 'unmeasured', cause: null,
+    missing: ['tick-incomplete'], previous, report_at: reportAt });
 }
 
 /** The brain verdict rides into the final report: a deterministic fallback after a brain failure is `degraded: brain-failed`. */

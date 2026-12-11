@@ -65,6 +65,12 @@ export function EnterpriseAdminView({
         <p data-testid="admin-storage-bar">
           Shared Bucket Usage: {pct}% ({state.bucketUsedBytes} / {state.bucketQuotaBytes} bytes)
         </p>
+        <p data-testid="admin-credit-usage">
+          Credit usage: {state.creditUsage ? `${state.creditUsage.used} / ${state.creditUsage.limit}` : 'Unavailable'}
+        </p>
+        <p data-testid="admin-pod-usage">
+          Pod usage: {state.podUsage ? `${state.podUsage.used} / ${state.podUsage.limit}` : 'Unavailable'}
+        </p>
       </header>
 
       <section aria-label="Publish Approval Policy">
@@ -72,8 +78,10 @@ export function EnterpriseAdminView({
         <p data-testid="approval-policy-state">
           Require admin approval before enterprise publish: {state.appApprovalRequired ? 'ON' : 'OFF'}
         </p>
+        {state.appApprovalLocked && <p data-testid="approval-policy-locked">Locked policy</p>}
         <button
           type="button"
+          disabled={state.appApprovalLocked}
           data-testid="toggle-approval-policy"
           onClick={() => setState((prev) => toggleAppApprovalSetting(prev))}
         >

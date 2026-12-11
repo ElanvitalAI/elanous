@@ -31,6 +31,7 @@ rights:
     - close
     - crown-draft
     - reopen
+    - unanswered
   never_auto:
     - CEO 원문(crown · 위임 · 사람 · proxy 차선) ack·답
     - 돈·보안·발행·되돌릴 수 없는 결정
@@ -107,6 +108,7 @@ authority:
     - fold
     - close
     - crown-draft
+    - unanswered
   undo:
     answer: reopen
     delegate: reopen
@@ -114,6 +116,7 @@ authority:
     fold: reopen
     close: reopen
     crown-draft: observe-only
+    unanswered: observe-only
   limits:
     - max_per_tick
     - cooldown_min

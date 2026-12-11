@@ -84,6 +84,7 @@ import {
   existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, chmodSync,
   statSync, accessSync, constants as fsConstants,
 } from 'node:fs';
+import { DEFAULT_SEAT_POD_POOL } from './kit/resource-facts/defaults.js';
 import { homedir } from 'node:os';
 import { isAbsolute, join, dirname } from 'node:path';
 import {
@@ -2184,7 +2185,7 @@ function defaultConfig(): UserConfig {
     coo: { linearProject: '외부 행정·큰 일 (COO)' },
     decisions: { linearProjection: { enabled: false }, requireCrossCheck: false,
       crossCheckNeighbor: { OP: 'TC', TC: 'OP', MK: 'OP', UX: 'OP' }, crossCheckWaitMinutes: 120 },
-    loops: { owners: {}, defaultOwner: 'OP', orchestrator: parseOrchestratorLoopConfig(undefined), steward: { mode: 'shadow' }, seat: { mode: 'shadow', questions: 'shadow', seats: ['MK'], podPool: 'pool-msb1@msb1:8' }, persona: { enabled: false } },
+    loops: { owners: {}, defaultOwner: 'OP', orchestrator: parseOrchestratorLoopConfig(undefined), steward: { mode: 'shadow' }, seat: parseSeatLoopsConfig(undefined), persona: { enabled: false } },
     skillRouter: { ...SR_DEFAULTS },
     llm: { ...LLM_DEFAULTS },
     skills: skillsDefaults(),
@@ -2548,15 +2549,13 @@ function parseLoopOwners(input: unknown): { owners: Record<string, EventSeat>; d
 }
 
 function parseSeatLoopsConfig(input: unknown): SeatLoopConfig {
-  const defaults: SeatLoopConfig = { mode: 'shadow', questions: 'shadow', seats: ['MK'], podPool: 'pool-msb1@msb1:8' };
+  // NO-SHADOW-CLEANUP: retired `mode` / `questions` keys in an older config.json are ignored, never an error.
+  const defaults: SeatLoopConfig = { seats: ['MK'], podPool: DEFAULT_SEAT_POD_POOL };
   if (!input || typeof input !== 'object' || Array.isArray(input)) return defaults;
   const seat = (input as Record<string, unknown>).seat;
   if (!seat || typeof seat !== 'object' || Array.isArray(seat)) return defaults;
   const values = seat as Record<string, unknown>;
-  const mode = values.mode;
   return {
-    mode: mode === 'on' || mode === 'shadow' || mode === 'live-safe' || mode === 'off' ? mode : 'shadow',
-    questions: values.questions === 'on' ? 'on' : 'shadow',
     seats: Array.isArray(values.seats) && values.seats.length > 0
       && values.seats.every((value) => typeof value === 'string' && /^(?:MK|OP|TC|UX)$/.test(value))
       ? [...new Set(values.seats as string[])] : ['MK'],

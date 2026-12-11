@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/SUPPLY-CANDIDATE-TIER-WIDEN": {
+      "expect": "green",
+      "greenSince": "2026-12-12 (SUPPLY-CANDIDATE-TIER-WIDEN)",
+      "reason": "Board 255 P2/unset ready cells ⊕ 3 P0/P1 · queue 0 → one DSP tick fills the conductor queue to the supply line from the next priority tier (policy priority_tiers) · P0/P1 still first · a tier is reached only while the line is unmet · an unpinnable tier keeps its own budget and never starves the next · a priority in no tier stays out · OLD (P0/P1 only) = 3 < line."
+    }
+  }
+}

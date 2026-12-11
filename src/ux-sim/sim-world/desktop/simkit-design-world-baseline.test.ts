@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { desktopDesignScenes } from './simkit-design-ab.js';
 import { judgeSimWorldScenario, resolveSimWorldExpectation, SIM_WORLD_RED_VERDICTS } from '../expect.js';
 import { readSimWorldExpectTable } from '../expect-load.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
@@ -27,6 +28,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
 if (process.env.NODE_ENV === 'test' && process.argv[1]?.endsWith('simkit-design-world-baseline.test.ts')) {
   const { expect, test } = await import('bun:test');
+  test('desktop design coverage identifies absent registrations', () => {
+    expect(desktopDesignScenes(['design/DESIGN-PICK-TO-LAYER', 'desktop/DESKTOP-FIRST-SCREEN'], ['design/DESIGN-PICK-TO-LAYER'])).toEqual({
+      status: 'missing', missing: ['desktop/DESKTOP-FIRST-SCREEN'],
+      reason: 'desktop design scenes are not registered', nextAction: 'register the missing scenes',
+    });
+    expect(desktopDesignScenes(['design/DESIGN-PICK-TO-LAYER'], ['design/DESIGN-PICK-TO-LAYER']).status).toBe('covered');
+  });
   for (const engine of ['legacy', 'graph'] as const) {
     test(`desktop reports missing design world entry as failure on ${engine}`, async () => {
       const events: { name: string; payload: unknown }[] = [];

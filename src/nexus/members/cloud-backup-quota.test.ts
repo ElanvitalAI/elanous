@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import { createMemberStore } from './member-store.js';
 import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, createMemberCloudBackupApi,
   decryptMemberBackup, encryptMemberBackup as encryptSignedMemberBackup,
@@ -30,7 +31,8 @@ const wireBytesOf = (input: { plaintext: string; dataKind?: string }) =>
 function world() {
   const dir = mkdtempSync(join(tmpdir(), 'cloud-backup-quota-'));
   const store = createMemberStore({ path: join(dir, 'members.sqlite') });
-  const api = createMemberCloudBackupApi({ dbPath: join(dir, 'backup.sqlite'), memberStore: store,
+  const dbPath = join(dir, 'backup.sqlite');
+  const api = createMemberCloudBackupApi({ dbPath, memberStore: store,
     now: () => new Date('2026-11-14T00:00:00Z') });
   const member = (name: string) => {
     const profile = store.register({ sub: `sub-${name}`, email: `${name}@example.test`, emailVerified: true, name },
@@ -51,7 +53,7 @@ function world() {
   const provision = (plan: string, entitlements: Record<string, unknown>) =>
     store.provisionPlan({ plan, entitlements });
   cleanup.push(() => { api.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
-  return { store, api, alice, bob, call, base, post, provision };
+  return { store, api, alice, bob, call, base, post, provision, dbPath };
 }
 
 async function envelopeOf(payload: string, input: { id?: string; generation?: number; dataKind?: string } = {}) {
@@ -206,4 +208,55 @@ test('missing or misconfigured backup entitlements fail closed', async () => {
   const noPlan = await w.call(w.alice.token, 'GET', w.base);
   expect(noPlan.status).toBe(403);
   expect(await noPlan.json()).toEqual({ error: 'backup-plan-required' });
+});
+
+test('session revoked while encrypted backup body arrives cannot commit', async () => {
+  const w = world();
+  w.provision('free', { ...FREE_SYNC });
+  const { envelope } = await envelopeOf('IN-FLIGHT');
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let reading!: () => void;
+  const started = new Promise<void>(resolve => { reading = resolve; });
+  const body = new ReadableStream<Uint8Array>({
+    start(c) { controller = c; },
+    pull() { reading(); },
+  });
+  const pending = w.api.handle(new Request(`https://fake-storage.example.test${w.base}`, {
+    method: 'POST', headers: { cookie: `__Host-elanous_member_session=${w.alice.token}`,
+      'if-match': '"0"', 'idempotency-key': 'in-flight' }, body,
+  }));
+  await started;
+  expect(w.store.revokeSession?.(w.alice.token, '2026-11-14T00:00:00Z')).toBe(true);
+  controller.enqueue(text(JSON.stringify(envelope)));
+  controller.close();
+  expect((await pending)?.status).toBe(401);
+  const db = new Database(w.dbPath, { readonly: true });
+  try { expect(db.query('SELECT COUNT(*) AS n FROM member_backup').get()).toEqual({ n: 0 }); }
+  finally { db.close(); }
+});
+
+test('encrypted backup export and delete preserve tenant isolation and stored bytes', async () => {
+  const w = world();
+  w.provision('free', { ...FREE_SYNC });
+  const { recovery, envelope } = await envelopeOf('EXPORT-DELETE');
+  expect((await w.post(envelope, 'export-delete')).status).toBe(201);
+  const db = new Database(w.dbPath, { readonly: true });
+  try {
+    const before = db.query('SELECT envelope,deleted FROM member_backup WHERE owner=? AND id=?')
+      .get(w.alice.profile.id, envelope.id) as { envelope: string; deleted: number };
+    expect(JSON.parse(before.envelope)).toEqual(envelope);
+    expect(before.envelope).not.toContain('SYNTHETIC-EXPORT-DELETE');
+    expect(before.envelope).not.toContain(Buffer.from(recovery.secretKey).toString('base64'));
+    expect((await w.call(w.bob.token, 'GET', `${w.base}/${envelope.id}`)).status).toBe(404);
+    expect((await w.call(w.bob.token, 'DELETE', `${w.base}/${envelope.id}`, undefined, { 'if-match': '"1"' })).status).toBe(404);
+    const exported = await w.call(w.alice.token, 'GET', `${w.base}/${envelope.id}`);
+    const payload = (await exported.json() as { backup: EncryptedMemberBackup }).backup;
+    expect(Buffer.from(await decryptMemberBackup(payload, recovery, {
+      id: envelope.id, minGeneration: envelope.generation, trustedSenderPublicKey: sender.publicKey,
+    })).toString()).toBe('SYNTHETIC-EXPORT-DELETE');
+    expect((await w.call(w.alice.token, 'DELETE', `${w.base}/${envelope.id}`, undefined, { 'if-match': '"1"' })).status).toBe(200);
+    expect((await w.call(w.alice.token, 'GET', `${w.base}/${envelope.id}`)).status).toBe(404);
+    expect(db.query('SELECT envelope,deleted FROM member_backup WHERE owner=? AND id=?')
+      .get(w.alice.profile.id, envelope.id)).toEqual({ envelope: '', deleted: 1 });
+  } finally { db.close(); }
 });

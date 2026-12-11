@@ -166,24 +166,153 @@ export interface SupervisorReserve {
   /** SUPERVISOR-RESERVE-DERIVED (OP 12-09 19:0x KST): agent.yaml `authority:` values whose loop agents join the reserve by their
    *  wake.registered_as trigger — membership follows the definition, not a hand list (empty = the listed graphs only). */
   deriveAuthority?: readonly string[];
+  /** SUPERVISOR-RESERVE-RESHAPE (OP 12-11 · 대표 16:5x): the KPI inputs of a derived supervisor — the graphs its `supervises:` names for
+   *  a KPI it declares in its own `kpis:`. `primary` = an input of a `tier: primary` KPI joins the reserve; every other own-KPI input
+   *  goes first in line in the ordinary share (`inputs`). Absent = ticks and the listed graphs only. */
+  deriveKpiInputs?: 'primary';
+  /** SUPERVISOR-RESERVE-RESHAPE: the KPI inputs that are not members (and the members classed out as a batch) — ordinary share,
+   *  ordered right after the reserve in a pass (the 12-11 replay: all 60 inputs in the reserve → supervisor ticks 44–64 %). */
+  inputs?: readonly string[];
+  /** SUPERVISOR-RESERVE-RESHAPE: a member whose run cap (runTimeoutSec — per_graph or its goal deadline) is above this is a batch:
+   *  it runs in the ordinary share under that cap and never holds the reserve (nor sheds for it). Absent = no batch rule. */
+  batchOverSec?: number;
+  /** Why a candidate was kept out (graph → `batch · cap 7200s > 1800s` | `reflex lane`) — read-only, for the roll-up and the scenes. */
+  excluded?: Readonly<Record<string, string>>;
   /** TRIGGER-RESERVE-CARVE (OP 11:0x KST · HQ load 60–70): `carve` (default) = the reserve is cut out of hq_max — total open never
    *  exceeds hq_max, ordinary runs fit in hq_max − slots, reserved graphs take any free slot · `additive` = the #44519 meaning
-   *  (reserve on top of hq_max · total ≤ hq_max + slots). */
-  mode?: 'carve' | 'additive';
+   *  (reserve on top of hq_max · total ≤ hq_max + slots) · `partition` (SUPERVISOR-RESERVE-RESHAPE) = two fixed shares that never
+   *  borrow: reserved first attempts ≤ slots, everything else ≤ hq_max − slots (and the start gate splits the same way) — under
+   *  carve the 29 members took all 12 slots (p90 12 · 12-11 02:54–03:38Z ordinary open mean 1.2) and the ordinary floor was 0. */
+  mode?: 'carve' | 'additive' | 'partition';
 }
 export interface RunTimeoutPolicy {
   defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number; hqMax: number;
   reserve?: SupervisorReserve;
   /** TWO-TIER-CLOCK-REFLEX-THINK: the reflex lane (absent = every trigger is a think run · old packs and sims keep one pool). */
   reflex?: ReflexLane;
+  /** TRIGGER-LAUNCH-CAP: new runs this host may start per minute ⊕ the load shed (absent = unbounded · old packs and sims). */
+  startRate?: StartRatePolicy;
 }
+
+/**
+ * TRIGGER-LAUNCH-CAP (P0 · LAND-REPAIR-44359 · 대표 12-08 21:4x «본부 부하 외부로 추출»): hq_max bounds the runs OPEN at once, not how
+ * many detached `eln loop trigger run-launch` children (a full bun CLI boot each) start — short runs refill their slots every tick.
+ * 12-11 08:59 KST mshq (18 cores · load1 52): 30 distinct trigger children started inside 60 s while ~16 were open. `max` = launch
+ * rows started in the window on this registry (every process that ticks it — full pass · `--only` own-process passes · emit
+ * ticks — counts the same rows, checked inside the claim's write transaction); host load1 ÷ ncpu over `shed.load1_per_core` →
+ * `shed.max`. A refused start is deferred to the next tick without spending its attempt (the hq_max path).
+ */
+export interface StartRatePolicy {
+  /** the window the starts are counted over (policy: start_rate.window_sec) */
+  windowSec: number;
+  max: number;
+  /** Starts of the minute only supervisor-reserve graphs may take (carved inside max — like hq_max's reserve carve): ordinary
+   *  starts, own-process children and emit ticks stop at max − this, so they can never starve a supervisor; total ≤ max. */
+  supervisorMax?: number;
+  /** SUPERVISOR-RESERVE-RESHAPE (set from supervisor_reserve.mode: partition): the reserve's starts stop at supervisorMax too, so the
+   *  reserve-first pass order can no longer take the whole minute (12-10→11: 15,317 «max − supervisor_max reached» ordinary defers). */
+  partition?: boolean;
+  shed?: { load1PerCore: number; max: number };
+}
+
+/** One tick's view of the start rate. `recent()` = launch rows started inside the window now (the shared count). */
+export interface StartRateGate {
+  readonly max: number;
+  readonly shedding: boolean;
+  /** null = room for one more start · a reason = defer (counted). `supervisor` = a reserve graph's first attempt (the carve). */
+  admit(supervisor?: boolean): string | null;
+  /** One start claimed by this tick (summary only — the shared count is the ledger). */
+  take(): void;
+  summary(): { max: number; shedding: boolean; started: number; deferred: number; recent: number; load1: number | null; ncpu: number };
+}
+
+/** Pure: the start gate of one tick from the policy, the host load and the shared recent-start count (load1 null = no shed). */
+export function startRateGate(policy: StartRatePolicy, load: { load1: number | null; ncpu: number }, recent: () => number,
+  recentReserved: () => number = () => 0): StartRateGate {
+  const ncpu = Math.max(1, Math.floor(load.ncpu));
+  const shedding = !!policy.shed && load.load1 !== null && Number.isFinite(load.load1) && load.load1 / ncpu > policy.shed.load1PerCore;
+  const max = shedding ? policy.shed!.max : policy.max;
+  let started = 0; let deferred = 0;
+  return {
+    max, shedding,
+    admit: (supervisor = false) => {
+      const n = recent();
+      const carve = Math.min(policy.supervisorMax ?? 0, max - 1);
+      if (policy.partition && carve) {
+        // two shares of the same minute: the reserve ≤ carve · the rest ≤ max − carve (total ≤ max) — neither can empty the other
+        // each share checks its own count only: reflex-exempt starts sit in n too and must not close the reserve's share
+        const r = recentReserved();
+        const own = supervisor ? r : n - r; const cap = supervisor ? carve : max - carve;
+        if (own < cap) return null;
+        deferred++;
+        const what = supervisor ? `supervisor_max=${carve} (reserve share)` : `max=${max} − supervisor_max ${carve}`;
+        return `run_concurrency.start_rate.${what} reached (${own} started in the window · ${n} in all${shedding ? ` · shed: load1 ${load.load1!.toFixed(1)} on ${ncpu} cores > ${policy.shed!.load1PerCore}/core` : ''})`;
+      }
+      const limit = supervisor ? max : max - carve;
+      if (n < limit) return null;
+      deferred++;
+      const what = supervisor || !carve ? `max=${max}` : `max=${max} − supervisor_max ${carve}`;
+      return `run_concurrency.start_rate.${what} reached (${n} started in the window${shedding ? ` · shed: load1 ${load.load1!.toFixed(1)} on ${ncpu} cores > ${policy.shed!.load1PerCore}/core` : ''})`;
+    },
+    take: () => { started++; },
+    summary: () => ({ max, shedding, started, deferred, recent: recent(), load1: load.load1, ncpu }),
+  };
+}
+
+/** Launch rows started inside the window ending at `nowMs` (the start-rate ledger · index on started_at not needed at this size). */
+export function recentLaunchStarts(db: Database, nowMs: number, windowSec: number): number {
+  ensureLaunchTable(db);
+  const since = new Date(nowMs - windowSec * 1000).toISOString();
+  return (db.query('SELECT COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ?').get(since) as { n: number }).n;
+}
+
+/** SUPERVISOR-RESERVE-RESHAPE: the reserve's share of those starts — first attempts of reserve graphs (a retry is ordinary). */
+export function recentReservedStarts(db: Database, nowMs: number, windowSec: number, reserved: ReadonlySet<string>): number {
+  if (!reserved.size) return 0;
+  ensureLaunchTable(db);
+  const since = new Date(nowMs - windowSec * 1000).toISOString();
+  let n = 0;
+  for (const r of db.query('SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ? AND attempt <= 1 GROUP BY graph_id').all(since) as { graph_id: string; n: number }[]) {
+    if (reserved.has(r.graph_id)) n += r.n;
+  }
+  return n;
+}
+
+function parseStartRate(raw: unknown): StartRatePolicy | undefined {
+  if (raw === undefined) return undefined;
+  const fail = (key: string, what: string): never => { throw new Error(`trigger-registry policy: run_concurrency.start_rate${key ? `.${key}` : ''} must be ${what}`); };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('', 'a map');
+  const r = raw as Record<string, unknown>;
+  const int = (v: unknown, key: string): number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail(key, 'a positive integer');
+  const windowSec = int(r.window_sec, 'window_sec');
+  const max = int(r.max, 'max');
+  const supervisorMax = r.supervisor_max === undefined ? undefined : int(r.supervisor_max, 'supervisor_max');
+  if (supervisorMax !== undefined && supervisorMax >= max) fail('supervisor_max', `< start_rate.max (${max})`);
+  const carve = supervisorMax !== undefined ? { supervisorMax } : {};
+  if (r.shed === undefined) return { windowSec, max, ...carve };
+  if (!r.shed || typeof r.shed !== 'object' || Array.isArray(r.shed)) fail('shed', 'a map');
+  const sh = r.shed as Record<string, unknown>;
+  const perCore = typeof sh.load1_per_core === 'number' && Number.isFinite(sh.load1_per_core) && sh.load1_per_core > 0 ? sh.load1_per_core : fail('shed.load1_per_core', 'a positive number');
+  const shedPerMin = int(sh.max, 'shed.max');
+  if (shedPerMin > max) fail('shed.max', `≤ start_rate.max (${max})`);
+  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin } };
+}
+
 
 /**
  * TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «클록을 2단계로»): the reflex/sense clock's own lane. A `loop.lane: reflex` trigger
  * (deterministic · LLM 0) admits against `max` only — never hq_max, never the supervisor reserve — and its run is capped at
  * `runTimeoutSec` whatever its goal deadline says (a reflex that needs more is a think job).
  */
-export interface ReflexLane { max: number; runTimeoutSec: number }
+export interface ReflexLane {
+  max: number; runTimeoutSec: number;
+  /** GATE-DESK-DISPATCH-STARVED (12-11 · OP P0): true = a reflex launch is not admitted against run_concurrency.start_rate — the lane is
+   *  already bounded by `max` open runs ⊕ `runTimeoutSec`, and in the start-rate's ordinary share (max − supervisor_max) it queued
+   *  behind every supervisor-reserve start of the same pass (12-11 02:56Z→03:40Z: gate-desk 22 windows in a row «start_rate.max=12 −
+   *  supervisor_max 4 reached» · 0 desk passes · test-run queue 40 with 0 running). Its launch row still counts in the shared start
+   *  ledger (honest boot count). Absent = false (counted, the #45212 meaning). */
+  startRateExempt?: boolean;
+}
 
 /** The two clocks' lanes: `reflex` (sense · cheap) or `think` (deliberate · hq_max). */
 export type TriggerLane = 'reflex' | 'think';
@@ -227,6 +356,16 @@ export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>,
     if (holdsReserve(h)) sup++;
   }
   const ordinary = holders.length - sup;
+  if (policy.reserve && policy.reserve.mode === 'partition') {
+    // SUPERVISOR-RESERVE-RESHAPE: two fixed shares, no borrowing — the reserve can no longer empty the ordinary floor (nor the reverse).
+    const keep = Math.min(slots, policy.hqMax - 1);
+    if (wantsReserve) {
+      if (sup < keep) return { ok: true };
+      return { ok: false, why: `run_concurrency.supervisor_reserve ${sup}/${keep} full (partition · live=${live}, pending=${pending})` };
+    }
+    if (ordinary < policy.hqMax - keep) return { ok: true };
+    return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} − supervisor reserve ${keep} reached for ordinary runs (partition · live=${live}, pending=${pending})` };
+  }
   if (policy.reserve && (policy.reserve.mode ?? 'carve') === 'carve') {
     // TRIGGER-RESERVE-CARVE: total ≤ hq_max · ordinary ≤ hq_max − slots (the reserve stays free for its graphs) · a reserved graph
     // takes any free slot (its own or an ordinary one nobody uses).
@@ -258,7 +397,9 @@ function parseReflexLane(raw: unknown): ReflexLane | undefined {
     const v = r[key];
     return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail(key, 'a positive integer');
   };
-  return { max: int('max'), runTimeoutSec: int('run_timeout_sec') };
+  const exempt = r.start_rate_exempt;
+  if (exempt !== undefined && typeof exempt !== 'boolean') fail('start_rate_exempt', 'a boolean');
+  return { max: int('max'), runTimeoutSec: int('run_timeout_sec'), ...(exempt ? { startRateExempt: true } : {}) };
 }
 
 function parseReserve(raw: unknown): SupervisorReserve | undefined {
@@ -270,21 +411,27 @@ function parseReserve(raw: unknown): SupervisorReserve | undefined {
     const v = r[key];
     return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail(key, 'a positive integer');
   };
-  const graphs = r.graphs;
-  if (!Array.isArray(graphs) || !graphs.length || !graphs.every(g => typeof g === 'string' && g.length > 0)) fail('graphs', 'a non-empty list of graph ids');
+  const graphs = r.graphs ?? [];
+  const derive = r.derive_authority ?? [];
+  if (!Array.isArray(derive) || !derive.every(a => typeof a === 'string' && a.length > 0)) fail('derive_authority', 'a list of agent.yaml authority values');
+  // SUPERVISOR-RESERVE-RESHAPE: with a derive rule the hand list holds the exceptions only (it may be empty).
+  if (!Array.isArray(graphs) || (!graphs.length && !(derive as string[]).length) || !graphs.every(g => typeof g === 'string' && g.length > 0)) fail('graphs', 'a list of graph ids (non-empty without derive_authority)');
   const cardTo = r.card_to;
   if (typeof cardTo !== 'string' || !cardTo) fail('card_to', 'an owner address');
   const mode = r.mode ?? 'carve';
-  if (mode !== 'carve' && mode !== 'additive') fail('mode', 'carve | additive');
-  const derive = r.derive_authority ?? [];
-  if (!Array.isArray(derive) || !derive.every(a => typeof a === 'string' && a.length > 0)) fail('derive_authority', 'a list of agent.yaml authority values');
-  return { slots: int('slots'), graphs: graphs as string[], lagMin: int('lag_min'), shedMax: int('shed_max'), cardTo: cardTo as string, mode: mode as 'carve' | 'additive',
-    ...((derive as string[]).length ? { deriveAuthority: derive as string[] } : {}) };
+  if (mode !== 'carve' && mode !== 'additive' && mode !== 'partition') fail('mode', 'carve | additive | partition');
+  const kpiInputs = r.derive_kpi_inputs;
+  if (kpiInputs !== undefined && kpiInputs !== 'primary') fail('derive_kpi_inputs', 'primary');
+  if (kpiInputs && !(derive as string[]).length) fail('derive_kpi_inputs', 'used with derive_authority');
+  const batch = r.batch_over_sec === undefined ? undefined : int('batch_over_sec');
+  return { slots: int('slots'), graphs: graphs as string[], lagMin: int('lag_min'), shedMax: int('shed_max'), cardTo: cardTo as string, mode: mode as 'carve' | 'additive' | 'partition',
+    ...((derive as string[]).length ? { deriveAuthority: derive as string[] } : {}), ...(kpiInputs ? { deriveKpiInputs: 'primary' as const } : {}),
+    ...(batch !== undefined ? { batchOverSec: batch } : {}) };
 }
 
 /** Pure: the trigger-registry pack text → its launch policy. Throws on a missing / non-positive value. */
 export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
-  const y = (parseYaml(text) ?? {}) as { version?: unknown; run_timeout?: Record<string, unknown>; run_concurrency?: { hq_max?: unknown; supervisor_reserve?: unknown; reflex_lane?: unknown } };
+  const y = (parseYaml(text) ?? {}) as { version?: unknown; run_timeout?: Record<string, unknown>; run_concurrency?: { hq_max?: unknown; supervisor_reserve?: unknown; reflex_lane?: unknown; start_rate?: unknown } };
   if (y.version !== 1) throw new Error('trigger-registry policy: version must be 1');
   const block = y.run_timeout;
   if (!block || typeof block !== 'object') throw new Error('trigger-registry policy: run_timeout block is required');
@@ -303,8 +450,10 @@ export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
   }
   const reserve = parseReserve(y.run_concurrency?.supervisor_reserve);
   const reflex = parseReflexLane(y.run_concurrency?.reflex_lane);
+  const parsedRate = parseStartRate(y.run_concurrency?.start_rate);
+  const startRate = parsedRate && reserve?.mode === 'partition' ? { ...parsedRate, partition: true } : parsedRate;
   return { hqMax, defaultSec, perGraph: per, lagWarnSec: pos(block.lag_warn_sec, 'lag_warn_sec'),
-    deferSec: pos(block.defer_sec, 'defer_sec'), ...(reserve ? { reserve } : {}), ...(reflex ? { reflex } : {}) };
+    deferSec: pos(block.defer_sec, 'defer_sec'), ...(reserve ? { reserve } : {}), ...(reflex ? { reflex } : {}), ...(startRate ? { startRate } : {}) };
 }
 
 export function loadRunTimeoutPolicy(path = resolve(import.meta.dir, '../..', 'graphs', 'policies', 'trigger-registry.yaml')): RunTimeoutPolicy {
@@ -312,8 +461,70 @@ export function loadRunTimeoutPolicy(path = resolve(import.meta.dir, '../..', 'g
   const r = policy.reserve;
   if (!r?.deriveAuthority?.length) return policy;
   // the pack's sibling graphs/loop-agents (a pinned install reads its own tree)
-  const derived = loopAgentReserveGraphs(join(dirname(dirname(path)), 'loop-agents'), r.deriveAuthority);
-  return { ...policy, reserve: { ...r, graphs: [...new Set([...r.graphs, ...derived])] } };
+  return { ...policy, reserve: deriveReserveMembers(r, join(dirname(dirname(path)), 'loop-agents')) };
+}
+
+/**
+ * SUPERVISOR-RESERVE-RESHAPE (OP 12-11 · 대표 16:5x «감독 예약 몫 구성 — 알아서 정리»): the ONE membership rule. Three days of hand
+ * additions (10 · 12-09 08:2x → 12-11 12:5x, each «another supervisor input starved») end here:
+ *   candidate = a derive_authority agent's own tick ∪ a graph its `supervises:` names for one of its `tier: primary` KPIs
+ *               (derive_kpi_inputs: primary) ∪ the pack's `graphs` (exceptions — bodies no supervises edge names yet)
+ *   inputs    = the graphs it supervises for its other own KPIs — ordinary share, first in line after the reserve
+ *   member    = a candidate that is not reflex lane and not a batch — decided per tick from the REGISTERED declarations
+ *               (classifyReserve), so the lane and the run cap are read where the registry reads them.
+ * A supervises row naming no KPI of the agent is a detector it owns, not an input it reads. Unreadable agent dirs are skipped.
+ */
+export function deriveReserveMembers(r: SupervisorReserve, loopAgentsDir: string): SupervisorReserve {
+  const out = new Set<string>(r.graphs); const inputs = new Set<string>();
+  const want = new Set(r.deriveAuthority ?? []);
+  let ids: string[] = [];
+  try { ids = readdirSync(loopAgentsDir).sort(); } catch { ids = []; }
+  for (const id of ids) {
+    try {
+      const y = parseYaml(readFileSync(join(loopAgentsDir, id, 'agent.yaml'), 'utf8')) as {
+        authority?: unknown; wake?: { registered_as?: unknown }; kpis?: { name?: unknown }[]; supervises?: { graph?: unknown; kpis?: unknown }[] } | null;
+      const tick = y?.wake?.registered_as;
+      if (typeof y?.authority !== 'string' || !want.has(y.authority) || typeof tick !== 'string' || !tick) continue;
+      out.add(tick);
+      if (!r.deriveKpiInputs) continue;
+      const kpis = (Array.isArray(y.kpis) ? y.kpis : []) as { name?: unknown; tier?: unknown }[];
+      const own = new Set(kpis.map(k => k?.name).filter((n): n is string => typeof n === 'string'));
+      const primary = new Set(kpis.filter(k => k?.tier === 'primary').map(k => k?.name).filter((n): n is string => typeof n === 'string'));
+      for (const s of Array.isArray(y.supervises) ? y.supervises : []) {
+        if (typeof s?.graph !== 'string' || !Array.isArray(s.kpis)) continue;
+        const names = s.kpis.filter((k): k is string => typeof k === 'string');
+        if (names.some(k => primary.has(k))) out.add(s.graph);
+        else if (names.some(k => own.has(k))) inputs.add(s.graph);
+      }
+    } catch { /* not an agent dir */ }
+  }
+  for (const g of out) inputs.delete(g);
+  return { ...r, graphs: [...out].sort(), ...(inputs.size ? { inputs: [...inputs].sort() } : {}) };
+}
+
+/** One registered trigger's class inputs (graph_trigger_registry decl: `lane` · `goalDeadlineMin`). */
+export interface ReserveDecl { graphId: string; lane?: 'reflex'; goalDeadlineMin?: number }
+
+/**
+ * SUPERVISOR-RESERVE-RESHAPE — pure: the candidates minus the reflex lane (its own lane already) and minus a batch (run cap — per_graph
+ * or the declared goal deadline — above batch_over_sec: it runs in the ordinary share under that cap, never holds the reserve, never
+ * sheds for it · res-burst-lease 120 min held the reserve 20–60 min and shed fleet-conductor 23× on 12-11). A candidate with no
+ * registered declaration stays (an id not registered yet simply never matches). `excluded` names why, for the roll-up.
+ */
+export function classifyReserve(policy: RunTimeoutPolicy, decls: readonly ReserveDecl[]): RunTimeoutPolicy {
+  const r = policy.reserve;
+  if (!r) return policy;
+  const byId = new Map(decls.map(d => [d.graphId, d]));
+  const graphs: string[] = []; const excluded: Record<string, string> = {}; const inputs = new Set(r.inputs ?? []);
+  for (const id of r.graphs) {
+    const d = byId.get(id);
+    if (d?.lane === 'reflex') { excluded[id] = 'reflex lane'; continue; }
+    const cap = runTimeoutSec(policy, id, d?.goalDeadlineMin);
+    // a batch still feeds a supervisor: it waits first in line in the ordinary share (land-graph · lands_per_hour)
+    if (d && r.batchOverSec !== undefined && cap > r.batchOverSec) { excluded[id] = `batch · run cap ${cap}s > ${r.batchOverSec}s`; inputs.add(id); continue; }
+    graphs.push(id);
+  }
+  return { ...policy, reserve: { ...r, graphs, ...(inputs.size ? { inputs: [...inputs].sort() } : {}), ...(Object.keys(excluded).length ? { excluded } : {}) } };
 }
 
 /** SUPERVISOR-RESERVE-DERIVED: the wake.registered_as trigger of every graphs/loop-agents/<id>/agent.yaml whose top-level

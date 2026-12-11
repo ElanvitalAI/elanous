@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: LOCAL-ROOM-ONE-SIGNAL
+    module: src/ux-sim/sim-world/nexus/local-room-one-signal.ts

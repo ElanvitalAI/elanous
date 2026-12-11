@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RECEIPT-DELTA-CHAIN": {
+      "expect": "green",
+      "reason": "The gate desk publishes an own-diff delta after focused and changed-tsc pass. Land reads the exact head only while the parent GREEN is intact, and policy changes use ordinary pregate.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

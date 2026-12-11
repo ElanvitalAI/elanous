@@ -204,6 +204,14 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
     });
   };
   const log = (event: string, data: Record<string, unknown>): void => { try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loops.elan', event, data); } catch { /* logging never blocks */ } };
+  const { organSignalRouter, defaultWeaveSignalDirs, replayOrganSignals, recordedOrganLines } = await import('../../loops/weave-organ-trigger.js');
+  const routeOrganSignal = organSignalRouter({ targetDirs: defaultWeaveSignalDirs(stateRoot), registryRoot: stateRoot, stateRoot },
+    (event, why) => log('elan.organ.signal-route-failed', { organ: spec.id, type: event.type, why: why.slice(0, 200) }));
+  // a driver that stopped before its routes finished: every recorded line of every generation is routed again (registry dedupe ·
+  // a line already delivered answers duplicate)
+  try {
+    await replayOrganSignals(routeOrganSignal, recordedOrganLines(stateRoot, spec.id));
+  } catch (e) { log('elan.organ.signal-replay-failed', { organ: spec.id, why: String(e).slice(0, 200) }); }
   return {
     door: {
       async open(need, brain, start) {
@@ -318,7 +326,11 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
       });
     },
     eventCursor: (generation) => Math.max(0, ...readOrganEvents(stateRoot, spec.id, generation).map(e => typeof e.seq === 'number' ? e.seq : 0)),
-    emit: (line) => { appendOrganEvent(stateRoot, line); opts.print?.(`${line.seq} ${line.type}${line.say ? ` — ${line.say}` : ''}`); },
+    emit: (line) => {
+      appendOrganEvent(stateRoot, line); opts.print?.(`${line.seq} ${line.type}${line.say ? ` — ${line.say}` : ''}`);
+      // WEAVE-ORGAN-SIGNAL-TRIGGER: `organ:<id>.<type>` → the weaves that declared it (deduped by the trigger registry · never blocks the tick)
+      void routeOrganSignal(line as unknown as Parameters<typeof routeOrganSignal>[0]).catch((e) => log('elan.organ.signal-route-failed', { organ: spec.id, type: line.type, why: String(e).slice(0, 200) }));
+    },
     now: () => new Date(),
     sleep: (ms) => new Promise(r => setTimeout(r, ms)),
     log,

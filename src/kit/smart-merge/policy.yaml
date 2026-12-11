@@ -74,6 +74,11 @@ repair_lane:
   # doing `git worktree add` ⊕ `reset --hard` ⊕ merge in /tmp/git-smart-<pr>-*/w on mshq at once (repair lane resumed 07:58 · 27
   # conflicts). The merge half runs on the HQ until it moves to a room host (cell SMART-MERGE-REMOTE) — two at a time there (1 is too slow for the 27 queue lines parked on conflicts · 2 fits the HQ headroom).
   parallel: 2            # repairs at once on the HQ (was 6 = 3 test-run hosts × gate-remote host_cap 2 — the focused tests stay remote)
+  # SMART-MERGE-REMOTE ① (OP 12-10 08:4x): the whole repair (worktree merge ⊕ ladder ⊕ focused ⊕ plain push) runs on a room host
+  # of focused_route in that host's checkout (land_remote source dir) — the HQ waits on ssh and records the outcome row. A host
+  # whose installed eln lacks `land repair one --here` is skipped (probed per run); none capable → the HQ rule above (parallel).
+  merge_on: remote
+  parallel_remote: 6     # repairs at once on room hosts (3 test-run hosts × 2)
   focused_route: test-run   # kit/resource-facts route purpose of the focused-test hosts (HQ never · under guardian scale_headroom)
   land_wait_alarm_per_cap: 3   # «repaired → waiting for a land slot» over land slot cap × 3 → one case to GUARDIAN (land_slot_wait_p50)
   max_failures: 3        # failed repairs (focused RED · guard · generator) on one PR·head → unrepairable (off the land line)

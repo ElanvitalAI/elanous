@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-REVIEW-DELTA-FAIL-BLAMES-REVIEWER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-REVIEW-DELTA-FAIL-BLAMES-REVIEWER-PROOF.ts }

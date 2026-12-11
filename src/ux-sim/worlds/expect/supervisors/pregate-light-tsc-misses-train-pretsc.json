@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-LIGHT-TSC-MISSES-TRAIN-PRETSC": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Light pregate changed-tsc runs on the main ⊕ head tree like the train pre-tsc, so a main-side type change the head never saw (12-11 #45167 first-run-win.ts:194) makes light RED before boarding; a local type error stays RED."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SIMKIT-DESKTOP-VISUAL-REGRESSION
+    module: src/ux-sim/sim-world/supervisors/simkit-desktop-visual-regression.ts

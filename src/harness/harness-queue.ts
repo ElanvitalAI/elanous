@@ -1,7 +1,7 @@
 import { compareTurnEvents, type TurnEvent } from '../turn-capsule/contract.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { cpus, loadavg } from 'node:os';
 import { Database } from 'bun:sqlite';
@@ -10,16 +10,13 @@ import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { findTreeRoot } from '../cli/test-flag.js';
 import { readLogInstances, type LogInstanceView } from '../mss/logging/instance-registry.js';
 import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot } from '../instance/resolve.js';
-import { listChecklist, type ChecklistItem } from '../release-loop/checklist.js';
 import { readLandingFreeze } from '../release-loop/landing-freeze.js';
 import { listSchedules } from '../release-loop/release-schedule.js';
 import { parseRubric, readRubricItems, rubricScore } from '../release-loop/rubric.js';
-import { withFileLockSync } from '../storage/file-lock.js';
-import { trafficTick, TRAFFIC_SEATS, type TrafficCell } from '../loops/orchestrator/traffic.js';
 import { decideResourceAdmission, decideSpawn, SEAT_CAP_STALE_RUN_MINUTES, SEAT_CAP_UNKNOWN_SEAT_CAP, seatCapDetails, seatCapExclusion, seatCapReason,
   type ResourceAdmissionDecision, type SpawnBudgetDecision } from '../loops/budget.js';
 import { listSelfDevRuns, processBirthId, selfDevRunsDir } from '../self-dev/run-store.js';
-import { getUserConfig, userConfigPath, type OrchestratorLoopConfig } from '../user-config.js';
+import { getUserConfig, userConfigPath } from '../user-config.js';
 import { hostLeaseCounts, leaseHasPendingPod } from '../pod-lease/host-lease.js';
 import { leaseKubectl, measurePoolLease, recommendConcurrency } from '../task-orchestrator/surfaces/pod-lease.js';
 import { parsePodPool, podPoolHostLease, resolvePodPoolSpec } from '../task-orchestrator/surfaces/pod-pool.js';
@@ -27,7 +24,6 @@ import { listCodexAccountsInStore } from '../oauth/codex-account-store.js';
 import { writeHarnessQueueReceipt } from './harness-queue-child.js';
 import { detectReleaseGateActive, gateReserve } from './gate-reserve.js';
 import { adviseLaunch, compareLaunchAdvice, type LaunchAdvice } from './launch-advice.js';
-import { finishAdvice, measureFinish, recordFinishHistory, type FinishMetrics } from '../loops/orchestrator/finish-rate.js';
 import { collectDraftMetrics, DRAFT_NEEDS_OWNER_SEAT_CAP, shouldHoldSeatNewLaunch, type DraftMetrics } from '../self-dev/draft-sweep.js';
 
 export type QueueSeat = 'OP' | 'TC' | 'MK' | 'UX';
@@ -119,79 +115,12 @@ export interface HarnessQueueDeps {
   receipt?: (root: string, launchId: string) => 'started' | 'finished' | 'not-started' | null;
   now?: () => Date;
   authorShadow?: (root: string, now: Date) => void | Promise<void>;
-  idleRequest?: (root: string, now: Date, items: readonly QueueItem[], deps: HarnessQueueDeps) => void | Promise<void>;
-  idleCells?: (now: Date) => { current: readonly Pick<ChecklistItem, 'id' | 'title' | 'owner' | 'status' | 'evidence'>[];
-    next: readonly Pick<ChecklistItem, 'id' | 'title' | 'owner' | 'status' | 'evidence'>[] };
-  idleLog?: (category: string, event: string, data: Record<string, unknown>) => void;
   log?: (event: 'enqueued' | 'launched' | 'waiting' | 'skipped', data: Record<string, unknown>) => void;
   /** TASK-QUEUE seam: default priority for a cell at enqueue (default: rubric score of that cell in an unreleased schedule). */
   cellPriority?: (cellId: string, root: string, now: Date) => number | undefined;
-  /** FINISH-RATE metrics source; a test process without it skips the real measurement. */
-  finishMetrics?: (now: Date) => FinishMetrics | Promise<FinishMetrics>;
   /** SEAT-CAP-STALE2: run ids with an unfinished Pod Job (running or pending); throws when unreadable. A test process without
    *  it sees no Pod work (never a real kubectl). */
   podRuns?: () => ReadonlySet<string>;
-}
-
-const FINISH_CACHE_MS = 10 * 60 * 1_000;
-const FINISH_KEYS = ['launched', 'landed', 'landingRate', 'staleDrafts', 'conflictRatio', 'unknownMergeable'] as const;
-
-/** A cache row missing any metric or its reasons map is re-measured, never fed to finishAdvice. */
-function validFinishMetrics(value: unknown): value is FinishMetrics {
-  if (!value || typeof value !== 'object') return false;
-  const row = value as Record<string, unknown>;
-  return FINISH_KEYS.every((key) => row[key] === null || (typeof row[key] === 'number' && Number.isFinite(row[key])))
-    && !!row.reasons && typeof row.reasons === 'object' && !Array.isArray(row.reasons);
-}
-
-/** Reads finish metrics at most once per 10 minutes per root; unreadable or missing → null (never a hold). */
-async function cachedFinishMetrics(root: string, now: Date, deps: HarnessQueueDeps): Promise<FinishMetrics | null> {
-  // Checked before the cache: a cached real measurement must not reach an uninjected test tick either.
-  if (!deps.finishMetrics && (process.env.NODE_ENV === 'test' || process.env.ELANOUS_TEST_HOME)) {
-    debug.log('loop.orchestrator', 'finish-skipped-test', {});
-    return null;
-  }
-  const path = join(root, 'harness', 'finish-metrics.json');
-  try {
-    if (existsSync(path)) {
-      const cached = JSON.parse(readFileSync(path, 'utf8')) as { at?: unknown; metrics?: unknown };
-      const at = typeof cached.at === 'string' ? Date.parse(cached.at) : NaN;
-      if (Number.isFinite(at) && now.getTime() - at >= 0 && now.getTime() - at < FINISH_CACHE_MS
-        && validFinishMetrics(cached.metrics)) return cached.metrics;
-    }
-  } catch { /* A broken cache is re-measured. */ }
-  const measure = deps.finishMetrics ?? (() => measureFinish());
-  const metrics = await measure(now);
-  try {
-    mkdirSync(join(root, 'harness'), { recursive: true });
-    writeFileSync(path, JSON.stringify({ at: now.toISOString(), metrics }));
-  } catch (error) { debug.log('loop.orchestrator', 'finish-cache-write-failed', { reason: String(error) }); }
-  // 새로 잰 뒤에만 시간별 이력 한 줄(캐시 적중 틱은 안 쓴다) — 실패해도 발사 판정은 그대로다.
-  try { recordFinishHistory(root, metrics, now); }
-  catch (error) {
-    try { debug.log('loop.orchestrator', 'finish-history-write-failed', { reason: String(error) }); } catch { /* observation is fail-soft */ }
-  }
-  return metrics;
-}
-
-/** FINISH-RATE: a backlogged board holds this launch when the pool already fills the launch share. */
-async function finishGateReason(root: string, now: Date, mode: 'off' | 'shadow' | 'on', running: number, totalSlots: number,
-  deps: HarnessQueueDeps): Promise<string | null> {
-  if (mode === 'off') return null;
-  let metrics: FinishMetrics | null;
-  try { metrics = await cachedFinishMetrics(root, now, deps); }
-  catch (error) {
-    debug.log('loop.orchestrator', 'finish-measure-failed', { reason: String(error) });
-    return null;
-  }
-  if (!metrics) return null;
-  const advice = finishAdvice(metrics, totalSlots);
-  if (advice.state !== 'backlogged' || running < advice.launchSlots) return null;
-  debug.log('loop.orchestrator', 'finish-rebalanced', {
-    finishSlots: advice.finishSlots, launchSlots: advice.launchSlots, running, reasons: advice.reasons, mode,
-  });
-  if (mode === 'shadow') return null;
-  return `마무리 우선 — finish=${advice.finishSlots}/${totalSlots} · 사유 ${advice.reasons.join(', ')}`;
 }
 
 export function harnessQueuePath(root = effectiveInstanceRoot()): string {
@@ -1047,118 +976,6 @@ export function harnessQueueCountingLimits(queue: { staleRunMinutes?: number; un
   };
 }
 
-const IDLE_REQUEST_INTERVAL_MS = 15 * 60_000;
-const IDLE_REQUEST_MINUTES = 30;
-type IdleRequestState = { checkedAt: string; idleSince: Partial<Record<QueueSeat, string>>; notified?: string[] };
-
-function idleRequestCells(now: Date, root: string): ReturnType<NonNullable<HarnessQueueDeps['idleCells']>> {
-  const ledger = root === effectiveInstanceRoot() ? releaseLedgerRoot() : root;
-  if (!existsSync(join(ledger, 'release', 'features.sqlite'))) throw new Error('release checklist ledger unavailable');
-  const upcoming = listSchedules(ledger).filter(row => Date.parse(row.cutAt) > now.getTime())
-    .sort((a, b) => Date.parse(a.cutAt) - Date.parse(b.cutAt));
-  if (!upcoming[0]) throw new Error('current release schedule unavailable');
-  return { current: listChecklist(upcoming[0].version, ledger).items,
-    next: upcoming[1] ? listChecklist(upcoming[1].version, ledger).items : [] };
-}
-
-function hasRunEvidence(cell: Pick<ChecklistItem, 'evidence'>): boolean {
-  return /(?:\brun[-_][a-z0-9-]+\b|\b(?:런|run)(?:\s*(?:근거|id|ID))?\s*[:：#]\s*\S+)/i.test(cell.evidence ?? '');
-}
-
-/** The queue lock serializes the observation marker; request journal lock also covers external traffic writers. */
-export function requestIdleSeats(root: string, now: Date, items: readonly QueueItem[], deps: HarnessQueueDeps = {}): void {
-  const config: OrchestratorLoopConfig | undefined = (deps.configPath ? getUserConfig(deps.configPath) : getUserConfig()).loops?.orchestrator;
-  const mode = config?.idleRequest ?? 'shadow';
-  if (mode === 'off') return;
-  if (!Number.isFinite(now.getTime())) throw new Error('invalid idle request clock');
-  const marker = join(root, 'orchestrator', 'idle-request.json');
-  const previous: IdleRequestState = existsSync(marker) ? JSON.parse(readFileSync(marker, 'utf8')) as IdleRequestState
-    : { checkedAt: new Date(now.getTime() - IDLE_REQUEST_INTERVAL_MS).toISOString(), idleSince: {} };
-  if (!previous || typeof previous !== 'object' || !previous.idleSince || typeof previous.idleSince !== 'object'
-    || !Number.isFinite(Date.parse(previous.checkedAt)) || (previous.notified !== undefined
-      && (!Array.isArray(previous.notified) || previous.notified.some(key => typeof key !== 'string')))
-    || Object.entries(previous.idleSince).some(([seat, value]) =>
-      !TRAFFIC_SEATS.some(name => name === seat) || typeof value !== 'string' || !Number.isFinite(Date.parse(value)))) {
-    throw new Error('invalid idle request marker');
-  }
-  const processes = (deps.processes ?? readHarnessQueueProcesses)();
-  const groups = groupQueueRuns(processes);
-  const reservations = items.filter(item => item.status === 'launching' || item.status === 'launched').filter(item => {
-    if (item.launchId && groups.some(group => group.launchIds.has(item.launchId!))) return false;
-    const state = item.launchId ? (deps.receipt ?? receipt)(root, item.launchId) : null;
-    return state !== 'finished' && state !== 'not-started';
-  });
-  const counts = Object.fromEntries(TRAFFIC_SEATS.map(seat => [seat,
-    groups.filter(group => !group.seat || group.seat === seat).length
-      + reservations.filter(item => item.seat === seat).length])) as Record<QueueSeat, number>;
-  const idleSince = { ...previous.idleSince };
-  for (const seat of TRAFFIC_SEATS) {
-    if (counts[seat] > 0) delete idleSince[seat];
-    else if (!idleSince[seat]) idleSince[seat] = now.toISOString();
-  }
-  const due = now.getTime() - Date.parse(previous.checkedAt) >= IDLE_REQUEST_INTERVAL_MS;
-  if (!due && Object.keys(idleSince).length === Object.keys(previous.idleSince).length) return;
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-  const state: IdleRequestState = { checkedAt: due ? now.toISOString() : previous.checkedAt, idleSince,
-    notified: (previous.notified ?? []).filter(key => key.startsWith('orch-idle:') && key.split(':')[2] === day) };
-  mkdirSync(join(root, 'orchestrator'), { recursive: true });
-  const temporary = `${marker}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
-    renameSync(temporary, marker);
-  } catch (error) {
-    try { unlinkSync(temporary); } catch { /* no temporary file */ }
-    throw error;
-  }
-  if (!due) return;
-  const cells = (deps.idleCells ?? ((clock: Date) => idleRequestCells(clock, root)))(now);
-  const eligible = (rows: typeof cells.current, seat: QueueSeat) => rows.filter(cell =>
-    cell.owner?.split('/')[0] === seat && cell.status === 'yellow' && !hasRunEvidence(cell));
-  const candidates: TrafficCell[] = TRAFFIC_SEATS.flatMap(seat => {
-    const current = eligible(cells.current, seat);
-    return (current.length ? current : eligible(cells.next, seat)).slice(0, 1);
-  });
-  const measured = trafficTick({ now, processes: TRAFFIC_SEATS.flatMap(seat => Array.from({ length: counts[seat] }, () =>
-    ({ seat, command: 'bun bin/elanous.mjs harness say observed', elapsedSeconds: 0 }))),
-    caps: config?.seatCaps ?? { OP: 4, TC: 8, MK: 6, UX: 6 }, idleSince: Object.fromEntries(TRAFFIC_SEATS.map(seat =>
-      [seat, idleSince[seat] ? new Date(idleSince[seat]) : null])), openCells: candidates, idleMinutes: IDLE_REQUEST_MINUTES });
-  const log = deps.idleLog ?? ((category: string, event: string, data: Record<string, unknown>) => debug.log(category, event, data));
-  for (const row of measured.seats) {
-    if (!row.idle || row.running !== 0) continue;
-    const cell = row.nextCell ? `${row.nextCell.id} ${row.nextCell.title.replace(/\s+/g, ' ').trim()}` : '칸 없음';
-    let outcome: 'shadow' | 'queued' | 'duplicate' | 'no-cell' = mode === 'live' ? 'no-cell' : 'shadow';
-    const key = `orch-idle:${row.seat}:${day}:${row.nextCell?.id ?? 'no-cell'}`;
-    if (state.notified!.includes(key)) continue;
-    if (mode === 'live' && row.nextCell) {
-      const path = join(root, 'seat-requests', 'requests.jsonl');
-      mkdirSync(join(root, 'seat-requests'), { recursive: true });
-      outcome = withFileLockSync(`${path}.lock`, () => {
-        if (existsSync(path) && readFileSync(path, 'utf8').split('\n').some(line => {
-          if (!line) return false;
-          try { return (JSON.parse(line) as { key?: string }).key === key; }
-          catch { throw new Error('invalid seat request journal'); }
-        })) return 'duplicate';
-        appendFileSync(path, JSON.stringify({ key, receiptId: key, seat: row.seat,
-          text: `다음 칸: ${cell} — 30분 놀았다`, status: 'queued', queuedAt: now.toISOString(), source: 'orchestrator-idle' }) + '\n');
-        return 'queued';
-      });
-    }
-    if (outcome !== 'duplicate') {
-      state.notified!.push(key);
-      try { log('loop.orchestrator', 'idle-requested', {
-        seat: row.seat, idleMinutes: IDLE_REQUEST_MINUTES, cell, mode, outcome }); }
-      catch { /* Observation cannot change the request or queue decision. */ }
-    }
-  }
-  try {
-    writeFileSync(temporary, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
-    renameSync(temporary, marker);
-  } catch (error) {
-    try { unlinkSync(temporary); } catch { /* no temporary file */ }
-    throw error;
-  }
-}
-
 /** ORCH2 ③ — 발사를 막는 동결이면 사유(waitingReason)와 관측 칸을, 아니면 null. 동결 파일을 못 읽으면 닫힌 쪽(막는다). */
 type UnreadableUniverseState = { holding: boolean; penalty: number };
 /** CHILD-UNIV-HOLD: ticks a newly unreadable child universe holds every launch before the pool penalty takes over. */
@@ -1337,11 +1154,6 @@ async function tickHarnessQueueOnce(deps: HarnessQueueDeps, requestedId: string 
       const subject = (requestedId ? queued.find((item) => item.id === requestedId) : undefined) ?? (!requestedId ? queued[0] : undefined);
       return subject ? { outcome: 'waiting', item: { ...subject, waitingReason: reason }, reason }
         : { outcome: 'skipped', reason: requestedId ? '이미 처리됨 또는 항목 없음' : 'empty' };
-    }
-    if (!followUp) try { await (deps.idleRequest ?? requestIdleSeats)(root, (deps.now ?? (() => new Date()))(), items, deps); }
-    catch (error) {
-      try { debug.log('loop.orchestrator', 'idle-request-failed', { reason: String(error) }); }
-      catch { /* Idle observation cannot affect queue dispatch. */ }
     }
     const heads = new Map<QueueSeat, QueueItem>();
     for (const row of items) {
@@ -1546,7 +1358,6 @@ async function tickHarnessQueueOnce(deps: HarnessQueueDeps, requestedId: string 
     for (const seat of queueSeatNames) seatActive(seat);
     let pool: QueuePool | undefined;
     let poolReason: string | undefined;
-    let finishHeld: string | null | undefined;
     // CHILD-UNIV-COUNT: a seat's live runs whose ledger lives in a derived child universe (a work-tree launch's children).
     const childActive = (seat: QueueSeat): number => runs.filter((run) => run.seat === seat && run.universe === 'child'
       && !runVerdict(run, seat)).length;
@@ -1630,12 +1441,6 @@ async function tickHarnessQueueOnce(deps: HarnessQueueDeps, requestedId: string 
         blocked.set(item.seat, { reason: `${budget.reason}: ${seatLine(item.seat, active, details)}`, active });
         continue;
       }
-      if (finishHeld === undefined) {
-        finishHeld = await finishGateReason(root, (deps.now ?? (() => new Date()))(), config.loops?.orchestrator?.finishGate ?? 'shadow',
-          pool!.running + pool!.pending + pool!.reserved + unreadableState.penalty
-          + current.filter((row) => row.status === 'launching' || row.status === 'launched').length, pool!.limit, deps);
-      }
-      if (finishHeld) { blocked.set(item.seat, { reason: finishHeld, active }); continue; }
       if (requestedId && item.id !== requestedId) {
         const requested = current.find((row) => row.id === requestedId)!;
         // The requested row's own block is the truthful reason — even when its seat comes later in the rotation and was not
@@ -1653,7 +1458,7 @@ async function tickHarnessQueueOnce(deps: HarnessQueueDeps, requestedId: string 
         observe('waiting', { id: requested.id, seat: requested.seat, reason }, deps);
         return { outcome: 'waiting', item: { ...requested, waitingReason: reason }, reason };
       }
-      // 발사 직전 다시 본다 — 틱 앞의 확인과 여기 사이에 await(idleRequest·pool·finish 측정)가 있어 그새 켜진 동결을 놓치지 않게.
+      // 발사 직전 다시 본다 — 틱 앞의 확인과 여기 사이에 await(pool 측정)가 있어 그새 켜진 동결을 놓치지 않게.
       const lateHold = launchFreezeHold(root, (deps.now ?? (() => new Date()))(), queueProdFreezeRoot(root, deps));
       if (lateHold) {
         save(path, current.map((row) => row.id === item.id ? { ...row, waitingReason: lateHold.reason } : row));

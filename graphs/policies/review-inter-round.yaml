@@ -45,6 +45,11 @@ classes:
     destroy: ['(사용자|데이터|저장소)[^.]{0,20}(삭제|손실|덮어)', 'data loss', 'rm -rf', '\bwipe']
   stale: ['구버전 main', '옛 main', 'old(er)? main', '경로 미확인', 'already (landed|on main)', '이미 (main|착지)']
   over-strict: ['backward compat', '하위 호환', '문구', 'wording', 'naming', '주석만', 'comment only', '스타일', '\bstyle\b']
+  contradiction:
+    retain: ['^\s*(?:keep|retain|preserve)\b']
+    remove: ['^\s*(?:delete|remove|drop)\b']
+    above: ['\babove\b']
+    below: ['\bbelow\b']
   # Scope = the finding names a requirement or file outside the PR (the goal contract core/edge/target files are passed in).
   scope: ['범위 밖', 'out of scope', '별도 (기능|칸|PR)', 'unrelated']
   edge: ['좁은', 'narrow', '\d+px 이하', '지연된', '늦은', '\blate\b', '\brace\b', '경합', '동시', 'concurren', '재시도', '\bretry', '유실', '\blost\b',

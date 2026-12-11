@@ -15,6 +15,8 @@ import { ENV_EVENT_PANE, ENV_EVENT_SOCKET, ENV_EVENT_WS, parseEventFrame } from 
 import { debug } from '../debug/log.js';
 import { DESKTOP_PANE_ID } from '../maturity/desktop-overview.js';
 import { DESKTOP_PANE_FRAME_CHARS, type DesktopPaneHandoff } from '../maturity/desktop-pane-handoff.js';
+import { MsgStore } from '../msg/msg-store.js';
+import { defaultMsgStorePath } from '../msg/msg-path.js';
 import type { OverviewChild, PaneEventFacts } from '../maturity/desktop-overview.js';
 
 /** The workspace name a desktop pane's emitter reports (frames from any other ws are not desktop panes). */
@@ -30,10 +32,9 @@ export interface PaneEventRecord {
 
 export class DesktopPaneEventStore {
   private readonly panes = new Map<string, PaneEventRecord>();
-  private readonly inbox = new Map<string, DesktopPaneHandoff>();
   private readonly lastSeq = new Map<string, number>();
   /** childrenKept = graphs/policies/desktop-overview.yaml panes.children_kept. */
-  constructor(private readonly childrenKept: number) {}
+  constructor(private readonly childrenKept: number, private readonly messagePath = defaultMsgStorePath()) {}
 
   /** Apply one decoded frame. Returns false for a frame that is not for a desktop pane, or out of order. */
   apply(raw: unknown): boolean {
@@ -81,13 +82,30 @@ export class DesktopPaneEventStore {
     return { event: record.released ? null : record.event, children: [...record.children.values()] };
   }
 
-  /** Keep the latest message per active destination, across Overview refreshes. */
+  /** Project the latest handoff for each active destination without deleting pending mail. */
   readHandoffs(activePanes: readonly string[]): DesktopPaneHandoff[] {
-    const active = new Set(activePanes);
-    for (const to of this.inbox.keys()) {
-      if (!active.has(to)) this.inbox.delete(to);
-    }
-    return [...this.inbox.values()];
+    if (!activePanes.some(pane => DESKTOP_PANE_ID.test(pane))) return [];
+    const store = new MsgStore(this.messagePath);
+    try {
+      const items: DesktopPaneHandoff[] = [];
+      for (const to of activePanes) {
+        if (!DESKTOP_PANE_ID.test(to)) continue;
+        let after = 0;
+        let latest: DesktopPaneHandoff | undefined;
+        for (;;) {
+          const messages = store.list(`session:${to}`, after, undefined, { includeAcked: true });
+          if (!messages.length) break;
+          for (const item of messages) {
+            if (item.kind !== 'desktop-pane-handoff' || !item.from.startsWith('session:')) continue;
+            const from = item.from.slice('session:'.length);
+            if (DESKTOP_PANE_ID.test(from)) latest = { from, to, message: item.body };
+          }
+          after = messages[messages.length - 1]!.id;
+        }
+        if (latest) items.push(latest);
+      }
+      return items;
+    } finally { store.close(); }
   }
 
   receiveHandoff(frame: Partial<DesktopPaneHandoff>, activePanes: readonly string[]): void {
@@ -96,8 +114,10 @@ export class DesktopPaneEventStore {
         !DESKTOP_PANE_ID.test(from) || !DESKTOP_PANE_ID.test(to)) throw new Error('Choose two distinct desktop panes.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Handoff message is empty.');
     if (!activePanes.includes(from) || !activePanes.includes(to)) throw new Error('A handoff pane is no longer active.');
-    this.readHandoffs(activePanes);
-    this.inbox.set(to, { from, to, message });
+    const store = new MsgStore(this.messagePath);
+    try {
+      store.post({ from: `session:${from}`, to: `session:${to}`, body: message, kind: 'desktop-pane-handoff', intent: 'info' });
+    } finally { store.close(); }
   }
 
   forget(pane: string): void { this.panes.delete(pane); }
@@ -131,7 +151,7 @@ export function ensureDesktopPaneEventHost(
     debug.log('desktop.overview', 'events-host-path-error', { socketPath, error: String(error) });
     return null;
   }
-  const store = new DesktopPaneEventStore(childrenKept);
+  const store = new DesktopPaneEventStore(childrenKept, join(instanceRoot, 'msg', 'messages.db'));
   const server = createServer((socket) => {
     socket.setEncoding('utf8');
     let buffered = '';

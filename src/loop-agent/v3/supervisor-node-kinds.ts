@@ -77,6 +77,11 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'dsp.supply-watermark', status: 'ready',
     describe: 'DSP supply watermark: observe the train and fleet, place one disjoint batch, or signal BRD',
   },
+  // DSP-CONDUCTOR-QUEUE-PIN-REFILL (0.4.12 P0): the supply line (pipeline-check conductor_queue ≥ N) → pinned goals into the conductor queue
+  'dsp.supply-refill': {
+    kind: 'dsp.supply-refill', status: 'ready',
+    describe: 'DSP supply refill (kit/supply-refill): conductor queue below the pipeline-check supply line ⊕ an idle host → pin node (origin/main paths · git grep score → high/medium/low) → high/medium pins become goals with ## CONTRACT (one per file group · ≤ policy cap) → conductor ledger verified rows ⊕ pin store ⊕ cell «대상 경로:» line',
+  },
   'bottleneck-doctor.diagnose': {
     kind: 'bottleneck-doctor.diagnose', status: 'ready', step: 'observe',
     describe: 'Choose the first red stage, prescribe to its owner, and verify due episodes for COS',
@@ -98,8 +103,8 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   // BRD-LOOP-AGENT (대표 12-01 11:3x) — a coordinator seat as a loop: situation KPI ⊕ the declared rights table (kit/agent-rights).
   'rights-turn.observe': {
     kind: 'rights-turn.observe', status: 'ready', step: 'observe',
-    describe: 'coordinator-grade loop (src/loop-agent/v3/rights-turn-kind.ts) — agent.yaml rights_turn: situation measure vs the card KPI target → one LLM turn picks commands from the rights table (graphs/policies/<file>#rights · kit/agent-rights: arg kinds · no shell · deny row = one L0 card) · the same table rides the voice · a live replaced tab (rights_turn.tab) = observe only',
-    needsPolicies: ['subject_lost_ticks', 'turn_every_min', 'turn_commands_max', 'context_chars_max'],
+    describe: 'coordinator-grade loop (src/loop-agent/v3/rights-turn-kind.ts) — agent.yaml rights_turn: situation measure vs the card KPI target → one LLM turn picks commands from the rights table (graphs/policies/<file>#rights · kit/agent-rights: arg kinds · no shell · deny row = one L0 card) · the same table rides the voice · a live replaced tab (rights_turn.tab) = observe only · rights_turn.frame = flow ⊕ stock as two labelled fields · rights_turn.breach = flow miss → ≥ breach_commands_min commands (one retry → policy fallback row)',
+    needsPolicies: ['subject_lost_ticks', 'turn_every_min', 'turn_commands_max', 'context_chars_max', 'breach_commands_min'],
     acts: ['rights-turn'],
   },
   // COORD-PROBE-30M (대표 12-05 08:43 · FEDERATION-HOMEOSTASIS §2): the diagnosis elan — every coordinator's seven vital signs ⊕ host infra hygiene

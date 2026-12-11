@@ -265,7 +265,10 @@ function withSkippedRegressions(report: GateBaselineReport | undefined, skipped:
 }
 
 function asGateLog(cases: readonly JUnitCase[]): string {
-  return cases.map(({ file, name, failure }) => `${file}:\n${failure === undefined ? `(pass) ${name}` : `${failure}\n(fail) ${name}`}`).join('\n');
+  const diagnostic = (text: string) => text.replace(/\u001B\[[0-9;]*[A-Za-z]/g, '').split('\n').map((line) =>
+    /^\s*(?:\(fail\)|\(pass\)|[✗×✓✔]|[\w@+~./-]+\.(?:test|spec)\.[cm]?[tj]sx?:|\d+\s+(?:pass|fail)\b)/iu.test(line)
+      ? `diagnostic: ${line}` : line).join('\n');
+  return cases.map(({ file, name, failure }) => `${file}:\n${failure === undefined ? `(pass) ${name}` : `${diagnostic(failure)}\n(fail) ${name}`}`).join('\n');
 }
 
 /** Select the latest complete attempt per shard, then classify the union with the existing full-suite gate ruler. */

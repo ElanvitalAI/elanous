@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import { publishEntries } from './workflow-publish';
+import { workflowText } from '../../../../../src/ui/workflow-brand';
 
 export function WorkflowPublishPanel({ yaml, baseUrl, onClose }: {
   yaml: string;
@@ -22,7 +23,7 @@ export function WorkflowPublishPanel({ yaml, baseUrl, onClose }: {
   };
 
   return (
-    <section aria-label="워크플로 게시" className="flex min-h-0 flex-1 flex-col bg-surface">
+    <section aria-label={workflowText('workflow.publish')} className="flex min-h-0 flex-1 flex-col bg-surface">
       <header className="flex items-center gap-2 border-b border-border px-3 py-2">
         <h2 className="min-w-0 flex-1 text-sm font-medium">게시 · API·채팅 앱</h2>
         <button type="button" onClick={onClose} aria-label="게시 닫기" className="rounded p-1 text-text-tertiary hover:bg-surface-elevated">

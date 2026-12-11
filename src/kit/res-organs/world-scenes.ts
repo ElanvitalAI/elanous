@@ -33,7 +33,7 @@ export const POLICY: WorldRowsPolicy = {
   },
   bodies: { kinds: ['run', 'pane', 'test-universe'], zombieMax: 0, unregisteredMax: 0, noOwnerMax: 0, sweepMaxAgeMin: 60 },
   bodyReceipt: { ttlMin: 30, loadPerCpuMax: 1.5 },
-  learn: { promoteAfter: 1, reflexActions: ['host-quarantine', 'clamp-clear', 'spot-onboard', 'body-sweep', 'worktree-reclaim', 'registry-reconcile', 'spot-retire', 'suspect'] },
+  learn: { promoteAfter: 1, demoteAfter: 3, retireAfter: 6, hostActions: ['spot-onboard', 'account-lease'], reflexActions: ['host-quarantine', 'clamp-clear', 'spot-onboard', 'body-sweep', 'worktree-reclaim', 'registry-reconcile', 'spot-retire', 'suspect'] },
   worktrees: { repoGit: '/r/repo.git', originMain: 'refs/remotes/origin/main', countMax: 120, minAgeH: 24, maxPerRun: 40, keepPrefixes: ['/r/seats/OP'] },
 };
 const host = (h: Partial<HostView> & { host: string }): HostView => ({ spot: false, hq: false, state: 'active', health: 'ready', lastSeenAt: ago(1), probed: true, leaseState: null, load1: 2, ncpu: 8, onboard: null, ...h });

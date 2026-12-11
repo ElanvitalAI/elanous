@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, parseAllDocuments } from 'yaml';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { debug } from '../debug/log.js';
 import { runGraph, type GraphRunOptions, type GraphRunState } from '../graph-runner/runner.js';
 import { registerGraphTriggerRun, type GraphTriggerRunRegistration, type RegisteredGraphTriggerRun } from './registry.js';
 import { claimGraphTriggerDispatchLease, GRAPH_TRIGGER_DISPATCH_LEASE_MS, GRAPH_TRIGGER_DISPATCH_RENEWAL_DIVISOR,
@@ -137,6 +138,8 @@ export async function dispatchGraphTriggerRun(input: DispatchGraphTriggerRunInpu
   createRunId?: () => string;
   eventNow?: () => Date;
   graphRunOptions?: Pick<GraphRunOptions, 'eventBus' | 'quiet' | 'deps' | 'routeGraphEvents'>;
+  /** WEAVE-ORGAN-SIGNAL-TRIGGER: where weaves declaring `weave:<id>.done` live (default = loop root graphs/ ⊕ state graphs/) · false = no announce. */
+  weaveSignalDirs?: readonly string[] | false;
 } = {}): Promise<DispatchedGraphTriggerRun> {
   const graphDoc = parseYaml(readFileSync(input.graphPath, 'utf8')) as unknown;
   const graphRoot = graphDoc && typeof graphDoc === 'object' && !Array.isArray(graphDoc)
@@ -171,6 +174,22 @@ export async function dispatchGraphTriggerRun(input: DispatchGraphTriggerRunInpu
   if (!lease.claimed) return { registration, claimed: false };
 
   const statePath = join(stateRoot, 'graph-runs', input.graphId, `${registration.runId}.json`);
+  // WEAVE-ORGAN-SIGNAL-TRIGGER: a weave (graph v2) that ended done announces `weave:<id>.done` to the weaves that declared it
+  // (W11 → W24 · a weave that forms an organ). The registry dedupes redelivery; a target that failed is logged per target and
+  // retried by the next delivery of this run's start (the early return above re-announces) — this run is never failed by it.
+  const announceDone = async (done: GraphRunState): Promise<void> => {
+    if (done.status !== 'done' || graphRoot?.apiVersion !== 'elanous.dev/graph/v2' || options.weaveSignalDirs === false) return;
+    try {
+      const { announceWeaveDone, defaultWeaveSignalDirs } = await import('./weave-organ-trigger.js');
+      const routed = await announceWeaveDone(done, { targetDirs: options.weaveSignalDirs ?? defaultWeaveSignalDirs(stateRoot), registryRoot, stateRoot,
+        ...(options.graphRunOptions ? { graphRunOptions: { quiet: options.graphRunOptions.quiet, deps: options.graphRunOptions.deps } } : {}) });
+      for (const r of routed) if (r.error) debug.log('graph.trigger-router', 'weave-done-target-failed', { graphId: input.graphId, runId: registration.runId,
+        target: r.target, error: r.error.slice(0, 300) }, { level: 'warn' });
+    } catch (error) {
+      debug.log('graph.trigger-router', 'weave-done-announce-failed', { graphId: input.graphId, runId: registration.runId,
+        error: String(error).slice(0, 300) }, { level: 'warn' });
+    }
+  };
   const controller = new AbortController();
   let leaseLost = false;
   // Source: keep renewal timers positive even when a test injects a very short lease window.
@@ -191,7 +210,12 @@ export async function dispatchGraphTriggerRun(input: DispatchGraphTriggerRunInpu
       saved = JSON.parse(readFileSync(statePath, 'utf8')) as GraphRunState;
       if (saved.graphId !== input.graphId || saved.runId !== registration.runId)
         throw new Error(`graph trigger run identity mismatch: ${input.graphId}/${registration.runId}`);
-      if (saved.status !== 'running') return { registration, claimed: true, state: saved };
+      if (saved.status !== 'running') {
+        // WEAVE-ORGAN-SIGNAL-TRIGGER: a redelivered start of a weave that already ended done re-announces its end — a chain whose
+        // target failed to start last time is recovered (targets that did start answer `duplicate` from the registry)
+        await announceDone(saved);
+        return { registration, claimed: true, state: saved };
+      }
     }
     const mode = saved ? 'resume' : 'start';
     const state = await runGraph(input.graphPath, {
@@ -203,6 +227,7 @@ export async function dispatchGraphTriggerRun(input: DispatchGraphTriggerRunInpu
           options.now ? { now: options.now } : {}) },
     });
     if (leaseLost) throw new Error(`graph trigger dispatch lease lost: ${input.triggerId}/${input.dedupeKey}`);
+    await announceDone(state);
     return { registration, claimed: true, mode, state };
   } finally {
     clearInterval(heartbeat);

@@ -3187,21 +3187,19 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
   if (opts.forceFreeze) debug.log('release-loop.freeze', 'force-merge', { pr: prNumber, reason: opts.forceFreeze.trim() });
   record('merge', true, { pr: prNumber, head: opts.expectedHead ?? headCommit, result: merged.kind,
     ...(merged.remoteBranchDeletion ? { remoteBranchDeletion: merged.remoteBranchDeletion.detail } : {}) });
-  if (Number.isSafeInteger(prNumber) && prNumber > 0 && needsConductorMapRefresh(changedPaths)) {
-    try {
-      const refreshPr = await (deps.onMergedConductorCellFragments ?? openConductorMapRefreshPr)(prNumber, cwd);
-      if (refreshPr) out.log(`✓ conductor-map: fragment 착지 뒤 생성 전용 PR을 열었습니다 · ${refreshPr}`);
-      else out.log('✓ conductor-map: fragment 착지 뒤 생성 결과가 이미 최신입니다.');
-    } catch (error) {
-      try { debug.log('pr.land', 'conductor-map-refresh-pr-unavailable', { pr: prNumber, error: String(error).slice(0, 240) }, { level: 'warn' }); }
-      catch { /* post-land regeneration cannot undo a confirmed merge */ }
-      out.error(`⚠ conductor-map: #${prNumber} 착지는 확인됐으나 생성 전용 후속 PR 생성 실패 · ${String(error).slice(0, 180)}`);
-    }
-  }
   {
     try {
-      const landed = run('gh', ['pr', 'view', String(prNumber), '--json', 'title,headRefOid,baseRefName,mergedAt,mergeCommit'], { cwd });
+      const landed = run('gh', ['pr', 'view', String(prNumber), '--json', 'title,body,labels,headRefOid,baseRefName,mergedAt,mergeCommit'], { cwd });
       const value = landed.ok ? JSON.parse(landed.out) as Record<string, unknown> : undefined;
+      if (value && !branch.startsWith('release-docs/')) {
+        try {
+          const { pullRailForLanding } = await import('./rail-ledger-cli.js');
+          if (await pullRailForLanding(prNumber, value, cwd)) debug.log('pr.land', 'rail-requested', { pr: prNumber });
+        } catch (error) {
+          out.error(`⚠ #${prNumber} merged; immediate rail request failed · ${String(error)}`);
+          debug.log('pr.land', 'rail-request-failed', { pr: prNumber, error: String(error) }, { level: 'warn' });
+        }
+      }
       const mergeCommit = value?.mergeCommit && typeof value.mergeCommit === 'object'
         ? (value.mergeCommit as Record<string, unknown>).oid : undefined;
       if (typeof value?.headRefOid === 'string' && typeof mergeCommit === 'string' && typeof value.mergedAt === 'string') {
@@ -3232,6 +3230,17 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
         mergeSha: null, comparison: 'unmeasured', reason: 'post-merge GitHub receipt read failed' }); } catch { /* observation cannot undo landing */ }
       try { debug.log('pr.land', 'graph-pr-land-event-unavailable', { pr: prNumber, error: String(error).slice(0, 240) }, { level: 'warn' }); }
       catch { /* event publication cannot undo a confirmed merge */ }
+    }
+  }
+  if (Number.isSafeInteger(prNumber) && prNumber > 0 && needsConductorMapRefresh(changedPaths)) {
+    try {
+      const refreshPr = await (deps.onMergedConductorCellFragments ?? openConductorMapRefreshPr)(prNumber, cwd);
+      if (refreshPr) out.log(`✓ conductor-map: fragment 착지 뒤 생성 전용 PR을 열었습니다 · ${refreshPr}`);
+      else out.log('✓ conductor-map: fragment 착지 뒤 생성 결과가 이미 최신입니다.');
+    } catch (error) {
+      try { debug.log('pr.land', 'conductor-map-refresh-pr-unavailable', { pr: prNumber, error: String(error).slice(0, 240) }, { level: 'warn' }); }
+      catch { /* post-land regeneration cannot undo a confirmed merge */ }
+      out.error(`⚠ conductor-map: #${prNumber} 착지는 확인됐으나 생성 전용 후속 PR 생성 실패 · ${String(error).slice(0, 180)}`);
     }
   }
   if (Number.isSafeInteger(prNumber) && prNumber > 0 && deps.onMergedSupersede) {

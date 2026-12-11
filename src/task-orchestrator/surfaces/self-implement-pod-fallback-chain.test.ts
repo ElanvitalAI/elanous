@@ -86,7 +86,8 @@ describe('Pod fallback chain relay', () => {
       const childConfig = JSON.parse(secret.stringData['llm-fallback-config.json']!);
       expect(childConfig).toMatchObject({ llm: { fallbackChain: ['codex-rotate', 'codex-credits', 'grok'], zaiCodingPlan: { overage: 'stop' } }, harness: { worktreeAddTimeoutSec: 1200 } });
       expect(childConfig.llm.provider).toBe('auto');
-      expect(childConfig.loops.orchestrator.mode).toBe('shadow');
+      expect(childConfig.loops.orchestrator).toMatchObject({ dispatch: { podTarget: 18, localLane: 1 } });
+      expect(childConfig.loops.orchestrator).not.toHaveProperty('mode'); // retired key (NO-SHADOW-CLEANUP)
       expect(childConfig.tools.selfImplement.childInstanceMode).toBe('isolated');
       expect(job.spec.template.spec.containers[0]!.args[0]).toContain('ELANOUS_POD_FALLBACK_CHAIN source=host steps=codex-rotate,codex-credits,grok');
     } finally {

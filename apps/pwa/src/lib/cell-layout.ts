@@ -197,6 +197,27 @@ export function cellStatusView(status: CellPaneStatus | undefined): CellStatusVi
 }
 
 /**
+ * TERMINAL-MODE-LEDGER — the terminal cell header's ONE status word, folded from the same daemon PaneState the
+ * dot comes from: `working` (running) · `needs-you` (the three «need» states) · `waiting` (idle · done, not
+ * working, not blocked on the person). The exhaustive map keeps every PaneState honest (add a state → tsc makes
+ * you choose its word). The nonterminal vocabulary above (dot · per-state label · reason) is untouched.
+ */
+export type CellStatusWord = 'working' | 'waiting' | 'needs-you';
+const PANE_STATE_WORD: Record<PaneState, CellStatusWord> = {
+  running: 'working',
+  'needs-approval': 'needs-you',
+  'needs-reply': 'needs-you',
+  'error-loop': 'needs-you',
+  idle: 'waiting',
+  done: 'waiting',
+};
+
+/** Fold one pane's daemon status into the terminal cell's single status word; `undefined` = not read yet → nothing to paint. */
+export function cellStatusWord(status: CellPaneStatus | undefined): CellStatusWord | null {
+  return status ? PANE_STATE_WORD[status.state] : null;
+}
+
+/**
  * ⚠ = a terminal cell whose pane waits for the person (needs approval · needs a reply · an error loop — the Overview's
  * «need» dot). The answer is the same object when nothing changed (no re-render, no write). A pane the daemon did not list
  * keeps what it had (one missed read never clears a ⚠).

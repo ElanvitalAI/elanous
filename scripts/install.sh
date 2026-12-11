@@ -693,6 +693,17 @@ if [ -f "$PREFIX/install.json" ]; then
 fi
 if [ -n "$INSTALLED_VERSION" ]; then
   ORDER="$(bun -e 'const [a,b]=process.argv.slice(-2); try { process.stdout.write(String(Bun.semver.order(a,b))) } catch { process.stdout.write("0") }' "$PACKAGE_VERSION" "$INSTALLED_VERSION" || echo 0)"
+  # SELF-UPDATE-DEV-OVER-RELEASE — `self-update --dev`/`--catch-up` proved this dev build comes after the installed release
+  # (same x.y.z line · commit past the release) and names that release here. Honoured only for exactly that shape:
+  # the named version is the installed one, the installed one is a release, and the package is a prerelease of the same x.y.z.
+  if [ "$ORDER" = "-1" ] && [ -n "${ELANOUS_INSTALL_DEV_OVER_RELEASE:-}" ] && [ "${ELANOUS_INSTALL_DEV_OVER_RELEASE}" = "$INSTALLED_VERSION" ]; then
+    case "$INSTALLED_VERSION" in
+      *-*|*+*) ;;
+      *) case "$PACKAGE_VERSION" in
+           "$INSTALLED_VERSION"-*) ORDER=1; echo "$(t "Installing dev build $PACKAGE_VERSION over release $INSTALLED_VERSION (same line, after the release)." "릴리스 $INSTALLED_VERSION 위에 같은 판의 dev 빌드 $PACKAGE_VERSION 을(를) 설치합니다(릴리스 뒤 커밋).")" ;;
+         esac ;;
+    esac
+  fi
   if [ "$ORDER" = "-1" ] && [ "$ALLOW_DOWNGRADE" -eq 0 ]; then
     echo "⛔ $(t "elanous $INSTALLED_VERSION is installed; $PACKAGE_VERSION is older, so nothing was changed. To go back on purpose, rerun with --allow-downgrade." "elanous $INSTALLED_VERSION 이(가) 설치돼 있고 $PACKAGE_VERSION 은(는) 더 낮은 판이라 아무것도 바꾸지 않았습니다. 일부러 내리려면 --allow-downgrade 를 붙여 다시 실행하세요.")" >&2
     exit 3

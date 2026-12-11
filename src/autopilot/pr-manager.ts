@@ -18,6 +18,8 @@ import { debug, redactSecretText } from '../debug/log.js';
 import { POD_GITHUB_CREDENTIAL_TOKEN_ENV, POD_GITHUB_CREDENTIAL_URL_ENV } from '../nexus/api/pod-credential-api.js';
 import { runGitWithRetry } from '../git-fs/retry.js';
 import { DEFAULT_BRANCH_WORKTREE_BASE } from '../git-fs/worktree.js';
+import { effectiveStateRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { openMsgStore } from '../msg/msg-store.js';
 import { isElanousRuntimeArtifactPath } from '../self-implement/gate-scope.js';
 import { isTransientExecutionFailure } from '../self-dev/execution-transient.js';
 import { withGhRestFallback } from './gh-rest-fallback.js';
@@ -1230,12 +1232,29 @@ export function makePrManager(
             // in the host parent, where the shared instance root is authoritative.
             debug.log('pr-tool.open-guard', 'pod-unmeasured', { seat, reason: siblingVerdict.reasons[0].detail });
           } else {
-            const count = recordUnmeasured({ seat, reason: siblingVerdict.reasons[0].detail });
+            const stateRoot = effectiveStateRoot();
+            const count = recordUnmeasured({ seat, reason: siblingVerdict.reasons[0].detail, stateRoot });
             if (count.blocked) {
               // GH-QUOTA-BURN-1204: no hard block — the PR opens as a draft labelled pr-guard:unmeasured (it cannot land
               // until a measured guard passes), and OP hears the rate once.
-              const alert = run('eln', ['msg', 'post', '--from', seat ?? 'HARNESS', '--to', 'OP', '--kind', 'alert', '--body', `PR open-guard 판정 불가 1시간 ${count.count}회 · 재조회 뒤에도 불가 → draft·pr-guard:unmeasured 로 보류 · ${count.reason ?? siblingVerdict.reasons[0].detail}`]);
-              if (!alert.ok) debug.log('pr-tool.open-guard', 'op-alert-failed', { seat, reason: alert.err || alert.out || 'eln msg post 실패' });
+              const from = seat ?? 'HARNESS';
+              const body = `PR open guard could not measure inventory ${count.count} times in one hour. Retry failed, so the PR is held as a draft with pr-guard:unmeasured. ${count.reason ?? siblingVerdict.reasons[0].detail}`;
+              if (stateRoot === prodInstanceRoot()) {
+                const alert = run('eln', ['msg', 'post', '--from', from, '--to', 'OP', '--kind', 'alert', '--body', body]);
+                if (!alert.ok) debug.log('pr-tool.open-guard', 'op-alert-failed', { seat, reason: alert.err || alert.out || 'eln msg post failed' });
+              } else {
+                // Persist locally without invoking installed mail or waking an operating seat.
+                try {
+                  const mailbox = openMsgStore();
+                  try {
+                    mailbox.post({ from, to: 'OP', kind: 'alert', body });
+                  } finally {
+                    mailbox.close();
+                  }
+                } catch (error) {
+                  debug.log('pr-tool.open-guard', 'op-alert-failed', { seat, reason: String(error) });
+                }
+              }
             }
           }
           guardUnmeasured = true;

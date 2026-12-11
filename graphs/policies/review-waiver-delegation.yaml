@@ -196,3 +196,20 @@ run:
   # whole collect half before one admission was measured, so #42967 / #42981 were never judged and 대표 typed the waiver): the measure
   # window (budget_sec / 2) starts when measuring starts (listing is not measuring) · at least this many admissions every run.
   measure_min_per_run: 3
+
+# REVIEW-WAIVER-COLLECT-THROUGHPUT (P0 · 12-11 03:39 KST land audit: refusal #1 = review-hold 16 · the own tick measured 3/406 PRs a
+# run · collect 123–364 s · deferred 107 · it read the PR head from the open-PR snapshot · #45141 #45172 (p0 · [review-over-strict]
+# after contradictory rounds) were never judged). Ordering only: every `require` fact and every `security4_rule` check still binds.
+# 세 얼굴: 관측 = tick row timing.priority {lane · overStrict · measured · refreshed · commentReads} ⊕ the tick line «priority p0 …» ·
+#          판단 근거 = this section ⊕ the land lane queue (train/hq-lane.queue) ⊕ require.rationale_* (the same rationale test) ·
+#          수복과 인계 = the priority PR is judged on its current head this run → waiver / repair / card as before.
+priority:
+  # A land lane queue line `<pr>|…` carrying one of these words makes the PR a priority.
+  lane_tags: [p0]
+  # A FAIL PR whose newest FAIL is answered by an authorized rationale comment (require.rationale_*) is a priority.
+  over_strict: true
+  # Comment reads spent per run finding those PRs (a read is reused until the PR's activity or newest FAIL changes).
+  comment_reads_per_run: 20
+  # Priority PRs measured ⊕ judged ⊕ waived outside the budget deferral per run (one admission ~100 s on a loaded host 12-11 →
+  # 6 keeps a run under the 15-min recipe timeout).
+  max_per_run: 6

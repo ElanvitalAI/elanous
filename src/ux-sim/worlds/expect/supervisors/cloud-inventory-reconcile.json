@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLOUD-INVENTORY-RECONCILE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "CLOUD-INVENTORY-RECONCILE: an untagged running VM and an unavailable GCP census raise census-blind and cloud-only incidents with a 30-minute register-or-terminate deadline and the daily VM cost table in one tick; a clean census keeps the main reconcile report."
+    }
+  }
+}

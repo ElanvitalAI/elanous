@@ -1,0 +1,12 @@
+# W11's one unit for WEAVE-ORGAN-SIGNAL-TRIGGER scenes (src/loops/weave-organ-trigger.test.ts): handler:earnings hands the topics on.
+graph_id: earnings
+version: 1
+entry_node: deck
+terminal_nodes: [done, failed]
+unit: { inputs: [context], outputs: [result, evidence], exits: [done, failed] }
+nodes:
+  - { node_id: deck, kind: agent, recipe: 'handler:earnings', max_visits: 1, contract: { inputs: [context], tools: none, outputs: [outcome, result, evidence] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: deck, on: outcome, map: { done: done, failed: failed } }

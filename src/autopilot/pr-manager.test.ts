@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { POD_GITHUB_CREDENTIAL_TOKEN_ENV, POD_GITHUB_CREDENTIAL_URL_ENV } from '../nexus/api/pod-credential-api.js';
 import { ghAutomationEnv, defaultCmdRunner, commandResultFromSpawn, defaultPrCreateGuard, makePrManager, configuredHunkOverlapMode, extractPrNumber, resolveDeliverableBase, prBaseFromComparison, collectLandedCommitsOnBase, landingHistoryGitLogArgs, recordPrCreateFailureIncident, sanitizeCredentialText, stderrTailOf, type PrCreateFailureIncident, type CmdRunner, type CmdResult } from './pr-manager.js';
 import { DEFAULT_BRANCH_WORKTREE_BASE } from '../git-fs/worktree.js';
+import { openMsgStoreReadOnly } from '../msg/msg-store.js';
 import { debug } from '../debug/log.js';
 import { cardIdFromBody, guardNewPr } from '../pr-tool/census.js';
 import { composeSliceHandText } from '../task-agent/tier-split.js';
@@ -772,7 +773,13 @@ describe('makePrManager.upsertPr — 기존 PR 재활용(대표 2026-07-12)', ()
     expect(creates).toHaveLength(4);
     expect(creates[3]).toContain('--draft');
     expect(creates[3]).toContain('pr-guard:unmeasured');
-    expect(calls.some(call => call[0] === 'eln' && call[1] === 'msg' && call[2] === 'post')).toBe(true);
+    expect(calls.some(call => call[0] === 'eln')).toBe(false);
+    const mailbox = openMsgStoreReadOnly();
+    try {
+      expect(mailbox.list('OP')).toContainEqual(expect.objectContaining({ from: 'UX', kind: 'alert' }));
+    } finally {
+      mailbox.close();
+    }
   });
 
   it('조회 불가 뒤 재조회가 측정되면 보통 PR 로 연다 — 미측정 집계·draft 없음(GH-QUOTA-BURN-1204)', () => {
@@ -795,8 +802,13 @@ describe('makePrManager.upsertPr — 기존 PR 재활용(대표 2026-07-12)', ()
     const guard = () => guardNewPr({ files: ['src/new.ts'] }, { status: 'unknown', reason: 'network' });
     const result = makePrManager(run, guard, () => ({ count: 4, blocked: true })).upsertPr(input);
     expect(result).not.toMatchObject({ reason: 'guard' });
-    const alert = calls.find(call => call[0] === 'eln' && call[1] === 'msg' && call[2] === 'post');
-    expect(alert).toContain('HARNESS');
+    expect(calls.some(call => call[0] === 'eln')).toBe(false);
+    const mailbox = openMsgStoreReadOnly();
+    try {
+      expect(mailbox.list('OP')).toContainEqual(expect.objectContaining({ from: 'HARNESS', kind: 'alert' }));
+    } finally {
+      mailbox.close();
+    }
   });
 
   it('Pod의 로컬 원장·우편에는 미측정을 쓰지 않고 경고 라벨과 이벤트로 진행한다', () => {

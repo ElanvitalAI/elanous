@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-CAPACITY-STALE-SOURCE": {
+      "expect": "green",
+      "reason": "Stale review capacity is null and excluded from COS calibration; fresh and boundary sources are preserved.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

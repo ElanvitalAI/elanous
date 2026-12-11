@@ -62,7 +62,7 @@ export function harnessLaunchPolicyConfig(options: {
   }
   const policy = (config: UserConfig) => ({
     quota: resolveCodexQuotaPolicy(config.llm, undefined, (require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js')).decidedCodexQuotaPolicy('harness-substrate')).policy,
-    accountLimits: config.llm?.codexAccountRotationThresholdPercentByAccount,
+    accountLimits: (require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js')).decidedRotationThresholds('harness-substrate') ?? config.llm?.codexAccountRotationThresholdPercentByAccount,   // LLM-CONFIG-DRIFT: pack first
     fallbackChain: config.llm?.fallbackChain,
     childLlm: config.tools?.selfImplement?.childLlm,
     budgetGate: config.harness?.budgetGate,

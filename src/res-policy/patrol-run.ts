@@ -21,6 +21,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import { evaluatePatrol, EMPTY_PATROL_STATE, patrolCard, type PatrolCredential, type PatrolHost, type PatrolResult, type PatrolSnapshot, type PatrolState, type PatrolVm } from './patrol.js';
 import { logResDecision, resolveResPolicy, vmHourlyUsd, type ResConfigSection, type ResPolicy } from './policy.js';
 import { releaseWindowGuard, shadowCardStep, type ReleaseScheduleLike } from './shadow-cards.js';
+import { readGuardianVms, type GuardianVm } from './guardian-vms.js';
 
 /** Heartbeats older than this are not judged (the collector runs every 5 minutes). */
 const HEARTBEAT_FRESH_MS = 15 * 60_000;
@@ -163,16 +164,32 @@ export function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-/** Map the provider inventory onto policy hosts; running unlisted unprotected VMs keep their instance name. */
-export function patrolVms(policy: ResPolicy, inventory: ReadonlyArray<{ id: string; name: string; state: string; protected: true | null }>): PatrolVm[] {
+/**
+ * Map the provider inventory onto policy hosts ⊕ the guardian's own VMs (VM ledger); running unlisted unprotected VMs keep their
+ * instance name. A guardian VM is matched by its ledger instance id (or its host / `elanous-<host>` name) and marked `guardian`.
+ */
+export function patrolVms(policy: ResPolicy, inventory: ReadonlyArray<{ id: string; name: string; state: string; protected: true | null }>,
+  guardianVms: readonly GuardianVm[] = []): PatrolVm[] {
   const out: PatrolVm[] = [];
   const claimed = new Set<string>();
+  const stateOf = (state: string): PatrolVm['state'] => state === 'running' ? 'running' : ['stopped', 'terminated'].includes(state) ? 'stopped' : 'unknown';
   for (const host of policy.cloudHosts) {
     const instance = policy.cloudInstances[host];
     const row = inventory.find((item) => item.id === instance || item.name === instance || item.name === host || item.name === `elanous-${host}`);
     if (!row) continue;
     claimed.add(row.id);
-    out.push({ host, state: row.state === 'running' ? 'running' : ['stopped', 'terminated'].includes(row.state) ? 'stopped' : 'unknown' });
+    out.push({ host, state: stateOf(row.state) });
+  }
+  for (const vm of guardianVms) {
+    if (policy.cloudHosts.includes(vm.host)) continue;
+    // The ledger instance id decides; the name is only a fallback for a row without one (a reclaimed + relaunched worker leaves a
+    // terminated row under the same name for a while — matching by name first would claim the dead one).
+    const row = vm.instanceId !== null
+      ? inventory.find((item) => !claimed.has(item.id) && item.id === vm.instanceId)
+      : inventory.find((item) => !claimed.has(item.id) && (item.name === vm.host || item.name === `elanous-${vm.host}`));
+    if (!row) continue;
+    claimed.add(row.id);
+    out.push({ host: vm.host, state: stateOf(row.state), guardian: true });
   }
   for (const row of inventory) {
     if (claimed.has(row.id) || row.state !== 'running') continue;
@@ -181,12 +198,24 @@ export function patrolVms(policy: ResPolicy, inventory: ReadonlyArray<{ id: stri
   return out;
 }
 
-/** Conservative: every running policy VM is charged from local midnight (over-estimates, never under). */
-export function vmSpentTodayUsd(policy: ResPolicy, vms: readonly PatrolVm[], now: Date): number {
+/**
+ * Conservative: every running policy VM is charged from local midnight (over-estimates, never under). A guardian VM is charged at
+ * its ledger price (RES price when the row had none) from max(midnight, its start) while the ledger shows it up — unless the
+ * inventory saw it not running (an unmeasured inventory still charges it: over, never under).
+ */
+export function vmSpentTodayUsd(policy: ResPolicy, vms: readonly PatrolVm[], now: Date, guardianVms: readonly GuardianVm[] = []): number {
   const midnight = new Date(now); midnight.setHours(0, 0, 0, 0);
   const hours = (now.getTime() - midnight.getTime()) / 3_600_000;
-  return vms.filter((vm) => vm.state === 'running' && policy.cloudHosts.includes(vm.host))
+  const policySpend = vms.filter((vm) => vm.state === 'running' && policy.cloudHosts.includes(vm.host))
     .reduce((sum, vm) => sum + vmHourlyUsd(policy, vm.host) * hours, 0);
+  const guardianSpend = guardianVms.filter((g) => !policy.cloudHosts.includes(g.host))
+    .filter((g) => { const seen = vms.find((vm) => vm.host === g.host); return !seen || seen.state === 'running'; })
+    .reduce((sum, g) => {
+      const started = Date.parse(g.startedAt);
+      const from = Number.isFinite(started) ? Math.max(midnight.getTime(), started) : midnight.getTime();
+      return sum + (g.hourlyUsd ?? vmHourlyUsd(policy, g.host)) * Math.max(0, now.getTime() - from) / 3_600_000;
+    }, 0);
+  return policySpend + guardianSpend;
 }
 
 export interface PatrolRunDeps {
@@ -200,6 +229,8 @@ export interface PatrolRunDeps {
   readonly inflightDir: () => string;
   readonly alive: (pid: number) => boolean;
   readonly cloud: () => Promise<ReadonlyArray<{ id: string; name: string; state: string; protected: true | null }> | null>;
+  /** GUARDIAN-RES-SPOT-KNOWN: VMs the guardian started that the VM ledger shows up (absent = none). */
+  readonly guardianVms?: () => readonly GuardianVm[];
   readonly credentials: () => Promise<PatrolCredential[]>;
   readonly statePath: () => string;
   readonly applyReap: (plan: ChainPlan, rows: readonly ProcRow[]) => Promise<{ ok: boolean; detail: string }>;
@@ -260,10 +291,12 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
     ? hosts.map((host) => host.host === local ? { ...host, ...localUsage } : host)
     : rows.length ? [...hosts, { host: local, at: now.toISOString(), ...localUsage }] : hosts;
 
+  let guardianVms: readonly GuardianVm[] = [];
+  try { guardianVms = deps.guardianVms ? deps.guardianVms() : []; } catch (error) { unmeasured.push(`guardian-vms: ${String(error)}`); }
   let vms: PatrolVm[] = [];
   try {
     const inventory = await deps.cloud();
-    if (inventory) vms = patrolVms(policy, inventory); else unmeasured.push('cloud-inventory');
+    if (inventory) vms = patrolVms(policy, inventory, guardianVms); else unmeasured.push('cloud-inventory');
   } catch (error) { unmeasured.push(`cloud-inventory: ${String(error)}`); }
 
   let credentials: PatrolCredential[] | undefined;
@@ -274,7 +307,7 @@ export async function runResPatrolWith(deps: PatrolRunDeps, opts: { dryRun?: boo
 
   const snapshot: PatrolSnapshot = {
     hosts: mergedHosts, chains: planReap(rows), pregateInflight: pregateInflight(deps.inflightDir(), deps.alive),
-    vms, vmSpentTodayUsd: vmSpentTodayUsd(policy, vms, now), ...(credentials ? { credentials } : {}),
+    vms, vmSpentTodayUsd: vmSpentTodayUsd(policy, vms, now, guardianVms), ...(credentials ? { credentials } : {}),
   };
   deps.simulationObserver?.(now, snapshot);
   const result = evaluatePatrol(snapshot, policy, prev, now);
@@ -375,6 +408,10 @@ export function defaultPatrolRunDeps(root = effectiveInstanceRoot()): PatrolRunD
       return snapshot.providers.some((provider) => provider.status === 'measured') ? snapshot.hosts : null;
     },
     credentials: liveCredentials,
+    guardianVms: () => {
+      const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js');
+      return readGuardianVms(seatStateRoot());
+    },
     statePath: () => patrolStatePath(root),
     applyReap: async (plan, rows) => applyChainPlan(plan, rows),
     runVmCommand: (command) => {

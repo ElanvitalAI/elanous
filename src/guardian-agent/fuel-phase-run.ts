@@ -11,6 +11,7 @@ import type { UsageAccount } from './fuel.js';
 import type { LlmStateEvent } from '../resource-ledger/llm-policy-events.js';
 import { planFuelPhase, prepaidBalances, type FuelPhasePlan } from './fuel-phase.js';
 import { gp } from './def.js';
+import { detectWindowResets, readWindowObs, resetLine, WINDOW_OBS_MARK, type WindowReset } from '../kit/resource-facts/llm-window-reset.js';
 import { acpWindowRows } from '../statusline/sources/llm-usage.js';
 
 /** How many recent llm-state rows the pace trend reads (each row's `at` = its observation time) — policy key
@@ -40,6 +41,8 @@ export interface FuelPhasePorts {
   /** A raised card's outcome — null while open/unknown. */
   decided(id: string): { readonly choice: string; readonly human: boolean } | null;
   journal(rows: readonly JournalRow[]): void;
+  /** LLM-WINDOW-RESET-EVENT: one OP bus line (dedupe key) — absent = journal/log only. */
+  announce?(key: string, body: string): void;
   /** Crown check for the CEO override the card's «a» becomes (default = the live decisions ledger: answered «a»). */
   readonly crownApproves?: (ref: string, action: string, scope: string) => boolean;
   /** Credit-pace day ledger root (tests/sims); absent = the codex credential root (same as the rotation reads). */
@@ -52,6 +55,8 @@ export interface FuelPhaseResult {
   readonly actions: readonly string[];
   readonly plan: FuelPhasePlan | null;
   readonly weeklyPacing?: WeeklyPacingSummary;
+  /** LLM-WINDOW-RESET-EVENT: the `llm.window.reset` events of this pass (each reset once). */
+  readonly resets?: readonly WindowReset[];
 }
 
 function capsFromAccountPack(pack: LlmAccountPack, usage: readonly UsageAccount[] | null): Record<string, number | null> {
@@ -108,10 +113,15 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   const usage = p.usage(); const maintenance = p.maintenance();
   // Every provider's balance the same way: the codex balances the ports measure ⊕ prepaid balances the usage snapshot carries.
   const credits = { ...prepaidBalances(usage), ...p.credits() };
+  // LLM-WINDOW-RESET-EVENT: a window that opened again since the last observation → one `llm.window.reset` each, and the
+  // level is re-judged fresh below (the router's next read routes it again). A read failure is never a reset.
+  const wr = detectWindowResets(readWindowObs(p.sent), usage, now.getTime(), { recoverMinPct: gp('window_reset_recover_min_pct'), wakeAfterMs: gp('window_reset_wake_after_sec') * 1000, retryMs: gp('window_reset_retry_every_min') * 60_000 });
+  const resets = new Set(wr.resets.map(r => r.id));
+  for (const [id, o] of Object.entries(wr.next)) { const v = JSON.stringify(o); if (p.sent[`${WINDOW_OBS_MARK}${id}`] !== v) p.mark(`${WINDOW_OBS_MARK}${id}`, v); }
   const approvedNow = (list: typeof active) => list.filter(o => o.by === 'CEO' && o.action.startsWith('mode:')).map(o => o.action.slice('mode:'.length));
   // What the rules want right now, before any card answer is carried out — a «yes» is applied only while its phase is
   // still the pending one (conditions still hold, still needs the CEO); otherwise the card is superseded.
-  const before = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved: approvedNow(active), now, day: p.day });
+  const before = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved: approvedNow(active), now, day: p.day, resets });
   // ① carry out a CEO «yes» on a phase card as a CEO mode override (crown evidence = the decision id).
   for (const [k, id] of Object.entries(p.sent)) {
     const m = /^llm-phase-card:([a-z0-9-]+):\d{4}-\d{2}-\d{2}$/u.exec(k);
@@ -148,7 +158,7 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
   // ② evaluate levels and the phase (pure). The pace trend reads the day's llm-state history (each row's `at` = its
   // observation time) — the latest rows carry it, so a 5-minute poll cadence accumulates the full window's samples.
   const priorStates = events.filter((e): e is LlmStateEvent => e.event === 'llm-state').slice(-paceHistoryRows());
-  const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved, now, day: p.day, ...(priorStates.length ? { history: priorStates } : {}) });
+  const plan = planFuelPhase({ pack: loaded.pack, revision: loaded.revision, prev, usage, credits, maintenance, ceoApproved, now, day: p.day, resets, ...(priorStates.length ? { history: priorStates } : {}) });
   const r = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
   const ledger = p.ledgerPath ?? (process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath());
   if (plan.changed) { r.recordLlmPolicyEvent(plan.state, ledger); resetLlmDecisionCache(); acts.push('state'); }
@@ -156,6 +166,17 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
     rows.push(row(p, 'acted', t.kind, t.target, `${t.target} ${t.from} → ${t.to}`, t.why, t.from, t.to));
     acts.push(`${t.kind} ${t.target} ${t.from}→${t.to}`);
   }
+  // LLM-WINDOW-RESET-EVENT: the event — journal row (the guardian ledger) ⊕ log row (`elanous logs --grep llm.window.reset`)
+  // ⊕ one OP bus line per pass (OP/COS · no telegram — no money decided here).
+  for (const w of wr.resets) {
+    const lvl = plan.state.levels[w.id]?.level ?? '?';
+    rows.push(row(p, 'acted', 'llm.window.reset', w.id, `${w.id} window reset — used ${w.beforeUsedPercent}% → ${w.afterUsedPercent}% · level ${prev?.levels[w.id]?.level ?? '?'} → ${lvl}`,
+      w.why === 'reset-time-passed' ? `resetsAt ${w.resetsAt ? new Date(w.resetsAt).toISOString() : '?'} passed and used went down` : `used fell ≥ ${gp('window_reset_recover_min_pct')} pts`,
+      `${w.beforeUsedPercent}%`, `${w.afterUsedPercent}%`));
+    acts.push(`llm.window.reset ${w.id}`);
+    try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('guardian.fuel', 'llm.window.reset', { ...w, level: lvl }, { level: 'info' }); } catch { /* */ }
+  }
+  if (wr.resets.length && p.announce) { try { p.announce(`llm-window-reset:${wr.resets.map(w => `${w.id}@${w.resetsAt ?? now.getTime()}`).join(',')}`, resetLine(wr.resets)); } catch { /* the bus must not break the pulse */ } }
   // ③ guardian auto overrides: credits_deny on every credit balance at/below its floor; cleared when it recovers.
   const mine = active.filter(o => o.by === 'GUARDIAN' && o.action === 'credits_deny' && o.scope.endsWith(':credits'));
   for (const b of plan.floorBreached) {
@@ -208,7 +229,7 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
     kpi: { value: `phase ${d.phase.value}${plan.state.pendingPhase ? ` (⏳ ${plan.state.pendingPhase})` : ''} · ${l3.join(' · ') || 'all L0'} · overrides ${d.overrides.active.length}${
       plan.windowOrder?.length ? ` · 남은 창 ${plan.windowOrder.map(w => `${w.brain} ${w.remainingPercent ?? '?'}%`).join(' > ')}` : ''}${plan.noFact.length ? ` · no fact ${plan.noFact.join(',')} (holds last known)` : ''}${stale.length ? ` · stale consumers ${stale.map(s => s.consumer).join(',')}` : ''}`,
       ok: stale.length === 0 && !plan.state.pendingPhase },
-    actions: acts, plan, weeklyPacing,
+    actions: acts, plan, weeklyPacing, ...(wr.resets.length ? { resets: wr.resets } : {}),
   };
 }
 

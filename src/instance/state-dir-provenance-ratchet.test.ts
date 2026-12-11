@@ -66,7 +66,7 @@ describe('래칫 — 자식 env 에 뿌리를 세우면 «출처»도 세운다'
     mkdirSync(join(root, 'harness'), { recursive: true });
     writeFileSync(stub, "console.log('SOURCE ' + JSON.stringify({ root: process.env.ELANOUS_STATE_DIR, source: process.env.ELANOUS_STATE_DIR_SOURCE }));\n");
     const deps: HarnessQueueDeps = { root, launchCommand: stub, pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 2 }),
-      cap: () => 2, processes: () => [], authorShadow: () => {}, idleRequest: () => {}, log: () => {} };
+      cap: () => 2, processes: () => [], authorShadow: () => {}, log: () => {} };
     try {
       const row = await addHarnessQueue({ seat: 'TC', say: 'provenance probe' }, deps);
       const tick = await tickHarnessQueue(deps, row.id);
@@ -96,7 +96,7 @@ describe('래칫 — 자식 env 에 뿌리를 세우면 «출처»도 세운다'
       `const program = new Command().exitOverride();`,
       `installHarnessCliCommand(program, { registerSink: async () => {}, resolveSurface: async () => 'harness',`,
       `  say: async () => { throw new Error('direct dispatch must not run'); },`,
-      `  queue: { root: ${JSON.stringify(root)}, launchCommand: ${JSON.stringify(stub)}, authorShadow: () => {}, idleRequest: () => {},`,
+      `  queue: { root: ${JSON.stringify(root)}, launchCommand: ${JSON.stringify(stub)}, authorShadow: () => {},`,
       `    processes: () => [], cap: () => 4, log: () => {}, pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }) } });`,
       `await program.parseAsync(['node', 'elanous', 'harness', 'say', 'source probe', '--seat', 'TC', '--substrate', 'local']);`,
     ].join('\n'));

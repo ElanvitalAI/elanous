@@ -10,6 +10,7 @@ import {
   type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger,
 } from '../../../kit/fleet-conductor/graph-nodes.js';
 import type { SimWorldScenario } from '../types.js';
+import { simCellContract } from './cell-contract.js';
 
 interface TickReceipt {
   run: string;
@@ -31,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const goal = (id: string, priority: string): GoalRow => ({
       id, priority, version: VERSION, world: 'fleet', kind: 'implement', title: 'Repair a synthetic board cell',
       done: 'The graph publishes a receipt.', route: 'goal', why: 'Synthetic routed backlog',
-      at: '2026-12-06T03:55:00.000Z', status: 'routed', attempts: 0, triedHosts: [],
+      at: '2026-12-06T03:55:00.000Z', status: 'routed', attempts: 0, triedHosts: [], contract: simCellContract(id),
     });
     const ledger: Ledger = { goals: { FIRST: goal('FIRST', 'P0'), DEFERRED: goal('DEFERRED', 'P1') }, batches: {}, pregates: {} };
     writeFileSync(ledgerPath({ dir }), JSON.stringify(ledger));

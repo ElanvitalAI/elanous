@@ -60,13 +60,20 @@ describe('DESKTOP-CODE-BRAIN-PROVIDER — real entry points', () => {
 
   test('the daemon boot step (loadBrainKeys → setup check): the same box leaves setup mode with no CLI judgment before it', async () => {
     const b = box();
-    await b.cli(['secret', 'set', 'OPENROUTER_API_KEY', '--stdin'], join(b.t, 'key.txt'));
     // this process becomes that box's daemon for one boot step: its config dir ⊕ no provider key ⊕ no Codex login
-    for (const k of [...KEY_NAMES, 'CODEX_HOME', 'ELANOUS_KEY_CACHE_DIR']) saved[k] = process.env[k];
+    for (const k of [...KEY_NAMES, 'HOME', 'CODEX_HOME', 'ELANOUS_KEY_CACHE_DIR']) saved[k] = process.env[k];
     for (const k of KEY_NAMES) delete process.env[k];
+    process.env.HOME = join(b.t, 'home');
     process.env.CODEX_HOME = join(b.t, 'codex');
     process.env.ELANOUS_KEY_CACHE_DIR = join(b.t, 'cache');
     setElanousConfigDir(join(b.t, 'cfg'), 'flag');
+    _resetKeyCacheForTests();
+    // Before a key is saved, boot must still report the missing LLM despite an inherited setup flag.
+    await nexusBrainBoot(process.env);
+    const before = readNexusSetupMode({ ...process.env, ELANOUS_NEXUS_SETUP_MODE: '1' }, () => checkSetupStatus({ pwaBuilt: true, codexOAuthAvailable: () => false }));
+    expect(before.setupMode).toBe(true);
+    expect(before.setupMissing).toContain('LLM provider');
+    await b.cli(['secret', 'set', 'OPENROUTER_API_KEY', '--stdin'], join(b.t, 'key.txt'));
     _resetKeyCacheForTests();
     // the daemon's own boot step (nexus/index.ts calls nexusBrainBoot), its setup read, and the /v1/health answer built from it
     const brain = await nexusBrainBoot(process.env);

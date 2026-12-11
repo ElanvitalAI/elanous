@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: P0-FIX-MERGE-PULLS-RAIL
+    module: src/ux-sim/sim-world/supervisors/p0-fix-merge-pulls-rail.ts

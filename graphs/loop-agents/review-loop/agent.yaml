@@ -109,7 +109,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   brain_picks_max: 1
   contract_silence_bus_every_min: 60
   activation_grace_min: 30          # a deploy this process does not run after this long = one repair card
-  elan_kpi_max_age_min: 60          # a KPI file whose `at` is older than this is unobservable (stale), not today's value
+  elan_kpi_max_age_min: &review_capacity_max_age 60          # a KPI file whose `at` is older than this is unobservable (stale), not today's value
 # OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6): non-review action budget and the detached scale-out ceiling follow the phase
 # (kit/op-phase overlay · scale.max_parallel through loop-agent/v3/scale-dispatch phaseScale · per_host never above it ·
 # the guardian's review slot cap stays the binding bound under it · observed ⊕ capacity rows · YAML only).
@@ -118,13 +118,13 @@ phase:
     max_per_tick:       { NORMAL: 8, ACCEL: 12, SURGE: 16, MAINT: 4, BUDGET-TIGHT: 4, RECOVERY: 4 }
     scale_max_parallel: { NORMAL: 8, ACCEL: 12, SURGE: 16, MAINT: 4, BUDGET-TIGHT: 4, RECOVERY: 8 }
   capacity:
-    queue:         { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [queued] }
-    queue_age_min: { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [oldestQueueAgeMin] }
-    ceiling:       { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [maxParallel] }
+    queue:         { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [queued], stale_after_min: *review_capacity_max_age }
+    queue_age_min: { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [oldestQueueAgeMin], stale_after_min: *review_capacity_max_age }
+    ceiling:       { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [maxParallel], stale_after_min: *review_capacity_max_age }
     # PIPELINE-RNR-ONE-STREAM: the board tells saturation (running = cap) from failure (failed ÷ executed) — graphs/contracts/pipeline.yaml balance
-    running:       { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [capsules] }
-    executed:      { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [executed] }
-    failed:        { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [failed] }
+    running:       { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [capsules], stale_after_min: *review_capacity_max_age }
+    executed:      { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [executed], stale_after_min: *review_capacity_max_age }
+    failed:        { file: '{stateRoot}/loop-agents/review-loop/last-scale.json', path: [failed], stale_after_min: *review_capacity_max_age }
 # ELAN-JUDGE-REVIEW — the review loop is a resident Elan (ELAN.md §0k «엘란 구성 기준»). Its body ticks through supervisorTick, so the
 # shared organs wrap it (kit/elan-resident withDeclaredOrgans ⊕ withElanOrgans): review_waiting is served by the body's own actions ·
 # the capsule ratio by the scale-out dispatch's graph organ (organs/capsule-scale.json — signed = act, else the decline names the top

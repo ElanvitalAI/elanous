@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-CLASSIFY-RED-SAME-SIG-CULPRIT": {
+      "expect": "green",
+      "reason": "A repeated solo red on another host with green main sends one culprit to repair. Different signatures and non-green main retain their existing outcomes.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

@@ -3,7 +3,7 @@
 // climb it to a CROWN card (the 60-minute auto-escalation walks only detected · acting rows).
 import type { Command } from 'commander';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
-import { loadIncidentPolicy, raise, resolve, tick, type IncidentIo } from '../kit/incident/index.js';
+import { autoResolveSweep, loadIncidentPolicy, raise, resolve, tick, type AutoResolveFacts, type IncidentIo } from '../kit/incident/index.js';
 
 export interface CaseResolveDeps {
   readonly stateRoot: string;
@@ -32,9 +32,29 @@ export function runCaseResolve(argv: readonly string[], deps: CaseResolveDeps): 
   if (!policy) return { exitCode: 1, output: `incident policy unreadable: ${error ?? 'unknown'}` };
   const io: IncidentIo = { stateRoot: deps.stateRoot, policy };
   const now = deps.now ?? (() => new Date());
-  const closed = resolve(io, id, { by, why: evidence }, now());
-  if (!closed) return { exitCode: 1, output: `case resolve refused: ${id} (unknown or already resolved)` };
-  return { exitCode: 0, output: `resolved ${closed.key} state=${closed.state}` };
+  try {
+    const closed = resolve(io, id, { by, why: evidence }, now());
+    if (!closed) return { exitCode: 1, output: `case resolve refused: ${id} (unknown, already resolved, or ledger unavailable)` };
+    return { exitCode: 0, output: `resolved ${closed.key} state=${closed.state}` };
+  } catch (error) {
+    return { exitCode: 1, output: `case resolve failed: ${id} (ledger read failed: ${error instanceof Error ? error.message : String(error)})` };
+  }
+}
+
+/** `eln case auto-resolve [--dry-run]` — one sweep of the auto_resolve rules over the open incidents (the same sweep every live
+ *  tick runs before it climbs). Facts: the live readers unless the caller passes its own (tests · sim). */
+export function runCaseAutoResolve(deps: CaseResolveDeps & { readonly dryRun?: boolean; readonly facts?: AutoResolveFacts }): CaseResolveResult {
+  const { policy, error } = loadIncidentPolicy();
+  if (!policy) return { exitCode: 1, output: `incident policy unreadable: ${error ?? 'unknown'}` };
+  if (!policy.autoResolve) return { exitCode: 1, output: 'incident policy has no auto_resolve rules' };
+  const facts = deps.facts ?? (require('../kit/incident/live.js') as typeof import('../kit/incident/live.js')).liveAutoResolveFacts(deps.stateRoot);
+  const io: IncidentIo = { stateRoot: deps.stateRoot, policy, facts };
+  const r = autoResolveSweep(io, (deps.now ?? (() => new Date()))(), { dryRun: deps.dryRun === true });
+  if (r.busy) return { exitCode: 1, output: 'auto-resolve refused: incident ledger busy' };
+  const byRule = new Map<string, number>();
+  for (const s of r.resolved) byRule.set(s.rule, (byRule.get(s.rule) ?? 0) + 1);
+  const head = `${deps.dryRun ? 'would resolve' : 'resolved'} ${r.resolved.length} · kept open ${r.kept}${byRule.size ? ` (${[...byRule].map(([k, n]) => `${k} ${n}`).join(' · ')})` : ''}`;
+  return { exitCode: 0, output: [head, ...r.resolved.map(s => `  ${s.key} — ${s.why}`)].join('\n') };
 }
 
 /** Synthetic door used by the sim: open a false readback incident, resolve it, then prove a later tick does not crown it. */
@@ -55,6 +75,14 @@ export function resolveSyntheticIncident(deps: CaseResolveDeps & { readonly id: 
 
 export function registerCaseResolveCommand(program: Command, deps: Partial<CaseResolveDeps> = {}): void {
   const caseCmd = program.command('case').description('Case ledger verbs (incident resolve)');
+  caseCmd.command('auto-resolve')
+    .description('close open incidents whose cause is gone (policy auto_resolve: retired host · KPI back in range · later readback met)')
+    .option('--dry-run', 'list what would close · write nothing')
+    .action((opts: { dryRun?: boolean }) => {
+      const res = runCaseAutoResolve({ stateRoot: deps.stateRoot ?? elanousStateRoot(), dryRun: opts.dryRun === true, ...(deps.now ? { now: deps.now } : {}) });
+      (res.exitCode === 0 ? console.log : console.error)(res.output);
+      process.exitCode = res.exitCode;
+    });
   caseCmd.command('resolve')
     .description('write a resolved row for one incident so the 60-minute CROWN climb skips it')
     .argument('<id>', 'incident id / key')

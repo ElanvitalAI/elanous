@@ -14,12 +14,14 @@ import type { BoardItem } from '../../../kit/fleet-conductor/index.js';
 import { spotAskPath } from '../../../res-graphs/kpi-capacity.js';
 import { nodeHand, readHandProof } from '../../../res-graphs/spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
+import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
+import { simCellContract } from './cell-contract.js';
 import { spotWorld } from './guardian-spot-workers.js';
 
 const NOW = new Date('2026-12-15T01:00:00Z');   // the spot world's clock (guardian-spot-workers.ts T0)
 const ago = (min: number): string => new Date(NOW.getTime() - min * 60_000).toISOString();
 const goal = (id: string): GoalRow => ({ id, version: '0.4.5', kind: 'implement', world: 'fleet', priority: 'P0', title: `${id} title`, done: `${id} works`,
-  route: 'goal', why: 'small cell', status: 'verified', attempts: 0, at: ago(60), triedHosts: [], goal: `${id} goal`, brain: 'template' });
+  route: 'goal', why: 'small cell', status: 'verified', attempts: 0, at: ago(60), triedHosts: [], goal: `${id} goal\n\n${contractDocumentBlock(simCellContract(id))}\n`, contract: simCellContract(id), brain: 'template' });
 const cell = (id: string): BoardItem => ({ id, title: `${id} title`, status: 'yellow', priority: 'P0', doneCriterion: `${id} works`, owner: 'TC', dispatchKind: 'code' });
 const batchOut = (envelopes: Array<{ id: string; state: string; summary: string }>) => `batch summary line\n${JSON.stringify({ plan: { slots: { slots: 2 } }, envelopes })}`;
 /** the llm-accounts route as the sim sees it: a codex account for a permanent host · an OpenRouter model (credits) when asked for openrouter */

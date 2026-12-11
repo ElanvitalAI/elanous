@@ -331,7 +331,7 @@ memory-steward-agent-tick:
   # MEMORY-STEWARD-NEVER-RAN(오류 삼킴 수리): 틱의 자체 출력·에러를 /dev/null 대신 상태 루트의 로그에 남긴다 —
   # $HOME = 틱 CLI의 기본 상태 루트 베이스(~/.elanous)와 같은 사용자 홈. outcome echo 는 여전히 그래프 러너의 stdout 으로 간다.
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent memory-steward tick --json >>"$HOME/.elanous/loop-agents/memory-steward/tick.log" 2>&1 && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
-  timeout_ms: 180000 # one v2 tick: observe (pack + seat memory hygiene) + ≤8 seat consolidations + canary recall quiz (LLM 0 · voice 턴은 agent.yaml timeout_s 40s 총 예산).
+  timeout_ms: 600000 # one v2 tick: observe (pack + seat memory hygiene) + ≤8 seat consolidations + canary recall quiz (LLM 0 · voice 턴은 agent.yaml timeout_s 40s 총 예산). LOOP-AGENT-TICK-STALL-AUTOHEAL(12-11): 180000 → 600000 — 실측 틱 121–125 s(부하 66–80)에서 트리거 틱이 180 s 를 넘겨 매시 창이 죽었다(12-10 11:08Z~19:02Z 8h 정지) · 동료 에이전트 틱 레시피와 같은 예산.
 review-loop-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent review-loop tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one v2 tick: observe (land ledger tail ⊕ slot ledger ⊕ review-mix decision · ≤1 Claude fuel probe per account) + ≤8 acts (detached review spawn · slot release · one mail).
@@ -454,6 +454,9 @@ fleet-conductor-place:
 fleet-conductor-harvest:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" harvest'
   timeout_ms: 600000 # one ssh read per placed batch (≤ placement.read_timeout_sec each).
+fleet-conductor-checkpoint:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" checkpoint'
+  timeout_ms: 55000 # SPOT-WORK-CHECKPOINT-TO-HQ: inside its minute (no overlapping tick) · one ssh fetch per due host (≤ hq.timeout_sec) · no new host past hq.budget_sec.
 fleet-conductor-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/fleet-conductor/graph-nodes.ts" autopsy'
   timeout_ms: 30000 # regex classes and one ledger write.

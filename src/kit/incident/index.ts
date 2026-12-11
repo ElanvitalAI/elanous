@@ -17,12 +17,14 @@
 //          ownerless detectors) / 판단 근거 = policy.yaml (ladder · clock per severity · flood caps · readback deadlines) /
 //          수복과 인계 = the ladder itself: every climb is one mail to the next holder with the next deadline; the top step is
 //          one 대표 card (`card` port) and the incident stays `escalated` until someone resolves it.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { appendAuditSafe, readAuditTail } from '../audit-ledger/index.js';
 import { moveCase, noteCase, openCase, readCases, type Case } from '../case-ledger/index.js';
 import { recipeHintLine } from '../recipe-book/index.js';
+import { autoResolvePlan, parseAutoResolve, type AutoResolveFacts, type AutoResolvePolicy, type AutoResolveStep } from './auto-resolve.js';
+export { autoResolvePlan, type AutoResolveFacts, type AutoResolvePolicy, type AutoResolveStep } from './auto-resolve.js';
 
 // ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -50,6 +52,12 @@ export interface IncidentPolicy {
   readonly ownerless: { readonly windowH: number; readonly demoteAt: number };
   /** One writer per ledger: the longest wait for the lock before a call gives up (the next tick retries). */
   readonly lockWaitMs: number;
+  /** INCIDENT-CASE-RESOLVE-VERB (12-11): a lock file with no readable pid (empty · garbage) older than this is a crashed
+   *  holder's leftover and is taken over. Null = never (the pre-12-11 behavior: 12-09 21:35 → 12-11 an empty lock refused
+   *  every raise · tick · resolve on the incident domain for ~48 h as «ledger busy»). */
+  readonly lockStaleEmptyMs?: number | null;
+  /** Auto-resolve rules (auto-resolve.ts) — null = no sweep. */
+  readonly autoResolve?: AutoResolvePolicy | null;
   /** INCIDENT-MAIL-KIND-EVENT: mail kind split (event for informational alerts · request for action-required) and thread ref prefix. */
   readonly mail: IncidentMailPolicy;
 }
@@ -96,6 +104,11 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   const windowH = posNum(ol.window_h); const demoteAt = posNum(ol.demote_at);
   if (!windowH || !demoteAt) return bad('ownerless.window_h · ownerless.demote_at required');
   const lockWaitMs = posNum((y.lock as Record<string, unknown> | undefined)?.wait_ms); if (!lockWaitMs) return bad('lock.wait_ms required');
+  const staleRaw = (y.lock as Record<string, unknown> | undefined)?.stale_empty_ms;
+  const lockStaleEmptyMs = staleRaw === undefined ? null : posNum(staleRaw);
+  if (staleRaw !== undefined && lockStaleEmptyMs === null) return bad('lock.stale_empty_ms must be positive milliseconds');
+  const ar = parseAutoResolve(y.auto_resolve);
+  if (ar.error) return bad(ar.error);
   const mailDoc = (y.mail && typeof y.mail === 'object' ? y.mail : null) as Record<string, unknown> | null;
   const mailKindOf = (v: unknown, fallback: IncidentMailKind): IncidentMailKind | null => {
     if (v === undefined) return fallback;
@@ -106,7 +119,7 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   const threadRefPrefix = mailDoc?.thread_ref_prefix === undefined ? 'incident:' : word(mailDoc.thread_ref_prefix);
   if (!defaultKind || !actionRequiredKind || !threadRefPrefix) return bad('mail.default_kind · mail.action_required_kind (event|request) · mail.thread_ref_prefix required');
   return { policy: { domain, ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH },
-    readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs,
+    readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs, lockStaleEmptyMs, autoResolve: ar.policy,
     mail: { defaultKind, actionRequiredKind, threadRefPrefix } }, error: null };
 }
 
@@ -145,6 +158,9 @@ export interface IncidentIo {
   /** LIAISON-MAP (B): an incident opened / resolved — the live io fans it out to the liaison-map subscribers (one bus line each).
    *  Never called for a merge (the same incident folds) · fail-soft (the case row and the owner mail are the fact). */
   fanout?(e: IncidentFanout): void;
+  /** INCIDENT-CASE-RESOLVE-VERB: the facts the auto-resolve sweep reads (host registry · agent KPI · readbacks). Absent = no
+   *  sweep. When present, every tick sweeps BEFORE it climbs — a backlog of incidents whose cause is gone never climbs. */
+  readonly facts?: AutoResolveFacts;
 }
 /** What the subscribers hear: the key, the state, the owner, the detail and the episode start (the line pair's dedupe). */
 export interface IncidentFanout { readonly key: string; readonly state: 'opened' | 'resolved'; readonly owner: string; readonly detail: string; readonly since: string; readonly severity: string }
@@ -191,7 +207,17 @@ function holderAlive(path: string): boolean | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
 }
-function withLock<T>(path: string, waitMs: number, fn: () => T, onBusy: () => T): T {
+/** True when the lock file holds no readable pid and is older than `staleMs` (a holder that died between open and write). */
+function emptyStale(path: string, staleMs: number | null): boolean {
+  if (staleMs === null) return false;
+  try {
+    const pid = Number(readFileSync(path, 'utf8').trim());
+    if (Number.isInteger(pid) && pid > 0) return false;
+    return Date.now() - statSync(path).mtimeMs > staleMs;
+  } catch { return false; }
+}
+function withLock<T>(path: string, lock: { readonly lockWaitMs: number; readonly lockStaleEmptyMs?: number | null }, fn: () => T, onBusy: () => T): T {
+  const waitMs = lock.lockWaitMs; const staleMs = lock.lockStaleEmptyMs ?? null;
   if (held.has(path)) return fn();
   try { mkdirSync(join(path, '..'), { recursive: true }); } catch { /* the open below reports it */ }
   const until = Date.now() + waitMs; let fd: number | null = null;
@@ -201,6 +227,8 @@ function withLock<T>(path: string, waitMs: number, fn: () => T, onBusy: () => T)
       if (fd !== null) break;
       if (Date.now() > until) return onBusy(); // every branch is bounded (Terra r3: a failing unlink must not spin)
       const alive = holderAlive(path);
+      // an empty / garbage lock past stale_empty_ms: remove it only if it is still that same pid-less file (one more read)
+      if (alive === null && emptyStale(path, staleMs)) { const was = (() => { try { return readFileSync(path, 'utf8'); } catch { return null; } })(); try { if (was !== null && emptyStale(path, staleMs) && readFileSync(path, 'utf8') === was) unlinkSync(path); } catch { /* another taker won */ } continue; }
       // a dead holder: remove the lock only if it still names that dead pid (narrows the swap window to one read)
       if (alive === false) { const dead = (() => { try { return readFileSync(path, 'utf8'); } catch { return null; } })(); try { if (dead !== null && holderAlive(path) === false && readFileSync(path, 'utf8') === dead) unlinkSync(path); } catch { /* another taker won */ } continue; }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
@@ -288,7 +316,7 @@ export interface RaiseResult {
 /** Raise one detection. Idempotent per key while the incident is unresolved (a second detector merges: no second mail).
  *  One writer at a time per ledger (lock busy past the wait → refused · the next detection raises it again). */
 export function raise(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult {
-  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy.lockWaitMs, () => raiseLocked(io, input, now), () => ({ incident: null, outcome: 'refused', notices: [], error: 'ledger busy' }));
+  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy, () => raiseLocked(io, input, now), () => ({ incident: null, outcome: 'refused', notices: [], error: 'ledger busy' }));
 }
 function raiseLocked(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult {
   const p = io.policy; const domain = domainOf(io);
@@ -340,16 +368,21 @@ export interface TickResult {
   readonly carded: readonly string[];
   /** Expired clocks left for the next tick (mail_per_tick_max reached). */
   readonly deferred: readonly string[];
+  /** Incidents the pre-climb auto-resolve sweep closed (their cause is gone). */
+  readonly autoResolved?: readonly string[];
   readonly notices: readonly IncidentNotice[];
 }
 
 /** Climb every expired clock one step (most severe · oldest deadline first · at most mail_per_tick_max). `only` limits the
  *  tick to incidents a given detector opened or joined (a supervisor ticks its own; a domain owner ticks all). */
 export function tick(io: IncidentIo, now: Date, opts: { only?: (i: Incident) => boolean } = {}): TickResult {
-  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy.lockWaitMs, () => tickLocked(io, now, opts), () => ({ climbed: [], carded: [], deferred: [], notices: [] }));
+  // the sweep plan reads its facts OUTSIDE the lock (a registry read must not hold every raise behind it) · the lock only writes
+  const plan = io.facts && io.policy.autoResolve ? planSweep(io) : [];
+  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy, () => tickLocked(io, now, opts, plan), () => ({ climbed: [], carded: [], deferred: [], notices: [] }));
 }
-function tickLocked(io: IncidentIo, now: Date, opts: { only?: (i: Incident) => boolean }): TickResult {
+function tickLocked(io: IncidentIo, now: Date, opts: { only?: (i: Incident) => boolean }, plan: readonly AutoResolveStep[] = []): TickResult {
   const p = io.policy; const domain = domainOf(io); const nowMs = now.getTime();
+  const swept = applySweep(io, plan, now).map(r => r.key);
   const due = readIncidents(io).filter(i => (i.state === 'detected' || i.state === 'acting') && Date.parse(i.meta.deadlineAt) <= nowMs && (!opts.only || opts.only(i)))
     .sort((a, b) => sevRank(p, a.meta.severity) - sevRank(p, b.meta.severity) || Date.parse(a.meta.deadlineAt) - Date.parse(b.meta.deadlineAt) || a.key.localeCompare(b.key));
   const climbed: string[] = []; const carded: string[] = []; const deferred: string[] = []; const notices: IncidentNotice[] = [];
@@ -380,12 +413,12 @@ function tickLocked(io: IncidentIo, now: Date, opts: { only?: (i: Incident) => b
     io.notify?.(n); notices.push(n);
     (role === 'crown' ? carded : climbed).push(`${i.key}→${holder}`);
   }
-  return { climbed, carded, deferred, notices };
+  return { climbed, carded, deferred, notices, ...(swept.length ? { autoResolved: swept } : {}) };
 }
 
 /** Close an incident (its fault is normal again). Unknown / already resolved → null. */
 export function resolve(io: IncidentIo, key: string, m: { by: string; why: string }, now: Date): Incident | null {
-  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy.lockWaitMs, () => resolveLocked(io, key, m, now), () => null);
+  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy, () => resolveLocked(io, key, m, now), () => null);
 }
 function resolveLocked(io: IncidentIo, key: string, m: { by: string; why: string }, now: Date): Incident | null {
   const cur = readIncidents(io).find(i => i.key === key);
@@ -393,6 +426,37 @@ function resolveLocked(io: IncidentIo, key: string, m: { by: string; why: string
   const c = moveCase(io.stateRoot, domainOf(io), key, 'resolved', m, now);
   if (c) try { io.fanout?.({ key, state: 'resolved', owner: cur.owner, detail: m.why, since: cur.detectedAt, severity: cur.meta.severity }); } catch { /* fail-soft */ }
   return c ? asIncident(c) : null;
+}
+
+// ── auto-resolve (INCIDENT-CASE-RESOLVE-VERB · 12-11) ─────────────────────────────────────────────────────────────────
+
+export interface SweepResult {
+  readonly resolved: readonly AutoResolveStep[];
+  /** Open incidents left open (no rule · the fact still holds · the fact is unknown · over max_per_sweep). */
+  readonly kept: number;
+  /** True when the ledger lock was busy (nothing was read or written). */
+  readonly busy?: boolean;
+}
+
+/** Close every open incident whose declared cause is gone (policy.auto_resolve rules over `io.facts`) · ≤ max_per_sweep.
+ *  `dryRun` plans without writing. Unknown facts never resolve. */
+export function autoResolveSweep(io: IncidentIo, now: Date, opts: { dryRun?: boolean } = {}): SweepResult {
+  const open = readIncidents(io).filter(i => i.state !== 'resolved').length;
+  const plan = planSweep(io);
+  if (opts.dryRun) return { resolved: plan, kept: open - plan.length };
+  return withLock(ledgerLock(io.stateRoot, domainOf(io)), io.policy, () => { const done = applySweep(io, plan, now); return { resolved: done, kept: open - done.length }; }, () => ({ resolved: [], kept: open, busy: true }));
+}
+/** The plan (no lock · no write): open keys whose declared cause is gone. */
+function planSweep(io: IncidentIo): AutoResolveStep[] {
+  const p = io.policy.autoResolve; const facts = io.facts;
+  if (!p || !facts) return [];
+  try { return autoResolvePlan(readIncidents(io).filter(i => i.state !== 'resolved').map(i => i.key), p, facts); } catch { return []; }
+}
+/** Under the lock: resolve each planned key that is still open (resolveLocked re-reads · an already-closed key is skipped). */
+function applySweep(io: IncidentIo, plan: readonly AutoResolveStep[], now: Date): AutoResolveStep[] {
+  const done: AutoResolveStep[] = [];
+  for (const step of plan) if (resolveLocked(io, step.key, { by: 'incident:auto-resolve', why: step.why }, now)) done.push(step);
+  return done;
 }
 
 export interface IncidentStats {
@@ -472,7 +536,7 @@ export function readback(io: Pick<IncidentIo, 'stateRoot' | 'policy'>, input: Re
   if (!input.action || !input.target || !input.by) return null;
   if (input.deadlineMin !== undefined && !(Number.isFinite(input.deadlineMin) && input.deadlineMin > 0)) return null;
   if (input.severity !== undefined && !(input.severity in p.clockMin)) return null;
-  return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy.lockWaitMs, () => readbackLocked(io, input, now), () => null);
+  return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy, () => readbackLocked(io, input, now), () => null);
 }
 function readbackLocked(io: Pick<IncidentIo, 'stateRoot' | 'policy'>, input: ReadbackInput, now: Date): Readback | null {
   const p = io.policy;
@@ -508,7 +572,7 @@ interface ReadbackFilter {
 }
 
 export function checkReadbacks(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: ReadbackFilter = {}): ReadbackCheck {
-  return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy.lockWaitMs, () => checkLocked(io, now, probe, opts), () => ({ met: [], retry: [], failed: [], waiting: 0, incidents: [] }));
+  return withLock(ledgerLock(io.stateRoot, 'readbacks'), io.policy, () => checkLocked(io, now, probe, opts), () => ({ met: [], retry: [], failed: [], waiting: 0, incidents: [] }));
 }
 function checkLocked(io: IncidentIo, now: Date, probe: ReadbackProbe, opts: ReadbackFilter): ReadbackCheck {
   const p = io.policy; const nowMs = now.getTime();

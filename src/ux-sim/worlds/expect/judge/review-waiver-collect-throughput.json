@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAIVER-COLLECT-THROUGHPUT": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-COLLECT-THROUGHPUT",
+      "reason": "Replay of the 12-11 night: with 406 PRs and 107 slow FAIL admissions the six p0 lane and over-strict PRs are measured first on their current head; the same delegation rules then waive, raise a security card, or return for repair."
+    },
+    "judge/REVIEW-WAIVER-PRIORITY-FAIRNESS": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-COLLECT-THROUGHPUT",
+      "reason": "Over three ticks the priority slots and the comment reads rotate, a priority PR with an unreadable current head is held, and a newer FAIL after the rationale drops a cached over-strict hit."
+    },
+    "judge/REVIEW-WAIVER-PRIORITY-SLOT-WASTE": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-PRIORITY-SLOT-WASTE",
+      "reason": "Replay of 12-10 22:03Z and 22:27Z: the p0 lane PRs held on an unreadable head keep their turn and are measured and waived next tick, while over-strict PRs already settled on their head take no slot or current-head read."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/INQUIRY-RECEPTOR-WEBHOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-11 INQUIRY-RECEPTOR-WEBHOOK (this PR)",
+      "reason": "synthetic homepage POST /api/inquiries -> receiveInquiry stores + records inquiry.received, HMAC-signed public-only webhook accepted by the real relay receiver (tampered body rejected), webhook unset/secret unset/network failure keep the receipt, invalid payload rejected, admin GET lists 4 receptor + 1 relay item (3 seeds · legacy+graph)"
+    }
+  }
+}

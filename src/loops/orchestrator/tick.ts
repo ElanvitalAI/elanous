@@ -555,8 +555,9 @@ export async function runOrchestratorNode(node: Node, deps: TickDeps = {}): Prom
     }
   };
   const orchestratorConfig = getUserConfig().loops?.orchestrator;
-  const configured = deps.mode ?? orchestratorConfig?.mode;
-  const mode: Mode = configured === 'off' || configured === 'live' ? configured : 'shadow';
+  // NO-SHADOW-CLEANUP (대표 12-06): `loops.orchestrator.mode` is retired — the graph's cron was never registered and its
+  // config stage was shadow. Only a caller that names the mode runs the tick; the CLI/graph entry is off.
+  const mode: Mode = deps.mode ?? 'off';
   const pulse = (health: 'healthy' | 'degraded', at: Date): void => {
     try { emitSignal(root, 'orchestrator', health, at,
       new Date(nextOrchestratorWindowAt(at).getTime() + ORCHESTRATOR_LEASE_GRACE_MS).toISOString(), 60); }

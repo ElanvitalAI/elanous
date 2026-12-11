@@ -42,9 +42,16 @@ describe('previewCron', () => {
     });
   });
 
-  it('falls back to custom for unknown expressions', () => {
+  it('previews a selected-days list (Automations picker output)', () => {
     expect(previewCron('15 3 * * 0,6')).toEqual({
-      text: 'Custom: 15 3 * * 0,6',
+      text: 'Sunday, Saturday at 03:15',
+      matched: true,
+    });
+  });
+
+  it('falls back to custom for unknown expressions', () => {
+    expect(previewCron('15 3 1-7 * 0')).toEqual({
+      text: 'Custom: 15 3 1-7 * 0',
       matched: false,
     });
   });

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-CONTEXT-MISSING-FILES
+    module: src/ux-sim/sim-world/judge/review-context-missing-files.ts

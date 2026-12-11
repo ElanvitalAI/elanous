@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
-import { eventOf, type LiaisonMap } from '../liaison/index.js';
 
 const POLICY = resolve(import.meta.dir, '../../../graphs/policies/cos-capacity.yaml');
 const MINUTE = 60_000;
@@ -80,8 +79,14 @@ export interface IntakeRow extends IntakeInput {
   intervention?: 'narrow' | 'stop';
 }
 
-export function deriveOwner(map: LiaisonMap, row: IntakeInput): string | null {
-  const event = eventOf(map, row.incident_key ?? row.kind);
+type CapacityLiaisonMap = {
+  readonly events: readonly { readonly match: RegExp; readonly owner: string }[];
+  readonly kpiTree: { readonly stages: readonly { readonly stage: string; readonly kpi: string; readonly owner: string }[] };
+  readonly actors: ReadonlyMap<string, { readonly slaMin: number }>;
+};
+
+export function deriveOwner(map: CapacityLiaisonMap, row: IntakeInput): string | null {
+  const event = map.events.find(e => e.match.test(row.incident_key ?? row.kind)) ?? null;
   const stage = map.kpiTree.stages.find(stage => stage.stage === row.stage || stage.kpi === row.stage);
   const owner = stage?.owner || event?.owner;
   return owner && owner !== 'OP' && map.actors.has(owner) ? owner : null;
@@ -176,7 +181,7 @@ function evaluateIntake(input: IntakeEvent, past: WindowState, policy: CapacityP
 }
 
 export function intakeLedgerRow(
-  input: IntakeInput, history: readonly IntakeRow[], map: LiaisonMap,
+  input: IntakeInput, history: readonly IntakeRow[], map: CapacityLiaisonMap,
   now: number, policy = loadCosCapacity(),
 ): IntakeRow {
   const owner = deriveOwner(map, input);

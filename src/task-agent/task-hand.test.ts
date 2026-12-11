@@ -1439,7 +1439,7 @@ test('run identity 통합: 실제 P0 칸보드 픽스처에서 tasks hand → �
     expect(plain.move.command.includes('--run-priority')).toBe(false);
     const queueRoot = mkdtempSync(join(tmpdir(), 'task-run-identity-queue-'));
     const launches: string[][] = [];
-    const queue: HarnessQueueDeps = { root: queueRoot, authorShadow: () => {}, idleRequest: () => {}, processes: () => [], cap: () => 0,
+    const queue: HarnessQueueDeps = { root: queueRoot, authorShadow: () => {}, processes: () => [], cap: () => 0,
       pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }), launch: async (_item, args) => { launches.push(args); return 901; }, log: () => {} };
     const harness = new Command().exitOverride();
     installHarnessCliCommand(harness, { registerSink: async () => {}, resolveSurface: async () => 'harness',

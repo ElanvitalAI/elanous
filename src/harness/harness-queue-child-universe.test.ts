@@ -22,7 +22,7 @@ afterEach(() => {
 function deps(dir: string, launches: string[][], inventory: (trees: readonly string[]) => QueueInventory): HarnessQueueDeps {
   let nextPid = 101;
   return { root: dir, pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }), cap: () => 2, alive: () => true,
-    inventory, burstMax: 1, launchStaggerMs: 0, authorShadow: () => {}, idleRequest: () => {},
+    inventory, burstMax: 1, launchStaggerMs: 0, authorShadow: () => {},
     launch: async (_item, args) => { launches.push(args); return nextPid++; }, log: () => {} };
 }
 

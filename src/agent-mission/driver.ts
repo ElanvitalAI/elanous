@@ -1370,11 +1370,14 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     if (deps.isMissionAborted?.()) return { ok: false, reason: 'aborted', worktree: wt.path, branch: wt.branch,
       rounds: result.numTurns ?? 0, evidencePath: null, committed: false, usedOmniCrawl: false, detail: 'aborted' };
     const finalEv = verifyEvidence(wt.path, spec.evidence);
-    if (!finalEv.ok) return {
-      ok: false, worktree: wt.path, branch: wt.branch, rounds: result.numTurns ?? 0,
-      evidencePath: null, evidenceSatisfied: false, committed: false, usedOmniCrawl: false,
-      detail: `미완(증거 부족): ${finalEv.retry ?? '증거가 아직 부족하다.'}`,
-    };
+    if (!finalEv.ok) {
+      debug.log('agent-mission', 'result', { ok: false, reason: 'evidence-failed', rounds: result.numTurns ?? 0, evidencePath: null, committed: false, usedOmni: false });
+      return {
+        ok: false, worktree: wt.path, branch: wt.branch, rounds: result.numTurns ?? 0,
+        evidencePath: null, evidenceSatisfied: false, committed: false, usedOmniCrawl: false,
+        detail: `미완(증거 부족): ${finalEv.retry ?? '증거가 아직 부족하다.'}`,
+      };
+    }
     if (checklist.length) {
       const { verifyCoverage } = await import('../prompt-enhance/coverage.js');
       const coverage = await verifyCoverage(gatherArtifactText(wt.path, finalEv.path), checklist, {});
@@ -2036,6 +2039,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     if (h.pid) await (deps.terminateProcessTree ?? terminateMissionProcessTree)(h.pid);
     try { h.kill(); } catch { /* noop */ }
     if (backend.name === 'claude') cleanupClaude();
+    debug.log('agent-mission', 'result', { ok: false, reason: 'evidence-failed', rounds: round, evidencePath: null, committed: false, usedOmni });
     return { ok: false, worktree: wt.path, branch: wt.branch,
       rounds: round, evidencePath: null, evidenceSatisfied: false, committed: false, usedOmniCrawl: usedOmni, detail: control.termination.message };
   }

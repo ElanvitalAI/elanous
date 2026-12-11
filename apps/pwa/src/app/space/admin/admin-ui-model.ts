@@ -39,7 +39,10 @@ export interface OrgAdminWorkspaceState {
   readonly inGrace: boolean;
   readonly bucketUsedBytes: number;
   readonly bucketQuotaBytes: number;
+  readonly creditUsage?: { readonly used: number; readonly limit: number };
+  readonly podUsage?: { readonly used: number; readonly limit: number };
   readonly appApprovalRequired: boolean;
+  readonly appApprovalLocked?: boolean;
   readonly members: readonly OrgAdminMemberRow[];
   readonly signupCodes: readonly OrgSignupCodeRow[];
   readonly pendingPublishes: readonly PendingPublishRow[];
@@ -103,6 +106,7 @@ export function decidePendingPublishInState(
 }
 
 export function toggleAppApprovalSetting(state: OrgAdminWorkspaceState): OrgAdminWorkspaceState {
+  if (state.appApprovalLocked) return state;
   return {
     ...state,
     appApprovalRequired: !state.appApprovalRequired,

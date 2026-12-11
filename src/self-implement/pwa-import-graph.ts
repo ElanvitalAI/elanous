@@ -7,6 +7,7 @@ import tsApi from './lazy-typescript.js';
 import { debug } from '../debug/log.js';
 
 type GraphFiles = {
+  readonly receiptScope?: boolean;
   readFile?: (path: string) => string;
   listFiles?: (cwd: string) => string[];
 };
@@ -78,7 +79,7 @@ export function pwaReachableSrcFiles(cwd: string, { readFile = (path) => readFil
   return reached;
 }
 
-export type AffectedRoots = { roots: Set<string>; typeImporters?: Set<string>; failure?: undefined } | { roots?: undefined; failure: string };
+export type AffectedRoots = { roots: Set<string>; typeImporters?: Set<string>; receiptScope?: true; failure?: undefined } | { roots?: undefined; failure: string };
 
 function astImportSpecifiers(source: TS.SourceFile): { imports: string[]; ignoredDynamic: number; failure?: string } {
   const parseError = (source as TS.SourceFile & { parseDiagnostics?: readonly TS.Diagnostic[] }).parseDiagnostics?.[0];
@@ -165,7 +166,7 @@ export function relativeAugmentations(source: TS.SourceFile): string[] {
   return out;
 }
 
-function gateTypeScriptSources(cwd: string): string[] {
+function gateTypeScriptSources(cwd: string, receiptScope = false): string[] {
   const files: string[] = [];
   const walk = (dir: string): void => {
     // A partial directory walk is not a valid affected-root measurement: an
@@ -174,10 +175,10 @@ function gateTypeScriptSources(cwd: string): string[] {
     for (const entry of entries) {
       const path = `${dir}/${entry.name}`;
       if (entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.')) walk(path);
-      else if (entry.isFile() && /\.ts$/.test(path)) files.push(path);
+      else if (entry.isFile() && (receiptScope ? /\.tsx?$/u : /\.ts$/u).test(path)) files.push(path);
     }
   };
-  for (const root of ['src', 'scripts', 'test']) {
+  for (const root of ['src', 'scripts', 'test', ...(receiptScope ? ['apps/pwa/src'] : [])]) {
     // An optional include glob may match no directory in a fixture. Only a
     // confirmed ENOENT is empty; permission/I/O errors must fail closed.
     try { statSync(join(cwd, root)); }
@@ -213,7 +214,7 @@ function saveScanCache(cache: Map<string, FileScan>): void {
 }
 
 export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<string>, files: GraphFiles = {}, typeChanges?: ReadonlySet<string>): AffectedRoots {
-  const { readFile = (path: string) => readFileSync(path, 'utf8'), listFiles = gateTypeScriptSources } = files;
+  const { readFile = (path: string) => readFileSync(path, 'utf8'), listFiles = root => gateTypeScriptSources(root, files.receiptScope) } = files;
   const cacheEnabled = !files.readFile && !files.listFiles && process.env.ELANOUS_IMPORT_SCAN_CACHE !== '0';
   const root = resolve(cwd);
   const normalize = (file: string): string => file.replaceAll('\\', '/').replace(/^\.\//, '');
@@ -230,6 +231,9 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     const content = read(file);
     if (typeof content !== 'string') return content;
   }
+  // Executable modules must have a provable reverse closure. For test
+  // edits, include their static importers and literal path references.
+  const requireStatic = files.receiptScope && [...targets].some(file => !/\.test\.tsx?$/u.test(file));
   const importsByFile = new Map<string, Set<string>>();
   const barrelsByTarget = new Map<string, Set<string>>();
   const ambientRoots = new Set<string>();
@@ -237,15 +241,19 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
   const augmentedBy = new Map<string, Set<string>>();
   let ignoredDynamic = 0;
   const resolveImport = (file: string, specifier: string): { target?: string; ignored?: true; unresolved?: true } => {
-    if (!specifier.startsWith('.')) return { ignored: true };
-    const base = relative(root, resolve(root, dirname(file), specifier)).split(sep).join('/');
+    const pwaAlias = files.receiptScope && file.startsWith('apps/pwa/src/') && specifier.startsWith('@/');
+    if (!pwaAlias && !specifier.startsWith('.')) return { ignored: true };
+    const targetPath = pwaAlias ? resolve(root, 'apps/pwa/src', specifier.slice(2)) : resolve(root, dirname(file), specifier);
+    const base = relative(root, targetPath).split(sep).join('/');
     // The gate's tsconfig includes these roots. A relative import outside them
     // cannot lead back to a changed gate source; asset imports are not TS
     // source edges either. Treat non-code assets as leaves before trying
     // candidates, even if a similarly named TypeScript file exists.
-    if (!/^(?:src|scripts|test)\//.test(base) || /\.(?:css|json|ya?ml|svg|png|jpg|jpeg|webp|wasm|md|txt|html|jsonl|tsv|csv)$/.test(base)) return { ignored: true };
+    if (!(files.receiptScope ? /^(?:src|scripts|test|apps\/pwa\/src)\//u : /^(?:src|scripts|test)\//u).test(base) || /\.(?:css|json|ya?ml|svg|png|jpg|jpeg|webp|wasm|md|txt|html|jsonl|tsv|csv)$/.test(base)) return { ignored: true };
     const target = importCandidates(base).find((candidate) => available.has(candidate));
-    return target ? { target } : { unresolved: true };
+    // A missing literal in receipt scope has no edge to any of the existing
+    // modified files. The compiler still diagnoses broken imports.
+    return target ? { target } : files.receiptScope ? { ignored: true } : { unresolved: true };
   };
   // TSC-RADIUS: the AST scan of ~18k files took 17–21 s per PR (aws1/aws2 12-04). Real runs (no injected readFile/listFiles) reuse a
   // per-host scan cache keyed by sha1(path ⊕ content) — a PR changes a handful of files, so the rest are hits.
@@ -273,7 +281,6 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     ignoredDynamic += scanned.ignoredDynamic;
     const imports = new Set<string>();
     for (const specifier of scanned.imports) {
-      if (!specifier.startsWith('.')) continue;
       const resolved = resolveImport(file, specifier);
       if (resolved.unresolved) return { failure: `${file} 의 리터럴 import ${specifier} 해석 실패` };
       if (resolved.target) imports.add(resolved.target);
@@ -296,6 +303,21 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     }
   }
   if (scanCache && (scanCacheDirty || scanUsed.size !== scanCache.size)) saveScanCache(scanUsed);
+  if (requireStatic && ignoredDynamic) return { failure: 'nonliteral imports prevent a receipt scope' };
+  if (files.receiptScope) {
+    if ([...targets].some(file => ambientRoots.has(file) || augmentedBy.has(file))) return { failure: 'ambient change prevents a receipt scope' };
+    const roots = new Set(targets);
+    const importers = new Map<string, Set<string>>();
+    for (const [file, imports] of importsByFile) {
+      for (const target of imports) {
+        const reverse = importers.get(target) ?? new Set<string>();
+        reverse.add(file);
+        importers.set(target, reverse);
+      }
+    }
+    for (const file of roots) for (const importer of importers.get(file) ?? []) roots.add(importer);
+    return { roots, receiptScope: true };
+  }
   if (ignoredDynamic) debug.log('typecheck.gate', 'nonliteral-import-ignored', { count: ignoredDynamic });
   // A changed export can break an importer through any number of re-export
   // barrels. Walk that chain to a fixed point, then include direct importers

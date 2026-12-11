@@ -189,6 +189,15 @@ rla-nexus-build:
   command: 'bun scripts/release-loop/hand-response-node.ts rla-nexus-build'
   timeout_ms: 1800000
 
+desktop-build:
+  command: 'bun scripts/release-loop/desktop-build-node.ts'
+  timeout_ms: 6000000
+desktop-assets-upload:
+  command: 'bun scripts/release-loop/desktop-assets-upload-node.ts'
+  timeout_ms: 1800000
+desktop-feed-release:
+  command: 'bun scripts/release-loop/desktop-feed-release-node.ts'
+  timeout_ms: 1800000
 desktop-feed-plan:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts"'
   timeout_ms: 600000

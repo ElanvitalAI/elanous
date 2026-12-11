@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRD-RATE-VS-STOCK-CONFUSION
+    module: src/ux-sim/sim-world/supervisors/brd-rate-vs-stock-confusion.ts

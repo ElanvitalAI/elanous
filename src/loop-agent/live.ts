@@ -81,7 +81,7 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
     rollup: liveRollupSink(card.id, openStore),
     // COORDINATOR-RIGHTS-PROFILE: the shared rights profile's live ports (argv exec · federation hosts · backup · ledger)
     profile: (require('../kit/agent-rights/live.js') as typeof import('../kit/agent-rights/live.js')).liveProfilePorts(stateRoot),
-    elanOrgans: (existence) => (require('../kit/elan-resident/live.js') as typeof import('../kit/elan-resident/live.js')).liveElanOrganDeps(card.id, stateRoot, existence),
+    elanOrgans: (existence) => (require('../kit/elan-resident/live.js') as typeof import('../kit/elan-resident/live.js')).liveElanOrganDeps(card.id, stateRoot, existence, card.address || card.id.toUpperCase()),
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: the hold ledger (eln hold) — read errors throw → the runtime holds (fail-closed)
     holdOn(target, now) {
       const hl = require('../hold-ledger/hold-ledger.js') as typeof import('../hold-ledger/hold-ledger.js');

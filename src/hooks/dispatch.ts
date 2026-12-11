@@ -25,7 +25,9 @@ const DEFAULT_SEAT_ROUTES = [
  *  recorded as `wake_status = 'shadow'` — visible as «not executed», not mistaken for a real run. */
 export async function dispatchHook(event: QueuedHook, root: string, config: EventsConfig,
   // Autonomous hook wake: the needs-owner hold stays on (NEEDS-OWNER-BOUNDARY).
-  wake: HookWake = seat => runSeatLoopOnce(seat, { root, needsOwnerGate: true, config: getUserConfig().loops?.seat ?? { mode: 'off' } }),
+  // NO-SHADOW-CLEANUP (대표 12-06): `loops.seat.mode` is retired and was shadow in operation — the hook wake names off, so a
+  // delivered card waits in the inbox (wake state 3) and graphs/triggers/idle-with-work-wake.yaml wakes the seat for real.
+  wake: HookWake = seat => runSeatLoopOnce(seat, { root, needsOwnerGate: true, config: { ...getUserConfig().loops?.seat, mode: 'off' } }),
   now: () => number = Date.now): Promise<void> {
   const key = `${event.provider}:${event.eventId}`;
   const route = config.routes.find(candidate => candidate.source === event.provider && candidate.kind === event.kind);

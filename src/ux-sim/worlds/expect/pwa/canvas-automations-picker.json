@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CANVAS-AUTOMATIONS-PICKER": {
+      "expect": "green",
+      "reason": "Saving the selected automation writes one Seoul-time cron trigger row.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

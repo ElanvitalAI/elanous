@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadOrgans } from '../../../kit/elan-organ/spec.js';
 import { simCli } from '../../in-process-cli.js';
@@ -23,6 +24,7 @@ export interface InvestLedgerAdaptObservation {
     readonly unknownOrganRefused: boolean;
     readonly unknownOrganStderr: string;
   };
+  readonly inputFailures: { readonly readError: string; readonly emptyErrors: readonly string[] };
   readonly contractGreen: boolean;
   readonly verdict: 'RED' | 'GREEN';
 }
@@ -49,6 +51,20 @@ export async function probeInvestLedgerAdapt(configDir: string): Promise<InvestL
   const declaredCli = await cli(DECLARED_ORGAN);
   const unknownCli = await cli('not-an-organ');
 
+  // Exercise real loader failures in a separate synthetic root, never in the baseline checkout.
+  const fixture = mkdtempSync(join(tmpdir(), 'organ-inputs-'));
+  let readError = '';
+  let emptyErrors: readonly string[] = [];
+  try {
+    const organ = join(fixture, 'graphs/loop-agents/_organs/invest');
+    mkdirSync(join(organ, 'organ.yaml'), { recursive: true });
+    try { loadOrgans(fixture, undefined, []); }
+    catch (error) { readError = String(error); }
+    rmSync(join(organ, 'organ.yaml'), { recursive: true });
+    writeFileSync(join(organ, 'organ.yaml'), '');
+    emptyErrors = loadOrgans(fixture, undefined, []).find(row => row.name === 'invest')?.errors ?? [];
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+
   const contractGreen = yamlPresent
     && investLoaded
     && investCli.exitCode === 0
@@ -71,6 +87,7 @@ export async function probeInvestLedgerAdapt(configDir: string): Promise<InvestL
       unknownOrganRefused: unknownCli.exitCode !== 0 && unknownCli.stderr.includes('no organ not-an-organ'),
       unknownOrganStderr: unknownCli.stderr.trim(),
     },
+    inputFailures: { readError, emptyErrors },
     contractGreen,
     verdict: contractGreen ? 'GREEN' : 'RED',
   };

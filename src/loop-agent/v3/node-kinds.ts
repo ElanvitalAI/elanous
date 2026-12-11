@@ -65,6 +65,10 @@ export const SUB_KINDS: Readonly<Record<string, string>> = { 'kpi-rollup': 'kpi_
 export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
   gate: { kind: 'gate', status: 'ready', describe: 'graph-runner v2 terminal / join node (no work)' },
   'worker-watch.observe': { kind: 'worker-watch.observe', status: 'ready', describe: 'shared workers target census observer and rights-gated contract doors' },
+  'yellow-hold.observe': {
+    kind: 'yellow-hold.observe', status: 'ready', step: 'observe',
+    describe: 'shared yellow-cell · ownerless HOLD · capsule-scale target observer (src/loop-agent/v3/yellow-hold-observe.ts) — surfaces facts and closed-table choices, executes brain picks, and writes organs/yellow-hold-observer.json',
+  },
   'loop-scale-out.ready': { kind: 'loop-scale-out.ready', status: 'ready', describe: 'Route aged queue work to scale-out or wait; retain recovery of outstanding leases' },
   // ── sub kinds (CODE-BODY-TO-KIND) — run inside the body node that spawns the sub (the guardian pulse) ──
   'kpi-rollup': { kind: 'kpi-rollup', status: 'ready', describe: 'sub kind — a read of other agents\' own KPI ticks ⊕ case ledgers → one KPI line naming who owns each breach (src/kit/kpi/rollup.ts · params kpi_rollup:)' },
@@ -117,6 +121,12 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     // sign-green (judgeCell ⊕ criterion kit · never security-4 / JUD verdict / a HOLD naming the cell) · its undo = JUD's veto
     // (set back → lesson · no re-sign on the same evidence) · run-evidence / run-sim write only test-universe receipts
     acts: ['sign-green', 'veto', 'run-evidence', 'run-sim', 'expire-holds'],
+  },
+  'yellow-green.judge': {
+    kind: 'yellow-green.judge', status: 'ready',
+    describe: 'shared yellow->green sign & unowned HOLD organ pass (src/loop-agent/v3/yellow-green-judge.ts) -> writes organs/yellow-green-judge.json with acted/declined/choices',
+    needsKpis: ['greens_per_hour', 'judge_queue_median_wait'],
+    acts: ['yellow-green-judge'],
   },
   // CONTEXT-BUS-FEDERATION ③ — the guardian's own body (src/guardian-agent/body.ts guardianTick · run by graphs/triggers/guardian.yaml).
   'guardian.tick': {

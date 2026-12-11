@@ -10,3 +10,13 @@ kpis:
   win_rate: { window: quarter }
   pdf_qc_first_pass: { measure: ratio }
   privacy_leak: { at_most: 0 }
+receptor_webhook:
+  url_env: ELANOUS_INQUIRY_WEBHOOK_URL
+  secret_env: ELANOUS_INQUIRY_WEBHOOK_SECRET
+  signature_header: X-Signature
+  timeout_ms: 5000
+  admin_list_limit: 50
+stage_card:
+  send_mode: draft
+  preview_page: 1
+  steer_text_max: 200

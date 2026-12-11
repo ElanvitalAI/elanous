@@ -43,30 +43,17 @@ test('cross-check messages correlate one answer and do not enter the seat-questi
   } finally { f.close(); }
 });
 
-test('seat question configuration defaults to shadow when not explicitly enabled', () => {
-  expect(getUserConfig().loops?.seat?.questions).toBe('shadow');
-});
-
-test('question delivery mode is parsed and saved independently of the seat loop mode', () => {
-  const f = fixture();
-  try {
-    const path = join(f.root, 'user-config.json');
-    const config = getUserConfig(path);
-    config.loops!.seat = { mode: 'on', questions: 'on', seats: ['TC', 'UX'] };
-    saveUserConfig(config, path);
-    expect(getUserConfig(path).loops?.seat).toMatchObject({ mode: 'on', questions: 'on', seats: ['TC', 'UX'] });
-    config.loops!.seat = { mode: 'on', seats: ['TC', 'UX'] };
-    saveUserConfig(config, path);
-    expect(reloadUserConfig(path).loops?.seat?.questions).toBe('shadow');
-  } finally { f.close(); }
-});
-
-test('a legacy seat configuration without questions stays shadow when parsed', () => {
+test('NO-SHADOW-CLEANUP: loops.seat.mode / questions are retired config keys — parsed away and never written back', () => {
   const f = fixture();
   try {
     const path = join(f.root, 'legacy-config.json');
-    writeFileSync(path, JSON.stringify({ loops: { seat: { mode: 'on', seats: ['TC', 'UX'] } } }));
-    expect(reloadUserConfig(path).loops?.seat).toMatchObject({ mode: 'on', questions: 'shadow', seats: ['TC', 'UX'] });
+    writeFileSync(path, JSON.stringify({ loops: { seat: { mode: 'on', questions: 'on', seats: ['TC', 'UX'] } } }));
+    const config = reloadUserConfig(path);
+    expect(config.loops?.seat).toMatchObject({ seats: ['TC', 'UX'] });
+    expect(config.loops?.seat).not.toHaveProperty('mode');
+    expect(config.loops?.seat).not.toHaveProperty('questions');
+    saveUserConfig(config, path);
+    expect(reloadUserConfig(path).loops?.seat).not.toHaveProperty('questions');
   } finally { f.close(); }
 });
 

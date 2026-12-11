@@ -11,10 +11,11 @@ import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, type BatchGoalRow, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { goalsWanted, ineligibleWhy, type BoardItem } from '../../../kit/fleet-conductor/index.js';
 import type { SimWorldScenario } from '../types.js';
+import { simCellContract } from './cell-contract.js';
 
 const NOW = new Date('2026-12-04T09:00:00.000Z');
 const ago = (min: number): string => new Date(NOW.getTime() - min * 60_000).toISOString();
-const cell = (id: string, priority: string, extra: Partial<BoardItem> = {}): BoardItem => ({ id, title: `${id} title`, status: 'yellow', priority, doneCriterion: `${id} works`, owner: 'TC', dispatchKind: 'code', ...extra });
+const cell = (id: string, priority: string, extra: Partial<BoardItem> = {}): BoardItem => ({ id, title: `${id} title`, status: 'yellow', priority, doneCriterion: `${id} works`, owner: 'TC', dispatchKind: 'code', contract: simCellContract(id), ...extra });
 
 function ports(boards: Record<string, BoardItem[]>, hosts: string[], tp: { lands: number | null; target: number | null }, launches: Array<{ host: string; ids: string[] }>): ConductorPorts {
   return {

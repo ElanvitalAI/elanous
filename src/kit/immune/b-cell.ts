@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { antibodyLineage, maturationHistory, type MaturationStep } from './memory-ledger.js';
 import { signatureKey, type AntigenSignature, type MemoryRow } from './types.js';
 
 export interface AntibodyPolicy {
@@ -9,7 +10,12 @@ export interface TreatmentCase { eventId: string; signature: AntigenSignature; a
 export interface FleetGoal { id: string; goal: string; files: string[]; cell: string }
 export interface AntibodyEvent { domain: string; id: string; subject: string; owner: string; slaMin: number; by: string; why: string; meta: { memory: MemoryRow } }
 export interface AntibodyInput { signature: AntigenSignature; why: string; cases7d: readonly TreatmentCase[]; bMemory: readonly MemoryRow[]; now: string; policy: AntibodyPolicy }
-export interface AntibodyDecision { goals: FleetGoal[]; events: AntibodyEvent[]; hitlCandidate: boolean }
+export interface AntibodyRecipe { contract: string; files: string[]; cell: string }
+/** Owner handoff when an antibody at maturity_max still recurs. */
+export interface HitlBundle { status: 'hitl'; reason: 'antibody-maturity-exhausted'; key: string; previousGoalId: string; recipe: AntibodyRecipe | null; failureEvidence: TreatmentCase[]; history: MaturationStep[]; nextAction: string }
+export interface AntibodyDecision { goals: FleetGoal[]; events: AntibodyEvent[]; hitlCandidate: boolean; hitl?: HitlBundle }
+
+const CONTRACT = 'Implement and verify an effective repair, policy, or treatment recipe with focused tests and documented evidence. Preserve Treg checks.';
 
 export function designAntibody({ signature, why, cases7d, bMemory, now, policy }: AntibodyInput): AntibodyDecision {
   const p = policy?.antibody;
@@ -17,16 +23,8 @@ export function designAntibody({ signature, why, cases7d, bMemory, now, policy }
   const time = Date.parse(now);
   if (!Number.isFinite(time)) throw new Error('Invalid observation time');
   const key = signatureKey(signature);
-  const memories = bMemory.filter(m => m.kind === 'b-memory' && m.key === key);
   const none = (): AntibodyDecision => ({ goals: [], events: [], hitlCandidate: false });
-  const states = new Map<string, MemoryRow>();
-  for (const memory of memories) {
-    const goalId = memory.body.goalId;
-    if (typeof goalId !== 'string' || !goalId || !Number.isFinite(Date.parse(memory.at))) throw new Error('Invalid antibody memory');
-    const previous = states.get(goalId);
-    if (!previous || Date.parse(memory.at) > Date.parse(previous.at) || (Date.parse(memory.at) === Date.parse(previous.at) && memory.body.status === 'open')) states.set(goalId, memory);
-  }
-  const current = [...states.values()];
+  const { current, variantOf } = antibodyLineage(signature, bMemory);
   if (current.some(m => m.body.status === 'open')) return none();
   const latest = current.filter(m => m.body.status === 'landed').sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
   const seen = new Set<string>();
@@ -39,16 +37,22 @@ export function designAntibody({ signature, why, cases7d, bMemory, now, policy }
   if (latest ? recurrence.length === 0 : cases.length < p.treatments_min) return none();
   const previousStage = latest ? Number(latest.body.stage) : -1;
   if (latest && (!Number.isSafeInteger(previousStage) || previousStage < 0)) throw new Error('Invalid antibody maturity');
-  if (latest && previousStage >= p.maturity_max) return { ...none(), hitlCandidate: true };
+  if (latest && previousStage >= p.maturity_max) {
+    const hitl: HitlBundle = { status: 'hitl', reason: 'antibody-maturity-exhausted', key, previousGoalId: String(latest.body.goalId), recipe: (latest.body.recipe as AntibodyRecipe | undefined) ?? null,
+      failureEvidence: recurrence, history: maturationHistory(latest), nextAction: 'Owner review: climb the lesson-to-check ladder (structure, ratchet, test) for this antigen or retire the antibody' };
+    return { ...none(), hitlCandidate: true, hitl };
+  }
   const stage = previousStage + 1;
   const evidence = latest ? recurrence : cases;
   const hash = createHash('sha256').update(`${key}\n${stage}`).digest('hex').slice(0, 16);
   const id = `immune-antibody-${hash}`;
   const previous = latest ? String(latest.body.goalId ?? '') : '';
   if (latest && !previous) throw new Error('Landed antibody lacks goal ID');
-  const goal = `S: Repeated treatments indicate a recurring antigen: ${key}.\nC: ${why}\nQ: How can recurrence be prevented rather than repeatedly treated?\nA: Produce and verify a structural antibody.${latest ? ` Mature previous antibody ${previous}; recurrence evidence: ${JSON.stringify(evidence)}.` : ` Treatment evidence: ${JSON.stringify(evidence)}.`}\n\nCONTRACT: Implement and verify an effective repair, policy, or treatment recipe with focused tests and documented evidence. Preserve Treg checks.\nNo shadow mode`;
+  const goal = `S: Repeated treatments indicate a recurring antigen: ${key}.\nC: ${why}\nQ: How can recurrence be prevented rather than repeatedly treated?\nA: Produce and verify a structural antibody.${latest ? ` Mature previous antibody ${previous}; recurrence evidence: ${JSON.stringify(evidence)}. Previous antibody recipe: ${JSON.stringify(latest.body.recipe ?? null)}.${variantOf ? ` Mutated antigen of ${variantOf}.` : ''}` : ` Treatment evidence: ${JSON.stringify(evidence)}.`}\n\nCONTRACT: ${CONTRACT}\nNo shadow mode`;
+  const recipe: AntibodyRecipe = { contract: CONTRACT, files: [...p.files], cell: p.cell };
+  const history: MaturationStep[] = latest ? [...maturationHistory(latest), { stage, goalId: id, previousGoalId: previous, at: now, failureEvidence: recurrence }] : [];
   const fleetGoal: FleetGoal = { id, goal, files: [...p.files], cell: p.cell };
-  const memory: MemoryRow = { kind: 'b-memory', key, at: now, body: { status: 'open', stage, goalId: id, signature, ...(latest ? { previousGoalId: previous, recurrence } : {}), evidence } };
+  const memory: MemoryRow = { kind: 'b-memory', key, at: now, body: { status: 'open', stage, goalId: id, signature, recipe, history, ...(latest ? { previousGoalId: previous, recurrence } : {}), ...(variantOf ? { variantOf } : {}), evidence } };
   return { goals: [fleetGoal], events: [{ domain: `immune-${signature.zone}`, id, subject: `Antibody ${key}`, owner: p.owner, slaMin: 60, by: p.owner, why, meta: { memory } }], hitlCandidate: false };
 }
 

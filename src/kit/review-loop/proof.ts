@@ -18,6 +18,7 @@ export interface EdgeRecipe {
 }
 export interface ReviewProof {
   readonly findings?: readonly ReviewFinding[];
+  readonly invalidFindings?: true;
   readonly coreClear?: true;
   readonly securityClear?: true;
   readonly edgeRecipes?: readonly EdgeRecipe[];
@@ -27,10 +28,11 @@ export function readReviewProof(row: Record<string, unknown>): ReviewProof {
   const classified = Array.isArray(row.findings) && (row.findings.length === 0 ||
     row.findings.some(f => f && typeof f === 'object' && 'class' in f));
   if (!classified && !('coreClear' in row || 'securityClear' in row)) return {};
-  const valid = Array.isArray(row.findings) && row.findings.every(f => f && typeof f.text === 'string'
+  const valid = row.invalidFindings !== true && Array.isArray(row.findings) && row.findings.every(f => f && typeof f.text === 'string'
     && (f.class === 'core' || f.class === 'edge'));
   return {
     findings: valid ? row.findings as ReviewFinding[] : [],
+    ...(!valid ? { invalidFindings: true } : {}),
     ...(valid && row.coreClear === true ? { coreClear: true } : {}),
     ...(valid && row.securityClear === true ? { securityClear: true } : {}),
     ...(Array.isArray(row.edgeRecipes) ? {

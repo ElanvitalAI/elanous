@@ -74,16 +74,22 @@ async function call(fetchImpl: Fetch, url: string, init: RequestInit): Promise<{
 }
 
 /** The «Accept» screen's content: what this code would give. No seat is taken. */
-export async function previewCode(input: string, opts: { relay?: string | null; fetch?: Fetch } = {}) {
+export async function previewCode(input: string, opts: { relay?: string | null; fetch?: Fetch;
+  /** CLASS-CODE-EDGES-1212 — this device's seat file: a full code is not «taken» for a device that already holds one of its seats */
+  seatsPath?: string } = {}) {
   const parsed = parseShareInput(input);
   if (!parsed) return { ok: false as const, code: 'invalid-code', message: 'Invalid code.' };
   const relay = parsed.relay ?? opts.relay;
   if (!relay) return { ok: false as const, code: 'no-relay', message: 'Open the shared link, or add the relay address.' };
   const r = await call(opts.fetch ?? fetch, `${base(relay)}/v1/grant/preview`, { method: 'POST', body: JSON.stringify({ code: parsed.code }) });
+  // CLASS-CODE-EDGES-1212: every seat taken, but one of them is this device's (the same code typed again after a restart) → the
+  // offer is this device's own seat; the redeem that follows asks with the kept retry key and the relay hands that seat back
+  const held = r.status !== 200 && r.body?.error?.code === 'seats-full' && opts.seatsPath ? heldSeat(opts.seatsPath, parsed.code, relay) : undefined;
+  if (held) return { ok: true as const, code: parsed.code, relay: base(held.relay), offer: { from: held.from, jobs: held.jobs, perSeat: held.llm?.limit ?? '', left: '', until: held.until }, held: true as const };
   if (r.status !== 200) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not reach the credit.') };
   // kind: app (DESKTOP-APPS-FIND-RUN PR2) — an app code is not credit: say where it goes instead of reading an offer it has not.
   if (r.body?.kind === 'app') return { ok: false as const, code: 'not-credit', message: 'This code is for an app — add it in Apps.' };
-  return { ok: true as const, code: parsed.code, relay: base(relay), offer: r.body.offer as { from: string; jobs: string[]; perSeat: string; left: string; until: string } };
+  return { ok: true as const, code: parsed.code, relay: base(relay), offer: r.body.offer as { from: string; jobs: string[]; perSeat: string; left: string; until: string }, held: false as const };
 }
 
 /** Accept: take one seat for this install and keep its token locally. A retry key is written down before asking, so an answer
@@ -166,9 +172,29 @@ export async function adoptSeat(entry: SeatEntry, seatsPath: string): Promise<vo
   await updateState(seatsPath, (st) => ({ ...st, seats: [...st.seats.filter((s) => s.grant !== entry.grant), entry] }));
 }
 
-export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch) {
+export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch, now: () => Date = () => new Date()) {
   const r = await call(fetchImpl, `${seat.relay}/v1/grant/me`, { method: 'GET', headers: { authorization: `Bearer ${seat.token}` } });
-  return r.status === 200 ? { ok: true as const, badge: r.body.badge } : { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? '') };
+  if (r.status !== 200) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? '') };
+  // CLASS-CODE-EDGES-1212: the relay names the grant's status and this seat's own withdrawal — a withdrawn or ended credit is
+  // never shown as money left (the student's key is already off at the provider)
+  const b = r.body.badge as { from: string; jobs: string[]; left: string; leftMicros?: number; until: string; status?: string; revoked?: boolean; ended?: 'withdrawn' | 'expired' };
+  const ended = b.status === 'revoked' || b.revoked ? 'withdrawn' as const : b.until && Date.parse(b.until) <= now().getTime() ? 'expired' as const : null;
+  return { ok: true as const, badge: ended ? { ...b, left: '$0.00', leftMicros: 0, ended } : b };
+}
+
+/** The seat this device already holds for a code (CLASS-CODE-EDGES-1212 · preview of a full code). */
+export function heldSeat(seatsPath: string, code: string, relay?: string): SeatEntry | undefined {
+  // the same code on another relay is another credit — only a seat of this relay is this device's (review r1)
+  try { return readSeats(seatsPath).find((s) => s.code === code && !!s.redeemKey && (relay === undefined || base(s.relay) === base(relay))); } catch { return undefined; }
+}
+
+/** «until» for people: the local wall clock with its zone (a UTC date slice shows the day before for a class ending early morning KST). */
+export function untilLocal(iso: string, timeZone?: string): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return iso.slice(0, 10);
+  const f = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+  const p = Object.fromEntries(f.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${p.timeZoneName}`;
 }
 
 export async function runOnSeat(seat: SeatEntry, job: string, input: Record<string, unknown> | undefined, fetchImpl: Fetch = fetch) {

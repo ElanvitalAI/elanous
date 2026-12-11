@@ -1,11 +1,11 @@
 // HOSTS-FROM-REGISTRY-TAGS — the registry CRUD door (authority · validation · idempotency · audit) and GUARDIAN's cloud reconcile.
 // Test universe only: a temp lease ledger and a temp policy file; no live ledger, no cloud call.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHostTagSchema } from '../kit/resource-facts/host-tags.js';
-import { resetResourceFactsCache, resourceFacts } from '../kit/resource-facts/facts.js';
+import { readPolicyFile, readWorldActors, resetResourceFactsCache, resolveFacts, resourceFacts } from '../kit/resource-facts/facts.js';
 import { hostsByTag, hostsFor, pulseProbeHosts } from '../kit/resource-facts/route.js';
 import { hostEntries } from '../guardian-agent/world.js';
 import { worldEvents } from '../guardian-agent/subagents.js';
@@ -91,6 +91,8 @@ describe('authority and validation', () => {
 
 describe('one retire moves every consumer', () => {
   test('codex mirror targets · test shards · release absorb · purpose routes all drop the retired host', () => {
+    // Close this synthetic world: live resourceFacts deliberately seeds production defaults.
+    const closedFacts = () => resolveFacts({ actors: readWorldActors(ledger, now).actors, ledger: null, policy: readPolicyFile(policy).policy, now, hqHost: null, reservations: [], tagSchema: schema });
     writeFileSync(policy, JSON.stringify({ hosts: {
       vmA: { roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy' },
       vmB: { roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy' },
@@ -99,19 +101,20 @@ describe('one retire moves every consumer', () => {
     for (const h of ['vmA', 'vmB']) w({ op: 'add', host: h, kind: 'vm', addTags: ['cloud:aws', 'role:codex-mirror', 'role:release-absorb'] });
     w({ op: 'add', host: 'boxR', kind: 'host', addTags: ['cloud:local', 'role:release-host'] });
     for (const h of ['vmA', 'vmB', 'boxR']) w({ op: 'set', host: h, health: 'ready' });
-    let f = facts();
+    // #45105 also selects role:hand; closed facts exclude unrelated default hosts.
+    let f = closedFacts();
     expect(mirrorTargets(f, schema).targets).toEqual(['vmA', 'vmB']);
     expect(hostsFor('tsc', { facts: f, capacity: null })).toEqual(expect.arrayContaining(['vmA', 'vmB']));
     expect(trafficHostsFromRegistry(f, schema)).toMatchObject({ release: 'boxR', absorb: 'vmA' });
 
     w({ op: 'retire', host: 'vmA', reason: 'VM deleted' });
-    f = facts();
+    f = closedFacts();
     expect(mirrorTargets(f, schema).targets).toEqual(['vmB']);
     expect(hostsFor('tsc', { facts: f, capacity: null })).not.toContain('vmA');
     expect(hostsFor('pregate', { facts: f, capacity: null })).not.toContain('vmA');
     expect(trafficHostsFromRegistry(f, schema).absorb).toBe('vmB');
     w({ op: 'retire', host: 'vmB', reason: 'VM deleted' });
-    expect(trafficHostsFromRegistry(facts(), schema).absorb).toBeNull(); // → release-traffic takes the local fallback path
+    expect(trafficHostsFromRegistry(closedFacts(), schema).absorb).toBeNull(); // → release-traffic takes the local fallback path
   });
 });
 
@@ -275,6 +278,33 @@ describe('review round 2 (terra) — census · matching · retry · API fields',
     deliver = true;
     const r2 = await reconcileClouds(deps);
     expect(r2.escalationFailures).toEqual([]); expect(writes).toEqual(['restore:old1']); expect(sent).toHaveLength(2);
+  });
+  test('the default GUARDIAN tick persists census-blind and cloud-only incidents with the policy deadline', async () => {
+    w({ op: 'add', host: 'gcp1', addTags: ['cloud:gcp'] });
+    const out = await reconcileStep(dir, {
+      schema, now,
+      census: async () => ({
+        instances: [{ provider: 'aws', id: 'sim-untagged', name: 'sim-untagged', state: 'running' }],
+        measured: ['aws', 'azure', 'runpod'], unavailable: ['gcp'],
+      }),
+      facts: () => ({ active: facts().hosts.filter(h => h.host === 'gcp1'), retired: [] }),
+      write: x => writeHost(x, { ledgerPath: ledger, now, schema }),
+      recentlyProposed: () => false,
+    });
+    const inventory = JSON.parse(readFileSync(join(dir, 'host-registry/reconcile/inventory.json'), 'utf8'));
+    expect(out.outcome).toBe('fail');
+    expect(inventory.status).toBe('incident');
+    expect(inventory.incidents.map((i: { kind: string; provider: string }) => `${i.kind}:${i.provider}`)).toEqual([
+      'census-blind:gcp', 'cloud-only:aws',
+    ]);
+    expect(inventory.deadlines).toEqual([{
+      host: 'sim-untagged', provider: 'aws', detectedAt: '2026-12-05T07:00:00.000Z',
+      dueAt: '2026-12-05T07:30:00.000Z', // graphs/policies/host-registry.yaml reconcile.inventory.cloud_only_deadline_min
+      overdue: false, action: 'register-or-terminate',
+    }]);
+    expect(inventory.costReport.complete).toBe(false);
+    expect(inventory.costReportAt).toBe(now.toISOString());
+    expect(facts().hosts.find(h => h.host === 'sim-untagged')?.tags).toContain('cloud:aws');
   });
   test('a census with an unavailable cloud fails the reconcile run', async () => {
     const out = await reconcileStep(dir, { schema, now: new Date(), census: async () => ({ instances: [], measured: ['aws'], unavailable: ['gcp'] }), facts: () => ({ active: [], retired: [] }), recentlyProposed: () => false });

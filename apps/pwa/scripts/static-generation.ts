@@ -313,6 +313,8 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     // Pages import policy packs (graphs/policies/*.yaml — next.config.ts asset/source) for their numbers:
     // the terminal split (els-pane-split.yaml) and anything after it. Without this the staged build fails to resolve them.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/policies');
+    // Hand declarations import their tracked JSON schema during type checking.
+    linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/hands');
     const appNodeModules = join(appDir, 'node_modules');
     linkRepositoryNodeModules(repoRoot, stagedRepo, appNodeModules);
     if (existsSync(appNodeModules)) symlinkSync(appNodeModules, join(stagedApp, 'node_modules'), 'dir');

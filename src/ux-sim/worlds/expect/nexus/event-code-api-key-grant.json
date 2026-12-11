@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/EVENT-CODE-API-KEY-GRANT": {
+      "expect": "red",
+      "reason": "Member issuance is exercised; desktop redemption and provider configuration remain unmeasured.",
+      "redReason": "desktop redemption and provider configuration are unmeasured"
+    }
+  }
+}

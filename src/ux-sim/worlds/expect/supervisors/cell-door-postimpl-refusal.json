@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-DOOR-POSTIMPL-REFUSAL": {
+      "expect": "green",
+      "reason": "post-impl@1 checks the contract scenes on the PR head's own tree before the land decision: a scene the PR's diff adds with a green expect shard passes, a scene only on another open PR and a red scene are named in the refusal row.",
+      "greenSince": "2026-12-11 CELL-DOOR-POSTIMPL-REFUSAL (this PR)"
+    }
+  }
+}

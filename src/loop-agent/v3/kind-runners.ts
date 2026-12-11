@@ -409,6 +409,7 @@ const riskReportRespond: KindRunner = async ({ stateRoot, agentId }) => {
 /** node kind → runner. A kind not here runs only through its own door (KIND_DOORS). */
 export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   'judge-butler.tick': judgeButlerTick,
+  'yellow-green.judge': async (o) => (await import('./yellow-green-judge.js')).runYellowGreenJudge(o),
   'land-graph.tick': landGraphTick,
   'loop-scale-out.ready': scaleOutReady,
   'loop-scale-out.dispatch': scaleOutDispatch,
@@ -420,6 +421,18 @@ export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
     const { runDoctorGraph } = await import('../../kit/bottleneck-doctor/node.js');
     const summary = await runDoctorGraph(stateRoot);
     return { summary, text: `Bottleneck Doctor: ${summary.outcome}` };
+  },
+  'yellow-hold.observe': async ({ stateRoot, agentId, nowMs = Date.now() }) => {
+    if (!agentId) throw new Error('yellow-hold.observe needs the agent id');
+    const { cardsRoot } = await import('../card.js');
+    const { agentHome } = await import('../memory.js');
+    const { lintAgentDir, supervisorSeat } = await import('./agent-yaml.js');
+    const { observeYellowHold } = await import('./yellow-hold-observe.js');
+    const compiled = lintAgentDir(join(cardsRoot(), agentId), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
+    const supervisor = compiled ? supervisorSeat(compiled.supervisor, 'OP', {}, compiled.address) : 'OP';
+    const maxAgeMin = compiled?.policies.elan_kpi_max_age_min ?? 60;
+    const r = await observeYellowHold({ agentId, supervisor, stateRoot, home: agentHome(stateRoot, agentId), now: new Date(nowMs), maxAgeMin });
+    return { summary: r.summary, text: `${agentId} yellow-hold.observe: ${(r.organ.facts ?? []).join(' · ')}` };
   },
 };
 
@@ -449,7 +462,15 @@ export async function runAgentBody(o: {
     const run = runners[n.kind];
     let outcome = 'ok';
     if (run) {
-      try { const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}) }); runs.push({ node: n.node_id, kind: n.kind, outcome: 'ok', summary: r.summary, text: r.text }); outcome = r.outcome ?? 'ok'; }
+      try {
+        const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}) });
+        outcome = r.outcome ?? 'ok';
+        if (outcome === 'error') {
+          const err = new Error(`${n.node_id}: ${r.text || 'runner returned error'}`);
+          failed ??= err;
+          runs.push({ node: n.node_id, kind: n.kind, outcome: 'error', summary: r.summary, text: r.text, error: err.message });
+        } else runs.push({ node: n.node_id, kind: n.kind, outcome: 'ok', summary: r.summary, text: r.text });
+      }
       catch (e) { const err = e instanceof Error ? e : new Error(String(e)); failed ??= err; runs.push({ node: n.node_id, kind: n.kind, outcome: 'error', error: err.message }); outcome = 'error'; }
     }
     const map = o.body.edges.find((e) => e.from === node)?.map ?? {};

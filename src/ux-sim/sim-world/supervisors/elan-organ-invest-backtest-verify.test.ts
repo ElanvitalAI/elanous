@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { simCli } from '../../in-process-cli.js';
 import { investVerifyContractGreen, probeInvestBacktestVerify, simWorldScenarios } from './elan-organ-invest-backtest-verify.js';
 
 const tempDirs: string[] = [];
@@ -119,5 +120,26 @@ describe('ELAN-ORGAN-INVEST-BACKTEST-VERIFY-1', () => {
       expect(outcome.diff).toContain('investOrganDeclared=false');
     }
     expect(events.length).toBe(1);
-  }, 60_000);
+
+    // Invoke the registered world entry point as a real CLI process. Its run() must
+    // handle the C1/E1 synthetic samples; a direct probe alone is not a sim baseline.
+    const simDir = mkdtempSync(join(tmpdir(), 'invest-backtest-simcli-'));
+    tempDirs.push(simDir);
+    const simResult = await simCli(
+      ['sim', 'world', 'run', 'supervisors', '--only', 'ELAN-ORGAN-INVEST-BACKTEST-VERIFY', '--seed', '1', '--engine', 'both', '--config-dir', simDir],
+      // 출처: #44961 — ELAN-ORGAN-INVEST-BACKTEST-VERIFY-1-simcli.log: full test 29.65s; 90s allows ~3x for loaded hosts, below the 120s outer test limit.
+      { mode: 'spawn', stateRoot: simDir, configRoot: simDir, allowPaths: [['sim', 'world', 'run']], timeoutMs: 90_000 },
+    );
+    expect(simResult.exitCode, `${simResult.stdout}\n${simResult.stderr}`).toBe(0);
+    const parsed = JSON.parse(simResult.stdout) as {
+      ok: boolean;
+      counts: { pass: number; xfail: number; regression: number; wrongReasonRed?: number };
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.counts.pass).toBe(0);
+    expect(parsed.counts.xfail).toBe(2);
+    expect(parsed.counts.regression).toBe(0);
+    expect(parsed.counts.wrongReasonRed ?? 0).toBe(0);
+    console.log(JSON.stringify({ originMain: 'baseline-red', c1: obs.c1Primitives, e1: obs.e1OutOfCondition, simCounts: parsed.counts }));
+  }, 120_000);
 });

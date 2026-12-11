@@ -1,0 +1,205 @@
+// TRIGGER-LAUNCH-CAP (P0 · LAND-REPAIR-44359 · 대표 12-08 21:4x «본부 부하 외부로 추출»). hq_max bounds open runs, not the bun boots
+// started: 12-11 08:59 KST mshq (18 cores · load1 52) started 30 distinct trigger children inside 60 s with ~16 open.
+// Own literals · fake launcher (no real processes):
+//   · 20 due triggers, room for all, start_rate.max 4 → 4 start, 16 defer (attempt kept); a minute later 4 of the waiting ones
+//   · host load1 ÷ ncpu over shed.load1_per_core → shed.max starts; unknown load = no shed
+//   · supervisor carve: supervisor_max of the minute only reserve graphs take — first in line, never starved, total ≤ max
+//   · no start_rate block (old packs) = every due trigger starts in one tick, as before
+//   · one shared count: an own-process `--only` pass in the same minute sees the full pass's starts; spawning a child is not a start
+//   · a tick with room still writes one launch-cap row
+//   · the parser refuses a non-integer max and a shed above max
+import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { listLaunches, parseRunTimeoutPolicy, startRateGate, type RunTimeoutPolicy } from './trigger-launch.js';
+import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type RowIsolateDeps, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
+import { readIsolation, recordInProcessDurations } from './trigger-row-isolate.js';
+
+// 출처: #44359 — the original 80-launch scenes ran 9.4 s / 6.6 s on a loaded pregate host (> bun's 5 s default)
+setDefaultTimeout(60_000);
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+const MIN = 60_000; // 출처: #44359 — one minute in ms (the scenario clock unit, not a bound)
+const T0 = Date.parse('2026-12-11T00:00:00Z'); // virtual clock origin
+const SUP = 'zz-sim-supervisor';
+/** Test-owned policy: room for every run (hq_max 100) — only the per-tick budget limits. */
+const BASE: RunTimeoutPolicy = { defaultSec: 3600, perGraph: {}, lagWarnSec: 120, deferSec: 30, hqMax: 100 };
+const CAPPED: RunTimeoutPolicy = { ...BASE, startRate: { windowSec: 60, max: 4, shed: { load1PerCore: 3, max: 2 } } }; // 출처: #44359 — test-owned scaled cap (4 starts · shed at 3/core → 2), not the shipped pack
+
+function decl(graphId: string): TriggerDecl {
+  return { graphId, file: `graphs/triggers/${graphId}.yaml`, owner: 'SIM-OWNER', cron: '0 * * * *', timeZone: 'UTC',
+    goal: { kind: 'file-mtime', path: `{stateRoot}/goals/${graphId}.json` }, goalDeadlineMin: 60, maxAttempts: 3, backoffSec: [30],
+    cutoverAfter: 0, staleAfterMin: 120 };
+}
+
+function world(ids: readonly string[], policy: RunTimeoutPolicy, load: { load1: number | null; ncpu: number } = { load1: 1, ncpu: 4 }) {
+  const base = mkdtempSync(join(tmpdir(), 'tlc-')); dirs.push(base);
+  const root = join(base, 'versions', 'sim', 'graphs', 'triggers');
+  mkdirSync(root, { recursive: true });
+  for (const id of ids) writeFileSync(join(root, `${id}.yaml`), `graph_id: ${id}\n`);
+  const stateRoot = join(base, 'state');
+  const db = openTriggerRegistry(stateRoot);
+  let clock = T0;
+  let nextPid = 9000;
+  const alive = new Set<number>();
+  const deps: TriggerTickDeps = {
+    now: () => new Date(clock), vars: { stateRoot, seatState: base },
+    runGraph: async () => { throw new Error('unexpected in-process run'); },
+    postCard: async () => 'card',
+    scheduleAction: async () => {},
+    launcher: {
+      root: join(base, 'versions', 'sim'), timeouts: policy,
+      start: async () => { const pid = nextPid++; alive.add(pid); return { pid, pidStartedAt: new Date(clock).toISOString() }; },
+      alive: pid => alive.has(pid),
+      stop: pid => { alive.delete(pid); return `stopped pid ${pid}`; },
+      load: () => load,
+    },
+  };
+  for (const id of ids) registerTrigger(db, decl(id), { now: new Date(T0 - MIN) });
+  return { db, deps, root, stateRoot, advance: (ms: number) => { clock += ms; } };
+}
+
+const ids = (n: number) => Array.from({ length: n }, (_, i) => `sim-t${String(i).padStart(2, '0')}`);
+const launchedIn = (events: Awaited<ReturnType<typeof tickTriggers>>) => events.filter(e => e.event === 'launched').map(e => e.graphId);
+
+test('20 due triggers · start_rate.max 4 → 4 start, 16 defer with the attempt kept; a minute later 4 of the waiting ones start', async () => {
+  const w = world(ids(20), CAPPED);
+  try {
+    const first = await tickTriggers(w.db, w.deps);
+    expect(launchedIn(first).length).toBe(4);
+    const deferred = first.filter(e => e.event === 'deferred');
+    expect(deferred.length).toBe(16);
+    expect(deferred.every(e => String(e.detail).includes('run_concurrency.start_rate.max=4 reached'))).toBe(true);
+    expect(first.find(e => e.event === 'launch-cap')?.detail).toContain('started 4 · window 4/4 · deferred 16');
+    // attempt kept: every deferred window waits at attempt 0 (the next dispatch is attempt 1 again)
+    const waiting = ids(20).flatMap(id => listFires(w.db, id, 5)).filter(f => f.status === 'retry-wait');
+    expect(waiting.length).toBe(16);
+    expect(waiting.every(f => f.attempt === 0)).toBe(true);
+    const same = await tickTriggers(w.db, w.deps); // same minute: the shared count is still full
+    expect(launchedIn(same).length).toBe(0);
+    w.advance(MIN);
+    const second = await tickTriggers(w.db, w.deps);
+    const again = launchedIn(second);
+    expect(again.length).toBe(4);
+    expect(again.some(g => launchedIn(first).includes(g))).toBe(false); // the never-launched wait less than nobody: they go first
+    expect(new Set(listLaunches(w.db).map(l => l.graphId)).size).toBe(8);
+  } finally { w.db.close(); }
+});
+
+test('host load1 ÷ ncpu over shed.load1_per_core → shed.max starts; unknown load → no shed', async () => {
+  const hot = world(ids(10), CAPPED, { load1: 52, ncpu: 4 });
+  try {
+    const events = await tickTriggers(hot.db, hot.deps);
+    expect(launchedIn(events).length).toBe(2);
+    expect(events.find(e => e.event === 'launch-cap')?.detail).toContain('shed (load1 52.0 on 4 cores)');
+  } finally { hot.db.close(); }
+  const unknown = world(ids(10), CAPPED, { load1: null, ncpu: 4 });
+  try { expect(launchedIn(await tickTriggers(unknown.db, unknown.deps)).length).toBe(4); } finally { unknown.db.close(); }
+});
+
+test('supervisor carve: ordinary starts stop at max − supervisor_max; a supervisor still starts, and the total never passes max', async () => {
+  const reserve = { slots: 8, graphs: [SUP, 'zz-sim-sup2', 'zz-sim-sup3'], lagMin: 600, shedMax: 1, cardTo: 'SIM-GUARDIAN' };
+  const carved: RunTimeoutPolicy = { ...BASE, startRate: { windowSec: 60, max: 4, supervisorMax: 1 }, reserve }; // 출처: #44359 — scaled carve (4 · 1)
+  const w = world([...ids(6), SUP, 'zz-sim-sup2', 'zz-sim-sup3'], carved);
+  try {
+    const events = await tickTriggers(w.db, w.deps);
+    const started = launchedIn(events);
+    // the three supervisors go first (3 starts), then ordinary rows find the minute at max − carve = 3 already: none start
+    expect(started.slice(0, 3).sort()).toEqual(['zz-sim-sup2', 'zz-sim-sup3', SUP].sort());
+    expect(started.length).toBe(3); // 출처: #44359 — total ≤ max · ordinary stop at max − carve
+  } finally { w.db.close(); }
+  // the ordinary share is filled by other processes (own-process children · emit ticks) before a supervisor's window comes due
+  const late = world(ids(3), carved);
+  try {
+    expect(launchedIn(await tickTriggers(late.db, late.deps)).length).toBe(3);
+    registerTrigger(late.db, decl('sim-t09'), { now: new Date(T0 - MIN) });
+    registerTrigger(late.db, decl(SUP), { now: new Date(T0 - MIN) });
+    for (const id of ['sim-t09', SUP]) writeFileSync(join(late.root, `${id}.yaml`), `graph_id: ${id}\n`);
+    const events = await tickTriggers(late.db, late.deps);
+    expect(launchedIn(events)).toEqual([SUP]);                           // the carve is there for it
+    expect(events.find(e => e.graphId === 'sim-t09' && e.event === 'deferred')?.detail).toContain('supervisor_max 1');
+    registerTrigger(late.db, decl('zz-sim-sup2'), { now: new Date(T0 - MIN) });
+    writeFileSync(join(late.root, 'zz-sim-sup2.yaml'), 'graph_id: zz-sim-sup2\n');
+    expect(launchedIn(await tickTriggers(late.db, late.deps))).toEqual([]); // a supervisor too stops at max
+  } finally { late.db.close(); }
+});
+
+test('no start_rate block (old pack) → every due trigger starts in one tick, as before', async () => {
+  const w = world(ids(20), BASE);
+  try {
+    const events = await tickTriggers(w.db, w.deps);
+    expect(launchedIn(events).length).toBe(20);
+    expect(events.some(e => e.event === 'launch-cap')).toBe(false);
+  } finally { w.db.close(); }
+});
+
+test('gate and parser: pure counts · refuses a bad block · the shipped pack parses', () => {
+  let n = 0;
+  const g = startRateGate({ windowSec: 60, max: 2 }, { load1: 99, ncpu: 1 }, () => n);
+  expect(g.shedding).toBe(false); // no shed block = never sheds
+  expect(g.admit()).toBeNull(); g.take(); n++;
+  expect(g.admit()).toBeNull(); g.take(); n++;
+  expect(g.admit()).toContain('start_rate.max=2');
+  expect(g.summary()).toMatchObject({ started: 2, deferred: 1, recent: 2 });
+  const head = 'version: 1\nrun_timeout: { default_sec: 60, lag_warn_sec: 60, defer_sec: 30 }\n';
+  const parsed = parseRunTimeoutPolicy(head + 'run_concurrency: { hq_max: 3, start_rate: { window_sec: 60, max: 5, shed: { load1_per_core: 2.5, max: 2 } } }\n');
+  expect(parsed.startRate).toEqual({ windowSec: 60, max: 5, shed: { load1PerCore: 2.5, max: 2 } });
+  expect(() => parseRunTimeoutPolicy(head + 'run_concurrency: { hq_max: 3, start_rate: { window_sec: 60, max: 1.5 } }\n')).toThrow('start_rate.max'); // 출처: #44359 — a non-integer max
+  expect(() => parseRunTimeoutPolicy(head + 'run_concurrency: { hq_max: 3, start_rate: { window_sec: 60, max: 2, supervisor_max: 2 } }\n')).toThrow('supervisor_max'); // 출처: #44359 — a carve ≥ max
+  expect(() => parseRunTimeoutPolicy(head + 'run_concurrency: { hq_max: 3, start_rate: { window_sec: 60, max: 2, shed: { load1_per_core: 3, max: 4 } } }\n')).toThrow('shed.max'); // 출처: #44359 — a shed above max
+  const shipped = parseRunTimeoutPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/trigger-registry.yaml'), 'utf8'));
+  expect(shipped.startRate?.windowSec).toBe(60); // 출처: #44359 — the shipped window is one minute
+  expect(shipped.startRate?.max).toBeGreaterThan(0); // 출처: #44359 — the shipped pack declares a rate
+});
+
+test('one shared count: own-process children are not starts; an --only pass in the same minute sees the full pass\'s starts', async () => {
+  const w = world(ids(8), CAPPED);
+  // 출처: #44264 — scene-scaled copy of row_isolate (as trigger-row-isolate.sim.test.ts)
+  const POL = { budgetMs: 600, quarantineAfter: 2, releaseAfter: 3, childTimeoutMs: 240_000 };
+  const iso = ids(8).slice(0, 3);
+  const slow = 99_999; // 출처: #44264 — far over the scene budget (two strikes isolate the row)
+  for (const id of iso) for (let i = 0; i < 2; i++) recordInProcessDurations(w.db, new Map([[id, slow]]), POL, new Date(T0).toISOString());
+  expect(iso.every(id => readIsolation(w.db).get(id)?.isolated)).toBe(true);
+  const children: string[] = [];
+  const isolate: RowIsolateDeps = { policy: POL, launch: async id => { children.push(id); return { pid: process.pid, pidStartedAt: new Date(T0).toISOString() }; },
+    alive: () => true, stop: () => '' };
+  try {
+    const events = await tickTriggers(w.db, { ...w.deps, isolate });
+    expect(children).toEqual(iso);                       // spawning own-process passes takes nothing from the rate
+    expect(launchedIn(events).length).toBe(4);           // the 5 in-process rows: 4 start, 1 defers
+    // the child's pass, same minute, through its own connection to the same registry (as the `--only` process opens it)
+    const childDb = openTriggerRegistry(w.stateRoot);
+    let only: Awaited<ReturnType<typeof tickTriggers>>;
+    try { only = await tickTriggers(childDb, w.deps, { only: iso[0]! }); } finally { childDb.close(); }
+    expect(launchedIn(only).length).toBe(0);
+    expect(only.find(e => e.event === 'deferred')?.detail).toContain('4 started in the window');
+    expect(listLaunches(w.db).length).toBe(4);
+  } finally { w.db.close(); }
+});
+
+test('a tick with room still records one launch-cap row', async () => {
+  const w = world(ids(3), CAPPED);
+  try {
+    const events = await tickTriggers(w.db, w.deps);
+    expect(launchedIn(events).length).toBe(3);
+    expect(events.filter(e => e.event === 'launch-cap').map(e => e.detail)).toEqual(['started 3 · window 3/4 · deferred 0']);
+  } finally { w.db.close(); }
+});
+
+test('overlapping full tick and --only tick on two independent connections to one registry stay inside the shared start rate', async () => {
+  const w = world(ids(12), CAPPED);
+  // the `--only` process opens its own connection to the same registry file; only process spawning is faked (deps.launcher.start)
+  const other = openTriggerRegistry(w.stateRoot);
+  try {
+    const [full, only] = await Promise.all([
+      tickTriggers(w.db, w.deps),
+      tickTriggers(other, w.deps, { only: 'sim-t11' }),
+    ]);
+    const started = launchedIn(full).length + launchedIn(only).length;
+    expect(started).toBe(4); // 출처: #44359 — CAPPED.startRate.max: 12 due rows, room for all but the shared rate
+    expect(listLaunches(w.db).length).toBe(4); // 출처: #44359 — the ledger both connections claim into holds no more than max
+    expect(new Set(listLaunches(other).map(l => l.graphId)).size).toBe(4); // 출처: #44359 — no trigger launched twice by the two passes
+  } finally { other.close(); w.db.close(); }
+});

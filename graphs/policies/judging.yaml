@@ -50,6 +50,11 @@ sim_evidence:
   # the butler runs them itself (request.scene) and signs on green. More than diff_scenes_max → none (the refusal says so).
   scene_paths: ["src/ux-sim/worlds/", "src/ux-sim/sim-world/"]
   diff_scenes_max: 6
+  # SIMKIT-DESKTOP-VISUAL-REGRESSION (ELANOUS-DESIGN §11 S6): `sim run --touched` on a change with files under desktop_pr.paths
+  # also binds the registered scenes of desktop_pr.worlds whose id carries a changed file's stem as whole tokens.
+  desktop_pr:
+    paths: ["apps/desktop/"]
+    worlds: [design, desktop]
   # JUDGE-SIM-TEST-IN-RECEIPT (11-30): no scene and no E4 line → the PR's own sim test files (*.test.ts under paths, or ending in
   # suffixes) that its same-head receipt's focused stage ran and passed are the sim receipt (같은 head 영수 + focused exit 0).
   sim_tests:

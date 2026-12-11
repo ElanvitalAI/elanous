@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CLASS-CREDIT-ENDED, module: src/ux-sim/sim-world/supervisors/class-credit-ended.ts }

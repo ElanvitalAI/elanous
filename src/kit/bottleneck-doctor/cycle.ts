@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireTickLock } from '../tick-lock/index.js';
-import { MINUTE, recovered, type Candidate, type DoctorPolicy, type Draft, type Facts } from './index.js';
+import { MINUTE, missingRequired, probeTrouble, recovered, type Candidate, type DoctorPolicy, type Draft, type Facts } from './index.js';
 
 export interface Episode extends Draft {
   id: string;
@@ -113,10 +113,17 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
     if (coveredSample && state.sample && (outcome === 'prescribed' || outcome === 'ongoing')) state.sample.covered = true;
     const hold = state.episodes.some(row => row.metric === 'host_load_per_cpu' && row.state !== 'verified');
     write(home, 'delegation-hold.json', { hold, hosts: hold ? facts.overloadedHosts : [], at: new Date(at).toISOString() });
+    // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ①: no red is «clear» only when the required KPIs were read — a null lands/greens
+    // (12-11 02:00~: throughput row stale 4 h) is «unmeasured» with the missing names, never «병목 없음»
+    const missing = missingRequired(facts, policy);
+    if (outcome === 'clear' && missing.length) outcome = 'unmeasured';
+    const trouble = probeTrouble(facts, policy);
     const report = { at: new Date(at).toISOString(), outcome, cause: candidate?.cause_key ?? null,
+      ...(missing.length ? { missing } : {}), ...(trouble.failed.length || trouble.slow.length ? { probe_trouble: trouble } : {}),
       kpi: { bottleneck_detect_to_prescription_min: latency, missed_kpi_drops: state.missed } };
     write(home, 'state.json', state);
-    appendFileSync(join(home, 'observations.jsonl'), JSON.stringify({ ...report, metrics: facts.metrics, throughputAt: facts.throughputAt }) + '\n');
+    appendFileSync(join(home, 'observations.jsonl'), JSON.stringify({ ...report, metrics: facts.metrics, throughputAt: facts.throughputAt,
+      ...(facts.probes ? { probes: facts.probes } : {}) }) + '\n');
     return report;
   } finally { lock.release(); }
 }

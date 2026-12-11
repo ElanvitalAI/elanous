@@ -445,7 +445,7 @@ describe.serial('harness CLI command', () => {
   test('HARNESS-FULL-GRAPH 2판: a launch overlay routing intake.direct → queue sends a real say into the queue with directSay off; --no-queue still wins', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cli-queue-graph-'));
     const launches: string[][] = [];
-    const queue: HarnessQueueDeps = { root, authorShadow: () => {}, idleRequest: () => {},
+    const queue: HarnessQueueDeps = { root, authorShadow: () => {},
       processes: () => [], pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }),
       launch: async (_item, args) => { launches.push(args); return 901; }, log: () => {} };
     let direct = 0;
@@ -515,7 +515,7 @@ describe.serial('harness CLI command', () => {
       const goal = join(root, 'goal.md');
       writeFileSync(goal, 'an existing goal');
       const launches: string[][] = [];
-      const queue: HarnessQueueDeps = { root, authorShadow: () => {}, idleRequest: () => {},
+      const queue: HarnessQueueDeps = { root, authorShadow: () => {},
         processes: () => [], pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }),
         launch: async (_item, args) => { launches.push(args); return 901; }, log: () => {} };
       const program = new Command().exitOverride();
@@ -547,7 +547,7 @@ describe.serial('harness CLI command', () => {
     test('capped unmarked say persists once, reports its own blocking reason and launches zero', async () => {
       const root = mkdtempSync(join(tmpdir(), 'cli-queue-cap-'));
       const launches: string[][] = [];
-      const queue: HarnessQueueDeps = { root, authorShadow: () => {}, idleRequest: () => {},
+      const queue: HarnessQueueDeps = { root, authorShadow: () => {},
         processes: () => [{ pid: 900, seat: 'TC' }], cap: () => 1,
         pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }),
         launch: async (_item, args) => { launches.push(args); return 901; }, log: () => {} };
@@ -570,7 +570,7 @@ describe.serial('harness CLI command', () => {
     test('an existing queue head keeps a new direct say waiting without launching a different item', async () => {
       const root = mkdtempSync(join(tmpdir(), 'cli-queue-fifo-'));
       const launches: string[][] = [];
-      const queue: HarnessQueueDeps = { root, authorShadow: () => {}, idleRequest: () => {},
+      const queue: HarnessQueueDeps = { root, authorShadow: () => {},
         processes: () => [], pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }),
         launch: async (_item, args) => { launches.push(args); return 901; }, log: () => {} };
       const head = await addHarnessQueue({ seat: 'TC', say: 'already waiting' }, queue);
@@ -601,7 +601,7 @@ describe.serial('harness CLI command', () => {
         `import { Command } from ${JSON.stringify(join(import.meta.dir, '..', '..', 'node_modules', 'commander', 'index.js'))};`,
         `import { installHarnessCliCommand } from ${JSON.stringify(src)};`,
         `const root = ${JSON.stringify(join(dir, 'state'))};`,
-        `const queue = { root, authorShadow: () => {}, idleRequest: () => {}, processes: () => [], cap: () => 4, log: () => {},`,
+        `const queue = { root, authorShadow: () => {}, processes: () => [], cap: () => 4, log: () => {},`,
         `  pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }), launchCommand: ${JSON.stringify(stub)} };`,
         `const program = new Command().exitOverride();`,
         `installHarnessCliCommand(program, { registerSink: async () => {}, resolveSurface: async () => 'harness',`,
@@ -647,7 +647,7 @@ describe.serial('harness CLI command', () => {
         const root = mkdtempSync(join(tmpdir(), `cli-queue-race-${mode}-`));
         const launches: string[][] = [];
         let racer: Awaited<ReturnType<typeof tickHarnessQueue>> | undefined;
-        const queue: HarnessQueueDeps = { root, authorShadow: () => {}, idleRequest: () => {}, processes: () => [], cap: () => 4,
+        const queue: HarnessQueueDeps = { root, authorShadow: () => {}, processes: () => [], cap: () => 4,
           pool: () => ({ running: 0, pending: 0, reserved: 0, limit: 8 }), log: () => {},
           launch: async (_item, args) => {
             launches.push(args);

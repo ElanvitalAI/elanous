@@ -16,6 +16,8 @@
 import { copyWorkflowDraft, newWorkflowNameProblem, withWorkflowName, workflowIsReadonly, workflowSaveErrorText } from './workflow-save';
 import { exportFileName, readonlyExportFileName, readonlyExportYaml } from './workflow-file';
 import { phonePaneFor, type PhonePane } from './phone-pane';
+import { applyV2Draft, canSaveDraft, importDroppedFile, listV2, openV2, v2GraphIdOf, type V2Session } from './graph-v2-session';
+import { workflowBrand, workflowText } from '../../../../../src/ui/workflow-brand';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   GitBranch,
@@ -59,6 +61,7 @@ import type {
 import { WorkflowGraph } from './WorkflowGraph';
 import { WorkflowCreateModal } from './WorkflowCreateModal';
 import { WorkflowHistoryPanel } from './WorkflowHistoryPanel';
+import { GraphV2HistoryPanel } from './GraphV2HistoryPanel';
 import { WorkflowPublishPanel } from './WorkflowPublishPanel';
 import { WorkflowNLPrompt } from './WorkflowNLPrompt';
 import { WorkflowNodeEditor } from './WorkflowNodeEditor';
@@ -115,10 +118,9 @@ function WorkflowsUnconfigured() {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-10 text-center">
       <GitBranch className="h-8 w-8 text-text-tertiary" />
-      <h2 className="text-base font-semibold">Workflows</h2>
+      <h2 className="text-base font-semibold">{workflowBrand()}</h2>
       <p className="max-w-md text-sm text-text-tertiary">
-        Daemon 연결이 설정되지 않았습니다. Settings 에서 Base URL 을
-        입력하면 워크플로우 목록이 표시됩니다.
+        {workflowText('workflow.unconfigured')}
       </p>
       <a
         href="/app/settings/"
@@ -146,6 +148,14 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newName, setNewName] = useState('');
   const [saveError, setSaveError] = useState<string | null>(null);
+  // CANVAS-EDIT-DIFF ⊕ CANVAS-IMPORT-DROP — a graph.yaml v2 draft goes to the daemon's v2 door, not /v1/workflows.
+  const [v2Session, setV2Session] = useState<V2Session | null>(null);
+  const [importBadges, setImportBadges] = useState<Array<{ nodeId: string | null; text: string }>>([]);
+  const [storedV2, setStoredV2] = useState<Array<{ id: string; hash: string }>>([]);
+  const refreshStoredV2 = useCallback(() => {
+    listV2(nexusClientForCredentials).then(setStoredV2, () => setStoredV2([]));
+  }, [nexusClientForCredentials]);
+  useEffect(() => { refreshStoredV2(); }, [refreshStoredV2]);
   // Keep the YAML subview available for raw edits; open the existing graph editor first.
   const [editorMode, setEditorMode] = useState<'yaml' | 'graph'>('graph');
   // §5.2 follow-up — Active Runs view replaces the editor pane
@@ -390,6 +400,16 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
   const handleSave = async () => {
     if (isReadonly) return;
     setSaveError(null);
+    if (v2GraphIdOf(draftYaml)) {
+      try {
+        const applied = await applyV2Draft(nexusClientForCredentials, v2Session, draftYaml);
+        setV2Session(applied.session);
+        refreshStoredV2();
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
     if (creatingNew) {
       const problem = newWorkflowNameProblem(newName);
       if (problem) { setSaveError(problem); return; }
@@ -410,6 +430,39 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
       setDraftForName(targetName);
     } catch (err) {
       setSaveError(workflowSaveErrorText(err));
+    }
+  };
+
+  const handleOpenStoredV2 = async (id: string) => {
+    setSaveError(null);
+    try {
+      const session = await openV2(nexusClientForCredentials, id);
+      if (!session) { refreshStoredV2(); return; }
+      setSelectedName(null);
+      setCreatingNew(false);
+      setDraftForName(null);
+      setImportBadges([]);
+      setSelectedNodeId(null);
+      setDraftYaml(session.baseYaml);
+      setV2Session(session);
+      setRequestedPhonePane('canvas');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportFile = async (file: { name: string; text: string }) => {
+    setSaveError(null);
+    try {
+      const { result, session } = await importDroppedFile(nexusClientForCredentials, file);
+      setImportBadges(result.badges);
+      if (result.graphYaml && session) {
+        setDraftYaml(result.graphYaml);
+        setV2Session(session);
+        setSelectedNodeId(null);
+      }
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -514,7 +567,7 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
       <header className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2">
           <GitBranch className="h-4 w-4 text-text-tertiary" />
-          <h1 className="text-sm font-semibold">Workflows</h1>
+          <h1 className="text-sm font-semibold">{workflowBrand()}</h1>
           <span className="text-xs text-text-tertiary">
             {list.data?.workflows.length ?? 0} declared
           </span>
@@ -637,15 +690,30 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             ) : (
-              (['project', 'global', 'builtin'] as const).map(scope => (
-                <WorkflowGroup
-                  key={scope}
-                  label={SOURCE_LABEL[scope]}
-                  entries={lists[scope]}
-                  selected={selectedName}
-                  onSelect={handleSelect}
-                />
-              ))
+              <>
+                {(['project', 'global', 'builtin'] as const).map(scope => (
+                  <WorkflowGroup
+                    key={scope}
+                    label={SOURCE_LABEL[scope]}
+                    entries={lists[scope]}
+                    selected={selectedName}
+                    onSelect={handleSelect}
+                  />
+                ))}
+                {storedV2.length > 0 && (
+                  <div aria-label="graph.yaml v2" className="border-t border-border px-3 py-2">
+                    <p className="text-[10px] uppercase tracking-wide text-text-tertiary">graph.yaml v2</p>
+                    <ul>{storedV2.map((graph) => (
+                      <li key={graph.id}>
+                        <button type="button" title={`${graph.id}@${graph.hash.slice(0, 12)}`} onClick={() => { void handleOpenStoredV2(graph.id); }}
+                          className={`w-full truncate rounded px-1 py-0.5 text-left text-xs hover:bg-surface-elevated ${v2Session?.id === graph.id ? 'bg-surface-elevated' : ''}`}>
+                          {graph.id}
+                        </button>
+                      </li>
+                    ))}</ul>
+                  </div>
+                )}
+              </>
             )}
           </aside>
         )}
@@ -683,6 +751,16 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
                 setShowRunsList(false);
                 if (isPhone) setRequestedPhonePane('run');
               }}
+            />
+          ) : showHistory && !selectedName && !creatingNew && v2Session && v2Session.id === v2GraphIdOf(draftYaml) ? (
+            <GraphV2HistoryPanel
+              key={v2Session.id}
+              id={v2Session.id}
+              client={nexusClientForCredentials}
+              activeHash={v2Session.hash}
+              hasUnappliedEdits={draftYaml !== v2Session.baseYaml}
+              onRestored={(session) => { setV2Session(session); setDraftYaml(session.baseYaml); refreshStoredV2(); }}
+              onClose={() => setShowHistory(false)}
             />
           ) : showHistory && selectedName && !creatingNew ? (
             <WorkflowHistoryPanel
@@ -722,7 +800,7 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
           {creatingNew && (
             <div className="border-b border-border px-3 py-2">
               <label className="block text-[10px] uppercase tracking-wide text-text-tertiary">
-                Workflow name (kebab-case)
+                {workflowText('workflow.nameField')}
               </label>
               <input
                 type="text"
@@ -732,6 +810,15 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
                 className="w-full rounded-md border border-border bg-surface px-2 py-1 text-sm font-mono"
                 autoFocus
               />
+            </div>
+          )}
+          {!creatingNew && !selectedName && v2GraphIdOf(draftYaml) && (
+            <div aria-label="graph.yaml v2 초안" className="flex items-center gap-3 border-b border-border px-3 py-2">
+              <span className="text-sm font-medium">{v2GraphIdOf(draftYaml)}</span>
+              <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
+                {v2Session?.hash ? `v2 · ${v2Session.hash.slice(0, 12)}` : 'v2 · 아직 적용 전'}
+              </span>
+              <EditorModeToggle mode={editorMode} onChange={setEditorMode} />
             </div>
           )}
           {!creatingNew && selectedName && (
@@ -780,6 +867,8 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
                   focusNodeId={focusTarget?.id ?? null}
                   focusNonce={focusTarget?.nonce ?? 0}
                   onRun={selectedName && !creatingNew ? handleRun : undefined}
+                  onImportFile={isReadonly ? undefined : handleImportFile}
+                  onImportError={setSaveError}
                 />
               </div>
               {selectedNodeId && parsedForGraph?.nodes.some((node) => node.id === selectedNodeId) && (
@@ -868,6 +957,21 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
           <footer className="flex items-center justify-end gap-2 border-t border-border px-3 py-2">
             {isReadonly && <span className="mr-auto rounded bg-surface-elevated px-2 py-0.5 text-[11px] text-text-tertiary">읽기 전용</span>}
             {saveError && <p role="alert" className="mr-auto text-[11px] text-error">{saveError}</p>}
+            {importBadges.length > 0 && (
+              <ul aria-label="가져오기 수동 항목" className="mr-auto text-[11px] text-amber-600">
+                {importBadges.map((badge, index) => <li key={`${badge.nodeId ?? 'graph'}-${index}`}>{badge.text}</li>)}
+              </ul>
+            )}
+            {!selectedName && !creatingNew && v2Session?.hash && v2Session.id === v2GraphIdOf(draftYaml) && (
+              <button
+                type="button"
+                onClick={() => { setShowPublish(false); setShowHistory(true); }}
+                className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-primary hover:bg-surface-elevated"
+              >
+                <History className="h-3 w-3" />
+                적용 이력
+              </button>
+            )}
             {selectedName && !creatingNew && (
               <button
                 type="button"
@@ -920,7 +1024,7 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
             <button
               type="button"
               onClick={handleSave}
-              disabled={(!selectedName && !creatingNew) || isReadonly || save.isPending}
+              disabled={!canSaveDraft({ selectedName, creatingNew, isReadonly, pending: save.isPending, draftYaml })}
               className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-[11px] font-medium text-primary-foreground hover:bg-accent-hover disabled:opacity-50"
             >
               {save.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}

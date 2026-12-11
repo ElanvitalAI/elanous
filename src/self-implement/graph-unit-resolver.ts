@@ -120,6 +120,17 @@ function indexUnits(dir: string): UnitIndex {
 
 /** Resolve unit calls with the runner's existing precedence and version contract. */
 export function resolveGraphUnit(call: string, callerPath: string, cache?: IndexCache): ResolvedGraphUnit {
+  // WEAVE-ORGAN-NODE: `organ:<id>@^1` is the organ branch (graph-runner/runner/organ-unit.ts · a one-node component unit from
+  // graphs/loop-agents/_organs/organ-unit-frame.yaml) — loaded lazily so this module keeps no static edge to the runner
+  if (call.startsWith('organ:')) {
+    const { resolveOrganUnit } = require('../graph-runner/runner/organ-unit.js') as typeof import('../graph-runner/runner/organ-unit.js');
+    return resolveOrganUnit(call, callerPath);
+  }
+  // WEAVE-ELAN-NODE: `elan:<template>@^1` is the Elan cell branch (graph-runner/runner/elan-unit.ts)
+  if (call.startsWith('elan:')) {
+    const { resolveElanUnit } = require('../graph-runner/runner/elan-unit.js') as typeof import('../graph-runner/runner/elan-unit.js');
+    return resolveElanUnit(call, callerPath);
+  }
   const [id, requested] = call.split('@');
   const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const directories = [join(dirname(callerPath), 'units'), dirname(callerPath), join(repo, 'graphs', 'units'), join(getElanousConfigDir(), 'graphs', 'units')];

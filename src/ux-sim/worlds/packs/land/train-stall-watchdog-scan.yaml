@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-STALL-WATCHDOG-SCAN
+    module: src/ux-sim/sim-world/land/train-stall-watchdog-scan.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SPOT-LIFE-RETIRE-BUSY": {
+      "expect": "green",
+      "reason": "SPOT-LIFE-RETIRE-BUSY: a spot past max_life_h retires at lease end whatever its load · a ready spot absent from the world registry retires as a zombie.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

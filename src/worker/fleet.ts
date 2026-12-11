@@ -194,7 +194,7 @@ export interface FleetSpawnInput {
   readonly parent?: string;
   readonly budget?: string;
   readonly isolation?: WorkerIsolation;
-  /** Driver-specific fields (hand: ws · cwd · runtime · title · TA: graph · input · correlationId) ⊕ `model` (any driver: the
+  /** Driver-specific fields (hand: ws · cwd · runtime · title or graph · input; TA: graph · input · correlationId) ⊕ `model` (any driver: the
    *  brain id — validated, filled into a runtime's {model} slot and written to capabilities.model of a row the fleet registers). */
   readonly params?: Readonly<Record<string, unknown>>;
 }
@@ -209,7 +209,16 @@ export interface FleetDriverSpawned {
   readonly adopt: boolean;
 }
 
+export interface FleetGraphCollect {
+  readonly graphId: string;
+  readonly runId: string;
+  readonly status: import('../graph-runner/runner-types.js').GraphRunState['status'];
+  readonly path: readonly string[];
+  readonly outputs: Readonly<Record<string, unknown>>;
+}
+
 export interface FleetDriverCollect {
+  readonly graph?: FleetGraphCollect;
   readonly tail?: string;
   readonly result?: { readonly ok: boolean; readonly summary: string; readonly outputPr?: string };
 }
@@ -294,6 +303,7 @@ export interface FleetObservation {
 }
 
 export interface FleetCollect {
+  readonly graph?: FleetGraphCollect;
   readonly workerId: string;
   readonly state: WorkerState;
   readonly final: boolean;
@@ -649,7 +659,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
         minutes: Math.max(0, b.endedAtMs - b.startedAtMs) / 60_000,
         source: b.peakRss === null ? 'unmeasured' : `${b.driver.id} driver rss`,
       } : undefined;
-      return { workerId, state, final, result: b.result && got.result?.outputPr ? { ...b.result, outputPr: got.result.outputPr } : b.result, tail: got.tail ?? null, cleanup, ...(measurement ? { measurement } : {}) };
+      return { workerId, state, final, result: b.result && got.result?.outputPr ? { ...b.result, outputPr: got.result.outputPr } : b.result, tail: got.tail ?? null, cleanup, ...(got.graph ? { graph: got.graph } : {}), ...(measurement ? { measurement } : {}) };
     },
 
     async stop(workerId, reason) {

@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: CANVAS-AUTOMATIONS-PICKER
+    module: src/ux-sim/sim-world/pwa/canvas-automations-picker.ts

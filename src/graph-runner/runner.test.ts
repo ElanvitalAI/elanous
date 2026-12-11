@@ -767,7 +767,7 @@ test('runGraph publishes release.gate.failed only with complete triage evidence'
   expect(legacyGateVisits).toBe(2);
   expect(legacyEvents).toHaveLength(1);
   expect(legacyResumed.nodes.filter((record) => record.nodeId === 'gate').at(-1)?.executionId).toEqual(expect.any(String));
-});
+}, 30_000); // 출처: #45376 — 이 장면도 3.1–5.3s (12-12 aws2 pregate 실측) · 기본 5s 경계
 
 test('GATE-OBS-GAPS-1108 S1: graph runner alerts with the run envelope when a runGateNode child exits mid-heartbeat', async () => {
   const root = mkdtempSync(join(tmpdir(), 'release-gate-heartbeat-child-exit-'));
@@ -973,7 +973,7 @@ test('release resume validates the adaptive repair return edge after a failed re
   expect(resumed.status).toBe('done');
   expect(gateVisits).toBe(3);
   expect(repairVisits).toBe(1);
-});
+}, 30_000); // 출처: #45376 — origin/main 도 이 장면이 4.8–5.4s (12-12 msb1·aws2 실측) · 기본 5s 경계에서 흔들려 pregate RED
 
 test('runGraph routes on a matching live adaptive event vocabulary edge and keeps unmatched proposals off-path', async () => {
   for (const matchesTrigger of [true, false]) {

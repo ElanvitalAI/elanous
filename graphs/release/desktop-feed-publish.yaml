@@ -1,4 +1,5 @@
 # Manual input: stagedDir is an absolute path to a staged desktop feed folder.
+# Stable promotions and rollbacks require approval here. release-loop publishes only dev forward updates.
 # The plan receipt records channel versions and approval requirements. The autopsy
 # receipt records the failure class for operators before the graph ends.
 graph_id: desktop-feed-publish

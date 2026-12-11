@@ -1,0 +1,22 @@
+# WEAVE-SWARM-MAP — the reduce after a swarm map: one in-process step (handler:swarm-reduce) applies a preset from
+# graphs/policies/swarm-reduce.yaml (consensus = vote with the minority kept · merge = join) to the map's items.
+# Inputs: ask = the map node's items ($<map>.result.items) · context = { preset }. Exits: done · needs-human (no quorum) · failed.
+graph_id: swarm-reduce
+version: 1
+entry_node: reduce
+terminal_nodes: [done, needs-human, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, needs-human, failed]
+nodes:
+  - node_id: reduce
+    kind: agent
+    recipe: 'handler:swarm-reduce'
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: needs-human, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: reduce, on: outcome, map: { done: done, needs-human: needs-human, failed: failed } }

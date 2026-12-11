@@ -13,7 +13,8 @@
 //   수복과 인계 = atomic writePregateReceipt + appendReceiptRow for isolated test universes & live writers
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { greenPregateSteps, loadReceiptDeltaPolicy, type PregateDeltaLink } from '../../cli/receipt-delta.js';
 import type { Receipt } from '../../land-graph/land-graph.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { contractFromDocument } from '../goal-contract/index.js';
@@ -29,6 +30,7 @@ export interface PregateReceipt extends Receipt {
   readonly pr?: number;
   readonly status?: string;
   readonly tscExit?: number | null;
+  readonly deltaDepth?: number;
   readonly mtimeMs?: number;
 }
 
@@ -60,6 +62,8 @@ export interface RecentPregateReceipt {
 }
 
 interface RawPregateReceipt {
+  readonly delta?: unknown;
+  readonly measuredMain?: unknown;
   pr?: unknown;
   head?: unknown;
   base?: unknown;
@@ -98,6 +102,30 @@ function parseFocusedBaseline(v: unknown): { focusedBaseline?: NonNullable<Recei
   return { focusedBaseline: { mine: o.mine, onMain: o.onMain, newFailures: o.newFailures.map(String) } };
 }
 
+/** Validate the retained GREEN chain before admitting its child. Both the
+ * parent bytes and their lane summary must still bind to the same PR. */
+function verifiedDeltaDepth(dir: string, child: RawPregateReceipt, remaining: number): number | null {
+  if (remaining <= 0) return null;
+  const delta = child.delta as Partial<PregateDeltaLink> | null;
+  if (!delta || typeof delta.parentLane !== 'string' || !sha40Pattern.test(delta.parentHead ?? '') ||
+      delta.parentHead === child.head || !sha40Pattern.test(delta.measuredMain ?? '') ||
+      delta.measuredMain !== child.measuredMain || !greenPregateSteps(child.steps) ||
+      !Array.isArray(delta.files) || !delta.files.length ||
+      !delta.parentLane.startsWith(`${child.pr}-${delta.parentHead!.slice(0, head12Len)}-`) ||
+      basename(delta.parentLane) !== delta.parentLane) return null;
+  const parentDir = join(dirname(dir), delta.parentLane);
+  const bytes = readFileSync(join(parentDir, 'receipt.json'));
+  if (createHash('sha256').update(bytes).digest('hex') !== delta.parentDigest) return null;
+  const summary = JSON.parse(readFileSync(join(parentDir, 'SUMMARY.json'), 'utf8'));
+  const parent = JSON.parse(bytes.toString()) as RawPregateReceipt;
+  if (summary.receiptSha256 !== delta.parentDigest || parent.pr !== child.pr ||
+      parent.head !== delta.parentHead || parent.measuredMain !== child.measuredMain ||
+      parent.status !== 'LIGHT_PASS_NOT_FULL_GATE' || parent.failure) return null;
+  if (parent.delta === undefined) return greenPregateSteps(parent.steps, true) ? 1 : null;
+  const depth = verifiedDeltaDepth(parentDir, parent, remaining - 1);
+  return depth === null ? null : depth + 1;
+}
+
 /** Read and validate a single pregate receipt directory (`<dir>/receipt.json`). Returns null when unreadable or PR mismatches. */
 export function readPregateReceipt(
   dir: string,
@@ -108,6 +136,8 @@ export function readPregateReceipt(
     const file = join(dir, 'receipt.json');
     const r = JSON.parse(verifiedSource ?? readFileSync(file, 'utf8')) as RawPregateReceipt;
     if (typeof r.head !== 'string' || (opts.expectedPr !== undefined && r.pr !== opts.expectedPr)) return null;
+    const deltaDepth = !opts.red && r.delta !== undefined ? verifiedDeltaDepth(dir, r, loadReceiptDeltaPolicy().max_depth) : undefined;
+    if (deltaDepth === null) return null;
     const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
     const focusedStep = steps.find(x => x && x.name === 'focused');
     const tscStep = steps.find(x => x && typeof x.name === 'string' && /tsc/u.test(x.name));
@@ -118,6 +148,7 @@ export function readPregateReceipt(
     try { mtimeMs = statSync(file).mtimeMs; } catch { mtimeMs = undefined; }
     return {
       dir,
+      ...(deltaDepth !== undefined ? { deltaDepth } : {}),
       head: r.head,
       host: typeof r.host === 'string' && r.host ? r.host : (opts.defaultHost ?? ''),
       focused: Array.isArray(r.focused) ? r.focused.filter((x): x is string => typeof x === 'string') : [],

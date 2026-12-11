@@ -103,3 +103,199 @@ export function foreignPushRefusal(input: { callingSeat: string | undefined; bra
   const owned = input.ownerSeat ? ` owned by seat ${input.ownerSeat}` : '';
   return `push owner guard refused: push to branch ${input.branch}${owned} is another seat's branch; calling seat ${caller} may push its own '${seatPrefixOfSeat(caller)}/' branches, its own PRs, or PRs labeled 'delegates:${caller}'; use --force-owner to override with an audit record`;
 }
+
+export const PUSH_HUMAN_BYPASS_ENV = 'ELANOUS_ALLOW_UNSAFE_PUSH' as const;
+const PROTECTED_PUSH_BRANCHES = new Set(['main', 'master']);
+const PUSH_GLOBAL_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--config-env', '--git-dir', '--work-tree', '--namespace', '--super-prefix']);
+const PUSH_OPTIONS_WITH_VALUE = new Set(['-o', '--push-option', '--receive-pack', '--repo', '--exec', '--recurse-submodules']);
+const PUSH_OPTIONS_INLINE_PREFIXES = ['--push-option=', '--receive-pack=', '--repo=', '--exec=', '--force-with-lease='];
+
+export type PushGuardViolationKind = 'force-flag' | 'forced-refspec' | 'protected-branch';
+
+export interface PushGuardViolation {
+  readonly kind: PushGuardViolationKind;
+  readonly token: string;
+  readonly branch?: 'main' | 'master';
+  readonly reason: string;
+}
+
+export interface ParsedPushInspection {
+  readonly isPush: boolean;
+  readonly remote: string | undefined;
+  readonly positionals: readonly string[];
+  readonly refspecs: readonly string[];
+  readonly forceTokens: readonly string[];
+  readonly pushAll: boolean;
+  readonly isHelp: boolean;
+}
+
+export interface PushSafetyDecision {
+  readonly allowed: boolean;
+  readonly bypassed: boolean;
+  readonly violations: readonly PushGuardViolation[];
+  readonly inspection: ParsedPushInspection;
+  readonly destinations: readonly string[];
+  readonly reason?: string;
+}
+
+function shortClusterIncludesForce(flag: string): boolean {
+  if (!flag.startsWith('-') || flag.startsWith('--')) return false;
+  for (let i = 1; i < flag.length; i++) {
+    const ch = flag[i]!;
+    if (ch === 'o') return false; // Subsequent characters belong to -o operand.
+    if (ch === 'f') return true;
+  }
+  return false;
+}
+
+/** Parse `git ... push ...` arguments (without invoking git) to extract remote, refspecs, and all force forms. */
+export function inspectPushCommand(args: readonly string[]): ParsedPushInspection {
+  let subIdx = -1;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (PUSH_GLOBAL_OPTIONS_WITH_VALUE.has(arg)) { i++; continue; }
+    if (arg.startsWith('-')) continue;
+    subIdx = i;
+    break;
+  }
+  if (subIdx < 0 || args[subIdx] !== 'push') {
+    return { isPush: false, remote: undefined, positionals: [], refspecs: [], forceTokens: [], pushAll: false, isHelp: false };
+  }
+
+  const pushTokens = args.slice(subIdx + 1);
+  const positionals: string[] = [];
+  const forceTokens: string[] = [];
+  let pushAll = false;
+  let isHelp = false;
+
+  for (let i = 0; i < pushTokens.length; i++) {
+    const tok = pushTokens[i]!;
+    if (tok === '--') {
+      positionals.push(...pushTokens.slice(i + 1));
+      break;
+    }
+    if (tok === '--help' || tok === '-h') {
+      isHelp = true;
+      continue;
+    }
+    if (tok === '--all' || tok === '--mirror') {
+      pushAll = true;
+      continue;
+    }
+    if (PUSH_OPTIONS_WITH_VALUE.has(tok) || /^-[qv]*o$/.test(tok)) {
+      i++;
+      continue;
+    }
+    if (tok === '--force' || tok === '--force-with-lease' || tok === '--force-if-includes'
+      || tok.startsWith('--force-with-lease=') || shortClusterIncludesForce(tok)) {
+      forceTokens.push(tok);
+      continue;
+    }
+    if (PUSH_OPTIONS_INLINE_PREFIXES.some((prefix) => tok.startsWith(prefix))) {
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      continue;
+    }
+    positionals.push(tok);
+  }
+
+  const first = positionals[0];
+  const firstIsRefspec = Boolean(first && (first.includes(':') || first.startsWith('+')));
+  const remote = first && !firstIsRefspec ? first : undefined;
+  const refspecs = firstIsRefspec ? positionals : positionals.slice(1);
+  for (const spec of refspecs) {
+    if (spec.startsWith('+')) forceTokens.push(spec);
+  }
+  return { isPush: true, remote, positionals, refspecs, forceTokens, pushAll, isHelp };
+}
+
+/** Return `'main'` or `'master'` if the destination side of a refspec targets a protected branch. */
+export function protectedBranchOfRefspec(refspec: string): 'main' | 'master' | undefined {
+  const clean = refspec.startsWith('+') ? refspec.slice(1) : refspec;
+  const dest = clean.includes(':') ? clean.slice(clean.indexOf(':') + 1) : clean;
+  if (!dest) return undefined;
+  if (dest.startsWith('refs/') && !dest.startsWith('refs/heads/')) return undefined;
+  const normalized = dest.replace(/^refs\/heads\//u, '');
+  return PROTECTED_PUSH_BRANCHES.has(normalized) ? (normalized as 'main' | 'master') : undefined;
+}
+
+/** Evaluate force-push flags/refspecs and protected main/master branch targets for a git push invocation. */
+export function evaluatePushSafety(input: {
+  readonly args: readonly string[];
+  readonly currentBranch?: string | undefined;
+  readonly dryRunDestinations?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+}): PushSafetyDecision {
+  const inspection = inspectPushCommand(input.args);
+  if (!inspection.isPush || inspection.isHelp) {
+    return { allowed: true, bypassed: false, violations: [], inspection, destinations: [] };
+  }
+
+  const violations: PushGuardViolation[] = [];
+  for (const token of inspection.forceTokens) {
+    violations.push({
+      kind: token.startsWith('+') ? 'forced-refspec' : 'force-flag',
+      token,
+      reason: token.startsWith('+')
+        ? `forced refspec '${token}' is forbidden — use non-forced 'git merge origin/main' and 'git push'`
+        : `force push flag '${token}' is forbidden — use non-forced 'git merge origin/main' and 'git push'`,
+    });
+  }
+
+  const destinations = new Set<string>();
+  const addProtected = (branch: 'main' | 'master', token: string) => {
+    destinations.add(`refs/heads/${branch}`);
+    if (!violations.some((v) => v.kind === 'protected-branch' && v.branch === branch)) {
+      violations.push({
+        kind: 'protected-branch',
+        token,
+        branch,
+        reason: `direct push to protected branch '${branch}' is forbidden — push a topic branch and open a PR instead`,
+      });
+    }
+  };
+
+  for (const spec of inspection.refspecs) {
+    const clean = spec.startsWith('+') ? spec.slice(1) : spec;
+    const rawDest = clean.includes(':') ? clean.slice(clean.indexOf(':') + 1) : clean;
+    const direct = protectedBranchOfRefspec(spec);
+    if (direct) {
+      addProtected(direct, spec);
+    } else if (rawDest === 'HEAD' && input.currentBranch && PROTECTED_PUSH_BRANCHES.has(input.currentBranch)) {
+      addProtected(input.currentBranch as 'main' | 'master', spec);
+    } else if (rawDest) {
+      destinations.add(rawDest.startsWith('refs/') ? rawDest : `refs/heads/${rawDest}`);
+    }
+  }
+
+  for (const dest of input.dryRunDestinations ?? []) {
+    const branch = protectedBranchOfRefspec(dest);
+    if (branch) addProtected(branch, dest);
+    else if (dest) destinations.add(dest.startsWith('refs/') ? dest : `refs/heads/${dest}`);
+  }
+
+  if ((inspection.refspecs.length === 0 || inspection.pushAll) && input.currentBranch && PROTECTED_PUSH_BRANCHES.has(input.currentBranch)) {
+    const explicitNonMainDest = inspection.refspecs.length > 0 && !inspection.refspecs.some((s) => protectedBranchOfRefspec(s));
+    if (!explicitNonMainDest && (!input.dryRunDestinations || input.dryRunDestinations.length === 0)) {
+      addProtected(input.currentBranch as 'main' | 'master', input.currentBranch);
+    }
+  }
+
+  if (violations.length === 0) {
+    return { allowed: true, bypassed: false, violations: [], inspection, destinations: [...destinations] };
+  }
+
+  const bypassed = input.env?.[PUSH_HUMAN_BYPASS_ENV] === '1';
+  const summary = violations.map((v) => v.reason).join('; ');
+  return {
+    allowed: bypassed,
+    bypassed,
+    violations,
+    inspection,
+    destinations: [...destinations],
+    reason: bypassed
+      ? `push guard: ${PUSH_HUMAN_BYPASS_ENV}=1 override recorded (${summary})`
+      : `push guard refused: ${summary}; set ${PUSH_HUMAN_BYPASS_ENV}=1 for explicit audited human bypass`,
+  };
+}

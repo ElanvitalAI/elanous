@@ -3665,6 +3665,31 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     }
     runtime.httpPort = httpServer.port;
     runtime.httpHost = httpServer.hostname;
+    // NEXUS-PORT-POLICY — a production-universe nexus must sit on the table's port (graphs/policies/nexus-ports.yaml).
+    // 11-16 the HQ nexus drifted to 31416 with no rule or guard; every remote hand then fell back to the ssh door.
+    try {
+      const ports = await import('./universe-ports.js');
+      const registryMod = await import('../mss/logging/instance-registry.js');
+      // The effective universe root (--config-dir · ELANOUS_STATE_DIR stamp · prod home) — the same resolver `where` uses.
+      const stateDir = (await import('../instance/resolve.js')).effectiveInstanceRoot();
+      const isTest = registryMod.isTestInstance({ name: (await import('../mss/logging/log-store.js')).resolveLogInstanceName(), stateDir });
+      const verdict = ports.checkNexusPort({ stateDir, port: httpServer.port, isTest }, ports.loadNexusPortPolicy());
+      debug.log('nexus.port-policy', verdict.kind, { port: httpServer.port, ...(verdict.kind === 'mismatch' ? { expected: verdict.expected, retired: verdict.retired, action: verdict.action } : {}) });
+      if (verdict.kind === 'mismatch') {
+        console.warn(`  ⚠ NEXUS PORT POLICY — production universe on :${verdict.port}, policy says :${verdict.expected}${verdict.retired ? ' (retired port)' : ''} · graphs/policies/nexus-ports.yaml`);
+        if (verdict.action === 'refuse') {
+          httpServer.stop();
+          await stopCoordinatorLease?.();
+          release();
+          throw new Error(`nexus port policy: production universe must use :${verdict.expected}`);
+        }
+      }
+    } catch (error) {
+      if (String(error).includes('nexus port policy:')) throw error;
+      // A broken install (table missing or invalid) is surfaced loudly but does not take the production door down.
+      console.warn(`  ⚠ NEXUS PORT POLICY unreadable — port not checked · ${String(error)}`);
+      debug.log('nexus.port-policy', 'policy-unreadable', { error: String(error) });
+    }
     runtime.httpAuth = metaApiOpts && !metaApiOpts.noAuth ? 'on' : 'off';
     // The actual bound port (not the requested port or registry entry) is the member endpoint.
     try {

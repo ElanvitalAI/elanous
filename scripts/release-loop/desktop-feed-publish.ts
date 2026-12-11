@@ -235,7 +235,7 @@ export async function gcloudUpload(policy: FeedPolicy, object: Upload, run: Comm
   throw new Error(result.stderr.trim() || `gcloud exited with status ${result.status}`);
 }
 
-async function readLivePointer(policy: FeedPolicy, fetchFeed: FetchFeed): Promise<LivePointer | undefined> {
+export async function readLivePointer(policy: FeedPolicy, fetchFeed: FetchFeed): Promise<LivePointer | undefined> {
   const response = await get(policy, fetchFeed, 'pointer.json', { 'Cache-Control': 'no-cache' });
   if (response.status === 404) return undefined;
   requireStatus(response, 200, 'pointer.json');
@@ -254,7 +254,7 @@ async function planFingerprint(plan: PublishPlan, policy: FeedPolicy, live?: Liv
   return fingerprint.digest('hex');
 }
 
-async function verifyUntilVisible(policy: FeedPolicy, plan: ExpectedFeed, fetchFeed: FetchFeed): Promise<void> {
+export async function verifyUntilVisible(policy: FeedPolicy, plan: ExpectedFeed, fetchFeed: FetchFeed): Promise<void> {
   const deadline = Date.now() + policy.verify.timeout_ms;
   const timeout = AbortSignal.timeout(policy.verify.timeout_ms);
   let lastFailure: unknown;

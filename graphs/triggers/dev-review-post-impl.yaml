@@ -15,6 +15,10 @@ loop:
     (assessCriterionForSign · judging.yaml): a cited contradiction = the judge will refuse → one evidence line on the cell
     before the judge reads it; unmet independent edges → their FU cells now (the judge's ids). At most
     post_impl.max_prs_per_tick PRs a tick (graphs/policies/dev-review.yaml).
+    CELL-DOOR-POSTIMPL-REFUSAL: on a PR bound to a contract cell the tick first runs the cell door (eln work cell check)
+    on the PR head's own tree (git archive of the head · scene registry from graphs/policies/cell-door.yaml) before the
+    land decision — each contract scene unregistered or red on that head is named in the refusal row; a scene only on
+    another open PR does not count; an unreadable head refuses and the row stays incomplete for the next tick.
     Done-when = dev-review/post-impl-watermark.json present and the tick exits ok.
   owner: OP
   trigger:

@@ -185,6 +185,11 @@
       "expect": "green",
       "greenSince": "2026-12-01 (ELS-REMOTE-TAB-CLOUD-VM@0.4.4; fake VM only)",
       "reason": "fake gcp-iap tunnel starts one approved parked VM under pressure, registers its host heartbeat, forwards via relay, then idle-stops without terminate or long-lived key output"
+    },
+    "machine-infra/NEXUS-TAILNET-LOOPBACK-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A loopback TCP Tailnet gate beside the main listener passes a granted Serve identity and denies missing, ungranted and unlisted requests, while the main listener keeps /hq/* closed and its admin routes bearer-only."
     }
   }
 }

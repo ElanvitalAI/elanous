@@ -1,0 +1,4 @@
+schema: 1
+world: memory
+scenarios:
+  - { id: ELAN-MEMORY-B, module: src/ux-sim/sim-world/memory/elan-memory-b.ts }

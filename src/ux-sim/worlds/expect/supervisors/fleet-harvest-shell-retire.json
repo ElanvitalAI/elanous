@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-HARVEST-SHELL-RETIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "The conversion gate checks adoption ledger observations and refuses an overly broad observation window."
+    }
+  }
+}

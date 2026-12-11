@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MEMBER-CLOUD-VAULT-FREE": {
+      "expect": "red",
+      "reason": "Device recipients are checked; the full UI and test-universe journey is unmeasured.",
+      "redReason": "consent and recovery screens are unmeasured"
+    }
+  }
+}

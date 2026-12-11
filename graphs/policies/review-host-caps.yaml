@@ -42,6 +42,14 @@ placement:
   hosts_tried_max: 3            # one review tries at most this many hosts per round (load order) before it waits
   wait_poll_sec: 60             # every host refused / unreachable → re-read the hosts after this long
   wait_max_min: 30              # past this the call ends with exit 75 (EX_TEMPFAIL) — its caller retries, nothing ran on HQ
+  # REVIEW-ON-SPOT-VIA-RELAY (0.4.12 P0 · 대표 12-11 21:5x «스팟 VM 은 다용도(리뷰·구현·착지) · 두뇌는 ACP 릴레이» · WORKER-UNIFY §20):
+  # a credential-less remote body (guardian-spot-workers.yaml onboard.done relay kind) on these route purposes may take a review whose
+  # brain is the HQ relay (hq:<backend> · mix.yaml hq_relay.bodies.review). A reviewer with no backend here is never relayed (grok).
+  # A relay refusal (saturated · payer at cap · cut) = exit 75 «retry wait», never a reviewer failure. Permanent hosts: unchanged.
+  relay:
+    route_purposes: [review, hand-placement]   # role:review spots ⊕ the hand spots (they hold the brain-relay lease)
+    cap: 1                                     # review bodies at once on one relay host with no POOL-CAPS review_cap row
+    backends: { claude-acp: claude, gemini-acp: agy, terra: codex }
 # REVIEW-REMOTE-OUTBOX (대표 12-06 «정본 하나 · 쓰는 문 하나»): a placed review body never writes the review host's ledgers. Its rows
 # (stage-ledger review request·assign·start·result · waiver issue/consume · hot-record review rows) go to a per-call outbox the
 # caller seeded with its own rows for those PRs; they travel back and the caller appends them to ITS ledgers (exact-row dedupe =

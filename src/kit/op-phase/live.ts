@@ -151,7 +151,7 @@ export function measuredOf(v: readonly VerdictRow[]): Measured {
 
 // ── the shared tick hook: overlay → (tick) → observed ⊕ capacity rows ──────────────────────────────────────────────────────
 
-export function readCapacityFields(sub: PhaseSubscription, stateRoot: string, now = Date.now()): Partial<Record<CapacityField, number | null>> {
+export function readCapacityFields(sub: PhaseSubscription, stateRoot: string, now = Date.now(), stale: string[] = []): Partial<Record<CapacityField, number | null>> {
   const out: Partial<Record<CapacityField, number | null>> = {};
   for (const [f, src] of Object.entries(sub.capacity) as [CapacityField, NonNullable<PhaseSubscription['capacity'][CapacityField]>][]) {
     const p = src.file.replace('{stateRoot}', stateRoot);
@@ -159,6 +159,13 @@ export function readCapacityFields(sub: PhaseSubscription, stateRoot: string, no
       const text = readFileSync(p, 'utf8');
       if (src.count) { out[f] = countRecent(text, src.count.where, now - src.count.windowMin * MIN, now); continue; }
       const doc = src.jsonl ? (() => { const ls = text.trim().split('\n'); for (let i = ls.length - 1; i >= 0; i--) { try { const r = JSON.parse(ls[i]!) as unknown; if (pick(r, src.path, src.sum) !== null) return r; } catch { /* torn */ } } return null; })() : JSON.parse(text) as unknown;
+      if (src.staleAfterMin !== undefined) {
+        const at = doc && typeof doc === 'object' ? (doc as Record<string, unknown>).at : undefined;
+        const time = typeof at === 'string' ? Date.parse(at) : NaN;
+        if (Number.isFinite(time) && now - time > src.staleAfterMin * MIN) {
+          out[f] = null; stale.push(`${f} at=${at} stale_after_min=${src.staleAfterMin}`); continue;
+        }
+      }
       out[f] = pick(doc, src.path, src.sum);
     } catch { out[f] = null; }
   }
@@ -200,8 +207,15 @@ export function phaseTickBegin(actorOrId: string, base: Readonly<Record<string, 
           const rows = readRows(stateRoot);
           const o = observedRowFor(sub, active, base, policies, latestObserved(rows, sub.actor), policy.observed.everyMin, now, f.dissent);
           if (o) appendRow(stateRoot, o);
-          const c = capacityRowFor(sub, active.phase, readCapacityFields(sub, stateRoot, now.getTime()), policies, latestCapacity(rows, sub.actor), policy.observed.everyMin, now);
-          if (c) appendRow(stateRoot, c);
+          const stale: string[] = [];
+          const fields = readCapacityFields(sub, stateRoot, now.getTime(), stale);
+          const c = capacityRowFor(sub, active.phase, fields, policies, latestCapacity(rows, sub.actor), policy.observed.everyMin, now, stale);
+          if (c) {
+            appendRow(stateRoot, c);
+            if (stale.length) {
+              try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('op-phase.capacity', 'stale-source', { actor: sub.actor, reason: c.why }); } catch { /* logging must not block the tick */ }
+            }
+          }
           if (sub.actor === policy.resource.signer) signResourcePlans(stateRoot, now);
         } catch { /* fail-open: the show table marks the actor stale */ }
       },

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-USES-881408
+    module: src/ux-sim/sim-world/ops/hot-file-split-uses-881408.ts

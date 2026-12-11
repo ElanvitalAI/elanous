@@ -32,6 +32,7 @@ export function loadHqRelayMissionPolicy() {
     urlEnv: p.relay_url_env as string,
     slots: positive('max_concurrent_per_spot'),
     turns: positive('max_turns'),
+    backendAttempts: positive('backend_attempts'),
     toolMs: positive('tool_timeout_sec') * 1000,
     shipMs: positive('ship_timeout_sec') * 1000,
     hqSlots: positive('max_concurrent_shipments'),
@@ -170,15 +171,25 @@ export function runRelayMissionShell(command: string, opts: { cwd: string; env: 
   });
 }
 
+/** RELAY-MISSION-BACKEND-FAILOVER (pure): the backends a relay mission tries — the first one, then the relay order AFTER its place
+ *  (wrapping), enabled only, never the first again — at most `attempts`. A first backend outside the order = the enabled order. */
+export function relayFailoverOrder(relay: { order: readonly string[]; backends: Readonly<Record<string, { enabled: boolean } | undefined>> }, first: string, attempts: number): string[] {
+  const at = relay.order.indexOf(first);
+  const after = at < 0 ? relay.order : [...relay.order.slice(at + 1), ...relay.order.slice(0, at)];
+  return [first, ...after.filter(id => id !== first && relay.backends[id]?.enabled)].slice(0, Math.max(1, attempts));
+}
+
 export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   relay?: RelayClientDeps;
   env?: MissionEnv;
   slotsDir?: string;
+  /** the hq_relay policy (default: the live LLM pack's) — sims pin order and enabled backends */
+  relayPolicy?: ReturnType<typeof liveRelayPolicy>['policy'];
 } = {}): Promise<{ run: MissionAgentRunner; publish: () => Promise<void>; release: () => void }> {
   const policy = loadHqRelayMissionPolicy();
   const env = deps.env ?? process.env;
   const model = parseHqRelayRef(env.ELANOUS_LLM_MODEL);
-  const relayPolicy = liveRelayPolicy().policy;
+  const relayPolicy = deps.relayPolicy ?? liveRelayPolicy().policy;
   const backend = model?.backend ?? relayPolicy.order.find(id => relayPolicy.backends[id]?.enabled);
   if (!backend) throw new Error('HQ relay mission: no relay backend configured');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(record.missionId)) throw new Error('invalid mission id');
@@ -196,7 +207,10 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
     ...deps.relay,
     fallback: async () => null,
   };
-  const provider = makeHqRelayProvider(backend, relayOptions);
+  // RELAY-MISSION-BACKEND-FAILOVER (12-12 02:2x KST: 25 of 25 relay missions whose first backend was agy ended on turn 1 with no
+  // tool call — «no tool ran on this host» — and were carded). A backend that ran nothing on this host left the checkout as it
+  // was, so the same mission goes to the next enabled backend of the relay order (≤ backend_attempts) instead of failing.
+  const backends = relayFailoverOrder(relayPolicy, backend, policy.backendAttempts);
   const toolEnv = relayMissionToolEnv(env);
   const shellOptions = { cwd: record.cwd, env: toolEnv, timeout: policy.toolMs };
   const git = (args: readonly string[]): string => {
@@ -218,17 +232,33 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
     return {
       release: slot.release,
       async run(_record, prompt) {
-        const sessionId = crypto.randomUUID();
-        try {
-          const result = await relayTryLoop(provider, `This is an HQ-relay mission. Run work and verification locally. Keep all commits local. The mission worker ships the result to HQ and writes your final response. Reply with the actual work and verification.\n\n${prompt}`, record.cwd, async command => {
-            return runRelayMissionShell(command, { cwd: record.cwd, env: toolEnv, timeoutMs: policy.toolMs });
-          }, policy.turns, sessionId);
-          if (!result.ok || !result.answer) return { code: 1, stderr: result.error ?? 'HQ relay returned no final answer' };
-          answer = result.answer;
-          return { code: 0 };
-        } finally {
-          await closeHqRelaySession(relayOptions, sessionId);
+        const failures: { backend: string; why: string }[] = [];
+        for (const [i, id] of backends.entries()) {
+          const sessionId = crypto.randomUUID();
+          let result;
+          try {
+            result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. Keep all commits local. The mission worker ships the result to HQ and writes your final response. Reply with the actual work and verification.\n\n${prompt}`, record.cwd, async command => {
+              return runRelayMissionShell(command, { cwd: record.cwd, env: toolEnv, timeoutMs: policy.toolMs });
+            }, policy.turns, sessionId);
+          } finally {
+            await closeHqRelaySession(relayOptions, sessionId);
+          }
+          if (result.ok && result.answer) {
+            answer = result.answer;
+            return { code: 0 };
+          }
+          const why = result.error ?? 'HQ relay returned no final answer';
+          failures.push({ backend: id, why });
+          // a tool already ran here = the checkout carries this brain's work — another brain never restarts on top of it
+          const next = result.toolRuns.length === 0 ? backends[i + 1] : undefined;
+          debug.log('brain.relay', 'mission-backend-failover', { host, missionId: record.missionId, backend: id, why, toolRuns: result.toolRuns.length, next: next ?? null },
+            { level: next ? 'warn' : 'info' });
+          if (!next) break;
         }
+        // the reason = the LAST backend's failure (the autopsy classifies this string) · the tried list names backends only, so an
+        // earlier backend's reason never decides the class
+        const last = failures.at(-1);
+        return { code: 1, stderr: !last ? 'HQ relay returned no final answer' : failures.length > 1 ? `${last.why} (backends tried: ${failures.map(f => f.backend).join(' → ')})` : last.why };
       },
       async publish() {
         if (!slot.stillHeld()) throw new Error('HQ relay mission lost its worker slot');

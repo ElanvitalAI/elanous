@@ -50,6 +50,7 @@ export interface AcpHandTurnOpts {
   env?: Record<string, string>;
   model?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   handshakeTimeoutMs?: number;
   /** Permission policy for this turn (default: the hand policy — destructive refused). A text-only caller passes a read-only one. */
   permission?: (req: HandPermissionRequest) => HandPermissionDecision;
@@ -90,6 +91,7 @@ function refusedNewerProtocol(error: unknown, offered: readonly number[]): boole
 }
 
 export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurnResult> {
+  opts.signal?.throwIfAborted();
   const startedAt = Date.now();
   const detector = new HandLoopDetector();
   let rejectLoop: (error: Error) => void = () => {};
@@ -171,7 +173,12 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
   let agent = makeAgent(versions);
   const handshakeMs = opts.handshakeTimeoutMs ?? 60_000;
   const timeoutMs = opts.timeoutMs ?? 1_800_000;
-  const strict = <T>(step: Promise<T>): Promise<T> => Promise.race([step, violation, loop]);
+  let rejectAbort: (reason: unknown) => void = () => {};
+  const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
+  void aborted.catch(() => {});
+  const onAbort = (): void => rejectAbort(opts.signal?.reason ?? new Error('ACP hand stopped'));
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  const strict = <T>(step: Promise<T>): Promise<T> => Promise.race([step, violation, loop, aborted]);
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   const withinHandshake = <T>(step: Promise<T>): Promise<T> => Promise.race([strict(step), new Promise<never>((_, reject) => {
     handshakeTimer = setTimeout(() => reject(new Error(`ACP handshake timeout (${handshakeMs}ms)`)), handshakeMs);
@@ -238,6 +245,7 @@ export async function runAcpHandTurn(opts: AcpHandTurnOpts): Promise<AcpHandTurn
       ...(protocolVersion !== undefined ? { protocolVersion } : {}),
     };
   } finally {
+    opts.signal?.removeEventListener('abort', onAbort);
     if (timer) clearTimeout(timer);
     try { await agent.stop(); } catch (e) {
       debug.log(OBS, 'stop-fail', { hand: opts.spec.id, message: (e as Error).message }, { level: 'error' });

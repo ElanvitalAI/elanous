@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-MANAGER-AGENT-LINT-REFUSED
+    module: src/ux-sim/sim-world/land/TRAIN-MANAGER-AGENT-LINT-REFUSED.ts
