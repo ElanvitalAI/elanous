@@ -1,0 +1,87 @@
+import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { emptyFleet, loadFleet, loadSpotPolicy, saveFleet } from '../../../res-graphs/spot-workers.js';
+import { loadReady, resRoot } from '../../../res-graphs/burst.js';
+import { resourceLedgerPath, readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
+import type { SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'SPOT-ONBOARD-SPOT-HOSTS',
+  title: 'The res onboard door admits a spot only after a real-task PASS',
+  async run(ctx) {
+    for (const variant of ['pass', 'red', 'missing', 'failed-receipt', 'permanent'] as const) {
+      const dir = join(ctx.universeRoot, String(ctx.seed), variant);
+      const config = join(dir, 'config');
+      const seat = join(dir, 'seat');
+      const home = join(dir, 'home');
+      const root = resRoot(seat);
+      const host = variant === 'permanent' ? 'permanent-sim' : 'spot-sim';
+      const offer = loadSpotPolicy().offers.find(o => o.market === 'spot')!;
+      const now = new Date();
+      if (variant !== 'permanent') {
+        saveFleet({ root, now }, { ...emptyFleet(), workers: [{
+          ...offer, offerId: offer.id, host, instanceId: 'sim-instance', publicIp: null, tailnetIp: null,
+          hourlyUsd: 0, state: 'onboarding', launchedAt: now.toISOString(), stateAt: now.toISOString(),
+        }] });
+      }
+      mkdirSync(config, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      const script = (name: string, body: string) => {
+        const path = join(dir, name);
+        writeFileSync(path, '#!/bin/sh\nset -eu\n' + body, { mode: 0o700 });
+        return path;
+      };
+      const res = script('res-actuator', `
+echo "res:$1" >> "$CALLS"
+case "$1" in
+  detect) echo '{"os":"linux","cpus":4,"ramGiB":16,"container":"none"}' ;;
+  sanitize|auth|smoke) ;;
+  catchup) if [ "$CASE" != permanent ]; then echo 'rail-catchup: host is not on the fixed list' >&2; exit 2; fi ;;
+  *) exit 2 ;;
+esac
+`);
+      const spot = script('spot-actuator', `
+echo "spot:$1" >> "$CALLS"
+case "$1" in
+  version|auth) ;;
+  smoke)
+    if ! grep -q '"registryHealth":"onboarding"' "$LEDGER" || grep -q '"registryHealth":"ready"' "$LEDGER"; then exit 3; fi
+    if [ -e "$FACTS" ] || grep -Fq "$2/child-harness" "$POOL"; then exit 3; fi
+    if [ "$CASE" = red ]; then echo 'real task failed' >&2; exit 1; fi
+    if [ "$CASE" = missing ]; then echo '{}'; exit 0; fi
+    if [ "$CASE" = failed-receipt ]; then echo '{"task":"SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=2 rc=1"}'; exit 0; fi
+    echo '{"task":"SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=2 rc=0"}' ;;
+  *) exit 2 ;;
+esac
+`);
+      script('ssh', 'echo source-tree >> "$CALLS"\ncat >/dev/null\necho source-tree-fresh\n');
+      const calls = join(dir, 'calls');
+      const facts = join(config, 'resource-facts', 'policy.json');
+      const cli = spawnElanousSync([
+        `--test=${config}`, '--config-dir', config, 'res', 'onboard', host, '--reason', 'fleet scene', '--json',
+      ], {
+        stateDir: config, encoding: 'utf8', timeout: 30_000,
+        env: { ...process.env, HOME: home, PATH: `${dir}:${process.env.PATH}`, ELANOUS_SEAT_STATE: seat, ELANOUS_STATE_DIR: config, ELANOUS_STATE_DIR_SOURCE: 'explicit',
+          ELANOUS_RES_ACTUATOR: res, ELANOUS_SPOT_ACTUATOR: spot, ELANOUS_RES_SMOKE_PR: 'sim-smoke',
+          RESOURCE_FACTS_POLICY: facts, CALLS: calls, FACTS: facts, LEDGER: resourceLedgerPath(config), POOL: join(root, 'spot-workers', 'pool-bodies.yaml'), CASE: variant },
+      });
+      const observed = {
+        exit: cli.status, calls: existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : [],
+        ready: loadReady(root)[host]?.state, fleet: loadFleet(root).workers[0]?.state, published: existsSync(facts),
+        health: readResourceLedger(resourceLedgerPath(config)).flatMap(event =>
+          event.event === 'world-actor' && event.actor.host === host ? [event.actor.meta?.registryHealth] : []),
+      };
+      const expected = variant === 'permanent'
+        ? { exit: 0, calls: ['res:detect', 'res:sanitize', 'res:catchup', 'res:auth', 'res:smoke'], ready: 'ready', fleet: undefined, published: false, health: [] }
+        : { exit: variant === 'pass' ? 0 : 1, calls: ['res:detect', 'res:sanitize', 'source-tree', 'spot:version', 'spot:auth', 'spot:smoke'],
+            ready: variant === 'pass' ? 'ready' : 'failed', fleet: variant === 'pass' ? 'ready' : 'failed', published: variant === 'pass',
+            health: variant === 'pass' ? ['onboarding', 'ready'] : ['onboarding'] };
+      ctx.recorder.event('spot-onboard', { variant, ...observed });
+      if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+        return { ok: false, diff: `${variant}: got ${JSON.stringify(observed)} expected ${JSON.stringify(expected)}\n${cli.stdout}${cli.stderr}` };
+      }
+    }
+    return { ok: true };
+  },
+}];

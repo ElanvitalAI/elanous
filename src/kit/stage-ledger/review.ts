@@ -163,6 +163,14 @@ export interface ReviewLedgerStore {
   withLock<T>(fn: () => T, onBusy: () => T): T;
 }
 
+function validateReviewRow(row: StageRow): string | null {
+  if (row.phase === 'result' && isObj(row.meta) && row.meta.reviewed === false) {
+    const reason = typeof row.meta.failureReason === 'string' ? row.meta.failureReason.trim() : '';
+    if (!reason) return 'reviewed:false row requires a non-empty failureReason';
+  }
+  return null;
+}
+
 /** Real filesystem store backed by `<stateRoot>/stage-ledger/review.jsonl`. Read errors are surfaced explicitly. */
 export function fileReviewLedgerStore(stateRoot: string): ReviewLedgerStore {
   const ledgerPath = stageLedgerPath(stateRoot, REVIEW_STAGE);
@@ -193,6 +201,8 @@ export function fileReviewLedgerStore(stateRoot: string): ReviewLedgerStore {
       return { ok: true, rows };
     },
     append(row: StageRow): { readonly ok: boolean; readonly error?: string } {
+      const invalid = validateReviewRow(row);
+      if (invalid) return { ok: false, error: invalid };
       const ok = appendStage(stateRoot, row);
       return ok ? { ok: true } : { ok: false, error: `review ledger append failed (${ledgerPath})` };
     },
@@ -216,6 +226,8 @@ export function memoryReviewLedgerStore(faults: { failRead?: () => string | null
       const err = faults.failWrite?.();
       if (err) return { ok: false, error: err };
       if (!row.actor?.trim() || !row.reason?.trim()) return { ok: false, error: 'actor and reason required' };
+      const invalid = validateReviewRow(row);
+      if (invalid) return { ok: false, error: invalid };
       rows.push(row);
       return { ok: true };
     },
@@ -555,9 +567,16 @@ export function recordReviewResult(
     /** REVIEW-REFUSAL-NOT-REVIEWER: `self review` refused the PR before any model call (its `refusal` class) — not the reviewer's failure. */
     refused?: string | null;
     reason?: string;
+    /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: one review run's identity (slot token or placement call ⊕ reviewer) — two writers of
+     *  the same run share it, so the PR-head bound counts runs, not rows. */
+    runId?: string | null;
   } & ReviewProof,
   now: Date = new Date(),
 ): ReviewTransitionResult {
+  const failureReason = typeof input.failureReason === 'string' ? input.failureReason.trim() : '';
+  if (!input.reviewed && !failureReason) {
+    return { ok: false, reason: 'reviewed:false row requires a non-empty failureReason' };
+  }
   const securityFindings = input.securityFindings ?? [];
   const proof = readReviewProof({ ...input });
   const must = proof.findings ? [...new Set([...securityFindings, ...openCore(proof).map(f => f.text)])] : input.must ?? securityFindings;
@@ -571,7 +590,7 @@ export function recordReviewResult(
     state: 'result',
     actor: input.actor,
     via: input.via,
-    reason: input.reason ?? (input.reviewed ? `verdict=${input.verdict ?? 'unknown'} disposition=${disposition}` : `failed=${input.failureReason ?? 'no-result'}`),
+    reason: input.reason ?? (input.reviewed ? `verdict=${input.verdict ?? 'unknown'} disposition=${disposition}` : `failed=${failureReason}`),
     phase: 'result',
     outcome,
     meta: {
@@ -588,8 +607,9 @@ export function recordReviewResult(
       ...proof,
       overload: input.overload === true,
       failed: !input.refused && (input.failed === true || !input.reviewed),
-      ...(input.failureReason ? { failureReason: input.failureReason } : {}),
+      ...(failureReason ? { failureReason } : {}),
       ...(input.refused ? { refused: input.refused } : {}),
+      ...(input.runId ? { runId: input.runId } : {}),
       slotToken: null,
       pid: null,
     },

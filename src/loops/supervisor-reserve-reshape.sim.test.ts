@@ -95,8 +95,10 @@ test('the shipped pack: one rule · ticks ⊕ primary-KPI inputs ⊕ exceptions 
   expect(r.mode).toBe('partition');
   for (const tick of TICKS) if (!['gate-desk'].includes(tick)) expect(r.graphs).toContain(tick); // every supervisor's own think tick
   expect(r.graphs).toContain('pipeline-check');       // train-manager · lands_per_hour (tier: primary)
-  expect(r.graphs).not.toContain('fleet-conductor');  // DSP info KPI idle_hands_with_ready_cells → first in line, not a member
-  expect(r.inputs).toEqual(expect.arrayContaining(['fleet-conductor', 'review-waiver', 'landing-heal']));
+  // FLEET-CONDUCTOR-TICK-STARVED (12-12): an exception member — first in line still lost to the aged ordinary triggers (1 window in 4)
+  expect(r.graphs).toContain('fleet-conductor');
+  expect(r.inputs ?? []).not.toContain('fleet-conductor');
+  expect(r.inputs).toEqual(expect.arrayContaining(['review-waiver', 'landing-heal']));
   expect(r.graphs).toContain('supervisor-auditor-agent'); // an exception (its KPI is not declared by judge-butler yet)
   expect(r.graphs).not.toContain('res-burst-lease');  // 120 min run cap — a batch
   expect(r.excluded?.['land-graph']).toBe('batch · run cap 2700s > 1800s');

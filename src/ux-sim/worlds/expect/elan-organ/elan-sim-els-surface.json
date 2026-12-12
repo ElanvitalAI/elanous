@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-ELS-SURFACE": {
+      "expect": "green",
+      "reason": "The Sim tab runs isolated BRD scenes through the YAML controls and renders stepped ticks, alarms, mail, and verdicts.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

@@ -24,6 +24,7 @@
 import { evaluateContract, valueReading, unobservable, type ContractKpi, type ContractRecord, type ContractVerdict } from '../elan-resident/contract.js';
 import type { ElanDecision, ElanDecisionInput } from '../elan-resident/decide.js';
 import { loadOrganRetryPolicy, type OrganRetryPolicy } from './retry.js';
+import { retryDecline } from './retry-not-silence.js';
 import { hotFileLanes } from '../../worker/fleet-batch.js';
 import { doctorOf, handRoleOf, taskMemberFor, taskRoleOf, taskRolesOf, verbVia, type OrganSpec } from './spec.js';
 
@@ -341,6 +342,15 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     }
   }
 
+  // A down convener is answered only by an actual move this tick: the captain re-election above (an `elect` move).
+  // A live captain alone is no answer — without that move the down member stays silence (E1).
+  const reelected = moves.find(m => m.kind === 'elect' && /\bdown\b/.test(m.why ?? ''));
+  if (facts.members['convener'] === 'down' && reelected && !st.slots.some(s => s.status === 'down' && facts.members[s.id] === 'down')) {
+    const why = `convener down · answered this tick by re-electing captain ${reelected.by}; task-slot reap/rebind do not recover a resident`;
+    declined.reap ??= why;
+    declined.rebind ??= why;
+  }
+
   // ── the work graph (graph runner v2) — one run per slot ──
   if (deps.work) for (const s of st.slots.filter(x => x.status === 'running' && !x.run)) {
     const r = await deps.work({ organ: spec.id, slot: s.id, units: s.units });
@@ -459,6 +469,12 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   }
 
   // ── the contract (the captain owns it) ──
+  const waiting = Object.entries(st.units).filter(([id, u]) => !u.done && !queued.includes(id) && (u.slot === null || !running().some(s => s.id === u.slot)));
+  const retryWhy = retryDecline(waiting, nowMs);
+  if (retryWhy) {
+    declined.split ??= retryWhy;
+    declined.resplit ??= retryWhy;
+  }
   const kpis: ContractKpi[] = spec.contract.kpis.map(k => ({ ...k, reading: valueReading(k.name === backlogKpi ? backlog - queued.length : downNow) }));
   const contractActs = moves.filter(m => ['split', 'resplit', 'claim-hand', 'reap', 'rebind'].includes(m.kind)).map(m => ({ action: m.kind, target: m.slot ?? '-', via: 'acted' as const }));
   const available = new Set(['split', 'resplit', ...(handRole ? ['claim-hand'] : []), ...(doctor ? ['reap'] : []), 'rebind']);
@@ -479,6 +495,13 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     if (d.choice === 'dissolve-keep-memory') reason = `budget exhausted (${st.runsUsed}/${spec.budget.elanRunsMax}) — ${left.length} unit(s) left`;
   } else if (st.formedAt && nowMs - Date.parse(st.formedAt) > spec.budget.wallMin * MIN_MS) reason = `wall budget ${spec.budget.wallMin}m`;
   else if (st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) > spec.dissolve.idleMin * MIN_MS) reason = `idle ${spec.dissolve.idleMin}m`;
+  // TC-ELAN-ACTS-ON-MAIL: a slot that never had a body, a hand or a work run has nothing whose end could be observed — retaining it
+  // re-emitted a «kill» every tick forever (TC 12-11..12: slot-3/slot-4 × 166 ticks) and the organ never dissolved. Close it once.
+  if (reason && spec.level === 'live') for (const s of running().filter(x => !x.body && !x.hand && !x.run && !x.bodies?.length)) {
+    s.status = 'failed';
+    for (const id of s.units) if (!st.units[id]!.done) st.units[id]!.slot = null;
+    mv({ kind: 'kill', by: who(st.captain), slot: s.id, units: s.units, why: `${reason} · no body was ever bound — closed, units back to the board` });
+  }
   // A live slot may still be writing even after wall/idle expiry; retain its identity until its end is observed.
   if (reason && spec.level === 'live' && running().length) {
     st.stoppingReason = reason;

@@ -1,0 +1,21 @@
+# WEAVE-ORGAN-SUPERVISOR (0.4.13 · 내부 문서 `WEAVE-DYNAMIC-ELAN` §2e · §9-3 · src/kit/elan-organ/weave-supervisor.ts).
+# An organ's captain may propose nodes to the weave that called it — only when the weave head grants it a permission chip:
+# a `supervisors:` row `loop:<organ>-captain@1` · role primary · scope run · requires [elanous.dev/arg] · authority holding the
+# operation (the ARG door's rule — src/graph-runner/arg-authority.ts). Default = no row = no permission (대표 §9-3 권고: 기본 0).
+# A proposal whose node is an external effect becomes a decision card (never applied by the captain). An internal proposal at
+# tier L0 (read-only node types below) is applied run-local — the canonical weave never changes (freezing it is a person's
+# [적용] · CANVAS-EDIT-DIFF · §9-2).
+version: 1
+# the closed effect table (WEAVE-DYNAMIC-ELAN §4 W6 · weave-elan-union sim): a node type is external, or notify/store by audience
+effects:
+  external_types: [execute, app-publish]
+  notify: { type: notify, internal_to: [owner] }     # notify to anyone else = external
+  store: { type: store, external_scopes: [shared] }  # a shared store = external
+# ARG tier L0 = node types that only read or check (no write · no outside effect): the captain may apply these run-local
+l0_types: [verify, watch, research, observe, gate]
+# what a captain proposes from its own aggregate@1 result
+proposals:
+  aggregate-check-failed:          # a package check failed → a source check after the organ node
+    operation: add-node
+    type: verify
+    id_suffix: source-check

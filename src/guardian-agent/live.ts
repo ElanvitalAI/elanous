@@ -10,6 +10,7 @@ import { fileMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView, type HandIn } from './body.js';
 import { probeHost, type HostProbe } from './hosts.js';
 import { pulseProbeHosts, resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
+import { liveHandScaleHosts } from '../kit/hand-pool-scale/live.js';
 import { reachableForSweep } from '../kit/resource-facts/route.js';
 import { auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
 
@@ -33,7 +34,7 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   const stateRoot = effectiveInstanceRoot();
   const me = hostname().split('.')[0]!.toLowerCase();
   // CLOUD-HQ-FORMAL: probe and sanitize sets come from resource facts (capacity hosts ⊕ the HQ) — no office host list.
-  const facts = resourceFacts().hosts;
+  const facts = resourceFacts({ now }).hosts;
   const reserved = new Set(facts.filter(f => f.health === 'reserved').map(f => f.host));
   const probes = (pulseProbes ?? pulseProbeHosts(facts).map(h => probeHost(h)))
     .map(probe => reserved.has(probe.host) ? { ...probe, reserved: true } : probe);
@@ -85,5 +86,7 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   };
   // DETECT-TO-ACTION: «미정상화 사건» from kit/case-ledger (every domain · target 0)
   const cases = (() => { try { const u = (require('../kit/case-ledger/index.js') as typeof import('../kit/case-ledger/index.js')).unnormalizedCases(stateRoot, now); return u ? { open: u.open, overdue: u.overdue } : null; } catch { return null; } })();
-  return { view: { now, probes, procs, registry, ready, hands, self, cases }, ports, store, stateRoot, close: () => store.close() };
+  let scaleHosts: ReadonlySet<string> | undefined;
+  const handScaleHosts = () => (scaleHosts ??= liveHandScaleHosts(now));
+  return { view: { now, probes, procs, registry, ready, hands, self, cases, handScaleHosts }, ports, store, stateRoot, close: () => store.close() };
 }

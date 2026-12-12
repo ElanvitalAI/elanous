@@ -255,3 +255,57 @@ export function isGraphRunLedgerFixture(v: unknown): v is GraphRunLedgerFixture 
   const r = v as Record<string, unknown>;
   return typeof r.runId === 'string' && r.runId.trim().length > 0 && Array.isArray(r.nodes) && r.nodes.every(n => Boolean(n) && typeof n === 'object' && typeof (n as Record<string, unknown>).id === 'string' && typeof (n as Record<string, unknown>).state === 'string');
 }
+
+export interface StockBar { date: string; open: number; high: number; low: number; close: number; volume: number }
+export interface StockValue { value: number | null; reason: string | null }
+const stockValue = (value: number | null, needed: number): StockValue => ({ value, reason: value === null ? `insufficient data: need ${needed} bars` : null });
+
+/** Calculate indicators from chronological, provider-normalized daily OHLCV bars. */
+export function stockView(input: unknown) {
+  if (!Array.isArray(input)) return { ok: false as const, error: 'Invalid OHLCV: expected an array' };
+  const bars: StockBar[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return { ok: false as const, error: 'Invalid OHLCV: expected a bar' };
+    const b = item as StockBar;
+    const date = typeof b.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? new Date(`${b.date}T00:00:00Z`) : new Date(NaN);
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== b.date || (bars.length && bars[bars.length - 1]!.date >= b.date) ||
+      ![b.open, b.high, b.low, b.close, b.volume].every(v => typeof v === 'number' && Number.isFinite(v)) || b.volume < 0 || b.low > Math.min(b.open, b.close) || b.high < Math.max(b.open, b.close) || b.low > b.high) {
+      return { ok: false as const, error: 'Invalid OHLCV: invalid or unordered bar' };
+    }
+    bars.push({ date: b.date, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume });
+  }
+  const closes = bars.map(b => b.close);
+  const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const ma = (n: number) => stockValue(closes.length < n ? null : mean(closes.slice(-n)), n);
+  const middle = ma(20);
+  const deviation = middle.value === null ? null : Math.sqrt(mean(closes.slice(-20).map(x => (x - middle.value!) ** 2)));
+  let gain = 0, loss = 0;
+  if (closes.length >= 15) {
+    for (let i = 1; i <= 14; i++) { const d = closes[i]! - closes[i - 1]!; gain += Math.max(d, 0); loss += Math.max(-d, 0); }
+    gain /= 14; loss /= 14;
+    for (let i = 15; i < closes.length; i++) { const d = closes[i]! - closes[i - 1]!; gain = (gain * 13 + Math.max(d, 0)) / 14; loss = (loss * 13 + Math.max(-d, 0)) / 14; }
+  }
+  const rsi = closes.length < 15 ? null : loss === 0 ? (gain === 0 ? 50 : 100) : 100 - 100 / (1 + gain / loss);
+  const ema = (values: number[], period: number): number[] => {
+    if (values.length < period) return [];
+    let current = mean(values.slice(0, period)); const out = [current];
+    for (const v of values.slice(period)) { current += (v - current) * 2 / (period + 1); out.push(current); }
+    return out;
+  };
+  const fast = ema(closes, 12), slow = ema(closes, 26);
+  const macds = slow.map((v, i) => fast[i + 14]! - v);
+  const signals = ema(macds, 9);
+  const macd = macds.at(-1) ?? null, signal = signals.at(-1) ?? null;
+  const weekly: StockBar[] = [];
+  for (const b of bars) {
+    const date = new Date(`${b.date}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
+    const monday = date.toISOString().slice(0, 10), previous = weekly.at(-1);
+    if (previous?.date === monday) { previous.high = Math.max(previous.high, b.high); previous.low = Math.min(previous.low, b.low); previous.close = b.close; previous.volume += b.volume; }
+    else weekly.push({ ...b, date: monday });
+  }
+  return { ok: true as const, view: VIEW_CONTRACT, kind: 'stock' as const, indicators: {
+    ma20: middle, ma60: ma(60), ma120: ma(120),
+    bb: { middle, upper: stockValue(deviation === null ? null : middle.value! + 2 * deviation, 20), lower: stockValue(deviation === null ? null : middle.value! - 2 * deviation, 20) },
+    rsi14: stockValue(rsi, 15), macd: { line: stockValue(macd, 26), signal: stockValue(signal, 34), histogram: stockValue(signal === null || macd === null ? null : macd - signal, 34) },
+  }, weekly };
+}

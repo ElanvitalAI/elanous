@@ -1,0 +1,25 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: youtube-keyword-pdf, version: 1.0.0, layer: flow, purpose: Summarize new videos for a keyword into a PDF and post it }
+loop:
+  root: workflow
+  stage: live
+  trigger: { cron: "0 8 * * *" }
+entry: watch
+nodes:
+  - id: watch
+    type: watch
+    call: verb-watch@^1
+    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+  - { id: transcripts, type: extract, requires: extract.item@1, map: { over: "$watch.result.items", as: video, max_parallel: 3 } }
+  - id: pdf
+    type: make
+    call: verb-make@^1
+    uses: [llm-judge]
+    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+  - { id: post, type: notify, requires: notify.channel@1, with: { text: "$pdf.result", kind: notify } }
+edges:
+  - { from: watch, on: outcome, map: { done: transcripts, rework: watch, needs-human: failed, failed: failed } }
+  - { from: transcripts, on: outcome, map: { ok: pdf, fail: failed } }
+  - { from: pdf, on: outcome, map: { done: post, rework: pdf, needs-human: failed, failed: failed } }
+  - { from: post, to: done }
+terminal: [done, failed]

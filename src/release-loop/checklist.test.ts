@@ -8,8 +8,11 @@ import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { debug } from '../debug/log.js';
 import { CliUserError } from '../cli/cli-user-error.js';
-import { addItem, assignItem, cellsReferencingDoc, claimItem, checklistEvidenceChain, checklistGate, checklistHistory, cutChecklistGate, devVersion, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseChecklistTargetPaths, parseOwner, parityGap, refRoots, postP0StallAlerts, removeItem, renderRefsStatus, seedFromRoadmap, setItem, setItems, setMust, summarize, summarizeChecklist } from './checklist.js';
+import { addItem, assignItem, cellsReferencingDoc, claimItem, checklistEvidenceChain, checklistEvidenceRunLine, evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, checklistGate, checklistHistory, cutChecklistGate, devVersion, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseChecklistTargetPaths, parseOwner, parityGap, refRoots, postP0StallAlerts, removeItem, renderRefsStatus, seedFromRoadmap, setItem, setItems, setMust, summarize, summarizeChecklist } from './checklist.js';
 import { registerReleaseCommands } from '../cli/release-cli.js';
+import { e4ReceiptOf } from '../kit/requirement-judge/contract-evidence.js';
+import { EVIDENCE_COMMAND_POLICY_FLOOR, loadEvidenceCommandPolicy, parseEvidenceRunCommand } from './checklist-evidence-run.js';
+import type { ChecklistItem } from './checklist.js';
 import { collectChecklistEvidenceStages, registerReleaseChecklistReadCommands, type ChecklistEvidenceCommandRunner, type ChecklistEvidenceReader } from '../cli/release-checklist-read-cli.js';
 import * as features from './feature-store.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
@@ -28,8 +31,122 @@ test('PATH-SEPARATOR-MULTI: release checklist storage preserves comma, middle-do
 
   const program = new Command();
   registerReleaseCommands(program);
-  await program.parseAsync(['release', 'checklist', '--version', '9.9.9', 'add', 'PATH-SEPARATOR-MULTI', title, '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts'], { from: 'user' });
+  await program.parseAsync(['release', 'checklist', '--version', '9.9.9', 'add', 'PATH-SEPARATOR-MULTI', title, '--kind', 'ops', '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts'], { from: 'user' });
   expect(listChecklist('9.9.9').items.find((item) => item.id === 'PATH-SEPARATOR-MULTI')?.title).toBe(title);
+});
+
+test('JUDGE-EVIDENCE-ACCEPT-SIM-RUN: marked SimKit and elan scenes are executable evidence', () => {
+  expect(evidenceCommandOf({ doneCriterion: '완료 증거 명령: eln sim run supervisors/PRINCIPLES-DOOR' }))
+    .toBe('eln sim run supervisors/PRINCIPLES-DOOR');
+  expect(evidenceCommandOf({ title: '완료 경계 증거 명령: eln sim elan brd --scene BRD-DENY-LIST' }))
+    .toBe('eln sim elan brd --scene BRD-DENY-LIST');
+});
+
+test('JUDGE-EVIDENCE-ACCEPT-SIM-RUN: reads persisted proof-command before legacy markers', async () => {
+  root();
+  const program = new Command();
+  registerReleaseCommands(program);
+  const proof = "eln sim run 'supervisors/PRINCIPLES-DOOR'";
+  await program.parseAsync(['release', 'checklist', '--version', '9.9.9', 'add', 'SIM-PROOF',
+    '완료 경계 증거 명령: bun test src/fixture.test.ts', '--kind', 'ops', '--proof-universe', 'sim', '--proof-command', proof], { from: 'user' });   // ops: a kind-less cell is a code cell the door asks a contract of
+  expect(evidenceCommandOf(listChecklist('9.9.9').items[0]!)).toBe(proof);
+});
+
+test('JUDGE-EVIDENCE-ACCEPT-SIM-RUN: unrelated commands and unsafe scene arguments stay outside the allow-list', () => {
+  for (const command of [
+    'eln logs --since 24h',
+    'eln sim run supervisors/PRINCIPLES-DOOR --touched',
+    'eln sim run supervisors/../PRINCIPLES-DOOR',
+    'eln sim elan brd --scene ./scene.yaml',
+    'eln sim elan brd --scene BRD-DENY-LIST && bun test src/example.test.ts',
+  ]) {
+    expect(evidenceCommandOf({ title: `완료 경계 증거 명령: ${command}` })).toBeNull();
+  }
+  expect(evidenceCommandOf({
+    doneProof: { universe: 'ops-synthetic', command: 'eln work who EXAMPLE' },
+    doneCriterion: '완료 증거 명령: bun test src/example.test.ts',
+  })).toBe('bun test src/example.test.ts');
+});
+
+test('JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: a doneProof outside the allow-list falls back to the done-when and says why', () => {
+  const cell = {
+    doneProof: { universe: 'sim', command: 'eln sim elan brd --scene BRD-RATE-VS-STOCK --brain live' },
+    doneCriterion: '완료 경계 증거 명령: bun test src/release-loop/checklist.test.ts',
+  };
+  const resolution = evidenceCommandResolution(cell);
+  expect(resolution.command).toBe('bun test src/release-loop/checklist.test.ts');
+  expect(resolution.source).toBe('done-when');
+  expect(resolution.refused.map(r => r.source)).toEqual(['doneProof']);
+  const note = evidenceFallbackNote(resolution)!;
+  expect(note).toContain('doneProof «eln sim elan brd --scene BRD-RATE-VS-STOCK --brain live» 허용 밖');
+  expect(note).toContain('허용: stub|replay');
+  expect(note.endsWith('→ done-when 폴백')).toBe(true);
+  // the receipt carries the reason and still reads as the same E4 receipt
+  const line = checklistEvidenceRunLine({ runId: 'r', at: '2026-12-12T11:00:00.000Z', cellId: 'C', command: resolution.command!, host: 'msb1', fallback: note });
+  expect(line.endsWith(`· 폴백: ${note}`)).toBe(true);
+  expect(e4ReceiptOf(line)).toEqual({ universe: 'test', command: 'bun test src/release-loop/checklist.test.ts' });
+  // nothing passed over → no note · nothing allowed anywhere → the note says so
+  expect(evidenceFallbackNote(evidenceCommandResolution({ doneCriterion: cell.doneCriterion }))).toBeNull();
+  const none = evidenceCommandResolution({ doneProof: cell.doneProof, doneCriterion: '완료 증거 명령: eln logs --since 1h' });
+  expect(none.command).toBeNull();
+  expect(evidenceFallbackNote(none)).toContain('→ 실행할 증거 명령 없음');
+  expect(none.refused.map(r => r.source)).toEqual(['doneProof', 'done-when']);
+  // a refused «완료 증거 명령:» next to a named test file: the test runs, the refusal is still reported
+  const both = evidenceCommandResolution({ doneCriterion: '완료 증거 명령: eln logs --since 1h · src/release-loop/checklist.test.ts' });
+  expect(both.command).toBe('bun test src/release-loop/checklist.test.ts');
+  expect(both.refused).toEqual([{ source: 'done-when', command: 'eln logs --since 1h', why: expect.any(String) }]);
+});
+
+test('JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: deterministic sim options come from judging.yaml evidence_command', () => {
+  const policy = loadEvidenceCommandPolicy();
+  expect(policy.simRunOptions).toEqual({ cell: 'identifier' });
+  expect(policy.simElanOptions).toEqual({ scene: 'identifier', brain: ['stub', 'replay'] });
+  // `eln work cell new` writes this doneProof form
+  expect(parseEvidenceRunCommand('eln sim run supervisors/PRINCIPLES-DOOR --cell SOME-CELL'))
+    .toEqual({ argv: ['eln', 'sim', 'run', 'supervisors/PRINCIPLES-DOOR', '--cell', 'SOME-CELL'] });
+  expect(parseEvidenceRunCommand('eln sim elan brd --scene BRD-RATE-VS-STOCK --brain replay'))
+    .toEqual({ argv: ['eln', 'sim', 'elan', 'brd', '--scene', 'BRD-RATE-VS-STOCK', '--brain', 'replay'] });
+  expect(parseEvidenceRunCommand('eln sim elan brd --brain stub --scene BRD-RATE-VS-STOCK'))
+    .toEqual({ argv: ['eln', 'sim', 'elan', 'brd', '--brain', 'stub', '--scene', 'BRD-RATE-VS-STOCK'] });
+  for (const refused of [
+    'eln sim elan brd --scene BRD-RATE-VS-STOCK --brain live',
+    'eln sim elan brd --scene A --scene B',
+    'eln sim elan brd --cell X',
+    'eln sim run supervisors/PRINCIPLES-DOOR --cell ../x',
+    'eln sim run supervisors/PRINCIPLES-DOOR --cell',
+    'eln sim run supervisors/PRINCIPLES-DOOR --cell X && rm -rf /',
+  ]) expect(parseEvidenceRunCommand(refused)).toEqual({ refused: expect.any(String) });
+  // the policy decides: the same command flips with the policy value
+  expect(parseEvidenceRunCommand('eln sim run supervisors/PRINCIPLES-DOOR --cell X', EVIDENCE_COMMAND_POLICY_FLOOR)).toEqual({ refused: expect.stringContaining('허용 밖 옵션: --cell') });
+  expect(parseEvidenceRunCommand('eln sim elan brd --scene A --brain live', { simRunOptions: {}, simElanOptions: { scene: 'identifier', brain: ['live'] } }))
+    .toEqual({ argv: ['eln', 'sim', 'elan', 'brd', '--scene', 'A', '--brain', 'live'] });
+});
+
+test('JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: a malformed or partial evidence_command block falls back to the floor, never wider', () => {
+  const dir = root();
+  const bad = join(dir, 'judging.yaml');
+  writeFileSync(bad, 'evidence_command:\n  sim_run_options:\n    cell: anything-goes\n');
+  expect(loadEvidenceCommandPolicy(bad)).toEqual(EVIDENCE_COMMAND_POLICY_FLOOR);
+  const partial = join(dir, 'partial.yaml');
+  writeFileSync(partial, 'evidence_command:\n  sim_run_options:\n    cell: identifier\n');
+  expect(loadEvidenceCommandPolicy(partial)).toEqual(EVIDENCE_COMMAND_POLICY_FLOOR);
+  const missing = join(dir, 'absent.yaml');
+  expect(loadEvidenceCommandPolicy(missing)).toEqual(EVIDENCE_COMMAND_POLICY_FLOOR);
+});
+
+test('JUDGE-EVIDENCE-ACCEPT-SIM-RUN: E4 run lines read the same with «명령:» and «증거 명령:» · doneProof names the E4 verification command', () => {
+  const base = { runId: 'run-1', at: '2026-12-12T04:00:00.000Z', cellId: 'SIM-PROOF', host: 'msb1' };
+  const sim = checklistEvidenceRunLine({ ...base, command: 'eln sim run simkit/DESIGN-PROJECT-REVERSE-TOKENS' });
+  const test = checklistEvidenceRunLine({ ...base, command: 'bun test src/fixture.test.ts' });
+  expect(sim).toContain('증거 명령: eln sim run');
+  expect(e4ReceiptOf(sim)).toEqual({ universe: 'test', command: 'eln sim run simkit/DESIGN-PROJECT-REVERSE-TOKENS' });
+  expect(e4ReceiptOf(test)).toEqual({ universe: 'test', command: 'bun test src/fixture.test.ts' });
+  // a line written before this change (label «명령:» on an eln command) still reads
+  expect(e4ReceiptOf(sim.replace('증거 명령:', '명령:'))?.command).toBe('eln sim run simkit/DESIGN-PROJECT-REVERSE-TOKENS');
+  const item = { id: 'SIM-PROOF', title: 'no marker', status: 'yellow', updatedAt: base.at, updatedBy: 'test', evidence: '',
+    doneProof: { universe: 'sim', command: "eln sim run 'simkit/DESIGN-PROJECT-REVERSE-TOKENS'" } } satisfies ChecklistItem;
+  const e4 = collectChecklistEvidenceStages(item, () => ({ status: 1, stdout: '', stderr: '' })).find((stage) => stage.id === 'E4');
+  expect(e4?.verificationCommand).toBe("eln sim run 'simkit/DESIGN-PROJECT-REVERSE-TOKENS'");
 });
 
 describe('release checklist ledger', () => {
@@ -315,7 +432,8 @@ describe('release checklist ledger', () => {
     setItem('9.9.9', 'KEEP', { contract, doneCriterion: 'Replacement', doneProof: null }, 'OP');
     expect(listChecklist('9.9.9').items[0]).toMatchObject({ doneCriterion: 'Replacement' });
     expect(listChecklist('9.9.9').items[0]?.doneProof).toBeUndefined();
-  });
+    // the first contract write loads the sim scene registry cold (1–5 s by host load · main too) — 12-12 aws2 timed out at 5 s
+  }, 20_000);
 
   test('a new sim device does not turn the cell completion into the device build (#43818 review r3)', () => {
     root();

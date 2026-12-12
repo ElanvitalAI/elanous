@@ -106,7 +106,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
         case 'join': return ok({ tailnetIp: '100.64.0.9' });
         case 'version': return ok({ eln: '0.4.5-dev.0 261204_0600 7f9a255a9d0000000000000000000000000000ff' });
         case 'auth': return ok({ repo: 'ok' });
-        case 'smoke': return o.smokeFails ? { status: 1, stdout: '', stderr: 'task failed on host: SPOT_TASK rc=1' } : ok({ task: 'SPOT_TASK rc=0', tests: (offer as { tests?: string[] }).tests });
+        case 'smoke': return o.smokeFails ? { status: 1, stdout: '', stderr: 'task failed on host: SPOT_TASK rc=1' } : ok({ task: 'SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=2 rc=0', tests: (offer as { tests?: string[] }).tests });
         case 'notice': return notices[host] ? ok(JSON.parse(notices[host])) : ok({ notice: null });
         case 'cloud': return ok({ state: cloud[host]?.state ?? 'gone', reason: cloud[host]?.reason ?? '' });
         case 'terminate': if (o.terminateRefused) return { status: 3, stdout: '', stderr: 'refused: owner mark missing' }; if (cloud[host]) cloud[host].state = 'terminated'; return ok({ terminated: host });

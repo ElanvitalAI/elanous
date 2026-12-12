@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-DATA-EL-IDS-3": {
+      "expect": "green",
+      "greenSince": "2026-12-12 DESKTOP-DATA-EL-IDS-3",
+      "reason": "The supervisors shard registers all three real scenarios and their lint, edge and isolated save checks pass; literal desktop lint and save assertions also pass."
+    }
+  }
+}

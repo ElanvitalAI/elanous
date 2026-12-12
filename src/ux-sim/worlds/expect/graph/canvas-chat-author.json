@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CANVAS-CHAT-AUTHOR": {
+      "expect": "green",
+      "greenSince": "2026-12-10 CANVAS-CHAT-AUTHOR",
+      "reason": "Real author and scope lock reject outside edits, boundary renames and invalid YAML."
+    }
+  }
+}

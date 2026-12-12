@@ -1,11 +1,12 @@
 // RAIL-ACTOR-LEDGER — kit/stage-ledger/rail unit facts (on the shared stage-ledger kit). Expectations are literals (rule 11): the row shapes, the refusal text
 // fragments and the KPI numbers are written out, never rebuilt from the kit's own helpers.
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { readStage } from './index.js';
+import { railServicePark, railServiceSnapshot } from '../../cli/rail-park-service-cli.js';
 import { liveRailDoor } from './rail-live.js';
 import { closeRequest, lastInstall, lastInstallLine, loadRailPolicy, openRequest, parseRailPolicy, projectRail, readRailRows, resolveActor, railKpis, throughDoor, type RailIo } from './rail.js';
 
@@ -107,4 +108,25 @@ test('a request with no result stays open · an unknown kind is refused without 
   const b = openRequest(io, { kind: 'deploy', door: 'x', actor: { actor: 'OP', basis: 'x' } }, T(3));
   expect(b.ok).toBe(false);
   expect(readRailRows(root).length).toBe(2);
+});
+
+test('a restarted rail cannot park the same work under another service', () => {
+  const stateRoot = tmp();
+  const work = { work: 'mission-a', version: 'before-install', epoch: '4', checkpoint: 'saved-checkpoint' };
+  expect(railServicePark({ ...work, service: 'worker-a' }, { stateRoot, out: () => {} })).toBe(0);
+  expect(railServicePark({ ...work, service: 'worker-b' }, { stateRoot, out: () => {}, err: () => {} })).toBe(2);
+});
+
+test('the snapshot recovers existing service rows without a lock database', () => {
+  const stateRoot = tmp();
+  const serviceDir = join(stateRoot, 'rail-park', 'legacy-worker');
+  mkdirSync(serviceDir, { recursive: true });
+  const legacy = {
+    schema: 'rail-park@1', service: 'legacy-worker', workId: 'legacy-mission', startedVersion: 'older-build',
+    epoch: 4, checkpointRef: 'older-checkpoint', state: 'parked', receipt: null,
+  };
+  writeFileSync(join(serviceDir, 'legacy-mission.json'), JSON.stringify(legacy));
+  const result: string[] = [];
+  expect(railServiceSnapshot({ stateRoot, out: line => result.push(line) })).toBe(0);
+  expect(result.map(line => JSON.parse(line))).toEqual([{ ok: true, work: [legacy] }]);
 });

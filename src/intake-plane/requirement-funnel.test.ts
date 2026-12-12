@@ -2,11 +2,12 @@ import { expect, spyOn, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { captureFunnelCandidates, collectFunnelCandidates, runRequirementFunnel, type DirectiveRow, type FunnelDirectiveRow, type IncomingRequirement, type RequirementSources } from './requirement-funnel.js';
+import { AdoptCellRefusedError, captureFunnelCandidates, collectFunnelCandidates, runRequirementFunnel, type DirectiveRow, type FunnelDirectiveRow, type IncomingRequirement, type RequirementSources } from './requirement-funnel.js';
 import type { AlreadyBuiltFeature } from './already-built-hint.js';
 import { hashContent } from '../hasher.js';
 import { RequirementLedger } from '../requirements/requirement-ledger.js';
 import { debug } from '../debug/log.js';
+import { PrinciplesRefusedError } from '../kit/principles-lint/live.js';
 import type { TaskCard } from '../task-cards/card-store.js';
 import type { IntakeItem } from './items.js';
 
@@ -277,4 +278,17 @@ test('ALREADY-BUILT ③: a hint failure is a side-record — the funnel result i
   finally { spy.mockRestore(); }
   expect(failed).toEqual(baseline);
   expect(events.filter(entry => entry.event === 'hint-failed').map(entry => (entry.payload as { id: string }).id)).toEqual(['hint-req']);
+});
+
+test('CELL-DOOR-NO-KIND-MEANS-CODE: the door\'s refusal of the NEW cell is that candidate\'s row (reason kept) · any other adopt failure still throws (terra r1·r3)', () => {
+  const safe: IncomingRequirement = { id: 'safe', text: '안전 요구', link: 'https://example.test/safe', receivedAt: directive.ts,
+    priority: 'P2', risk: 1, cost: 0, security: 0, license: 'MIT', patentPrivatePath: false };
+  const refusal = new PrinciplesRefusedError([{ rule: 'core-edge-proof', stage: 'cell-door', subject: 'safe', level: 'refuse', message: 'Incomplete contract: sim, edges, universe', fix: 'add a contract' }]);
+  const base = { now, cells: [], sources: { grounding: [safe] }, dailyCap: 1, allowedLicenses: ['MIT'], placement, mode: 'live' as const };
+  const refused = runRequirementFunnel({ ...base, adopt: () => { throw new AdoptCellRefusedError(refusal); } }).decisions[0];
+  expect(refused).toMatchObject({ status: 'proposal', reason: refusal.message });
+  expect(refused?.rubric).toContain('칸 문 거부');
+  expect(() => runRequirementFunnel({ ...base, adopt: () => { throw new Error('evidence write failed'); } })).toThrow('evidence write failed');
+  // a door refusal AFTER the cell was written (the evidence set) is not «not adopted» — it propagates (terra r3)
+  expect(() => runRequirementFunnel({ ...base, adopt: () => { throw refusal; } })).toThrow(PrinciplesRefusedError);
 });

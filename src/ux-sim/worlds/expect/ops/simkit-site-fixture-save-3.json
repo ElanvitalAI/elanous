@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIMKIT-SITE-FIXTURE-SAVE-3": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Synthetic fixture event loads CSS and font declarations; invalid inputs are rejected without writes."
+    }
+  }
+}

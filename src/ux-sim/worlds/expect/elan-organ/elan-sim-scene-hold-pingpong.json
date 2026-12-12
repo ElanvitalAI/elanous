@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SCENE-HOLD-PINGPONG": {
+      "expect": "green",
+      "reason": "SPLIT-1 and HAND-04 each alarm once after three round trips. Two round trips or three across distinct cells produce no alarms.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

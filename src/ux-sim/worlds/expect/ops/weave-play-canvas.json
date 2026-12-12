@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEAVE-PLAY-CANVAS": {
+      "expect": "green",
+      "reason": "The editor drives the real Play API through five canvas scenarios and verifies that rejected requests leave the isolated Play store unchanged.",
+      "greenSince": "WEAVE-PLAY-CANVAS"
+    }
+  }
+}

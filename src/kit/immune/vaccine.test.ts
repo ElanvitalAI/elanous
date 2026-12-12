@@ -34,6 +34,20 @@ describe('immune vaccines (ELAN-IMMUNE-OBSERVE-PATROL live switch)', () => {
     expect(ev.some(e => e.signature.zone === 'queue' && e.signature.antigen === 'car-left-queue' && e.treatment.action === 'requeue')).toBe(true);
   });
 
+  test('the shipped policy vaccinates the three desktop layout antigens with the patrol\'s own signature and first aid', () => {
+    const policy = loadMemoryPolicy();
+    const at = Date.parse('2026-12-13T00:00:00Z');
+    const desktop = readVaccineEvents().filter(e => e.signature.zone === 'desktop');
+    expect(desktop.map(e => `${e.signature.antigen}:${e.signature.cause}`)).toEqual([
+      'layout.mode-mixed:side-visible', 'layout.panel-overflow:outside-content', 'layout.app-too-small:below-minimum',
+    ]);
+    const rows = gradeTreatmentRows(convergeEvents(desktop, []), [], policy, at);
+    for (const e of desktop) {
+      const hit = recall({ ...e.signature, target: 'project-1' }, rows, policy, at);
+      expect(hit.kind === 'hit' && hit.row.body.treatment.action).toBe('restore-layout-defaults');
+    }
+  });
+
   test('install layout (no .git): verified through install.json source ⊕ commit ancestry', () => {
     const base = mkdtempSync(join(tmpdir(), 'vaccine-'));
     const code = join(base, 'node_modules', 'elanous'); mkdirSync(code, { recursive: true });

@@ -229,7 +229,8 @@ land-steward-tick:
 # REVIEW-WAIVER-OWN-TICK (graphs/triggers/review-waiver.yaml · review-waiver-stale-absent.yaml): one JSON line {"outcome":"ok"|"fail",…}
 review-waiver-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land review-waiver tick --json || echo "{\"outcome\":\"fail\"}"'
-  timeout_ms: 900000 # collect (FAIL-reviewed PRs only · receipt identity per head) + gh comments per FAIL + AI reason drafts (≤ 45 s each).
+  # The priority replay takes 297 s to list, 375 s to measure, and 350 s to revalidate before waiver writes.
+  timeout_ms: 1200000
 review-waiver-watch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land review-waiver watch --json || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 60000 # one file read + at most one els channel line (10 s).
@@ -586,3 +587,22 @@ fed-health-autopsy:
 pregate-receipt-collect-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work pregate-receipt --collect --since-min 180 && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 150000 # one ssh listing per worker host ⊕ one read per missing lane
+res-vm-lease-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-lease-tick.ts"'
+  timeout_ms: 1800000 # LEASE-PROVIDER-ADAPTER-AZURE: ≤ caps.max_live (3) rows × (vm create ≤ 6 min or group delete ≤ 6 min) measured 12-10 koreacentral.
+# ELAN-SIM-FED-SWEEP (graphs/triggers/elan-sim-fed-sweep.yaml · OP · hourly Weave · LLM 0 · one layer per node · read only towards Elans and panes).
+elan-sim-sweep-scenes:
+  command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" scenes'
+  timeout_ms: 600000 # every registered scene (≤ scenes.max_files) on temp trees · stub brain · 0 원
+elan-sim-sweep-live:
+  command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" live'
+  timeout_ms: 120000 # file tails only (≤ live.read_tail_mb per ledger file)
+elan-sim-sweep-tui:
+  command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" tui'
+  timeout_ms: 600000 # els ls ⊕ ≤ tui.max_panes pane reads (each ≤ tui.read_timeout_ms)
+elan-sim-sweep-replay:
+  command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" replay'
+  timeout_ms: 300000
+elan-sim-sweep-record:
+  command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" record'
+  timeout_ms: 120000 # one ledger append · ≤ cells.per_sweep_max board adds · ≤ 1 mail post

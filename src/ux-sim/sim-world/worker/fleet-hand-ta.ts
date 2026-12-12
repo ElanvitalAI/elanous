@@ -1,7 +1,7 @@
 // SIM-WORLD worker · W-FLEET-HAND-TA (WORKER-UNIFY-V2 core · 대표 12-02 «TA 와 손탭 공존»).
 // One fleet, one registry file, two worker families behind the same six calls — the supervisor never names a kind:
 //   ① kind:auto through a selector port → cell A goes to a hand tab (real createElsCore + the live els reporter, fake PTY),
-//      cell B goes to a TA run (real runTaWorker + real graph runner on a two-node v2 graph, fake capability provider)
+//      cell B goes to a TA run (real runTaWorker + real graph runner, with a command that checks its synthetic workdir contract)
 //   ② steer · send: the hand tab takes both (typed now · queued as mail); the TA run refuses both with the policy's line
 //   ③ observe: the TA run's own node events (build · check · done start/end) and its result; the hand tab's state from the row els writes
 //   ④ hand collect while live = not final, the steered line in the screen tail · the PTY ends 0 → final, ok · TA collect = final, ok
@@ -9,21 +9,17 @@
 //   ⑥ a second hand tab is stopped through the same stop → closed, failed, one `stopped` event · an ended worker refuses stop
 //   ⑦ a fleet without a selector refuses kind:auto · a fresh fleet on the same file re-binds the hand row (observe · collect)
 // Expectations are literals (texts · counts · node ids of this run) — never read back from the policy file.
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createElsCore, type ElsPty } from '../../../els/core.js';
 import { emptyJournal } from '../../../els/space.js';
 import { createLiveElsWorkerReporter } from '../../../els/worker-ledger-live.js';
-import {
-  emptyGraphCapabilityRegistry,
-  registerGraphCapabilityContract,
-  registerGraphCapabilityProviderDeclaration,
-} from '../../../graph-runner/capabilities.js';
-import type { GraphRunOptions } from '../../../graph-runner/runner-types.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { createWorkerFleet, type FleetSpawnRequest, type WorkerFleet } from '../../../worker/fleet.js';
 import { createHandFleetDriver, type HandElsRequester } from '../../../worker/fleet-hand.js';
+import { loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
 import { createTaFleetDriver } from '../../../worker/fleet-ta.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -52,32 +48,30 @@ function fakePty(id: string) {
 const fail = (kind: string, detail: string): SimWorldScenarioOutcome => ({ ok: false, diff: `${kind}: ${detail}`, reason: kind });
 const settle = () => new Promise<void>((r) => setTimeout(r, 10));
 
-const GRAPH = [
-  'apiVersion: elanous.dev/graph/v2',
-  'graph: { id: fleet-ta-sim, version: 1.0.0, layer: unit, purpose: WORKER-UNIFY-V2 fleet TA worker in the test universe }',
-  'entry: build',
-  'nodes:',
-  '  - { id: build, type: store, requires: store.read@1, with: { op: list, collection: scraps } }',
-  '  - { id: check, type: store, requires: store.read@1, with: { op: list, collection: scraps } }',
-  'edges:',
-  '  - { from: build, on: outcome, map: { ok: check } }',
-  '  - { from: check, on: outcome, map: { ok: done } }',
-  'terminal: [done]',
-  '',
-].join('\n');
-
-function graphOptions(root: string): GraphRunOptions {
-  const providers = registerGraphCapabilityProviderDeclaration(
-    registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), { id: 'store.read@1', input: { type: 'object' },
-      output: { type: 'object', required: ['items'], properties: { items: { type: 'array' } } } }),
-    { id: 'fake-store', provides: ['store.read@1'], tier: 'free',
-      invoke: () => ({ ok: true, outcome: 'ok', result: { items: [] }, evidence: { source: 'fake-world' } }) });
-  return { deps: { root: join(root, 'graph-state'), capabilityProviders: providers } } as unknown as GraphRunOptions;
-}
+const GRAPH = `
+graph_id: fleet-ta-sim
+version: 1
+entry_node: build
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: build, kind: agent, recipe: 'cmd:build', max_visits: 1 }
+  - { node_id: check, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: build, on: outcome, map: { ok: check, fail: failed } }
+  - { from: check, on: outcome, map: { ok: done } }
+`;
 
 async function waitFor(check: () => boolean, rounds = 300): Promise<boolean> {
   for (let i = 0; i < rounds; i += 1) { if (check()) return true; await settle(); }
   return check();
+}
+
+function initFixtureRepo(dir: string): void {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+  git('init', '-q');
+  git('-c', 'user.name=SimKit', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture');
 }
 
 async function runFleet(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
@@ -87,7 +81,25 @@ async function runFleet(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   try {
     const graphPath = join(dir, 'fleet-ta-sim.yaml');
     writeFileSync(graphPath, GRAPH);
-    writeFileSync(join(dir, 'recipes.yaml'), '{}\n');
+    initFixtureRepo(dir);
+    const stateRoot = join(dir, 'test-state');
+    const runtimeRoot = join(dir, 'fixture-runtime');
+    const entry = join(runtimeRoot, 'bin/elanous.mjs');
+    const contract = resolveElanWorkdirContract({
+      run: 'sim', universe: 'sim', prodRoot: join(dir, 'prod'), stateRoot, configDir: stateRoot,
+      stateDirSource: 'explicit', runtimeRoot, execPath: '/bin/echo', installed: false, installedEln: null,
+      repo: dir, worktreeRoot: 'checkouts', salvageRoot: null,
+      parentEnv: { PATH: '/usr/bin:/bin', LANG: 'C', SYNTHETIC_SECRET: 'do not pass' },
+    }, loadElanWorkdirPolicy());
+    writeFileSync(join(dir, 'recipes.yaml'), `build:
+  command: |
+    test -f .git &&
+    test "$ELANOUS_STATE_DIR" = "${stateRoot}" &&
+    test "$LANG" = C &&
+    test -z "${'${SYNTHETIC_SECRET+x}'}" &&
+    test "$(eln fixture)" = "${entry} --config-dir ${stateRoot} fixture"
+`);
+    const panes: { cwd: string; argv: readonly string[]; env?: Readonly<Record<string, string>> }[] = [];
 
     let stored = emptyJournal();
     const ptys: Array<ReturnType<typeof fakePty>> = [];
@@ -96,7 +108,7 @@ async function runFleet(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
       load: () => stored,
       save: (next) => { stored = next; },
       now: () => clock,
-      spawn: () => { const p = fakePty(`fleet-pty-${ctx.seed}-${ptys.length}`); ptys.push(p); return p.pty; },
+      spawn: (argv, cwd, _title, _env, _parent, env) => { panes.push({ argv, cwd, env }); const p = fakePty(`fleet-pty-${ctx.seed}-${ptys.length}`); ptys.push(p); return p.pty; },
       archiveExited: () => undefined,
       workerReporter: reporter,
     });
@@ -105,23 +117,23 @@ async function runFleet(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
     // the test universe's els: the same request shapes the socket carries, answered by the in-process core
     const els: HandElsRequester = async (r) => {
       switch (r.op) {
-        case 'new': return core.newPane({ ws: r.ws, cwd: r.cwd, command: r.command, ...(r.title ? { title: r.title } : {}), ownerSeat: 'OP' });
+        case 'new': return core.newPane({ ws: r.ws, cwd: r.cwd, command: r.command, ...(r.title ? { title: r.title } : {}), ownerSeat: 'OP', ...(r.workdir ? { contractEnv: r.workdir.env } : {}) });
         case 'do': return core.do(r.pane, r.text, r.from);
         case 'send': return core.send(r.pane, r.text);
         case 'read': return core.read(r.pane);
         case 'close': return core.close(r.pane);
       }
     };
-    const drivers = [createHandFleetDriver(els), createTaFleetDriver({ runOptions: graphOptions(dir), emitter: null })];
+    const drivers = [createHandFleetDriver(els), createTaFleetDriver({ emitter: null })];
     const select = (req: FleetSpawnRequest) => (req.isolation === 'isolated-session'
       ? { target: 'ta', reason: 'isolated · test-verified' } : { target: 'hand', reason: 'interactive · short' });
     const fleet: WorkerFleet = createWorkerFleet({ store, drivers, select, now: () => new Date(clock) });
 
     // ① one auto call per cell — the same request shape for both
     const hand = await fleet.spawn({ target: 'auto', owner: 'OP', cellId: `CELL-A${ctx.seed}`, goal: 'look at the flaky test and report',
-      isolation: 'session', params: { ws: `WS-${ctx.seed}`, cwd: dir } });
+      isolation: 'session', params: { ws: `WS-${ctx.seed}`, cwd: dir, workdir: contract } });
     const ta = await fleet.spawn({ target: 'auto', owner: 'OP', cellId: `CELL-B${ctx.seed}`, goal: 'build and check',
-      isolation: 'isolated-session', params: { graph: graphPath, runId: `run-s${ctx.seed}` } });
+      isolation: 'isolated-session', params: { graph: graphPath, runId: `run-s${ctx.seed}`, workdir: contract } });
     if (!hand.ok || hand.driver !== 'hand') return fail('spawn-hand', JSON.stringify(hand));
     if (!ta.ok || ta.driver !== 'ta' || ta.workerId !== `ta:run-s${ctx.seed}`) return fail('spawn-ta', JSON.stringify(ta));
     if (hand.selection?.reason !== 'interactive · short' || ta.selection?.reason !== 'isolated · test-verified') return fail('selection', `${hand.selection?.reason} / ${ta.selection?.reason}`);
@@ -183,6 +195,12 @@ async function runFleet(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
     if ('refused' in recollect || recollect.result?.ok !== true) return fail('rebind-collect', JSON.stringify(recollect));
     if (fleet.ledgerErrors !== 0) return fail('ledger', `ledgerErrors=${fleet.ledgerErrors}`);
 
+    const launched = panes[0];
+    if (!launched?.cwd.startsWith(join(dir, 'checkouts', 'hand-')) ||
+        launched.argv.join(' ') !== `/bin/echo ${entry} --config-dir ${stateRoot}` ||
+        launched.env?.ELANOUS_STATE_DIR !== stateRoot || launched.env.LANG !== 'C' ||
+        Object.hasOwn(launched.env, 'SYNTHETIC_SECRET')) return fail('hand-workdir', JSON.stringify(launched));
+    ctx.recorder.event('ELAN-WORKDIR-CONTRACT-HANDS-TA', { universe: 'sim', hand: 'contract applied', ta: 'contract checked by graph' });
     ctx.recorder.event('fleet-hand-ta:run', { seed: ctx.seed, engine: ctx.engine, hand: hand.workerId, ta: ta.workerId, taTools: tools.length, rows: rows.length });
     return { ok: true };
   } finally {

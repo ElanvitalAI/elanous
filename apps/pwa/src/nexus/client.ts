@@ -15,6 +15,7 @@
 import { reportAuthRequired } from '../lib/auth-required';
 import { debugLog } from '../lib/debug';
 import type { ProviderCatalogResult } from '../../../../src/acp/provider-catalog-contract';
+import type { RunStep } from '../../../../src/self-implement/run-step-types';
 import type {
   NexusHealth,
   NexusSnapshot,
@@ -184,24 +185,48 @@ export interface NexusClient {
   getRunGraph(id: string): Promise<RunGraphDetail>;
   /** Server-flattened read-only view of graph unit calls. Keeps `/yaml` as editable source. */
   getRunGraphFlat?(id: string): Promise<RunGraphDetail>;
-  getRunGraphYaml(id: string): Promise<{ id: string; source: 'core' | 'mine'; editable: boolean; yaml: string; steps?: GraphWizardSteps }>;
+  /** `layout` (CANVAS-LAYOUT-FILE) — the `<id>.layout.yaml` sidecar text; `layoutStale` = drawn for another graph version; `layoutError` = ignored broken sidecar. */
+  getRunGraphYaml(id: string): Promise<{ id: string; source: 'core' | 'mine'; editable: boolean; yaml: string; steps?: GraphWizardSteps; layout?: string; layoutStale?: boolean; layoutError?: string }>;
   getRunGraphAccess(id: string): Promise<{ grants: Array<{ recipient: string; permission: 'view' | 'edit' }> }>;
   putRunGraphAccess(id: string, recipient: string, permission: 'view' | 'edit'): Promise<{ recipient: string; permission: 'view' | 'edit' }>;
   /** `steps` (GRAPH-WIZARD-SAVE-RECIPES) — the wizard's node → library step map; the server validates it and builds the run commands itself. */
-  putRunGraphYaml(id: string, yaml: string, steps?: GraphWizardSteps): Promise<{ id: string; source: 'mine'; editable: true; saved: true; version?: number; previous?: number | null }>;
+  putRunGraphYaml(id: string, yaml: string, steps?: GraphWizardSteps, layout?: string): Promise<{ id: string; source: 'mine'; editable: true; saved: true; version?: number; previous?: number | null; layoutOnly?: boolean }>;
   /** Create a «mine» run graph: 409 when the id exists, 403 for a core id, 400/422 for a bad id or an invalid graph. */
-  createRunGraph(id: string, yaml: string, steps?: GraphWizardSteps): Promise<{ id: string; source?: 'mine'; editable?: true; version?: number; previous?: number | null }>;
+  createRunGraph(id: string, yaml: string, steps?: GraphWizardSteps, layout?: string): Promise<{ id: string; source?: 'mine'; editable?: true; version?: number; previous?: number | null }>;
   /** CGE-RUN — operator-only demo run of a «mine» graph (repository recipes only). */
   startRunGraphRun(id: string): Promise<{ id: string; runId: string; demo?: boolean }>;
   getRunGraphRun(id: string, runId: string): Promise<unknown>;
+  /** CANVAS-RUN-OVERLAY feed — this graph's newest runs (operator gate). */
+  getGraphRunFeed?(id: string): Promise<{ id: string; runs: GraphRunFeedSummaryWire[] }>;
+  /** CANVAS-RUN-OVERLAY feed — one run's ledger projection (steps · maps · organ refs). */
+  getGraphRunFeedRun?(id: string, runId: string): Promise<{ id: string; ledger: GraphRunFeedLedgerWire }>;
+  /** organ-event@1 lines of an organ (no wait) — the run overlay folds them with the stage reducer. */
+  getOrganEvents?(organ: string): Promise<{ organ: string; gen: number; events: Record<string, unknown>[] }>;
+  /** The Elan stage policy (graphs/policies/elan-stage.yaml) the stage reducer folds with. */
+  getStagePolicy?(): Promise<{ policy: unknown }>;
+  /** CANVAS-NODE-BODY-BRAIN feed — host-registry roles · catalog routes · the brain door's Auto pick for `role` (a brain-door role). */
+  getBrainChoices?(role?: string): Promise<{ roles: string[]; models: string[]; brainRoles: string[]; role: string | null;
+    routed: { ok: true; id: string; why: string } | { ok: false; refused: string } | null; routedWhy: string | null; problems: string[] }>;
   /** W9c — owner-only: approve the exact peer-edited version a run refusal named (409 when a newer peer save exists). */
   approveRunGraph(id: string, version: string): Promise<{ id: string; approved: true; version: string }>;
+  /** WEAVE-PLAY — sim-universe Play of a weave (src/nexus/api/weave-play-wire.ts · routes WEAVE_PLAY_ROUTES). Optional: an older daemon has no Play door. */
+  playWeave?(id: string, body: PlayRequest): Promise<PlayResponse>;
+  getWeavePlay?(id: string, playId: string): Promise<PlayResponse>;
+  getWeavePlayAssumptions?(id: string): Promise<PlayAssumptionsDoc>;
+  putWeavePlayAssumptions?(id: string, doc: PlayAssumptionsDoc): Promise<{ ok: true }>;
   /** CANVAS-EDIT-DIFF — the graph.yaml v2 door (src/nexus/api/graphs-v2-api.ts). */
   listGraphsV2(): Promise<{ graphs: Array<{ id: string; hash: string }> }>;
   getGraphV2(id: string): Promise<GraphV2Version>;
   getGraphV2History(id: string): Promise<{ id: string; rows: GraphV2HistoryRow[] }>;
   applyGraphV2(id: string, body: { baseYaml: string; nextYaml: string; why?: string }): Promise<GraphV2ApplyResponse>;
+  /** The v2 apply checks without applying (schema ⊕ lowering) — the canvas's live validation for a v2 draft. */
+  checkGraphV2(id: string, body: { nextYaml: string; baseYaml?: string }): Promise<GraphV2CheckResponse>;
+  /** The coordinate sidecar of a stored v2 graph (null removes it) — never a new graph version. */
+  putGraphV2Layout(id: string, layout: string | null, hash?: string): Promise<{ ok: boolean; id: string; hash?: string; layout: string | null }>;
   rollbackGraphV2(id: string, body: { toHash?: string; row?: number; why?: string }): Promise<{ ok: true; changed: boolean; hash: string; yaml: string }>;
+  /** WEAVE-FREEZE-APPEND — the run-end strip the daemon rebuilds from the run ledger, and the choices on it. */
+  getWeaveFreeze(id: string, runId: string): Promise<WeaveFreezeDoorResponse>;
+  postWeaveFreeze(id: string, runId: string, body: { choice: 'once' | 'discard' | 'freeze' | 'apply'; why?: string; confirm?: string }): Promise<WeaveFreezeDoorResponse>;
   /** CANVAS-IMPORT-DROP — run a dropped file through the daemon's import doors. */
   importGraphDrop(file: { name: string; text: string }): Promise<GraphImportDropResponse>;
   cloneRunGraph(id: string, newId: string): Promise<{ id: string; source: 'mine'; editable: true; clonedFrom: string }>;
@@ -212,6 +237,8 @@ export interface NexusClient {
    *  Optional on the interface so hand-rolled test clients need not stub it; `createNexusClient` always has it. */
   graphWizard?(body: GraphWizardRequest, opts?: { signal?: AbortSignal }): Promise<GraphWizardResponse>;
   getGraphWizardPacks?(): Promise<{ packs: Array<{ id: string; title: string }> }>;
+  /** CANVAS-CHAT-TO-CANVAS — a draft the chat's `author_weave` kept (read-only · 404 = unknown id). Optional for test clients. */
+  getGraphAuthorDraft?(draftId: string): Promise<{ draftId: string; request: string; draftYaml: string; applicable: boolean }>;
   // ---- workflows (Archon-port T2.3) ----
   getWorkflows(): Promise<{ workflows: WorkflowSummary[] }>;
   getWorkflow(name: string): Promise<WorkflowDetail>;
@@ -390,8 +417,16 @@ export interface SaveTemplateBody {
   tabs?: NexusTemplate['tabs'];
 }
 
-export type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2HistoryRow, GraphV2Version } from '../../../../src/nexus/api/graphs-v2-wire';
-import type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2HistoryRow, GraphV2Version } from '../../../../src/nexus/api/graphs-v2-wire';
+export type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2CheckResponse, GraphV2HistoryRow, GraphV2Version } from '../../../../src/nexus/api/graphs-v2-wire';
+import type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2CheckResponse, GraphV2HistoryRow, GraphV2Version } from '../../../../src/nexus/api/graphs-v2-wire';
+/** The freeze door's answers (src/graph-v2/author/weave-freeze-door.ts · FreezeDoorResult). */
+export type WeaveFreezeDoorResponse =
+  | { ok: true; choice: 'strip'; strip: import('../../../../src/graph-v2/author/weave-freeze').FreezeStrip | null; canonHash: string; refused: Array<{ eventId: string; reason: string }> }
+  | { ok: true; choice: 'once' }
+  | { ok: true; choice: 'discard'; tombstones: number }
+  | { ok: true; choice: 'freeze'; proposal: import('../../../../src/graph-v2/author/weave-freeze').FreezeProposal }
+  | { ok: true; choice: 'apply'; hash: string; seq: number; why: string };
+import { WEAVE_PLAY_ROUTES, type PlayAssumptionsDoc, type PlayRequest, type PlayResponse } from '../../../../src/nexus/api/weave-play-wire';
 
 export interface GraphKindEntry {
   graph: 'workflow' | 'harness';
@@ -1046,6 +1081,15 @@ export type HarnessGraphEventWire =
   | { seq: number; ts: string; type: 'priority-changed'; node: string; from: number; to: number; decider: string; reason: string }
   | { seq: number; ts: string; type: 'unit-expanded'; node: string; unit: string; childRunId: string; resolution: number; decider: string; reason: string }
   | { seq: number; ts: string; type: 'unit-collapsed'; node: string; resolution: number; decider: string; reason: string };
+/** CANVAS-RUN-OVERLAY feed wire (src/nexus/api/graph-run-feed.ts). */
+export interface GraphRunFeedSummaryWire { runId: string; status: string; startedAt: string | null; finishedAt: string | null; graphVersion: string | null }
+export interface GraphRunFeedLedgerWire {
+  runId: string; graphId: string; graphVersion: string | null; status: string; startedAt: string | null;
+  steps: RunStep[];
+  maps: Record<string, { done: number; total: number }>;
+  organRefs: Record<string, { organ: string; gen: number }>;
+  eventsUnreadable: boolean;
+}
 export interface HarnessRunTraversal {
   runId: string; graphId: string | null; title: string | null; status: string; stage: string | null;
   startedAt: string | null; endedAt: string | null; prNumber: number | null; substrate: string | null;
@@ -1477,20 +1521,35 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     getRunGraphFlat: (id) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/flat`),
     getRunGraphAccess: (id) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/access`),
     putRunGraphAccess: (id, recipient, permission) => request('PUT', `/v1/graphs/${encodeURIComponent(id)}/access`, { recipient, permission }),
-    putRunGraphYaml: (id, yaml, steps) => request('PUT', `/v1/graphs/${encodeURIComponent(id)}/yaml`, { yaml, ...(steps && Object.keys(steps).length ? { steps } : {}) }),
+    putRunGraphYaml: (id, yaml, steps, layout) => request('PUT', `/v1/graphs/${encodeURIComponent(id)}/yaml`, { yaml, ...(steps && Object.keys(steps).length ? { steps } : {}), ...(layout === undefined ? {} : { layout }) }),
     cloneRunGraph: (id, newId) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/clone`, { newId }),
-    createRunGraph: (id, yaml, steps) => request('POST', '/v1/graphs', { id, yaml, ...(steps && Object.keys(steps).length ? { steps } : {}) }),
+    createRunGraph: (id, yaml, steps, layout) => request('POST', '/v1/graphs', { id, yaml, ...(steps && Object.keys(steps).length ? { steps } : {}), ...(layout === undefined ? {} : { layout }) }),
     startRunGraphRun: (id) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/run`),
     approveRunGraph: (id, version) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/approve`, { version }),
+    // A Play with edge scenarios runs N sim Plays on the fake clock — give it longer than the 8 s default.
+    playWeave: (id, body) => request('POST', WEAVE_PLAY_ROUTES.play(id), body, { timeoutMs: 120_000 }),
+    getWeavePlay: (id, playId) => request('GET', WEAVE_PLAY_ROUTES.get(id, playId)),
+    getWeavePlayAssumptions: (id) => request('GET', WEAVE_PLAY_ROUTES.assumptions(id)),
+    putWeavePlayAssumptions: (id, doc) => request('PUT', WEAVE_PLAY_ROUTES.assumptions(id), doc),
     listGraphsV2: () => request('GET', '/v1/graphs/v2'),
     getGraphV2: (id) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/v2`),
     getGraphV2History: (id) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/v2/history`),
     applyGraphV2: (id, body) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/v2/apply`, body),
+    checkGraphV2: (id, body) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/v2/check`, body),
+    putGraphV2Layout: (id, layout, hash) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/v2/layout`, { layout, ...(hash ? { hash } : {}) }),
     rollbackGraphV2: (id, body) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/v2/rollback`, body),
     importGraphDrop: (file) => request('POST', '/v1/graphs/import', file),
+    getWeaveFreeze: (id, runId) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/v2/freeze/${encodeURIComponent(runId)}`),
+    postWeaveFreeze: (id, runId, body) => request('POST', `/v1/graphs/${encodeURIComponent(id)}/v2/freeze/${encodeURIComponent(runId)}`, body),
     getRunGraphRun: (id, runId) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`),
+    getGraphRunFeed: (id) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/run-feed`),
+    getGraphRunFeedRun: (id, runId) => request('GET', `/v1/graphs/${encodeURIComponent(id)}/run-feed/${encodeURIComponent(runId)}`),
+    getOrganEvents: (organ) => request('GET', `/v1/organs/${encodeURIComponent(organ)}/events?after=0`),
+    getStagePolicy: () => request('GET', '/v1/work/stage-policy'),
+    getBrainChoices: (role) => request('GET', `/v1/brain/choices${role ? `?role=${encodeURIComponent(role)}` : ''}`),
     getGraphKinds: (graph) => request('GET', `/v1/graph/kinds?graph=${graph}`),
     getGraphWizardPacks: () => request('GET', '/v1/graphs/wizard/packs'),
+    getGraphAuthorDraft: (draftId) => request('GET', `/v1/graphs/author/drafts/${encodeURIComponent(draftId)}`),
     graphWizard: async (body, opts) => {
       try {
         // The wizard drafts and validates with an LLM (20–60 s) — the 8 s default would cut it off.

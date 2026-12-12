@@ -178,7 +178,23 @@ wake:
   owner: TC                   # PIPELINE-RNR-ONE-STREAM: the trigger's exception card (this loop did not tick) = contract exceptions.agent_down loop-exception → TC (decision-routing · op-inbound-budget GRAPH-TRIGGER already sent it there)
   trigger:
     condition:
-      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/land-graph/ledger.jsonl"}]}
+      # REVIEW-LOOP-AUTO-CONVENE: KPI breaches wake the existing review tick even with a quiet land ledger.
+      # The registry records the measured value and keeps its existing cooldown, fallback, and TC failure routing.
+      predicate:
+        kind: any
+        of:
+          - kind: state-changed
+            parts:
+              - { file: '{stateRoot}/land-graph/ledger.jsonl' }
+              - { file: '{stateRoot}/loop-agents/review-loop/wake.signal' }
+          - kind: threshold
+            name: review_waiting
+            quantity: { json: '{stateRoot}/loop-agents/review-loop/review-loop.json', field: kpi.review_waiting }
+            above: $policies.review_waiting_max
+          - kind: threshold
+            name: review_capsule_success_ratio
+            quantity: { json: '{stateRoot}/loop-agents/review-loop/last-scale.json', field: successRatio }
+            below: $policies.capsule_success_ratio_min
       cooldown_min: 2
       max_wait_min: 5
       on_max_wait: fire

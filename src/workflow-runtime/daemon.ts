@@ -11,6 +11,9 @@
 // invoke `start()` / `stop()` explicitly.
 
 import { findWorkflow } from './discovery.js';
+import { cardAsk, checkCronFirstFire, scheduleCronOf, type AskCronFirstFire } from '../loops/cron-first-fire-gate.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { debug } from '../debug/log.js';
 import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from '../graph-unify/wf-graph-native.js';
 import {
   readWorkflowLifecycle,
@@ -72,6 +75,10 @@ export interface WorkflowRuntimeDaemonOpts {
    *  global signal bus + user-intent logger. Tests pass a capture
    *  array to assert per-event payload shape. */
   triggerSkipRecorder?: (record: TriggerSkipRecord) => void;
+  /** WEAVE-CRON-FIRST-FIRE-GATE (§13-2) — a new schedule row feeding a write / external-send node waits for a person before its
+   *  first firing. `root` holds the approvals (default = the state root) · `ask` = the person channel (absent = held, fail
+   *  closed — default = the decision ledger card, one per held pairing). No grandfathering — like the event doors, every unapproved write / external-send pairing asks once. */
+  cronFirstFire?: { root?: string; ask?: AskCronFirstFire };
   /** Hook for telemetry. Called once per emit + every fail. */
   onEmit?: (info: { workflowName: string; nodeId: string; result: TriggerEmitResult }) => void;
   /** Surface-unification v2 (2026-05-11) — lifecycle fan-out for the
@@ -165,6 +172,7 @@ export function createWorkflowRuntimeDaemon(
   // to `registerWorkflow` push more so `variantOf` and the lifecycle
   // fan-out keep finding the workflow definition.
   const entries: WorkflowEntry[] = [...opts.workflows];
+  const cronGateRoot = opts.cronFirstFire?.root ?? effectiveInstanceRoot();
   let started = false;
 
   // Surface-unification v2 — classify a node to its variant for the
@@ -225,6 +233,22 @@ export function createWorkflowRuntimeDaemon(
       opts.onEmit?.({ workflowName, nodeId, result });
       if (variant) opts.onLifecycle?.({ phase: 'fired', workflowName, nodeId, variant, result });
       return result;
+    }
+    // WEAVE-CRON-FIRST-FIRE-GATE (§13-2): the clock is a trigger door too — a new schedule row that writes or sends outside
+    // waits for a person before its first firing, exactly like the event doors (HOOK-IN · MCP). Held = nothing runs.
+    const triggerNode = entry.definition.nodes.find(n => n.id === nodeId);
+    if (triggerNode && isScheduleTriggerNode(triggerNode)) {
+      const cron = scheduleCronOf(triggerNode);
+      const gate = await checkCronFirstFire({ root: cronGateRoot, workflowName, nodeId, cron,
+        definition: entry.definition, ask: opts.cronFirstFire?.ask ?? cardAsk(cronGateRoot) });
+      if (!gate.fire) {
+        try { recordSkip({ workflowName, nodeId, variant: 'schedule', reason: 'first-fire-held' }); } catch { /* best-effort */ }
+        debug.log('workflow.cron-first-fire', 'held', { workflowName, nodeId, cron, danger: gate.request.danger, because: gate.request.because, reason: gate.reason });
+        const result: TriggerEmitResult = { ok: false, error: `first firing waits for a person (${gate.request.danger}: ${gate.request.because.join(', ')})` };
+        opts.onEmit?.({ workflowName, nodeId, result });
+        opts.onLifecycle?.({ phase: 'fired', workflowName, nodeId, variant: 'schedule', result });
+        return result;
+      }
     }
     // Generate runId up-front so the webhook acks can return it.
     // Mirrors `runWorkflow`'s `generateRunId` (timestamp + 6-hex

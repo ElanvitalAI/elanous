@@ -111,7 +111,7 @@ describe('HAND-WORKSPACE kit', () => {
     writeFileSync(`${hq}/hands/HAND-D/tmp/old.txt`, 'x'); const old = (Date.now() - 30 * 3_600_000) / 1000; utimesSync(`${hq}/hands/HAND-D/tmp/old.txt`, old, old);
     writeFileSync(`${hq}/hands/HAND-D/tmp/new.txt`, 'y');
     mkdirSync(`${hq}/work/OLD-1`, { recursive: true }); mkdirSync(`${hq}/work/OLD-2`); mkdirSync(`${hq}/worktrees/x`, { recursive: true });
-    const s = handWorkspaceStatus({ tmpStaleHours: 24, hqRoot: hq, host: 'testhost', policy: POLICY });
+    const s = handWorkspaceStatus({ tmpStaleHours: 24, hqRoot: hq, homeDir: home, host: 'testhost', policy: POLICY });
     expect(s.root).toBe(`${hq}/hands`);
     expect(s.seats.map((x) => x.seat)).toEqual(['HAND-D']);
     expect(s.unregistered).toEqual([`${hq}/hands/stray-folder`]);
@@ -121,19 +121,16 @@ describe('HAND-WORKSPACE kit', () => {
     expect(s.outsideRoot).toEqual([{ root: 'work', path: `${hq}/work`, entries: 2 }, { root: 'worktrees', path: `${hq}/worktrees`, entries: 1 }]);
   });
 
-  test('remote one-liner: the host CLI first, the same layout by mkdir on older installs', () => {
-    expect(remoteEnsureCommand('hand-r', '/home/u/elanous-hq', 'remote', POLICY)).toBe(
-      "{ ~/.local/share/elanous/bin/eln hand workspace ensure --seat HAND-R --kind remote --hq-root '/home/u/elanous-hq' >/dev/null 2>&1"
-      + " || mkdir -p '/home/u/elanous-hq/hands/HAND-R/work' '/home/u/elanous-hq/hands/HAND-R/tmp' '/home/u/elanous-hq/hands/HAND-R/logs'"
-      + " '/home/u/elanous-hq/hands/HAND-R/worktrees' '/home/u/elanous-hq/work/HAND-R' '/home/u/elanous-hq/tmp/HAND-R'; }");
-    expect(() => remoteEnsureCommand('HAND-R', "/home/u/x'y", 'remote', POLICY)).toThrow('unsafe');
+  test('remote one-liner uses the installed CLI to register the workspace', () => {
+    expect(remoteEnsureCommand('hand-r', '/home/u/elanous-hq')).toBe(
+      "~/.local/share/elanous/bin/eln hand workspace ensure --seat HAND-R --kind remote --hq-root '/home/u/elanous-hq' >/dev/null");
+    expect(() => remoteEnsureCommand('HAND-R', "/home/u/x'y")).toThrow('unsafe');
   });
 
   test('ratchet: no new code outside the kit spells a per-seat hand folder (work/<seat> · tmp/<seat>)', () => {
     const root = join(import.meta.dir, '../../..');
     const r = spawnSync('git', ['-C', root, 'grep', '-nE', String.raw`(/(work|tmp)/\$\{(seat|SEAT|s|input\.seat)\})|(join\([^)]*'(work|tmp)', *(seat|s|SEAT|input\.seat)\))`, '--', 'src', ':!*.test.ts', ':!src/kit/hand-workspace/*'], { encoding: 'utf8' });
     const hits = r.stdout.split('\n').filter(Boolean);
-    // Only the legacy acceptance in work-root.ts (it reads old trees, it never makes them).
-    expect(hits.map((h) => h.split(':')[0])).toEqual(['src/instance/work-root.ts', 'src/instance/work-root.ts']);
+    expect(hits.map((h) => h.split(':')[0])).toEqual([]);
   });
 });

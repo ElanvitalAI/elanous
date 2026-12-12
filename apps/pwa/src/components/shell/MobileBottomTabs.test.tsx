@@ -175,9 +175,9 @@ test('single visible item navigates directly without a sheet, and role/Labs hide
   act(() => tree!.unmount());
   store.set(PWA_ROLE_KEY, 'owner');
   mount();
-  expect(open('Build').findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design-check']);
+  expect(open('Build').findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design']);
   act(() => { store.set(NAV_SHOW_LABS_KEY, '1'); window.dispatchEvent(new Event(NAV_PREFS_EVENT)); });
-  expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design-check']);
+  expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design']);
   act(() => { store.set(NAV_SHOW_HIDDEN_KEY, '1'); window.dispatchEvent(new Event(NAV_PREFS_EVENT)); });
   expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).not.toContain('/control');
   act(() => tree!.root.findByProps({ role: 'dialog' }).findByProps({ 'aria-label': 'Close menu', className: 'rounded-md p-2' }).props.onClick());

@@ -31,8 +31,28 @@ export function createAppPublishTransport(
     return value;
   };
 }
+/** The one line a person reads (notify sends only `text`): the preview link and its expiry, or the public link. */
+function withPersonNotice(action: GeneratedPublishRequest['action'], value: Record<string, unknown>): Record<string, unknown> {
+  if (action === 'simulate') {
+    const until = typeof value.expiresAt === 'string' ? ` · ${value.expiresAt} 까지` : '';
+    return { ...value, previewNotice: typeof value.previewUrl === 'string'
+      ? `미리보기 링크: ${value.previewUrl}${until} — 확인 뒤 승인해 주세요`
+      : '격리 시험은 통과했지만 미리보기 링크가 없습니다 — 링크 없이 승격하지 않습니다' };
+  }
+  if (action === 'publish') return { ...value, publishNotice: typeof value.resultUrl === 'string'
+    ? `공개 링크로 배포했습니다: ${value.resultUrl}` : '배포했습니다' };
+  return value;
+}
+
+/** Refusal text an expired preview link returns; the preview preset routes it back to build. */
+export const PREVIEW_EXPIRED_ERROR = 'rebuild preview: the preview link expired before approval';
+/** Refusal text a preview receipt without a link returns (the preset stops instead of promoting unseen). */
+export const PREVIEW_MISSING_ERROR = 'no preview link: the preview could not be shown before approval, so nothing is promoted';
+
 export function registerAppPublishProvider(registry: GraphCapabilityRegistry,
-  transport: AppPublishTransport = createAppPublishTransport()): GraphCapabilityRegistry {
+  transport: AppPublishTransport = createAppPublishTransport(),
+  options: { now?: () => number } = {}): GraphCapabilityRegistry {
+  const now = options.now ?? Date.now;
   let result = registry;
   for (const id of ['app.publish@1', 'app-publish.action@1'] as const) result = registerGraphCapabilityContract(result, {
     id, input: { type: 'object', required: ['action'], properties: { action: { type: 'string' }, artifact: { type: 'object' } } },
@@ -46,6 +66,14 @@ export function registerAppPublishProvider(registry: GraphCapabilityRegistry,
       const input = row(context.nodeInput ?? context.input);
       const artifact = row(input.artifact);
       const action = input.action;
+      // APP-PUBLISH-PREVIEW-PRESET: `require-preview` is a check with no effect and no transport call — a preview receipt
+      // without a link stops the preset before a person is asked to approve something they cannot open.
+      if (action === 'require-preview') {
+        const receipt = row(input.preview);
+        return typeof receipt.previewUrl === 'string' && receipt.previewUrl.trim()
+          ? { ok: true, outcome: 'done', result: { status: 'preview-ready' }, evidence: { preview: 'link' } }
+          : { ok: true, outcome: 'no-preview', result: { status: 'refused', refusal: PREVIEW_MISSING_ERROR }, evidence: { refused: 'no preview link' } };
+      }
       const slug = row(artifact.manifest).slug ?? input.appSlug;
       if (!owner || graphOwner !== owner || input.requireOwner !== owner
         || typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)
@@ -53,6 +81,27 @@ export function registerAppPublishProvider(registry: GraphCapabilityRegistry,
         || action !== 'undo' && (artifact.ownerId !== owner || artifact.runId !== context.runId)
         || action === 'publish' && (!input.requirePassingReceipt || typeof input.receipt !== 'string')) {
         return { ok: false, outcome: 'failed', error: 'verified member app artifact required' };
+      }
+      // APP-PUBLISH-PREVIEW-PRESET E1: a promote that carries its preview receipt (`preview: $preview.result`) with a link
+      // expiry is refused once that link expired — the person approved something nobody can open any more.
+      // `previewExpiresAt` (a plain field) is read too, so either way of handing the expiry over is checked.
+      // A present key is checked whatever its value (an explicit null is not «no expiry»).
+      const previewRow = row(input.preview);
+      // A promote that carries a preview receipt with no link (Nexus isolated check today) is refused: the preset
+      // promises the person saw a preview before approving. Callers that pass no `preview` are unchanged.
+      if (action === 'publish' && Object.hasOwn(input, 'preview')
+        && (typeof previewRow.previewUrl !== 'string' || !previewRow.previewUrl.trim()))
+        return { ok: true, outcome: 'no-preview', result: { status: 'refused', refusal: PREVIEW_MISSING_ERROR },
+          evidence: { refused: 'no preview link' } };
+      const hasExpiry = Object.hasOwn(previewRow, 'expiresAt') || Object.hasOwn(input, 'previewExpiresAt');
+      const previewExpiry = Object.hasOwn(previewRow, 'expiresAt') ? previewRow.expiresAt : input.previewExpiresAt;
+      if (action === 'publish' && hasExpiry) {
+        const expiresAt = typeof previewExpiry === 'string' ? Date.parse(previewExpiry) : Number.NaN;
+        // A routed refusal (no effect happened), so it is an `expired` outcome rather than a provider failure that
+        // contract dispatch would mask as contract-exhausted; the preset maps `expired` back to build.
+        if (!Number.isFinite(expiresAt) || now() >= expiresAt)
+          return { ok: true, outcome: 'expired', result: { status: 'refused', refusal: PREVIEW_EXPIRED_ERROR },
+            evidence: { previewExpiresAt: String(previewExpiry), refused: 'rebuild preview' } };
       }
       try {
         const request: GeneratedPublishRequest = {
@@ -62,7 +111,7 @@ export function registerAppPublishProvider(registry: GraphCapabilityRegistry,
           ...(input.receipt !== undefined ? { receipt: input.receipt } : {}),
           ...(input.deploymentId !== undefined ? { deploymentId: input.deploymentId } : {}),
         };
-        const value = await transport(slug, request, context.signal);
+        const value = withPersonNotice(action as GeneratedPublishRequest['action'], await transport(slug, request, context.signal));
         return { ok: true, outcome: 'done', result: value, evidence: {
           ...(value.receipt ? { receipt: value.receipt } : {}),
           ...(value.deploymentId ? { deploymentId: value.deploymentId } : {}),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-SYSTEM-ONE-TOKEN": {
+      "expect": "green",
+      "reason": "A test-universe project applies a seeded bundled design system through POST /v1/design/boards/<id>: the frame layer's fill token value equals that system's tokens.css value, the canvas preview draws it from the token, GET reopens the same value, the design gate passes; an unknown system id is refused with 400 and the board bytes stay unchanged. Three seeds per run.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

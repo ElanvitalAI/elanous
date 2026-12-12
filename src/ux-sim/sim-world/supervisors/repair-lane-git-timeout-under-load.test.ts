@@ -49,6 +49,8 @@ test('real repair lane: timeout retries, ordinary failures stay failed', async (
       recorder: { event: (kind: string, data: unknown) => events.push({ kind, data }) } } as unknown as SimWorldScenarioContext;
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
     expect(events.map(e => e.kind)).toEqual(['repair-lane-git-timeout-under-load']);
+    const rows = (events[0]!.data as { rows: Array<{ op: string; first: string; why: string; next: string }> }).rows;
+    expect(rows.find(row => row.op === 'push')).toMatchObject({ first: 'failed', why: 'push refused: injected-failure', next: 'repaired' });
     const timeouts = logs.filter(r => r.category === 'repair-lane' && r.event === 'transient').map(r => r.data as { operation: string; why: string; next: string });
     expect([...new Set(timeouts.map(r => r.operation))].sort()).toEqual(['fetch', 'worktree']);
     expect(timeouts.every(r => r.why.startsWith(`git timeout ${timeout} · `) && r.next === 'retry next tick')).toBe(true);

@@ -5,6 +5,7 @@
 // (null — slots do not wait for a hand; the hand board is exercised by the sims until the live slice).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { openCases, readCases } from '../case-ledger/index.js';
 import { elanContractPath } from '../elan-resident/contract.js';
 import { stageSignals } from '../stage-slots/index.js';
 import { readStageSignals, stageSignalsPath } from '../stage-slots/live.js';
@@ -220,6 +221,21 @@ export function seatCellRows(stateRoot: string, seat: string, now: Date, policy:
   } catch (e) { return `seat-cells:${seat}: ${(e as Error).message}`; }
 }
 
+/** DESIGN-DEBUG-ORGAN-SPLIT — open immune cases whose antigen id (`<zone>.<antigen>` · graphs/policies/immune.yaml) starts with
+ *  `prefix`, read from the zone's case domain `immune-<zone>` (kit/case-ledger). One unit per open case. An open case is current
+ *  work however old it is — since = `now` (its age is the case ledger's SLA · overdueCases, not the organ's formation window, so a
+ *  case left open past window_min is never dropped). A resolved/escalated case is no longer work. desktop-debug forms on
+ *  `immune:desktop.layout.`. */
+export function immuneCaseRows(stateRoot: string, prefix: string, now: Date): Pending | string {
+  const zone = prefix.split('.')[0] ?? '';
+  if (!/^[a-z][a-z0-9-]*$/u.test(zone)) return `immune source needs <zone>.<antigen prefix> (got ${prefix})`;
+  return openCases(readCases(stateRoot, `immune-${zone}`)).flatMap(c => {
+    const sig = (c.meta as { signature?: { zone?: unknown; antigen?: unknown } } | undefined)?.signature;
+    const antigen = typeof sig?.zone === 'string' && typeof sig.antigen === 'string' ? `${sig.zone}.${sig.antigen}` : c.id;
+    return antigen.startsWith(prefix) ? [{ id: c.id, since: now.toISOString() }] : [];
+  });
+}
+
 const SOURCES: Readonly<Record<string, (stateRoot: string, now: Date) => Promise<SourceResult>>> = {
   'land-ledger-refused': landLedgerRefused,
   'elan-escalation': elanEscalations,
@@ -230,6 +246,8 @@ const SOURCES: Readonly<Record<string, (stateRoot: string, now: Date) => Promise
 /** Parameterised families (`<family>:<arg>`) — the argument is the organ's own scope (a seat address). */
 const SOURCE_FAMILIES: Readonly<Record<string, (arg: string) => (stateRoot: string, now: Date) => Promise<SourceResult>>> = {
   'seat-cells': (seat) => async (stateRoot, now) => seatCellRows(stateRoot, seat, now),
+  // DESIGN-DEBUG-ORGAN-SPLIT: `immune:<zone>.<antigen prefix>` — open immune cases of that antigen family (immuneCaseRows)
+  immune: (prefix) => async (stateRoot, now) => immuneCaseRows(stateRoot, prefix, now),
   // WEAVE-ORGAN-SIGNAL-TRIGGER: `weave:<id>.done` — one unit per announced done run of weave <id> (kit/elan-organ/weave-done.ts)
   weave: (arg) => async (stateRoot) => (arg.endsWith('.done') ? weaveDoneUnits(stateRoot, arg.slice(0, -'.done'.length)) : `weave source needs <id>.done (got ${arg})`),
 };

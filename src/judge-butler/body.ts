@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { assessContractScenes, contractEvidence, contractSecurityClear, contractUnregisteredScenes } from '../kit/requirement-judge/contract-evidence.js';
 // 판정 집사 (judge-butler) — body (L1 · LLM 0). First instance of the loop-agent v2 skeleton (내부 문서 `LOOP-AGENT`):
@@ -24,7 +25,7 @@ import { boundPrs } from '../land-graph/pr-binding.js';
 import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
 import { frozenBy, holdsCovering } from '../hold-ledger/hold-ledger.js';
 import { GREEN_RULES, isE4Cell, judgeCell, RULES_VERSION, signWithoutE4, simEvidenceLine, type CellIn, type PrFacts, type Verdict } from './done-when.js';
-import { evidenceCommandOf } from '../release-loop/checklist.js';
+import { evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, type ChecklistItem } from '../release-loop/checklist.js';
 import { evidencePrRefs } from '../release-loop/green-triage.js';
 import { pv } from '../loop-agent/policy-context.js';
 import { recoveryCovers, type RecoveryHold } from '../kit/op-phase/index.js';
@@ -74,10 +75,12 @@ export const inJudgeDomain = (h: HandIn): boolean => {
     (JUDGE_DOMAIN.has(h.receiver.toUpperCase()) || h.refs.some(r => r.startsWith('hold:')) || conflict);
 };
 
+type JudgeEvidenceCell = CellIn & Pick<ChecklistItem, 'doneProof'>;
+
 export interface ButlerView {
   readonly now: Date;
   readonly version: string | null;
-  readonly cells: readonly CellIn[];
+  readonly cells: readonly JudgeEvidenceCell[];
   readonly prFacts: ReadonlyMap<number, PrFacts>;
   readonly holds: readonly Hold[];
   /** Captured once at observation time; null means policy could not be read. */
@@ -189,7 +192,7 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
       }
     }
   }
-  // E4 opportunistic (GREEN-DEFINITION-ONE): a signable cell without an E4 line whose title names its evidence command gets one
+  // E4 opportunistic (GREEN-DEFINITION-ONE): a signable cell without an E4 line with an executable evidence command gets one
   // run before the sign (≤3 per tick · once an hour per cell). Every other signable-without-E4 cell is counted by reason.
   const e4 = { candidates: 0, noCommand: 0, cooldown: 0, cap: 0 };
   // GATE-DESK: with the desk these are submissions (cheap · idempotent), not runs in this tick
@@ -199,8 +202,7 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
     const v = verdicts.get(a.cell);
     if (!v || !signWithoutE4(v)) continue;
     const c = byId.get(a.cell.toUpperCase());
-    // SUPERVISORS-EXECUTE-NOT-PROPOSE: the title's command, else the test files the done-when names (noCommand only when neither)
-    if (!evidenceCommandOf({ title: c?.title ?? '', ...(c?.doneCriterion ? { doneCriterion: c.doneCriterion } : {}) })) { e4.noCommand++; continue; }
+    if (!c || !evidenceCommandOf(c)) { e4.noCommand++; continue; }
     const at = state.sent[selfRunKey('e4', a.cell, view.build)];
     if (at && nowMs - Date.parse(at) < pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000) { e4.cooldown++; continue; }
     if (e4.candidates >= e4Cap) { e4.cap++; continue; }
@@ -214,7 +216,7 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
       && !actions.some(a => a.kind === 'lesson' && a.cell === c.id);
     const waitingGreen = c.status === 'green' && !isE4Cell(c.id) && hasE4Wait(c) && !simEvidenceLine(c);
     if (!needsOwnE4 && !waitingGreen) continue;
-    if (!evidenceCommandOf({ title: c.title ?? '', ...(c.doneCriterion ? { doneCriterion: c.doneCriterion } : {}) })) { e4.noCommand++; continue; }
+    if (!evidenceCommandOf(c)) { e4.noCommand++; continue; }
     const at = state.sent[selfRunKey('e4', c.id, view.build)];
     if (at && nowMs - Date.parse(at) < pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000) { e4.cooldown++; continue; }
     if (e4.candidates >= e4Cap) { e4.cap++; continue; }
@@ -362,9 +364,9 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
 export interface ButlerPorts {
   readonly memory: ButlerMemory;
   /** Green through the checklist path as JUDGE-BUTLER (setItemIfSnapshot · attribution). Throws on refusal. */
-  sign(cell: string, evidence: string, expected: { title: string; status: string; evidence: string; doneCriterion?: string; contract?: CellIn['contract'] }, attribution: { decidedBy: string; doneBy?: string; supervisedBy: string }): void;
+  sign(cell: string, evidence: string, expected: { title: string; status: string; evidence: string; doneCriterion?: string; contract?: CellIn['contract']; doneProof?: JudgeEvidenceCell['doneProof'] }, attribution: { decidedBy: string; doneBy?: string; supervisedBy: string }): void;
   /** Re-read one cell (verify node · and the fresh read right before signing). */
-  readCell(cell: string): CellIn | null;
+  readCell(cell: string): JudgeEvidenceCell | null;
   /** AUTHOR-RESOLVE test seam — the writer rules (absent = the land-steward pack · kit/writer-seat/live). */
   readonly writerRules?: WriterRules;
   /** CELL-WRITER-LEASE-LEDGER — active nexus lease seat for a cell, checked before checklist/owner fallback. */
@@ -919,13 +921,14 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     const semanticEvidence = ` · ${decision.semantic}${sim.need === 'met' ? ` · ${sim.note}` : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
     const current = ports.readCell(cellId);
     if (!current || current.status !== fresh.status || current.title !== fresh.title || current.evidence !== fresh.evidence || current.doneCriterion !== fresh.doneCriterion || !isDeepStrictEqual(current.contract, fresh.contract) ||
+      !isDeepStrictEqual(current.doneProof, fresh.doneProof) ||
         JSON.stringify([...ports.freshFacts(current, facts).entries()]) !== JSON.stringify([...facts.entries()])) return refuse('판단 중 칸 또는 PR 근거 변경', true);
     const doneBy = fresh.owner ? fresh.owner.split('/')[0]! : doneByHint;
-    const expected = { title: fresh.title ?? '', status: fresh.status, evidence: fresh.evidence ?? '', doneCriterion: fresh.doneCriterion, contract: fresh.contract };
+    const expected = { title: fresh.title ?? '', status: fresh.status, evidence: fresh.evidence ?? '', doneCriterion: fresh.doneCriterion, contract: fresh.contract, doneProof: fresh.doneProof };
     const line = `🟢 판정 집사 서명 ${now.toISOString().slice(0, 16)}Z — ${v.why}${semanticEvidence} · decidedBy judge-butler · supervisedBy ${BUTLER_SUPERVISOR}`;
     // NO-AUTO-PAPER-CELLS: no E4 line yet → ONE «E4 대기» line on this same cell (the butler attaches E4 later · no «-E4» cell)
     const wait = !isE4Cell(cellId) && !simEvidenceLine(fresh) && !hasE4Wait(fresh)
-      ? e4WaitLine(e4Tried ? 'E4 실행 실패' : evidenceCommandOf({ title: fresh.title ?? '', ...(fresh.doneCriterion ? { doneCriterion: fresh.doneCriterion } : {}) }) ? 'E4 아직 안 돌림' : 'E4 증거 명령 없음(제목·완료 조건)') : null;
+      ? e4WaitLine(e4Tried ? 'E4 실행 실패' : evidenceCommandOf(fresh) ? 'E4 아직 안 돌림' : 'E4 증거 명령 없음(제목·완료 조건)') : null;
     const signed = `${expected.evidence ? `${expected.evidence}\n` : ''}${line}${wait ? `\n${wait}` : ''}`;
     try { ports.sign(cellId, signed, expected, { decidedBy: BUTLER_SEAT, ...(doneBy ? { doneBy } : {}), supervisedBy: BUTLER_SUPERVISOR }); }
     catch (e) { const why = e instanceof Error ? e.message : String(e); r.signRefused.push({ cell: cellId, why }); appendRefusalCase('sign-refused', cellId, why, toExtra(writerOfCell(cellId, fresh, facts))); return false; }
@@ -1216,9 +1219,12 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       if (!cell || !evidenceCommandOf(cell)) {
         capsuleEvidence.blocked++;
         const owner = cell?.owner?.split('/')[0]?.trim().toUpperCase();
-        const why = `Evidence command missing for ${row.cell}. Add a supported command to the cell title or done-when before capsule dispatch.`;
+        // JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: name what was passed over (doneProof · title · done-when) and why
+        const passed = cell ? evidenceFallbackNote(evidenceCommandResolution(cell)) : null;
+        const why = `Evidence command missing for ${row.cell}. Add a supported command to the cell title or done-when before capsule dispatch.${passed ? ` (${passed})` : ''}`;
         for (const to of new Set(['BRD', ...(owner ? [owner] : [])])) {
-          const key = `evidence-command-missing:${view.version ?? '?'}:${row.cell}:${to}`;
+          // a request that now names the refusals is a new event for a cell that already got the bare one
+          const key = `evidence-command-missing:${view.version ?? '?'}:${row.cell}:${to}${passed ? `:${createHash('sha256').update(passed).digest('hex').slice(0, 12)}` : ''}`;
           if (state.sent[key]) continue;
           try {
             const id = ports.post(key, to, why, 'request');

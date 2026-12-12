@@ -14,14 +14,36 @@ import { HQ_STANDBY_DETECTOR, HQ_STANDBY_INCIDENT_KEY, type HqDrillIo, type HqIn
 export const hqStandbyHome = (stateRoot: string): string => join(stateRoot, 'hq-standby');
 export const hqReadyPath = (stateRoot: string): string => join(hqStandbyHome(stateRoot), 'ready.json');
 
-/** The standby peer: HQ_BACKUP_PEER (the shell's variable) · else user config hq.standby · null = none declared. */
-export function liveStandbyPeer(): string | null {
-  const env = process.env.HQ_BACKUP_PEER?.trim();
+/** Pure (HQ-STANDBY-MIRROR-STALE): the first non-empty of HQ_BACKUP_PEER · user config hq.standby · the federation.yaml
+ *  declaration (hq.standby in graphs/policies/hq-standby.yaml standby_order). 12-04 → 12-12 the user config had no hq.standby,
+ *  so the readiness graph probed no peer (peer null · lag «?») while the shell `ready` (peer literal) saw 11817 min — the
+ *  board row said «?» for eight days. The declaration is the one source (src/hq/declaration.ts); the first two stay overrides. */
+export function pickStandbyPeer(env: string | undefined, userConfig: string | undefined, declared: string | null): string | null {
+  for (const v of [env, userConfig, declared ?? undefined]) { const t = v?.trim(); if (t) return t; }
+  return null;
+}
+
+/** Where liveStandbyPeer reads from — the defaults are the live sources; tests pass an isolated config dir / env / user config. */
+export interface StandbyPeerSources {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly configDir?: string;
+  readonly userConfigStandby?: () => string | undefined;
+}
+
+/** The standby peer: HQ_BACKUP_PEER (the shell's variable) · else user config hq.standby · else federation.yaml hq.standby.
+ *  Lazy — an override short-circuits before the next source is loaded. */
+export function liveStandbyPeer(src: StandbyPeerSources = {}): string | null {
+  const env = pickStandbyPeer((src.env ?? process.env).HQ_BACKUP_PEER, undefined, null);
   if (env) return env;
+  let userConfig: string | undefined;
   try {
-    const { getUserConfig } = require('../user-config/reader.js') as typeof import('../user-config/reader.js');
-    const s = getUserConfig().hq?.standby?.trim();
-    return s || null;
+    userConfig = src.userConfigStandby ? src.userConfigStandby() : (require('../user-config/reader.js') as typeof import('../user-config/reader.js')).getUserConfig().hq?.standby;
+  } catch { userConfig = undefined; }
+  const cfg = pickStandbyPeer(undefined, userConfig, null);
+  if (cfg) return cfg;
+  try {
+    const { declaredStandby } = require('./declaration.js') as typeof import('./declaration.js');
+    return pickStandbyPeer(undefined, undefined, declaredStandby(src.configDir));
   } catch { return null; }
 }
 
@@ -76,8 +98,10 @@ export function kitIncidentPorts(io: import('../kit/incident/index.js').Incident
 export interface LiveHqPaths { readonly stateRoot: string; readonly ledgerDir: string }
 
 /** The live readiness io. `dryRun` (stage shadow) judges and writes ready.json only — no mail · no ledger row · no incident. */
-export function liveReadinessIo(paths: LiveHqPaths, policy: HqReadinessPolicy, now: Date, o: { dryRun?: boolean; peer?: string | null } = {}): HqReadinessIo {
-  const peer = o.peer === undefined ? liveStandbyPeer() : o.peer;
+export function liveReadinessIo(paths: LiveHqPaths, policy: HqReadinessPolicy, now: Date,
+  o: { dryRun?: boolean; peer?: string | null; peerSources?: StandbyPeerSources; ssh?: typeof ssh } = {}): HqReadinessIo {
+  const peer = o.peer === undefined ? liveStandbyPeer(o.peerSources) : o.peer;
+  const remote = o.ssh ?? ssh;
   const statePath = join(hqStandbyHome(paths.stateRoot), 'state.json');
   const ledger = join(paths.ledgerDir, 'LEDGER.tsv');
   const from = policy.incidentOwner;
@@ -93,13 +117,13 @@ export function liveReadinessIo(paths: LiveHqPaths, policy: HqReadinessPolicy, n
     peer,
     probeMirrorAppliedSec() {
       if (!peer) return null;
-      const r = ssh(peer, 'cat ~/.elanous-hqstate-mirror/.mirror-applied 2>/dev/null', { timeoutMs: 30_000 });
+      const r = remote(peer, 'cat ~/.elanous-hqstate-mirror/.mirror-applied 2>/dev/null', { timeoutMs: 30_000 });
       const n = Number((r.stdout.trim().split(/\s+/u)[0] ?? ''));
       return r.status === 0 && Number.isFinite(n) && n > 0 ? n : null;
     },
     probeRemote() {
       if (!peer) return null;
-      const r = ssh(peer, REMOTE_PROBE, { timeoutMs: 60_000 });
+      const r = remote(peer, REMOTE_PROBE, { timeoutMs: 60_000 });
       const line = r.stdout.trim().split('\n').filter(l => l.includes('|')).pop() ?? '';
       return r.status === 0 && line ? line : null;
     },

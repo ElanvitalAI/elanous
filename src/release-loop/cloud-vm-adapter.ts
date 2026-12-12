@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 
-export type CloudVmHost = 'aws1' | 'aws2' | 'aws3' | 'gcp2';
+export type CloudVmHost = string;
+
+export function isCloudVmHost(host: unknown): host is CloudVmHost {
+  return typeof host === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(host) && host !== 'all';
+}
 export type CloudVmState = 'running' | 'stopped' | 'transitioning' | 'unknown';
 
 export interface CloudVmStatus {
@@ -33,7 +37,7 @@ export function createCommandCloudVmAdapter(command: string, runner: CloudVmComm
   context: { readonly reason: string; readonly source: string } = { reason: 'scheduled release rehearsal lifecycle', source: 'release.rehearsal' }): CloudVmAdapter {
   if (!command.trim()) throw new Error('release.rehearsal.cloudVmCommand must name an executable');
   const validateHost = (host: CloudVmHost): void => {
-    if (!/^[a-z][a-z0-9-]{0,31}$/.test(host) || (host as string) === 'all') throw new Error(`cloud-vm host alias is invalid: ${host}`);
+    if (!isCloudVmHost(host)) throw new Error(`cloud-vm host alias is invalid: ${host}`);
   };
   const invoke = async (action: 'start' | 'stop' | 'status', host: CloudVmHost): Promise<CloudVmCommandResult> => {
     validateHost(host);

@@ -7,7 +7,7 @@ import { runSimWorlds } from '../kernel.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
 const PACK_ROOT = join(REPO, 'src/ux-sim/worlds');
-const SHARD_YAML = join(PACK_ROOT, 'packs/desktop/design-model-core-plugin.yaml');
+const SHARD_YAML = join(PACK_ROOT, 'packs/desktop/design-model-core.yaml');
 const SHARD_EXPECT = join(PACK_ROOT, 'expect/desktop/design-model-core-plugin.json');
 const tempDirs: string[] = [];
 

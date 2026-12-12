@@ -13,3 +13,50 @@ mail_due_min: 60          # Source: elan-ledger rx.freeze_due_min (one decision 
 # the backlog drains this many a tick (an ack is one row write). Source: one day = the oldest a sender still waits on an organ answer.
 mail_max_age_min: 1440
 mail_stale_ack_per_tick: 50
+# TC-ELAN-ACTS-ON-MAIL (OP 12-12 15:1x · TC super Elan «행동 0 · 멈춤 의심» · 미답 58 · wake-seen 22 failed). Live read of
+# <state>/elan/organs/tc/prescriptions.jsonl: today 1,486 rows — every intake row had actor = the organ itself and a door («next tick
+# judgement») no code runs, so each climbed TC → OP → DIRECTOR (648 DIRECTOR rows · Claude OP never reads this ledger) · 401 came
+# from TC's own receipts (a receipt to itself is a new mail → a new row → a new receipt) · TC ↔ GATE-DESK / MK / UX traded receipts
+# («기관 접수» ⇄ «PR 번호와 head SHA 필요») without end · the organ ack wrote no «seen» receipt, so every wake to TC read as unseen.
+# A: an intake routes a mail once to an owner that has a door, and the organ runs that door in the same tick:
+mail_route:
+  # answers and notices are read, never prescribed: ack ⊕ «seen» receipt · no row · no receipt reply (a receipt answers a request,
+  # never an answer — this alone ends the receipt ping-pong). A mail from the organ's own address is always this kind.
+  ack_only_kinds: [reply, info, bulletin, report, status, receipt, digest]
+  # an organ receipt is an answer whatever kind it came as (UX ↔ MK traded 540 receipts each in 24 h as new mail)
+  ack_only_body: '^\[[A-Z][A-Z0-9_-]* 기관 접수\]'
+  # addresses with no body that reads an organ ledger — a row naming one is refused when written · a legacy chain skips it
+  no_reader_actors: [DIRECTOR, CLAUDE-OP]
+  # a peer that answers a receipt with a new request still gets at most this many receipts in the window (then silence · the row stays)
+  receipt_per_peer: { max: 2, window_min: 60 }
+  # a door that failed (cell door refused · COS post error) keeps the mail unread: this many reads in all, then the mail is acked
+  # and the row stays open with «행동 없음: 이유» for its owner. Source: 3 ticks = 30 min = half the mail_due_min window.
+  door_retry_max: 3
+  # kind → door (first match · '*' = every other kind · an absent kind = request). Each door is run by the organ in the intake tick:
+  #   fleet-goal = the cell door (`eln release checklist add` · a yellow code cell on the working board) → the fleet conductor
+  #                (graphs/policies/fleet-conductor.yaml · DSP) writes the goal through the authoring door · the row's actor = DSP
+  #   cos-card   = one forward to COS (kind question · refs msg:<id>) — a person's judgement goes through COS's card door
+  routes:
+    - { kinds: [question, decision], door: cos-card, actor: COS }
+    - { kinds: ['*'], door: fleet-goal, actor: DSP }
+  # the fleet-goal cell (the cell door's argv · {organ} {mail} filled) — owner = the organ's seat · P1 = inside the fleet's priorities
+  goal_cell:
+    id: '{ORGAN}-MAIL-{mail}'
+    argv: [eln, release, checklist, add]
+    priority: P1
+    kind: code
+    # principles-lint refuses a code cell without a goal contract (core-edge-proof) or a done proof (done-proof-required): the
+    # contract comes from the cell door (`eln work cell new` · one claim = the mail's ask · a planned scene the goal's PR writes)
+    contract_argv: [eln, work, cell, new]
+    world: supervisors
+    proof_universe: sim
+    # the argv after the CLI name, as cell-door.yaml e4 keeps it (`sim run` is a lazily dispatched group the cli-argv-contract
+    # ratchet cannot walk) — the door prefixes proof_cli
+    proof_cli: eln
+    proof_command: 'sim run {world}/{cell} --cell {cell}'
+    timeout_sec: 60
+  # an organ row climbs its own address → OP and stops (escalated): DIRECTOR (Claude OP) is not a reader of the organ ledgers.
+  succession_tail: [OP]
+# A task slot the organ split with no body bound (the coordinator body passes no assignment door) is closed at once with one COS card
+# — before: «running» with nobody in it until the 1440 m wall, then a «kill» move every tick (332 rows · 2 slots × 166 ticks).
+slot_unbound_card_to: COS

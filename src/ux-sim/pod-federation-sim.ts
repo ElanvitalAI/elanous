@@ -1,3 +1,5 @@
+import { dirname, join } from 'node:path';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import { PodPoolScheduler, type MemberOccupancy, type PodPoolMember } from '../task-orchestrator/surfaces/pod-pool.js';
 import { createFakeFleetDevice } from './fake-fleet.js';
 import { createFakeCloudVm } from './fake-cloud-vm.js';
@@ -70,8 +72,17 @@ export function createPodFederationSim() {
 
   async function reconcileAutomaticBurst(input: CloudBurstAutoInput, ledger: ResourceLedger) {
     const host = input.host;
+    const ledgerPath = join(dirname(ledger.path), 'sim-world.jsonl');
+    if (!cloudStarted) {
+      recordWorldEvents([{
+        event: 'world-actor', at: new Date(input.now).toISOString(), by: 'sim-guardian',
+        actor: { id: `vm:${host}`, kind: 'vm', mode: 'owner', registered: true, host,
+          meta: { roles: ['burst'], health: 'healthy', paid: true, paidApproved: true } },
+      }], ledgerPath);
+    }
     return reconcileCloudBurstAuto(input, {
       ledger,
+      worldFacts: { ledgerPath, policyFile: join(dirname(ledger.path), 'sim-facts.json') },
       cloudVm: {
         async start(requestedHost) {
           if (requestedHost !== host) throw new Error('sim cloud host changed');

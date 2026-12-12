@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK": {
+      "expect": "green",
+      "reason": "JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: cell-new doneProof allow-listed · --brain live doneProof falls back to done-when with a reason on the E4 line · nothing allowed → nothing runs.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

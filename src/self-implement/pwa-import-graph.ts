@@ -79,6 +79,53 @@ export function pwaReachableSrcFiles(cwd: string, { readFile = (path) => readFil
   return reached;
 }
 
+/** Value imports in the PWA bundle, including reachable test devices and src dependencies. */
+export function pwaValueSpecifiers(file: string, content: string): string[] {
+  const source = tsApi.createSourceFile(file, content, tsApi.ScriptTarget.Latest, true,
+    file.endsWith('.tsx') ? tsApi.ScriptKind.TSX : tsApi.ScriptKind.TS);
+  const result: string[] = [];
+  const visit = (node: TS.Node): void => {
+    let value: TS.Expression | undefined;
+    if (tsApi.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      if (!clause?.isTypeOnly && !(clause && !clause.name && clause.namedBindings && tsApi.isNamedImports(clause.namedBindings)
+        && clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every((item) => item.isTypeOnly))) value = node.moduleSpecifier;
+    } else if (tsApi.isExportDeclaration(node)) {
+      if (!node.isTypeOnly && !(node.exportClause && tsApi.isNamedExports(node.exportClause)
+        && node.exportClause.elements.length > 0 && node.exportClause.elements.every((item) => item.isTypeOnly))) value = node.moduleSpecifier;
+    } else if (tsApi.isCallExpression(node) && node.expression.kind === tsApi.SyntaxKind.ImportKeyword) value = node.arguments[0];
+    if (value && (tsApi.isStringLiteral(value) || tsApi.isNoSubstitutionTemplateLiteral(value))
+      && (value.text.startsWith('./') || value.text.startsWith('../') || value.text.startsWith('@/'))) result.push(value.text);
+    tsApi.forEachChild(node, visit);
+  };
+  visit(source);
+  return result;
+}
+
+export function bundledPwaSrcImports(cwd: string): { file: string; specifier: string }[] {
+  const root = resolve(cwd);
+  const available = new Set(sourceFiles(root));
+  const queue = [...available].filter((file) => /^apps\/pwa\/src\/.*\.tsx?$/.test(file)
+    && !/\.(?:test|spec)\.tsx?$/.test(file) && !file.startsWith('apps/pwa/src/test-devices/'));
+  const visited = new Set<string>();
+  const found: { file: string; specifier: string }[] = [];
+  while (queue.length) {
+    const file = queue.pop()!;
+    if (visited.has(file)) continue;
+    visited.add(file);
+    for (const specifier of pwaValueSpecifiers(file, readFileSync(join(root, file), 'utf8'))) {
+      if (file.startsWith('src/')) found.push({ file, specifier });
+      const target = specifier.startsWith('@/') && file.startsWith('apps/pwa/')
+        ? resolve(root, 'apps/pwa/src', specifier.slice(2)) : resolve(root, dirname(file), specifier);
+      const base = relative(root, target).split(sep).join('/').replace(/\.js$/, '');
+      if (!base.startsWith('src/') && !base.startsWith('apps/pwa/src/')) continue;
+      const resolved = [base, ...importCandidates(base)].find((candidate) => available.has(candidate));
+      if (resolved && !visited.has(resolved)) queue.push(resolved);
+    }
+  }
+  return found;
+}
+
 export type AffectedRoots = { roots: Set<string>; typeImporters?: Set<string>; receiptScope?: true; failure?: undefined } | { roots?: undefined; failure: string };
 
 function astImportSpecifiers(source: TS.SourceFile): { imports: string[]; ignoredDynamic: number; failure?: string } {

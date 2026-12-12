@@ -48,6 +48,15 @@ test('only a pane of the popup workspace is attached; size = the inner box; resi
   expect(h.attached[0]!.detached).toBe(true);
 });
 
+test('a layer cannot attach or reuse a pane from an ordinary workspace', async () => {
+  const h = harness([{ pane: 'pother1', workspace: 'main', state: 'idle' }]);
+  h.pt.sync(layer('pother1'), { w: 50, h: 12 });
+  expect(h.attached).toHaveLength(0);
+  h.pt.materialize(layer());
+  await Bun.sleep(1);
+  expect(h.acts).toEqual([{ action: 'update', id: 'ov1', props: { pane: 'pnew1' } }]);
+});
+
 test('frames draw inside the frame cell-exact (wide glyphs clipped); the cursor is box-relative; the shell ending closes the popup', () => {
   const h = harness([{ pane: 'ppop1', workspace: 'els-popup', state: 'idle' }]);
   h.pt.sync(layer('ppop1'), { w: 20, h: 6 });

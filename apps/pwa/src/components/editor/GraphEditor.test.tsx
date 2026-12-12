@@ -33,9 +33,15 @@ describe('editor sharing boundary', () => {
     const client = { createRunGraph, putRunGraphYaml } as unknown as CanvasSaveClient;
     const yaml = 'graph_id: mine\n';
     expect(await saveCanvasGraph(client, 'mine', yaml, 'create')).toEqual({ ok: true, id: 'mine', created: true, version: 3 });
-    expect(createRunGraph).toHaveBeenCalledWith('mine', yaml, undefined);
+    expect(createRunGraph).toHaveBeenCalledWith('mine', yaml, undefined, undefined);
     expect(await saveCanvasGraph(client, 'mine', yaml, 'update')).toEqual({ ok: true, id: 'mine', created: false, version: 4 });
-    expect(putRunGraphYaml).toHaveBeenCalledWith('mine', yaml, undefined);
+    expect(putRunGraphYaml).toHaveBeenCalledWith('mine', yaml, undefined, undefined);
+    // CANVAS-LAYOUT-FILE — the canvas coordinates travel as the sidecar text on both save paths.
+    const layout = 'apiVersion: elanous.dev/graph-layout/v1\nnodes:\n  a: { x: 1, y: 2 }\n';
+    await saveCanvasGraph(client, 'mine', yaml, 'update', undefined, layout);
+    expect(putRunGraphYaml).toHaveBeenLastCalledWith('mine', yaml, undefined, layout);
+    await saveCanvasGraph(client, 'mine', yaml, 'create', undefined, layout);
+    expect(createRunGraph).toHaveBeenLastCalledWith('mine', yaml, undefined, layout);
     createRunGraph.mockImplementationOnce(async () => { throw new NexusApiError(409, '/v1/graphs', { error: 'conflict' }); });
     expect(await saveCanvasGraph(client, 'mine', yaml, 'create')).toEqual({ ok: false, issues: [{ source: 'server', message: '«mine» 는 이미 있는 그래프 id 입니다 — 다른 id 를 쓰세요' }] });
   });

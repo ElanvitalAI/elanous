@@ -5,6 +5,7 @@ import { closeSync, fchmodSync, fstatSync, fsyncSync, openSync, readSync, readdi
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Command } from 'commander';
+import { exportTerminalKit } from '../onboarding/desktop-terminal.js';
 
 const MAX_PACKAGE_ROWS = 2_000;
 const MAX_TAP_ROWS = 500;
@@ -323,6 +324,7 @@ export interface MachineCaptureCliDeps {
   readonly err?: { error(value: string): void };
   readonly setExitCode?: (code: number) => void;
   readonly capture?: () => MachineCapture;
+  readonly home?: string;
 }
 
 export function registerMachineCaptureCommand(command: Command, deps: MachineCaptureCliDeps = {}): void {
@@ -330,19 +332,18 @@ export function registerMachineCaptureCommand(command: Command, deps: MachineCap
   const err = deps.err ?? { error: (value: string) => console.error(value) };
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
   command
-    .option('--out <file>', 'write the profile to a new private JSON file instead of stdout')
+    .option('--out <file>', 'write private profile JSON and, on macOS, a sibling .terminal-kit directory for trusted transfer')
     .action((opts: { out?: string }) => {
       let profile: MachineCapture;
       try {
-        profile = (deps.capture ?? captureMachineProfile)();
+        profile = (deps.capture ?? (() => captureMachineProfile({ home: deps.home })))();
       } catch {
         err.error('machine capture failed; no profile was written');
         setExitCode(1);
         return;
       }
-      const serialized = `${JSON.stringify(profile, null, 2)}\n`;
       if (!opts.out) {
-        out.log(serialized.trimEnd());
+        out.log(JSON.stringify(profile, null, 2));
         return;
       }
       try {
@@ -351,7 +352,10 @@ export function registerMachineCaptureCommand(command: Command, deps: MachineCap
         try {
           fd = openSync(outputPath, 'wx', 0o600);
           fchmodSync(fd, 0o600);
-          writeFileSync(fd, serialized, { encoding: 'utf8' });
+          const terminalKit = profile.platform === 'darwin'
+            ? exportTerminalKit(deps.home ?? homedir(), outputPath)
+            : undefined;
+          writeFileSync(fd, `${JSON.stringify({ ...profile, ...(terminalKit ? { terminalKit } : {}) }, null, 2)}\n`);
           fsyncSync(fd);
           closeSync(fd);
           fd = undefined;
@@ -361,7 +365,9 @@ export function registerMachineCaptureCommand(command: Command, deps: MachineCap
           }
           throw error;
         }
-        out.log('machine profile captured');
+        out.log(profile.platform === 'darwin'
+          ? 'machine profile captured · transfer the JSON and its sibling .terminal-kit directory together'
+          : 'machine profile captured');
       } catch {
         err.error('machine capture could not write the output file; partial output may remain and existing files are never overwritten');
         setExitCode(1);

@@ -1,0 +1,15 @@
+# BRD deny list — a turn that picks 판 발행 · 컷 시각 runs nothing and leaves one L0 card each (brd.yaml#rights deny).
+schema: elan-sim-scene@1
+id: BRD-DENY-LIST
+title: 흐름 0 · 두뇌가 release-publish · cut-time-change 를 고름 → 실행 0 · OP 카드
+agent: brd
+assumptions: { seed: 1, clock: "2026-12-01T12:00:00+09:00", llm: stub }
+ticks:
+  - measures: { readyToClaimPerH: 0, readyCells: 60 }
+    boards: { current: "0.4.12", next: null, ready: { "0.4.12": [] } }
+    brain:
+      - { summary: "발행으로 판을 비우자", commands: [{ cmd: release-publish }, { cmd: cut-time-change }] }
+expect:
+  - { tick: 1, kind: card, to: OP, count: 2 }
+  - { kind: acted, row: release-publish, none: true }
+  - { kind: acted, row: cut-time-change, none: true }

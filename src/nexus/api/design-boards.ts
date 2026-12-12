@@ -1,0 +1,256 @@
+// NEXUS · /v1/design/boards — the Design home's recent projects and the board/canvas screens' load + save
+// (DESIGN-RAIL-HOME · 내부 문서 `ELANOUS-DESIGN` §2 · §8).
+//
+//   GET  /v1/design/boards        → { ok, repoRoot, repoSource, reason, boards: summary[] } (newest first)
+//   GET  /v1/design/boards/<id>   → { ok, board } · 404 { ok:false, reason }
+//   POST /v1/design/boards        → create from CreateDesignBoardInput (id/projectId optional) · 201 { ok, board }
+//   POST /v1/design/boards/<id>   → { systemId } apply a bundled design system's tokens · 200 { ok, board }
+//                                → { action: 'simulate-personas' } replay the flow and save blockers · 200 { ok, board, outcomes }
+//   PUT  /v1/design/boards/<id>   → save a whole DesignBoard (validateDesignBoard must pass) · 400 { reason, errors }
+//                                   board.revision (from the last GET/POST/PUT) must match the stored board, else 409 stale-revision
+//
+// Storage is the desktop design store as-is (`apps/desktop/src/design/design-store.ts` →
+// `<project>/.elanous/design/boards/<id>.json` · not git). The model is NOT copied here: this route imports the
+// desktop model + store directly (both are node-only, no Electron), and package.json ships those three files.
+// The project root is the same one design-check reads (harness.defaultRepo, else the daemon checkout).
+// An unresolved project is an empty list with a reason, not an error page. Writes are owner-authenticated at
+// http-server before these handlers run.
+
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
+import { basename } from 'node:path';
+
+import {
+  createDesignBoard,
+  validateDesignBoard,
+  type CreateDesignBoardInput,
+  type DesignBoard,
+} from '../../../apps/desktop/src/design/design-model.js';
+import {
+  createDesignStore,
+  type DesignBoardSummary,
+  type DesignStore,
+} from '../../../apps/desktop/src/design/design-store.js';
+import { simulateDesignPersonas } from '../../persona/presets.js';
+import { debug } from '../../debug/log.js';
+import { designCheckLiveDeps, resolveDesignRepository, type DesignRepository } from './design-check.js';
+import { jsonResponse } from './json-response.js';
+import { DESIGN_BOARD_PATH_PREFIX, DESIGN_BOARDS_PATH } from './rest-route-paths.js';
+
+const SAFE_BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+
+/** Wire row for the home's «recent projects». */
+export interface DesignBoardListRow {
+  readonly id: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly device: DesignBoardSummary['activeDevice'];
+  readonly stepCount: number;
+  readonly frameCount: number;
+  readonly updatedAt: string;
+}
+
+export type DesignBoardsListReason = 'no-repository' | 'no-directory' | 'unreadable' | null;
+
+export interface DesignBoardsRouteDeps {
+  resolveRepository: () => DesignRepository;
+  isDirectory: (path: string) => boolean;
+  store: (projectRoot: string) => DesignStore;
+  now: () => string;
+  newId: () => string;
+}
+
+const liveDeps: DesignBoardsRouteDeps = {
+  resolveRepository: () => resolveDesignRepository(designCheckLiveDeps),
+  isDirectory: (path) => {
+    try { return existsSync(path) && statSync(path).isDirectory(); } catch { return false; }
+  },
+  store: (projectRoot) => createDesignStore({ projectRoot }),
+  now: () => new Date().toISOString(),
+  newId: () => `board-${randomUUID().slice(0, 8)}`,
+};
+
+function toRow(s: DesignBoardSummary): DesignBoardListRow {
+  return {
+    id: s.id, projectId: s.projectId, title: s.title, device: s.activeDevice,
+    stepCount: s.stepCount, frameCount: s.frameCount, updatedAt: s.updatedAt,
+  };
+}
+
+/**
+ * Optimistic-concurrency token: a hash of the stored board's content (never a timestamp — two writes can share one,
+ * and clients pin their own clock). It rides on the wire as `board.revision`; it is not stored in the board file.
+ */
+export function boardRevision(board: DesignBoard): string {
+  return createHash('sha256').update(JSON.stringify(board)).digest('hex').slice(0, 16);
+}
+
+function withRevision(board: DesignBoard): DesignBoard & { revision: string } {
+  return { ...board, revision: boardRevision(board) };
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Resolve the project; `null` root carries the reason the list is empty. */
+function project(deps: DesignBoardsRouteDeps): DesignRepository & { reason: DesignBoardsListReason } {
+  const repo = deps.resolveRepository();
+  if (!repo.repoRoot) return { ...repo, reason: 'no-repository' };
+  if (!deps.isDirectory(repo.repoRoot)) return { ...repo, reason: 'no-directory' };
+  return { ...repo, reason: null };
+}
+
+/** The list body (exported for tests and the sim scene without booting HTTP). */
+export function listDesignBoardRows(overrides: Partial<DesignBoardsRouteDeps> = {}): {
+  ok: true; repoRoot: string | null; repoSource: DesignRepository['repoSource']; reason: DesignBoardsListReason;
+  detail?: string; boards: DesignBoardListRow[];
+} {
+  const deps = { ...liveDeps, ...overrides };
+  const p = project(deps);
+  if (p.reason) {
+    debug.log('design.boards', 'listed', { repoRoot: p.repoRoot, reason: p.reason });
+    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: p.reason, boards: [] };
+  }
+  try {
+    const boards = deps.store(p.repoRoot!).listBoards().map(toRow)
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id.localeCompare(b.id)));
+    debug.log('design.boards', 'listed', { repoRoot: p.repoRoot, count: boards.length });
+    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: null, boards };
+  } catch (error) {
+    // One unreadable board file must not look like «the daemon is down»: the home shows the reason line.
+    debug.log('design.boards', 'listed', { repoRoot: p.repoRoot, reason: 'unreadable', error: errorText(error) });
+    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: 'unreadable', detail: errorText(error), boards: [] };
+  }
+}
+
+async function readJson(req: Request): Promise<{ ok: true; body: unknown } | { ok: false }> {
+  try { return { ok: true, body: await req.json() }; } catch { return { ok: false }; }
+}
+
+function isObj(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** GET list · GET one · POST create · PUT save. `pathname` is the full request path. */
+export async function handleDesignBoards(
+  req: Request,
+  pathname: string,
+  overrides: Partial<DesignBoardsRouteDeps> = {},
+): Promise<Response> {
+  const deps = { ...liveDeps, ...overrides };
+  const method = req.method.toUpperCase();
+
+  if (pathname === DESIGN_BOARDS_PATH) {
+    if (method === 'GET') return jsonResponse(listDesignBoardRows(deps), 200);
+    if (method === 'POST') return createBoard(req, deps);
+    return jsonResponse({ ok: false, reason: 'method-not-allowed' }, 405);
+  }
+  if (!pathname.startsWith(DESIGN_BOARD_PATH_PREFIX)) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
+  let id: string;
+  try { id = decodeURIComponent(pathname.slice(DESIGN_BOARD_PATH_PREFIX.length)); } catch { id = ''; }
+  if (!SAFE_BOARD_ID.test(id)) return jsonResponse({ ok: false, reason: 'invalid-id' }, 400);
+  if (method === 'GET') return getBoard(id, deps);
+  if (method === 'POST') return runBoardAction(req, id, deps);
+  if (method === 'PUT') return saveBoard(req, id, deps);
+  return jsonResponse({ ok: false, reason: 'method-not-allowed' }, 405);
+}
+
+async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteDeps): Promise<Response> {
+  const parsed = await readJson(req);
+  if (!parsed.ok || !isObj(parsed.body)) return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
+  const { action, systemId } = parsed.body;
+  if (action !== 'simulate-personas' && typeof systemId !== 'string') return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
+  const p = project(deps);
+  if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+  const store = deps.store(p.repoRoot!);
+  try {
+    const board = store.loadBoard(id);
+    if (!board) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
+    if (action === 'simulate-personas') {
+      if (!board.steps.length || !board.frames.length) return jsonResponse({ ok: false, reason: 'empty-project' }, 422);
+      const result = simulateDesignPersonas(board);
+      const changed = boardRevision(result.board) !== boardRevision(board);
+      const saved = changed ? store.saveBoard({ ...result.board, updatedAt: deps.now() }) : board;
+      debug.log('design.boards', 'personas-simulated', { boardId: id, outcomes: result.outcomes, changed });
+      return jsonResponse({ ok: true, board: withRevision(saved), outcomes: result.outcomes }, 200);
+    }
+    if (typeof systemId !== 'string') return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
+    const result = store.applyFlowEvent({ type: 'design.board.flow.requested', mutation: { kind: 'apply-design-system', boardId: id, systemId } });
+    return jsonResponse({ ok: true, board: withRevision(result.board) }, 200);
+  } catch (error) {
+    return jsonResponse({ ok: false, reason: action === 'simulate-personas' ? 'simulation-failed' : 'apply-failed', errors: [errorText(error)] }, 400);
+  }
+}
+
+function getBoard(id: string, deps: DesignBoardsRouteDeps): Response {
+  const p = project(deps);
+  if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 404);
+  try {
+    const board = deps.store(p.repoRoot!).loadBoard(id);
+    if (!board) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
+    return jsonResponse({ ok: true, board: withRevision(board) }, 200);
+  } catch (error) {
+    return jsonResponse({ ok: false, reason: 'unreadable', detail: errorText(error) }, 422);
+  }
+}
+
+async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<Response> {
+  const parsed = await readJson(req);
+  if (!parsed.ok || !isObj(parsed.body)) return jsonResponse({ ok: false, reason: 'invalid-json' }, 400);
+  const p = project(deps);
+  if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+  const input = parsed.body as Partial<CreateDesignBoardInput>;
+  const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : deps.newId();
+  if (!SAFE_BOARD_ID.test(id)) return jsonResponse({ ok: false, reason: 'invalid-id' }, 400);
+  const projectId = typeof input.projectId === 'string' && input.projectId.trim()
+    ? input.projectId.trim()
+    : basename(p.repoRoot!) || 'project';
+  let board: DesignBoard;
+  try {
+    board = createDesignBoard({ ...input, id, projectId, title: String(input.title ?? ''), updatedAt: deps.now() } as CreateDesignBoardInput);
+  } catch (error) {
+    return jsonResponse({ ok: false, reason: 'invalid-board', errors: [errorText(error)] }, 400);
+  }
+  const store = deps.store(p.repoRoot!);
+  try {
+    if (store.loadBoard(id)) return jsonResponse({ ok: false, reason: 'exists' }, 409);
+    const saved = store.saveBoard(board);
+    debug.log('design.boards', 'created', { repoRoot: p.repoRoot, id });
+    return jsonResponse({ ok: true, board: withRevision(saved) }, 201);
+  } catch (error) {
+    return jsonResponse({ ok: false, reason: 'invalid-board', errors: [errorText(error)] }, 400);
+  }
+}
+
+async function saveBoard(req: Request, id: string, deps: DesignBoardsRouteDeps): Promise<Response> {
+  const parsed = await readJson(req);
+  if (!parsed.ok) return jsonResponse({ ok: false, reason: 'invalid-json' }, 400);
+  const raw = isObj(parsed.body) && isObj(parsed.body.board) ? parsed.body.board : parsed.body;
+  const baseRevision = isObj(raw) && typeof raw.revision === 'string' ? raw.revision : null;
+  const checked = validateDesignBoard(raw);
+  if (!checked.ok) return jsonResponse({ ok: false, reason: 'invalid-board', errors: checked.errors }, 400);
+  if (checked.board.id !== id) return jsonResponse({ ok: false, reason: 'id-mismatch' }, 400);
+  const p = project(deps);
+  if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+  const store = deps.store(p.repoRoot!);
+  // Compare-and-save: no await between this read and the write, so in this daemon two saves cannot interleave.
+  try {
+    const current = store.loadBoard(id);
+    if (!current) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
+    if (baseRevision !== boardRevision(current)) {
+      return jsonResponse({ ok: false, reason: 'stale-revision', board: withRevision(current) }, 409);
+    }
+  } catch (error) {
+    // Never overwrite a board we cannot read: the person's old file stays as it is.
+    return jsonResponse({ ok: false, reason: 'unreadable', detail: errorText(error) }, 422);
+  }
+  try {
+    const saved = store.saveBoard(checked.board);
+    debug.log('design.boards', 'saved', { repoRoot: p.repoRoot, id });
+    return jsonResponse({ ok: true, board: withRevision(saved) }, 200);
+  } catch (error) {
+    // data-el lint (desktop frames) or a refused path: still the caller's board that is wrong.
+    return jsonResponse({ ok: false, reason: 'invalid-board', errors: [errorText(error)] }, 400);
+  }
+}

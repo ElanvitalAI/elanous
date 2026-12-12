@@ -936,6 +936,24 @@ export interface RunLandTrainOptions {
   root?: string;
   graphPath?: string;
   runGraph?: typeof import('../../graph-runner/runner.js').runGraph;
+  /**
+   * TRAIN-CAR-LEFT-FREES-FILES (12-12 03:2x KST · train.jsonl 1 h: 38 «files overlap an in-flight train» skips): called once per PR the
+   * moment its car has an outcome in this run (landed · refused · culprit · sent back · stale divert) — the run itself may go on for an
+   * hour isolating the rest (run mxj8crb2: 45423 diverted 17:05 Z · run ended 18:23 Z · 8 canvas PRs on its files skipped the whole
+   * time). The serve frees that car's files for other trains then, not at the run's end. Absent = the old run-end release.
+   */
+  onCarLeft?(pr: number): void;
+}
+
+/** A result list whose every push tells `left` which car has its outcome (TRAIN-CAR-LEFT-FREES-FILES). */
+function leaving<T extends { pr: number }>(left: (pr: number) => void, rows: T[] = []): T[] {
+  const push = rows.push.bind(rows);
+  rows.push = (...xs: T[]) => {
+    const n = push(...xs);
+    for (const x of xs) { try { left(x.pr); } catch { /* a release hook never fails the run */ } }
+    return n;
+  };
+  return rows;
 }
 
 export const emptyTrainResult = (): TrainRunResult => ({ status: 'unstarted', path: [], runId: undefined, landed: [], refused: [], culprits: [], sentBack: [], deferred: [], trains: [],
@@ -944,6 +962,11 @@ export const emptyTrainResult = (): TrainRunResult => ({ status: 'unstarted', pa
 /** Run graphs/land/train.yaml once over `queue` (queue order = landing order). */
 export async function runLandTrain(queue: readonly Car[], ports: TrainPorts, policy: LandTrainPolicy, opts: RunLandTrainOptions = {}): Promise<TrainRunResult> {
   const out = emptyTrainResult();
+  if (opts.onCarLeft) {
+    const left = opts.onCarLeft;
+    out.landed = leaving(left, out.landed); out.refused = leaving(left, out.refused); out.culprits = leaving(left, out.culprits);
+    out.sentBack = leaving(left, out.sentBack); out.staleDiverts = leaving(left, out.staleDiverts ?? []);
+  }
   const slim = ports.slimLedgerRun?.();
   const runPorts: TrainPorts = slim ? new Proxy(ports, {
     get(target, key) {

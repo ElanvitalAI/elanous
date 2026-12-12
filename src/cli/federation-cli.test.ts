@@ -27,3 +27,8 @@ test('ELS lint reports invalid registry rows even when peer membership agrees', 
     message: 'els/hosts.json differs from federation.yaml remote hosts (worker: duplicate name)',
   }]);
 });
+
+test('federation CLI entry delegates command actions to feature modules', async () => {
+  const source = await Bun.file(new URL('./federation-cli.ts', import.meta.url)).text();
+  expect(source.match(/\.action\(/g) ?? []).toHaveLength(0);
+});

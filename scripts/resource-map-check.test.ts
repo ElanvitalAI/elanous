@@ -322,6 +322,20 @@ describe('resource-map-check', () => {
     ]);
   });
 
+  test('rejects every new operating kind only in the retired project', () => {
+    const kinds = ['vm', 'disk', 'bucket', 'address', 'firewall', 'instance', 'service'];
+    const resources = kinds.flatMap((kind) => [
+      { id: `new-${kind}`, project: 'pearlplaygroud', kind },
+      { id: `existing-${kind}`, project: 'pearlplaygroud', kind, existing: true },
+      { id: `other-${kind}`, project: 'elanous-ops', kind },
+    ]);
+    expect(retiredProjectOperatingResources(resources)).toEqual(kinds.map((kind) => ({
+      id: `new-${kind}`,
+      project: 'pearlplaygroud',
+      reason: 'new operating resource in retired project pearlplaygroud',
+    })));
+  });
+
   test('runResourceMapCheckCli JSON output includes emptyFreeFallbackIds', () => {
     const root = fixture('export const fixture = true;');
     try {

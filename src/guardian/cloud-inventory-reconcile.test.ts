@@ -74,6 +74,32 @@ describe('reconcileCloudInventory', () => {
     expect(next.costReport).toBeNull();
   });
 
+  test('a census outage cannot erase a cloud-only deadline or restart its clock on recovery', async () => {
+    const facts = world();
+    const base = { schema, facts, recentlyProposed: () => false, log: () => undefined };
+    const first = await reconcileCloudInventory({ ...base, now: t0, census: async () => blind });
+    const awsBlind: CloudCensus = { instances: [], measured: ['azure', 'runpod'], unavailable: ['aws', 'gcp'] };
+    const outage = await reconcileCloudInventory({ ...base, now: t1, census: async () => awsBlind,
+      previous: { deadlines: first.deadlines, costReportAt: first.costReportAt } });
+    expect(outage.deadlines).toEqual([{ ...first.deadlines[0]!, overdue: true }]);
+    const recovered = await reconcileCloudInventory({ ...base, now: new Date('2026-12-11T01:32:00Z'), census: async () => blind,
+      previous: { deadlines: outage.deadlines, costReportAt: outage.costReportAt } });
+    expect(recovered.deadlines).toEqual([{ ...first.deadlines[0]!, overdue: true }]);
+    const resolved = await reconcileCloudInventory({ ...base, now: t1, census: async () => clean,
+      previous: { deadlines: outage.deadlines, costReportAt: outage.costReportAt } });
+    expect(resolved.deadlines).toEqual([]);
+  });
+
+  test('an open deadline keeps its original due time if policy changes', async () => {
+    const facts = world();
+    const base = { facts, recentlyProposed: () => false, log: () => undefined };
+    const first = await reconcileCloudInventory({ ...base, schema, now: t0, census: async () => blind });
+    const changed = { ...schema, reconcile: { ...schema.reconcile, inventory: { ...schema.reconcile.inventory!, cloudOnlyDeadlineMin: 120 } } };
+    const next = await reconcileCloudInventory({ ...base, schema: changed, now: t1, census: async () => blind,
+      previous: { deadlines: first.deadlines, costReportAt: first.costReportAt } });
+    expect(next.deadlines).toEqual([{ ...first.deadlines[0]!, overdue: true }]);
+  });
+
   test('the legacy reconcile alone reports no census-blind incident for the unavailable provider', async () => {
     const rep = await reconcileClouds({ schema, facts: world(), now: t0, census: async () => blind, recentlyProposed: () => false });
     expect(rep.drift.some(d => d.host === 'gcp1')).toBe(false);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOSTNAME-LITERALS-GHOST-HOSTS": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Deleted cloud hosts disappear from routing and cached capacity, cannot burst, and leave retained below-threshold behavior intact."
+    }
+  }
+}

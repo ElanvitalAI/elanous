@@ -1,0 +1,187 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runOverlay } from '../../../apps/pwa/src/components/workflows/run-overlay';
+import { parseAssumptions } from '../../ux-sim/simkit/assumptions.js';
+import { runEdgeScenarios } from './edges.js';
+import { playWeave, readPlay } from './play.js';
+
+const FIX = join(import.meta.dir, 'fixtures');
+const yaml = readFileSync(join(FIX, 'weave-play-demo.yaml'), 'utf8');
+const stored = parseAssumptions(readFileSync(join(FIX, 'weave-play-demo.play.yaml'), 'utf8'));
+const roots: string[] = [];
+const fresh = () => { const r = mkdtempSync(join(tmpdir(), 'weave-play-')); roots.push(r); return r; };
+afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
+const hash = (t: string) => createHash('sha256').update(t).digest('hex');
+
+describe('playWeave', () => {
+  test('whole Play: done · one message output · cost 0 · steps feed runOverlay', async () => {
+    const root = fresh();
+    const out = await playWeave({ yaml, root, stored });
+    if (!out.ok) throw new Error(out.error);
+    expect(out.play.status).toBe('done');
+    expect(out.play.outputs.map(o => o.kind)).toEqual(['message']);
+    expect(out.play.outputs[0]!.body).toContain('summary:');
+    expect(out.play.costUsd).toBe(0);
+    expect(out.play.llmCalls.live).toBe(0);
+    expect(out.play.llmCalls.stubbed).toBe(1);
+    const overlay = runOverlay({ runId: out.play.runId, graphVersion: null, steps: out.play.steps });
+    expect(overlay).toBeTruthy();
+    expect(out.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node)).toEqual(['fetch', 'summarize', 'worth-posting', 'notify', 'done']);
+    expect(readPlay(root, out.play.playId)?.status).toBe('done');
+    expect(existsSync(join(root, 'weave-play', out.play.playId, 'receipt.json'))).toBe(true);
+  });
+
+  test('default clock twice → same outputs hash (reproducible)', async () => {
+    const a = await playWeave({ yaml, root: fresh(), stored });
+    const b = await playWeave({ yaml, root: fresh(), stored });
+    if (!a.ok || !b.ok) throw new Error('play failed');
+    expect(JSON.stringify(a.play.outputs)).toBe(JSON.stringify(b.play.outputs));
+    expect(a.play.steps.map(s => s.ts)).toEqual(b.play.steps.map(s => s.ts));
+  });
+
+  test('partial Play from a middle node: upstream not executed', async () => {
+    const out = await playWeave({ yaml, root: fresh(), stored, from: 'worth-posting' });
+    if (!out.ok) throw new Error(out.error);
+    expect(out.play.status).toBe('done');
+    expect(out.detail.calls.filter(c => c.nodeId === 'fetch' || c.nodeId === 'make')).toEqual([]);
+    expect(out.play.steps.filter(s => s.type === 'node-enter').map(s => (s as { node: string }).node)).toEqual(['worth-posting', 'notify', 'done']);
+  });
+
+  test('partial Play from a recorded Play reuses its upstream outputs', async () => {
+    const root = fresh();
+    const first = await playWeave({ yaml, root, stored });
+    if (!first.ok) throw new Error(first.error);
+    const out = await playWeave({ yaml, root, stored, from: 'notify', recordedPlayId: first.play.playId });
+    if (!out.ok) throw new Error(out.error);
+    expect(out.play.status).toBe('done');
+    expect(out.play.outputs[0]!.body).toBe(first.play.outputs[0]!.body);
+    expect(out.detail.calls.filter(c => c.nodeId === 'fetch')).toEqual([]);
+  });
+
+  test('a recording from another graph version cannot seed a partial Play', async () => {
+    const root = fresh();
+    const first = await playWeave({ yaml, root, stored });
+    if (!first.ok) throw new Error(first.error);
+    const changed = yaml.replace('channel: team', 'channel: other');
+    const out = await playWeave({ yaml: changed, root, stored, from: 'notify', recordedPlayId: first.play.playId });
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.error).toMatch(/recording-graph-changed/);
+  });
+
+  test('breakpoint → paused · live edit → continue · intervention row · canonical untouched', async () => {
+    const root = fresh();
+    const before = hash(yaml);
+    const paused = await playWeave({ yaml, root, stored, stopBefore: 'notify' });
+    if (!paused.ok) throw new Error(paused.error);
+    expect(paused.play.status).toBe('paused');
+    expect(paused.play.pausedAt).toBe('notify');
+    expect(paused.play.outputs).toEqual([]);
+    expect(paused.play.pausedWith).toEqual({ channel: 'team', text: '$summarize.result.ref' });
+    const cont = await playWeave({ yaml, root, stored, continuePlayId: paused.play.playId, override: { node: 'notify', with: { text: 'edited by hand' }, why: 'try a shorter note' }, by: 'tester' });
+    if (!cont.ok) throw new Error(cont.error);
+    expect(cont.play.status).toBe('done');
+    expect(cont.play.playId).toBe(paused.play.playId);
+    expect(cont.play.interventions).toHaveLength(1);
+    expect(cont.play.interventions[0]!.after.text).toBe('edited by hand');
+    expect(cont.play.interventions[0]!.before.text).toBe('$summarize.result.ref');
+    expect(cont.play.outputs[0]!.body).toBe('edited by hand');
+    expect(hash(yaml)).toBe(before);
+    const ledger = readFileSync(join(root, 'weave-play', paused.play.playId, 'play.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    expect(ledger.filter(r => r.kind === 'intervention')).toHaveLength(1);
+    expect(cont.detail.calls.filter(c => c.nodeId === 'fetch')).toEqual([]);
+  });
+
+  test('an IR (harness graph.yaml) graph plays as is through the same fake boundary · breakpoint carries its input', async () => {
+    const ir = `graph_id: weave-play-ir-demo\nversion: 1\nentry_node: collect\nterminal_nodes: [done, failed]\nnodes:\n  - { node_id: collect, kind: capability, recipe: none, requires: extract.item@1, max_visits: 1 }\n  - { node_id: post, kind: capability, recipe: none, requires: notify.channel@1, max_visits: 1, input: { channel: team, text: hello } }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\n  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: collect, on: outcome, map: { ok: post, fail: failed } }\n  - { from: post, on: outcome, map: { ok: done, fail: failed } }\n`;
+    const root = fresh();
+    const out = await playWeave({ yaml: ir, root });
+    if (!out.ok) throw new Error(out.error);
+    expect(out.play.status).toBe('done');
+    expect(out.play.graphId).toBe('weave-play-ir-demo');
+    expect(out.detail.calls.filter(c => c.kind === 'capability').map(c => c.nodeId)).toEqual(['collect', 'post']);
+    const paused = await playWeave({ yaml: ir, root, stopBefore: 'post' });
+    if (!paused.ok) throw new Error(paused.error);
+    expect(paused.play.pausedWith).toEqual({ channel: 'team', text: 'hello' });
+  });
+
+  test('a recording of another graph (same node ids) cannot seed a partial Play', async () => {
+    const root = fresh();
+    const other = yaml.replace('id: weave-play-demo', 'id: weave-play-other');
+    const first = await playWeave({ yaml: other, root, stored });
+    if (!first.ok) throw new Error(first.error);
+    const out = await playWeave({ yaml, root, stored, from: 'notify', recordedPlayId: first.play.playId });
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.error).toMatch(/recorded play is for another graph\/version/);
+    expect(existsSync(join(root, 'weave-play'))).toBe(true);
+  });
+
+  test('cmd recipe nodes in a real Play: stub · failFirst · fake-clock timeout · edge table — no process', async () => {
+    const ir = `graph_id: weave-play-cmd-demo\nversion: 1\nentry_node: build\nterminal_nodes: [done, failed]\nnodes:\n  - { node_id: build, kind: gate, recipe: cmd:build, max_visits: 1 }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\n  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: build, on: outcome, map: { ok: done, fail: failed } }\n`;
+    const recipes = 'build: { command: "make all" }\n';
+    const doc = { apiVersion: 'elanous.dev/simkit-assumptions/v1' as const, graph: 'weave-play-cmd-demo', sets: [
+      { name: 'ok', stubs: { build: { result: { artifact: 'out.txt' } } } },
+      { name: 'flaky', failFirst: { build: 1 } },
+      { name: 'slow', stubs: { build: { delayMs: 10_000_000 } } },
+    ] };
+    const run = async (set: string) => {
+      const out = await playWeave({ yaml: ir, recipes, root: fresh(), stored: doc, set });
+      if (!out.ok) throw new Error(out.error);
+      return out;
+    };
+    const ok = await run('ok');
+    expect(ok.detail.lastNode).toBe('done');
+    expect(ok.detail.calls.map(c => [c.kind, c.nodeId, c.answer])).toEqual([['bash', 'build', 'stub']]);
+    expect((await run('flaky')).detail.lastNode).toBe('failed');
+    const slow = await run('slow');
+    expect(slow.detail.lastNode).toBe('failed');
+    expect(slow.detail.calls.map(c => c.answer)).toEqual(['timeout']);
+    const table = await runEdgeScenarios({ yaml: ir, recipes, root: fresh(), set: doc.sets[0]!, count: 5, seed: 2 });
+    // Every axis is in the table and each row carries its assumption into the cmd node: the three failure axes end failed
+    // (stub fail · failFirst past max_visits · fake-clock timeout); an empty trigger or a skewed clock still ends done.
+    const byAxis = Object.fromEntries(table.rows.map(r => [r.axis, r.status]));
+    expect(byAxis).toEqual({ 'node-fail': 'failed', 'node-timeout': 'failed', 'flaky-boundary': 'failed', 'empty-trigger': 'done', 'clock-skew': 'done' });
+    expect(table.passed).toBe(5);
+  });
+
+  test('IR cmd recipes missing from the sidecar answer as stubs (terminal output) — no process, Play done', async () => {
+    const ir = `graph_id: weave-play-cmd-three\nversion: 1\nentry_node: fetch\nterminal_nodes: [done, failed]\nnodes:\n  - { node_id: fetch, kind: gate, recipe: cmd:fetch-page, max_visits: 1 }\n  - { node_id: build, kind: gate, recipe: cmd:build-site, max_visits: 1 }\n  - { node_id: report, kind: gate, recipe: cmd:print-report, max_visits: 1 }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\n  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: fetch, on: outcome, map: { ok: build, fail: failed } }\n  - { from: build, on: outcome, map: { ok: report, fail: failed } }\n  - { from: report, on: outcome, map: { ok: done, fail: failed } }\n`;
+    const set = { name: 's', stubs: { report: { result: { stdout: 'pages: 3 · built ok' } } } };
+    const out = await playWeave({ yaml: ir, root: fresh(), setOverride: set });
+    if (!out.ok) throw new Error(out.error);
+    expect(out.play.status).toBe('done');
+    expect(out.detail.calls.map(c => [c.kind, c.nodeId, c.answer])).toEqual([['bash', 'fetch', 'echo'], ['bash', 'build', 'echo'], ['bash', 'report', 'stub']]);
+    expect(out.play.outputs.map(o => o.kind)).toEqual(['json', 'json', 'json', 'terminal', 'terminal', 'terminal']);
+    expect(out.play.outputs[5]!.body).toBe('pages: 3 · built ok');
+    // Warnings point at the node that names the recipe (node id ≠ recipe name here).
+    expect(out.play.outputs.filter(o => o.kind === 'json').map(o => [o.node, o.contract])).toEqual([['fetch', 'cmd:fetch-page'], ['build', 'cmd:build-site'], ['report', 'cmd:print-report']]);
+  });
+
+  test('a broken IR recipes sidecar is a structured refusal with no Play written', async () => {
+    const ir = `graph_id: weave-play-bad-recipes\nversion: 1\nentry_node: build\nterminal_nodes: [done]\nnodes:\n  - { node_id: build, kind: gate, recipe: cmd:build, max_visits: 1 }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: build, to: done }\n`;
+    const root = fresh();
+    for (const recipes of ['build: { command: [unclosed', '- just\n- a list\n']) {
+      const out = await playWeave({ yaml: ir, root, recipes });
+      expect(out).toMatchObject({ ok: false, error: 'recipes-invalid' });
+    }
+    expect(existsSync(join(root, 'weave-play'))).toBe(false);
+  });
+
+  test('assumption set switch → a different exit', async () => {
+    const ok = await playWeave({ yaml, root: fresh(), stored, set: '기본' });
+    const bad = await playWeave({ yaml, root: fresh(), stored, set: '슬랙 실패' });
+    if (!ok.ok || !bad.ok) throw new Error('play failed');
+    expect(ok.detail.lastNode).toBe('done');
+    expect(bad.detail.lastNode).toBe('failed');
+  });
+
+  test('refusals: test universe · unknown from · override without a paused Play · unknown set', async () => {
+    const root = fresh();
+    expect(await playWeave({ yaml, root, universe: 'test' })).toMatchObject({ ok: false });
+    expect(await playWeave({ yaml, root, from: 'nope' })).toMatchObject({ ok: false });
+    expect(await playWeave({ yaml, root, continuePlayId: 'play-none', override: { node: 'notify', with: {} } })).toMatchObject({ ok: false });
+    expect(await playWeave({ yaml, root, stored, set: 'missing' })).toMatchObject({ ok: false });
+  });
+});

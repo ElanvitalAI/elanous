@@ -1,3 +1,4 @@
+import { fleetKeepalivePrelude } from '../../scripts/__fixtures__/fleet-node-keepalive.js';
 import { processTreeRssBytes } from '../platform/process-tree-probe.js';
 // The capsule's salvage lists only its own commits — even when the repo's remote-tracking refs are stale (22:20 measure:
 // `rev-list HEAD --not --remotes` patched 6~7 default-branch commits as the capsule's). Real git in a temp repo.
@@ -51,7 +52,7 @@ test('stop terminates the child process group and cleanup removes its capsule wo
   const policy: FleetDriverPolicy = {
     id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
     collectTailLines: 5, defaultRuntime: 'sh',
-    runtimes: { sh: ['node', '-e', `const fs=require('node:fs');const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});const file=${JSON.stringify(marker)};const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify([process.pid,c.pid]));fs.renameSync(tmp,file);setInterval(()=>{},1000);`, '{goal}'] },
+    runtimes: { sh: ['node', '-e', `${fleetKeepalivePrelude}const file=${JSON.stringify(marker)};const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify([process.pid,c.pid]));fs.renameSync(tmp,file);`, String(process.pid), '{goal}'] },
     cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
   };
   try {
@@ -90,7 +91,7 @@ test('fleet batch SIGINT stops two live harness process trees and removes both c
   const base = loadWorkerFleetPolicy();
   const driverPolicy: FleetDriverPolicy = {
     ...base.drivers['child-harness']!, defaultRuntime: 'sh',
-    runtimes: { sh: ['node', '-e', `const fs=require('node:fs');const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});const prompt=process.argv.slice(1).join(' ');const marker=${JSON.stringify(markers)}.find(x=>prompt.includes(x));if(!marker)throw new Error('marker goal missing from prompt');fs.writeSync(1,JSON.stringify({reply:'working',sessionId:'test-session'})+'\\n');const tmp=marker+'.tmp';fs.writeFileSync(tmp,JSON.stringify([process.pid,c.pid]));fs.renameSync(tmp,marker);;setInterval(()=>{},1000);`, '{goal}'] },
+    runtimes: { sh: ['node', '-e', `${fleetKeepalivePrelude}const prompt=process.argv.slice(2).join(' ');const marker=${JSON.stringify(markers)}.find(x=>prompt.includes(x));if(!marker)throw new Error('marker goal missing from prompt');fs.writeSync(1,JSON.stringify({reply:'working',sessionId:'test-session'})+'\\n');const tmp=marker+'.tmp';fs.writeFileSync(tmp,JSON.stringify([process.pid,c.pid]));fs.renameSync(tmp,marker);`, String(process.pid), '{goal}'] },
     workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
   };
   const driver = createChildHarnessFleetDriver(realChildHarnessHost, { salvagePushPolicy: null, afterDone: null });

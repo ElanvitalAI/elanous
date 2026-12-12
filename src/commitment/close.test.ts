@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchToolSearch } from '../skills/tools/tool-search.js';
 import { armWaker, formatExpiredNotice, formatFiredNotice, listWakers, tickWakers, type SelfTimerDeps } from '../msg/self-timer-watch.js';
-import { buildCommitmentCloseTool, closeCommitment, dispatchCommitmentClose } from './close.js';
+import { buildCommitmentCloseTool, closeCommitment, dispatchCommitmentClose, supersededPrEvidence } from './close.js';
 import { CommitmentLedger, CommitmentLifecycleConflict, CommitmentLockTimeout } from './ledger.js';
 
 const roots: string[] = [];
@@ -195,4 +195,9 @@ describe('도구 찾기 — 한국어·영어 낱말', () => {
     expect(result.matched).toEqual(['CommitmentClose']);
     expect(result.content).toContain('"required":["id","status","evidence"]');
   });
+});
+
+test('the exhausted PR close comment identifies each landed cell and its merged PR', () => {
+  expect(supersededPrEvidence([{ cell: 'CELL-ONE', pr: 13 }, { cell: 'CELL-TWO', pr: 14 }]))
+    .toContain('CELL-ONE landed in #13, CELL-TWO landed in #14');
 });

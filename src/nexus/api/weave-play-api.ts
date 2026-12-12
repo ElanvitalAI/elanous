@@ -1,0 +1,156 @@
+// WEAVE-PLAY-CORE (daemon door) · 내부 문서 `WEAVE-PLAY` — the canvas's ▶ Play, assumption sets and past Plays.
+// Routes (weave-play-wire.ts `WEAVE_PLAY_ROUTES` · the same operator gate as the v2 canvas door in http-server.ts):
+//   POST /v1/graphs/<id>/play               PlayRequest → PlayResponse (draft yaml or the stored active version · sim only)
+//   GET  /v1/graphs/<id>/play/assumptions   → simkit-assumptions@1 doc (one built-in set when none is stored)
+//   PUT  /v1/graphs/<id>/play/assumptions   doc → { ok: true } (validated · stored beside the graph store, never in the graph)
+//   GET  /v1/graphs/<id>/play/<playId>      → PlayResponse (a past Play — replay / partial-play source)
+// The engines are src/graph-v2/play/** ⊕ src/ux-sim/simkit/assumptions.ts: this file parses requests and maps verdicts to HTTP.
+// The stored graph is only read (pinActiveGraph); a Play never writes it.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { debug } from '../../debug/log.js';
+import { pinActiveGraph } from '../../graph-v2/author/apply-history.js';
+import { runEdgeScenarios } from '../../graph-v2/play/edges.js';
+import { playWeave, readPlay } from '../../graph-v2/play/play.js';
+import { loadWeavePlayPolicy, type WeavePlayPolicy } from '../../graph-v2/play/policy.js';
+import { loadGraphPublishPolicy, type GraphPublishPolicy } from '../../graph-runner/graph-publish.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { emptyAssumptions, mergeAssumptions, parseAssumptions, pickSet, stringifyAssumptions, validateAssumptions } from '../../ux-sim/simkit/assumptions.js';
+import { jsonResponse } from './json-response.js';
+import type { PlayAssumptionsDoc, PlayRequest, PlayResponse } from './weave-play-wire.js';
+
+export interface WeavePlayApiDeps {
+  readonly root?: string;
+  readonly publishPolicy?: GraphPublishPolicy;
+  readonly policy?: WeavePlayPolicy;
+}
+
+const ID = '([A-Za-z0-9][A-Za-z0-9._-]*)';
+const PLAY = new RegExp(`^/v1/graphs/${ID}/play$`);
+const ASSUMPTIONS = new RegExp(`^/v1/graphs/${ID}/play/assumptions$`);
+const PAST = new RegExp(`^/v1/graphs/${ID}/play/([A-Za-z0-9][A-Za-z0-9._-]{0,127})$`);
+
+/** True when the path belongs to this door (the caller applies the operator gate first). */
+export function isWeavePlayRoute(pathname: string): boolean {
+  return PLAY.test(pathname) || ASSUMPTIONS.test(pathname) || PAST.test(pathname);
+}
+
+/** `<graph>.play.yaml` beside the graph store (`<root>/<ledger_subdir>/play/<id>.play.yaml`). */
+export function assumptionsPath(graphId: string, deps: WeavePlayApiDeps = {}): string {
+  const publish = deps.publishPolicy ?? loadGraphPublishPolicy();
+  return join(deps.root ?? effectiveInstanceRoot(), publish.ledgerSubdir, 'play', `${graphId}.play.yaml`);
+}
+
+export function readStoredAssumptions(graphId: string, deps: WeavePlayApiDeps = {}): PlayAssumptionsDoc | undefined {
+  const file = assumptionsPath(graphId, deps);
+  return existsSync(file) ? parseAssumptions(readFileSync(file, 'utf8')) : undefined;
+}
+
+/** The graph's stored IR recipes sidecar, if any: beside its active snapshot, else `<store>/play/<id>.recipes.yaml`. */
+export function readStoredRecipes(graphId: string, deps: WeavePlayApiDeps = {}): string | undefined {
+  const root = deps.root ?? effectiveInstanceRoot();
+  const pinned = pinActiveGraph(graphId, { root, ...(deps.publishPolicy ? { policy: deps.publishPolicy } : {}) });
+  for (const file of [pinned ? join(dirname(pinned.snapshotPath), 'recipes.yaml') : undefined, join(dirname(assumptionsPath(graphId, { ...deps, root })), `${graphId}.recipes.yaml`)]) {
+    if (file && existsSync(file)) return readFileSync(file, 'utf8');
+  }
+  return undefined;
+}
+
+async function body(req: Request): Promise<Record<string, unknown> | Response> {
+  try {
+    const value: unknown = JSON.parse(await req.text());
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : jsonResponse({ ok: false, error: 'invalid-json' }, 400);
+  } catch { return jsonResponse({ ok: false, error: 'invalid-json' }, 400); }
+}
+
+function graphIdOf(yaml: string): string | null {
+  // A weave (v2 · graph.id) or a harness IR graph (graph_id) — the canvas may hold either.
+  try { const doc = parseYaml(yaml) as { graph?: { id?: unknown }; graph_id?: unknown } | null;
+    return typeof doc?.graph?.id === 'string' ? doc.graph.id : typeof doc?.graph_id === 'string' ? doc.graph_id : null; }
+  catch { return null; }
+}
+
+function refusalStatus(error: string): number {
+  if (/^(play-not-found|not-found)/.test(error)) return 404;
+  if (/^play-failed/.test(error)) return 500;
+  return 400;
+}
+
+export async function handleWeavePlay(method: string, pathname: string, req: Request, deps: WeavePlayApiDeps = {}): Promise<Response> {
+  const root = deps.root ?? effectiveInstanceRoot();
+  const policy = deps.policy ?? loadWeavePlayPolicy();
+
+  const assumptions = ASSUMPTIONS.exec(pathname);
+  if (assumptions) {
+    const id = assumptions[1]!;
+    if (method === 'GET') {
+      try { return jsonResponse(readStoredAssumptions(id, { ...deps, root }) ?? emptyAssumptions(id, policy.sim.defaultSet)); }
+      catch (error) { return jsonResponse({ ok: false, error: 'stored-assumptions-invalid', lines: [error instanceof Error ? error.message : String(error)] }, 500); }
+    }
+    if (method !== 'PUT') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
+    const parsed = await body(req);
+    if (parsed instanceof Response) return parsed;
+    const verdict = validateAssumptions(parsed);
+    if (!verdict.ok) return jsonResponse({ ok: false, error: 'assumptions-invalid', lines: verdict.errors }, 422);
+    if (verdict.doc.graph !== id) return jsonResponse({ ok: false, error: 'graph_id_mismatch', lines: [`path ${id} ≠ doc.graph ${verdict.doc.graph}`] }, 400);
+    const file = assumptionsPath(id, { ...deps, root });
+    mkdirSync(join(file, '..'), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, stringifyAssumptions(verdict.doc));
+    renameSync(tmp, file);
+    debug.log('nexus.weave-play', 'assumptions-put', { id, sets: verdict.doc.sets.length });
+    return jsonResponse({ ok: true });
+  }
+
+  const play = PLAY.exec(pathname);
+  if (play) {
+    if (method !== 'POST') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
+    const id = play[1]!;
+    const parsed = await body(req);
+    if (parsed instanceof Response) return parsed;
+    const ask = parsed as PlayRequest;
+    let yaml: string;
+    if (typeof ask.yaml === 'string') {
+      if (graphIdOf(ask.yaml) !== id) return jsonResponse({ ok: false, error: 'graph_id_mismatch', lines: [`path ${id} ≠ graph.id ${graphIdOf(ask.yaml) ?? '?'}`] } satisfies PlayResponse, 400);
+      yaml = ask.yaml;
+    } else {
+      const pinned = pinActiveGraph(id, { root, ...(deps.publishPolicy ? { policy: deps.publishPolicy } : {}) });
+      if (!pinned) return jsonResponse({ ok: false, error: `not-found: ${id} has no stored version — send yaml` } satisfies PlayResponse, 404);
+      yaml = pinned.yaml;
+    }
+    if (ask.assumptions !== undefined) {
+      const verdict = validateAssumptions(ask.assumptions);
+      if (!verdict.ok) return jsonResponse({ ok: false, error: 'assumptions-invalid', lines: verdict.errors } satisfies PlayResponse, 422);
+    }
+    if (ask.edges !== undefined && (!ask.edges || typeof ask.edges !== 'object' || Array.isArray(ask.edges) || !Number.isSafeInteger(ask.edges.count) || ask.edges.count < 1 || ask.edges.count > policy.edges.maxCount || !Number.isSafeInteger(ask.edges.seed) || ask.edges.seed < 0))
+      return jsonResponse({ ok: false, error: `edge-count-over-cap: count must be 1..${policy.edges.maxCount} and seed ≥ 0` } satisfies PlayResponse, 400);
+    let stored: PlayAssumptionsDoc | undefined;
+    try { stored = readStoredAssumptions(id, { ...deps, root }); }
+    catch (error) { return jsonResponse({ ok: false, error: 'stored-assumptions-invalid', lines: [error instanceof Error ? error.message : String(error)] } satisfies PlayResponse, 500); }
+    const recipes = readStoredRecipes(id, { ...deps, root });
+    const out = await playWeave({ yaml, root, policy, by: 'canvas', ...(recipes !== undefined ? { recipes } : {}),
+      ...(ask.universe !== undefined ? { universe: ask.universe } : {}),
+      ...(ask.set !== undefined ? { set: ask.set } : {}),
+      ...(stored ? { stored } : {}), ...(ask.assumptions ? { assumptions: ask.assumptions } : {}),
+      ...(ask.from !== undefined ? { from: ask.from } : {}), ...(ask.recordedPlayId !== undefined ? { recordedPlayId: ask.recordedPlayId } : {}),
+      ...(ask.stopBefore !== undefined ? { stopBefore: ask.stopBefore } : {}),
+      ...(ask.continuePlayId !== undefined ? { continuePlayId: ask.continuePlayId } : {}),
+      ...(ask.override !== undefined ? { override: ask.override } : {}) });
+    debug.log('nexus.weave-play', 'play', { id, ok: out.ok, ...(out.ok ? { status: out.play.status, playId: out.play.playId } : { error: out.error }) });
+    if (!out.ok) return jsonResponse({ ok: false, error: out.error, ...(out.lines ? { lines: out.lines } : {}) } satisfies PlayResponse, refusalStatus(out.error));
+    if (!ask.edges) return jsonResponse({ ok: true, play: out.play } satisfies PlayResponse);
+    const set = pickSet(mergeAssumptions(stored, ask.assumptions), ask.set, policy.sim.defaultSet);
+    const edges = await runEdgeScenarios({ yaml, root, set, count: ask.edges.count, seed: ask.edges.seed, policy, batch: out.play.playId.replace(/^play-/, '') });
+    return jsonResponse({ ok: true, play: out.play, edges } satisfies PlayResponse);
+  }
+
+  const past = PAST.exec(pathname);
+  if (past) {
+    if (method !== 'GET') return jsonResponse({ ok: false, error: 'method-not-allowed' }, 405);
+    const result = readPlay(root, past[2]!);
+    if (!result || result.graphId !== past[1]) return jsonResponse({ ok: false, error: `play-not-found: ${past[2]}` } satisfies PlayResponse, 404);
+    return jsonResponse({ ok: true, play: result } satisfies PlayResponse);
+  }
+  return jsonResponse({ ok: false, error: 'not-found' }, 404);
+}

@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-MODEL-CORE-ROUNDTRIP
+    module: src/ux-sim/sim-world/desktop/design-model-core-roundtrip.ts
+  - id: DESIGN-MODEL-CORE-EVENT
+    module: src/ux-sim/sim-world/desktop/design-model-core-event.ts
+  - id: DESIGN-MODEL-CORE-PLUGIN
+    module: src/ux-sim/sim-world/desktop/design-model-core-plugin.ts

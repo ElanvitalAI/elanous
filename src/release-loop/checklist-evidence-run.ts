@@ -3,17 +3,102 @@
 // (gate-remote runOnRemote: HQ 와 같은 커밋 · 셸 없는 argv · 격리 우주), 그 호스트의 운영 logs.db 에 checklist.evidence.run 을 남긴다.
 // 원장 쓰기(근거 한 줄)는 HQ 에 남는다 — 이 모듈은 실행·영수만 다룬다(OP #112782).
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote, type GateRemoteRunner, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 
-// JUD #39237 ⓒ1: 칸 제목은 여러 자리가 쓰는 원장 텍스트다 — 셸로 돌리지 않는다. 허용 꼴은 «bun test <저장소 안 상대 경로…>» 하나뿐.
+// JUD #39237 ⓒ1: 칸 제목은 여러 자리가 쓰는 원장 텍스트다 — 셸로 돌리지 않는다. 시험 경로와 시뮬레이션 참조만 argv 로 허용한다.
 const EVIDENCE_PATH_ARG = /^(?:\.\/)?[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
-export function parseEvidenceRunCommand(command: string): { argv: string[] } | { refused: string } {
+// Only scene/shard identifiers reach the sim CLI. File paths, arbitrary options and shell syntax stay outside the allow-list.
+const SIM_IDENTIFIER = '[A-Za-z0-9][A-Za-z0-9_-]*';
+const SIM_IDENTIFIER_RE = new RegExp(`^${SIM_IDENTIFIER}$`, 'u');
+const SIM_REF = `${SIM_IDENTIFIER}/${SIM_IDENTIFIER}`;
+const SIM_RUN = new RegExp(`^eln +sim +run +(['"]?)(${SIM_REF})\\1((?: +\\S+)*)$`, 'u');
+const SIM_ELAN = new RegExp(`^eln +sim +elan +(${SIM_IDENTIFIER})((?: +\\S+)*)$`, 'u');
+
+/** JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: the options an evidence command may carry after `eln sim run <ref>` / `eln sim elan <agent>`.
+ *  Each option takes one value: `identifier` = a scene/cell id token · a list = exactly one of those words. The values live in
+ *  graphs/policies/judging.yaml `evidence_command` (a deterministic option is added there, not here). */
+export type EvidenceOptionRule = 'identifier' | readonly string[];
+export interface EvidenceCommandPolicy { readonly simRunOptions: Readonly<Record<string, EvidenceOptionRule>>; readonly simElanOptions: Readonly<Record<string, EvidenceOptionRule>> }
+/** The floor when the policy file cannot be read: the allow-list before the policy existed (`eln sim elan … --scene <id>` only). */
+export const EVIDENCE_COMMAND_POLICY_FLOOR: EvidenceCommandPolicy = { simRunOptions: {}, simElanOptions: { scene: 'identifier' } };
+const judgingPolicyFile = fileURLToPath(new URL('../../graphs/policies/judging.yaml', import.meta.url));
+function optionRules(raw: unknown): Record<string, EvidenceOptionRule> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, EvidenceOptionRule> = {};
+  for (const [name, rule] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^[a-z][a-z0-9-]*$/u.test(name)) return null;
+    if (rule === 'identifier') out[name] = 'identifier';
+    else if (Array.isArray(rule) && rule.length && rule.every(word => typeof word === 'string' && SIM_IDENTIFIER_RE.test(word))) out[name] = rule as string[];
+    else return null;
+  }
+  return out;
+}
+let policyMemo: { path: string; policy: EvidenceCommandPolicy } | null = null;
+/** judging.yaml `evidence_command` · a missing, partial or malformed block falls back to the floor (never a wider allow-list). */
+export function loadEvidenceCommandPolicy(path = judgingPolicyFile): EvidenceCommandPolicy {
+  if (policyMemo?.path === path) return policyMemo.policy;
+  let policy = EVIDENCE_COMMAND_POLICY_FLOOR;
+  try {
+    const block = (parse(readFileSync(path, 'utf8')) as { evidence_command?: { sim_run_options?: unknown; sim_elan_options?: unknown } } | null)?.evidence_command;
+    // both maps must be declared and valid — a half block never widens the allow-list
+    const simRunOptions = optionRules(block?.sim_run_options);
+    const simElanOptions = optionRules(block?.sim_elan_options);
+    if (simRunOptions && simElanOptions) policy = { simRunOptions, simElanOptions };
+  } catch { /* unreadable → floor */ }
+  policyMemo = { path, policy };
+  return policy;
+}
+
+/** `--name value` pairs against the rules · each option at most once · null = something outside the allow-list. */
+function allowedOptions(tail: string, rules: Readonly<Record<string, EvidenceOptionRule>>): string[] | { refused: string } {
+  const tokens = tail.trim() ? tail.trim().split(/ +/u) : [];
+  const argv: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 2) {
+    const flag = tokens[i]!; const raw = tokens[i + 1];
+    const name = /^--([a-z][a-z0-9-]*)$/u.exec(flag)?.[1];
+    const rule = name !== undefined && Object.hasOwn(rules, name) ? rules[name]! : undefined;
+    if (!name || !rule) return { refused: `허용 밖 옵션: ${flag} (허용: ${Object.keys(rules).map(k => `--${k}`).join(' ') || '없음'} · graphs/policies/judging.yaml evidence_command)` };
+    if (seen.has(name)) return { refused: `옵션이 두 번 나온다: ${flag}` };
+    const value = raw?.replace(/^(['"])(.*)\1$/u, '$2');
+    if (value === undefined || !SIM_IDENTIFIER_RE.test(value) || (rule !== 'identifier' && !rule.includes(value)))
+      return { refused: `허용 밖 값: ${flag} ${raw ?? ''}`.trim() + (rule !== 'identifier' ? ` (허용: ${rule.join('|')})` : '') };
+    seen.add(name);
+    argv.push(flag, value);
+  }
+  return argv;
+}
+
+export function parseEvidenceRunCommand(command: string, policy: EvidenceCommandPolicy = loadEvidenceCommandPolicy()): { argv: string[] } | { refused: string } {
+  const simRun = SIM_RUN.exec(command.trim());
+  if (simRun) {
+    const ref = simRun[2]!;
+    const options = allowedOptions(simRun[3] ?? '', policy.simRunOptions);
+    if ('refused' in options) return options;
+    // The SimKit registry resolves both scene IDs and per-world shards from their YAML.
+    try {
+      const { resolveSimKitPackRef } = require('../ux-sim/simkit/pack-ref.js') as typeof import('../ux-sim/simkit/pack-ref.js');
+      resolveSimKitPackRef(ref);
+    } catch {
+      return { refused: `등록된 시뮬레이션 장면 또는 샤드가 아니다: ${ref}` };
+    }
+    return { argv: ['eln', 'sim', 'run', ref, ...options] };
+  }
+  const simElan = SIM_ELAN.exec(command.trim());
+  if (simElan) {
+    const options = allowedOptions(simElan[2] ?? '', policy.simElanOptions);
+    if ('refused' in options) return options;
+    return { argv: ['eln', 'sim', 'elan', simElan[1]!, ...options] };
+  }
   if (/[^A-Za-z0-9._/\- ]/u.test(command)) return { refused: '허용 밖 문자(셸 메타문자·따옴표·변수 등)가 있다' };
   const [binary, sub, ...paths] = command.trim().split(/ +/u);
-  if (binary !== 'bun' || sub !== 'test') return { refused: '허용 명령은 «bun test <저장소 안 상대 경로…>» 뿐이다' };
+  if (binary !== 'bun' || sub !== 'test') return { refused: '허용 명령: bun test <저장소 안 상대 경로…>, eln sim run <세계/장면>, eln sim elan <에이전트> [정책 옵션 — graphs/policies/judging.yaml evidence_command]' };
   if (!paths.length) return { refused: '시험 경로가 하나 이상 있어야 한다' };
   for (const path of paths) {
     if (!EVIDENCE_PATH_ARG.test(path)) return { refused: `저장소 안 상대 경로가 아니다(절대 경로·옵션 불가): ${path}` };
@@ -56,6 +141,12 @@ export type EvidenceRunPlan = { packageDir: string | null; argv: string[]; insta
  */
 export function evidenceRunPlan(root: string, argv: readonly string[], fs: EvidencePackageFs = nodePackageFs): EvidenceRunPlan {
   const [binary, sub, ...paths] = argv;
+  if (binary === 'eln' && sub === 'sim') {
+    // Both CLIs also accept file arguments. A colliding file must not shadow the registered reference.
+    const ref = paths[0] === 'run' ? paths[1] : paths[3];
+    if (ref && fs.exists(join(root, ref))) return { refused: `시뮬레이션 참조와 같은 파일 경로가 있다: ${ref}` };
+    return { packageDir: null, argv: [...argv], install: false };
+  }
   const owners = [...new Set(paths.map((path) => owningPackageDir(root, path, fs)))];
   const [packageDir, ...others] = owners;
   if (others.length) return { refused: `시험 경로가 서로 다른 패키지에 걸쳐 있다(${owners.map((owner) => owner ?? '저장소 루트').join(' · ')}) — 한 명령은 한 패키지(또는 루트)의 시험만 담는다` };
@@ -82,15 +173,24 @@ export function evidenceRunEnv(parent: NodeJS.ProcessEnv, universe: string): Nod
   return { ...env, HOME: join(universe, 'home'), TMPDIR: join(universe, 'tmp'), NODE_ENV: 'test', ELANOUS_STATE_DIR: universe, ELANOUS_STATE_DIR_SOURCE: 'explicit' };
 }
 
+/** An allow-listed `eln …` evidence command (sim scenes) rather than a test runner. */
+function startsWithEln(argv: readonly string[]): boolean { return argv[0] === 'eln'; }
+
 export type EvidenceSpawn = (command: string, args: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => { status: number | null; error?: Error };
 const evidenceSpawn: EvidenceSpawn = (command, args, options) => spawnSync(command, args, { ...options, shell: false, stdio: ['ignore', 2, 2] });
+/** `eln …` evidence (sim scenes) starts through the one child-universe door — the run's temp universe is its state dir. */
+export type EvidenceElnSpawn = (args: readonly string[], options: { cwd: string; env: NodeJS.ProcessEnv; stateDir: string }) => { status: number | null; error?: Error };
+const evidenceElnSpawn: EvidenceElnSpawn = (args, options) => spawnElanousSync(args, { ...options, shell: false, stdio: ['ignore', 2, 2] });
 
-export function runInIsolatedUniverse(argv: readonly string[], cwd: string, parentEnv: NodeJS.ProcessEnv = process.env, spawn: EvidenceSpawn = evidenceSpawn): { status: number | null; error?: string } {
+export function runInIsolatedUniverse(argv: readonly string[], cwd: string, parentEnv: NodeJS.ProcessEnv = process.env, spawn: EvidenceSpawn = evidenceSpawn, elnSpawn: EvidenceElnSpawn = evidenceElnSpawn): { status: number | null; error?: string } {
   const universe = mkdtempSync(join(tmpdir(), 'elanous-evidence-run-'));
   try {
     mkdirSync(join(universe, 'home')); mkdirSync(join(universe, 'tmp'));
     // 셸 없이 argv 그대로 · 자식 출력은 stderr 로(영수 stdout 과 섞이지 않는다).
-    const result = spawn(argv[0]!, argv.slice(1), { cwd, env: evidenceRunEnv(parentEnv, universe) });
+    const env = evidenceRunEnv(parentEnv, universe);
+    const result = startsWithEln(argv)
+      ? elnSpawn(['--config-dir', universe, ...argv.slice(1)], { cwd, env, stateDir: universe })
+      : spawn(argv[0]!, argv.slice(1), { cwd, env });
     return { status: result.status, ...(result.error ? { error: result.error.message } : {}) };
   } finally { rmSync(universe, { recursive: true, force: true }); }
 }
@@ -150,7 +250,7 @@ export function runEvidenceReceipt(args: readonly string[], deps: EvidenceReceip
   if (!runId || !cellId || !version || !host || !ledgerHost || !commit || !argv.length) throw new Error('evidence receipt: runId cellId version host ledgerHost commit argv… required');
   const command = argv.join(' ');
   const parsed = parseEvidenceRunCommand(command);
-  if ('refused' in parsed || parsed.argv.join(' ') !== command) throw new Error(`evidence receipt: argv is not the allow-listed form: ${command}`);
+  if ('refused' in parsed || parsed.argv.length !== argv.length || parsed.argv.some((arg, i) => arg !== argv[i])) throw new Error(`evidence receipt: argv is not the allow-listed form: ${command}`);
   const plan = evidenceRunPlan(deps.cwd, parsed.argv, deps.packageFs);
   if ('refused' in plan) throw new Error(`evidence receipt: ${plan.refused}: ${command}`);
   const cwd = plan.packageDir === null ? deps.cwd : join(deps.cwd, plan.packageDir);

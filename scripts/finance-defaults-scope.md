@@ -2,6 +2,10 @@
 
 Snapshot: `e0e058e7ad`, working tree; investigation only, no runtime changes. The parent candidate *file list* was not supplied in the ask and was not found in `내부 문서 `FLEET-CLEANUP-CAMPAIGNS``; therefore claims that a particular file was absent from that list cannot be verified. The campaign (§1b, line 31) names `finance.{dig,kg,replay,relaxedGates}.*` and says 11 leaves. The source actually declares **12**: 4 dig + 2 kg + 5 replay + the scalar `relaxedGates` (not a `.*` child). Confirm the intended inventory with the parent before retirement; none is silently excluded here. `finance.enabled`, `autoLoop`, `liveOrders` and other sibling fields are not in this audit.
 
+## OP decision — 0.4.13 (msg #369388)
+
+Audit all 12 leaves in the inventory below. **Retire none**: all 12 have a generic user configuration writer and runtime readers; `finance.relaxedGates` is a trading safety gate and remains configurable. The permitted file list for retirement is empty: retirement exceeds the 10-file budget once tests are included and offers no benefit. The paths in the hypothetical retirement analysis below are outside that permitted list; they are not an authorization to modify those files. This decision supersedes the earlier request to confirm inventory and file scope.
+
 ## Exact inventory and consumers
 
 All defaults are from `FINANCE_DEFAULTS` in `src/user-config.ts:1458-1466`; optional field types are in `src/user-config/types.ts:1547-1555,1573`. The parser is `buildUserConfig` (`src/user-config.ts:2750-2753,3237-3272`). Each row names runtime readers; common serialization readers/writers are described below. Paths are relative to repository root.

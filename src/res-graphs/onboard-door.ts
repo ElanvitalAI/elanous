@@ -17,6 +17,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { withFileLockSync } from '../storage/file-lock.js';
 import { fileURLToPath } from 'node:url';
 import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
 import { sanitizeSourceTree, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
@@ -89,12 +90,16 @@ export function loadOnboardLedger(root: string): OnboardLedgerRow[] {
   if (!existsSync(onboardLedgerPath(root))) return [];
   try { return JSON.parse(readFileSync(onboardLedgerPath(root), 'utf8')) as OnboardLedgerRow[]; } catch { return []; }
 }
-function appendOnboardLedger(root: string, row: OnboardLedgerRow): void {
-  const rows = [...loadOnboardLedger(root), row];
+/** Append one row — read-modify-write under the ledger's file lock, so concurrent onboardings (CLI ⊕ guardian, one lock per host)
+ *  never drop each other's row. */
+export function appendOnboardLedger(root: string, row: OnboardLedgerRow): void {
   mkdirSync(root, { recursive: true });
-  const tmp = `${onboardLedgerPath(root)}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(rows, null, 1)}\n`, { mode: 0o600 });
-  renameSync(tmp, onboardLedgerPath(root));
+  withFileLockSync(`${onboardLedgerPath(root)}.lock`, () => {
+    const rows = [...loadOnboardLedger(root), row];
+    const tmp = `${onboardLedgerPath(root)}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(rows, null, 1)}\n`, { mode: 0o600 });
+    renameSync(tmp, onboardLedgerPath(root));
+  }, { breakDeadHolder: true });
 }
 
 /** The catalog row the receipt reports (ready.json already feeds `eln res catalog`; this is the receipt's summary row). */
@@ -114,16 +119,45 @@ export function onboardHost(root: string, host: string, input: { requester: stri
   });
   const steps = onboardSteps(root, host, input, deps.now?.() ?? new Date(), process.env.ELANOUS_RES_SMOKE_PR, deps);
   let next = steps.next();
-  while (!next.done) next = steps.next(act(...next.value));
+  while (!next.done) {
+    const request = next.value;
+    if (Array.isArray(request)) { next = steps.next(act(...request)); continue; }
+    const error = request.register();
+    next = steps.next(error ? { status: 1, stdout: '', stderr: error } : { status: 0, stdout: '', stderr: '' });
+  }
   return next.value;
 }
 
-/** The same door, with asynchronous machine calls and synchronous ledger registration. */
+/** The register step handed to the caller: runs the ledger writes, returns null or the failure reason. */
+export type OnboardRegister = () => string | null;
+
+/** The same door, with asynchronous machine calls and synchronous ledger registration. A spot caller gets the register step in
+ *  `commitRegister` and must run it itself — inside the lock that also guards its own fleet row (a preemption never interleaves). */
 export async function onboardHostAsync(root: string, host: string, input: { requester: string; reason: string },
-  opts: { actuate: (step: string, host: string, leaseId: string) => Promise<ActResult>; now: Date; smokePr: string } & OnboardSafety): Promise<OnboardOutcome> {
-  const steps = onboardSteps(root, host, input, opts.now, opts.smokePr, opts);
+  opts: {
+    actuate: (step: string, host: string, leaseId: string) => Promise<ActResult>;
+    now: Date;
+    smokePr: string;
+    spot?: boolean;
+    commitRegister?: (detection: Detection, register: OnboardRegister) => Promise<void>;
+  } & OnboardSafety): Promise<OnboardOutcome> {
+  const steps = onboardSteps(root, host, input, opts.now, opts.smokePr, opts, opts.spot);
   let next = steps.next();
-  while (!next.done) next = steps.next(await opts.actuate(...next.value));
+  while (!next.done) {
+    const request = next.value;
+    if (!Array.isArray(request)) {
+      try {
+        if (opts.commitRegister) await opts.commitRegister(request.detection, request.register);
+        else { const error = request.register(); if (error) throw new Error(error); }
+        next = steps.next({ status: 0, stdout: '', stderr: '' });
+      } catch (error) {
+        next = steps.next({ status: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error) });
+      }
+      continue;
+    }
+    const [step, h, lease] = request;
+    next = steps.next(await opts.actuate(step, h, lease));
+  }
   return next.value;
 }
 
@@ -131,7 +165,8 @@ export async function onboardHostAsync(root: string, host: string, input: { requ
 export type OnboardSafety = Pick<OnboardDeps, 'sourceTree' | 'registryHealth' | 'registryLedgerPath'>;
 
 function* onboardSteps(root: string, host: string, input: { requester: string; reason: string }, now: Date,
-  smokePr: string | undefined, deps: OnboardSafety = {}): Generator<[string, string, string], OnboardOutcome, ActResult> {
+  smokePr: string | undefined, deps: OnboardSafety = {}, spot = input.requester === 'guardian-spot'):
+  Generator<[string, string, string] | { detection: Detection; register: OnboardRegister }, OnboardOutcome, ActResult> {
   if (!HOST_RE.test(host.trim().toLowerCase())) return { outcome: 'incident', host, step: 'detect', rc: 2, reason: `host «${host}» is not a plain token (a-z0-9._-)` };
   const h = host.trim().toLowerCase();
   const runId = `onboard-${h}-${now.toISOString().replace(/[-:]/g, '').slice(0, 13)}`;
@@ -144,7 +179,6 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
     appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'incident', requester: input.requester, reason: input.reason, step, rc, ...(detection ? { detection } : {}) });
     return { outcome: 'incident', host: h, step, rc, reason, ...(tail !== undefined ? { tail } : {}) };
   };
-  const spot = input.requester === 'guardian-spot';
   const registryHealth = deps.registryHealth ?? ((host: string, health: 'onboarding' | 'ready', reason: string) => {
     const result = writeHost({ op: health === 'onboarding' ? 'add' : 'set', host, kind: 'vm', by: 'GUARDIAN', health, reason }, { now, ledgerPath: deps.registryLedgerPath });
     if (result.result !== 'applied' && result.result !== 'noop') throw new Error(result.why);
@@ -178,20 +212,38 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
     if (name === 'smoke' && !smokePr) { steps.push({ step: 'smoke', rc: 0, tail: 'no ELANOUS_RES_SMOKE_PR — smoke not run (test universe)' }); continue; }
     const r = yield [name, h, leaseId];
     if (r.status !== 0) return incident(name, r.status ?? 1, r.stderr.trim() || tailOf(r.stdout) || `${name} failed`, tailOf(r.stdout));
+    if (spot && name === 'smoke') {
+      let task: unknown;
+      try { task = (JSON.parse(tailOf(r.stdout)) as { task?: unknown }).task; } catch { /* fail closed */ }
+      if (typeof task !== 'string' || !/^SPOT_TASK sha=[0-9a-f]{40} secs=[0-9]+ rc=0$/u.test(task)) {
+        return incident('smoke', 1, 'real-task PASS receipt missing or invalid', tailOf(r.stdout));
+      }
+    }
     steps.push({ step: name, rc: 0, tail: tailOf(r.stdout) });
   }
   // 4. register — ready.json + BOARD.md + pregate pool + onboard ledger row (fail-closed: a throw leaves 'failed')
-  try {
-    markReady(root, h, 'ready', `onboard ${runId} · detect → sanitize → catchup → auth → smoke ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
-    // registerBurstHost expects a lease row; onboarding synthesizes one (pregate pool membership only — no lease
-    // lifecycle: the graph never starts/stops an onboarded machine, so no row is added to leases.json).
-    const synthetic: Lease = { id: leaseId, host: h, ttlMin: 24 * 60, budgetUsd: null, reason: input.reason.slice(0, 200) || `onboard ${runId}`, requester: input.requester, state: 'active', requestedAt: now.toISOString(), startedAt: now.toISOString(), endsAt: new Date(now.getTime() + 24 * 60 * 60_000).toISOString() };
-    registerBurstHost(root, synthetic, 2);
-    receipt(root, { kind: 'onboard-registered', host: h, runId, requester: input.requester, detection: { os: detection.os, cpus: detection.cpus, ramGiB: detection.ramGiB, container: detection.container, wsl: detection.wsl } }, now);
-    appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'registered', requester: input.requester, reason: input.reason, detection });
-    if (spot) registryHealth(h, 'ready', `source tree verified and onboard passed ${runId}`);
-  } catch (e) {
-    return incident('register', 1, `ledger write failed: ${e instanceof Error ? e.message : String(e)}`);
+  const register: OnboardRegister = () => {
+    try {
+      markReady(root, h, 'ready', `onboard ${runId} · detect → sanitize → catchup → auth → smoke ok · ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`, now);
+      // registerBurstHost expects a lease row; onboarding synthesizes one (pregate pool membership only — no lease
+      // lifecycle: the graph never starts/stops an onboarded machine, so no row is added to leases.json).
+      const synthetic: Lease = { id: leaseId, host: h, ttlMin: 24 * 60, budgetUsd: null, reason: input.reason.slice(0, 200) || `onboard ${runId}`, requester: input.requester, state: 'active', requestedAt: now.toISOString(), startedAt: now.toISOString(), endsAt: new Date(now.getTime() + 24 * 60 * 60_000).toISOString() };
+      registerBurstHost(root, synthetic, 2);
+      receipt(root, { kind: 'onboard-registered', host: h, runId, requester: input.requester, detection: { os: detection.os, cpus: detection.cpus, ramGiB: detection.ramGiB, container: detection.container, wsl: detection.wsl } }, now);
+      appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'registered', requester: input.requester, reason: input.reason, detection });
+      if (spot) registryHealth(h, 'ready', `source tree verified and onboard passed ${runId}`);
+      return null;
+    } catch (e) {
+      return `ledger write failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  };
+  if (spot) {
+    // the spot caller publishes its world facts and runs `register` under its fleet lock (onboardHostAsync commitRegister)
+    const publication = yield { detection, register };
+    if (publication.status !== 0) return incident('register', 1, publication.stderr);
+  } else {
+    const error = register();
+    if (error) return incident('register', 1, error);
   }
   return { outcome: 'registered', host: h, detection, receipt: { ready: true, board: true, pregatePool: true, catalog: true }, steps };
 }

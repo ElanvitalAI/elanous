@@ -973,6 +973,19 @@ interface MockFirstFindingClassification { category: MockFirstFindingCategory; f
 /** ⭐ `VERDICT: PASS|WARN|FAIL` 판정 줄 — `parseReviewResult` 와 `reviewedResultFromRaw` 가 «같은» 정규식을 쓴다(존재 판정이 갈리면 안 된다). */
 const VERDICT_LINE = /VERDICT:\s*(PASS|WARN|FAIL)/i;
 
+/**
+ * REVIEW-DELTA-UNPARSED-CARRYOVER: the row a FAIL verdict gets when the reviewer named no concrete finding.
+ * It is a parse outcome of that round (a reviewer-tool fault), not a claim about the code — a delta round never
+ * carries it forward as a prior and never counts it as a new must (it would FAIL every later round with zero findings).
+ */
+export const REVIEW_UNPARSED_FAIL_PLACEHOLDER = 'PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).';
+const UNPARSED_FAIL_PLACEHOLDER_ROW = /^\s*(?:(?:\[NEW-(?:CORRECTNESS|SAFETY|DATA-LOSS)\]\s*)?앞 지적\(직전 head must #\d+\):\s*)*(?:\[NEW-(?:CORRECTNESS|SAFETY|DATA-LOSS)\]\s*)?PR 리뷰 FAIL — 재작업 필요\(구체 지적 미파싱\)\.?\s*(?:— 근거:[\s\S]*)?$/u;
+
+/** True for the placeholder row itself or a carried form of it («앞 지적(직전 head must #n): <placeholder> — 근거: …»). */
+export function isUnparsedFailPlaceholder(finding: string): boolean {
+  return UNPARSED_FAIL_PLACEHOLDER_ROW.test(finding);
+}
+
 export function parseReviewResult(text: string, round?: number): ReviewResult {
   const vm = VERDICT_LINE.exec(text);
   const verdict = (vm ? vm[1]!.toLowerCase() : 'pass') as ReviewVerdict;
@@ -1065,7 +1078,7 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
   }
   if (verdict === 'fail' && mustFix.length === 0 && !mustFixRemovedAsUnverified) {
     const first = shouldFix.shift() ?? fallbackFinding;
-    mustFix.push(first ?? 'PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).');
+    mustFix.push(first ?? REVIEW_UNPARSED_FAIL_PLACEHOLDER);
   }
   // SCOPE-ESCAPE-AS-REFINE — 골의 대상 경로는 출발점이다: «범위 밖이니 되돌려라/분리하라» 는 블로커가 아니라 비블로커.
   //   삭제·보호 경로 지적은 블로커로 남긴다. 남은 블로커가 없으면 FAIL → WARN(위 «FAIL 인데 must-fix 없음» 승격을 다시 타지 않는다).

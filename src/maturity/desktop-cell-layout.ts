@@ -10,8 +10,8 @@
 // repair: a stored layout that does not read back falls back field by field (never a blank centre).
 
 // `app` = an app run from the Apps screen (DESKTOP-APPS-FIND-RUN · DESKTOP-SHELL-REDESIGN §5h) — one app, one cell.
-export type CellKind = 'chat' | 'terminal' | 'browser' | 'files' | 'app';
-const KINDS: readonly CellKind[] = ['chat', 'terminal', 'browser', 'files', 'app'];
+export type CellKind = 'chat' | 'terminal' | 'browser' | 'files' | 'app' | 'canvas';
+const KINDS: readonly CellKind[] = ['chat', 'terminal', 'browser', 'files', 'app', 'canvas'];
 export type CollapseRank = 'attention' | CellKind;
 
 export interface DesktopCellLayoutPolicy {
@@ -579,3 +579,33 @@ export function appFrameSandbox(entry: string, pageOrigin: string | null, naviga
 
 /** The name the shell gives an app cell's frame (the desktop guard hands its cross-origin hops to the browser cell). */
 export const appFrameName = (appId: string): string => `elanous-app:${appId}`;
+
+interface LayoutBounds { x: number; y: number; width: number; height: number }
+
+export interface DesktopLayoutObservation {
+  browserFull: boolean;
+  exposedRegions: readonly string[];
+  content: { width: number; height: number };
+  app: LayoutBounds;
+  /** Native views beside the app (the side panel) — on screen while the browser fills the desktop = a mode mix. */
+  panels: Readonly<Record<string, LayoutBounds | null>>;
+  /** Native views the page hosts as cells (browser · files), as Electron holds them — they belong on screen, inside the content. */
+  cells?: Readonly<Record<string, LayoutBounds | null>>;
+  minimum: { app: number; panel: number };
+}
+
+export function desktopLayoutFindings({ browserFull, exposedRegions, content, app, panels, cells = {}, minimum }: DesktopLayoutObservation) {
+  const findings: Array<{ antigen: string; cause: string; evidence: string[] }> = [];
+  const visible = Object.entries(panels).filter(([, bounds]) => bounds && bounds.width > 0 && bounds.height > 0);
+  if (browserFull && (exposedRegions.length || visible.length)) {
+    findings.push({ antigen: 'layout.mode-mixed', cause: 'side-visible', evidence: [...exposedRegions, ...visible.map(([id]) => id)] });
+  }
+  const overflow = Object.entries({ ...panels, ...Object.fromEntries(Object.entries(cells).map(([id, bounds]) => [`cell.${id}`, bounds])), app }).filter(([, bounds]) => bounds &&
+    (!Object.values(bounds).every(Number.isFinite) || bounds.x < 0 || bounds.y < 0 || bounds.width < 0 || bounds.height < 0 ||
+      bounds.x + bounds.width > content.width || bounds.y + bounds.height > content.height));
+  if (overflow.length) findings.push({ antigen: 'layout.panel-overflow', cause: 'outside-content', evidence: overflow.map(([id, bounds]) => `${id} ${JSON.stringify(bounds)}`) });
+  if (content.width >= minimum.app + minimum.panel && app.width < minimum.app) {
+    findings.push({ antigen: 'layout.app-too-small', cause: 'below-minimum', evidence: [`app width ${app.width} < ${minimum.app}`] });
+  }
+  return findings;
+}

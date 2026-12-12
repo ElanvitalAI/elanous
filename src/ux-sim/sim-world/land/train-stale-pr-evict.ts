@@ -67,7 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }, { ...policy, intake: { ...policy.intake, workers: 1 } });
     const evictRows = ledger.filter((r) => r.event === 'train.stale-evict');
     // (4) a second sweep (past every_min) with no new refusal: nothing more
-    const again = createStaleEvictPort({ policy: se, now: () => now + (se.everyMin + 1) * 60_000, rows: () => [...rows, ...ledger], queue: { read: () => [{ pr: OLD, note: 'p1 re-added by hand' }], take: () => {} },
+    const again = await createStaleEvictPort({ policy: se, now: () => now + (se.everyMin + 1) * 60_000, rows: () => [...rows, ...ledger], queue: { read: () => [{ pr: OLD, note: 'p1 re-added by hand' }], take: () => {} },
       headOf: (pr) => (age[pr] == null ? null : { head: sha(pr), committedMs: now - age[pr]! * DAY }), ledger: () => {}, disposition: () => {} })(new Set());
     // (3) the green intake on the evicted head and on a new head
     const book = evictionsOf(ledger);

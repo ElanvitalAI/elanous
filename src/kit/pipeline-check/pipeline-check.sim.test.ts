@@ -30,7 +30,7 @@ function build(w: World): { roots: ProbeRoots; ports: ProbePorts; dir: string } 
   const mk = (p: string) => { mkdirSync(p, { recursive: true }); return p; };
   const conductor = mk(join(stateRoot, 'loop-agents', 'fleet-conductor'));
   const goals: Record<string, unknown> = {};
-  for (let i = 0; i < (w.queue ?? 12); i += 1) goals[`G-${i}`] = { status: 'verified' };
+  for (let i = 0; i < (w.queue ?? 20); i += 1) goals[`G-${i}`] = { status: 'verified' };
   const batches = w.idle ? {} : { b1: { state: 'placed', host: 'msb1' } };
   writeFileSync(join(conductor, 'ledger.json'), w.corruptConductor ? '{not json' : JSON.stringify({ goals, batches, pregates: {}, hostHolds: {} }));
   if (!w.freshBoard) {

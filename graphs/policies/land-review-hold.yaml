@@ -34,6 +34,26 @@ require_review:
   # not-applicable — the receipt heuristic above does not bind it (an unreadable receipt still fails closed; a FAIL on file still
   # blocks). Same docs-only judgement as LANE-TRIAGE §3.2 express (every path under docs/).
   heuristic_exempt_prefixes: [docs/]
+  # OP-AUTO-WAIVER-EXPIRE (0.4.13 P0 · owner TRAIN-MANAGER · 대표 12-12 06:2x 승인 «아침 결정 묶음 4번 (가) 즉시 만료»):
+  # S: the 대표 11-03 02:0x absence delegation («부재 간 웨이버는 OP 가 판단») let every PR the rules above ask no review for land without
+  #    one — the direct-land graph's waiver node then stamped an «OP waiver · approvedBy OP(대표 11-03 02:0x 부재 위임)» pass on its head
+  #    (waiver-ledger 8,079 rows · 24h ~243–298 · all mode plain). 24h to 12-12 06:2x: 140 of 243 landed PRs never had any review;
+  #    #45320 landed 17:11 and its Terra FAIL came 17:18.
+  # A: the delegation is recorded here with its expiry. Inside [granted_at, expires_at) the old path stays; from expires_at on, every
+  #    PR needs a clearing review of its PR-own diff (pass / warn · a FAIL with 0 security-4 findings still clears per
+  #    fail_blocks_security_only) or a CROWN / OP / DELEGATION waiver row — `review-required` → the review loop reviews it once;
+  #    an over-strict security FAIL → the delegation tick (review-waiver-delegation.yaml, unchanged). Renewing = a 대표 decision only.
+  absence_delegation:
+    id: crown-1103-0200-absence
+    granted_at: '2026-11-03T02:00:00+09:00'
+    expires_at: '2026-12-12T06:20:00+09:00'
+  # DOCS-ONLY-EXEMPT (대표 12-12 07:3x «문서만 바꾼 PR 은 리뷰 예외»): after the expiry above, a PR whose EVERY changed file is under one of
+  # `prefixes` AND ends with one of `suffixes` still lands without a review (review not required). One file elsewhere (policy · code ·
+  # graphs · scripts · src · apps) or a non-doc under docs/ — e.g. a goal contract docs/goals/*.yaml — needs the review. A security-4
+  # path contact still binds (the rules above run first). Reader: review-hold.ts docsOnly().
+  docs_only_exempt:
+    prefixes: [docs/]
+    suffixes: [.md]
 
 # Review verdicts (lower-case) that clear a head · and the ones that block it.
 clear_verdicts: [pass, warn]

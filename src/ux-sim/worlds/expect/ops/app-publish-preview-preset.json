@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/APP-PUBLISH-PREVIEW-PRESET": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The app publish preset plugin installs as one unit; runGraph walks build → preview link → approve → promote → notify, a reject reworks at build, an expired preview is refused with «rebuild preview», and rollback serves the previous version again."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-EVIDENCE-ACCEPT-SIM-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Stored structured proof and registered scene commands pass the same evidence door while unsupported commands are refused"
+    }
+  }
+}

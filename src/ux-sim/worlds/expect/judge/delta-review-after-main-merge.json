@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/DELTA-REVIEW-AFTER-MAIN-MERGE": {
+      "expect": "green",
+      "greenSince": "DELTA-REVIEW-AFTER-MAIN-MERGE",
+      "reason": "A verified main merge requiring resolution is reviewed as the full PR change without manual --full."
+    }
+  }
+}

@@ -1,0 +1,474 @@
+// WEAVE-PLAY-CORE ⊕ WEAVE-PLAY-LIVE-EDIT (M0) · 내부 문서 `WEAVE-PLAY` — ▶ Play a weave in the sim universe.
+//
+// S: a weave author could only «데모 실행» a stored graph against real providers — no partial run, no breakpoint, no way to
+//    try a value mid-run, no way to see what the run would have sent.
+// C: the runner already resumes a saved run from a node (`resumeRunId` ⊕ `fromNodeId`), stops on a signal and reports every
+//    node through `nodeLifecycle`; the sim world (sim-world.ts) fakes every outside door.
+// Q: Play · partial Play · breakpoint · live edit with no new node kind and no new execution path?
+// A: `playWeave(input)` = one `runGraph` over a run-local copy of the v2 yaml in an isolated state root
+//    (`<root>/weave-play/<playId>/`). Partial Play and live edit seed a saved run (a real primed run whose path is set to the
+//    recorded/stubbed prefix) and resume it with `fromNodeId` — the runner's own resume path. A breakpoint aborts the signal
+//    when the node before it leaves. The canonical graph and its stored copy are never written; a live edit writes a new
+//    run-local copy and an intervention row (`play.jsonl`).
+//
+// 세 얼굴: 관측 = `play.jsonl` (start · intervention · result rows) ⊕ `play.json` (the last PlayResult ⊕ how to continue) ⊕ the
+//          runner's own run state under `<playId>/state` / 판단 근거 = the assumption set ⊕ the runner's verdicts (status ·
+//          path · outcomes) — nothing guessed / 수복과 인계 = a refused ask returns `{ ok:false, error }` (universe ≠ sim · unknown
+//          node · nothing to continue) before any run starts; process.env is never touched.
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { runGraph } from '../../graph-runner/runner.js';
+import type { GraphNodeLifecycleEvent, GraphRunOptions, GraphRunState } from '../../graph-runner/runner-types.js';
+import type { RunStep } from '../../self-implement/run-step-types.js';
+import { mergeAssumptions, pickSet } from '../../ux-sim/simkit/assumptions.js';
+import type {
+  PlayAssumptionSet, PlayAssumptionsDoc, PlayIntervention, PlayOutput, PlayOverride, PlayResult, PlayUniverse,
+} from '../../nexus/api/weave-play-wire.js';
+import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
+import { lowerGraphV2 } from '../lower.js';
+import { loadWeavePlayPolicy, type WeavePlayPolicy } from './policy.js';
+import { createFakeClock, createSimWorld, type SimBoundaryCall, type SimWorld } from './sim-world.js';
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+const PLAY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export interface PlayWeaveInput {
+  /** The v2 graph text to play (a draft or the stored active version — the caller reads it). */
+  readonly yaml: string;
+  /** Instance root; Plays live under `<root>/weave-play/<playId>/`. */
+  readonly root: string;
+  readonly universe?: string;
+  readonly set?: string;
+  /** Stored `<graph>.play.yaml` (the caller reads it) and inline unsaved edits — inline wins by set name. */
+  readonly stored?: PlayAssumptionsDoc;
+  readonly assumptions?: PlayAssumptionsDoc;
+  /** Use this set as is (edge scenarios) — skips set picking. */
+  readonly setOverride?: PlayAssumptionSet;
+  readonly from?: string;
+  readonly recordedPlayId?: string;
+  readonly stopBefore?: string;
+  readonly continuePlayId?: string;
+  readonly override?: PlayOverride;
+  /** Who asked (intervention rows). */
+  readonly by?: string;
+  readonly playId?: string;
+  readonly policy?: WeavePlayPolicy;
+  /** IR graphs: the `recipes.yaml` sidecar text (commands never run in sim — stubbed by name). Absent = `{}`. */
+  readonly recipes?: string;
+  /** llm: replay — recorded cassette path. */
+  readonly cassettePath?: string;
+}
+
+/** Facts an edge judge reads beside the wire result (not on the wire). */
+export interface PlayDetail {
+  readonly calls: readonly SimBoundaryCall[];
+  readonly visits: Readonly<Record<string, number>>;
+  readonly visitCaps: Readonly<Record<string, number>>;
+  readonly terminals: readonly string[];
+  readonly lastNode: string | null;
+  readonly stubbedHandlers: readonly string[];
+}
+
+export type PlayWeaveOutcome =
+  | { readonly ok: true; readonly play: PlayResult; readonly detail: PlayDetail }
+  | { readonly ok: false; readonly error: string; readonly lines?: readonly string[] };
+
+/** What `play.json` keeps so a Play can be read back, replayed from, or continued. */
+interface PlayRecord {
+  readonly result: PlayResult;
+  readonly graphFile: string;
+  readonly setUsed: PlayAssumptionSet;
+  readonly clockMs: number;
+  readonly runGraphId: string;
+}
+
+export function playDir(root: string, playId: string): string {
+  if (!PLAY_ID.test(playId)) throw new Error(`invalid play id: ${playId}`);
+  return join(root, 'weave-play', playId);
+}
+
+/** A past Play (GET /v1/graphs/<id>/play/<playId>) — undefined when none. */
+export function readPlay(root: string, playId: string): PlayResult | undefined {
+  return readRecord(root, playId)?.result;
+}
+
+function readRecord(root: string, playId: string): PlayRecord | undefined {
+  if (!PLAY_ID.test(playId)) return undefined;
+  const file = join(playDir(root, playId), 'play.json');
+  if (!existsSync(file)) return undefined;
+  return JSON.parse(readFileSync(file, 'utf8')) as PlayRecord;
+}
+
+function readReceipt(dir: string): { clockStart?: string } | undefined {
+  try { return JSON.parse(readFileSync(join(dir, 'receipt.json'), 'utf8')) as { clockStart?: string }; } catch { return undefined; }
+}
+
+function ledgerRow(dir: string, row: Obj): void {
+  appendFileSync(join(dir, 'play.jsonl'), `${JSON.stringify(row)}\n`);
+}
+
+/** The graph as a Play reads it — a weave (graph.yaml v2, lowered) or a harness IR graph (graph_id · node_id, run as is).
+ *  `with` is the node's `with:` (v2) or its node-scoped `input:` (IR); both feed the same runner. */
+export interface PlayGraph {
+  readonly format: 'v2' | 'ir';
+  readonly template: GraphTemplateSpec;
+  readonly graphId: string;
+  readonly entry: string;
+  readonly terminals: readonly string[];
+  readonly nodeIds: ReadonlySet<string>;
+  /** Outcome keys a node can leave by, with their targets (declared order). */
+  exits(nodeId: string): Array<{ outcome: string; to: string }>;
+}
+
+const withKey = (format: PlayGraph['format']) => format === 'v2' ? 'with' : 'input';
+const nodeKey = (format: PlayGraph['format']) => format === 'v2' ? 'id' : 'node_id';
+
+/** Read a v2 weave or an IR graph. Throws with the parser's lines on an invalid graph. The same text is read once per
+ *  process (a Play and its edge scenarios share one lowering — lowering indexes unit directories). */
+const PLAY_GRAPH_CACHE = new Map<string, PlayGraph>();
+export function loadPlayGraph(yaml: string): PlayGraph {
+  const key = sha256(yaml);
+  const hit = PLAY_GRAPH_CACHE.get(key);
+  if (hit) return hit;
+  const graph = readPlayGraph(yaml);
+  // Bounded: one entry per distinct graph text; the oldest goes first.
+  if (PLAY_GRAPH_CACHE.size >= loadWeavePlayPolicy().sim.graphCacheMax) PLAY_GRAPH_CACHE.delete(PLAY_GRAPH_CACHE.keys().next().value!);
+  PLAY_GRAPH_CACHE.set(key, graph);
+  return graph;
+}
+
+function readPlayGraph(yaml: string): PlayGraph {
+  const raw = parseYaml(yaml) as Obj | null;
+  if (!isObj(raw)) throw new PlayGraphError(['graph: not a YAML map']);
+  const format: PlayGraph['format'] = raw.apiVersion === 'elanous.dev/graph/v2' ? 'v2' : 'ir';
+  let template: GraphTemplateSpec;
+  if (format === 'v2') {
+    const lowered = lowerGraphV2(yaml, { label: 'weave-play' });
+    if (!lowered.template || lowered.errors.length) throw new PlayGraphError(lowered.errors.map(e => `${e.path}: ${e.message}`));
+    template = lowered.template;
+  } else {
+    // Same normalization the runner applies to an IR document (a command-less node is recipe `none`).
+    const doc = { ...raw, nodes: Array.isArray(raw.nodes) ? raw.nodes.map(n => isObj(n) && !('recipe' in n) ? { ...n, recipe: 'none' } : n) : raw.nodes };
+    const parsed = parseGraphTemplateYaml(stringifyYaml(doc), 'weave-play');
+    if (!parsed.template || parsed.errors.length) throw new PlayGraphError(parsed.errors.map(e => `${e.path}: ${e.message}`));
+    template = parsed.template;
+  }
+  const rawGraph = isObj(raw.graph) ? raw.graph : {};
+  const graphId = format === 'v2' && typeof rawGraph.id === 'string' ? rawGraph.id : template.graphId;
+  const rawEdges = Array.isArray(raw.edges) ? raw.edges.filter(isObj) : [];
+  return {
+    format, template, graphId, entry: template.entryNode, terminals: template.terminalNodes,
+    nodeIds: new Set((Array.isArray(raw.nodes) ? raw.nodes.filter(isObj) : []).map(n => String(n[nodeKey(format)]))),
+    exits: (nodeId) => {
+      const out: Array<{ outcome: string; to: string }> = [];
+      for (const edge of rawEdges) {
+        if (edge.from !== nodeId) continue;
+        if (typeof edge.to === 'string') out.push({ outcome: 'ok', to: edge.to });
+        if (isObj(edge.map)) for (const [k, v] of Object.entries(edge.map)) if (typeof v === 'string') out.push({ outcome: k, to: v });
+      }
+      return out;
+    },
+  };
+}
+
+export class PlayGraphError extends Error {
+  constructor(readonly lines: readonly string[]) { super(`graph-invalid: ${lines.join('; ')}`); }
+}
+
+/** The run-local copy: a set's `vars` (and a live edit) merged into nodes' `with:`/`input:` — the canonical text is not touched. */
+function withOverrides(yaml: string, format: PlayGraph['format'], overrides: Readonly<Record<string, Readonly<Record<string, unknown>>>>): string {
+  if (!Object.keys(overrides).length) return yaml;
+  const doc = parseYaml(yaml) as { nodes?: Obj[] };
+  for (const node of doc.nodes ?? []) {
+    const extra = overrides[String(node[nodeKey(format)])];
+    const key = withKey(format);
+    if (extra) node[key] = { ...(isObj(node[key]) ? node[key] as Obj : {}), ...extra };
+  }
+  return stringifyYaml(doc);
+}
+
+function nodeWith(yaml: string, format: PlayGraph['format'], nodeId: string): Obj {
+  const node = ((parseYaml(yaml) as { nodes?: Obj[] }).nodes ?? []).find(n => n[nodeKey(format)] === nodeId);
+  const value = node?.[withKey(format)];
+  return isObj(value) ? { ...value } : {};
+}
+
+/** Shortest declared route entry → target (outcome per hop) — the stubbed prefix of a partial Play. */
+function routeTo(graph: PlayGraph, target: string): Array<{ node: string; outcome: string }> | undefined {
+  if (graph.entry === target) return [];
+  const prev = new Map<string, { node: string; outcome: string }>();
+  const queue = [graph.entry];
+  const seen = new Set([graph.entry]);
+  while (queue.length) {
+    const node = queue.shift()!;
+    for (const { outcome, to } of graph.exits(node)) {
+      if (seen.has(to)) continue;
+      seen.add(to);
+      prev.set(to, { node, outcome });
+      if (to === target) {
+        const route: Array<{ node: string; outcome: string }> = [];
+        for (let at = target; prev.has(at); at = prev.get(at)!.node) route.unshift(prev.get(at)!);
+        return route;
+      }
+      queue.push(to);
+    }
+  }
+  return undefined;
+}
+
+/** The IR recipes sidecar for a sim Play: the given recipes (their definitions resolve as declared — only execution is the
+ *  sim runBash) ⊕ a placeholder for every `cmd:<name>` the graph names but the sidecar lacks. A missing name is reported
+ *  back (`missing`) so the Play shows it: live would refuse that node, and sim must not hide it. */
+function simRecipes(template: GraphTemplateSpec, given: string | undefined): { text: string; missing: Array<{ node: string; recipe: string }> } {
+  let recipes: Obj = {};
+  if (given !== undefined) {
+    const parsed: unknown = parseYaml(given);
+    if (parsed !== null && parsed !== undefined && !isObj(parsed)) throw new Error('recipes sidecar must be a YAML map of name → { command }');
+    if (isObj(parsed)) recipes = { ...parsed };
+  }
+  const declared = new Set(Object.keys(recipes));
+  const missing: Array<{ node: string; recipe: string }> = [];
+  for (const node of template.nodes) {
+    if (!node.recipe.startsWith('cmd:')) continue;
+    const name = node.recipe.slice('cmd:'.length);
+    if (declared.has(name)) continue;
+    recipes[name] ??= { command: `sim:${name}` };
+    missing.push({ node: node.nodeId, recipe: name });
+  }
+  return { text: Object.keys(recipes).length ? stringifyYaml(recipes) : '{}\n', missing };
+}
+
+/** A stubbed upstream answer carries every `$<node>.result.<field>` the graph reads downstream (each a visible stub text). */
+function stubbedResult(yaml: string, node: string): Obj {
+  const escaped = node.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const fields = new Set([...yaml.matchAll(new RegExp(`\\$${escaped}\\.result\\.([A-Za-z0-9_-]+)`, 'g'))].map(m => m[1]!));
+  return { stub: true, text: `(stub) ${node}`, ...Object.fromEntries([...fields].map(f => [f, `(stub) ${node}.${f}`])) };
+}
+
+type RunRecord = GraphRunState['nodes'][number];
+
+function namedOutcome(record: RunRecord): string {
+  const raw = record.output;
+  let obj: unknown = raw;
+  if (typeof raw === 'string') { try { obj = JSON.parse(raw); } catch { obj = undefined; } }
+  return isObj(obj) && typeof obj.outcome === 'string' ? obj.outcome : record.ok ? 'ok' : 'fail';
+}
+
+function stepsOf(records: readonly RunRecord[], startIdx: number, priorPath: readonly string[], times: readonly string[], seq0: number, fallbackTs: string): RunStep[] {
+  const steps: RunStep[] = [];
+  let seq = seq0;
+  const visits = new Map<string, number>();
+  for (const id of priorPath) visits.set(id, (visits.get(id) ?? 0) + 1);
+  for (let i = 0; i < startIdx; i++) visits.set(records[i]!.nodeId, (visits.get(records[i]!.nodeId) ?? 0) + 1);
+  for (let i = startIdx, k = 0; i < records.length; i++, k++) {
+    const r = records[i]!;
+    const ts = times[k] ?? fallbackTs;
+    const visit = (visits.get(r.nodeId) ?? 0) + 1;
+    visits.set(r.nodeId, visit);
+    const outcome = namedOutcome(r);
+    steps.push({ seq: ++seq, ts, type: 'node-enter', node: r.nodeId, visit });
+    steps.push({ seq: ++seq, ts, type: 'node-exit', node: r.nodeId, outcome });
+    const next = records[i + 1];
+    if (next) steps.push({ seq: ++seq, ts, type: 'edge-taken', from: r.nodeId, to: next.nodeId, via: outcome });
+  }
+  return steps;
+}
+
+function playStatus(state: GraphRunState, paused: boolean): PlayResult['status'] {
+  if (paused) return 'paused';
+  if (state.status === 'done') return 'done';
+  if (state.status === 'awaiting-approval' || state.reason === 'needs-human') return 'needs-human';
+  if (state.status === 'paused') return 'paused';
+  return 'failed';
+}
+
+/** ▶ Play. Every refusal returns before a run starts. */
+export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome> {
+  const policy = input.policy ?? loadWeavePlayPolicy();
+  const universe = input.universe ?? 'sim';
+  if (!policy.universes.includes(universe) || universe !== 'sim')
+    return { ok: false, error: `universe-refused: Play runs only in the sim universe in M0 (asked ${universe})` };
+  const prior = input.continuePlayId ? readRecord(input.root, input.continuePlayId) : undefined;
+  if (input.continuePlayId && !prior) return { ok: false, error: `play-not-found: ${input.continuePlayId}` };
+  if (prior && prior.result.status !== 'paused') return { ok: false, error: `play-not-paused: ${input.continuePlayId} is ${prior.result.status}` };
+  if (input.override && !prior) return { ok: false, error: 'override-needs-continue: a live edit continues a paused Play (continuePlayId)' };
+  if (prior && input.from) return { ok: false, error: 'continue-with-from: a continued Play resumes at its paused node' };
+
+  const yaml = input.yaml;
+  let graph: PlayGraph;
+  try { graph = loadPlayGraph(yaml); }
+  catch (error) { return { ok: false, error: 'graph-invalid', lines: error instanceof PlayGraphError ? error.lines : [String(error)] }; }
+  const { template, graphId, nodeIds, terminals, format } = graph;
+  // IR sidecar: read before anything is written, so a broken one is a refusal with no state change.
+  let recipesText: string | undefined;
+  const recipeWarnings: PlayOutput[] = [];
+  if (format === 'ir') {
+    try {
+      const sidecar = simRecipes(template, input.recipes);
+      recipesText = sidecar.text;
+      for (const { node, recipe } of sidecar.missing) recipeWarnings.push({ kind: 'json', node, contract: `cmd:${recipe}`,
+        title: `recipe 미선언: ${recipe} (sim 스텁 · live 에선 거부됨) · undeclared recipe (sim stub · refused live)`,
+        body: JSON.stringify({ warning: 'undeclared-recipe', node, recipe }) });
+    }
+    catch (error) { return { ok: false, error: 'recipes-invalid', lines: [error instanceof Error ? error.message : String(error)] }; }
+  }
+  for (const [what, id] of [['from', input.from], ['stopBefore', input.stopBefore], ['override.node', input.override?.node]] as const) {
+    if (id !== undefined && !nodeIds.has(id) && !(what === 'stopBefore' && terminals.includes(id))) return { ok: false, error: `unknown-node: ${what} ${id} is not a node of ${graphId}` };
+  }
+  if (input.override && prior && input.override.node !== prior.result.pausedAt)
+    return { ok: false, error: `override-not-paused-node: the Play is paused before ${prior.result.pausedAt}, not ${input.override.node}` };
+  const graphHash = sha256(yaml);
+  if (prior && prior.result.graphHash !== graphHash) return { ok: false, error: 'graph-changed: the paused Play was started on another version of this graph' };
+
+  let set: PlayAssumptionSet;
+  try {
+    set = prior?.setUsed ?? input.setOverride ?? pickSet(mergeAssumptions(input.stored, input.assumptions), input.set, policy.sim.defaultSet);
+  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+
+  // A partial Play's upstream comes from a recorded Play (same graph) or from the set's stubs (a declared route).
+  let recorded: PlayRecord | undefined;
+  if (input.from && input.recordedPlayId) {
+    recorded = readRecord(input.root, input.recordedPlayId);
+    if (!recorded) return { ok: false, error: `play-not-found: ${input.recordedPlayId}` };
+    if (recorded.result.graphId !== graphId || recorded.result.graphHash !== sha256(yaml))
+      return { ok: false, error: `recording-graph-changed: recorded play is for another graph/version (${input.recordedPlayId}) — its outputs cannot seed this one` };
+  }
+  if (input.from && input.from === graph.entry) return { ok: false, error: `from-is-entry: ${input.from} is the entry — play the whole weave instead` };
+
+  const playId = prior ? input.continuePlayId! : input.playId ?? `play-${randomUUID()}`;
+  if (!PLAY_ID.test(playId)) return { ok: false, error: `invalid play id: ${playId}` };
+  const dir = playDir(input.root, playId);
+  mkdirSync(dir, { recursive: true });
+  const stateRoot = join(dir, 'state');
+  // clock absent = the policy's fixed time (two Plays → the same hash) · `now` only when the set says so (kept in receipt.json).
+  const clockStart = prior ? new Date(prior.clockMs).toISOString() : set.clock === 'now' ? new Date().toISOString() : set.clock ?? policy.sim.defaultClock;
+  const clock = createFakeClock(clockStart);
+  const contracts = template.nodes.map(n => (n as { requires?: string }).requires).filter((c): c is string => typeof c === 'string');
+  const world: SimWorld = createSimWorld({ set, policy, clock, contracts, ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}) });
+  const by = input.by ?? 'canvas';
+
+  // The run-local graph copy: the set's vars ⊕ (on continue) every earlier live edit ⊕ this one.
+  const interventions: PlayIntervention[] = [...(prior?.result.interventions ?? [])];
+  let graphFile: string;
+  if (prior && input.override) {
+    const priorYaml = readFileSync(prior.graphFile, 'utf8');
+    const before = nodeWith(priorYaml, format, input.override.node);
+    const after = { ...before, ...input.override.with };
+    const row: PlayIntervention = { seq: interventions.length + 1, node: input.override.node, by, at: clock.now().toISOString(), before, after,
+      ...(input.override.why ? { why: input.override.why.slice(0, 500) } : {}) };
+    interventions.push(row);
+    ledgerRow(dir, { kind: 'intervention', playId, ...row });
+    graphFile = join(dir, `graph.edit-${row.seq}.yaml`);
+    writeFileSync(graphFile, withOverrides(priorYaml, format, { [input.override.node]: input.override.with }));
+  } else if (prior) {
+    graphFile = prior.graphFile;
+  } else {
+    graphFile = join(dir, 'graph.yaml');
+    writeFileSync(graphFile, withOverrides(yaml, format, set.vars ?? {}));
+    // An IR graph reads its command sidecar beside it; in sim every command is stubbed (runBash), so names are enough.
+    if (recipesText !== undefined) writeFileSync(join(dir, 'recipes.yaml'), recipesText);
+    ledgerRow(dir, { kind: 'start', playId, graphId, graphHash, universe, set: set.name, at: clock.now().toISOString(),
+      ...(input.from ? { from: input.from } : {}), ...(input.stopBefore ? { stopBefore: input.stopBefore } : {}) });
+  }
+
+  const controller = new AbortController();
+  let paused = false;
+  let topRunId: string | undefined;
+  const times: string[] = [];
+  const stopBefore = input.stopBefore;
+  const lifecycle = (e: GraphNodeLifecycleEvent): void => {
+    if (e.graphId !== template.graphId && e.graphId !== graphId) return;
+    if (topRunId && e.runId !== topRunId) return;
+    topRunId ??= e.runId;
+    if (e.phase === 'start') { world.enterNode(e.nodeId); clock.advance(policy.sim.stepMs); times.push(clock.now().toISOString()); }
+    if (e.phase === 'leave' && stopBefore && e.nextNodeId === stopBefore && !controller.signal.aborted) { paused = true; controller.abort(); }
+  };
+  const runInput = set.trigger ?? {};
+  const base = (signal: AbortSignal): GraphRunOptions => ({
+    quiet: true, routeGraphEvents: false, input: runInput, eventNow: () => clock.now(), signal,
+    deps: { ...world.deps, root: stateRoot, nodeLifecycle: lifecycle },
+  });
+
+  let state: GraphRunState;
+  let startIdx = 0;
+  try {
+    const resumeAt = prior ? prior.result.pausedAt : input.from;
+    if (resumeAt === undefined) {
+      if (stopBefore && stopBefore === graph.entry) { paused = true; controller.abort(); }
+      state = await runGraph(graphFile, base(controller.signal));
+    } else {
+      // Seed a saved run: a primed run (stopped before its first node) whose path is the prefix ⊕ the resume node.
+      let prefix: RunRecord[];
+      if (prior) {
+        const saved = JSON.parse(readFileSync(join(stateRoot, 'graph-runs', prior.runGraphId, `${prior.result.runId}.json`), 'utf8')) as GraphRunState;
+        prefix = saved.nodes;
+      } else if (recorded) {
+        const saved = JSON.parse(readFileSync(join(playDir(input.root, recorded.result.playId), 'state', 'graph-runs', recorded.runGraphId, `${recorded.result.runId}.json`), 'utf8')) as GraphRunState;
+        const at = saved.path.lastIndexOf(input.from!);
+        if (at < 0) return { ok: false, error: `from-not-in-recording: ${input.from} was not reached in ${recorded.result.playId}` };
+        prefix = saved.nodes.slice(0, at);
+      } else {
+        const route = routeTo(graph, input.from!);
+        if (!route) return { ok: false, error: `from-unreachable: no declared route from ${graph.entry} to ${input.from}` };
+        prefix = route.map(({ node, outcome }) => {
+          const stub = set.stubs?.[node];
+          return { nodeId: node, ok: true, exit: 0, executed: false,
+            output: JSON.stringify({ outcome: stub?.outcome ?? outcome, result: stub && Object.hasOwn(stub, 'result') ? stub.result : stubbedResult(yaml, node) }) };
+        });
+      }
+      const primer = new AbortController();
+      primer.abort();
+      const primed = await runGraph(graphFile, base(primer.signal));
+      const seeded = JSON.parse(readFileSync(primed.statePath, 'utf8')) as GraphRunState;
+      seeded.path = [...prefix.map(r => r.nodeId), resumeAt];
+      seeded.nodes = [...prefix, { nodeId: resumeAt, ok: false, exit: null, executed: false }];
+      seeded.executed = seeded.nodes.filter(r => r.executed).length;
+      seeded.status = 'paused';
+      delete seeded.reason;
+      writeFileSync(primed.statePath, JSON.stringify(seeded, null, 2));
+      startIdx = prefix.length;
+      if (stopBefore && stopBefore === resumeAt && !prior) { paused = true; controller.abort(); }
+      topRunId = primed.runId;
+      state = await runGraph(graphFile, { ...base(controller.signal), resumeRunId: primed.runId, resumeGraphId: primed.graphId, fromNodeId: resumeAt });
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    ledgerRow(dir, { kind: 'error', playId, error: message });
+    return { ok: false, error: `play-failed: ${message}` };
+  }
+
+  const status = playStatus(state, paused);
+  const priorSteps = prior?.result.steps ?? [];
+  const seq0 = priorSteps.length ? priorSteps[priorSteps.length - 1]!.seq : 0;
+  const steps = [...priorSteps, ...stepsOf(state.nodes, startIdx, [], times, seq0, clock.now().toISOString())];
+  const lastNode = state.path.at(-1) ?? null;
+  const pausedAt = status === 'paused' ? (stopBefore ?? undefined) : undefined;
+  const result: PlayResult = {
+    playId, runId: state.runId, graphId, graphHash, universe: universe as PlayUniverse, set: set.name, status,
+    ...(pausedAt ? { pausedAt, pausedWith: nodeWith(readFileSync(graphFile, 'utf8'), format, pausedAt) } : {}),
+    ...(input.from ? { from: input.from } : prior?.result.from ? { from: prior.result.from } : {}),
+    steps,
+    outputs: [...(prior?.result.outputs ?? []), ...(prior ? [] : recipeWarnings), ...world.outputs],
+    interventions,
+    costUsd: 0,
+    llmCalls: { replayed: (prior?.result.llmCalls.replayed ?? 0) + world.llm.replayed, stubbed: (prior?.result.llmCalls.stubbed ?? 0) + world.llm.stubbed, live: 0 },
+  };
+  const record: PlayRecord = { result, graphFile, setUsed: set, clockMs: clock.nowMs(), runGraphId: state.graphId };
+  writeFileSync(join(dir, 'play.json'), JSON.stringify(record, null, 2));
+  // The Play receipt: everything needed to reproduce it (a `clock: now` set is replayed at this recorded start time).
+  writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ schema: 'weave-play-receipt@1', playId, graphId, graphHash,
+    setName: set.name, setHash: sha256(JSON.stringify(set)), seed: set.seed ?? policy.sim.defaultSeed,
+    clockStart: prior ? (readReceipt(dir)?.clockStart ?? clockStart) : clockStart, status, path: state.path,
+    outputsHash: sha256(JSON.stringify(result.outputs)) }, null, 2));
+  ledgerRow(dir, { kind: 'result', playId, status, ...(pausedAt ? { pausedAt } : {}), path: state.path, outputs: world.outputs.length, at: clock.now().toISOString() });
+
+  const visits: Record<string, number> = {};
+  for (const id of state.path) visits[id] = (visits[id] ?? 0) + 1;
+  const visitCaps: Record<string, number> = {};
+  for (const node of template.nodes) visitCaps[node.nodeId] = node.maxVisits;
+  return { ok: true, play: result, detail: { calls: world.calls, visits, visitCaps, terminals, lastNode, stubbedHandlers: [...world.stubbedHandlers] } };
+}

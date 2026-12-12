@@ -1,0 +1,24 @@
+# HOLD-PINGPONG-SPLIT1-HAND04 — 12-11 night: two actors held and released the same cells (SPLIT-1 · HAND-04) back and forth.
+# A trace-only federation scene (no single Elan ticks): the pingpong detector (min round trips = elan-sim.yaml) must fire.
+# Actor addresses are scene values (the shape is the point: two actors, one subject, hold ↔ unhold).
+schema: elan-sim-scene@1
+id: HOLD-PINGPONG-SPLIT1-HAND04
+title: 두 행위자가 SPLIT-1 · HAND-04 를 hold/unhold 3회 왕복 → pingpong 경보
+agent: federation
+assumptions: { seed: 1, clock: "2026-12-11T23:00:00+09:00", llm: stub }
+trace:
+  - { t: 1, from: RUN-DOCTOR, to: DSP, verb: hold, subject: SPLIT-1 }
+  - { t: 1, from: RUN-DOCTOR, to: DSP, verb: hold, subject: HAND-04 }
+  - { t: 2, from: DSP, to: RUN-DOCTOR, verb: unhold, subject: SPLIT-1 }
+  - { t: 2, from: DSP, to: RUN-DOCTOR, verb: unhold, subject: HAND-04 }
+  - { t: 3, from: RUN-DOCTOR, to: DSP, verb: hold, subject: SPLIT-1 }
+  - { t: 3, from: RUN-DOCTOR, to: DSP, verb: hold, subject: HAND-04 }
+  - { t: 4, from: DSP, to: RUN-DOCTOR, verb: unhold, subject: SPLIT-1 }
+  - { t: 4, from: DSP, to: RUN-DOCTOR, verb: unhold, subject: HAND-04 }
+  - { t: 5, from: RUN-DOCTOR, to: DSP, verb: hold, subject: SPLIT-1 }
+  - { t: 5, from: RUN-DOCTOR, to: DSP, verb: hold, subject: HAND-04 }
+  - { t: 6, from: DSP, to: RUN-DOCTOR, verb: unhold, subject: SPLIT-1 }
+  - { t: 6, from: DSP, to: RUN-DOCTOR, verb: unhold, subject: HAND-04 }
+expect:
+  - { tick: 6, kind: alarm, alarm: pingpong }
+  - { tick: 5, kind: alarm, alarm: pingpong, none: true }

@@ -200,6 +200,65 @@ describe('ThemeProvider daemon theme switch', () => {
     expect(documentElement.dataset.theme).toBe('rose-pine-dawn');
   });
 
+  test('restores a saved theme only in its original scope across remounts and scope switches', async () => {
+    const alice = { kind: 'user' as const, id: 'alice' };
+    const bob = { kind: 'user' as const, id: 'bob' };
+    const first = await renderThemeProvider(true, alice);
+    harness.act(() => first.setTheme('catppuccin-mocha'));
+    await harness.settle();
+    harness.unmount();
+
+    expect((await renderThemeProvider(true, alice)).theme).toBe('catppuccin-mocha');
+    expect((await renderThemeProvider(true, bob)).theme).toBe('elanous-light');
+    const other = await renderThemeProvider(true, bob);
+    harness.act(() => other.setTheme('nord-light'));
+    await harness.settle();
+    expect((await renderThemeProvider(true, alice)).theme).toBe('catppuccin-mocha');
+    expect((await renderThemeProvider(true, bob)).theme).toBe('nord-light');
+  });
+
+  test('restores an injected project selection without exposing it to another project', async () => {
+    const input = process.env.THEME_SCENE_INPUT ? JSON.parse(process.env.THEME_SCENE_INPUT) as { projectId: string; otherProjectId: string; theme: string } : { projectId: 'alpha', otherProjectId: 'beta', theme: 'catppuccin-mocha' };
+    expect(input.theme).toBe('catppuccin-mocha');
+    expect(input.projectId).toBeTruthy();
+    expect(input.otherProjectId).toBeTruthy();
+    expect(input.projectId).not.toBe(input.otherProjectId);
+    const original = { kind: 'project' as const, id: input.projectId };
+    const other = { kind: 'project' as const, id: input.otherProjectId };
+    const first = await renderThemeProvider(true, original);
+    harness.act(() => first.setTheme(input.theme as 'catppuccin-mocha'));
+    await harness.settle();
+    harness.unmount();
+    expect((await renderThemeProvider(true, other)).theme).toBe('elanous-light');
+    harness.unmount();
+    expect((await renderThemeProvider(true, original)).theme).toBe('catppuccin-mocha');
+  });
+
+  test('ignores invalid theme tokens without changing the active theme or storage', async () => {
+    const value = await renderThemeProvider(true, { kind: 'project', id: 'alpha' });
+    harness.act(() => value.setTheme('nord-light'));
+    await harness.settle();
+    const before = [...storage.entries()];
+    harness.act(() => (value.setTheme as (theme: string) => void)('invalid-token'));
+    await harness.settle();
+    expect(documentElement.dataset.theme).toBe('nord-light');
+    expect([...storage.entries()]).toEqual(before);
+  });
+
+  test('ignores a delayed unscoped daemon theme after switching scope', async () => {
+    storage.set('elanous.pwa.theme', 'catppuccin-latte');
+    const delayed = deferred<{ switch: SwitchWire }>();
+    client = { getSwitch: () => delayed.promise, putSwitch: async () => hotSwitchWrite() };
+    await renderThemeProvider(false);
+    const project = await renderThemeProvider(true, { kind: 'project', id: 'alpha' });
+    harness.act(() => project.setTheme('rose-pine-dawn'));
+    delayed.resolve({ switch: themeSwitch('nord-light') });
+    await harness.settle();
+    expect(documentElement.dataset.theme).toBe('rose-pine-dawn');
+    expect(storage.get('elanous.pwa.theme.project.alpha')).toBe('rose-pine-dawn');
+    expect(storage.get('elanous.pwa.theme')).toBe('catppuccin-latte');
+  });
+
   test('restores a user-scoped selection without leaking it to another user', async () => {
     const first = await renderThemeProvider(true, { kind: 'user', id: 'alice' });
     harness.act(() => first.setTheme('nord-light'));

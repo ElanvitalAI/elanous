@@ -3,6 +3,7 @@ import { parse } from 'yaml';
 import type { GoalContract, GoalProof } from './index.js';
 
 export interface SettlementEvidence {
+  readonly passedCoreRows?: ReadonlySet<string>;
   readonly passedProofs: ReadonlySet<string>;
   readonly passedUniverseRows?: ReadonlySet<string>;
   readonly reviewCoreClear?: boolean;
@@ -13,12 +14,14 @@ export interface SettlementEvidence {
 export const proofKey = (proof: GoalProof): string => `${proof.kind}:${proof.ref}`;
 
 const checks = {
-  core: (contract: GoalContract, evidence: SettlementEvidence) => allPassed(contract.core, evidence),
-  sim: (contract: GoalContract, evidence: SettlementEvidence) => contract.sim !== undefined &&
-    proofRows(contract).some(row => {
-      const ref = sceneRef(row.proof);
-      return ref?.startsWith(`${contract.sim!.device}/`) && evidence.passedProofs.has(proofKey(row.proof));
-    }),
+  core: (contract: GoalContract, evidence: SettlementEvidence) => contract.core.length > 0 && contract.core.every(row =>
+    evidence.passedCoreRows?.has(row.id) || evidence.passedProofs.has(proofKey(row.proof))),
+  sim: (contract: GoalContract, evidence: SettlementEvidence) => {
+    if (!contract.sim) return false;
+    const prefix = `${contract.sim.device}/`;
+    return contract.core.some(row => evidence.passedCoreRows?.has(row.id) && sceneRef(row.proof)?.startsWith(prefix)) ||
+      proofRows(contract).some(row => sceneRef(row.proof)?.startsWith(prefix) && evidence.passedProofs.has(proofKey(row.proof)));
+  },
   edges: (contract: GoalContract, evidence: SettlementEvidence) => !contract.edges_none_reason && allPassed(contract.edges, evidence),
   universe: (contract: GoalContract, evidence: SettlementEvidence) => !!contract.universe?.length && contract.universe.every(row =>
     row.proof.kind === 'synthetic' && !sceneRef(row.proof)

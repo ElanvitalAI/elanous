@@ -264,6 +264,7 @@ export function episodeOf(v: FleetVerdict): string | null {
   if (v.flags.includes('watch-only')) return `watch@${v.breachSince ?? '?'}`;
   if (v.flags.includes('breach-long')) return `breach@${v.breachSince ?? '?'}`; // SUP-AUDIT-KPI-REPLACE: busy but red → the owner ladder too
   if (v.flags.includes('op-proxy')) return `proxy@${v.l0}`;
+  if (v.flags.includes('prescription-overdue')) return `prescription@${v.id}`;
   return null;
 }
 
@@ -323,7 +324,7 @@ export function redStep(m: AuditMemory, watchOnly: number, p: FleetPolicy, now: 
 // ── output ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 const KPI_KO: Readonly<Record<KpiState, string>> = { ok: '충족', breach: '위반', unknown: '모름', missing: 'KPI 없음' };
 const FLAG_KO: Readonly<Record<FleetFlag, string>> = { 'tick-stale': '틱 정지', 'kpi-missing': 'KPI 없음', 'watch-only': '보기만 함', 'false-green': '거짓 초록',
-  'breach-long': 'KPI 위반 지속', 'op-proxy': 'OP 대행', 'low-effect': '행동 효과 없음', 'tick-starved': '틱 굶음', 'prescription-overdue': '처방 기한 지남' };
+  'breach-long': 'KPI 위반 지속', 'op-proxy': 'OP 대행', 'low-effect': '행동 효과 없음', 'tick-starved': '틱 굶음', 'prescription-overdue': '처방 기한 지남 · 미회신' };
 const HEALTH_KO: Readonly<Record<Health, string>> = { ok: '정상', unknown: '모름', degraded: '저하', sick: '아픔' };
 export const healthKo = (h: Health): string => HEALTH_KO[h];
 export const flagKo = (f: FleetFlag): string => FLAG_KO[f];

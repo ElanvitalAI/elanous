@@ -43,7 +43,10 @@ run_concurrency:
     # super Elans (18:5x · #44722) and steward-mail (main tick 25 min stopped 19:0x) each sat in «hq_max − reserve reached for
     # ordinary runs». Every loop agent whose agent.yaml `authority:` is listed here joins by its wake.registered_as trigger; `graphs`
     # stays for the non-loop-agent bodies (land-graph · judge-butler · op-* organs · gate-desk ⊕ stage-slots moved to the reflex lane).
-    derive_authority: [super, supervisor]
+    # TRIGGER-ORDINARY-SHARE-STARVATION (OP 12-12 05:0x KST · C1): brd (the board coordinator · authority: coordinator) was the only loop
+    # agent outside the rule — brd-agent sat in the ordinary share and had no start from 12-11 02:52Z on (every window «start_rate.max=14
+    # − supervisor_max 8 reached» → coalesced). A coordinator is a supervisor of its board; it joins by its own tick like the others.
+    derive_authority: [super, supervisor, coordinator]
     # SUPERVISOR-RESERVE-RESHAPE (OP 12-11 · 대표 16:5x «감독 예약 몫 구성 — 알아서 정리» · seat-state/OP/COORDINATOR-ELAN-RCA-1211.md S1):
     # the hand list below grew 10 times in 3 days (12-09 08:2x → 12-11 12:5x), each time «another supervisor input starved» — and the
     # 29 members on 8 slots then took every slot (carve lets a member borrow the ordinary share: reserve open p90 12 · ordinary mean
@@ -72,8 +75,14 @@ run_concurrency:
     # exceptions (no supervises edge names them yet — the owner adds the edge to its agent.yaml, then the line goes · a batch here is
     # still classed out: cron-latest-refresh-e8f2 declares 65 min → first in line in the ordinary share):
     # supervisor-auditor-agent: judge-butler supervises it for watch_only_agents, a KPI its agent.yaml does not declare (12-11 ran 9 of 50).
+    # fleet-conductor: DSP reads it for an info KPI (idle_hands_with_ready_cells) → derived as an input, first in line. FLEET-CONDUCTOR-
+    # TICK-STARVED (OP 12-12 11:3x KST): after the ordinary aging (#45493 · installed 06:1x) the ~55 aged ordinary triggers go ahead of
+    # the inputs, and the ordinary 8 stay full of batch-class runs (land-repair-organ 200 min · landing-heal 70 · backups 65) — the
+    # conductor started 1 window in 4 from 12-11 21:33Z on (13 of 17 windows «coalesced: cap-deferred», always exactly starved_after 3
+    # then a forced start), fleet batches fell from 20–44/h (12-11 13–20Z) to 2–6/h with 3 of 4 launch hosts free and 24 goals waiting.
+    # Its tick is a ~1 min think run (12-12 runs 56–72 s) on a 10 min cadence ≈ 0.1 of a reserve slot; it is the fleet's only placer.
     graphs: [op-landing-auditor, op-ceo-tick, op-pulse, cron-latest-refresh-e8f2, homeostasis-outer-guardian, homeostasis-outer-run-doctor,
-      homeostasis-outer-op, supervisor-auditor-agent]
+      homeostasis-outer-op, supervisor-auditor-agent, fleet-conductor]
     lag_min: 20
     shed_max: 2
     card_to: GUARDIAN
@@ -99,6 +108,26 @@ run_concurrency:
     shed:
       load1_per_core: 3
       max: 6
+    # TRIGGER-ORDINARY-SHARE-STARVATION (OP 12-12 05:0x KST · P0 · cell 0.4.13): the ordinary 6 a minute went to the supervisors' KPI
+    # inputs every pass (first in line · ~55 graphs, many on 1–2 min cadences: guardian-spot-* · landing-heal · codex-mirror · vm-roster ·
+    # hand-converge · review-waiver …) — a cap-deferred window spends no attempt and coalesces into the next, so nothing aged: 55 of the
+    # 172 ordinary triggers had no start from 12-11 02:38–17:44Z on (survival backup daily · t1 · t2 · prune 17 h · rail-regular-2h ·
+    # pr-triage · op-hourly-retro · autopsy-agent · cos-capacity · res-planner · signal-judge · decision-bus …). Starts per trigger
+    # were not the hog (busiest ordinary 30/h = 0.5 a minute), so no per-trigger cap — the order and the aging are the fix.
+    ordinary_aging:
+      # last start older than 3 × its own cadence → ahead of the inputs (a 2-min input ages after 6 min · an hourly cron after 3 h)
+      cadence_factor: 3
+      # a window waiting on the cap longer than this → ahead of the inputs (the daily backup window must not wait for 3 days · its goal
+      # deadline is 65 min)
+      wait_max_min: 10
+      # a condition trigger with no max_wait fire has no own clock → read it as this cadence
+      condition_cadence_min: 30
+      # 3 cap-deferred windows in a row since its last start (each coalesced into the next) → one start over the share
+      starved_after: 3
+      # forced starts per start_rate window, counted on the shared ledger by every ticking process (full pass · `--only` · emit) and
+      # recorded with the launch claim — a burst bound (30 starts / 60 s at load1 52 was the start_rate cause on 12-11). The lane and
+      # hq_max admission still apply to a forced start.
+      force_max: 2
   # TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «전달과 반응을 다르게 · 클록을 2단계로» · seat-state/OP/TWO-TIER-CLOCK-1209.md):
   # every loop had ONE heavy tick competing for hq_max, so cheap deterministic sensors (the stage-slot allocator · the org-change
   # notifier · the silence readback) sat in «hq_max − reserve reached» behind LLM turns of 45–600 s. A trigger that declares

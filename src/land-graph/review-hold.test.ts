@@ -53,7 +53,8 @@ describe('review admission (12-05 incident scenes)', () => {
     expect(reviewAdmission(base({ reviews: [{ ...warn, verdict: 'fail' }] }), off)).toMatchObject({ admit: false, cls: 'review-fail' });
     expect(reviewAdmission(base({ reviews: [{ ...warn, security: 1 }] }), off)).toMatchObject({ admit: false, cls: 'review-fail' });
     // the shipped policy: the heuristic receipt asks nothing (no path contact → not required) and the knob is off
-    const shipped = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+    // the security axis alone — the expired absence delegation (OP-AUTO-WAIVER-EXPIRE) has its own scene below
+    const shipped = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: null };
     expect(shipped.proofBlocksClearVerdict).toBe(false);
     expect(reviewAdmission(base({ files: ['src/land-graph/train/queue.ts'] }), shipped)).toMatchObject({ admit: true, via: 'not-required' });
     expect(reviewAdmission(base({ files: ['src/pty/registry.ts'] }), shipped)).toMatchObject({ admit: false, cls: 'review-required' });
@@ -62,7 +63,8 @@ describe('review admission (12-05 incident scenes)', () => {
   // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «평소에는 체크만 · 일반 리뷰만»): replaces «post-land still blocks a known security
   // FAIL» and «post-land retains the receipt security checks» — post-land, security never waits or holds before landing.
   test('post-land: path contact · no-candidate-scan receipt · counted security FAIL all admit · unknown-count FAIL and unreadable receipt still hold', () => {
-    const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+    // the security axis alone — the expired absence delegation (OP-AUTO-WAIVER-EXPIRE) has its own scene below
+    const policy = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: null };
     const pathContact = base({ postLand: true });
     expect(reviewAdmission(pathContact, policy)).toMatchObject({ admit: true, via: 'not-required' });
     expect(reviewAdmission({ ...pathContact, postLand: false }, policy)).toMatchObject({ admit: false, cls: 'review-required' });

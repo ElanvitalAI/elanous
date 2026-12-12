@@ -4,6 +4,10 @@ scenes_max: 8
 seeds: 5
 docs_check_scene: supervisors/CONTRACT-DOCS-LINK
 default_device: supervisors
+# CELL-DOOR-NO-KIND-MEANS-CODE (12-12): a cell with no dispatchKind is judged as this kind at the cell door — the same default the
+# fleet conductor (fleet-conductor.yaml board.eligible.unset_dispatch_kind) and supply-refill use, so a contractless placeable cell
+# is refused when it is added, not later at conductor verify.
+unset_dispatch_kind: code
 # proof.driver values that are not the real entry point (#43788 fake actor · #43785 stub) — refused at every door
 invalid_scene_drivers: [fake-actor, stub]
 device_paths:

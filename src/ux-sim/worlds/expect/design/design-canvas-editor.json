@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-CANVAS-EDITOR-V0": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "ED2 layer property edits (fill token · corner · padding · font) go through the design store edit-layer-style event and reopen with the same values; negative padding, non-HEX and unknown tokens are refused with one line and write nothing; with a late first save answer the last edit wins on disk and in the editor."
+    }
+  }
+}

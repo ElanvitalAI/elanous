@@ -184,19 +184,65 @@ export function criterionEvidenceCommand(doneCriterion: string | undefined): str
   const fallback = paths.length ? `bun test ${paths.join(' ')}` : null;
   return fallback && !('refused' in parseEvidenceRunCommand(fallback)) ? fallback : declared ?? fallback;
 }
-/** Raw execution candidate: preserve an explicitly declared title command so the run path can report why it is refused. */
-export const evidenceCommandCandidateOf = (item: { readonly title?: string; readonly doneCriterion?: string }): string | null =>
-  checklistEvidenceCommand(item.title ?? '') ?? criterionEvidenceCommand(item.doneCriterion);
-/** E4 counts only commands accepted by the evidence-run allow-list. A refused title may fall back to a valid done-when test. */
-export const evidenceCommandOf = (item: { readonly title?: string; readonly doneCriterion?: string }): string | null => {
-  const titleCommand = checklistEvidenceCommand(item.title ?? '');
-  if (titleCommand && !('refused' in parseEvidenceRunCommand(titleCommand))) return titleCommand;
-  const criterionCommand = criterionEvidenceCommand(item.doneCriterion);
-  return criterionCommand && !('refused' in parseEvidenceRunCommand(criterionCommand)) ? criterionCommand : null;
-};
+type EvidenceCommandCell = Partial<Pick<ChecklistItem, 'title' | 'doneCriterion' | 'doneProof'>>;
+
+/** Raw execution candidate, kept so the run path can explain a refusal. */
+export const evidenceCommandCandidateOf = (item: EvidenceCommandCell): string | null =>
+  item.doneProof?.command || (checklistEvidenceCommand(item.title ?? '') ?? criterionEvidenceCommand(item.doneCriterion));
+
+export type EvidenceCommandSource = 'doneProof' | 'title' | 'done-when';
+/** JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: which declaration the evidence command came from, and each one passed over
+ *  (outside the allow-list) with its refusal — the run's E4 line and the butler's «missing» request name them. */
+export interface EvidenceCommandResolution {
+  readonly command: string | null;
+  readonly source: EvidenceCommandSource | null;
+  readonly refused: readonly { readonly source: EvidenceCommandSource; readonly command: string; readonly why: string }[];
+}
+
+/** Prefer an executable structured proof. Older cells still resolve their title and done-when declarations. */
+export function evidenceCommandResolution(item: EvidenceCommandCell): EvidenceCommandResolution {
+  const refused: { source: EvidenceCommandSource; command: string; why: string }[] = [];
+  const pick = (source: EvidenceCommandSource, command: string | null): EvidenceCommandResolution | null => {
+    if (!command) return null;
+    const parsed = parseEvidenceRunCommand(command);
+    if (!('refused' in parsed)) return { command, source, refused };
+    refused.push({ source, command, why: parsed.refused });
+    return null;
+  };
+  const proofCommand = item.doneProof?.command;
+  // Contract-generated bun commands single-quote the path. Unquote only safe path tokens.
+  const proof = proofCommand ? proofCommand.replace(/^(bun +test +)('[A-Za-z0-9_./-]+'(?: +'[A-Za-z0-9_./-]+')*)$/u,
+    (_, prefix: string, paths: string) => prefix + paths.replaceAll("'", '')) : null;
+  const chosen = pick('doneProof', proof) ?? pick('title', checklistEvidenceCommand(item.title ?? ''));
+  if (chosen) return chosen;
+  // the done-when's declared «완료 증거 명령:» may be refused while its named test files still run — record that refusal too
+  const declared = doneWhenEvidenceCommand(item.doneCriterion);
+  const fromCriterion = criterionEvidenceCommand(item.doneCriterion);
+  if (declared && fromCriterion !== declared) {
+    const parsed = parseEvidenceRunCommand(declared);
+    if ('refused' in parsed) refused.push({ source: 'done-when', command: declared, why: parsed.refused });
+  }
+  return pick('done-when', fromCriterion) ?? { command: null, source: null, refused };
+}
+
+export const evidenceCommandOf = (item: EvidenceCommandCell): string | null => evidenceCommandResolution(item).command;
+
+/** The one reason line a fallback leaves: «doneProof «X» 허용 밖(사유) → done-when 폴백» · null = the first declaration ran. */
+export function evidenceFallbackNote(resolution: EvidenceCommandResolution): string | null {
+  if (!resolution.refused.length) return null;
+  const passed = resolution.refused.map(r => `${r.source} «${r.command}» 허용 밖(${r.why})`).join(' · ');
+  return resolution.command ? `${passed} → ${resolution.source} 폴백` : `${passed} → 실행할 증거 명령 없음`;
+}
+
+/** A checklist item as a judge reads it — the judge butler's first read and its re-read before signing share this one shape,
+ *  so the stored doneProof travels with the cell (JUDGE-EVIDENCE-ACCEPT-SIM-RUN). */
+export function judgeCellInput(i: ChecklistItem, writerSeat?: string) {
+  return { id: i.id, title: i.title, status: i.status, contract: i.contract, doneProof: i.doneProof, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
+}
 
 /** Test runs (bun test · tsc · pregate) — the seat host refuses to execute these locally. */
 export function isTestRunCommand(command: string): boolean {
+  if (/^eln +sim +(?:run|elan) /u.test(command.trim())) return true;
   return /(?:^|[\s;&|(])(?:bun\s+(?:run\s+)?test|bunx?\s+tsc|tsc|npx\s+tsc|(?:\S*\/)?pregate(?:\.py)?)(?=$|[\s;&|)])/u.test(command);
 }
 
@@ -205,13 +251,15 @@ export const EVIDENCE_COMMIT_ABBREV = 12;
 /**
  * The one evidence line an rc-0 evidence run appends; E4 reads runId·event·ISO 시각·host from it and binds the event to «칸 <id>».
  * «host» is the registry name of the host whose logs.db holds the event (the only «host» token on the line). A run dispatched
- * from the HQ host also names the ledger host and the commit it ran at («원장 <hq> · 실행 @<sha12>»).
+ * from the HQ host also names the ledger host and the commit it ran at («원장 <hq> · 실행 @<sha12>»). A run that fell back past a
+ * declaration outside the allow-list ends with «· 폴백: <evidenceFallbackNote>» (JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK).
  */
-export function checklistEvidenceRunLine(input: { runId: string; at: string; cellId: string; command: string; host: string; ledgerHost?: string; commit?: string; cwd?: string }): string {
+export function checklistEvidenceRunLine(input: { runId: string; at: string; cellId: string; command: string; host: string; ledgerHost?: string; commit?: string; cwd?: string; fallback?: string | null }): string {
   const dispatched = input.ledgerHost && input.commit ? ` · 원장 ${input.ledgerHost} · 실행 ${input.host} @${input.commit.slice(0, EVIDENCE_COMMIT_ABBREV)}` : '';
   // A workspace package's tests run from that package directory («cwd apps/pwa»); a root run carries no cwd token.
   const cwd = input.cwd ? ` · cwd ${input.cwd}` : '';
-  return `E4 test 층 — runId ${input.runId} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${input.at} · host ${input.host} · 칸 ${input.cellId} · 명령: ${input.command}${cwd} · rc 0${dispatched} (evidence run · synthetic/test)`;
+  const label = input.command.trimStart().startsWith('eln ') ? '증거 명령' : '명령';
+  return `E4 test 층 — runId ${input.runId} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${input.at} · host ${input.host} · 칸 ${input.cellId} · ${label}: ${input.command}${cwd} · rc 0${dispatched} (evidence run · synthetic/test)${input.fallback ? ` · 폴백: ${input.fallback}` : ''}`;
 }
 
 export function devVersion(): string {
@@ -1154,7 +1202,7 @@ export function noteDispatchSkip(v: string, id: string, reason: string, expected
 }
 
 /** Apply a measured verdict only while the release cell is still the snapshot that was judged. */
-export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract'>>, attribution?: GreenAttribution): Checklist {
+export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, attribution?: GreenAttribution): Checklist {
   const before = patch.status === 'green' ? expected : null;
   const out = setItemGuarded(v, id, patch, by, expected);
   // A measured green is a green fact too (the judge-butler signs through here) — attribution names the decider and the doer.
@@ -1173,7 +1221,7 @@ export function appendEvidenceLine(v: string, id: string, line: string, by: stri
   try { setItemIfSnapshot(v, id, { evidence: i.evidence ? `${i.evidence}\n${line}` : line }, by, { title: i.title, status: i.status, evidence: i.evidence }); return true; } catch { return false; }
 }
 
-function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract'>>): Checklist {
+function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>): Checklist {
   return setItemsGuarded(v, [id], patch, by, expected);
 }
 
@@ -1199,7 +1247,7 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
   }
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract'>>): Checklist {
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>): Checklist {
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
   ids.forEach(assertNoOuterWhitespaceCellId);
   const replays = new Map<string, { snapshot: ChecklistItem; evidence: string; receipt: string }>();
@@ -1225,7 +1273,8 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       const item = data.items.find((i) => i.id === id);
       if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
       if (expected && (item.title !== expected.title || item.status !== expected.status || item.evidence !== expected.evidence || (Object.hasOwn(expected, 'doneCriterion') && item.doneCriterion !== expected.doneCriterion) ||
-        (Object.hasOwn(expected, 'contract') && !isDeepStrictEqual(item.contract, expected.contract))))
+        (Object.hasOwn(expected, 'contract') && !isDeepStrictEqual(item.contract, expected.contract)) ||
+        (Object.hasOwn(expected, 'doneProof') && !isDeepStrictEqual(item.doneProof, expected.doneProof))))
         throw new CliUserError(`판정 중 칸 변경: ${id}`, '현재 칸으로 다시 측정한다');
       if (patch.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(patch.status)) throw new CliUserError(`잘못된 상태: ${patch.status}`);
       if (patch.disposition !== undefined && !['move', 'known-issue', 'block'].includes(patch.disposition)) throw new CliUserError(`잘못된 처분: ${patch.disposition}`);

@@ -1,0 +1,20 @@
+schema: 1
+world: self-implement
+# C1: side-effect and relative transitive test-device imports; E1: unreachable device excluded.
+# U1: synthetic files are rooted in the isolated simulation universe.
+scenarios:
+  - id: PWA-REACH-GUARD-EDGES-FU
+    module: src/ux-sim/sim-world/self-implement/pwa-reach-guard-edges-fu.ts
+# Synthetic C1/E1/U1 input; paths and contents below are the fixture source.
+fixture:
+  "apps/pwa/src/entry.ts": "import { value } from '../../../src/direct';\nimport './test-devices/device';\nexport { value };"
+  "apps/pwa/src/test-devices/device.ts": "import './nested/middle';"
+  "apps/pwa/src/test-devices/nested/middle.ts": "import { value } from '../../../../../src/device';\nimport '../device';"
+  "apps/pwa/src/test-devices/unreachable.ts": "import { value } from '../../../../src/unreachable';"
+  "src/direct.ts": "import './side';\nexport const value = 1;"
+  "src/side.ts": "import './bad-side.js';"
+  "src/device.ts": "import './bad-device.js';\nexport const value = 1;"
+  "src/unreachable.ts": "import './bad-unreachable.js';"
+  "src/bad-side.ts": "export {};"
+  "src/bad-device.ts": "export {};"
+  "src/bad-unreachable.ts": "export {};"

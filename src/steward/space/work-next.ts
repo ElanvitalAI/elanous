@@ -120,7 +120,7 @@ export interface WorkNextDeps {
   readonly prDone?: (cell: BoardCell) => string | null;
   /** OP-PULL-HINT: the seat the OP planner hinted this cell to (fresh hints only). The hinted seat gets it first, other
    *  seats take it only after every unhinted cell — a hint, never a lock. Absent = no hints. */
-  readonly hintOf?: (cell: BoardCell) => string | undefined;
+  readonly hintOf?: (cell: BoardCell) => string | { readonly seat: string; readonly by?: string } | undefined;
   /** POOL-PULL-NEEDS-SPEC: policy `pull.requireDoneWhen` — true = unowned cells without a done-when are skipped. Absent = false. */
   readonly requireDoneWhen?: () => boolean;
   /** STEWARD-READY-LANES — green-triage lanes (lane b: a hand's hold is `holdMin`, not the lease). Absent = none. */
@@ -210,7 +210,7 @@ function cmpVersion(a: string | undefined, b: string | undefined): number {
 export function readyCells(cells: readonly BoardCell[], input: { seat: string; scope: string; nowMs: number; scopeOf: (seat: string) => string; lastActiveMs: (seat: string) => number | undefined; waitOf?: (cell: BoardCell) => CellWait | null | undefined; lanes?: CellLanes; externalStatusById?: ReadonlyMap<string, string> }): BoardCell[] {
   const status = new Map(cells.map((c) => [c.id, c.status]));
   return cells
-    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella')
+    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella' && c.disposition !== 'block')
     .filter((c) => predecessorsSatisfied(c, status, input.externalStatusById))
     .filter((c) => !input.waitOf?.(c))
     .filter((c) => {
@@ -291,7 +291,10 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // so it was neither continued nor excluded — and the atomic fence, which reads the raw writer, refused every claim).
   const isCoordinator = deps.isCoordinator ?? ((s: string) => s === scope);
   const handPull = opts.handPull === true && !isCoordinator(seat);
-  const blockOf = (cell: BoardCell) => { try { return deps.blockOf?.(cell); } catch { return undefined; } };
+  const blockOf = (cell: BoardCell) => {
+    if (cell.disposition === 'block') return 'blocked' as const;
+    try { return deps.blockOf?.(cell); } catch { return undefined; }
+  };
   const parkedOf = (cell: BoardCell): 'parked' | null => {
     const block = blockOf(cell);
     return block === 'blocked' || (handPull && block === 'reserved') ? 'parked' : null;
@@ -397,7 +400,13 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   try { rank = deps.rosterRank?.(); } catch { rank = undefined; }
   // HAND-PULL-ON-BLOCK — a cell blocked on a seat that has not answered is never READY; once it answers, its last holder
   // gets it first (ranked first) and other hands wait out the grace window (cell-block.ts blockState).
-  const hintOf = (cell: BoardCell) => { try { return deps.hintOf?.(cell)?.trim().toUpperCase() || undefined; } catch { return undefined; } };
+  const pullHint = (cell: BoardCell) => {
+    try { return deps.hintOf?.(cell); } catch { return undefined; }
+  };
+  const hintedSeat = (hint: ReturnType<typeof pullHint>) => (typeof hint === 'string' ? hint : hint?.seat)?.trim().toUpperCase() || undefined;
+  const hintOf = (cell: BoardCell) => hintedSeat(pullHint(cell));
+  // WORK-NEXT-HINTED-COORD-CELL-PULL — a hint written under a seat's old name / any case is that seat's (HAND-NAME-GENERAL).
+  const hintedToMe = (cell: BoardCell): boolean => { const h = hintOf(cell); return !!h && (ownerSeat(h) || h) === seat; };
   let requireDoneWhen = false;
   try { requireDoneWhen = deps.requireDoneWhen?.() === true; } catch { requireDoneWhen = true; }
   const skippedSpec: string[] = [];
@@ -425,11 +434,17 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   let externalStatusById: ReadonlyMap<string, string> | undefined;
   try { externalStatusById = deps.crossVersionStatus?.(); } catch { externalStatusById = undefined; }
   const areaMatchByCell = new Map<string, boolean>();
-  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe: (cell) => hintOf(cell) === seat, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
+  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
     isJudge: deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })), priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
     .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
     .filter(({ cell }) => {
       if (!handPull || unowned(cell.owner) || !isCoordinator(ownerSeat(cell.owner))) return true;
+      // WORK-NEXT-HINTED-COORD-CELL-PULL — a coordinator cell DSP / the OP planner hinted to THIS hand is the hand's to write
+      // (OP-PULL-HINT · work-pull.yaml «the coordinator's cell is the board, the hand is the writer»): it passes as writer and
+      // the coordinator stays owner. The hint is fresh only (the CLI drops expired ones); a cell inside the coordinator's own
+      // hold (coordinator_hold_min) never reached here (poolCandidates · coordinator-hold). Unhinted or another hand's hint =
+      // skipped as before (#43484).
+      if (hintedToMe(cell)) return true;
       skippedCoordinator.push(cell.id);
       return false;
     })
@@ -458,7 +473,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       }
       return true;
     });
-  const hintRank = (cell: BoardCell) => { const h = hintOf(cell); return h === seat ? 0 : h ? 2 : 1; };
+  const hintRank = (cell: BoardCell) => (hintedToMe(cell) ? 0 : hintOf(cell) ? 2 : 1);
   const overlapOrderRank = (cell: BoardCell): number => {
     const ov = overlapByCell.get(cell.id);
     if (!ov) return 1;
@@ -559,7 +574,14 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     skippedLease.push(cell.id);
     return true;
   };
-  const ordered = [...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))].filter(({ cell }) => !mineIds.has(cell.id) && !leaseHeld(cell) && !isMergedRepair(cell));
+  // DSP persists the assignment before posting mail. Honor it ahead of the pool's reserve and stimulus
+  // preferences, even when the hand has not opened the mail. The same eligibility and claim fences apply.
+  const assigned = candidates.filter(({ cell }) => {
+    const hint = pullHint(cell);
+    return typeof hint === 'object' && hint.by?.trim().toUpperCase() === 'DSP' && hintedToMe(cell);
+  });
+  const ordered = [...new Set([...assigned, ...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))])]
+    .filter(({ cell }) => !mineIds.has(cell.id) && !leaseHeld(cell) && !isMergedRepair(cell));
   const leaseSkip = skippedLease.length ? { leaseHeld: skippedLease.slice(0, 20), leaseHeldCount: skippedLease.length } : {};
   const wipGuard: AtomicWipGuard | undefined = !isCoordinator(seat)
     ? {
@@ -640,7 +662,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     if (lend) { try { deps.lend?.(lend); } catch { /* observation never blocks a claim */ } }
     const stim = stimulusEvalByCell.get(cell.id);
     const ov = overlapByCell.get(cell.id);
-    record({ outcome: 'claimed', cell: cell.id, from, tier, leaseUntil: new Date(nowMs + policy.writerLeaseMin * MIN).toISOString(), ...(asWriter ? { writer: seat, ...(priorWriter ? { replaced: priorWriter } : {}) } : {}),
+    record({ outcome: 'claimed', cell: cell.id, from, tier, ...(assigned.some(c => c.cell.id === cell.id) ? { assignmentHint: 'DSP' } : {}), leaseUntil: new Date(nowMs + policy.writerLeaseMin * MIN).toISOString(), ...(asWriter ? { writer: seat, ...(priorWriter ? { replaced: priorWriter } : {}) } : {}),
       class: pullClass(cell, policy), ...(rank?.has(cell.id) ? { rosterRank: rank.get(cell.id)! + 1 } : {}), ...(reserveHeld ? { reserveHeld } : {}),
       ...(stim ? { stimulus: { area: stim.area, score: Number(stim.score.stimulus.toFixed(4)), threshold: Number(stim.threshold.effective.toFixed(4)), responseRatio: Number(stim.responseRatio.toFixed(4)) } } : {}),
       ...(ov && (ov.decision === 'bundle' || ov.pullScoreFactor < 1) ? { overlap: { decision: ov.decision, ...(ov.match ? { peer: ov.match.peerId, weight: Number(ov.match.weight.toFixed(4)) } : {}), ...(ov.hotArea?.overLimit ? { hotArea: ov.hotArea.area, activeCount: ov.hotArea.activeCount, pullScoreFactor: ov.pullScoreFactor } : {}) } } : {}),
@@ -712,7 +734,7 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
   const status = new Map(cells.map((c) => [c.id, c.status]));
   const space = (c: BoardCell): string | null => cellSpace(c, input.scopeOf, input.isCoordinator);
   const eligible = cells
-    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella')
+    .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella' && c.disposition !== 'block')
     .filter((c) => predecessorsSatisfied(c, status, input.externalStatusById))
     .filter((c) => !input.waitOf?.(c))
     .filter((c) => {
@@ -737,14 +759,15 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
       if (unowned(c.owner)) return true;
       const owner = ownerSeat(c.owner);
       if (owner === input.seat) return false;
-      if (hinted(c)) return true;
       // Any space's coordinator-held cell is that space's board — once the coordinator's own hold ran out
-      // (WORK-NEXT-ALL-ACTIVE-VERSIONS ② · policy coordinator_hold_min).
+      // (WORK-NEXT-ALL-ACTIVE-VERSIONS ② · policy coordinator_hold_min). A hint does not cut the hold short
+      // (WORK-NEXT-HINTED-COORD-CELL-PULL E3): the hold is the coordinator's window to shape the cell, hinted or not.
       if (input.isCoordinator(owner)) {
         if (!inCoordinatorHold(c, owner, input.nowMs, policy, ownerSeat)) return true;
         try { input.onCoordinatorHold?.(c); } catch { /* observation never blocks a claim */ }
         return false;
       }
+      if (hinted(c)) return true;
       // A hand-owned cell moves only inside its own space, after the lease ran out (lane b: after the 2 h hold).
       return input.scopeOf(owner).toUpperCase() === input.scope && boardLeaseUntilMs(c, input.lastActiveMs(owner), input.lanes, policy.writerLeaseMin) < input.nowMs;
     });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CANVAS-COST-BADGES-3": {
+      "expect": "green",
+      "reason": "The workflow node panel renders usage, monthly estimates, and its existing output and run controls.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

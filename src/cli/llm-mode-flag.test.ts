@@ -31,16 +31,9 @@ test('mode-like values after -- remain literal command arguments', () => {
   });
 });
 
-test('global --test keeps real LLM despite inherited test fake env; explicit fake flag wins', () => {
-  process.argv = ['bun', 'elanous', '--test', 'dev'];
-  delete process.env.ELANOUS_LLM_MODE;
-  process.env.ELANOUS_TEST_FAKE_LLM = '1';
+test('isolated CLI defaults to forced fake and masks inherited real mode', () => {
+  process.argv = ['bun', 'elanous', 'dev'];
+  process.env.ELANOUS_LLM_MODE = 'real';
   applyLlmModeFlagFromArgv(true);
-  expect(String(process.env.ELANOUS_LLM_MODE)).toBe('real');
-
-  process.argv = ['bun', 'elanous', '--test', 'dev', '--fake-llm'];
-  delete process.env.ELANOUS_LLM_MODE;
-  applyLlmModeFlagFromArgv(true);
-  expect(String(process.env.ELANOUS_LLM_MODE)).toBe('fake');
-  expect(process.argv).toEqual(['bun', 'elanous', '--test', 'dev']);
+  expect(process.env.ELANOUS_LLM_MODE).toBe('fake');
 });

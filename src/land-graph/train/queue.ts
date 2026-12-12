@@ -255,7 +255,8 @@ export interface ServeDeps {
   resolve(prs: readonly number[]): Promise<{ cars: Car[]; skipped: { pr: number; why: string; /** GitHub / git unreadable now — stays queued */ transient?: boolean;
     /** TRAIN-INTAKE-REVIEW-PARK: a review hold of this head (review FAIL · hold mark) — stays queued, parked until the admission lifts */
     hold?: { head: string } }[] }>;
-  runTrain(cars: readonly Car[]): Promise<TrainRunResult>;
+  /** `hooks.onCarLeft` (TRAIN-CAR-LEFT-FREES-FILES): the run calls it once per car the moment that car has its outcome · optional. */
+  runTrain(cars: readonly Car[], hooks?: { onCarLeft?(pr: number): void }): Promise<TrainRunResult>;
   ledger(event: Record<string, unknown>): void;
   /** REVIEW-HOLD-PARK-DEDUPE: pr → `head|why` of the intake review holds the previous serve process left parked (lastIntakeHolds
    *  over the train ledger tail) — a restart re-reading the same hold on the same head writes `train.park-renew`, not `train.parked`. */
@@ -394,7 +395,25 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   const exclusions = new Map<number, (typeof skipped)[number] & {
     kind?: 'defer'; reason?: string; with?: number[]; pushedBack?: boolean;
   }>(skipped.map((skip) => [skip.pr, skip]));
+  // TRAIN-BOARD-REVIEW-GATE-FIRST (0.4.13 P0 · 12-12 13:17Z~14:34Z: 6 trains · 3 landed 0 · 19 cars sent back — every PR needs a
+  // clearing review since the absence delegation expired, the cars boarded on admission lane 'review' while their review ran, the
+  // bundle check (ratchet · tsc · isolation on 3 hosts) went green and only then the land verify read «review fail on this head»;
+  // #45744 landed 14:05:33Z with its review still running — FAIL at 14:06:14Z). The intake's own admission (reviewAdmission via
+  // resolve: lane 'review' = review required · no clearing review) decides here, before a car takes a check: it parks like a review
+  // hold (stays queued · one `train.parked`, then `train.park-renew` · the settled-review readback unparks it early) and the review
+  // asked ahead above runs meanwhile. A FAIL never gets this far (resolve already holds it). Policy off = the old race.
+  const reviewWait = new Set<number>();
+  if (policy.intake.boardReviewClearedOnly) {
+    for (const car of cars) {
+      if (!car.reviewRequired || car.reviewCleared) continue;
+      const why = `review pending before boarding: ${car.boarding && 'reviewWhy' in car.boarding && car.boarding.reviewWhy ? car.boarding.reviewWhy : 'no clearing review on this head'}`;
+      reviewWait.add(car.pr);
+      if (onHold) onHold({ pr: car.pr, why, head: car.head });
+      exclusions.set(car.pr, onHold ? { pr: car.pr, why, hold: { head: car.head } } : { pr: car.pr, kind: 'defer', reason: 'review-wait', why });
+    }
+  }
   const boardable = cars.filter((car) => {
+    if (reviewWait.has(car.pr)) return false;
     const reason = car.files === null ? 'files-unknown'
       : car.files.some((file) => busyFiles.has(file)) ? 'busy-files' : null;
     if (!reason) return true;
@@ -549,6 +568,17 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       deps.queue.requeue([{ pr: car.pr, note: retryNote(note, p.stackParent, p.p0, p.memo) }]);
       deps.ledger({ event: 'train.unpark', pr: car.pr, head: car.head, why: !sameCar ? 'new head' : sameWhy });
     }
+    // TRAIN-BOARD-REVIEW-GATE-FIRST: a parked intake hold whose reason changed on re-read (review pending → review FAIL) gets one
+    // `train.parked` row with the new reason — the ledger never keeps saying «pending» for a head that failed. Same reason = no row.
+    for (const s of skipped) {
+      const p = parked.get(s.pr);
+      if (s.transient || !s.hold || !p?.intakeHold) continue;
+      const key = `${s.hold.head}|${s.why.slice(0, 160)}`;
+      if (intakeHeld.get(s.pr) === key) continue;
+      intakeHeld.set(s.pr, key);
+      p.head = s.hold.head; p.why = s.why.slice(0, 120); p.until = now() + policy.intake.holdBackoffSec * 1000;
+      deps.ledger({ event: 'train.parked', pr: s.pr, head: s.hold.head, why: `${HOLD_PREFIX}${s.why.slice(0, 160)}`, until: new Date(p.until).toISOString() });
+    }
     // closed · merged · base changed → nothing to wait for (a missing receipt on a new head keeps it parked)
     for (const s of skipped) if (!s.transient && /^state |^base /.test(s.why)) {
       if (parked.get(s.pr)?.queued) deps.queue.take([s.pr]);
@@ -563,9 +593,23 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     const byPr = new Map(train.map((c) => [c.pr, c]));
     for (const f of files) busyFiles.add(f);
     for (const c of train) busyPrs.add(c.pr);
+    // TRAIN-CAR-LEFT-FREES-FILES: the files this run still holds. A car with its outcome (landed · diverted · held · culprit) gives back
+    // the files no car still aboard shares — another train may take them while this run isolates the rest. The PR stays busy until the
+    // run ends (its queue line comes back only then). `held` is what the run-end release deletes: never a file already handed on.
+    const held = new Set(files);
+    const aboard = new Set(train.map((c) => c.pr));
+    const onCarLeft = (pr: number): void => {
+      if (!aboard.delete(pr)) return;
+      const still = new Set([...aboard].flatMap((n) => byPr.get(n)?.files ?? []));
+      const freed = (byPr.get(pr)?.files ?? []).filter((f) => held.has(f) && !still.has(f));
+      for (const f of freed) { held.delete(f); busyFiles.delete(f); }
+      // the next pick (≤ intake.idle_sec) sees them · a draining serve hands the shrunk set to its successor on its next drain tick ·
+      // Only actual releases get a row; a shared-only departure still updates aboard above.
+      if (freed.length) deps.ledger({ event: 'train.car-left', pr, freed: freed.length, aboard: [...aboard] });
+    };
     sum.trains++;
     deps.handoff?.composed();
-    const p = deps.runTrain(train).then((res) => {
+    const p = deps.runTrain(train, policy.intake.releaseLeftCars ? { onCarLeft } : undefined).then((res) => {
       // A run that did not finish (a handler threw mid-train) leaves cars with no outcome: they go back too.
       const decided = new Set([...res.landed.map((l) => l.pr), ...res.culprits.map((c) => c.pr), ...res.refused.map((r) => r.pr), ...res.sentBack.map((s) => s.pr), ...(res.staleDiverts ?? []).map((s) => s.pr)]);
       if (res.status !== 'done') for (const c of train) if (!decided.has(c.pr)) res.sentBack.push({ pr: c.pr, why: `land train run ${res.status} before this car had an outcome` });
@@ -619,7 +663,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       sum.requeued.push(...train.map((c) => c.pr));
       deps.ledger({ event: 'train.serve-crash', cars: train.map((c) => c.pr), error: String(e).slice(0, 300) });
     }).finally(() => {
-      for (const f of files) busyFiles.delete(f);
+      for (const f of held) busyFiles.delete(f);
       for (const c of train) busyPrs.delete(c.pr);
       inFlight.delete(p);
     });

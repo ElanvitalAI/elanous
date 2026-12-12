@@ -4245,6 +4245,8 @@ export function openrouterSameProviderFallbackModel(currentModel: string, config
 }
 
 function finalizeStreamingProviderModel(provider: LLMProvider, model: string): { provider: LLMProvider; model: string } {
+  // A pinned model reference cannot reroute a fake turn to an ACP subprocess.
+  if (provider === testFakeLlmProvider) return { provider, model: provider.defaultModel };
   // ACP-PARITY-MODEL-REFS — an `agy:`/`claude:` ref is a route: whatever provider a caller pinned, the ref's
   // subscription CLI answers (never an HTTP provider sent a model name it cannot serve, never a paid fallback).
   const acp = acpLlmProviderForModel(model);
@@ -13652,6 +13654,7 @@ export function getProviderForConfig(
   userConfig: UserConfig,
   model?: string,
 ): LLMProvider {
+  if (process.env.ELANOUS_LLM_MODE === 'fake') return testFakeLlmProvider;
   const { provider } = userConfig.llm;
   // A named config provider is the caller's contract. The test default fake
   // covers only an unset provider (and the 'auto' no-candidate path below).

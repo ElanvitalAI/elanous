@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-PARK-LEDGER
+    module: src/ux-sim/sim-world/supervisors/rail-park-ledger.ts

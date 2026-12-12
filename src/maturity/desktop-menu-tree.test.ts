@@ -15,10 +15,10 @@ import {
 
 // DESKTOP-MENU-TREE-V1 — expectations are written out here, not read back from the policy (rule 11).
 const tree = parseDesktopMenuTree(policy);
-const RAIL_ROUTES = ['/overview', '/home', '/search', '/chat', '/copilot', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/credentials', '/settings'];
+const RAIL_ROUTES = ['/overview', '/home', '/search', '/chat', '/copilot', '/live-run', '/board', '/term', '/editor', '/apps', '/design', '/design-check', '/vault', '/voice-notes', '/credentials', '/settings'];
 
 test('a normal user reaches Home, Overview, Chat, Copilot, Terminal, Apps, Design and Settings; advanced brings every other route back', () => {
-  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/home', '/chat', '/copilot', '/term', '/apps', '/design-check', '/settings']);
+  expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: false }))).toEqual(['/overview', '/home', '/chat', '/copilot', '/term', '/apps', '/design', '/design-check', '/settings']);
   expect(RAIL_ROUTES.filter((route) => desktopRailShown(tree, route, { advanced: true }))).toEqual(RAIL_ROUTES);
   expect(desktopRailShown(tree, '/chat/', { advanced: false })).toBe(true);
   expect(desktopRailShown(tree, '/chat?view=x', { advanced: false })).toBe(true);
@@ -144,16 +144,16 @@ test('the rail is ten emoji items in order — Rooms disabled, Settings at the b
   expect(rows.top.find((row) => row.entry.id === 'browser')?.entry.action).toBe('open-browser');
 });
 
-test('older destinations stay inside Home · Chat · Apps · Settings (Figma E) and light their owner', () => {
+test('older destinations stay inside Home · Chat · Design · Apps · Settings (Figma E) and light their owner', () => {
   const rows = desktopRailRows(tree, { advanced: false });
   const inside = Object.fromEntries([...rows.top, ...rows.bottom].filter((row) => row.inside.length > 0).map((row) => [row.entry.id, row.inside.map((e) => e.route)]));
-  expect(inside).toEqual({ home: ['/overview', '/work', '/copilot'], chats: ['/project'], apps: ['/agents'], settings: ['/space'] });
-  expect(['/overview', '/work', '/copilot', '/project', '/agents', '/space', '/home', '/rooms'].map((route) => desktopRailOwner(tree, route)?.id))
-    .toEqual(['home', 'home', 'home', 'chats', 'apps', 'settings', 'home', 'rooms']);
+  expect(inside).toEqual({ home: ['/overview', '/work', '/copilot'], chats: ['/project'], design: ['/design-check'], apps: ['/agents'], settings: ['/space'] });
+  expect(['/overview', '/work', '/copilot', '/project', '/design-check', '/agents', '/space', '/home', '/rooms', '/design'].map((route) => desktopRailOwner(tree, route)?.id))
+    .toEqual(['home', 'home', 'home', 'chats', 'design', 'apps', 'settings', 'home', 'rooms', 'design']);
   expect(desktopRailOwner(tree, '/ops/release')).toBeUndefined();
   // Advanced adds the hidden routes as their own rows after the ten, never inside another item.
   const advanced = desktopRailRows(tree, { advanced: true });
-  expect(advanced.top.map((row) => row.entry.id)).toEqual(['home', 'search', 'chats', 'runs', 'board', 'terminal', 'browser', 'design-check', 'rooms', 'graph', 'apps', 'utilities', 'automations', 'vault', 'voice-notes', 'credentials']);
+  expect(advanced.top.map((row) => row.entry.id)).toEqual(['home', 'search', 'chats', 'runs', 'board', 'terminal', 'browser', 'design', 'rooms', 'graph', 'apps', 'utilities', 'automations', 'vault', 'voice-notes', 'credentials']);
 });
 
 test('a malformed emoji rail throws at load', () => {

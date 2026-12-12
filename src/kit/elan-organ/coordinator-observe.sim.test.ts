@@ -84,7 +84,7 @@ test('BREACH → front red ⊕ one prescription · DEDUPE on the next tick', asy
   expect(o.prescription).toEqual({ kind: 'rx', id: `mk:MK-11@0.4.10@${ago(200)}`, elan: 'MK', kpi: 'seat_cells_waiting', at: NOW.toISOString(), organ: 'mk', unit: 'MK-11@0.4.10', since: ago(200),
     owner: 'DSP', actor: 'DSP', door: 'eln work next --seat MK', due: '2026-12-10T08:00:00.000Z', verify: 'seat_cells_waiting <= 10',
     symptom: 'cell MK-11 on board 0.4.10 waits 200 min (front red) — leaves yellow or is claimed by a hand before due',
-    succession: ['MK', 'OP', 'DIRECTOR'], step: 0, status: 'open' });
+    succession: ['MK', 'OP'], step: 0, status: 'open' });   // TC-ELAN-ACTS-ON-MAIL: an organ row ends at OP (DIRECTOR reads no organ ledger)
   await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: new Date(NOW.getTime() + 5 * 60_000), organs: shipped() });
   expect(rx(root, 'mk').map(r => r.unit)).toEqual(['MK-11@0.4.10']);
 });
@@ -169,25 +169,172 @@ test('ALIGN: the TC organ convenes JUDGE-BUTLER (green signing) · UX escalates 
   expect(seat('mk-super-agent')[0]).toEqual({ duty: 'escalation-parent' });
 });
 
-test('MAIL: a mail to TC → the next tick reads it into one intake Rx row (actor TC · succession OP) · receipt reply · ack · never twice', async () => {
+test('MAIL: a request to TC → one fleet-goal cell through the cell door (row actor DSP · verified · succession TC → OP) · receipt · ack · never twice', async () => {
   const root = ledger([{ id: 'TC-NEW', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(10) }]);
-  const box = new Map<number, { id: number; from: string; body: string }>([[346913, { id: 346913, from: 'OP', body: 'TC 정렬 표 회신 부탁\n멤버 6' }]]);
-  const replies: string[] = []; const acks: number[] = [];
+  const box = new Map<number, { id: number; from: string; body: string; kind?: string }>([[346913, { id: 346913, from: 'OP', body: 'TC 정렬 표 회신 부탁\n멤버 6' }]]);
+  const replies: string[] = []; const acks: number[] = []; const goals: string[] = [];
   const port = {
     unread: (address: string) => (address === 'TC' ? [...box.values()] : []),
     reply: (to: string, from: string, body: string, replyTo: number) => { replies.push(`${from}→${to}#${replyTo} ${body.slice(0, 40)}`); },
     ack: (_a: string, id: number) => { acks.push(id); box.delete(id); },
+    fileGoal: (cell: string, title: string, owner: string) => { goals.push(`${owner} ${cell} ${title}`); return cell; },
+    cosCard: () => true,
   };
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
-  expect(o.mail).toEqual({ read: 1, rows: ['tc:mail#346913'] });
-  expect([acks, replies]).toEqual([[346913], ['TC→OP#346913 [TC 기관 접수] #346913 → 처방 원장 행 tc:mail#346']]);
+  expect(o.mail).toEqual({ read: 1, rows: ['tc:mail#346913'], routed: { 'fleet-goal': 1 } });
+  expect(goals).toEqual(['TC TC-MAIL-346913 [OP mail#346913] TC 정렬 표 회신 부탁']);
+  expect([acks, replies]).toEqual([[346913], ['TC→OP#346913 [TC 기관 접수] #346913 → 위임: fleet-goal cell']]);
   const row = readRx(prescriptionsPath(root, 'tc')).find(r => r.id === 'tc:mail#346913')!;
-  expect([row.actor, row.succession, row.symptom, row.due]).toEqual(['TC', ['OP', 'DIRECTOR'], 'mail #346913 from OP: TC 정렬 표 회신 부탁 멤버 6', '2026-12-09T09:00:00.000Z']);
+  expect([row.actor, row.door, row.status, row.succession, row.symptom]).toEqual(['DSP', 'fleet-goal', 'verified', ['TC', 'OP'], 'mail #346913 from OP: TC 정렬 표 회신 부탁 멤버 6']);
   const again = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 60_000), organs: shipped(), mail: port });
-  expect([again.mail, acks.length]).toEqual([{ read: 0, rows: [] }, 1]);
+  expect([again.mail, acks.length, goals.length]).toEqual([{ read: 0, rows: [] }, 1, 1]);
   const broken = { ...port, unread: () => { throw new Error('store locked'); } };
   const b = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: broken });
   expect(b.why.endsWith('mail intake failed: store locked')).toBe(true);
+});
+
+test('MAIL-ROUTE (TC-ELAN-ACTS-ON-MAIL): own mail · answers · notices = ack ⊕ seen only · a question → COS card · a refusing cell door leaves the row open', async () => {
+  const root = ledger([]);   // no seat cell → no task split (the UNBOUND test owns that path)
+  const box = new Map<number, { id: number; from: string; body: string; kind?: string }>([
+    [1, { id: 1, from: 'TC', body: '[TC 기관 접수] #0 → …', kind: 'reply' }],
+    [2, { id: 2, from: 'GATE-DESK', body: 'pregate 접수에는 PR 번호와 전체 head SHA가 필요합니다.', kind: 'reply' }],
+    [3, { id: 3, from: 'OP', body: '[연방 공보] KPI 착지 10/50h', kind: 'bulletin' }],
+    [4, { id: 4, from: 'HAND-02', body: '격리 테스트 환경을 승인해 주세요', kind: 'question' }],
+    [5, { id: 5, from: 'RUN-DOCTOR', body: 're_success_ratio 0.34 원인 조사 요청', kind: 'request' }],
+    [6, { id: 6, from: 'MK', body: '[MK 기관 접수] #9 → 처방 원장 행 mk:mail#9', kind: 'request' }],
+  ]);
+  const replies: string[] = []; const acks: number[] = []; const cards: string[] = [];
+  const port = {
+    unread: (address: string) => (address === 'TC' ? [...box.values()] : []),
+    reply: (to: string, _f: string, _b: string, replyTo: number) => { replies.push(`${to}#${replyTo}`); },
+    ack: (_a: string, id: number) => { acks.push(id); box.delete(id); },
+    fileGoal: () => null,
+    cosCard: (_f: string, _b: string, ref: string) => { cards.push(ref); return true; },
+  };
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
+  expect(o.mail).toEqual({ read: 2, rows: ['tc:mail#4', 'tc:mail#5'], seen: 4, routed: { 'cos-card': 1, 'fleet-goal': 1 } });
+  expect([acks.sort((a, b) => a - b), replies, cards]).toEqual([[1, 2, 3, 4, 6],   // 5: the refusing cell door keeps it unread (retried)
+ ['HAND-02#4', 'RUN-DOCTOR#5'], ['msg:4']]);
+  const rows = readRx(prescriptionsPath(root, 'tc'));
+  expect(rows.map(r => [r.id, r.actor, r.status])).toEqual([['tc:mail#4', 'COS', 'verified'], ['tc:mail#5', 'DSP', 'open']]);
+  expect(rows.some(r => r.symptom.includes('from TC:') || r.actor === 'DIRECTOR')).toBe(false);
+});
+
+test('NO-READER (TC-ELAN-ACTS-ON-MAIL): an organ row naming DIRECTOR / CLAUDE-OP is refused when written · a legacy chain stops at OP', async () => {
+  const { organLedgerPolicy } = await import('./coordinator-observe.js');
+  const { rxRow, sweepRx } = await import('../elan-ledger/index.js');
+  const p = organLedgerPolicy();
+  const base = { id: 'tc:x', elan: 'TC', kpi: 'k', symptom: 's', door: 'd', due: NOW.toISOString(), verify: 'text' };
+  expect(() => rxRow({ ...base, actor: 'DIRECTOR' }, NOW, p)).toThrow('reads no ledger of this family');
+  expect(rxRow({ ...base, actor: 'TC', succession: ['CLAUDE-OP', 'OP', 'DIRECTOR'] }, NOW, p).succession).toEqual(['OP']);
+  const legacy = { ...rxRow({ ...base, actor: 'OP' }, NOW, p), succession: ['OP', 'DIRECTOR'], step: 1, status: 'handoff' as const };
+  const [step] = sweepRx([legacy], new Date(NOW.getTime() + 60_000), () => null, p);
+  expect([step?.to, step?.row.actor]).toEqual(['escalated', 'OP']);
+});
+
+test('UNBOUND (TC-ELAN-ACTS-ON-MAIL): a split with no body bound fails in the tick · one COS card per unit (once) · no phantom «running» slot', async () => {
+  const root = ledger([{ id: 'TC-NEW', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(10) }]);
+  const cards: string[] = [];
+  const port = { unread: () => [], reply: () => {}, ack: () => {}, cosCard: (_f: string, _b: string, ref: string) => { cards.push(ref); return true; } };
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
+  expect([o.unbound, cards]).toEqual([['TC-NEW@0.4.10'], ['cell:TC-NEW']]);
+  await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 10 * 60_000), organs: shipped(), mail: port });
+  expect(cards).toEqual(['cell:TC-NEW']);
+  const state = JSON.parse(readFileSync(join(root, 'elan', 'organs', 'tc', 'state.json'), 'utf8')) as { slots: { status: string }[] };
+  expect(state.slots.filter(x => x.status === 'running')).toEqual([]);
+  expect(readRx(prescriptionsPath(root, 'tc')).find(r => r.id === 'tc:slot-unbound:TC-NEW@0.4.10')?.status).toBe('verified');
+});
+
+test('PHANTOM-KILL (TC-ELAN-ACTS-ON-MAIL · live 12-11..12): a stopping organ closes a slot that never had a body once — no «kill» every tick', async () => {
+  const root = ledger([{ id: 'TC-NEW', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(10) }]);
+  const dir = join(root, 'elan', 'organs', 'tc'); mkdirSync(dir, { recursive: true });
+  const day = (n: number) => new Date(NOW.getTime() - n * 24 * 60 * 60_000).toISOString();
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ schema: 1, organ: 'tc', phase: 'active', generation: 2, formedAt: day(2), lastProgressAt: day(1), lastTickAt: ago(10),
+    runsUsed: 4, slotSeq: 4, slots: [{ id: 'slot-4', units: ['WEAVE-SWARM-MAP@0.4.10'], lane: 'lane:WEAVE-SWARM-MAP@0.4.10', role: 'decompose', verb: 0, status: 'running', hand: null, launchedAt: day(1) }],
+    units: { 'WEAVE-SWARM-MAP@0.4.10': { done: false, slot: 'slot-4', files: [], everSplit: true } }, liveUnits: [], captain: { role: 'convener', key: 'convener' },
+    channel: { name: 'organ.tc.g2', topics: [], subscribers: ['convener'], signals: 0 }, stats: { resplits: 0, handWaits: 0, reelections: 0, captains: [], membersDown: [], verbsRun: {} }, lastLine: 'active', stoppingReason: 'wall budget 1440m', stoppingSince: day(1) }));
+  await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped() });
+  // before: the slot stayed «running» (a kill move every tick, 24 h) · now: closed once → the stopping organ dissolves with its memory note
+  const st = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as { generation: number; slots: { id: string; status: string }[] };
+  expect(st.slots.filter(x => x.id === 'slot-4' && x.status === 'running')).toEqual([]);
+  expect(readFileSync(join(dir, 'memory.jsonl'), 'utf8')).toContain('wall budget 1440m');
+});
+
+test('REVIEW-R1 (TC-ELAN-ACTS-ON-MAIL): the whole ask travels · a throwing door leaves an open row with «행동 없음: 이유» · a failed seen keeps the mail unread and the retry never delegates twice', async () => {
+  const root = ledger([]);
+  const box = new Map<number, { id: number; from: string; body: string; kind?: string }>([
+    [31, { id: 31, from: 'BRD', body: '첫 줄 요약\n둘째 줄: 완료 조건 X\n셋째 줄: 근거 Y', kind: 'request' }],
+    [32, { id: 32, from: 'RUN-DOCTOR', body: '원인 조사 요청', kind: 'request' }],
+    [33, { id: 33, from: 'HAND-02', body: '승인해 주세요', kind: 'question' }],
+  ]);
+  const bodies: string[] = []; const replies: string[] = []; const cards: string[] = [];
+  let seenFails = 1; let doorDown = true;
+  const port = {
+    unread: (address: string) => (address === 'TC' ? [...box.values()] : []),
+    reply: (to: string, _f: string, body: string) => { replies.push(`${to} ${body.includes('행동 없음') ? 'no-action' : 'delegated'}`); },
+    ack: (_a: string, id: number, o?: { seenRequired?: boolean }) => { if (id === 33 && o?.seenRequired && seenFails-- > 0) throw new Error('receipt store busy'); box.delete(id); },
+    fileGoal: (cell: string, _t: string, _o: string, _m: number, body: string) => { if (cell.endsWith('-32') && doorDown) throw new Error('cell door rc=1: timeout'); bodies.push(body); return cell; },
+    cosCard: (_f: string, _b: string, ref: string) => { cards.push(ref); return true; },
+  };
+  await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
+  expect(bodies).toEqual(['첫 줄 요약\n둘째 줄: 완료 조건 X\n셋째 줄: 근거 Y']);
+  const rows = new Map(readRx(prescriptionsPath(root, 'tc')).map(r => [r.id, r] as const));
+  expect([rows.get('tc:mail#31')?.status, rows.get('tc:mail#32')?.status, rows.get('tc:mail#32')?.why]).toEqual(['verified', 'open', '행동 없음: fleet-goal door failed: cell door rc=1: timeout (the row stays open for its owner)']);
+  // 32: the door failed → unread (retried) · 33: seen failed → unread (retried)
+  expect([replies, [...box.keys()], cards]).toEqual([['BRD delegated', 'RUN-DOCTOR no-action', 'HAND-02 delegated'], [32, 33], ['msg:33']]);
+  doorDown = false;
+  await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 10 * 60_000), organs: shipped(), mail: port });
+  // retried: 32's door ran (row verified) · 33 acked · no second card · no second receipt
+  expect([box.size, cards, replies.length, readRx(prescriptionsPath(root, 'tc')).find(r => r.id === 'tc:mail#32')?.status]).toEqual([0, ['msg:33'], 3, 'verified']);
+});
+
+test('DOOR-RETRY-MAX: a door that keeps failing is retried door_retry_max reads, then the mail is acked with the row open', async () => {
+  const root = ledger([]);
+  const box = new Map<number, { id: number; from: string; body: string; kind?: string }>([[41, { id: 41, from: 'BRD', body: 'x', kind: 'request' }]]);
+  let tries = 0;
+  const port = { unread: (a: string) => (a === 'TC' ? [...box.values()] : []), reply: () => {}, ack: (_a: string, id: number) => { box.delete(id); },
+    fileGoal: () => { tries += 1; throw new Error('cell door rc=1'); } };
+  for (let t = 0; t < 4; t++) await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + t * 10 * 60_000), organs: shipped(), mail: port });
+  expect([tries, box.size, readRx(prescriptionsPath(root, 'tc')).find(r => r.id === 'tc:mail#41')?.status]).toEqual([3, 0, 'open']);
+});
+
+test('UNBOUND-RETRY: a refused COS card is retried on the next tick and lands once', async () => {
+  const root = ledger([{ id: 'TC-NEW', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(10) }]);
+  let ok = false; const cards: string[] = [];
+  const port = { unread: () => [], reply: () => {}, ack: () => {}, cosCard: (_f: string, _b: string, ref: string) => { if (!ok) throw new Error('store locked'); cards.push(ref); return true; } };
+  const o1 = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
+  expect([o1.unbound, cards]).toEqual([undefined, []]);
+  ok = true;
+  await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 10 * 60_000), organs: shipped(), mail: port });
+  await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 20 * 60_000), organs: shipped(), mail: port });
+  expect(cards).toEqual(['cell:TC-NEW']);
+});
+
+test('NO-READER-STEP: a skipped address keeps the chain position — [DIRECTOR, OP] at step 0 and at step 1 both hand to OP', async () => {
+  const { organLedgerPolicy } = await import('./coordinator-observe.js');
+  const { rxRow, sweepRx } = await import('../elan-ledger/index.js');
+  const p = organLedgerPolicy();
+  const base = { ...rxRow({ id: 'tc:y', elan: 'TC', kpi: 'k', symptom: 's', door: 'd', due: NOW.toISOString(), verify: 'text', actor: 'TC' }, NOW, p), succession: ['DIRECTOR', 'OP'] };
+  const later = new Date(NOW.getTime() + 60_000);
+  expect(sweepRx([{ ...base, step: 0 }], later, () => null, p).map(x => [x.to, x.row.actor, x.row.step])).toEqual([['handoff', 'OP', 2]]);
+  expect(sweepRx([{ ...base, step: 1 }], later, () => null, p).map(x => [x.to, x.row.actor, x.row.step])).toEqual([['handoff', 'OP', 2]]);
+});
+
+test('MAIL-PINGPONG: a peer answering every receipt with a new request gets 2 receipts in the hour, then silence (rows still written)', async () => {
+  const root = ledger([{ id: 'TC-NEW', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(10) }]);
+  const replies: string[] = [];
+  let next = 100;
+  const box = new Map<number, { id: number; from: string; body: string; kind?: string }>();
+  const port = {
+    unread: (address: string) => (address === 'TC' ? [...box.values()] : []),
+    reply: (to: string, _f: string, _b: string, replyTo: number) => { replies.push(`${to}#${replyTo}`); next += 1; box.set(next, { id: next, from: to, body: `게이트 요청 유형을 확인할 수 없습니다 (${next})`, kind: 'request' }); },
+    ack: (_a: string, id: number) => { box.delete(id); },
+    fileGoal: (cell: string) => cell,
+  };
+  box.set(next, { id: next, from: 'GATE-DESK', body: 'pregate 요청에는 PR 번호와 전체 head SHA', kind: 'request' });
+  for (let t = 0; t < 5; t++) await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + t * 10 * 60_000), organs: shipped(), mail: port });
+  expect(replies).toEqual(['GATE-DESK#100', 'GATE-DESK#101']);
+  expect(box.size).toBe(0);
 });
 
 test('MAIL-STALE: a day-old backlog is acked without rows or replies · fresh mail still intakes · mail rows never fill the prescription cap', async () => {

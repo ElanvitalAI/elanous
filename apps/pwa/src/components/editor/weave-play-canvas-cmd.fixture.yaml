@@ -1,0 +1,11 @@
+graph_id: weave-play-demo
+version: 1
+entry_node: build
+terminal_nodes: [done]
+nodes:
+  - { node_id: build, kind: agent, recipe: cmd:build, max_visits: 1 }
+  - { node_id: check, kind: agent, recipe: cmd:check, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: build, to: check }
+  - { from: check, to: done }

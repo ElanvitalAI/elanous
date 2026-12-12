@@ -1,0 +1,14 @@
+# Only these user settings and font files are exported with a macOS capture.
+configs:
+  - .config/ghostty/config
+  - Library/Application Support/com.mitchellh.ghostty/config
+  - .config/starship.toml
+fontDirectory: Library/Fonts
+fontExtensions: [.ttf, .otf, .ttc, .otc, .dfont]
+maxConfigBytes: 2097152
+maxFontBytes: 67108864
+maxFiles: 2048
+maxFontDepth: 5
+brew:
+  formula: [homebrew/core/starship, homebrew/core/typst]
+  cask: [homebrew/cask/antigravity-cli]

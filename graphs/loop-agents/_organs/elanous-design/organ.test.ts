@@ -18,7 +18,7 @@ describe('elanous-design organ declaration', () => {
       'doctor=resident:run-doctor',
       'planner=task:mice-analyst',
       'canvas=task:mission',
-      'builder=task:dev-mission',
+      'reviewer=task:mission',
       'hand=hand:hand',
     ]);
     expect(organ?.verbs.every((verb) => verb.resolved)).toBe(true);

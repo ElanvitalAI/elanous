@@ -1,0 +1,11 @@
+# Elan Sim controls — column(badge, row(button×3)) (ELS-UI-YAML §11c). Effects are emits only; the server authorizes then runs them.
+component: sim-controls@1
+props:
+  run: { type: bind, required: true }
+body:
+  - column:
+      - badge: { bind: "{run}/status" }
+      - row:
+          - button: { label: 실행, key: r, onClick: { emit: sim.run } }
+          - button: { label: 멈춤, key: p, onClick: { emit: sim.pause } }
+          - button: { label: 한틱, key: ".", onClick: { emit: sim.step } }

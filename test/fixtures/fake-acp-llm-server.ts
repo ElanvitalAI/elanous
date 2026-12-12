@@ -216,6 +216,20 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
     text(sid, JSON.stringify({ pid: process.pid, session: sid, meta: s.meta, model: s.model, prompt: body, last: text0, how: s.how, turns: s.history.length, mcp: s.mcp.length, forkedFrom: s.forkedFrom ?? null }));
     return end(id);
   }
+  if (body.includes('MARK:relay-shell')) {
+    if (s.prompts === 1) {
+      text(sid, 'I will inspect the task.');
+      return end(id);
+    }
+    if (!text0.includes('You must call one of your tools now.')) return end(id);
+    try {
+      const result = await mcpTool(sid, s, 'RunShell', { command: process.env.FAKE_ACP_LLM_RELAY_COMMAND ?? '' });
+      text(sid, result);
+      return end(id);
+    } catch (err) {
+      return fail(id, -32603, (err as Error).message);
+    }
+  }
   if (text0.includes('MARK:mcp')) {
     try {
       const weather = await mcpTool(sid, s, 'get_weather', { city: 'Seoul' });

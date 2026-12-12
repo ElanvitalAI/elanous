@@ -58,7 +58,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             pr: pr.number, head: pr.head, title: pr.title, labels: [], files: pr.files, landHold: null,
             pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 0, scanned: false },
             postLand: liveSecurityReviewState(new Date(clock), sec).advisory,
-            reviews: [], waivers: [], carries: () => ({ same: false, unmeasured: false, reason: 'n/a' }),
+            reviews: [], waivers: [], carries: () => ({ same: false, unmeasured: false, reason: 'n/a' }), now: clock,
           }, hold);
           admissions.push(adm.admit ? `admit:${adm.via}` : `wait:${adm.cls}`);
           return adm;

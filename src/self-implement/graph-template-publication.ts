@@ -3,6 +3,10 @@ import { dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { graphRunCap, parseCapLevel, type CapLevel } from '../graph-runner/cap-inherit.js';
+import { loadGraphPublishPolicy } from '../graph-runner/graph-publish.js';
+import { lowerGraphV2 } from '../graph-v2/lower.js';
+import { readSpacePolicyLock, spaceLockIssuesForSource } from '../graph-v2/space-scope-lock.js';
+import { parse as parseYaml } from 'yaml';
 import { parseGraphTemplateSource, proposeGraphTemplatePromotion, rollbackGraphTemplatePromotion, type GraphTemplatePromotion } from './graph-template-promotion.js';
 import type { GraphTemplateSpec } from './graph-yaml.js';
 
@@ -197,12 +201,24 @@ export interface PublishGraphTemplateInput {
   readonly injectAfterPublication?: () => void;
 }
 
+function checkSpaceTemplatePolicy(root: string, source: string): void {
+  const lock = readSpacePolicyLock(join(root, loadGraphPublishPolicy().ledgerSubdir, 'space-policy-lock.json'));
+  if (!lock) return;
+  const doc: unknown = parseYaml(source);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || (doc as Record<string, unknown>).apiVersion !== 'elanous.dev/graph/v2') {
+    throw new Error('space policy locks require a v2 graph');
+  }
+  const issues = [...lowerGraphV2(source, { label: 'template' }).errors, ...spaceLockIssuesForSource(source, 'template', lock)];
+  if (issues.length) throw new Error(issues.map(issue => `${issue.path}: ${issue.message}`).join('; '));
+}
+
 export function publishGraphTemplate(input: PublishGraphTemplateInput): GraphTemplatePromotion {
   return locked(input.root, () => {
     reconcile(input.root);
     const before = readFileSync(input.path, 'utf8');
     const effectiveCap = templateAuthority(capOfSource(before, 'current'), input.supervisorRef, input.inheritedCap);
     if (effectiveCap !== 3) throw new Error(`template publication requires L3 (effective L${effectiveCap})`);
+    checkSpaceTemplatePolicy(input.root, input.candidateSource);
     const result = proposeGraphTemplatePromotion({ currentSource: before, candidateSource: input.candidateSource, reason: input.reason, evidenceRunIds: [...input.evidenceRunIds] });
     if (!result.ok) throw new Error(result.errors.join('; '));
     // The candidate may not raise its own cap or hand template authority to someone else.
@@ -225,6 +241,7 @@ export function rollbackPublishedGraphTemplate(input: { root: string; path: stri
     if (effectiveCap !== 3) throw new Error(`template rollback requires L3 (effective L${effectiveCap})`);
     const result = rollbackGraphTemplatePromotion(before, input.promotion);
     if (!result.ok) throw new Error(result.errors.join('; '));
+    checkSpaceTemplatePolicy(input.root, result.source);
     // The journal ties the rollback to the evidence the promotion was published on (no new score is needed to undo).
     const published = entries(input.root).find((e): e is Intent => e.phase === 'intent' && e.operation === 'promote' && e.promotion.promotedSourceHash === input.promotion.promotedSourceHash);
     if (!published) throw new Error('no journaled publication for this promotion');

@@ -225,4 +225,48 @@ describe('TRIGGER-PRED-SLOPE-RELATE (0.4.13 P1): market slope & relational shock
     expect(fired.met).toBe(true);
     expect(fired.evidence).toContain('inverse');
   });
+  test('relate target_min_delta: a lagged target inside noise does not confirm the shock; the propagation bar does (unset = unchanged)', async () => {
+    const decl = {
+      kind: 'relate',
+      name: 'fed-to-krw-lag',
+      source: { json: 'market.json', field: 'fed_funds_rate' },
+      target: { json: 'market.json', field: 'usd_krw' },
+      edge: { from: 'us-fed-rate', to: 'usd-krw', relation: 'rate-differential-shock', weight: 0.85, direction: 'same' },
+      source_min_delta: 0.5,
+      min_impact: 0.4, // Source: 내부 문서 `MARKET-EVENT-GRAPH` §2 (Fed->KRW impact fixture)
+      window_min: 20,
+      confirm_target: true,
+    };
+    expect(() => parsePredicate({ ...decl, confirm_target: false, target_min_delta: 5 })).toThrow('target_min_delta requires confirm_target: true');
+    expect(() => parsePredicate({ ...decl, target_min_delta: 0 })).toThrow('target_min_delta must be positive and finite');
+    const floored = parsePredicate({ ...decl, target_min_delta: 5 });
+    expect(floored).toMatchObject({ kind: 'relate', targetMinDelta: 5 });
+    expect(parsePredicate(decl)).not.toHaveProperty('targetMinDelta');
+
+    const bars = [
+      { at: '2022-06-15T18:00:00.000Z', fedFundsRate: 1.0, usdKrw: 1285.0 },
+      { at: '2022-06-15T18:10:00.000Z', fedFundsRate: 1.0, usdKrw: 1285.4 },
+      { at: '2022-06-15T18:20:00.000Z', fedFundsRate: 1.75, usdKrw: 1285.1 },
+      { at: '2022-06-15T18:30:00.000Z', fedFundsRate: 1.75, usdKrw: 1307.0 },
+    ];
+    const replay = async (pred: ReturnType<typeof parsePredicate>) => {
+      const state = { nowIso: bars[0]!.at, fedFundsRate: 1.0, usdKrw: 1285.0 };
+      const probes = makeReplayProbes(state);
+      const memo: Record<string, unknown> = {};
+      const out: Array<{ met: boolean; evidence: string }> = [];
+      for (const bar of bars) {
+        Object.assign(state, { nowIso: bar.at, fedFundsRate: bar.fedFundsRate, usdKrw: bar.usdKrw });
+        const r = await evaluatePredicate(pred, probes, { sinceIso: bars[0]!.at, expand: (s) => s, memo });
+        out.push({ met: r.met, evidence: r.evidence });
+      }
+      return out;
+    };
+    const withFloor = await replay(floored);
+    expect(withFloor.map(r => r.met)).toEqual([false, false, false, true]);
+    expect(withFloor[2]!.evidence).toContain('targetMin=5 confirmed=false');
+    expect(withFloor[3]!.evidence).toContain('targetMin=5 confirmed=true');
+    const unset = await replay(parsePredicate(decl));
+    expect(unset.map(r => r.met)).toEqual([false, false, true, true]);
+    expect(unset[2]!.evidence).not.toContain('targetMin');
+  });
 });

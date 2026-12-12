@@ -33,6 +33,7 @@ import {
   loadConfig, effectiveCapabilitiesWithShadowed, findConfigPath, STARTER_CONFIG,
   type MachineProfile,
 } from '../src/video-pipeline/config.js';
+import { assembleOnboarding, captureOnboarding, loadRecordingPolicy } from '../src/video-pipeline/onboarding-recording.js';
 import { writeStdoutJson } from '../src/cli/stdout-json.js';
 
 const argv = process.argv.slice(2);
@@ -51,6 +52,7 @@ const KNOWN: Record<string, FlagKind> = {
   '--told': 'value',
   // 🚶 walk — 어느 선언이든 «한 문»으로 걷는다(라인 스크립트 셋이 각자 걷던 것을 합친다).
   '--graph': 'value', '--state': 'value',
+  '--capture': 'bool', '--raw': 'value',
 };
 // ⛔ 서브커맨드와 «무관한» 플래그도 거부한다 — probe --out 이 exit 0 이었다.
 const FLAGS_BY_SUB: Record<string, readonly string[]> = {
@@ -58,6 +60,7 @@ const FLAGS_BY_SUB: Record<string, readonly string[]> = {
   plan: ['--json', '--config', '--machine', '--surface', '--assume-missing',
          '--need', '--from', '--to', '--prefer', '--provider-order', '--verify-hosts', '--overlay', '--told'],
   recipes: ['--json', '--strict'],
+  'onboarding-video-w11': ['--capture', '--raw', '--state'],
   walk: ['--graph', '--state', '--told', '--out', '--json'],
   spine: [],
   drift: [],
@@ -1512,7 +1515,25 @@ async function walk(): Promise<number> {
   return exitCodeOf(r.terminal);
 }
 
-if (sub === 'drift') process.exit(drift());
+if (sub === 'onboarding-video-w11') {
+  try {
+    const raw = opt('raw') || process.env.ELANOUS_ONBOARDING_VIDEO_RAW;
+    const observation = opt('state') || process.env.ELANOUS_ONBOARDING_VIDEO_OBSERVATION;
+    if (!raw) throw new Error('Supply --raw <private recording.mp4>.');
+    const policy = loadRecordingPolicy();
+    if (flag('capture')) {
+      if (observation) throw new Error('Capture requires --raw, without --state.');
+      captureOnboarding(policy, raw);
+    } else {
+      if (!observation) throw new Error('Assembly requires --state <observation.json> and --raw.');
+      console.log(assembleOnboarding(policy, raw, observation));
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
+}
+else if (sub === 'drift') process.exit(drift());
 else if (sub === 'config') { flag('init') ? initConfig() : showConfig(); }
 else if (sub === 'probe') await probe();
 else if (sub === 'plan') await plan();
@@ -1521,6 +1542,7 @@ else if (sub === 'walk') process.exit(await walk());
 else if (sub === 'spine') spine();
 else {
   console.error('사용: bun scripts/video-pipeline.ts <probe|plan|walk|recipes|spine|config|drift> [옵션]');
+  console.error('  onboarding-video-w11 --raw <mp4> (--capture | --state <observation.json>)');
   console.error('  drift                            선언(YAML) ↔ 뼈대(spine.ts) 대조');
   console.error('  walk   --graph <id> [--state f.json] [--told k=v,…]   영상 선언을 레시피로 끝까지 걷는다');
   console.error('  config [--init] [--out <path>]   설정 보기 / 시작 설정 쓰기');

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DecisionLedger } from './decision-ledger.js';
-import { projectDecisionsToLinear } from './decision-linear-projection.js';
+import { projectDecisionsToLinear, type DecisionLinearProjectionDeps } from './decision-linear-projection.js';
 import { buildUserConfig } from '../user-config.js';
 
 const project = '외부 행정·큰 일 (COO)';
@@ -34,7 +34,7 @@ function fixture() {
     }
     throw new Error('unexpected GraphQL query');
   }) as typeof fetch;
-  const deps = { stateDir, ledger, fetch: fetchFn, config: { decisions: { linearProjection: { enabled: true } }, coo: { linearProject: project } }, getSecret: async () => 'key' };
+  const deps = { stateDir, ledger, fetch: fetchFn, config: { decisions: { linearProjection: { enabled: true } }, coo: { linearProject: project } } as unknown as NonNullable<DecisionLinearProjectionDeps['config']>, getSecret: async () => 'key' };
   const raise = (title: string) => ledger.raise({ title, category: 'publish', scqa: { s: 'SCQA private.', c: 'SCQA confidential.' },
     options: [{ key: 'a', label: 'Secret option', consequence: 'private result' }, { key: 'b', label: 'Hold', consequence: 'private' }],
     recommendation: { skipped: true, reason: 'Private' }, raisedBy: { agent: 'test' }, dueAt: '2026-10-04T09:00:00Z', refs: ['https://example.com/ref', '/private/path'] });
@@ -78,7 +78,7 @@ test('disabled and missing key never fetch; dry run describes actions without mu
   const f = fixture();
   try {
     f.raise('Open');
-    const disabled = await projectDecisionsToLinear({ ...f.deps, config: { ...f.deps.config, decisions: { linearProjection: { enabled: false } } } });
+    const disabled = await projectDecisionsToLinear({ ...f.deps, config: { ...f.deps.config, decisions: { linearProjection: { enabled: false } } } as unknown as NonNullable<DecisionLinearProjectionDeps['config']> });
     expect(disabled.created).toBe(0); expect(disabled.reason).toContain('꺼짐'); expect(f.calls).toHaveLength(0);
     const missing = await projectDecisionsToLinear({ ...f.deps, getSecret: async () => undefined });
     expect(missing.reason).toBe('Linear 키가 없습니다 — `elanous connector linear set-key`'); expect(f.calls).toHaveLength(0);

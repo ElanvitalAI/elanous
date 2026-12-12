@@ -1,0 +1,18 @@
+# APP-PUBLISH-PREVIEW-PRESET — rollback half of the preset: undo the named deployment so the previous version serves again.
+apiVersion: elanous.dev/graph/v2
+graph: { id: app-publish-rollback, version: 1.0.0, layer: flow, purpose: "승격한 배포를 되돌려 이전 버전을 다시 연다" }
+entry: undo
+nodes:
+  - id: undo
+    type: app-publish
+    requires: app-publish.action@1
+    with: { action: undo, appSlug: "$input.appSlug", requireOwner: "$context.memberId", deploymentId: "$input.deploymentId", deploymentRunId: "$input.deploymentRunId" }
+  - id: notify
+    type: notify
+    requires: notify.channel@1
+    with: { kind: notify, text: "앱을 이전 버전으로 되돌렸습니다" }
+edges:
+  - { from: undo, on: outcome, map: { done: notify, failed: failed } }
+  - { from: notify, on: outcome, map: { ok: done, done: done, fail: failed, failed: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit, app-publish] }

@@ -19,6 +19,9 @@
 //          수복과 인계 = re-dispatch from checkpoint · one failure notification after max_redispatch / timeout / unserved wait.
 import { bodyFitScore, loadBodyHandlerPolicy, mixBodyFallback } from '../graph-runner/body-handler.js';
 import policyDoc from '../../graphs/policies/fleet-pool.yaml';
+import accountPolicyDoc from '../../graphs/policies/fleet-pool/accounts.yaml';
+import cliPolicyDoc from '../../graphs/policies/fleet-pool/cli.yaml';
+import placementPolicyDoc from '../../graphs/policies/fleet-pool/placement.yaml';
 
 // ---------- policy ----------
 
@@ -173,7 +176,12 @@ export function bodyFactFromYaml(raw: unknown, path: string, errors: string[]): 
 
 let cached: FleetPoolPolicy | null = null;
 export function loadFleetPoolPolicy(): FleetPoolPolicy {
-  cached ??= parseFleetPoolPolicy(policyDoc);
+  cached ??= parseFleetPoolPolicy({
+    ...policyDoc,
+    ...accountPolicyDoc,
+    ...cliPolicyDoc,
+    ...placementPolicyDoc,
+  });
   return cached;
 }
 

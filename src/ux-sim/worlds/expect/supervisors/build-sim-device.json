@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-10 TWO-TIER-CLOCK-REFLEX-THINK-1",
+      "reason": "An isolated supervisors policy device loads a legacy pack with one pool; a reflex lane admits independently when configured, and malformed blocks are rejected."
+    }
+  }
+}

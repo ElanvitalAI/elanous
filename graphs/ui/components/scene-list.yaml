@@ -1,0 +1,9 @@
+# Scene list — box ⊕ table (ELS-UI-YAML §11c): scene · pack · known_defect · last result. ⏎ emits sim.select { list: scenes }.
+component: scene-list@1
+props:
+  scenes: { type: bind, required: true }
+body:
+  - box:
+      chrome: { title: "장면" }
+      children:
+        - table: { id: scenes, bind: "{scenes}", columns: [장면, 결함, 마지막], onSubmit: { emit: sim.select, args: { list: scenes } } }

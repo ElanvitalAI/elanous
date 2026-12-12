@@ -18,7 +18,9 @@ const H = '4e1c0a7d2b9f3e5a6c8d0b1f2a3c4e5d6f7a8b9c';
 const NONE: ReviewHoldFacts['carries'] = () => ({ same: false, unmeasured: false, reason: 'PR-own diff changed' });
 const facts = (over: Partial<ReviewHoldFacts>): ReviewHoldFacts => ({
   pr: 43837, head: H, title: 'docs(conductor): INQUIRY-TO-PROPOSAL', labels: [], files: ['docs/conductor/INQUIRY-TO-PROPOSAL.md'],
-  landHold: null, pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 3 }, reviews: [], waivers: [], carries: NONE, ...over,
+  landHold: null, pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 3 }, reviews: [], waivers: [], carries: NONE,
+  // the scene's own day (12-07): inside the 11-03 absence delegation (OP-AUTO-WAIVER-EXPIRE has its own scene)
+  now: Date.parse('2026-12-07T12:00:00Z'), ...over,
 });
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

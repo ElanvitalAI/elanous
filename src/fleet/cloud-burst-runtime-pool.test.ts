@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import { ResourceLedger } from '../control-plane/ledger.js';
 import { HostPoolLease } from '../pod-lease/host-lease.js';
 import { PodPoolScheduler } from '../task-orchestrator/surfaces/pod-pool.js';
@@ -38,7 +39,14 @@ test('a zero-demand update received during start is reconciled after the active 
       hourlyCostKrw: 10_000, ttlHours: 2, imageDigest: `sha256:${'a'.repeat(64)}`, // Source: 내부 문서 `CONDUCTOR` §6c.
       owner: 'NT-3', purpose: 'execution',
     };
+    const ledgerPath = join(root, 'world.jsonl');
+    recordWorldEvents([{
+      event: 'world-actor', at: '2026-11-10T00:00:00.000Z', by: 'sim-guardian',
+      actor: { id: `vm:${config.host}`, kind: 'vm', mode: 'owner', registered: true, host: config.host,
+        meta: { roles: ['burst'], health: 'healthy', paid: true, paidApproved: true } },
+    }], ledgerPath);
     dispose = installCloudBurstAuto({
+      worldFacts: { ledgerPath, policyFile: join(root, 'facts.json') },
       pool, config, cloudVm, join: async () => {}, isWarm: async () => false,
       ledger: new ResourceLedger(root), now: () => clock.now(), reconcileIntervalMs: 10,
     });

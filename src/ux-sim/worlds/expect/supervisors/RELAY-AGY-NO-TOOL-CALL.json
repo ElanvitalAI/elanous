@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-AGY-NO-TOOL-CALL": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A synthetic agy ACP MCP call crosses the relay and executes on the isolated worker; non-tool input retains its result."
+    }
+  }
+}

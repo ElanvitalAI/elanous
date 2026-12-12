@@ -5,7 +5,8 @@ const base = loadPrinciplesPolicy();
 const fixtureDay = '2026-11-30';
 const followingDay = '2026-12-01T00:00:00Z';
 const ctx = { now: new Date('2026-11-30T12:00:00Z'), ownerAnswer: (seat: string) => seat === 'RES' ? { guide: 'use another seat' } : null };
-const cell: CellSubject = { subject: 'cell', id: 'COMBO', kind: 'postpub', owner: ' res /role', origin: { by: 'generator', generator: 'example-gen', purpose: 'edge-fu' } };
+// dispatchKind ops: the combinations under test are the cell rules beside the contract (a kind-less cell is a code cell · CELL-DOOR-NO-KIND-MEANS-CODE)
+const cell: CellSubject = { subject: 'cell', id: 'COMBO', kind: 'postpub', dispatchKind: 'ops', owner: ' res /role', origin: { by: 'generator', generator: 'example-gen', purpose: 'edge-fu' } };
 const rules = (subject: CellSubject, policy = base) => lintPrinciples('cell-door', subject, policy, ctx).map((f) => f.rule).sort();
 
 test('simultaneous violations are independent and a valid synthetic proof clears only live-wait', () => {

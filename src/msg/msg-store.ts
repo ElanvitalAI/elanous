@@ -55,6 +55,8 @@ import { ackRequiredSql, consumedByDeliverySql } from '../kit/mail-importance/co
 import { mailDoorOf, normalizeMailDoor } from '../kit/mail-door/index.js';
 import { addressVerdict, DeadAddressError, FORWARDED_FROM_REF, readMailAddressBook, type MailAddressBook } from '../kit/mail-door/addresses.js';
 import type { CosDoorPolicy } from '../kit/mail-door/cos-door.js';
+import { READER_DIGEST_REF, readerDigestBody, readerVerdict, readReaderRegistry, REPLY_OWNER_REF, type ReaderRegistry, type ReaderVerdict } from '../kit/mail-door/readers.js';
+import { readAutoReplyPolicy, type AutoReplyPolicy } from '../kit/mail-door/auto-reply.js';
 import {
   defaultIncidentModePolicyPath,
   loadIncidentModePolicy,
@@ -657,6 +659,13 @@ export class MsgStore {
   /** COS 문 (kit/mail-door/cos-door) — 'live' = graphs/policies/cos-door.yaml ⊕ the steward's tick age under this ledger's state
    *  root (the canonical ledger) · an object = a sim / test door · null = off. */
   private readonly cosDoorOption: CosDoorOption | 'live' | null = null;
+  /** MAIL-READER-REGISTRY-ONE — the reader registry the write path reads: 'live' = graphs/policies/mail-readers.yaml ⊕ liaison-map ⊕
+   *  hand-routes dormant.routes (the canonical ledger) · an object = a sim / test registry · null = off. */
+  private readonly readersOption: ReaderRegistry | 'live' | null = null;
+  /** The live probe for a seat row (probe: true) — a pane / session the wake resolver reaches. Injected in sims. */
+  private readonly readerProbeOption: ((address: string) => boolean) | null = null;
+  /** MAIL-AUTO-REPLY-INVARIANT — an injected policy (sims · tests); absent = graphs/policies/mail-auto-reply.yaml. */
+  private readonly autoReplyOption: AutoReplyPolicy | null = null;
   private readonly batonDirOption: string | 'live' | null = null;
   private readonly incidentStateRootOption: string | 'live' | null = null;
   private readonly incidentPolicyOption: IncidentModePolicy | null = null;
@@ -764,10 +773,13 @@ export class MsgStore {
   /** MAIL-ANTI-FLOOD — the ledger file (its folder holds the diverted side ledgers). */
   get storePath(): string { return this.dbPath; }
 
-  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null; cosDoor?: CosDoorOption | 'live' | null; batonDir?: string | 'live' | null; incidentStateRoot?: string | 'live' | null; incidentPolicy?: IncidentModePolicy } = {}) {
+  constructor(path: string = defaultMsgStorePath(), options: { readOnly?: boolean; now?: () => Date; dedupeWindowMs?: number; busyTimeoutMs?: number; archivePath?: string; addressBook?: MailAddressBook | 'live' | null; cosDoor?: CosDoorOption | 'live' | null; batonDir?: string | 'live' | null; incidentStateRoot?: string | 'live' | null; incidentPolicy?: IncidentModePolicy; readers?: ReaderRegistry | 'live' | null; readerProbe?: (address: string) => boolean; autoReply?: AutoReplyPolicy } = {}) {
     this.clock = options.now ?? (() => new Date());
     this.addressBookOption = options.addressBook !== undefined ? options.addressBook : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.cosDoorOption = options.cosDoor !== undefined ? options.cosDoor : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
+    this.readersOption = options.readers !== undefined ? options.readers : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
+    this.readerProbeOption = options.readerProbe ?? null;
+    this.autoReplyOption = options.autoReply ?? null;
     this.batonDirOption = options.batonDir !== undefined ? options.batonDir : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.incidentStateRootOption = options.incidentStateRoot !== undefined ? options.incidentStateRoot : (path !== ':memory:' && path === defaultMsgStorePath() ? 'live' : null);
     this.incidentPolicyOption = options.incidentPolicy ?? null;
@@ -1109,7 +1121,133 @@ export class MsgStore {
    * automatic door posts; an old address with an answering party is forwarded. Rows only (kit/mail-door/addresses.yaml).
    */
   private addressed(msg: MessageEnvelope, seatTurn: boolean): MessageEnvelope {
-    return this.throughCosDoor(this.addressedByBook(msg, seatTurn));
+    return this.throughCosDoor(this.forwardedByReaders(this.addressedByBook(msg, seatTurn)));
+  }
+
+  /** MAIL-READER-REGISTRY-ONE — the registry in force (null = off · a broken source is an empty one, never a throw). */
+  private readerRegistry(): ReaderRegistry | null {
+    if (this.readersOption === null) return null;
+    try { return this.readersOption === 'live' ? readReaderRegistry() : this.readersOption; } catch { return null; }
+  }
+
+  private readerProbe(): (address: string) => boolean {
+    if (this.readerProbeOption) return this.readerProbeOption;
+    return (address: string) => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const dr = require('./dormant-reroute.js') as typeof import('./dormant-reroute.js');
+        return dr.liveByWake()(address);
+      } catch { return false; }
+    };
+  }
+
+  /** The reader verdict for one single-recipient post (pass when the registry is off or the post is ALL / group). */
+  private readerVerdictFor(msg: MessageEnvelope): ReaderVerdict {
+    const reg = this.readerRegistry();
+    if (!reg) return { action: 'pass' };
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fc = require('../kit/first-class-lane/index.js') as typeof import('../kit/first-class-lane/index.js');
+      let urgent = false;
+      try { urgent = fc.isFirstClassMail({ kind: msg.kind ?? null, intent: msg.intent ?? null, priority: msg.priority ?? null, crownDirective: msg.crownDirective ?? null, origin: msg.origin ?? null, refs: msg.refs ?? [], deadlineAt: msg.deadlineAt ?? null }); } catch { urgent = false; }
+      return readerVerdict(reg, { from: msg.from, to: msg.to, body: msg.body, door: mailDoorOf(msg.door) ?? null, priority: msg.priority ?? null,
+        crownDirective: msg.crownDirective ?? null, refs: msg.refs ?? [], urgent }, this.readerProbe());
+    } catch { return { action: 'pass' }; }
+  }
+
+  /**
+   * MAIL-READER-REGISTRY-ONE — a post to an address no body reads. A turn's mail · ✋ · P0+ · crown is a real mail to the owner
+   * (`forwarded-from:<address>`); machine mail is left for {@link holdForOwner} (the owner's held row ⊕ digest). Mail a reader-less
+   * machine address sends carries `reply-owner:<owner>` (where an answer to it goes).
+   */
+  private forwardedByReaders(msg: MessageEnvelope): MessageEnvelope {
+    const reg = this.readerRegistry();
+    if (!reg) return msg;
+    let out = msg;
+    const v = this.readerVerdictFor(msg);
+    if (v.action === 'forward') {
+      try { debug.log('msg', 'msg.reader.forward', { from: msg.from, to: msg.to, into: v.to, why: v.why, source: v.row.source }); } catch { /* fail-open */ }
+      const refs = [...(msg.refs ?? []).filter((r) => !r.startsWith(FORWARDED_FROM_REF)), `${FORWARDED_FROM_REF}${canonicalMessageAddress(msg.to)}`];
+      out = msg;
+      for (const candidate of [{ ...msg, to: v.to, refs, body: `[읽는 몸 없는 ${canonicalMessageAddress(msg.to)} → 주인 ${v.to}] ${msg.body}` }, { ...msg, to: v.to, refs }, { ...msg, to: v.to }]) {
+        try { out = validateMessageEnvelope(candidate); break; } catch { /* next, less marked */ }
+      }
+    }
+    const fromRow = reg.rows.get(canonicalMessageAddress(out.from));
+    if (fromRow && !fromRow.probe && !(out.refs ?? []).some((r) => r.startsWith(REPLY_OWNER_REF))) {
+      try { out = validateMessageEnvelope({ ...out, refs: [...(out.refs ?? []), `${REPLY_OWNER_REF}${fromRow.owner}`] }); } catch { /* the mark is best-effort */ }
+    }
+    return out;
+  }
+
+  /** Idempotent and uncached: a rolled-back outer transaction that created the table leaves no stale «ready» flag behind. */
+  private ensureReaderHeldTable(): void {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS msg_reader_held (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, recipient TEXT NOT NULL, sender TEXT NOT NULL, kind TEXT, intent TEXT,
+      door TEXT, body TEXT NOT NULL, refs_json TEXT, reply_to INTEGER, provenance_key TEXT, created_at TEXT NOT NULL, digest_id INTEGER, envelope_json TEXT, payload_sha TEXT);
+      CREATE INDEX IF NOT EXISTS idx_msg_reader_held_owner ON msg_reader_held(owner, id);
+      CREATE INDEX IF NOT EXISTS idx_msg_reader_held_prov ON msg_reader_held(provenance_key);`);
+    // additive migration for a ledger whose table predates the column (the store never breaks an older shape)
+    for (const column of ['envelope_json', 'payload_sha']) {
+      if ((this.db.query("SELECT COUNT(*) AS n FROM pragma_table_info('msg_reader_held') WHERE name = ?").get(column) as { n: number }).n === 0) {
+        this.db.exec(`ALTER TABLE msg_reader_held ADD COLUMN ${column} TEXT`);
+      }
+    }
+  }
+
+  /** The whole envelope a held row keeps (deadline · doneWhen · correlationId · result · provenance … — restorable as written). */
+  private static heldEnvelope(msg: MessageEnvelope): string {
+    return JSON.stringify({ ...msg, body: redactSecretText(msg.body) });
+  }
+
+  /**
+   * MAIL-READER-REGISTRY-ONE — machine mail to an address no body reads: the owner's held-ledger row (msg_reader_held · nothing
+   * lost) ⊕ one owner digest line per (owner · address · window) — a repeat inside the window bumps that line's repeat_count.
+   * Runs inside the caller's write transaction. Returns the id-0 «digested» shape (like the OP machine digest).
+   */
+  private holdForOwner(msg: MessageEnvelope, v: Extract<ReaderVerdict, { action: 'hold' }>, provenanceKey?: string, payloadSha?: string): Message {
+    this.ensureReaderHeldTable();
+    const at = this.clock().toISOString();
+    if (provenanceKey) {
+      const prior = this.db.query('SELECT id FROM msg_reader_held WHERE provenance_key = ?').get(provenanceKey) as { id: number } | null;
+      if (prior) return { id: 0, ...msg, createdAt: at, digested: prior.id };
+    }
+    const door = mailDoorOf(msg.door) ?? null;
+    const res = this.db.query(`INSERT INTO msg_reader_held(owner, recipient, sender, kind, intent, door, body, refs_json, reply_to, provenance_key, created_at, envelope_json, payload_sha)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(v.owner, canonicalMessageAddress(msg.to), msg.from, msg.kind ?? null, msg.intent ?? null, door,
+      redactSecretText(msg.body), msg.refs ? JSON.stringify(msg.refs) : null, msg.replyTo ?? null, provenanceKey ?? null, at, MsgStore.heldEnvelope(msg), payloadSha ?? null);
+    const heldId = Number(res.lastInsertRowid);
+    let digestId: number | null = null;
+    if (v.digest) {
+      const windowMs = this.readerRegistry()?.digestWindowMs ?? readMailRoutePolicy().windowMs;
+      const ref = `${READER_DIGEST_REF}${v.row.address}`;
+      let envelope: MessageEnvelope = { from: v.row.address, to: v.owner, kind: 'digest', intent: 'info', needsAck: false,
+        body: readerDigestBody(v.row, { from: msg.from, body: msg.body }), refs: [ref, `owner:${v.owner}`] };
+      envelope = this.throughCosDoor(envelope);
+      const since = new Date(this.clock().getTime() - windowMs).toISOString();
+      // a digest the owner already read (acked) is closed — new held mail after it opens a new line (a fresh, observable hand-over)
+      // read = acked OR at/below the owner's cursor (eln msg read moves the cursor, not per-message acks)
+      const unread = `${hasMessageAckTable(this.db) ? 'AND NOT EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = m.id AND a.recipient = m.recipient) ' : ''}AND m.id > COALESCE((SELECT last_id FROM msg_cursors WHERE recipient = m.recipient), 0)`;
+      const open = this.db.query(`SELECT m.id FROM msg_messages m WHERE m.recipient = ? AND m.sender = ? AND m.kind = 'digest' AND m.created_at >= ? AND m.refs_json LIKE ? ${unread} ORDER BY m.id DESC LIMIT 1`)
+        .get(canonicalMessageAddress(envelope.to), v.row.address, since, `%${JSON.stringify(ref)}%`) as { id: number } | null;
+      const existing = open ? this.getMessage(open.id) : null;
+      digestId = existing ? this.recordRepeat(existing, windowMs).id : this.insertMessage(envelope).id;
+      this.db.query('UPDATE msg_reader_held SET digest_id = ? WHERE id = ?').run(digestId, heldId);
+    }
+    try { debug.log('msg', 'msg.reader.held', { from: msg.from, to: msg.to, owner: v.owner, heldId, digestId, source: v.row.source }); } catch { /* fail-open */ }
+    return { id: 0, ...msg, createdAt: at, digested: heldId };
+  }
+
+  /** MAIL-READER-REGISTRY-ONE — the owner's held-ledger rows (newest first) — what the owner digest folds. */
+  listReaderHeld(opts: { owner?: string; limit?: number } = {}): Array<{ id: number; owner: string; to: string; from: string; kind: string | null; door: string | null; body: string; createdAt: string; digestId: number | null; envelope: MessageEnvelope | null }> {
+    const present = this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'msg_reader_held'").get();
+    if (!present) return [];
+    const limit = Math.max(1, Math.min(1000, Math.floor(opts.limit ?? 50)));
+    const rows = (opts.owner
+      ? this.db.query('SELECT * FROM msg_reader_held WHERE owner = ? ORDER BY id DESC LIMIT ?').all(canonicalMessageAddress(opts.owner), limit)
+      : this.db.query('SELECT * FROM msg_reader_held ORDER BY id DESC LIMIT ?').all(limit)) as Array<{ id: number; owner: string; recipient: string; sender: string; kind: string | null; door: string | null; body: string; created_at: string; digest_id: number | null; envelope_json?: string | null }>;
+    return rows.map((r) => ({ id: r.id, owner: r.owner, to: r.recipient, from: r.sender, kind: r.kind, door: r.door, body: r.body, createdAt: r.created_at, digestId: r.digest_id,
+      envelope: (() => { try { return r.envelope_json ? JSON.parse(r.envelope_json) as MessageEnvelope : null; } catch { return null; } })() }));
   }
 
   /**
@@ -1211,6 +1349,8 @@ export class MsgStore {
       if (msg.to.startsWith('group:') && !this.db.query('SELECT 1 FROM msg_groups WHERE address = ?').get(msg.to)) {
         throw new Error(`group not found: ${msg.to}`);
       }
+      const reader = msg.to.startsWith('group:') || msg.to === 'ALL' ? null : this.readerVerdictFor(msg);
+      if (reader?.action === 'hold') return this.holdForOwner(msg, reader, provenanceKey);
       const parked = this.parkOpMachineMail(msg, provenanceKey);
       if (parked) return parked;
       const folded = this.foldHandEscalation(msg);
@@ -1506,8 +1646,27 @@ export class MsgStore {
         if (!existing) throw new Error(`requestId message missing: ${requestId}`);
         return { ...existing, deduped: true };
       }
+      // a requestId already HELD (msg_reader_held · request:<id>) answers like a stored post: same payload → the held shape ·
+      // a different payload (another recipient included) → conflict — whatever the verdict for this retry would be
+      // compared by the sha of the UNREDACTED canonical payload (two secrets that mask alike are still different payloads)
+      const payloadSha = new Bun.CryptoHasher('sha256').update(payload).digest('hex');
+      if (this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'msg_reader_held'").get()) {
+        this.ensureReaderHeldTable();   // migrate an older shape before reading its columns
+        const held = this.db.query('SELECT id, payload_sha, envelope_json FROM msg_reader_held WHERE provenance_key = ?').get(`request:${requestId}`) as { id: number; payload_sha: string | null; envelope_json: string | null } | null;
+        if (held) {
+          // only the sha of the unredacted payload proves «the same post» — a row without it (written before the column) never does → conflict
+          if (held.payload_sha === null || held.payload_sha !== payloadSha) throw new Error(`requestId payload conflict: ${requestId}`);
+          return { id: 0, ...message, createdAt: this.clock().toISOString(), digested: held.id };
+        }
+      }
       if (message.to.startsWith('group:') && !this.db.query('SELECT 1 FROM msg_groups WHERE address = ?').get(message.to)) throw new Error(`group not found: ${message.to}`);
-      const posted = this.insertMessage(message);
+      // MAIL-READER-REGISTRY-ONE — the idempotent entrance reads the registry too (held once per requestId · a turn is forwarded).
+      if (message.to !== 'ALL' && !message.to.startsWith('group:')) {
+        const reader = this.readerVerdictFor(message);
+        if (reader.action === 'hold') return this.holdForOwner(message, reader, `request:${requestId}`, payloadSha);
+      }
+      const routed = message.to === 'ALL' || message.to.startsWith('group:') ? message : this.forwardedByReaders(message);
+      const posted = this.insertMessage(routed);
       this.db.query('INSERT INTO msg_request_posts(request_id, payload, message_id) VALUES (?, ?, ?)').run(requestId, payload, posted.id);
       this.maybeCopyToBatonActing(posted, message, this.clock().getTime());
       return posted;
@@ -1570,6 +1729,72 @@ export class MsgStore {
       return false;
     }
   }
+  /**
+   * MAIL-AUTO-REPLY-INVARIANT — consume door responses before they reach any mail insert. The kinds are the policy table's
+   * (graphs/policies/mail-auto-reply.yaml · never literals here); a door's non-ask self mail is a bell (scheduled wake), not a row.
+   * First-class mail (kit/first-class-lane) and the registry's urgent body prefix are never consumed.
+   */
+  private consumeDoorResponse(message: MessageEnvelope, now: Date): Message | null {
+    const door = mailDoorOf(message.door);
+    if (!door || message.origin?.kind === 'human' || deriveMessageFromKind(message.from) === 'human') return null;
+    let policy: ReturnType<typeof readAutoReplyPolicy>;
+    try { policy = this.autoReplyOption ?? readAutoReplyPolicy(); } catch { return null; }
+    // an empty / unreadable table consumes nothing (fail toward «deliver as written»)
+    if (!policy.replyKinds.size && !policy.rejectionKinds.size && !policy.wakeKinds.size && !policy.selfWake) return null;
+    const kind = message.kind?.toLowerCase() ?? '';
+    const rejection = policy.rejectionKinds.has(kind);
+    const response = rejection || policy.replyKinds.has(kind) || message.replyTo !== undefined;
+    const intent = message.intent ?? (message.verb ? legacyIntentFromVerb(message.verb) : legacyIntent(kind));
+    const verb = verbFromKindIntent({ ...message, intent });
+    if (verb === 'ask' || verb === 'propose' || intent === 'request' || intent === 'alert'
+      || message.goal || message.crownDirective) return null;
+    if (this.urgentMail(message)) return null;
+
+    const self = message.from === message.to;
+    const wake = policy.wakeKinds.has(kind) || (self && policy.selfWake && !response);
+    if (!response && !(self && wake)) return null;
+    const targetId = message.replyTo ?? (response && message.refs?.length
+      ? resolveAutoThread(this.db, { ...message, intent, createdAtMs: now.getTime() }).replyTo
+      : undefined);
+    const live = targetId === undefined ? null : this.getMessage(targetId);
+    const original = live ?? (targetId === undefined ? null : this.archivedMessagesWhere('id = ?', [targetId], 1)[0]);
+    if (original?.door && original.origin?.kind !== 'human' && original.from === message.to && original.to === message.from) {
+      // An existing reply can still be in an older ledger. Consuming its answer must not write a receipt either.
+      const originalVerb = verbFromKindIntent(original);
+      const originalKind = (original.kind ?? '').toLowerCase();
+      if ((policy.replyKinds.has(originalKind) || policy.rejectionKinds.has(originalKind))
+        && originalVerb !== 'ask' && originalVerb !== 'propose') return original;
+      // The receipt ledger references live mail rows. Let existing archive and task-result handling keep their payloads.
+      if (!live || message.result) return null;
+      const body = redactSecretText(message.body);
+      const receipt = recordReceiptOn(this.db, {
+        messageId: live.id, recipient: message.from, source: 'ledger',
+        ...(rejection ? { state: 'rejected', reason: body.trim() || 'Rejected by an automated door' }
+          : { state: 'accepted', evidence: body }),
+      }, () => now, { deferEvent: emit => { this.pendingPostedEvents.push(emit); } });
+      if (receipt.recorded) this.pendingPostedEvents.push(() => this.emitLedgerEvent('receipt'));
+      return live;
+    }
+    if (!self || message.replyTo !== undefined) return null;
+    // a self mail is a wake: ring the seat's bell (scheduled wake) instead of storing a row
+    this.queueBell(canonicalMessageAddress(message.to), 0);
+    this.pendingPostedEvents.push(() => this.flushBells());   // rung after the commit, even when no other write follows
+    try { debug.log('msg', 'msg.auto-reply.self-wake', { from: message.from, door, kind: kind || null }); } catch { /* fail-open */ }
+    return { ...message, body: redactSecretText(message.body), door, createdAt: now.toISOString(), id: 0 };
+  }
+
+  /** First-class by the lane policy, or the reader registry's urgent body prefix (first characters only) — never folded. */
+  private urgentMail(msg: MessageEnvelope): boolean {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const fc = require('../kit/first-class-lane/index.js') as typeof import('../kit/first-class-lane/index.js');
+      if (fc.isFirstClassMail({ kind: msg.kind ?? null, intent: msg.intent ?? null, priority: msg.priority ?? null, crownDirective: msg.crownDirective ?? null, origin: msg.origin ?? null, refs: msg.refs ?? [], deadlineAt: msg.deadlineAt ?? null })) return true;
+    } catch { /* fail-open: not urgent by the lane */ }
+    const reg = this.readerRegistry() ?? (() => { try { return readReaderRegistry(); } catch { return null; } })();
+    const lead = msg.body.trimStart();
+    return !!reg && reg.urgentBodyPrefixes.some((x) => lead.startsWith(x));
+  }
+
   /** `dedupe: true` = the sender idempotency key applies (see {@link MSG_DEDUPE_WINDOW_MS}). */
   post(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
     if (this.dbPath !== ':memory:' && hqWriteFrozen(dirname(dirname(this.dbPath)))) {
@@ -1613,7 +1838,13 @@ export class MsgStore {
       return this.findRecentPost(message, new Date(now.getTime() - windowMs).toISOString());
     };
     const insert = (envelope: MessageEnvelope): Message => this.insertMessage(envelope, options.attemptToken);
+    let handledByDoor = false;
     let posted: Message = this.withPostedEvents((): Message => {
+      const handled = this.consumeDoorResponse(message, now);
+      if (handled) {
+        handledByDoor = true;
+        return handled;
+      }
       const eventCause = explicitCauseKey(message);
       if (eventCause) this.recordCauseEvent(message, eventCause, now.toISOString());
       if (message.to.startsWith('group:')) {
@@ -1626,6 +1857,9 @@ export class MsgStore {
         // answered by reference to the first row: no new row, no new wake, no new rung.
         const sameAsk = options.dedupe === true ? this.findRepeatHandAsk(message) : null;
         if (sameAsk) return sameAsk;
+        // MAIL-READER-REGISTRY-ONE — machine mail to an address no body reads: the owner's held row ⊕ digest (no mail row · nothing lost).
+        const reader = this.readerVerdictFor(message);
+        if (reader.action === 'hold') return this.holdForOwner(message, reader);
         const parked = this.parkOpMachineMail(message);
         if (parked) return parked;
         const existing = recent();
@@ -1646,6 +1880,7 @@ export class MsgStore {
       // Every broadcast is stored now; the budget table stays only so older binaries keep opening the ledger.
       return insert(message);
     });
+    if (handledByDoor) return posted;
     if (posted.deduped) {
       try { debug.log('msg', 'msg.post.deduped', { msgId: posted.id, from: posted.from, to: posted.to, windowMs, repeatCount: posted.repeatCount }, { level: 'warn' }); }
       catch { /* observability is fail-open */ }

@@ -45,6 +45,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       mkdirSync(configDir, { recursive: true });
       const target = evaluateContract(SPEC, TARGET);
       const untouched = evaluateContract(SPEC, OUT_OF_SCOPE);
+      const empty = evaluateContract(SPEC, { ...OUT_OF_SCOPE, kpis: [] });
       const record = {
         configDir,
         seed: ctx.seed,
@@ -53,6 +54,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         targetOrgan: target.records[0]?.kind === 'action' ? target.records[0].organ : null,
         targetDefects: target.defects,
         outOfScope: untouched,
+        empty,
       };
       writeFileSync(join(configDir, 'elan-v2-lint-kernel.json'), `${JSON.stringify(record)}\n`);
       ctx.recorder.event('elan-v2-lint-kernel', {
@@ -66,7 +68,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         && target.records[0].organ === 'review-cap-raise'
         && target.records[0].target === 'slot-18'
         && target.defects === 0
-        && JSON.stringify(untouched) === JSON.stringify(ORIGIN_MAIN_OUT_OF_SCOPE);
+        && JSON.stringify(untouched) === JSON.stringify(ORIGIN_MAIN_OUT_OF_SCOPE)
+        && JSON.stringify(empty) === JSON.stringify(ORIGIN_MAIN_OUT_OF_SCOPE);
       if (!ok) return { ok: false, reason: 'elan-v2-lint-kernel-mismatch', diff: JSON.stringify(record) };
       return { ok: true };
     },

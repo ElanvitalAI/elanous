@@ -9,13 +9,15 @@
 // The memory moves over from the old «chat ⊕ terminal split» on first load (lib/cell-layout.ts `loadCellState`).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
-import { ExternalLink, FolderTree, Globe, LayoutGrid, MessageSquare, Plus, SquareTerminal, X } from 'lucide-react';
+import { ExternalLink, FolderTree, Globe, LayoutGrid, MessageSquare, Network, Plus, SquareTerminal, X } from 'lucide-react';
+import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { LauncherPicker, launcherLabel } from '@/components/terminal/LauncherPicker';
 import { XtermViewLazy as XtermView } from '@/components/terminal/XtermView.lazy';
 import { debugLog } from '@/lib/debug';
 import { getPeerId } from '@/lib/peer-id';
 import { ConductorBar } from './ConductorBar';
+import { CanvasCell } from '@/components/workflows/CanvasAgentCatalog';
 import {
   chatViewFor, conductorContext, conductorPolicy, conductorTurnMeta, ConductorTurnContext, CONDUCTOR_NOTE_EVENT,
 } from '@/lib/conductor-view';
@@ -83,6 +85,7 @@ import {
   cellStatusView,
   type CellPaneStatus,
   CHAT_CELL_ID,
+  CANVAS_CELL_ID,
   takeAppOpenRequest,
   takeOpenRequest,
   cellLabel,
@@ -410,6 +413,12 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     commit(openCell(s, { id: CHAT_CELL_ID, kind: 'chat' }, policy));
   }, [commit, policy]);
 
+  const openCanvas = useCallback((): void => {
+    const s = stateRef.current;
+    if (!s) return;
+    commit(openCell(s, { id: CANVAS_CELL_ID, kind: 'canvas' }, policy));
+  }, [commit, policy]);
+
   const close = useCallback((id: string): void => {
     const s = stateRef.current;
     const cell = s?.cells.find((c) => c.id === id);
@@ -722,6 +731,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       return <Terminal key={cell.terminalId} sessionId={sessionId} terminalId={cell.terminalId} {...(folder ? { cwd: folder } : {})} {...(startLine ? { startLine } : {})} />;
     }
     if (cell.kind === 'app' && cell.app) return <AppCellFrame app={cell.app} />;
+    if (cell.kind === 'canvas') return <CanvasCell />;
     if (cell.kind !== 'browser' && cell.kind !== 'files') return null;
     // The desktop's own view covers this box (main places it from the «rects» line); in the strip the view steps away and
     // the box says what is there.
@@ -778,6 +788,12 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
             <button type="button" onClick={() => nativeLine('open files')} title="Open the files as a cell (⌘⇧E)" aria-label="Open the files"
               className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground">
               <FolderTree className="h-3.5 w-3.5" aria-hidden="true" /> Files
+            </button>
+          )}
+          {state && !state.cells.some((c) => c.id === CANVAS_CELL_ID) && (
+            <button type="button" disabled={atLimit} onClick={openCanvas} title={`Open the ${workflowText('workflow.brand')} canvas as a cell`} aria-label={`Open the ${workflowText('workflow.brand')} canvas`}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground disabled:opacity-40">
+              <Network className="h-3.5 w-3.5" aria-hidden="true" /> {workflowText('workflow.brand')}
             </button>
           )}
           <button type="button" disabled={atLimit} onClick={() => newTerminal()} title={atLimit ? `At most ${policy.cells.maxCells} cells` : 'New terminal cell (⌘T)'} aria-label="New terminal cell"

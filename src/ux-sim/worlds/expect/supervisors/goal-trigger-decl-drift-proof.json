@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TRIGGER-DECL-DRIFT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Rail registration updates a nested trigger to reflex and records one audit row for a refused declaration"
+    }
+  }
+}

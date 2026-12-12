@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HOT-FILE-SPLIT-ELANSTAGE-TEST-85E7A0": {
+      "expect": "green",
+      "reason": "ElanStage.test.tsx is split into feature test files around one harness; the same six tests, no cycle.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

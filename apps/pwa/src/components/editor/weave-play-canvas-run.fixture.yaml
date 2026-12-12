@@ -1,0 +1,12 @@
+graph_id: weave-play-demo
+version: 1
+entry_node: fetch
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: fetch, kind: capability, recipe: none, max_visits: 1, requires: extract.item@1 }
+  - { node_id: notify, kind: capability, recipe: none, max_visits: 1, requires: notify.channel@1, input: { channel: team, text: hello } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: fetch, on: outcome, map: { ok: notify, fail: failed } }
+  - { from: notify, on: outcome, map: { ok: done, fail: failed } }

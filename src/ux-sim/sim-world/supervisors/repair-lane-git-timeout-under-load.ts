@@ -9,7 +9,7 @@ import type { SimWorldScenario } from '../types.js';
 const timeout = (parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/kit-host-exec.yaml'), 'utf8')) as { min_timeout_ms: number }).min_timeout_ms;
 const id = ['-c', 'user.name=sim', '-c', 'user.email=sim@invalid', '-c', 'commit.gpgsign=false'];
 
-function runCase(root: string, operation: 'fetch' | 'worktree' | 'rev-parse', mode: 'timeout' | 'failure') {
+function runCase(root: string, operation: 'fetch' | 'worktree' | 'rev-parse' | 'push', mode: 'timeout' | 'failure') {
   mkdirSync(root, { recursive: true });
   const origin = join(root, 'origin.git');
   const author = join(root, 'author');
@@ -55,7 +55,7 @@ function runCase(root: string, operation: 'fetch' | 'worktree' | 'rev-parse', mo
       return match && inject ? real(args, { ...opts, timeoutMs: timeout, env: { ...opts?.env, PATH: `${bin}:${process.env.PATH}`, SIM_REAL_GIT: git, SIM_OPERATION: operation, SIM_MODE: mode } }) : real(args, opts);
     };
   };
-  const req = { repo: land, pr: 1, head, branch: 'feature', lockDir: join(root, 'locks'), gitFor, handBusyCheck: () => null, push: false };
+  const req = { repo: land, pr: 1, head, branch: 'feature', lockDir: join(root, 'locks'), gitFor, handBusyCheck: () => null, push: operation === 'push' };
   const deps = { exec: () => ({ ok: true, out: '' }), focused: () => ({ ok: true, why: '' }) };
   const first = repairPr(req, policy, deps, true);
   appendRepairRow(root, { at: new Date().toISOString(), pr: first.pr, head, result: first.result, why: first.why });
@@ -85,9 +85,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     try {
       const rows = [];
-      for (const op of ['fetch', 'worktree', 'rev-parse'] as const) {
+      for (const op of ['fetch', 'worktree', 'rev-parse', 'push'] as const) {
         for (const mode of ['timeout', 'failure'] as const) {
-          if (op === 'rev-parse' && mode === 'failure') continue;
+          if ((op === 'rev-parse' && mode === 'failure') || (op === 'push' && mode === 'timeout')) continue;
           const row = runCase(join(ctx.universeRoot, `${ctx.seed}-${op}-${mode}`), op, mode);
           const expectedFirst = mode === 'timeout' ? 'transient' : 'failed';
           if (row.first.result !== expectedFirst || row.excluded || row.unrepairable !== 0 || (op !== 'rev-parse' && row.calls !== row.expectedCalls) || row.second.result !== 'repaired') {
@@ -95,7 +95,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           }
           if (mode === 'timeout' && op !== 'rev-parse' && row.first.why !== `git timeout ${timeout} · ${row.attemptedArgs.join(' ')}`) return { ok: false, reason: `${op}-reason`, diff: row.first.why };
           if (op === 'rev-parse' && (row.first.smart !== 'head-moved' || !row.first.why.startsWith('remote moved — nothing pushed: branch feature is at ?'))) return { ok: false, reason: 'other-command-changed', diff: JSON.stringify(row.first) };
-          if (mode === 'failure' && row.first.why.includes('git timeout')) return { ok: false, reason: `${op}-false-timeout`, diff: row.first.why };
+          if (mode === 'failure' && op === 'fetch' && row.first.why !== 'fetch failed: injected-failure') return { ok: false, reason: 'fetch-failure-changed', diff: row.first.why };
+          if (mode === 'failure' && op === 'worktree' && row.first.why !== 'worktree add failed') return { ok: false, reason: 'worktree-failure-changed', diff: row.first.why };
+          if (op === 'push' && row.first.why !== 'push refused: injected-failure') return { ok: false, reason: 'push-failure-changed', diff: row.first.why };
           rows.push({ op, mode, first: row.first.result, why: row.first.why, excluded: row.excluded, next: row.second.result, calls: row.calls });
         }
       }

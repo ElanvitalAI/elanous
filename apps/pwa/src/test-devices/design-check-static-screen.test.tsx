@@ -34,15 +34,20 @@ async function settle(): Promise<void> {
 }
 
 describe.serial('design-check static screen contract', () => {
-  test('server-rendered static markup contains the connect state', () => {
+  test('Korean is the default (the Design home «Check» tab)', () => {
     const html = renderToStaticMarkup(<DesignCheckPanel />);
+    expect(html).toContain('디자인 점검');
+    expect(html).toContain('NEXUS 데몬에 연결하면');
+  });
+  test('server-rendered static markup contains the connect state', () => {
+    const html = renderToStaticMarkup(<DesignCheckPanel lang="en" />);
     expect(html).toContain('Connect to a NEXUS daemon');
     expect(html).not.toContain('Loading…');
   });
   test('SSG without a Nexus provider renders a stable connect state, not a loading screen', () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     let root!: ReturnType<typeof create>;
-    act(() => { root = create(<DesignCheckPanel />); });
+    act(() => { root = create(<DesignCheckPanel lang="en" />); });
     try {
       const frame = text(root.root);
       expect(frame).toContain('Connect to a NEXUS daemon');
@@ -63,7 +68,7 @@ describe.serial('design-check static screen contract', () => {
     let root!: ReturnType<typeof create>;
     try {
       await act(async () => {
-        root = create(<NexusProvider client={client} queryClient={queryClient}><DesignCheckPanel /></NexusProvider>);
+        root = create(<NexusProvider client={client} queryClient={queryClient}><DesignCheckPanel lang="en" /></NexusProvider>);
         await Bun.sleep(0);
       });
       await settle();
@@ -94,7 +99,7 @@ describe.serial('design-check static screen contract', () => {
     let root!: ReturnType<typeof create>;
     try {
       await act(async () => {
-        root = create(<NexusProvider client={client} queryClient={queryClient}><DesignCheckPanel /></NexusProvider>);
+        root = create(<NexusProvider client={client} queryClient={queryClient}><DesignCheckPanel lang="en" /></NexusProvider>);
         await Bun.sleep(0);
       });
       await settle();
@@ -121,7 +126,7 @@ describe.serial('design-check static screen contract', () => {
     let root!: ReturnType<typeof create>;
     try {
       await act(async () => {
-        root = create(<NexusProvider client={client} queryClient={queryClient}><DesignCheckPanel /></NexusProvider>);
+        root = create(<NexusProvider client={client} queryClient={queryClient}><DesignCheckPanel lang="en" /></NexusProvider>);
         await Bun.sleep(0);
       });
       await settle();

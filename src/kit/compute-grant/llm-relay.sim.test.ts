@@ -32,6 +32,7 @@ function fakeOpenRouter() {
   const inference: Array<{ path: string; auth: string; body: string }> = [];
   let n = 0;
   let echo = false;
+  let refusal: { status: number; message: string } | undefined;
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
     const h = new Headers(init.headers);
     const auth = h.get('authorization') ?? (h.get('x-api-key') ? `Bearer ${h.get('x-api-key')}` : '');
@@ -54,6 +55,7 @@ function fakeOpenRouter() {
     const k = keys.find((x) => auth === `Bearer ${x.key}`);
     inference.push({ path: u.pathname, auth, body: init.body ? new TextDecoder().decode(init.body as ArrayBuffer) : '' });
     if (echo) return new Response(`upstream says: bad header ${auth}`, { status: 500 });
+    if (refusal) return Response.json({ error: { message: refusal.message } }, { status: refusal.status });
     if (!k) return Response.json({ error: { message: 'No auth credentials found' } }, { status: 401 });
     if (k.disabled) return Response.json({ error: { message: 'key disabled' } }, { status: 403 });
     if (u.pathname === '/api/v1/models') return Response.json({ data: [{ id: 'anthropic/claude-haiku-4.5', name: 'Claude Haiku', created: 1760000000 }, { id: 'openai/gpt-5-mini', name: 'GPT-5 mini' }, { id: 'google/gemini-3-flash', name: 'Gemini' }] });
@@ -66,7 +68,7 @@ function fakeOpenRouter() {
     if (u.pathname === '/api/v1/messages') return Response.json({ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'hi' }] });
     return new Response('nf', { status: 404 });
   };
-  return { fetch, keys, inference, echo: (on: boolean) => { echo = on; } };
+  return { fetch, keys, inference, echo: (on: boolean) => { echo = on; }, refuse: (value: typeof refusal) => { refusal = value; } };
 }
 
 function world(opts: { policy?: ReturnType<typeof policyFor>; perSeat?: number } = {}) {
@@ -167,6 +169,32 @@ describe('GRANT-CLASS-LLM-ALL-TOOLS — tools hold a seat token, the relay holds
     expect(w.or.inference.length).toBe(before);
     w.tick(24 * 3600_000);
     expect(JSON.parse((await w.call('/llm/openai/v1/responses', a.token, { body: { model: 'm' } })).text).error.code).toBe('grant-revoked');
+  });
+
+  test('provider limit refusal is a class message, not provider text', async () => {
+    const w = world();
+    const a = w.seatOf('limit');
+    await w.relay().prepare(w.grant, a.seat);
+    w.or.keys[0]!.usage = w.or.keys[0]!.limit;
+    const r = await w.call('/llm/openai/v1/responses', a.token, { body: {} });
+    expect(JSON.parse(r.text).error.code).toBe('seat-cap-reached');
+    expect(r.text).not.toContain('Key limit exceeded');
+  });
+
+  test('provider refusal shapes are translated only for class credit failures', async () => {
+    const w = world();
+    const a = w.seatOf('refusal');
+    await w.relay().prepare(w.grant, a.seat);
+    for (const [status, message, code] of [[401, 'User not found.', 'seat-revoked'], [403, 'Key limit exceeded https://provider.test/workspaces/keys', 'seat-cap-reached']] as const) {
+      w.or.refuse({ status, message });
+      const r = await w.call('/llm/openai/v1/responses', a.token, { body: {} });
+      expect(JSON.parse(r.text).error.code).toBe(code);
+      expect(r.text).not.toContain(message);
+      expect(r.text).not.toContain('https://');
+    }
+    w.or.refuse({ status: 403, message: 'unrelated permission failure' });
+    const other = await w.call('/llm/openai/v1/responses', a.token, { body: {} });
+    expect(other.text).toContain('unrelated permission failure');
   });
 
   test('relay restart: the key in memory is gone → a new seat key is minted, the old one switched off, the share carried (no refill)', async () => {

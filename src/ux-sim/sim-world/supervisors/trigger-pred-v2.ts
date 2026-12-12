@@ -23,12 +23,12 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
 });
 const iso = (m: number) => new Date(t0 + m * minuteMs).toISOString();
 
-function createWorld(ctx: SimWorldScenarioContext) {
+function createWorld(ctx: Pick<SimWorldScenarioContext, 'universeRoot'>, start = t0) {
   const stateRoot = join(ctx.universeRoot, 'state');
   const seatState = join(ctx.universeRoot, 'seat-state');
   mkdirSync(seatState, { recursive: true });
   const db = openTriggerRegistry(stateRoot);
-  let clock = t0;
+  let clock = start;
   const lines = new Map<string, string[]>();
   const json = new Map<string, unknown>();
   const mtimes = new Map<string, number>();
@@ -54,7 +54,7 @@ function createWorld(ctx: SimWorldScenarioContext) {
     vars: { seatState, stateRoot },
     probes,
     runGraph: async (d, input, runId) => {
-      runs.push({ graphId: d.graphId, minute: (clock - t0) / minuteMs, reason: input.reason ?? '', stage: input.stage });
+      runs.push({ graphId: d.graphId, minute: (clock - start) / minuteMs, reason: input.reason ?? '', stage: input.stage });
       const goal = d.goal.path.replaceAll('{stateRoot}', stateRoot);
       mkdirSync(join(goal, '..'), { recursive: true });
       appendFileSync(goal, `${JSON.stringify({ window: input.window, graph: d.graphId, posted: input.stage === 'live' })}\n`);
@@ -63,14 +63,17 @@ function createWorld(ctx: SimWorldScenarioContext) {
     postCard: async () => 'card-none',
     scheduleAction: async () => {},
   };
+  const tickAt = async (m: number) => {
+    clock = start + m * minuteMs;
+    events.push(...await tickTriggers(db, deps));
+  };
   const tickRange = async (fromMin: number, toMin: number, step: (m: number) => void = () => {}) => {
     for (let m = fromMin; m <= toMin; m += 2) { // 출처: 내부 문서 `GRAPH-SCHEDULER` (2-min registry tick)
       step(m);
-      clock = t0 + m * minuteMs;
-      events.push(...await tickTriggers(db, deps));
+      await tickAt(m);
     }
   };
-  return { db, stateRoot, seatState, pathOf, lines, json, mtimes, runs, events, tickRange, close: () => db.close() };
+  return { db, stateRoot, seatState, pathOf, lines, json, mtimes, runs, events, tickAt, tickRange, close: () => db.close() };
 }
 
 function makeDecl(graphId: string, predicate: Predicate, cooldownMin: number): TriggerDecl {
@@ -214,6 +217,56 @@ async function runPredV2Defg(ctx: SimWorldScenarioContext): Promise<SimWorldScen
       return fail('relate-dependents-missing', relateRun.reason);
     }
     return { ok: true };
+  } finally {
+    w.close();
+  }
+}
+
+/** One replay bar of the market fixture: `minute` after the replay start, source indicator and target price. */
+export interface MarketReplayBar { readonly minute: number; readonly source: number; readonly target: number }
+export interface MarketReplayResult {
+  readonly slopeFires: string[];
+  readonly relateFires: string[];
+  /** Registry `reason` of each relate fire (the predicate evidence line) — the observation face of the scene. */
+  readonly relateReasons: string[];
+}
+
+/**
+ * TRIGGER-PRED-SLOPE-RELATE: replays a market fixture through the REAL registry with the rolling-window `slope` (E) on the
+ * target series and the relational edge-shock `relate` (F) from source to target, one registry tick per bar. `noise` adds
+ * seeded microstructure jitter to the target. Returns the ISO instant of every fire per predicate.
+ */
+export async function runMarketShockReplay(
+  universeRoot: string,
+  startIso: string,
+  bars: readonly MarketReplayBar[],
+  decl: { readonly slope: unknown; readonly relate: unknown },
+  noise: () => number,
+): Promise<MarketReplayResult> {
+  const start = Date.parse(startIso);
+  const w = createWorld({ universeRoot }, start);
+  try {
+    const marketFile = w.pathOf('market.json');
+    const withSeries = (raw: unknown, keys: readonly string[]) => {
+      const out = { ...(raw as Record<string, unknown>) };
+      for (const k of keys) out[k] = { json: marketFile, field: k === 'source' ? 'source' : 'target' };
+      return out;
+    };
+    const slopeId = 'market-slope';
+    const relateId = 'market-relate';
+    registerTrigger(w.db, makeDecl(slopeId, parsePredicate(withSeries(decl.slope, ['series']), 'market.slope'), 0), { now: new Date(start) });
+    registerTrigger(w.db, makeDecl(relateId, parsePredicate(withSeries(decl.relate, ['source', 'target']), 'market.relate'), 0), { now: new Date(start) });
+    for (const bar of bars) {
+      w.json.set(marketFile, { source: bar.source, target: bar.target + noise() });
+      await w.tickAt(bar.minute);
+    }
+    const byGraph = (id: string) => w.runs.filter(r => r.graphId === id);
+    const at = (id: string) => byGraph(id).map(r => new Date(start + r.minute * minuteMs).toISOString());
+    return {
+      slopeFires: at(slopeId),
+      relateFires: at(relateId),
+      relateReasons: byGraph(relateId).map(r => r.reason),
+    };
   } finally {
     w.close();
   }

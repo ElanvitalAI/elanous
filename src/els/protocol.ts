@@ -71,7 +71,7 @@ export type ElsRequest =
   /** ELS-SIDE-SHELL-PTY-LOOP PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): the els owner view answers an open side-shell
    *  approval card (surface tui · by tui:els-owner) — the same card the desktop/PWA row and Telegram answer; first answer wins. */
   | { readonly op: 'side-ask'; readonly id: string; readonly approve: boolean }
-  | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string; readonly showPopup?: boolean }
+  | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string; readonly showPopup?: boolean; readonly workdir?: import('../worker/workdir-contract.js').ElanWorkdirContract }
   | { readonly op: 'read'; readonly pane: string; readonly at?: { readonly ws: string; readonly tab: string }; readonly ansi?: boolean }
   /** `line`: a whole line — Enter after the text, queued while the pane's turn runs (the local-operator `do` fallback, a
    *  fleet steer). Absent = text only, never Enter (`els send --no-enter` · `els pane send-text` · ELS-NO-ENTER-SENDS-ENTER). */

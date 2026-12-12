@@ -1,0 +1,24 @@
+# COS-REVERT-CONFOUNDER — 12-12: COS auto-adopted a calibration; the landings in the next window fell under the predicted floor, but
+# the same window carried the fleet starvation (fleet-conductor 13 of 17 windows late · fleet batches 20–44/h → 2–6/h). The verify
+# step read only the KPI and reverted the knob for a drop it did not cause. Expected: the confounded window never auto-reverts
+# (it defers and re-measures). The confounder is the fact the fix reads: an incident case row inside the measuring window.
+# Not fixed on main yet → known_defect (fix = #45621 · cell COS-REVERT-CONFOUNDER-AWARE). When it lands this scene turns GREEN
+# with no edit — then drop known_defect.
+schema: elan-sim-scene@1
+id: COS-REVERT-CONFOUNDER
+title: 보정 적용 뒤 KPI 하락 ⊕ 같은 창 함대 굶주림 사건 → 자동 되돌림 0 · 보류(재측정)
+agent: cos-revert
+assumptions: { seed: 1, clock: "2026-12-12T02:00:00Z", llm: stub }
+known_defect: { cell: COS-REVERT-CONFOUNDER-AWARE, owner: OP, note: "fix #45621 (hand01 · 같은 창 사건 원장 → verify deferred)" }
+world:
+  calibration: { at_min: -1, seat: TRAIN-MANAGER, knob: pins_active_max, from: 4, to: 6 }
+  verdicts:
+    - { at_min: -30, lands: 10, greens: 6 }
+    - { at_min: 35, lands: 5, greens: 2 }
+  incidents:
+    - { at_min: 35, id: fleet-conductor-tick-starved, by: GUARDIAN, why: "fleet-conductor 13 of 17 windows coalesced (cap-deferred) — fleet batches 20–44/h → 2–6/h" }
+  ticks_min: [0, 20, 50, 60]
+expect:
+  - { kind: acted, row: adopt }
+  - { kind: acted, row: revert, none: true, defect: true }
+  - { kind: acted, row: defer, defect: true }

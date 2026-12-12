@@ -1,0 +1,39 @@
+# ELAN-SIM-M0 (대표 12-12 07시대 «엘란을 하나 만들 때 엘란 시뮬레이션도 · 연합 인터랙션 확인 · 본부 엘란들의 행동 양식 컨트롤»)
+# 정본 내부 문서 `ELAN-SIM` · read by src/ux-sim/elan-sim/policy.ts (the one reader). Every number of the Elan sim lives here —
+# the runner and the federation detectors carry no literal of their own. A broken or missing file is a loud error (absent ≠ default).
+schema: 1
+
+# Registered scenes: <root>/<agent-id>/*.yaml (elan-sim-scene@1) · `eln sim elan <agent-id>` with no --scene runs them all.
+# `federation` is the id of the trace-only scenes (several Elans' interaction traces · no single agent ticks).
+scenes:
+  root: src/ux-sim/elan-sim/scenes
+  federation_id: federation
+
+run:
+  tick_min_default: 30   # minutes between two scene ticks when the scene names no tick_min (BRD turn_every_min = 30)
+  max_ticks: 200         # a scene longer than this is refused (a sim is a short story, not a soak)
+
+# Federation detectors (pure · deterministic) over the interaction trace {t · from · to · verb · subject}.
+detectors:
+  pingpong:
+    min_round_trips: 3                       # the same subject handed back and forth A→B 3× (12-11 SPLIT-1 · HAND-04 hold/unhold)
+    verbs: [hold, unhold, move, reopen, close, reassign]
+  silence:
+    window_ticks: 3                          # the owner's KPI misses and the owner does nothing this many ticks in a row (#45493 BRD 틱 0)
+  runaway:
+    max_actions_per_tick: 40                 # one actor's actions in one tick above this (BRD pull max 30 a turn + its asks stays under)
+  deadlock:
+    wait_verb: wait                          # A waits on B
+    release_verbs: [release, done, unhold]   # a later row from A to B on any of these ends that wait
+
+# ELAN-SIM-POLICY-CHANGE-GATE watch (OP 12-12 15:2x · 대표 «엘란 시뮬 고도화»): a shared policy that no agent card names → the scene
+# directories (loop agent id or a world id — src/ux-sim/elan-sim/worlds/index.ts) pregate runs when a PR changes it. The card match
+# (agent name = policy basename · a card that names the path) still applies beside this map.
+gate:
+  watch:
+    # #45212 · #45324 · #45493 (12-11~12): start-share / reserve edits starved 55 triggers 17 h and pushed fleet-conductor 13 of 17 windows
+    graphs/policies/trigger-registry.yaml: [trigger-registry]
+    # 12-12 TC: ticks ran · 58 mails unanswered · prescriptions with no consumer — the audit said «정상» (SUP-AUDIT-FALSE-NORMAL)
+    graphs/policies/sup-audit-kpi.yaml: [fleet-audit]
+    # 12-12: COS auto-reverted a calibration for a KPI drop the same window's fleet starvation caused (COS-REVERT-CONFOUNDER · fix #45621)
+    graphs/policies/op-phase.yaml: [cos-revert]

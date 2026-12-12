@@ -28,6 +28,7 @@ import { resolveVerb } from '../../graph-runner/verb-catalog.js';
 import type { InProcessHandler, InProcessHandlerRegistry } from '../../graph-runner/in-process-registry.js';
 import type { GraphRunOptions } from '../../graph-runner/runner-types.js';
 import type { OrganSpec } from './spec.js';
+import { argAuthorizes } from '../../graph-runner/arg-authority.js';
 
 export const organGraphId = (organ: string): string => `organ-${organ}`;
 /** The supervisor's loop ref in the graph `supervisors:` list (the captain is the organ's own). */
@@ -223,8 +224,7 @@ export async function runOrganWork(w: OrganWorkInput): Promise<OrganWorkResult> 
   const sup = parseGraphTemplateYaml(compiled.yaml, path).template?.supervisors?.[0];
   const arg = w.spec.supervisor.arg;
   // the release ARG tick's rule (arg-supervisor.ts runArgSupervisorTick authorized()) ⊕ the organ's own bounds
-  const authorized = (operation: string): boolean => !!sup && sup.role === 'primary' && sup.scope === 'run' && sup.requires.includes('elanous.dev/arg')
-    && (sup.authority as readonly string[]).includes(operation);
+  const authorized = (operation: string): boolean => argAuthorizes(sup, operation);
   const recoveryKind = 'agent'; // not-policy: the runner's handler-node kind (appendGraph requires an in-process handler)
   const edits: OrganEdit[] = []; let blockedWhy: string | null = null;
   const pendingRoute = new Map<string, string>();

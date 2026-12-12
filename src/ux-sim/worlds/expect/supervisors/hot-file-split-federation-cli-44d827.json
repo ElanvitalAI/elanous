@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-FEDERATION-CLI-44D827": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Federation registration delegates actions and preserves command help and missing-declaration handling."
+    }
+  }
+}

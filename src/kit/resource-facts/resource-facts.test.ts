@@ -96,7 +96,9 @@ test('pickHost: least load per core wins; needCpu, exclude, leases at capacity a
 });
 
 test('paid VMs: routed only once approved — for burst too', () => {
-  const f = resolveFacts({ actors: null, policy: { hosts: { gcp2: { paidApproved: true } } } });
+  const ledgerPath = join(dir, 'events.jsonl');
+  recordWorldEvents([hostLine('gcp2', { roles: ['test', 'gate', 'burst'], paid: true, paidApproved: true })], ledgerPath);
+  const f = resourceFacts({ ledgerPath, policyFile: join(dir, 'none.json') });
   expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toContain('gcp2');
   expect(hostsFor('pregate', { facts: f })).not.toContain('aws1');
   expect(hostsFor('burst', { facts: f })).toEqual(['gcp2']);

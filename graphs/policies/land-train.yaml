@@ -9,6 +9,10 @@
 #    batch receipt (op-direct-land-v2 LAND_BATCH_RECEIPT); red → eject the riskiest car first (precise exception), re-check the rest,
 #    halve after max_ejects. Graph = graphs/land/train.yaml · code = src/land-graph/train/ · CLI = `eln land train run|plan`.
 schema: 1
+# Imports are shipped policy files, resolved from the installation even for copied policy text.
+imports:
+  - land-train-risk.yaml
+  - land-train-check.yaml
 
 train:
   max_cars: 8                   # normal-class train size cap (a car past this waits for the next train)
@@ -72,21 +76,6 @@ freshness:
   # A car whose files are unknown (unmeasured touch) falls back to max_behind / max_base_age_h / pretsc_behind above.
   touch_commits: 0
 
-# p(car green) — a prior from the car's own facts. Numbers only; the land ledger's measured train green rate replaces base_green in v2.
-risk:
-  base_green: 0.98              # a same-head GREEN receipt PR with nothing below (12-04 05:59–06:13 lane: 4 of 4 trains of 3–6 cars green)
-  floor: 0.30
-  ceil: 0.99
-  # LAND-TRAIN-BATCH-RESTORE (대표 12-06 11:1x): 0.01 → 0.003. Source: train.jsonl to 12-06 02:14Z — measured multi-car checks 7/7 green
-  # (2 cars 6 · 3 cars 1) · culprits 7 of 129 measured solo checks (most reds were main-red / flaky, not the car). At 0.01 a 900-line PR
-  # was p .89 and two of them .79 < target_green → every train rode one car (01:45 compose [42889] of [42889,42925]).
-  per_100_changed_lines: 0.003  # minus this per 100 changed lines
-  hub_touch: 0.15               # minus when the PR changes a hub (tsc-radius full trigger · lockfile · tsconfig · .d.ts)
-  per_prior_refusal: 0.05       # minus per land refusal of this PR in the land ledger
-  per_path_refusal: 0.04        # v2 predictor: minus per autopsied refusal on the car's most-refused path (train predictor ledger)
-  hub_paths: ['package.json', 'bun.lock', 'tsconfig.json', 'bunfig.toml']
-  hub_suffixes: ['.d.ts']
-
 isolate:
   # Red train: eject the lowest-p car (only when it is riskier than the safest car), re-check the rest; equal risk or after
   # this many ejects without a green rest → split in halves.
@@ -98,47 +87,37 @@ isolate:
   mode: prefix
   prefix_min_cars: 3
 
-check:
-  # Hosts for the tsc preflight of the combined commit (space list · the guardian's hosts.pregate fact when empty).
-  tsc_hosts: ''
-  timeout_sec: 1800
-  # v2 map-reduce: the combined check runs as these shards in parallel, each placed on a pool host (tsc_hosts · round robin past
-  # the hosts the supervisor moved off). A shard on a spot host that is preempted = unmeasured, never red.
-  shards: [ratchet, tsc, isolation]
-  spot_hosts: ''                # space list of tsc_hosts that are spot (interruptible) · '' = none
-  # TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted · the bundle
-  # stays), never a red that splits the train (12-07: «host fails most shards» 8 · SIGTERM «Polite quit» kills · ssh drops).
-  infra_red:
-    - 'terminated by signal'
-    - 'host fails most shards'
-    - 'ETIMEDOUT'
-    - 'ssh: |Connection (refused|reset|closed)|kex_exchange_identification|Broken pipe'
-    - 'No space left on device|ENOSPC|Cannot allocate memory'
-    # 12-07 11:3x: the pregate repo is a blob:none partial clone — a lazy blob fetch that fails inside merge-tree / checkout is the
-    # host's, not the car's (#43684)
-    - 'promisor remote|could not fetch [0-9a-f]{7,} from promisor|fatal: unable to read [0-9a-f]{40}|git merge-tree --write-tree'
-  # a red on a host whose last N shards of that kind were all red is confirmed on another host before it counts
-  # (12-07 2h: ratchet@msb1 red 69 / 138 · ratchet@aws2 29 / 89). 0 = off.
-  host_red_streak: 2
-  # an unmeasured train keeps its cars together and is checked once more on the next pool hosts before they go back to the queue
-  unmeasured_keep_bundle: 1
-  # 대표 12-07 11:3x (classify-red hold 42/h · the main reason bundles end as one-car trains): a solo red that names no file, or a «cannot
-  # tell» hold on a car never re-checked, is re-checked once on the NEXT pool hosts before it is blamed or held
-  recheck_next_hosts: true
-  # SHARD-HOST-COLD-BENCH (12-10 18:2x KST: 9 of 22 shard verdicts in 30 min unmeasured — all on the 17:38 spot batch (16 GB ·
-  # slot cap «0 GB of -1 GB» under slots.mem_reserve_gb 16) · new cars kept drawing them · 1 empty train): the last `after` attempts
-  # of one shard kind on a host (any cars · rc 2 «not started») inside `window_min` → that host takes no shard of that kind until the
-  # window passes (then one attempt re-probes it). Only while another host is eligible. Remove the block to turn it off.
-  host_unmeasured_bench:
-    after: 2
-    window_min: 45
-
 # Queue intake (`eln land train serve` · the lane queue file LAND_TRAIN_QUEUE under its flock): trains in flight at once with
 # disjoint file sets (12-04 lane dispatcher: one per check host · 4) · PRs read from the queue head per pick · wait when empty.
 intake:
   workers: 6
   window: 24
   idle_sec: 30
+  # TRAIN-CAR-LEFT-FREES-FILES (0.4.12 P0 · 12-12 03:2x KST · train.jsonl 1 h: 38 «files overlap an in-flight train» skips · lands 9/h):
+  # a run kept every car's files busy until the WHOLE run ended — run mxj8crb2 diverted #45423 at 17:05 Z and isolated #45395 until
+  # 18:23 Z, and 8 canvas PRs on #45423's files (nexus client · http-server · workflows) skipped every pick for 78 min. true = a car with
+  # its outcome (landed · diverted · held · culprit · sent back) frees the files no car still aboard shares; the PR stays busy until the
+  # run ends · false = the old run-end release (rollback switch).
+  release_left_cars: true
+  # TRAIN-BOARD-REVIEW-GATE-FIRST (0.4.13 P0 · 12-12 13:17Z~14:34Z train.jsonl: 6 trains · 3 landed 0 · 19 cars sent back): since the
+  # absence delegation expired (land-review-hold.yaml) every PR needs a clearing review — a car on admission lane 'review' boarded,
+  # took a bundle check on 3 hosts, and was sent back at land verify «review fail by terra on this head» (#45744 even landed with its
+  # review still running). true = a car whose head has no clearing review yet does not board: it parks as an intake review hold
+  # (train.parked / train.park-renew · the review asked ahead runs · a settled review unparks it early) · false = the old boarding
+  # (rollback: the review lane's lands per hour drop below the pre-gate level for 2 h with reviews settling, or the review supply is
+  # empty for every tier — then the race wastes checks but still lands PASS cars).
+  board_review_cleared_only: true
+  # TRAIN-SERVE-LOOP-STARVE (0.4.12 P0 · 12-12 03:2x KST · serve worker pid 53104): `sample` 5 s of the main thread = 68 % inside
+  # spawnSync git/gh waits ⊕ 28 % sync file reads · finished shard children <defunct> 2–6 min · the ledger silent 105–332 s between
+  # picks · green→landed p50 185 s while the merge itself takes 40–70 s (#45405 merged 17:55:47Z · its landed row 18:06:32Z). The
+  # pick's / unpark's resolve (spawnSync git per car ⊕ a full parse of the 16 MB land ledger) runs in a child process instead:
+  #   child  = `eln land train resolve --json <prs>` · awaited · a failed / overrun child = every PR a transient skip (stays queued)
+  #   inline = the old in-process resolve (rollback switch)
+  # timeout_sec: the measured inline resolve of a 20-PR window ran minutes on the loaded HQ (load 40) — 600 s bounds a stuck child,
+  # not a slow one (the train-wide check.timeout_sec is 1800).
+  resolve:
+    mode: child
+    timeout_sec: 600
   # A HOLD (reviewer gave no verdict · flaky suspect) parks the car instead of requeueing it: tried again after this backoff or on a
   # new head (12-04 08:5x: #42405 requeued 30× in 15 min). A transport hold is not a human reason: card only after this many in a row.
   hold_backoff_sec: 600

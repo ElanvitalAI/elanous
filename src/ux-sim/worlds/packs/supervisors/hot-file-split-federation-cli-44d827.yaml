@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-SPLIT-FEDERATION-CLI-44D827, module: src/ux-sim/sim-world/supervisors/hot-file-split-federation-cli-44d827.ts }

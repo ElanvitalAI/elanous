@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-AUTO-CONVENE": {
+      "expect": "green",
+      "greenSince": "2026-12-13 REVIEW-LOOP-AUTO-CONVENE",
+      "reason": "The registered review tick fires on measured KPI breaches with a quiet land ledger, keeps cooldown and dedupe, and still wakes on its heartbeat, land ledger, and tab signal."
+    }
+  }
+}

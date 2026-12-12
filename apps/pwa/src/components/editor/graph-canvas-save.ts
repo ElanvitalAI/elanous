@@ -29,11 +29,12 @@ function failed(message: string): CanvasSaveResult {
 
 /** Save through the graph API only. A graph not yet saved goes to create (`POST /v1/graphs`, CGE-SAVE);
  *  one already stored under the same id goes to `PUT /v1/graphs/<id>/yaml`. The server validates both. */
-export async function saveCanvasGraph(client: CanvasSaveClient, graphId: string, yaml: string, mode: 'create' | 'update', steps?: GraphWizardSteps): Promise<CanvasSaveResult> {
+export async function saveCanvasGraph(client: CanvasSaveClient, graphId: string, yaml: string, mode: 'create' | 'update', steps?: GraphWizardSteps, layout?: string): Promise<CanvasSaveResult> {
   try {
     // GRAPH-WIZARD-SAVE-RECIPES — a wizard graph carries its steps so «실행» runs the real library steps.
     const nodeSteps = steps && Object.keys(steps).length ? steps : undefined;
-    const saved = mode === 'create' ? await client.createRunGraph(graphId, yaml, nodeSteps) : await client.putRunGraphYaml(graphId, yaml, nodeSteps);
+    // CANVAS-LAYOUT-FILE — coordinates travel as the sidecar; same graph bytes ⊕ a layout = a layout-only save on the server.
+    const saved = mode === 'create' ? await client.createRunGraph(graphId, yaml, nodeSteps, layout) : await client.putRunGraphYaml(graphId, yaml, nodeSteps, layout);
     return { ok: true, id: graphId, created: mode === 'create', ...(typeof saved.version === 'number' ? { version: saved.version } : {}) };
   } catch (error) {
     if (!(error instanceof NexusApiError)) return failed(`저장 실패: ${error instanceof Error ? error.message : String(error)}`);

@@ -1,0 +1,66 @@
+# APP-PUBLISH-PREVIEW-PRESET — the app publish act as one installable preset (WORKFLOW-CANVAS §26 · Part II 앱 배포 줄기).
+# build → preview → link required → link sent to the person → human approve → app-publish promote → notify.
+# reject → rework at build · an expired preview link refuses promote with «rebuild preview» and goes back to build.
+# Rollback lives in the sibling graph app-publish-rollback.yaml (same preset, same install).
+# The preview receipt rides whole (`$preview.result`): a preview without a link is never promoted (`no-preview` → failed ·
+# the Nexus simulate answer carries url/previewUrl + expiresAt — graphs/policies/app-publish-preview.yaml); an expired one
+# goes back to build.
+# build = the picked design draft → app source converter, then the generated-app writer (plugin.json graphProviders →
+# src/graph-runner/capability-providers/design-draft-app-source.ts · DESIGN-DRAFT-TO-APP-SOURCE-BUILD); a draft it refuses
+# (empty · no stylesheet · not applied · unsafe CSS or slug) fails here: no preview, no link, nobody asked.
+# No secret values here: the member session that signs publish calls is host configuration (app-publish.ts).
+apiVersion: elanous.dev/graph/v2
+graph: { id: app-publish-preview, version: 1.0.0, layer: flow, purpose: "미리보기 링크를 사람이 확인한 뒤에만 앱을 승격 배포한다" }
+policy: { hitl: [approve] }
+entry: build
+nodes:
+  - id: build
+    type: capability
+    requires: app-publish.source@1
+    max_visits: 3
+    with: { appSlug: "$input.appSlug", draft: "$input.draft", memberId: "$context.memberId" }
+  - id: preview
+    type: app-publish
+    requires: app-publish.action@1
+    max_visits: 3
+    with: { action: simulate, isolated: true, appSlug: "$input.appSlug", requireOwner: "$context.memberId", artifact: "$build.evidence.artifact" }
+  # No link, no ask: a preview receipt without a link ends the run here (no-preview → failed) — nobody approves unseen.
+  - id: require-link
+    type: app-publish
+    requires: app-publish.action@1
+    max_visits: 3
+    with: { action: require-preview, preview: "$preview.result" }
+  # The approval card text is static, so the link itself reaches the person on the notify channel right before the ask
+  # (previewNotice = the provider's one line: preview link and expiry, or «no preview link» for an isolated check).
+  - id: preview-link
+    type: notify
+    requires: notify.channel@1
+    max_visits: 3
+    with: { kind: notify, text: "$preview.result.previewNotice" }
+  - id: approve
+    type: hitl
+    max_visits: 3
+    with: { approval: "미리보기 링크를 확인했습니까? 승인하면 이 버전을 공개 링크로 승격합니다." }
+    hitl:
+      options:
+        - { key: y, exit: approved }
+        - { key: N, exit: rejected, default: true }
+  - id: promote
+    type: app-publish
+    requires: app-publish.action@1
+    max_visits: 3
+    with: { action: publish, isolated: true, appSlug: "$input.appSlug", requireOwner: "$context.memberId", requirePassingReceipt: true, receipt: "$preview.evidence.receipt", artifact: "$build.evidence.artifact", preview: "$preview.result" }
+  - id: notify
+    type: notify
+    requires: notify.channel@1
+    with: { kind: notify, text: "$promote.result.publishNotice" }
+edges:
+  - { from: build, on: outcome, map: { done: preview, failed: failed } }
+  - { from: preview, on: outcome, map: { done: require-link, failed: failed } }
+  - { from: require-link, on: outcome, map: { done: preview-link, no-preview: failed, failed: failed } }
+  - { from: preview-link, on: outcome, map: { ok: approve, done: approve, fail: failed, failed: failed } }
+  - { from: approve, on: outcome, map: { approved: promote, rejected: build } }
+  - { from: promote, on: outcome, map: { done: notify, expired: build, no-preview: failed, failed: failed } }
+  - { from: notify, on: outcome, map: { ok: done, done: done, fail: failed, failed: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit, app-publish] }

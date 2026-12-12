@@ -1,0 +1,92 @@
+// WEAVE-PLAY policy — graphs/policies/weave-play.yaml is the only source of Play numbers (sim boundary · edge scenarios).
+// A missing or malformed file is a loud error: a Play never runs on guessed numbers.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import type { EdgeAxis } from '../../nexus/api/weave-play-wire.js';
+
+export const WEAVE_PLAY_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/weave-play.yaml');
+const AXES: readonly EdgeAxis[] = ['node-fail', 'node-timeout', 'flaky-boundary', 'empty-trigger', 'clock-skew'];
+
+export interface WeavePlayPolicy {
+  readonly universes: readonly string[];
+  readonly sim: {
+    readonly defaultSet: string;
+    readonly defaultSeed: number;
+    readonly defaultClock: string;
+    readonly stepMs: number;
+    readonly nodeTimeoutMs: number;
+    readonly outsideSendContracts: readonly string[];
+    readonly boundaryContracts: readonly string[];
+    readonly outputBodyMax: number;
+    readonly graphCacheMax: number;
+  };
+  readonly edges: {
+    readonly defaultCount: number;
+    readonly maxCount: number;
+    readonly axes: readonly EdgeAxis[];
+    readonly flakyFailFirst: number;
+    readonly clockSkewMs: number;
+    readonly timeoutOvershootMs: number;
+  };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+function int(obj: Record<string, unknown>, key: string, path: string, min: number): number {
+  const v = obj[key];
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min) throw new Error(`weave-play.yaml: ${path}.${key} must be an integer ≥ ${min}`);
+  return v;
+}
+function str(obj: Record<string, unknown>, key: string, path: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string' || !v.trim()) throw new Error(`weave-play.yaml: ${path}.${key} must be a non-empty string`);
+  return v;
+}
+function strs(obj: Record<string, unknown>, key: string, path: string): string[] {
+  const v = obj[key];
+  if (!Array.isArray(v) || !v.length || v.some(x => typeof x !== 'string' || !x.trim())) throw new Error(`weave-play.yaml: ${path}.${key} must be a non-empty string list`);
+  return v as string[];
+}
+
+export function parseWeavePlayPolicy(raw: unknown): WeavePlayPolicy {
+  if (!isRecord(raw) || raw.version !== 1) throw new Error('weave-play.yaml: version 1 is required');
+  if (!isRecord(raw.sim) || !isRecord(raw.edges)) throw new Error('weave-play.yaml: sim and edges are required');
+  const sim = raw.sim;
+  const edges = raw.edges;
+  const defaultClock = str(sim, 'default_clock', 'sim');
+  if (!Number.isFinite(Date.parse(defaultClock))) throw new Error('weave-play.yaml: sim.default_clock must be an ISO time');
+  const axes = strs(edges, 'axes', 'edges');
+  const unknown = axes.filter(a => !(AXES as readonly string[]).includes(a));
+  if (unknown.length) throw new Error(`weave-play.yaml: edges.axes has unknown axis ${unknown.join(', ')}`);
+  const defaultCount = int(edges, 'default_count', 'edges', 1);
+  const maxCount = int(edges, 'max_count', 'edges', 1);
+  if (defaultCount > maxCount) throw new Error('weave-play.yaml: edges.default_count must be ≤ edges.max_count');
+  return {
+    universes: strs(raw, 'universes', ''),
+    sim: {
+      defaultSet: str(sim, 'default_set', 'sim'),
+      defaultSeed: int(sim, 'default_seed', 'sim', 0),
+      defaultClock,
+      stepMs: int(sim, 'step_ms', 'sim', 1),
+      nodeTimeoutMs: int(sim, 'node_timeout_ms', 'sim', 1),
+      outsideSendContracts: strs(sim, 'outside_send_contracts', 'sim'),
+      boundaryContracts: strs(sim, 'boundary_contracts', 'sim'),
+      outputBodyMax: int(sim, 'output_body_max', 'sim', 1),
+      graphCacheMax: int(sim, 'graph_cache_max', 'sim', 1),
+    },
+    edges: {
+      defaultCount, maxCount, axes: axes as EdgeAxis[],
+      flakyFailFirst: int(edges, 'flaky_fail_first', 'edges', 1),
+      clockSkewMs: int(edges, 'clock_skew_ms', 'edges', 1),
+      timeoutOvershootMs: int(edges, 'timeout_overshoot_ms', 'edges', 1),
+    },
+  };
+}
+
+let cached: WeavePlayPolicy | undefined;
+export function loadWeavePlayPolicy(path = WEAVE_PLAY_POLICY_FILE): WeavePlayPolicy {
+  if (path === WEAVE_PLAY_POLICY_FILE && cached) return cached;
+  const policy = parseWeavePlayPolicy(parseYaml(readFileSync(path, 'utf8')));
+  if (path === WEAVE_PLAY_POLICY_FILE) cached = policy;
+  return policy;
+}

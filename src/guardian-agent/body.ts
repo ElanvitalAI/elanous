@@ -29,6 +29,8 @@ export interface HandIn { readonly seat: string; readonly host: string | null; r
 export interface GuardianView {
   readonly now: Date;
   readonly probes: readonly HostProbe[];
+  /** Live readers provide registry and cloud evidence on demand. In-memory callers may supply prequalified probes. */
+  readonly handScaleHosts?: () => ReadonlySet<string>;
   /** host → its processes (null = could not list) */
   readonly procs: ReadonlyMap<string, readonly Proc[] | null>;
   readonly registry: ReadonlyMap<string, readonly Registration[]>;
@@ -73,7 +75,7 @@ export interface GuardianPlan {
 /** 임대관 KPI «load/ncpu ≤ host_load_per_cpu_max» — a host above it is overloaded. */
 const loadKpi = (target: number): KpiTarget => ({ target, dir: 'at_most' });
 
-/** Pure: one observation → the plan. */
+/** One observation → the plan. Scale evidence is read only when there is demand and measured room. */
 export function planGuardian(view: GuardianView): GuardianPlan {
   const nowMs = view.now.getTime();
   const pol = view.policy ?? guardianPolicyDefaults();
@@ -89,7 +91,9 @@ export function planGuardian(view: GuardianView): GuardianPlan {
   const idle = view.hands?.filter(h => h.state === 'idle').length ?? null;
   const SCALE_RATIO = pol.scaleRatio; const SCALE_HEADROOM = pol.scaleHeadroom; const IDLE_HAND_SCALE_DOWN_MS = gp('idle_hand_scale_down_h') * 3_600_000;
   if (view.ready && idle !== null && view.ready.total >= SCALE_RATIO * Math.max(1, idle)) {
-    const room = measured.filter(p => !isPaid(p.host) && !p.hq && !p.reserved && ratio(p) < SCALE_HEADROOM).sort((a, b) => ratio(a) - ratio(b));
+    const belowLimit = measured.filter(p => !isPaid(p.host) && !p.hq && !p.reserved && ratio(p) < SCALE_HEADROOM);
+    const eligible = belowLimit.length ? view.handScaleHosts?.() : undefined;
+    const room = belowLimit.filter(p => !eligible || eligible.has(p.host)).sort((a, b) => ratio(a) - ratio(b));
     const want = Math.max(1, Math.ceil(view.ready.total / SCALE_RATIO) - idle);
     if (room.length) {
       const hosts: string[] = [];

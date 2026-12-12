@@ -277,6 +277,10 @@ onboard:
   checklist:
     - source_tree_fresh
   smoke_tests: [src/res-graphs/vm-autoscale.test.ts]
+  # One real task's clock (spot-actuator.sh smoke|task): fetch ⊕ bun install ⊕ the focused tests — the actuator kills each phase at
+  # its value and the guardian waits the sum ⊕ margin (spot-workers.ts taskTimeoutMs). One source, so the caller never cuts a
+  # task the worker is still allowed to run (12-12 review: a 120 s default under a 600 s install ⊕ 900 s test).
+  task_budget_s: { fetch: 120, install: 600, test: 900, margin: 60 }
   # SPOT-CATCHUP-TO-HQ (12-06): the newest golden-aws image is golden-aws-1130 (golden-daily stopped with the cloud HQ) — its eln
   # 0.4.1-dev ca0edd9 has no `fleet batch --goals-file`, so the first spot capsules died at once. Catch-up now moves the worker's
   # eln to the HQ's installed commit: in this checkout (the golden image's install source) fetch ⊕ detach at the commit ⊕ bun

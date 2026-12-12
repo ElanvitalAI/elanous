@@ -2,13 +2,34 @@ import { posix } from 'node:path';
 import { sceneImportsTarget } from '../principles-lint/core-edge-proof.js';
 import type { GoalContract } from '../goal-contract/index.js';
 import { proofKey, proofRows, sceneRef, type SettlementEvidence } from '../goal-contract/settled.js';
-import { assessSimEvidence, simSceneIndex, type SimEvidenceResult } from './sim-evidence.js';
+import { assessSimEvidence, simWorldScenes, type SimEvidenceResult } from './sim-evidence.js';
 
-export function contractSceneIds(contract: GoalContract): string[] {
-  const index = simSceneIndex();
-  return [...new Set(proofRows(contract).flatMap(({ proof }) => {
-    const [world, scene] = sceneRef(proof)?.split('/') ?? [];
-    return scene && index.get(scene) === world ? [scene] : [];
+/** One E4 evidence-run line → its universe and command. `eln …` lines carry the label «증거 명령:»
+ *  (JUDGE-EVIDENCE-ACCEPT-SIM-RUN); every older line says «명령:» — both read the same. */
+export function e4ReceiptOf(line: string): { universe: string; command: string } | null {
+  const match = /^E4 (test|sim|ops-synthetic) 층 — .* · (?:증거 )?명령: (.+) · rc 0(?:\s|$)/u.exec(line);
+  return match ? { universe: match[1]!, command: match[2]! } : null;
+}
+
+function registeredScene(ref: string): boolean {
+  const [world, scene, extra] = ref.split('/');
+  return !!world && !!scene && extra === undefined && simWorldScenes(world)?.has(scene) === true;
+}
+
+/** The parser-reserved row records device availability. Feature proofs still require their own receipts. */
+function availableDeviceRow(contract: GoalContract) {
+  if (contract.sim?.status !== 'new') return undefined;
+  const { device } = contract.sim;
+  if (!simWorldScenes(device)) return undefined;
+  return contract.core.find(row => row.id === 'C0' && row.claim === `build sim device ${device}` &&
+    row.security4 === 'none' && row.proof.kind === 'sim' && row.proof.ref === `${device}/BUILD-SIM-DEVICE`);
+}
+
+function requiredSceneRefs(contract: GoalContract): string[] {
+  const deviceRow = availableDeviceRow(contract);
+  return [...new Set(proofRows(contract).flatMap(row => {
+    const ref = sceneRef(row.proof);
+    return row !== deviceRow && ref ? [ref] : [];
   }))];
 }
 
@@ -25,19 +46,25 @@ export function contractEvidence(
 ): SettlementEvidence {
   const passedProofs = new Set<string>();
   const passedUniverseRows = new Set<string>();
-  const receipts = (input.eventReceipts ?? []).flatMap(line => {
-    const match = /^E4 (test|sim|ops-synthetic) 층 — .* · 명령: (.+) · rc 0(?:\s|$)/u.exec(line);
-    return match ? [{ universe: match[1], command: match[2] }] : [];
-  });
-  const index = simSceneIndex();
+  const receipts = (input.eventReceipts ?? []).flatMap(line => { const r = e4ReceiptOf(line); return r ? [r] : []; });
+  const deviceRow = availableDeviceRow(contract);
   const rows = input.sim.need === 'met' ? input.sim.rows : input.sim.need === 'missing' ? input.sim.passedRows ?? [] : [];
-  const passedScenes = new Set(rows.map(row => row.id));
-  for (const { proof } of proofRows(contract)) {
-    const [world, scene] = sceneRef(proof)?.split('/') ?? [];
-    const simPassed = scene && index.get(scene) === world && passedScenes.has(`SIM-${scene}`) &&
-      sceneImportsTarget({ kind: 'sim', ref: `${world}/${scene}`, status: 'exists' }, input.paths ?? []);
+  const passedScenes = new Set<string>();
+  for (const row of rows) {
+    if (!row.id.startsWith('SIM-')) continue;
+    try {
+      const data = JSON.parse(row.text);
+      if (typeof data?.world === 'string' && row.id === `SIM-${data.scene}`) passedScenes.add(`${data.world}/${data.scene}`);
+    } catch { /* a non-structured row cannot prove a contract scene */ }
+  }
+  for (const row of proofRows(contract)) {
+    if (row === deviceRow) continue;
+    const { proof } = row;
+    const ref = sceneRef(proof);
+    const simPassed = ref && registeredScene(ref) && passedScenes.has(ref) &&
+      sceneImportsTarget({ kind: 'sim', ref, status: 'exists' }, input.paths ?? []);
     const testPassed = proof.kind === 'test' && input.focusedTests.includes(proof.ref);
-    const eventPassed = proof.kind === 'synthetic' && !scene &&
+    const eventPassed = proof.kind === 'synthetic' && !ref &&
       receipts.some(receipt => receipt.command === (proof.command ?? proof.ref));
     if (simPassed || testPassed || eventPassed) passedProofs.add(proofKey(proof));
   }
@@ -49,20 +76,15 @@ export function contractEvidence(
     }
   }
   return {
-    passedProofs, passedUniverseRows, reviewCoreClear: input.reviewCoreClear, securityClear: input.securityClear,
+    passedProofs, passedUniverseRows, ...(deviceRow ? { passedCoreRows: new Set([deviceRow.id]) } : {}), reviewCoreClear: input.reviewCoreClear, securityClear: input.securityClear,
     docsOnly: !!input.paths?.length && input.paths.every(path => posix.normalize(path).startsWith('docs/')),
   };
 }
 
 /** JUDGE-GREEN-ZERO-1209: the contract's sim proofs whose scene is not registered (planned «status: new» and never written) —
  *  no receipt can ever pass them, so the refusal names them as supply instead of a bare «Complete core». */
-export function contractUnregisteredScenes(contract: GoalContract, index: ReadonlyMap<string, string> = simSceneIndex()): string[] {
-  return [...new Set(proofRows(contract).flatMap(({ proof }) => {
-    const ref = sceneRef(proof);
-    if (!ref) return [];
-    const [world, scene] = ref.split('/');
-    return scene && index.get(scene) === world ? [] : [ref];
-  }))];
+export function contractUnregisteredScenes(contract: GoalContract): string[] {
+  return requiredSceneRefs(contract).filter(ref => !registeredScene(ref));
 }
 
 /** JUDGE-GREEN-ZERO-1209 ⊕ SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x · #44674): the contract's security slot under the
@@ -75,5 +97,5 @@ export function contractSecurityClear(facts: readonly { securityClear?: boolean;
 export function assessContractScenes(
   contract: GoalContract, input: Parameters<typeof assessSimEvidence>[0], deps: Parameters<typeof assessSimEvidence>[1],
 ): SimEvidenceResult {
-  return assessSimEvidence({ ...input, criterion: '', e4Line: null, requiredScenes: contractSceneIds(contract) }, deps);
+  return assessSimEvidence({ ...input, criterion: '', e4Line: null, requiredScenes: requiredSceneRefs(contract).filter(registeredScene) }, deps);
 }

@@ -632,7 +632,23 @@ export class DecisionLedger {
       if (by.track && !isDecisionTrack(by.track)) throw new Error('invalid track');
       by = { ...by, agent: safe(single(by.agent, 'agent')), delegation: safe(single(by.delegation, 'delegation')) };
     }
-    return this.locked(() => {
+    // CROWN-CARD-SINGLE-CHANNEL-CALLBACK — build the reflog snapshot (one `git show` per origin/main update · minutes on the HQ
+    // checkout) BEFORE taking the ledger lock: built inside it, one CLI decide held the lock for 12+ minutes and every owner tap
+    // in that window failed with «decision ledger lock timeout» (12-12 08:0x · buttons «did nothing»).
+    // A failure propagates here, outside the lock (never a second slow attempt inside it). Like raise: a snapshot that went stale
+    // while waiting for the lock is rebuilt outside it (at most twice) — the last attempt records with the snapshot it has.
+    for (let attempt = 0; ; attempt++) {
+      this.prepareVersionResolver();
+      const out = this.locked(() => {
+        if (attempt < 2 && !this.resolverSnapshotIsCurrent()) return null;
+        return this.decideUnderLock(id, choice, by, note, decidedAt, proof);
+      });
+      if (out) return out;
+      this.invalidateVersionResolver();
+    }
+  }
+  private decideUnderLock(id: string, choice: string, by: DecisionActor, note?: string, decidedAt?: string, proof?: HumanProof): { entry: DecisionEntry; delivery: AnswerDelivery; notice: DecisionNotice } {
+    {
       const old = this.show(id);
       if (old.status !== 'open') throw new Error(`decision already closed: ${id}`);
       if (!old.options.some(o => o.key === choice)) throw new Error(`option not found: ${choice}`);
@@ -648,7 +664,7 @@ export class DecisionLedger {
         advanceDecisionEpoch(this.stateDir, { decisionId: decided.id, title: decided.title, at: decided.decidedAt ?? this.now().toISOString() });
       } catch { /* fail-open — the decision is durable */ }
       return { entry: decided, delivery: this.deliverAnswer(decided), notice: this.notifyDecided(decided) };
-    });
+    }
   }
   /** Retry only the seat notice; the message provenance key prevents duplicate delivery. */
   retryNotice(id: string): DecisionNotice {

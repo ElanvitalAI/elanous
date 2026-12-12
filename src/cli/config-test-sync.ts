@@ -14,6 +14,7 @@
 //   • telegram.botToken → testChannel.botToken (없으면 telegram off)
 //   • 운영 아웃바운드 경로 제거 (reportChannel · homeChannel · channels)
 //   • discord off · 평문 비밀 필드 재귀 제거
+//   • tailnet 공유(global.nexus.pwa.shareTailnet) = disabled — 시험 우주가 tailnet 에 자기를 내걸지 않는다
 //   • 채널 탭(telegram:* · discord:*)의 tokenRef 제거 — 🩸 2026-09-27: 봇 토큰이 탭 tokenRef 로 옮겨간 뒤(#20732)
 //     `resolveChannelBotToken` 이 tokenRef 를 먼저 풀어 «시험 봇 스왑»을 무시하고 운영 봇을 격리 우주에 줬다.
 //   • secrets.json 은 «그대로»가 아니라 아웃바운드 자격(채널 탭 봇 토큰 · 웹 푸시 VAPID)
@@ -126,6 +127,19 @@ export function buildTestSafeRawConfig(raw: Record<string, unknown>): Record<str
   delete tg.channels;
   out.telegram = tg;
   out.discord = { ...((raw.discord ?? {}) as Record<string, unknown>), enabled: false };
+  // TEST-UNIVERSE-NO-TAILNET-SHARE — the test copy never carries the operational tailnet share (the daemon also reads it
+  // as disabled outside production; this keeps the copy itself honest). Other `global` keys are kept as they are.
+  const global = raw.global && typeof raw.global === 'object' && !Array.isArray(raw.global) ? { ...(raw.global as Record<string, unknown>) } : undefined;
+  if (global) {
+    const nexus = global.nexus && typeof global.nexus === 'object' && !Array.isArray(global.nexus) ? { ...(global.nexus as Record<string, unknown>) } : undefined;
+    const pwa = nexus?.pwa && typeof nexus.pwa === 'object' && !Array.isArray(nexus.pwa) ? { ...(nexus.pwa as Record<string, unknown>) } : undefined;
+    if (nexus && pwa && 'shareTailnet' in pwa) {
+      pwa.shareTailnet = 'disabled';
+      nexus.pwa = pwa;
+      global.nexus = nexus;
+      out.global = global;
+    }
+  }
 
   const paths: string[] = [];
   if (raw.tabs && typeof raw.tabs === 'object' && !Array.isArray(raw.tabs)) {

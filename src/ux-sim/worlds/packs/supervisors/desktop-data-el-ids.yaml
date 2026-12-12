@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DESKTOP-DATA-EL-IDS
+    module: src/ux-sim/sim-world/supervisors/desktop-data-el-ids.ts
+  - id: DESKTOP-DATA-EL-IDS-EDGE
+    module: src/ux-sim/sim-world/supervisors/desktop-data-el-ids.ts
+  - id: DESKTOP-DATA-EL-IDS-UNIVERSE
+    module: src/ux-sim/sim-world/supervisors/desktop-data-el-ids.ts

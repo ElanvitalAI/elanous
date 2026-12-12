@@ -86,6 +86,9 @@ test('same-head label change from gh re-judges a refused PR on the next tick', a
     // Keep the pre-merge reread on the fake snapshot, not host-local refs for a real PR number.
     prNow: async n => resolveLandPrNow(n, { repo: { root: null, slug: 'acme/widget' }, stateRoot: join(nonRepo, 'reread') }),
     judHold: () => null, staleRevert: () => { guards++; return { ok: false, why: 'test refusal' }; },
+    // 12-12 #45511 (absence delegation expired 06:20 KST): without a clearing review every PR waits review-required and never
+    // reaches the stale-revert guard this test counts — the review admission is a fixture, not the host clock's delegation
+    reviewHold: () => ({ admit: true, via: 'clear', why: 'test: clearing review on this head' }),
     post: () => {}, record: () => {},
   });
   await tickLand(d);

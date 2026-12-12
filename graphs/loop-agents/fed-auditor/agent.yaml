@@ -72,6 +72,10 @@ policies:   # tier ① — the loop numbers (the sign/class numbers live in the 
   escalate_after_min: 120
   heartbeat_every_min: 30
   subject_lost_ticks: 2
+# ELAN-SIM-FED-SWEEP (대표 12-12 16:0x): the elan sim patrol Weave (graphs/triggers/elan-sim-fed-sweep.yaml) names loop:fed-auditor@1
+# back (D18 pair) — the federation's diagnosis organ supervises the patrol. kpis: [] = no primary KPI → ordinary share, not the reserve.
+supervises:
+  - { graph: elan-sim-fed-sweep, kpis: [] }
 kpis:
   - { name: coord_unhealthy, at_most: $policies.coord_unhealthy_max, unit: "조율자" }
 done_when:

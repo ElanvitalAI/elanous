@@ -70,8 +70,9 @@ describe('LAND-SUPPLY-BUDGET-PARKED', () => {
     const reparked = t2.decisions.filter(d => /decide budget/.test(d.why ?? '')).map(d => d.pr);
     const wasParked = new Set(t1.decisions.filter(d => /decide budget/.test(d.why ?? '')).map(d => d.pr));
     const want = reparked.filter(n => wasParked.has(n) && !s.green.has(n) && !s.prs.find(p => p.number === n)!.draft);
-    // tick 2 decides the 22 parked first; of the heads it parks again, #60037 is the only ready one without a same-head GREEN
-    expect(want).toEqual([60037]);
+    // tick 2 decides the 22 parked first — since LAND-DECIDE-BUDGET-STARVATION the GREEN ones (cars that can land) ahead of the rest;
+    // of the heads it parks again, #60033 · #60035 · #60037 are the ready ones without a same-head GREEN
+    expect(want).toEqual([60033, 60035, 60037]);
     expect(parkedSupply(s).map(x => x.pr).sort()).toEqual([...want].sort());
     expect(parkedSupply(s).some(x => s.green.has(x.pr))).toBe(false);
     expect(parkedSupply(s).some(x => x.pr === 60039)).toBe(false);

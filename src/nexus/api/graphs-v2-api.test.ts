@@ -16,11 +16,13 @@ import { NexusEventBus } from './event-bus.js';
 import { routeRequest } from './http-server.js';
 import {
   applyV2Draft,
+  checkV2Draft,
   historyV2,
   importDroppedFile,
   listV2,
   openV2,
   rollbackV2,
+  saveV2Layout,
   type GraphV2Client,
 } from '../../../apps/pwa/src/components/workflows/graph-v2-session.js';
 
@@ -66,6 +68,8 @@ function daemon() {
     applyGraphV2: (id: string, body: unknown) => call('POST', `/v1/graphs/${id}/v2/apply`, body),
     rollbackGraphV2: (id: string, body: unknown) => call('POST', `/v1/graphs/${id}/v2/rollback`, body),
     importGraphDrop: (file: unknown) => call('POST', '/v1/graphs/import', file),
+    checkGraphV2: (id: string, body: unknown) => call('POST', `/v1/graphs/${id}/v2/check`, body),
+    putGraphV2Layout: (id: string, layout: string | null, hash?: string) => call('POST', `/v1/graphs/${id}/v2/layout`, { layout, ...(hash ? { hash } : {}) }),
   };
   return { send, client };
 }
@@ -202,4 +206,73 @@ describe('daemon v2 door — n8n file dropped → import doors → v2 → [적�
     expect(passed).toBe(SHAPES * SEEDS);
     console.info(`[CANVAS-DAEMON-V2] import→apply scenes=${SHAPES * SEEDS} passed=${passed}`);
   }, 120_000); // 출처: 내부 문서 `WORKFLOW-CANVAS` §7b — 30 imports with unit resolution and lowering (~1s each under load)
+});
+
+describe('v2 canvas polish — node drag saves the layout sidecar · v2 drafts use the v2 checks', () => {
+  test('seeds × random drags: layout stored and reopened · graph version and history unchanged · bad layout refused', async () => {
+    const { client, send } = daemon();
+    let rounds = 0;
+    for (let seed = 0; seed < 6; seed += 1) {
+      const scene = synthetic(seed, seed);
+      const seeded = await applyV2Draft(client, null, scene.yaml, 'open');
+      const h0 = seeded.response.hash;
+      let session = (await openV2(client, scene.id))!;
+      expect(session.layoutYaml).toBeUndefined();
+      const ids = (parseYaml(scene.yaml) as { nodes: { id: string }[] }).nodes.map((n) => n.id);
+      for (let move = 0; move < 3; move += 1) {
+        rounds += 1;
+        const nodes = Object.fromEntries(ids.map((id, i) => [id, { x: (seed + 1) * 37 * (i + move + 1), y: (move + 1) * 53 }]));
+        const layout = stringifyYaml({ apiVersion: 'elanous.dev/graph-layout/v1', graph: scene.id, nodes });
+        session = await saveV2Layout(client, session, layout);
+        const reopened = (await openV2(client, scene.id))!;
+        expect(reopened.hash).toBe(h0);
+        expect((parseYaml(reopened.layoutYaml!) as { nodes: unknown; graph: string }).nodes).toEqual(nodes);
+        expect((parseYaml(reopened.layoutYaml!) as { graph: string }).graph).toBe(`${scene.id}@${h0.slice(0, 12)}`);
+        expect(await historyV2(client, scene.id)).toEqual([]);
+      }
+      for (const layout of [
+        'apiVersion: elanous.dev/graph-layout/v1\nnodes: { s0: { x: 1, y: 2, recipe: evil } }\n',
+        'apiVersion: elanous.dev/graph-layout/v1\nnodes: { s0: { x: 1, y: 2, w: { recipe: evil } } }\n',
+        'apiVersion: elanous.dev/graph-layout/v1\nnodes: {}\ngroups: [{ id: u, nodes: [s0], run: x }]\n',
+        'apiVersion: elanous.dev/graph-layout/v1\nnodes: {}\nnotes: [{ id: n, x: 0, y: 0, text: hi, call: x }]\n',
+        'apiVersion: elanous.dev/graph-layout/v1\nnodes: {}\nviewport: { x: 0, y: 0, zoom: 0 }\n',
+      ]) expect((await send('POST', `/v1/graphs/${scene.id}/v2/layout`, { layout, hash: h0 })).status).toBe(422);
+      // Coordinates drawn on another version are refused (a stale session after someone applied).
+      expect((await send('POST', `/v1/graphs/${scene.id}/v2/layout`, { layout: 'apiVersion: elanous.dev/graph-layout/v1\nnodes: {}\n', hash: 'f'.repeat(16) })).status).toBe(409);
+      expect((await send('POST', '/v1/graphs/never-stored/v2/layout', { layout: 'apiVersion: elanous.dev/graph-layout/v1\nnodes: {}\n' })).status).toBe(404);
+    }
+    expect(rounds).toBe(18);
+  });
+
+  test('a session left open while someone applies a new version cannot bind its old coordinates to the new version', async () => {
+    const { client } = daemon();
+    const scene = synthetic(4, 4);
+    await applyV2Draft(client, null, scene.yaml, 'open');
+    const stale = (await openV2(client, scene.id))!;
+    const fresh = await applyV2Draft(client, stale, scene.withNode, 'add a node');
+    const layout = stringifyYaml({ apiVersion: 'elanous.dev/graph-layout/v1', graph: scene.id, nodes: { s0: { x: 1, y: 2 } } });
+    await expect(saveV2Layout(client, stale, layout)).rejects.toThrow('409');
+    // …and cannot delete the new version's coordinates either.
+    await expect(client.putGraphV2Layout(scene.id, null, stale.hash!)).rejects.toThrow('409');
+    const saved = await saveV2Layout(client, fresh.session, layout);
+    expect((parseYaml(saved.layoutYaml!) as { graph: string }).graph).toBe(`${scene.id}@${fresh.response.hash.slice(0, 12)}`);
+    expect((await openV2(client, scene.id))!.layoutYaml).toBe(saved.layoutYaml);
+    expect(await client.putGraphV2Layout(scene.id, null, fresh.response.hash)).toMatchObject({ ok: true, layout: null });
+    expect((await openV2(client, scene.id))!.layoutYaml).toBeUndefined();
+  });
+
+  test('a v2 draft is checked by the v2 checks (no wf validator): ok for a valid draft, issues for a broken one, nothing stored', async () => {
+    const { client } = daemon();
+    const scene = synthetic(2, 9);
+    expect(await checkV2Draft(client, null, scene.yaml)).toEqual({ ok: true, issues: [] });
+    const broken = scene.yaml.replace(/entry: .*/u, 'entry: nowhere');
+    const result = await checkV2Draft(client, null, broken);
+    expect(result.ok).toBe(false);
+    expect(result.issues.length === 0).toBe(false);
+    expect(await openV2(client, scene.id)).toBeNull();
+    // A v2 session whose text is broken mid-edit (no graph.id) still goes to the v2 checks of that graph.
+    const session = { id: scene.id, baseYaml: scene.yaml, hash: null };
+    const midEdit = await checkV2Draft(client, session, 'apiVersion: elanous.dev/graph/v2\nnodes: [');
+    expect(midEdit.ok).toBe(false);
+  });
 });

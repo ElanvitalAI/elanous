@@ -6,7 +6,7 @@ import type { Command } from 'commander';
 import { debug } from '../debug/log.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidenceChain, checklistEvidenceCommand, checklistEvidenceRunLine, evidenceCommandCandidateOf, evidenceCommandOf, isTestRunCommand, listChecklist, ownerMatches, parseOwner, parityGap, setItemIfSnapshot, summarizeChecklist, type ChecklistEvidenceStage, type ChecklistItem } from '../release-loop/checklist.js';
+import { CHECKLIST_EVIDENCE_RUN_EVENT, EVIDENCE_COMMIT_ABBREV, checklistEvidenceChain, checklistEvidenceRunLine, evidenceCommandCandidateOf, evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, isTestRunCommand, listChecklist, ownerMatches, parseOwner, parityGap, setItemIfSnapshot, summarizeChecklist, type ChecklistEvidenceStage, type ChecklistItem } from '../release-loop/checklist.js';
 import { collectStaleMergedChecklistProposals, type StaleMergedChecklistScan } from '../release-loop/merged-pr-checklist.js';
 import { userConfigPath } from '../user-config.js';
 import { hqLocalHostName } from '../hq/hq.js';
@@ -296,8 +296,9 @@ export function collectChecklistEvidenceStages(item: ReturnType<typeof listCheck
   const runId = labelledIdentity?.[2] ?? bareIdentityPattern.exec(evidence)?.[1];
   const identityField = identityFieldOf(labelledIdentity?.[1]?.toLowerCase());
   const event = eventPattern.exec(evidence)?.[1];
-  // 정본 = 실행 파서가 쓰는 checklistEvidenceCommand(제목의 «완료 경계 증거 명령:» 중 마지막 — 제목은 append-only 라 정정 줄이 뒤에 붙는다). 제목에 없을 때만 기존 근거 줄 추출(호환 fallback).
-  const verificationCommand = checklistEvidenceCommand(item.title)
+  // 정본 = 실행 경로가 고르는 명령(evidenceRunCommandOf · 제목 «완료 경계 증거 명령:» 은 마지막 줄 — 제목은 append-only). 없을 때만 기존 근거 줄 추출(호환 fallback).
+  // JUDGE-EVIDENCE-ACCEPT-SIM-RUN: the same choice the evidence run makes (stored doneProof first, then title, then done-when).
+  const verificationCommand = evidenceRunCommandOf(item)
     ?? /(?:완료 경계 증거 명령|증거 명령|verification command)\s*[:=]\s*([^\r\n]+)/iu.exec(`${item.title}\n${evidence}`)?.[1]?.trim() ?? null;
   const e4: ChecklistEvidenceStage = { id: 'E4', state: 'missing', source: null, measuredAt, verificationCommand, reason: '근거에 runId·missionId·taskId 중 하나와 event·원문 검증 명령이 모두 필요하다' };
   const e4PrRefs = sim && evidence.includes(SIM_E4_PREFIX) ? evidencePrRefs(evidence) : [];
@@ -517,7 +518,8 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
     log: (data) => debug.log('release.checklist', CHECKLIST_EVIDENCE_RUN_EVENT, data),
     appendEvidence: (version, item, line) => {
       setItemIfSnapshot(version, item.id, { evidence: item.evidence ? `${item.evidence}\n${line}` : line }, by,
-        { title: item.title, status: item.status, evidence: item.evidence });
+        // the command the run executed is part of the snapshot: a doneProof / done-when change between re-read and write refuses the line
+        { title: item.title, status: item.status, evidence: item.evidence, doneCriterion: item.doneCriterion, doneProof: item.doneProof });
     },
     now: () => new Date(),
     runId: () => randomUUID(),
@@ -535,13 +537,26 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
   };
 }
 
+/** JUDGE-EVIDENCE-ACCEPT-SIM-RUN: the one command an evidence run executes for a cell — the planner's allow-listed choice,
+ *  else the raw candidate (kept so the refusal is explained). The E4 stage names the same command. */
+export const evidenceRunCommandOf = (item: Parameters<typeof evidenceCommandOf>[0]): string | null => evidenceCommandOf(item) ?? evidenceCommandCandidateOf(item);
+
+/** The receipt binds the command that ran: if the cell's command changed while it ran (doneProof · title · done-when),
+ *  the run is not evidence for the new command — nothing is appended. */
+function appendIfSameCommand(version: string, id: string, item: ChecklistItem, command: string, line: string, deps: Pick<ChecklistEvidenceRunDeps, 'readItem' | 'appendEvidence'>): boolean {
+  const current = deps.readItem(version, id) ?? item;
+  if (evidenceRunCommandOf(current) !== command) return false;
+  deps.appendEvidence(version, current, line);
+  return true;
+}
+
 export function runChecklistEvidence(version: string, id: string, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
   if (!deps.hqWriteAllowed())
     throw new EvidenceRunLeaseRefused('evidence run 은 본부(HQ 임대 보유) 호스트에서 실행한다 — 이 호스트는 원장에 쓸 수 없다 · 실행·기록·근거 0',
       '본부 호스트에서 다시 실행한다 — 시험은 본부가 넥서스 호스트 원장의 등록 시험 호스트로 보낸다');
   const item = deps.readItem(version, id);
   if (!item) throw new CliUserError(`없는 칸: ${id}`);
-  const command = evidenceCommandOf(item) ?? evidenceCommandCandidateOf(item); // match the planner; preserve the original refusal if no candidate is allowed
+  const command = evidenceRunCommandOf(item); // match the planner; preserve the original refusal if no candidate is allowed
   if (!command) throw new CliUserError(`칸 ${id} 제목에 «완료 경계 증거 명령: <명령>» 이 없고 완료 조건도 시험 파일을 적지 않았다 — 실행·기록·근거 0`, 'release checklist list --json 으로 제목·완료 조건을 확인한다');
   const parsed = parseEvidenceRunCommand(command);
   if ('refused' in parsed) throw new CliUserError(`칸 ${id} 증거 명령을 실행하지 않는다 — ${parsed.refused}: ${command}`, '제목의 «완료 경계 증거 명령: bun test <저장소 안 상대 경로…>» 로 고친다');
@@ -549,9 +564,12 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   const plan = evidenceRunPlan(deps.cwd, parsed.argv, deps.packageFs);
   if ('refused' in plan) throw new CliUserError(`칸 ${id} 증거 명령을 실행하지 않는다 — ${plan.refused}: ${command}`, '제목의 증거 명령을 패키지(또는 루트)별 한 명령으로 나눈다');
   const cwd = plan.packageDir ?? undefined;
+  // JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: a declaration passed over (outside the allow-list) rides on the receipt as one reason
+  const resolution = evidenceCommandResolution(item);
+  const fallback = resolution.command === command ? evidenceFallbackNote(resolution) : null;
   const local = deps.localHost();
   const registry = deps.registryHosts();
-  if ((sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd }, deps);
+  if ((sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd, fallback }, deps);
   // 시험을 거부하지 않는 HQ 호스트: 여기서 돈다. host = 등록 이름(별칭 매핑), 미등록이면 자기 이름.
   const host = registryHostName(local, registry) ?? local;
   const runId = deps.runId();
@@ -563,15 +581,15 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   deps.log({ runId, cellId: id, version, command, rc, durationMs, layer: 'test', synthetic: true, host, ...(cwd ? { cwd, argv: plan.argv } : {}), ...(outcome.error ? { error: outcome.error } : {}) });
   let evidenceLine: string | null = null;
   if (rc === 0) {
-    evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, cwd });
-    // 실행 중 다른 손이 근거를 바꿨을 수 있다 — 실행 뒤 다시 읽은 칸에 덧붙인다(스냅샷 일치 쓰기).
-    deps.appendEvidence(version, deps.readItem(version, id) ?? item, evidenceLine);
+    evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, cwd, fallback });
+    // 실행 중 다른 손이 근거를 바꿨을 수 있다 — 실행 뒤 다시 읽은 칸에 덧붙인다(스냅샷 일치 쓰기). 명령이 바뀌었으면 영수가 아니다.
+    if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps)) evidenceLine = null;
   }
   return { runId, cellId: id, version, command, rc, durationMs, host, layer: 'test', at, evidenceLine, ...(cwd ? { cwd } : {}) };
 }
 
-function dispatchChecklistEvidence(input: { version: string; id: string; item: ChecklistItem; command: string; argv: string[]; local: string; registry: readonly RegistryHostEntry[]; cwd: string | undefined }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
-  const { version, id, item, command, argv, local, registry, cwd } = input;
+function dispatchChecklistEvidence(input: { version: string; id: string; item: ChecklistItem; command: string; argv: string[]; local: string; registry: readonly RegistryHostEntry[]; cwd: string | undefined; fallback: string | null }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
+  const { version, id, item, command, argv, local, registry, cwd, fallback } = input;
   const ledgerHost = registryHostName(local, registry) ?? local;
   const listed = evidenceTestHosts(registry, [local, SEAT_HOST]);
   const prefer = deps.preferHost ? registryHostName(deps.preferHost, registry) : null;
@@ -596,8 +614,8 @@ function dispatchChecklistEvidence(input: { version: string; id: string; item: C
       ...(valid ? { selfReportedHost: receipt.selfReportedHost, selfReportedRegistryName: registryHostName(receipt.selfReportedHost, registry) } : {}) });
     let evidenceLine: string | null = null;
     if (outcome.rc === 0 && eventObserved) {
-      evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, ledgerHost, commit, cwd });
-      deps.appendEvidence(version, deps.readItem(version, id) ?? item, evidenceLine);
+      evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, ledgerHost, commit, cwd, fallback });
+      if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps)) evidenceLine = null;
     }
     return { runId, cellId: id, version, command, rc: outcome.rc, durationMs, host, layer: 'test', at, evidenceLine, ...(cwd ? { cwd } : {}),
       dispatch: { executedOn: host, ledgerHost, commit, outputTail: outcome.outputTail, eventObserved, skipped } };

@@ -48,7 +48,7 @@ import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/m
 export { mcpResultImages, mcpAppResourceUriOf };
 import { creativeWidgetId } from '../../../../src/creative/widget-contract';
 import { appCardFromToolOutput, type AppCard } from '../../../../src/maturity/desktop-apps';
-import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, type InlineDecision } from './rich-widgets';
+import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, weaveDraftFromOutput, isAuthorWeaveTool, type InlineDecision } from './rich-widgets';
 import { mcpResultHtmls } from './html-artifact';
 import type { ScheduleProposal } from '../../../../src/domains/chat-schedule';
 import { foundValuesFromOutput, type FoundValues } from './found-values';
@@ -227,6 +227,15 @@ function pushSheetBlocks(blocks: ChatBlock[], rawOutput: unknown): void {
   }
 }
 
+/** CANVAS-CHAT-TO-CANVAS — the `author_weave` tool's draft → one Weave draft card (the same draft once); a tool error → its red line. */
+export function pushWeaveDraftBlock(blocks: ChatBlock[], name: string, rawOutput: unknown): void {
+  if (!isAuthorWeaveTool(name)) return;
+  const draft = weaveDraftFromOutput(rawOutput);
+  if (draft) { if (!blocks.some(b => b.kind === 'weave_draft' && b.draft.draftId === draft.draftId)) blocks.push({ kind: 'weave_draft', draft }); return; }
+  const error = scheduleErrorFromOutput(rawOutput);
+  if (error && !blocks.some(b => b.kind === 'weave_draft_error' && b.reason === error)) blocks.push({ kind: 'weave_draft_error', reason: error });
+}
+
 function pushScheduleBlock(blocks: ChatBlock[], name: string, rawOutput: unknown): void {
   if (name !== 'propose_schedule') return;
   const proposal = scheduleProposalFromOutput(rawOutput);
@@ -349,6 +358,9 @@ export type ChatBlock =
   | { kind: 'app_card'; app: AppCard }
   | { kind: 'schedule'; proposal: ScheduleProposal }
   | { kind: 'schedule_error'; reason: string }
+  /** CANVAS-CHAT-TO-CANVAS — a Weave draft the chat drew (`author_weave`) · WeaveDraftCard (small canvas · five checks · open in Weave). */
+  | { kind: 'weave_draft'; draft: import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard }
+  | { kind: 'weave_draft_error'; reason: string }
   | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
   /** DESKTOP-CHAT-RICH-WIDGETS round 2 — values a tool read off a page (its structured `values`) · crop + chips + source.
    *  The browser's own steps are left to the in-chat browser card, which uses the same pieces. */
@@ -1146,6 +1158,7 @@ export async function runChatTurnStreaming(
         citationCount += pushCitationBlocks(blocks, rawOutput);
         pushSheetBlocks(blocks, rawOutput);
         pushScheduleBlock(blocks, name, rawOutput);
+        pushWeaveDraftBlock(blocks, name, rawOutput);
         pushDeployResult(blocks, id, name, rawOutput);
         pushTerminalRun(blocks, id, name, rawOutput);
         if (typeof resourceUri === 'string' && resourceUri.trim().length > 0) {
@@ -1405,6 +1418,7 @@ export function runChatTurnObserver(
       pushCitationBlocks(blocks, rawOutput);
       pushSheetBlocks(blocks, rawOutput);
       pushScheduleBlock(blocks, name, rawOutput);
+      pushWeaveDraftBlock(blocks, name, rawOutput);
       pushDeployResult(blocks, id, name, rawOutput);
       pushTerminalRun(blocks, id, name, rawOutput);
       if (typeof resourceUri === 'string' && resourceUri.trim().length > 0) {
@@ -1767,6 +1781,7 @@ export async function runChatTurnAcp(
       // DESKTOP-CHAT-RICH-WIDGETS — a table the tool returned shows as a sheet, not a link.
       pushSheetBlocks(blocks, update.rawOutput);
       pushScheduleBlock(blocks, toolName, update.rawOutput);
+      pushWeaveDraftBlock(blocks, toolName, update.rawOutput);
       for (const book of mcpResultWorkbooks(update.rawOutput)) {
         if (blocks.some((b) => b.kind === 'workbook' && b.name === book.name && b.data === book.data)) continue;
         blocks.push({ kind: 'workbook', ...book });

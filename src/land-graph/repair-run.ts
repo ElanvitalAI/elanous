@@ -14,8 +14,12 @@ import type { PrRefResolveResult } from '../kit/smart-merge/pr-ref-resolve.js';
 import { raise as raiseIncident, readIncidents, resolve as resolveIncident } from '../kit/incident/index.js';
 import { landHome, readLedger, type PrInfo } from './land-graph.js';
 import { fileQueueStore, landTrainQueuePath, reconcileRepairQueue, type QueueStore, type RepairQueueUpdate } from './train/queue.js';
+import { readSweepRows } from './main-cell-link.js';
 import { conflictFilesOf } from './conflict-route.js';
 import { coordinatorOf, landKitPolicy, reconcileIncidents, resolveOwner, type IncidentPolicy, type Refusal } from './refusal-incident.js';
+
+import { exhaustedPrLanding } from '../autopilot/triage.js';
+import { supersededPrEvidence } from '../commitment/close.js';
 
 export const REPAIR_DOMAIN = 'repair-lane';
 /** ⑤ the downstream alarm (the guardian's land_slot_wait_p50): one incident key, raised over cap × N, resolved under it. */
@@ -41,6 +45,14 @@ export interface RepairRunDeps {
   post(to: string, body: string, opts?: { kind: 'request' | 'event'; deadlineAt?: string; correlationId: string; threadRef?: string }): void;
   /** REPAIR-LANE-STOP-AFTER-N: one PR comment on a head the lane gave up on (true = posted) · absent = no comment door (no row). */
   comment?(pr: number, body: string): boolean;
+  rebuild?: {
+    base: string;
+    landed(): readonly { pr: number; cells: readonly string[] }[];
+    knownCells?(): readonly string[];
+    verifyLanding?(cell: string, mergedPr: number): boolean;
+    close(pr: PrInfo, body: string): boolean | Promise<boolean>;
+    launch(pr: PrInfo): Promise<{ id: string; existing: boolean }>;
+  };
   synthetic?: boolean;
 }
 export interface RepairRunResult {
@@ -49,6 +61,7 @@ export interface RepairRunResult {
   byClass: Record<TargetClass, number>;
   /** ⑤ repaired → waiting for a land slot over cap × land_wait_alarm_per_cap (the guardian's case is open). */
   landAlarm: boolean;
+  rebuildActions: { pr: number; action: 'closed' | 'queued' | 'already-queued' | 'deferred'; evidence: string }[];
 }
 
 /** The PR-triage log's newest row per PR (class c = an `incident` row about a conflict / stale base). */
@@ -111,6 +124,10 @@ export function needsRebuildComment(o: { head: string; behind: number | null; fi
   return [`[수리 레인 · needs-rebuild] @${o.head.slice(0, 12)} — 이 head 에서 수리 레인이 ${o.attempts}회 main 병합에 실패해 더 시도하지 않는다.`,
     `main 보다 ${o.behind ?? '?'} 커밋 뒤 · ${files} · origin/main 에서 새 가지로 다시 올리거나 닫기 권장 · 함대 XS8 재구현 대상.`,
     '새 head 를 push 하면 수리 레인·착지 그래프가 다시 본다(REPAIR-LANE-STOP-AFTER-N).'].join('\n');
+}
+
+export function readRebuildLandings(stateRoot: string, version: string) {
+  return readSweepRows(stateRoot).filter(row => row.version === version && row.mergedAt && row.cells.length).reverse();
 }
 
 export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
@@ -183,12 +200,50 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     if (e?.state === 'unrepairable') queueUpdates.push({ pr: p.number, kind: 'unrepairable', head: p.head, why: e.why });
     if (e?.state === 'needs-rebuild') queueUpdates.push({ pr: p.number, kind: 'unrepairable', label: 'needs-rebuild', head: p.head, why: e.why.replace(/^repair lane: needs-rebuild — /u, '') });
   }
+  const rebuildActions: RepairRunResult['rebuildActions'] = [];
+  const handled = new Set<number>();
+  if (d.rebuild) {
+    const port = d.rebuild;
+    const candidates = open.filter(p => p.base === port.base && !p.crossRepo && ex.get(`${p.number}@${p.head}`)?.state === 'needs-rebuild');
+    // A notice is scoped to a head. A successful rebuild submission is scoped to the original PR.
+    const submitted = new Set(rows.filter(r => 'rebuildGoal' in r).map(r => r.pr));
+    if (candidates.length) {
+      try {
+        const landed = port.landed();
+        const knownCells = port.knownCells?.() ?? [];
+        for (const pr of candidates) {
+          try {
+            const proof = exhaustedPrLanding(pr, landed, knownCells, port.verifyLanding);
+            if (proof.length) {
+              const evidence = supersededPrEvidence(proof);
+              if (!await port.close(pr, evidence)) throw new Error('close refused or PR head changed');
+              handled.add(pr.number);
+              rebuildActions.push({ pr: pr.number, action: 'closed', evidence });
+            } else if (!submitted.has(pr.number)) {
+              const result = await port.launch(pr);
+              const submission: RepairRow & { rebuildGoal: string } = {
+                at: d.now.toISOString(), pr: pr.number, head: pr.head, result: 'needs-rebuild',
+                why: `rebuild goal ${result.id}`, rebuildGoal: result.id, ...tag,
+              };
+              record(submission);
+              submitted.add(pr.number);
+              rebuildActions.push({ pr: pr.number, action: result.existing ? 'already-queued' : 'queued', evidence: result.id });
+            }
+          } catch (error) {
+            rebuildActions.push({ pr: pr.number, action: 'deferred', evidence: String(error) });
+          }
+        }
+      } catch (error) {
+        for (const pr of candidates) rebuildActions.push({ pr: pr.number, action: 'deferred', evidence: String(error) });
+      }
+    }
+  }
   // ⑦ REPAIR-LANE-STOP-AFTER-N: one comment per PR·head the lane gave up on (the `needs-rebuild` row marks it · a new head resets)
   if (d.comment) {
     const noticed = new Set(rows.filter(r => r.result === 'needs-rebuild').map(r => `${r.pr}@${r.head}`));
     for (const p of open) {
       const k = `${p.number}@${p.head}`; const e = ex.get(k);
-      if (e?.state !== 'needs-rebuild' || noticed.has(k)) continue;
+      if (e?.state !== 'needs-rebuild' || noticed.has(k) || handled.has(p.number)) continue;
       const body = needsRebuildComment({ head: p.head, behind: (() => { try { return d.behind(p.head); } catch { return null; } })(),
         files: conflictFilesOf(e.detail), attempts: rows.filter(r => r.pr === p.number && r.head === p.head && ['rework', 'red', 'failed'].includes(r.result)).length });
       let ok = false;
@@ -259,5 +314,5 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
     }
   }
   if (!d.synthetic) writeRepairBoard(d.stateRoot, board);
-  return { outcome: 'ok', targets, outcomes, board, cases, byClass: sel.byClass, landAlarm };
+  return { outcome: 'ok', targets, outcomes, board, cases, byClass: sel.byClass, landAlarm, rebuildActions };
 }

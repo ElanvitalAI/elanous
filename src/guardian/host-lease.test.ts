@@ -26,7 +26,7 @@ describe('Guardian host lease simulation device', () => {
     const denied = sim.request(request({ requestId: 'req-remote-test', runId: 'remote-test-8', consumer: 'RLA-RFC',
       purpose: 'remote-test', priority: 'P2: verification' }));
     expect(denied).toEqual({ state: 'denied', requestId: 'req-remote-test', reason: 'exclusive-lease-conflict',
-      alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+      alternatives: ['mshq', 'minih', 'aws1'] });
     expect(sim.request(request({ requestId: 'req-1', host: 'aws1', consumer: 'RLA-RFC', runId: 'spoofed-run',
       purpose: 'remote-test' }))).toEqual({ state: 'denied', requestId: 'req-1', reason: 'request-id-conflict', alternatives: [] });
     expect(sim.ledger()).toMatchObject([{ leaseId: 'lease:req-1', state: 'active', request: { consumer: 'TSC-DIET', runId: 'run-1' } }]);
@@ -46,7 +46,7 @@ describe('Guardian host lease simulation device', () => {
 
     const denied = sim.request(request({ requestId: 'req-unrelated', runId: 'remote-test-9', consumer: 'RLA-RFC',
       purpose: 'remote-test', host: 'msb1', priority: 'P2: verification' }));
-    expect(denied).toMatchObject({ state: 'denied', reason: 'host-purpose-restricted', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+    expect(denied).toMatchObject({ state: 'denied', reason: 'host-purpose-restricted', alternatives: ['mshq', 'minih', 'aws1'] });
     expect(sim.release(cutGate.lease.leaseId)).toBe(true);
     expect(sim.release(cutGate.lease.leaseId)).toBe(false);
     expect(sim.request(cutGateRequest).state).toBe('released');

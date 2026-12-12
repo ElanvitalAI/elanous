@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fed/WORK-NEXT-NO-SIDE-LS-CHILD": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "WORK-NEXT-NO-SIDE-LS-CHILD: 31 hands × 10 min of pulls share ≤ 21 in-process federation reads (ttl 30 s) · 0 bun children · parsePanes parity with the side ls output"
+    }
+  }
+}

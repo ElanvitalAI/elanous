@@ -116,8 +116,22 @@ export function remoteHandWrapper(
     "printf -v q '%q ' \"$@\"",
     'if [ "${ELANOUS_HQ_FORWARDED:-}" = 1 ]; then budget=${ELANOUS_HQ_WAIT_SECONDS:-40}; else budget=${ELANOUS_HQ_WAIT_SECONDS:-100}; fi',
     'deadline=$(( $(date +%s) + budget ))',
+    // HQ-HOLDER-TTL-CACHE (12-10 msb1·minih load): every federation verb ran a full `eln hq lease status` cold start
+    // (minih 30~50/min · 1~10 s at 50~200% CPU each). A holder seen < TTL s ago is reused; any failed hop (255/75) or
+    // «no holder» re-asks the arbiter (skip_cache), so an HQ move is still followed within one retry. TTL 0 = always ask.
+    'TTL=${ELANOUS_HQ_HOLDER_TTL:-60}',
+    'case "$TTL" in \'\'|*[!0-9]*) TTL=60 ;; esac',
+    'skip_cache=',
+    'fresh_cache() {',
+    '  [ "$TTL" -gt 0 ] && [ -z "$skip_cache" ] && [ -s "$CACHE" ] || return 1',
+    '  local m',
+    '  case "$(uname -s)" in Darwin|*BSD) m=$(stat -f %m "$CACHE" 2>/dev/null) ;; *) m=$(stat -c %Y "$CACHE" 2>/dev/null) ;; esac',
+    '  case "$m" in \'\'|*[!0-9]*) return 1 ;; esac',
+    '  [ $(( $(date +%s) - m )) -lt "$TTL" ]',
+    '}',
     'resolve_hq() {',
     '  if [ -n "${ELANOUS_HQ_HOLDER:-}" ]; then printf \'%s\' "$ELANOUS_HQ_HOLDER"; return; fi',
+    '  if fresh_cache; then head -1 "$CACHE"; return; fi',
     '  local j h',
     '  j=$("$REAL" hq lease status --json 2>/dev/null | tr -d \'\\n\')',
     '  if printf \'%s\' "$j" | grep -q \'"ok": *true\'; then',
@@ -150,6 +164,7 @@ export function remoteHandWrapper(
     '  else',
     "    why='no lease holder (HQ moving)'",
     '  fi',
+    '  skip_cache=1',
     '  if [ "$(date +%s)" -ge "$deadline" ]; then',
     '    note "HQ not reached ($why · connect to host skipped) — nothing ran, nothing written on this host · HQ may be moving · run the same command again in a few minutes"',
     '    exit 255',
@@ -288,7 +303,7 @@ export function openRemoteHand(
   const dir = `${effectiveRemoteSeatsRoot}/${input.seat}`;
   if (/[\s'"$`\\]/.test(dir)) throw new Error(`remote hand: unsafe seat path ${dir}`);
   const remoteRoot = effectiveRemoteSeatsRoot.replace(/\/seats\/?$/, '');
-  // HAND-WORKSPACE: the hand folders come from the one kit (the host's CLI · older installs: the same layout by mkdir).
+  // HAND-WORKSPACE: the hand folders come from the one kit (the host's installed CLI).
   const ensureHand = remoteEnsureCommand(input.seat, remoteRoot, 'remote');
   const prep = deps.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', input.host,
     `mkdir -p '${dir}/.hq-bin' && ${ensureHand} && cat > '${dir}/.hq-bin/eln' && chmod +x '${dir}/.hq-bin/eln' && cp '${dir}/.hq-bin/eln' '${dir}/.hq-bin/elanous'`],

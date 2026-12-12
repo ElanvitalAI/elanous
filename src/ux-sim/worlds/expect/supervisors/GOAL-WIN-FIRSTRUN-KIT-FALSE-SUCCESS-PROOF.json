@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WIN-FIRSTRUN-KIT-FALSE-SUCCESS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12 WIN-FIRSTRUN-KIT-FALSE-SUCCESS",
+      "reason": "The Windows kit shows its last line and Fix on an incomplete run or failed exit. Only a completed run reaches the health step."
+    }
+  }
+}

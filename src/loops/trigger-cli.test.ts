@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { simCli } from '../ux-sim/in-process-cli.js';
+import { loopCronLogPath } from './loop-log.js';
 import { Command } from 'commander';
-import { registerTriggerCommands, triggerTickCommand } from './trigger-cli.js';
+import { registerTriggerCommands, triggerTickCommand, TRIGGER_DECLARATION_DRIFT_LOG } from './trigger-cli.js';
 import { openTriggerRegistry, registerTrigger, requestFire, triggerDeclDefaults, type TriggerDecl } from './trigger-registry.js';
 
 let dir: string;
@@ -171,4 +172,56 @@ test('register without --update: a changed declaration is skipped and named · n
   expect(crons()).toEqual([['new-one', '*/5 * * * *'], ['old-one', '*/10 * * * *']]);
   expect(await run(['--update', '--json'])).toEqual([]);
   expect(crons()).toEqual([['new-one', '*/5 * * * *'], ['old-one', '*/20 * * * *']]);
+});
+
+test('rail registration refreshes a trigger declared outside graphs/triggers', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { listTriggers } = await import('./trigger-registry.js');
+  const root = join(dir, 'pkg');
+  const stateRoot = join(dir, 'state');
+  const file = join(root, 'graphs', 'rocket', 'rocket.yaml');
+  const agents = join(root, 'graphs', 'loop-agents', 'sim-owner');
+  mkdirSync(join(root, 'graphs', 'triggers'), { recursive: true });
+  mkdirSync(join(root, 'graphs', 'rocket'), { recursive: true });
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, 'agent.yaml'), 'id: sim-owner\n');
+  const yaml = (lane: string) => [
+    'graph_id: rocket', "supervisors: [{ ref: 'loop:sim-owner@1', role: primary, scope: run }]",
+    'loop:', '  owner: OP', `  lane: ${lane}`, "  trigger: { cron: '*/5 * * * *' }",
+    '  goal: { kind: file-mtime, path: rocket.done }', '',
+  ].join('\n');
+  const register = async (...args: string[]) => {
+    const p = new Command().exitOverride();
+    registerTriggerCommands(p.command('loop'), { root, stateRoot, reconcileTabs: async () => {} });
+    await p.parseAsync(['loop', 'trigger', 'register', ...args], { from: 'user' });
+  };
+  writeFileSync(file, yaml('think'));
+  await register('graphs/rocket/rocket.yaml');
+  writeFileSync(file, yaml('reflex'));
+  await register('--update');
+  const db = openTriggerRegistry(stateRoot);
+  try {
+    const [updated] = listTriggers(db);
+    expect(updated).toMatchObject({ graphId: 'rocket', lane: 'reflex' });
+    const malformed = 'unclosed: [\n';
+    writeFileSync(file, malformed);
+    const priorExit = process.exitCode;
+    const priorError = console.error;
+    try {
+      console.error = () => {};
+      await register('--update');
+      expect(process.exitCode).toBe(1);
+    } finally {
+      console.error = priorError;
+      process.exitCode = priorExit ?? 0;
+    }
+    const audit = readFileSync(loopCronLogPath(TRIGGER_DECLARATION_DRIFT_LOG, stateRoot), 'utf8').trim().split('\n');
+    expect(audit.map(line => JSON.parse(line))).toEqual([expect.objectContaining({
+      graphId: 'rocket',
+      declaredSha: new Bun.CryptoHasher('sha256').update(malformed).digest('hex').slice(0, 16),
+      registrySha: updated.declSha,
+      why: expect.any(String),
+    })]);
+    expect(listTriggers(db)).toEqual([updated]);
+  } finally { db.close(); }
 });

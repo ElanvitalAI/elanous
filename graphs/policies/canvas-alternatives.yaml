@@ -1,0 +1,14 @@
+# CANVAS-ALTERNATIVES (0.4.12 P1 · 내부 문서 `WORKFLOW-CANVAS` §7 «대안 비교 2~3안» · §8-2 «대안 기본 2안»).
+# ONE reader: src/graph-v2/author/alternatives.ts.
+#
+# S: the chat author returns one draft; a person who wants to compare two shapes asks twice and loses the first.
+# C: storing every alternative fills the version store with drafts nobody chose.
+# Q: how many side by side, what is shown to compare, and what is kept?
+# A: `default_count` drafts (at most `max_count`) through the same author door and its five checks · each card shows
+#    node count · estimated cost · the five-check rows · only the picked one is applied (one ledger row «N안 중 k»).
+version: 1
+default_count: 2
+max_count: 3
+# Estimated cost = upper bounds from the draft itself (no price table): steps = Σ max_visits (a unit call counts its
+# budget.inner_steps) · brain calls = the same sum over the node types below (they spend a model call per visit).
+brain_types: [agent, judge, prompt, classify, decision]

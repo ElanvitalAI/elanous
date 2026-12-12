@@ -1,0 +1,47 @@
+# DESIGN-ONE-LINE-TO-LINK-SCENE — the public-gate demo weave (ELANOUS-DESIGN §4 · WEAVE-DYNAMIC-ELAN scenario ③ · WORKFLOW-CANVAS §27-3).
+# One line → the elanous-design organ drafts two alternatives → the cards go to the person → a person picks one (the CANVAS-ALTERNATIVES card shape) →
+# apply-to-code writes the picked tokens into the project CSS. The host then hands the applied project to the
+# app-publish-preview preset (plugins/app-publish-preview · build → preview link → approve → promote → notify).
+# The organ is a weave node (`kind: subgraph · call: organ:<id>@^1`) — no new node kind, runGraph only.
+# Provider failure: the organ leaves units → `needs-human` (a person node: retry the drafts or stop · no apply · no link).
+# The runner's v2 person node takes exactly y / default N, so the pick reads «A? (N = B)».
+apiVersion: elanous.dev/graph/v2
+graph: { id: design-one-line, version: 1.0.0, layer: flow, purpose: "한 줄 요청을 디자인 기관 시안 두 안으로 만들고 사람이 고른 안을 코드에 반영한다" }
+policy: { hitl: [pick, needs-human] }
+allow: { capabilities: [design, notify] }
+entry: drafts
+nodes:
+  - id: drafts
+    type: subgraph
+    call: organ:elanous-design@^1
+    max_visits: 2
+    budget: { inner_steps: 4 }
+  # The two drafts reach the person as comparison cards (CANVAS-ALTERNATIVES card shape) on the notify channel before the ask.
+  - { id: compare, type: capability, requires: design.compare-cards@1, with: { package: "$drafts.result.package" } }
+  - { id: show-cards, type: notify, requires: notify.channel@1, with: { kind: notify, text: "$compare.result.text" } }
+  - id: pick
+    type: hitl
+    with: { approval: "시안 두 안(A·B)을 비교 카드로 보았습니다. A안을 코드에 반영할까요? N 이면 B안을 반영합니다. (카드 = 바로 앞 알림)" }
+    hitl:
+      options:
+        - { key: y, exit: pick-a }
+        - { key: N, exit: pick-b, default: true }
+  - { id: apply-a, type: capability, requires: design.apply-to-code@1, with: { label: A, project: "$input.project", package: "$drafts.result.package" } }
+  - { id: apply-b, type: capability, requires: design.apply-to-code@1, with: { label: B, project: "$input.project", package: "$drafts.result.package" } }
+  - id: needs-human
+    type: hitl
+    with: { approval: "시안을 만들지 못했습니다. 다시 시도할까요?" }
+    hitl:
+      options:
+        - { key: y, exit: retry }
+        - { key: N, exit: stop, default: true }
+edges:
+  - { from: drafts, on: outcome, map: { done: compare, needs-human: needs-human, failed: needs-human } }
+  - { from: compare, on: outcome, map: { done: show-cards, failed: needs-human } }
+  - { from: show-cards, on: outcome, map: { ok: pick, done: pick, fail: failed, failed: failed } }
+  - { from: pick, on: outcome, map: { pick-a: apply-a, pick-b: apply-b } }
+  - { from: apply-a, on: outcome, map: { done: done, failed: failed } }
+  - { from: apply-b, on: outcome, map: { done: done, failed: failed } }
+  - { from: needs-human, on: outcome, map: { retry: drafts, stop: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit, design] }

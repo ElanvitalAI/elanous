@@ -1,0 +1,18 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: scoped-pipeline, version: 1.0.0, layer: flow, purpose: Six step pipeline for scoped regeneration }
+entry: intake
+nodes:
+  - { id: intake, type: store, requires: store.read@1, with: { op: list, collection: inbox } }
+  - { id: fetch, type: extract, requires: extract.item@1, map: { over: "$intake.result.items", as: item, max_parallel: 4 }, with: { url: "$item.url" } }
+  - { id: summarize, type: gate }
+  - { id: route, type: gate }
+  - { id: archive, type: store, requires: store.write@1, with: { op: upsert, collection: archive, key: "sample-run", owner: sim-member, ownerScoped: true, value: "$fetch.result" } }
+  - { id: notify, type: notify, requires: notify.channel@1, with: { text: done, kind: notify } }
+edges:
+  - { from: intake, to: fetch }
+  - { from: fetch, on: outcome, map: { ok: summarize, fail: failed } }
+  - { from: summarize, to: route }
+  - { from: route, on: outcome, map: { ok: archive } }
+  - { from: archive, to: notify }
+  - { from: notify, to: done }
+terminal: [done, failed]

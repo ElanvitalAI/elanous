@@ -1,6 +1,7 @@
 // LAND-TRAIN-BUNDLE (0.4.5 P0 · 대표 12-04 05:57) — pure core of the land train: policy, car risk (predicted pass probability),
 // car composition (the existing planTrain file-overlap planner ⊕ an adaptive size from Π p ≥ target), the red-train isolation
-// planner (eject the riskiest car first · halve after max_ejects) and the run KPIs. No IO — ports live in body.ts / live.ts.
+// planner (eject the riskiest car first · halve after max_ejects) and the run KPIs.
+import { readFileSync } from 'node:fs';
 // Policy = graphs/policies/land-train.yaml · graph = graphs/land/train.yaml.
 import { parseStaleEvictPolicy, type StaleEvictPolicy } from './stale-evict.js';
 import { parse } from 'yaml';
@@ -71,7 +72,7 @@ export interface LandTrainPolicy {
    *  in-lock recheck · its loop nodes' max_visits must exceed it — test-pinned). The caller-side switches arrive with B1/B2. */
   land?: { reguardMax: number };
   /** Queue intake (`eln land train serve`): trains in flight at once (disjoint files) · PRs read per pick · idle wait. */
-  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number; /** TRAIN-STALE-PR-EVICT: old PRs refused for the same cause N× leave the queue → BRD disposition · absent = off */ staleEvict?: StaleEvictPolicy };
+  intake: { workers: number; window: number; idleSec: number; greenReadmitCap?: number; /** GREEN-ORPHAN-LOOKBACK: hours an orphan sweep reads back */ greenOrphanLookbackH?: number; /** GREEN-ORPHAN-LOOKBACK: out-of-window receipts read per sweep */ greenOrphanPerSweep?: number; /** a held car waits this long before it is tried again (same head) */ holdBackoffSec: number; /** transport holds in a row before a human card */ cardAfterHolds: number; /** parked needs-merge cars in the smart-merge graph at once */ repairWorkers: number; /** ELAN-HSC-POOL: the repair edge's body — stem (pool plan first) · cold */ repairBody: 'stem' | 'cold'; /** TRAIN-SERVE-STALL-WATCHDOG: no tick progress this long with no train in flight = a stuck await → requeue ⊕ exit 75 · absent/0 = off */ stallSec?: number; /** TRAIN-STALE-PR-EVICT: old PRs refused for the same cause N× leave the queue → BRD disposition · absent = off */ staleEvict?: StaleEvictPolicy; /** TRAIN-CAR-LEFT-FREES-FILES: a car with its outcome frees its files before its run ends · false/absent = run-end release */ releaseLeftCars?: boolean; /** TRAIN-BOARD-REVIEW-GATE-FIRST: a car whose head still needs a clearing review (admission lane 'review') never boards — it parks until the review clears · false/absent = it boards and the review races the bundle check */ boardReviewClearedOnly?: boolean; /** TRAIN-SERVE-LOOP-STARVE: where the serve resolves queue PRs — child = `land train resolve` process (the event loop stays free) · absent = inline */ resolve?: { mode: 'child' | 'inline'; timeoutSec: number } };
   /** Car classes (adaptive train size): scene/test-only cars ride long trains without the isolation stage · hub cars ride alone. */
   classes: { scene: { maxCars: number; pattern: RegExp; skipIsolation: boolean; baseGreen: number; /** TRAIN-BATCH-COMPOSE: a scene-led train takes
    *  a normal car and becomes a normal train (normal cap · isolation on) instead of deferring it (`class`) · absent = false */ ridesWithNormal?: boolean };
@@ -169,6 +170,23 @@ function pretscHostFitOf(v: unknown): NonNullable<FreshnessPolicy['pretscHostFit
 export function parseLandTrainPolicy(source: string): LandTrainPolicy {
   const d = parse(source) as Record<string, any> | null;
   if (!d || d.schema !== 1) throw new Error('land-train policy: schema 1 required');
+  if (d.imports !== undefined) {
+    if (!Array.isArray(d.imports)) throw new Error('land-train policy: imports must be a list');
+    const directory = new URL('../../../graphs/policies/', import.meta.url);
+    for (const file of d.imports) {
+      if (typeof file !== 'string' || !/^land-train-[a-z0-9-]+\.yaml$/u.test(file)) {
+        throw new Error('land-train policy: invalid module filename');
+      }
+      const fragment: unknown = parse(readFileSync(new URL(file, directory), 'utf8'));
+      if (!fragment || typeof fragment !== 'object' || Array.isArray(fragment) || Object.keys(fragment).length === 0) {
+        throw new Error(`land-train policy: ${file} must contain a mapping`);
+      }
+      for (const [key, value] of Object.entries(fragment)) {
+        if (key in d) throw new Error(`land-train policy: duplicate key ${key} in ${file}`);
+        d[key] = value;
+      }
+    }
+  }
   const f = d.freshness;
   if (!f || typeof f !== 'object' || Array.isArray(f)) throw new Error('land-train policy: freshness block required');
   if (typeof f.pretsc_hosts !== 'string') throw new Error('land-train policy: freshness.pretsc_hosts must be a string');
@@ -206,6 +224,11 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       repairWorkers: d.intake?.repair_workers === undefined ? 2 : need(d.intake?.repair_workers, 'intake.repair_workers', 0),
       repairBody: repairBody(d.intake?.repair_body),
       ...(d.intake?.stall_sec === undefined || d.intake.stall_sec === 0 ? {} : { stallSec: need(d.intake.stall_sec, 'intake.stall_sec', 1) }),
+      ...(d.intake?.release_left_cars === true ? { releaseLeftCars: true } : {}),
+      ...(d.intake?.board_review_cleared_only === true ? { boardReviewClearedOnly: true } : {}),
+      ...(d.intake?.resolve === undefined ? {} : { resolve: {
+        mode: d.intake.resolve.mode === 'child' ? 'child' as const : d.intake.resolve.mode === 'inline' ? 'inline' as const : (() => { throw new Error('land-train policy: intake.resolve.mode must be child or inline'); })(),
+        timeoutSec: need(d.intake.resolve.timeout_sec, 'intake.resolve.timeout_sec', 1) } }),
       ...(d.intake?.stale_evict === undefined ? {} : { staleEvict: parseStaleEvictPolicy(d.intake.stale_evict) }) },
     check: { tscHosts: typeof d.check?.tsc_hosts === 'string' ? d.check.tsc_hosts : '', timeoutSec: need(d.check?.timeout_sec, 'check.timeout_sec', 1),
       shards: list(d.check?.shards, 'check.shards').map((k) => { if (!SHARD_KINDS.includes(k as ShardKind)) throw new Error(`land-train policy: check.shards: unknown shard ${k}`); return k as ShardKind; }),
@@ -238,7 +261,9 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
 interface TrainOwnDiff { readonly mergeBase: string; readonly changedLines: number }
 
 export type TrainBoardingEnvelope = { readonly fingerprint: string } & (
-  | { readonly lane: 'board' | 'review'; readonly receipt: string; readonly ownDiff: TrainOwnDiff; readonly reviewCleared: boolean }
+  | { readonly lane: 'board' | 'review'; readonly receipt: string; readonly ownDiff: TrainOwnDiff; readonly reviewCleared: boolean;
+      /** TRAIN-BOARD-REVIEW-GATE-FIRST: lane 'review' — the review admission's own why (reviewAdmission · land-review-hold.yaml). */
+      readonly reviewWhy?: string }
   | { readonly lane: 'receipt' | 'repair' | 'unreadable' | 'conflict' | 'held'; readonly receipt: string | null;
       readonly ownDiff: TrainOwnDiff | null; readonly why: string }
 );

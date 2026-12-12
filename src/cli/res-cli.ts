@@ -85,6 +85,28 @@ async function liveInflightFn(): Promise<() => Record<string, number>> {
 export function registerResCommands(program: Command): void {
   const res = program.command('res').description('RES 왕국 — 정책(단일 원본) · 수호자 순찰 · 그림자 비교 · 판단 캡슐');
 
+  res.command('backup').description('Offsite database backup receipts')
+    .command('status <database>').description('Show the latest verified backup and restore rehearsal')
+    .action(async (database: string) => {
+      if (database !== 'members') { console.error('unsupported backup database'); process.exitCode = 2; return; }
+      const { readFileSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      const { nexusRootDir } = await import('../nexus/paths.js');
+      const { APP_DB_BACKUP_SNAPSHOT_MS } = await import('../nexus/apps/app-db-backup.js');
+      let receipt: { state?: string; reason?: string; latestBackupAt?: string; rowsVerified?: number };
+      try { receipt = JSON.parse(readFileSync(join(nexusRootDir(), 'members', 'offsite-backup-status.json'), 'utf8')); }
+      catch { receipt = { state: 'unhealthy', reason: 'backup-not-yet-verified' }; }
+      const age = receipt.latestBackupAt ? Date.now() - Date.parse(receipt.latestBackupAt) : Infinity;
+      const fresh = receipt.state === 'healthy' && Number.isFinite(age) && age >= 0 && age <= APP_DB_BACKUP_SNAPSHOT_MS;
+      const result = { database, state: fresh ? 'healthy' : 'unhealthy',
+        reason: fresh ? receipt.reason : receipt.state === 'healthy' ? 'backup-stale' : receipt.reason,
+        ...(receipt.latestBackupAt ? { latestBackupAt: receipt.latestBackupAt } : {}),
+        ...(fresh ? { rowsVerified: receipt.rowsVerified } : {}),
+        nextAction: fresh ? 'continue-daily-backup' : 'check-remote-store-and-backup-key' };
+      await writeStdoutJson(JSON.stringify(result) + '\n');
+      if (!fresh) process.exitCode = 1;
+    });
+
   const policy = res.command('policy').description('RES 자원 정책');
   policy.command('show').description('유효 정책(코드 기본값 ⊕ 설정 res.policy) 출력')
     .option('--json', 'JSON 출력')
@@ -240,13 +262,21 @@ export function registerResCommands(program: Command): void {
     const { join: joinPath } = await import('node:path');
     return opts.root ?? resRoot(process.env.ELANOUS_SEAT_STATE ?? joinPath(homedir(), 'elanous-hq', 'seat-state'));
   };
-  lease.command('start <host>').description('request a lease (the graph activates it on its next tick)')
-    .requiredOption('--reason <text>', 'why (shown on the board and receipts)')
+  lease.command('start <host>').description('request a lease (the graph activates it on its next tick) · a vm lease id/RG: start it again (retry ⊕ tick)')
+    .option('--reason <text>', 'why (shown on the board and receipts · required for a burst host)')
     .option('--ttl <dur>', 'lease length: 4h · 90m', '4h').option('--budget <usd>', 'stop when spend reaches this (USD)')
     .option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP').option('--root <dir>', 'state root (tests)')
     .action(async (host: string, opts: { reason: string; ttl: string; budget?: string; requester: string; root?: string }) => {
+      const vl = await import('../res-graphs/vm-lease.js');
+      const root = await leaseRoot(opts);
+      if (vl.loadVmLeases(root).some((x) => vl.isVmLive(x) && (x.id === host || x.resourceGroup === host))) { // a vm lease: start = retry ⊕ tick
+        const l = vl.retryVm(root, host, new Date());
+        if (!l) { console.error(`no live vm lease ${host}`); process.exitCode = 2; return; }
+        console.log(`lease ${l.id} start · ${l.state}`); await vmTick(root); return;
+      }
       const { requestLease, burstPoolHosts } = await import('../res-graphs/burst.js');
       const pool = burstPoolHosts();
+      if (!opts.reason) { console.error('--reason is required for a burst host lease'); process.exitCode = 2; return; }
       if (!pool.includes(host)) throw new Error(`host must be a registry burst host (role burst · active): ${pool.join(' ') || 'none registered'}`);
       const l = requestLease(await leaseRoot(opts), { host, ttlMin: parseTtl(opts.ttl), budgetUsd: opts.budget === undefined ? null : Number(opts.budget),
         reason: opts.reason, requester: opts.requester }, new Date());
@@ -323,12 +353,77 @@ export function registerResCommands(program: Command): void {
     console.log(`lease ${out.lease.id} requested · service ${out.lease.name} · ~$${out.estMonthUsd}/month`);
     if (opts.apply !== false) await serviceTick(r, opts.json);
   };
-  lease.command('retry <idOrName>').description('a service lease that used its attempts gets them back (the cause was fixed outside) → one reconcile').option('--root <dir>')
-    .action(async (idOrName: string, opts: { root?: string }) => {
-      const sh = await import('../res-graphs/service-host.js'); const root = await leaseRoot(opts);
-      const l = sh.requestServiceRetry(root, idOrName, new Date());
-      if (!l) { console.error(`no failed service lease ${idOrName}`); process.exitCode = 2; return; }
-      console.log(`lease ${l.id} retry · resumes at ${l.step ?? 'start'}`);
+  // LEASE-PROVIDER-ADAPTER-AZURE (대표 12-10 22:1x): the door's vm shape — provider adapter ⊕ --os · one lease = one resource group.
+  const vmDeps = async (log: (l: string) => void) => {
+    const vl = await import('../res-graphs/vm-lease.js');
+    const { liveVmDeps } = await import('../res-graphs/vm-lease-tick.js');
+    return { vl, deps: liveVmDeps(log) };
+  };
+  const vmTick = async (root: string, json?: boolean) => {
+    const { vl, deps } = await vmDeps((l) => { if (!json) console.log(`  · ${l}`); });
+    const moved = vl.tickVmLeases(root, deps);
+    if (json) {
+      const ids = new Set((moved ?? []).map((m) => m.id));
+      await writeStdoutJson(`${JSON.stringify({ busy: moved === null, moved: moved ?? [], leases: vl.loadVmLeases(root).filter((x) => ids.has(x.id)) })}\n`);
+    } else if (moved === null) console.log('another vm tick is running — it will carry this request');
+    else {
+      for (const m of moved) console.log(`${m.id} ${m.from} → ${m.to}${m.error ? ` · ${m.error}` : ''}`);
+      for (const l of vl.loadVmLeases(root).filter((x) => moved.some((m) => m.id === x.id))) console.log(vl.vmLine(l));
+    }
+    if ((moved ?? []).some((m) => m.to === 'failed' || m.error)) process.exitCode = 1;
+  };
+  /** true = handled (vm path) · false = fall through to the capacity planner (no --provider, --os linux) */
+  const vmRequest = async (opts: { provider?: string; os?: string; size?: string; regular?: boolean; adminFrom?: string[]; ttl: string; budget?: string; reason: string;
+    requester: string; root?: string; json?: boolean; apply?: boolean; dryRun?: boolean; ram?: string }): Promise<boolean> => {
+    const vl = await import('../res-graphs/vm-lease.js');
+    const policy = vl.loadVmPolicy();
+    const os = (opts.os ?? 'linux') as import('../res-graphs/vm-lease.js').VmOs;
+    const refuse = async (code: string, message: string) => {
+      if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: false, code, message })}\n`); else console.error(`vm lease refused (${code}): ${message}`);
+      process.exitCode = code === 'needs-ceo' ? 3 : 2; return true;
+    };
+    if (!opts.provider) {
+      if (!policy.osValues.includes(os)) return refuse('invalid', `--os must be one of ${policy.osValues.join(' · ')}`);
+      if (os === 'linux') return false;
+      const alt = Object.entries(policy.providers).filter(([, p]) => p.adapter === 'azure-cli' && p.images[os]).map(([n]) => n);
+      return refuse('os-unsupported', `the capacity planner leases linux catalog hosts — --os ${os} needs --provider ${alt.join('|') || '(none configured)'}`);
+    }
+    const base = { provider: opts.provider, os, size: opts.size ?? null, regular: !!opts.regular, ttlMin: parseTtl(opts.ttl),
+      budgetUsd: opts.budget === undefined ? null : Number(opts.budget), reason: opts.reason, requester: opts.requester, adminFrom: opts.adminFrom ?? [] };
+    const pre = vl.planVm(policy, base);
+    // the capacity planner picks across every catalog host — it takes no provider filter, so a named provider is refused, not ignored
+    if (!pre.ok && pre.code === 'capacity') return refuse('capacity', `${pre.message} — drop --provider (the planner picks local/LAN → ready cloud → cheapest cloud) and give --ram`);
+    if (!pre.ok) return refuse(pre.code, pre.message);
+    if (opts.dryRun) {
+      const out = { ok: true, dryRun: true, provider: base.provider, os, size: pre.size, image: pre.image, ratePerHourUsd: pre.rate, estUsd: pre.estUsd, adminSources: pre.sources };
+      if (opts.json) await writeStdoutJson(`${JSON.stringify(out)}\n`); else console.log(`(dry run) ${base.provider} ${os} ${pre.size} ${pre.image} · $${pre.rate}/h · est $${pre.estUsd} · admin ← ${pre.sources.join(' ')}`);
+      return true;
+    }
+    const { deps } = await vmDeps(() => {});
+    const out = vl.requestVm(await leaseRoot(opts), policy, { ...base, subscription: deps.cloud.subscription(), egressIp: deps.cloud.egressIp() }, new Date());
+    if (!out.ok) return refuse(out.code, out.message);
+    if (!opts.json) console.log(`lease ${out.lease.id} requested · ${out.lease.provider} ${out.lease.os} ${out.lease.size} ${out.lease.priority} · RG ${out.lease.resourceGroup} · est $${out.estUsd}`);
+    if (opts.apply !== false) await vmTick(await leaseRoot(opts), opts.json);
+    else if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: true, lease: out.lease, estUsd: out.estUsd })}\n`);
+    return true;
+  };
+  lease.command('vm-tick').description('reconcile vm leases once (request → active · eviction → retry · expiry/stop → delete the group → 잔재 0) — the guardian trigger runs the same')
+    .option('--json').option('--root <dir>')
+    .action(async (opts: { json?: boolean; root?: string }) => { await vmTick(await leaseRoot(opts), opts.json); });
+  lease.command('retry <idOrName>').description('a vm lease (evicted/failed/stuck stop) or a service lease that used its attempts gets them back → one tick/reconcile')
+    .option('--no-apply', 'vm: mark only').option('--json').option('--root <dir>')
+    .action(async (id: string, opts: { apply?: boolean; json?: boolean; root?: string }) => {
+      const vl = await import('../res-graphs/vm-lease.js'); const root = await leaseRoot(opts);
+      const l = vl.retryVm(root, id, new Date());
+      if (l) {
+        if (!opts.json) console.log(`lease ${l.id} retry · ${l.state}`);
+        if (opts.apply !== false) await vmTick(root, opts.json);
+        return;
+      }
+      const sh = await import('../res-graphs/service-host.js');
+      const svc = sh.requestServiceRetry(root, id, new Date());
+      if (!svc) { console.error(`no live vm lease or failed service lease ${id}`); process.exitCode = 2; return; }
+      console.log(`lease ${svc.id} retry · resumes at ${svc.step ?? 'start'}`);
       await serviceTick(root);
     });
   lease.command('service-tick').description('reconcile service leases once (request → active · stop → 잔재 0) — the guardian graph runs the same').option('--json').option('--root <dir>')
@@ -341,9 +436,14 @@ export function registerResCommands(program: Command): void {
     .option('--count <n>', 'machines', '1').option('--budget <usd>', 'cloud spend this request may use without a CEO card')
     .requiredOption('--reason <text>', 'why').option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP')
     .option('--discover', 'refresh the host catalog (ssh/cloud map) first').option('--dry-run', 'decide only').option('--json').option('--root <dir>', 'state root (tests)')
+    .option('--provider <name>', 'vm: make a machine with this provider adapter (res-vm-providers.yaml: azure · aws · gcp)')
+    .option('--os <os>', 'linux (default) | windows11 | windows-server — a provider without that image refuses by name')
+    .option('--size <sku>', 'vm: a priced size from res-vm-providers.yaml (default: the provider default)').option('--regular', 'vm: pay-as-you-go instead of spot')
+    .option('--admin-from <cidr...>', 'vm: extra admin (RDP/ssh) source CIDRs (never wider than /8)')
     .action(async (opts: { ram?: string; cpu?: string; ttl: string; count: string; budget?: string; reason: string; requester: string; discover?: boolean; dryRun?: boolean; json?: boolean; root?: string;
-      kind?: string; name?: string; dns?: string; secret?: string[]; apply?: boolean }) => {
+      kind?: string; name?: string; dns?: string; secret?: string[]; apply?: boolean; provider?: string; os?: string; size?: string; regular?: boolean; adminFrom?: string[] }) => {
       if (opts.kind === 'service') { await serviceRequest(opts); return; }
+      if ((opts.provider || opts.os) && await vmRequest(opts)) return;
       if (opts.kind && opts.kind !== 'capacity') { console.error(`--kind must be capacity or service (got ${opts.kind})`); process.exitCode = 2; return; }
       if (!opts.ram) { console.error('--ram is required for a capacity lease (or --kind service)'); process.exitCode = 2; return; }
       const { parseSize } = await import('../res-graphs/capacity.js');
@@ -370,7 +470,8 @@ export function registerResCommands(program: Command): void {
     .action(async (opts: { json?: boolean; root?: string }) => {
       const sp = await import('../res-graphs/spend.js'); const b = await import('../res-graphs/burst.js');
       const root = await leaseRoot(opts); const sh = await import('../res-graphs/service-host.js');
-      const s = sp.monthSpend([...b.loadLeases(root), ...sh.serviceSpendRows(sh.loadServices(root))], new Date(), sp.readResBudget());
+      const vl = await import('../res-graphs/vm-lease.js');
+      const s = sp.monthSpend([...b.loadLeases(root), ...sh.serviceSpendRows(sh.loadServices(root)), ...vl.vmSpendRows(vl.loadVmLeases(root))], new Date(), sp.readResBudget());
       if (opts.json) { await writeStdoutJson(`${JSON.stringify(s)}\n`); return; }
       console.log(sp.spendLine(s));
     });
@@ -402,11 +503,25 @@ export function registerResCommands(program: Command): void {
       }
       for (const f of failed) console.log(`discover ✗ ${f.host}: ${f.why}`);
     });
-  lease.command('adopt <host>').description('adopt a host started by hand as an active lease (drained at --ends-at)')
-    .requiredOption('--started-at <iso>').requiredOption('--ends-at <iso>').requiredOption('--reason <text>')
+  lease.command('adopt <host>').description('adopt a host started by hand as an active lease (drained at --ends-at) · a machine outside the burst registry needs --provider --subscription --resource-group --os --size (the stop path deletes by them)')
+    .option('--started-at <iso>').option('--ends-at <iso>').option('--reason <text>')
+    .option('--provider <name>').option('--subscription <id>').option('--resource-group <name>').option('--os <os>').option('--size <sku>')
     .option('--budget <usd>').option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP').option('--root <dir>')
-    .action(async (host: string, opts: { startedAt: string; endsAt: string; reason: string; budget?: string; requester: string; root?: string }) => {
-      const { adoptLease } = await import('../res-graphs/burst.js');
+    .action(async (host: string, opts: { startedAt: string; endsAt: string; reason: string; budget?: string; requester: string; root?: string;
+      provider?: string; subscription?: string; resourceGroup?: string; os?: string; size?: string }) => {
+      const { adoptLease, burstPoolHosts } = await import('../res-graphs/burst.js');
+      if (opts.provider || !burstPoolHosts().includes(host)) {
+        const vl = await import('../res-graphs/vm-lease.js');
+        try {
+          const l = vl.adoptVm(await leaseRoot(opts), vl.loadVmPolicy(), { provider: opts.provider, subscription: opts.subscription, resourceGroup: opts.resourceGroup, vm: host,
+            os: opts.os, size: opts.size, startedAt: opts.startedAt, endsAt: opts.endsAt, reason: opts.reason, requester: opts.requester }, new Date());
+          console.log(`lease ${l.id} adopted · ${l.provider}/${l.resourceGroup} vm ${host} active until ${l.expiresAt} · the guardian tick stops it then (group delete → 잔재 0)`);
+        } catch (e) { console.error(String((e as Error).message)); process.exitCode = 2; }
+        return;
+      }
+      for (const [k, flag] of [['startedAt', '--started-at'], ['endsAt', '--ends-at'], ['reason', '--reason']] as const) {
+        if (!opts[k]) { console.error(`adopt refused: ${flag} is required`); process.exitCode = 2; return; }
+      }
       const l = adoptLease(await leaseRoot(opts), { host, startedAt: opts.startedAt, endsAt: opts.endsAt, reason: opts.reason, requester: opts.requester,
         budgetUsd: opts.budget === undefined ? null : Number(opts.budget) }, new Date());
       console.log(`lease ${l.id} adopted · ${l.host} active until ${l.endsAt} · rail permit issued by the graph`);
@@ -418,6 +533,9 @@ export function registerResCommands(program: Command): void {
       const root = await leaseRoot(opts);
       const svc = sh.requestServiceStop(root, hostOrId, new Date());
       if (svc) { console.log(`lease ${svc.id} stop requested · service ${svc.name} → tear down → verify 잔재 0`); if (opts.apply !== false) await serviceTick(root); return; }
+      const vl = await import('../res-graphs/vm-lease.js');
+      const vm = vl.requestVmStop(root, hostOrId, new Date());
+      if (vm) { console.log(`lease ${vm.id} stop requested · ${vm.provider}/${vm.resourceGroup} → delete the group → verify 잔재 0`); if (opts.apply !== false) await vmTick(root); return; }
       const { markRequesterDone } = await import('../res-graphs/burst.js');
       const l = markRequesterDone(root, hostOrId, new Date());
       console.log(`lease ${l.id} stop requested · res-burst-lease drains → stops → receipt`);
@@ -427,10 +545,13 @@ export function registerResCommands(program: Command): void {
       const { isLeaseLiveAt, loadLeases, loadReady, loadReservation, spentUsd } = await import('../res-graphs/burst.js');
       const r = await leaseRoot(opts); const now = new Date();
       const leases = loadLeases(r).filter(l => opts.all || isLeaseLiveAt(l, now));
-      if (opts.json) { const sh = await import('../res-graphs/service-host.js'); await writeStdoutJson(JSON.stringify({ leases, services: sh.loadServices(r).filter((x) => opts.all || sh.isServiceLive(x)), ready: loadReady(r), reservation: loadReservation(r) }, null, 2) + '\n'); return; }
+      const vl = await import('../res-graphs/vm-lease.js');
+      const vms = vl.loadVmLeases(r).filter((x) => opts.all || vl.isVmLive(x));
+      if (opts.json) { const sh = await import('../res-graphs/service-host.js'); await writeStdoutJson(JSON.stringify({ leases, services: sh.loadServices(r).filter((x) => opts.all || sh.isServiceLive(x)), vms, ready: loadReady(r), reservation: loadReservation(r) }, null, 2) + '\n'); return; }
       const svc = await import('../res-graphs/service-host.js');
       const liveSvc = svc.loadServices(r).filter((x) => opts.all || svc.isServiceLive(x));
-      if (!leases.length && !liveSvc.length) console.log('no live lease');
+      if (!leases.length && !liveSvc.length && !vms.length) console.log('no live lease');
+      for (const v of vms) console.log(vl.vmLine(v, now));
       for (const l of leases) {
         const spent = spentUsd(l, now);
         console.log(`${l.id} ${l.host} ${l.state} ttl ${l.ttlMin}m${l.endsAt ? ` → ${l.endsAt}` : ''}${spent !== null ? ` · $${spent.toFixed(2)}` : ''}${l.budgetUsd != null ? `/$${l.budgetUsd}` : ''} · ${l.requester} · ${l.reason}`);
@@ -450,7 +571,9 @@ export function registerResCommands(program: Command): void {
     .action(async (host: string, opts: { reason: string; requester: string; root?: string; json?: boolean }) => {
       const { onboardHost, elsHostsHumanLine } = await import('../res-graphs/onboard-door.js');
       const r = await leaseRoot(opts);
-      const result = onboardHost(r, host, { requester: opts.requester, reason: opts.reason });
+      const { onboardManagedSpot } = await import('../res-graphs/spot-workers.js');
+      const input = { requester: opts.requester, reason: opts.reason };
+      const result = await onboardManagedSpot(r, host, input) ?? onboardHost(r, host, input);
       if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
       else if (result.outcome === 'registered') {
         console.log(`onboard ${result.host} registered · ${result.detection.os}/${result.detection.cpus}c/${result.detection.ramGiB}G · ready.json ⊕ BOARD.md ⊕ pregate pool ⊕ onboard-ledger`);

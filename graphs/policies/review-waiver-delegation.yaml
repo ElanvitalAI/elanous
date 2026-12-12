@@ -146,7 +146,7 @@ card:
   void_on_head_change: true
   void_reason: 'head 바뀜 · 무효'
   # Signing surfaces that count as a crown signature (decidedBy.via of a human decision by the Telegram decision owner).
-  crown_via: [telegram]
+  crown_via: [telegram, cli+telegram]   # cli+telegram = CLI 개시 ⊕ 대표 텔레그램 확인 카드 YES (CROWN-DECISION-CLI-OOB-CONFIRM)
   # Reason chips (the reason is mandatory · «기타 (답장으로 입력)» is always offered: the typed reply becomes the reason).
   yes_reasons: ['과한 지적', '범위 밖 · FU 칸으로', '이미 시험 있음', '설계 선호 차이']
   no_reasons: ['실결함 맞음 · 고쳐라', '보안 우려']
@@ -196,6 +196,9 @@ run:
   # whole collect half before one admission was measured, so #42967 / #42981 were never judged and 대표 typed the waiver): the measure
   # window (budget_sec / 2) starts when measuring starts (listing is not measuring) · at least this many admissions every run.
   measure_min_per_run: 3
+  # Between hourly sweeps, leave older non-priority failures out of the measurement queue.
+  recent_fail_h: 24
+  sweep_every_min: 60
 
 # REVIEW-WAIVER-COLLECT-THROUGHPUT (P0 · 12-11 03:39 KST land audit: refusal #1 = review-hold 16 · the own tick measured 3/406 PRs a
 # run · collect 123–364 s · deferred 107 · it read the PR head from the open-PR snapshot · #45141 #45172 (p0 · [review-over-strict]
@@ -210,6 +213,6 @@ priority:
   over_strict: true
   # Comment reads spent per run finding those PRs (a read is reused until the PR's activity or newest FAIL changes).
   comment_reads_per_run: 20
-  # Priority PRs measured ⊕ judged ⊕ waived outside the budget deferral per run (one admission ~100 s on a loaded host 12-11 →
-  # 6 keeps a run under the 15-min recipe timeout).
-  max_per_run: 6
+  # Priority measurements have a separate window after listing and head refresh.
+  max_per_run: 20
+  measure_budget_sec: 500

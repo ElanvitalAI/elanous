@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MACHINE-ONBOARD-TERMINAL-KIT": {
+      "expect": "green",
+      "reason": "Registered machine capture and apply migrate allowed terminal files and packages, report conflicts, and preserve legacy behavior.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

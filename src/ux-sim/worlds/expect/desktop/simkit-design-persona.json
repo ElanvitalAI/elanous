@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SIMKIT-DESIGN-PERSONA": {
+      "expect": "green",
+      "reason": "The real Design board action walks a saved wireframe, records persona blockers on the failing step, and clears them after repair. Refused actions preserve the board.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

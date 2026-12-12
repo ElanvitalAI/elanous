@@ -10,13 +10,12 @@
 // rewrite. A wf DAG workflow (`name` · `depends_on`) is neither and keeps the existing editor path.
 // Pure: no React, no window (static export) — the shared `yaml` package only.
 
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { parse as parseYaml } from 'yaml';
+import { GRAPH_LAYOUT_API_VERSION, parseGraphLayoutYaml, stringifyGraphLayoutYaml, type GraphLayoutFile, type GraphLayoutNode } from '../../../../../src/graph-v2/layout-file';
 import { layoutGraph, type GraphLayout, type GraphNode } from './workflow-graph-layout';
 
 export const GRAPH_V2_API_VERSION = 'elanous.dev/graph/v2';
-export const GRAPH_LAYOUT_API_VERSION = 'elanous.dev/graph-layout/v1';
-/** The same sidecar written by the graphs API before it carried an apiVersion (CANVAS-LAYOUT-FILE #45225) — read, never written. */
-const GRAPH_LAYOUT_SCHEMA_ALIAS = 'graph-layout/v1';
+export { GRAPH_LAYOUT_API_VERSION };
 
 export type WorkflowGraphForm = 'v2' | 'v1' | 'workflow';
 
@@ -28,8 +27,8 @@ export interface V2CanvasNode { id: string; label: string; type: string }
 export interface V2CanvasEdge { source: string; target: string; outcome: string }
 export interface V2LayoutFile {
   graph: string;
-  nodes: Record<string, { x: number; y: number }>;
-  /** Sidecar keys this model does not edit, written back as loaded. */
+  nodes: Record<string, GraphLayoutNode>;
+  /** Sidecar keys this model does not edit (groups · notes · viewport), written back as loaded. */
   extra: Record<string, unknown>;
 }
 export interface V2CanvasModel {
@@ -99,32 +98,29 @@ export function v2EntryRail(doc: unknown, registry: readonly TriggerRegistryRowL
   return rows;
 }
 
-/** Read a layout sidecar. Empty / absent = no stored positions. Throws on a document that is not a graph layout. */
+/** Read a layout sidecar through the one graph-layout/v1 reader (src/graph-v2/layout-file.ts). Empty / absent = no stored
+ *  positions. Throws on a document that is not a graph layout. groups · notes · viewport ride along in `extra`. */
 export function parseV2Layout(text: string | null | undefined, graphId: string): V2LayoutFile {
   if (!text || !text.trim()) return { graph: graphId, nodes: {}, extra: {} };
-  const root = record(parseYaml(text));
-  if (!root || (root.apiVersion !== GRAPH_LAYOUT_API_VERSION && root.schema !== GRAPH_LAYOUT_SCHEMA_ALIAS)) {
-    throw new Error('레이아웃 파일이 graph-layout/v1 이 아닙니다');
-  }
-  const nodes: Record<string, { x: number; y: number }> = {};
-  for (const [id, value] of Object.entries(record(root.nodes) ?? {})) {
-    const position = record(value);
-    if (!position || typeof position.x !== 'number' || !Number.isFinite(position.x)
-      || typeof position.y !== 'number' || !Number.isFinite(position.y)) {
-      throw new Error(`레이아웃 좌표가 잘못됐습니다: ${id}`);
-    }
-    nodes[id] = { x: position.x, y: position.y };
-  }
-  const extra: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(root)) if (!['apiVersion', 'schema', 'graph', 'nodes'].includes(key)) extra[key] = value;
-  return { graph: typeof root.graph === 'string' && root.graph ? root.graph : graphId, nodes, extra };
+  let parsed: GraphLayoutFile;
+  try { parsed = parseGraphLayoutYaml(text); }
+  catch (error) { throw new Error(`레이아웃 파일이 graph-layout/v1 이 아닙니다 — ${error instanceof Error ? error.message : String(error)}`); }
+  const extra: Record<string, unknown> = {
+    ...(parsed.groups ? { groups: parsed.groups } : {}),
+    ...(parsed.notes ? { notes: parsed.notes } : {}),
+    ...(parsed.viewport ? { viewport: parsed.viewport } : {}),
+  };
+  return { graph: parsed.graph ?? graphId, nodes: { ...parsed.nodes }, extra };
 }
 
-/** Write the sidecar in the WORKFLOW-CANVAS §5 shape (apiVersion first · node ids in graph order). */
+/** Write the sidecar through the same module (apiVersion first · node ids in graph order). */
 export function stringifyV2Layout(layout: V2LayoutFile, order: readonly string[] = []): string {
-  const ids = [...order.filter((id) => id in layout.nodes), ...Object.keys(layout.nodes).filter((id) => !order.includes(id))];
-  const nodes = Object.fromEntries(ids.map((id) => [id, { x: layout.nodes[id]!.x, y: layout.nodes[id]!.y }]));
-  return stringifyYaml({ apiVersion: GRAPH_LAYOUT_API_VERSION, graph: layout.graph, nodes, ...layout.extra });
+  return stringifyGraphLayoutYaml({
+    apiVersion: GRAPH_LAYOUT_API_VERSION,
+    graph: layout.graph,
+    nodes: layout.nodes,
+    ...(layout.extra as Pick<GraphLayoutFile, 'groups' | 'notes' | 'viewport'>),
+  }, order);
 }
 
 /** Open a graph text for the /workflows editor: v2 → canvas model · v1 → the same picture, read-only, with the convert hint.
@@ -177,11 +173,23 @@ export function openWorkflowGraph(
   };
 }
 
+/** A v2 node type → the card colour family the editor already has (badge text stays the real type). Unknown = grey. */
+const V2_TYPE_VARIANT: Readonly<Record<string, GraphNode['variant']>> = {
+  prompt: 'prompt', agent: 'prompt', judge: 'prompt', llm: 'prompt',
+  classify: 'classify', extract: 'extract', decision: 'switch', gate: 'if',
+  hitl: 'approval', human: 'approval', approval: 'approval',
+  code: 'bash', bash: 'bash', tool: 'http', capability: 'http', http: 'http',
+  skill: 'skill', subgraph: 'iteration', map: 'iteration', template: 'template', memory: 'set',
+};
+export function v2Variant(type: string): GraphNode['variant'] {
+  return V2_TYPE_VARIANT[type] ?? 'unknown';
+}
+
 /** What the existing editor draws: auto-placement (same dagre helper as the wf DAG) overlaid by the sidecar's positions. */
 export function v2GraphLayout(model: V2CanvasModel): GraphLayout {
   const graphNodes: GraphNode[] = model.nodes.map((node) => ({
     id: node.id,
-    variant: 'unknown',
+    variant: v2Variant(node.type),
     badge: node.type || 'node',
     label: node.label,
     preview: node.id === model.entry ? 'entry' : '',
@@ -211,7 +219,7 @@ export function v2GraphLayout(model: V2CanvasModel): GraphLayout {
 /** Move one node: only the layout changes. A read-only (v1) model, an unknown id or a non-finite position leaves the model as it was. */
 export function moveV2Node(model: V2CanvasModel, id: string, position: { x: number; y: number }): V2CanvasModel {
   if (model.readOnly || !model.nodes.some((node) => node.id === id) || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return model;
-  return { ...model, layout: { ...model.layout, nodes: { ...model.layout.nodes, [id]: { x: position.x, y: position.y } } } };
+  return { ...model, layout: { ...model.layout, nodes: { ...model.layout.nodes, [id]: { ...model.layout.nodes[id], x: position.x, y: position.y } } } };
 }
 
 /** ReactFlow node changes → the next model. Every position change moves the node (it follows the pointer while dragging);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-BOARD-REVIEW-GATE-FIRST": {
+      "expect": "green",
+      "reason": "The real serve loop with the shipped policy parks a car without a clearing review before boarding (0 bundle checks) and lands a cleared car; policy off replays the 12-12 waste.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

@@ -1,11 +1,22 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import { ResourceLedger } from '../control-plane/ledger.js';
 import { reconcileCloudBurstAuto, type CloudBurstAutoInput } from './cloud-burst-auto.js';
 
 const FIXED_NOW = Date.parse('2026-11-10T00:00:00.000Z'); // Source: deterministic lifecycle fixture.
+
+function registerBurstWorker(root: string, host = 'aws2') {
+  const ledgerPath = join(root, 'world.jsonl');
+  recordWorldEvents([{
+    event: 'world-actor', at: new Date(FIXED_NOW).toISOString(), by: 'sim-guardian',
+    actor: { id: `vm:${host}`, kind: 'vm', mode: 'owner', registered: true, host,
+      meta: { roles: ['burst'], health: 'healthy', paid: true, paidApproved: true } },
+  }], ledgerPath);
+  return { ledgerPath, policyFile: join(root, 'facts.json') };
+}
 
 test('cloud burst persists its plan across uncertain start and status failures, then drains before re-admitting', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-burst-lifecycle-'));
@@ -25,6 +36,7 @@ test('cloud burst persists its plan across uncertain start and status failures, 
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() { if (startFailure) { vmState = 'running'; throw startFailure; } vmState = 'running'; },
         async stop() { vmState = 'stopped'; },
@@ -72,16 +84,20 @@ test('cloud burst persists its plan across uncertain start and status failures, 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('automatic burst rejects cloud aliases outside the worker allowlist', async () => {
+test('automatic burst rejects cloud aliases without an approved burst role in the world ledger', async () => {
   const input = {
     requestId: 'forbidden-burst', owner: 'NT-3', host: 'aws1', purpose: 'execution', now: FIXED_NOW,
     queueDepth: 4, blockedCount: 1, threshold: 2, imageDigest: `sha256:${'b'.repeat(64)}`, // Source: 내부 문서 `CONDUCTOR` §6c.
     hourlyCostKrw: 10_000, ttlHours: 2,
   } as unknown as CloudBurstAutoInput;
-  await expect(reconcileCloudBurstAuto(input, {
-    cloudVm: { async start() {}, async stop() {}, async status(host) { return { host, state: 'stopped' }; } },
-    async join() {}, isWarm: async () => false, activeLeases: async () => 0, async admit() {}, async withdraw() {},
-  })).rejects.toThrow('cloud burst host alias is not approved: aws1');
+  const root = mkdtempSync(join(tmpdir(), 'cloud-burst-unregistered-'));
+  try {
+    await expect(reconcileCloudBurstAuto(input, {
+      ledger: new ResourceLedger(root), worldFacts: registerBurstWorker(root),
+      cloudVm: { async start() {}, async stop() {}, async status(host) { return { host, state: 'stopped' }; } },
+      async join() {}, isWarm: async () => false, activeLeases: async () => 0, async admit() {}, async withdraw() {},
+    })).rejects.toThrow('cloud burst host alias is not approved: aws1');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('concurrent reconciles for one request reserve and start only one VM lifecycle', async () => {
@@ -97,6 +113,7 @@ test('concurrent reconciles for one request reserve and start only one VM lifecy
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() { starts++; await Promise.resolve(); },
         async stop() {},
@@ -135,6 +152,7 @@ test('an admitted VM restart withdraws stale capacity and requires a fresh join 
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() { starts++; vmState = 'running'; },
         async stop() { vmState = 'stopped'; },
@@ -184,6 +202,7 @@ test('an admitted VM that loses warm status is withdrawn before it can be admitt
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() {}, async stop() {},
         async status(host: 'aws2') { return { host, state: 'running' } as const; },
@@ -214,6 +233,7 @@ test('different requests cannot reserve the same cloud worker while its owner is
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() { starts++; }, async stop() {},
         async status(host: 'aws2') { return { host, state: 'running' } as const; },
@@ -240,9 +260,10 @@ test('a persisted request cannot be reconciled against a different host', async 
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() {}, async stop() {},
-        async status(host: 'aws2' | 'gcp2') { return { host, state: 'running' } as const; },
+        async status(host: string) { return { host, state: 'running' } as const; },
       },
       async join() {}, isWarm: async () => false, activeLeases: async () => 0,
       async admit() {}, async withdraw() {},
@@ -265,6 +286,7 @@ test('UUID request IDs can still resume and drain their persisted lifecycle', as
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() {}, async stop() { stopped = true; },
         async status(host: 'aws2') { return { host, state: 'running' } as const; },
@@ -291,6 +313,7 @@ test('a restart is recorded before start can time out after the provider accepte
     };
     const dependencies = {
       ledger,
+      worldFacts: registerBurstWorker(root),
       cloudVm: {
         async start() { state = 'running'; if (failRestart) throw new Error('accepted then timed out'); },
         async stop() {}, async status(host: 'aws2') { return { host, state } as const; },
@@ -308,5 +331,40 @@ test('a restart is recorded before start can time out after the provider accepte
       .toMatchObject({ state: 'warming' });
     expect(ledger.list({ kind: 'universe' }).find(item => item.id === 'fleet-cloud-burst:restart-timeout')?.attrs)
       .not.toHaveProperty('joinedAt');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('removing a registered worker drains its existing burst without restarting or admitting it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cloud-burst-removed-'));
+  try {
+    const ledger = new ResourceLedger(root);
+    const host = 'aws-sim-worker';
+    const worldFacts = registerBurstWorker(root, host);
+    const calls: string[] = [];
+    let leases = 1;
+    const dependencies = {
+      ledger, worldFacts,
+      cloudVm: {
+        async start() { calls.push('start'); },
+        async stop() { calls.push('stop'); },
+        async status(host: string) { return { host, state: 'running' } as const; },
+      },
+      async join() { calls.push('join'); },
+      isWarm: async () => true,
+      activeLeases: async () => leases,
+      async admit() { calls.push('admit'); },
+      async withdraw() { calls.push('withdraw'); },
+    };
+    const input: CloudBurstAutoInput = {
+      requestId: 'removed-worker', owner: 'NT-3', host, purpose: 'execution', now: FIXED_NOW,
+      queueDepth: 4, blockedCount: 1, threshold: 2, imageDigest: `sha256:${'a'.repeat(64)}`,
+      hourlyCostKrw: 10_000, ttlHours: 2,
+    };
+    expect((await reconcileCloudBurstAuto(input, dependencies)).state).toBe('warming');
+    writeFileSync(worldFacts.ledgerPath, '');
+    expect((await reconcileCloudBurstAuto({ ...input, now: FIXED_NOW + 1 }, dependencies)).state).toBe('draining');
+    leases = 0;
+    expect((await reconcileCloudBurstAuto({ ...input, now: FIXED_NOW + 2 }, dependencies)).state).toBe('stopped');
+    expect(calls).toEqual(['start', 'withdraw', 'withdraw', 'stop']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

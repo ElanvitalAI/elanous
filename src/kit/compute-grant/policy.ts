@@ -1,5 +1,6 @@
 // kit/compute-grant — policy (graphs/policies/compute-grant.yaml) · codes · seat tokens. 🔗 내부 문서 `COMPUTE-GRANT`
 import { parseFilesPolicy, type GrantFilesPolicy } from './files.js';
+import { loadProviderAdapter, type ProviderAdapterSpec } from './providers.js';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -68,6 +69,7 @@ export interface GrantPolicy {
   defaults: { runsPerSeatPerHour: number; concurrentPerSeat: number };
   jobs: Record<string, GrantJobSpec>;
   llmKeys: Record<string, LlmKeyProviderSpec>;
+  providerAdapters?: Record<string, ProviderAdapterSpec>;
   /** shown next to dollars: ₩ per $ and the zone a `YYYY-MM-DD` expiry ends in (23:59:59 local) */
   display: { krwPerUsd: number; expiryUtcOffsetMinutes: number };
   /** result files kept on the relay past the provider's signed link (files.ts · GRANT-MESHY-GLB-KEEP) */
@@ -122,6 +124,7 @@ export function parseGrantPolicy(raw: unknown): GrantPolicy {
     defaults: { runsPerSeatPerHour: num(defaults.runs_per_seat_per_hour, 20, 1), concurrentPerSeat: num(defaults.concurrent_per_seat, 1, 1) },
     jobs,
     llmKeys: parseLlmKeys(r.llm_keys),
+    providerAdapters: Object.fromEntries(Object.entries((r.provider_adapters ?? {}) as Record<string, unknown>).map(([id, adapter]) => [id, loadProviderAdapter(adapter)])),
     display: {
       krwPerUsd: num((r.display ?? {}).krw_per_usd, 1400, 1),
       expiryUtcOffsetMinutes: Math.max(-720, Math.min(840, Math.round(num((r.display ?? {}).expiry_utc_offset_minutes, 540, -720)))),

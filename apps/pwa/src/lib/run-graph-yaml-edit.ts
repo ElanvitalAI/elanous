@@ -332,7 +332,7 @@ export function writeRunGraphYaml(doc: Document): string {
       }
       if (!value.range) {
         newPairs++;
-        const range = (node as Ranged).range;
+        const range: Ranged['range'] = (node as Ranged).range;
         const firstKey = node.items.find((entry) => (entry.key as Ranged).range)?.key as Ranged | undefined;
         if (!range || !firstKey?.range) {
           structuralReason = 'missing-map-range';

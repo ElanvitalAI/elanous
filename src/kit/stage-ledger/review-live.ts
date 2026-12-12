@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { stageLedgerPath } from './index.js';
 import {
   fileReviewLedgerStore, loadReviewStagePolicy, projectReviewLedger, readGuardianReviewActivity, readLandReview,
-  readReviewQueueSummary, REVIEW_STAGE, type GuardianReviewActivity, type ReviewIo, type ReviewQueueSummary,
+  readReviewQueueSummary, reviewSubject, REVIEW_STAGE, type GuardianReviewActivity, type ReviewIo, type ReviewQueueSummary,
   type ReviewSlotPort, type ReviewStagePolicy,
 } from './review.js';
 
@@ -51,9 +51,17 @@ export function readLandReviewLive(
   stateRoot: string,
   pr: number,
   head: string,
+  postLand = false,
 ): { readonly verdict: string; readonly securityFindings: readonly string[]; readonly mustFix?: readonly string[] } | null {
   const proj = landProjectionLive(stateRoot);
-  return proj ? readLandReview(proj, pr, head) : null;
+  if (!proj) return null;
+  const review = readLandReview(proj, pr, head);
+  // Admission may waive an ordinary legacy FAIL. Readback still owes its open functional findings.
+  const entry = proj.entries.get(reviewSubject(pr, head));
+  if (postLand && review && entry && !entry.findings && !entry.securityFindings.length && entry.must.length) {
+    return { ...review, mustFix: entry.must };
+  }
+  return review;
 }
 
 /** Guardian stage-slots live read from `<stateRoot>/stage-ledger/review.jsonl` (null when no ledger exists yet). */

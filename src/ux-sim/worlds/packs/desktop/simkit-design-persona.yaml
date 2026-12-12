@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SIMKIT-DESIGN-PERSONA
+    module: src/ux-sim/sim-world/desktop/simkit-design-persona.ts

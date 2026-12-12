@@ -51,7 +51,7 @@ function setup(replies: Array<{ status: number; body: unknown }>, wizardMode = f
     if (String(url).endsWith('/v1/graphs/wizard')) {
       calls.push(JSON.parse(String(init?.body ?? '{}')));
       const reply = replies.shift()!;
-      return new Response(JSON.stringify(reply.body), { status: reply.status });
+      return new Response(JSON.stringify(await reply.body), { status: reply.status });
     }
     if (String(url).endsWith('/yaml') && init?.method === 'PUT') {
       saves.push(JSON.parse(String(init.body ?? '{}')));
@@ -249,6 +249,115 @@ describe('GRAPH-WIZARD chat ↔ real canvas', () => {
     await act(async () => { save().props.onClick(); await Bun.sleep(20); });
     expect(saves).toHaveLength(2);
     expect(saves.at(-1)!.steps).toEqual(steps);
+    act(() => root.unmount());
+  });
+
+  test('a delayed scoped reply preserves an outside node dragged while waiting and undo preserves it too', async () => {
+    let finish!: (value: unknown) => void;
+    const delayed = new Promise<unknown>(resolve => { finish = resolve; });
+    const { root, seen } = setup([
+      { status: 200, body: { ok: true, yaml: T1, issues: [] } },
+      { status: 200, body: delayed },
+    ]);
+    await say(root.root, 'create');
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodeClick({}, { id: 'fetch', type: 'canvas' }); });
+    const yaml = seen.context!.yaml;
+    const chat = root.root.findByProps({ 'data-testid': 'graph-wizard-chat' });
+    await act(async () => { chat.findByProps({ 'aria-label': '만들고 싶은 일' }).props.onChange({ target: { value: 'edit fetch' } }); });
+    await act(async () => { chat.findByType('form').props.onSubmit({ preventDefault() {} }); await Bun.sleep(5); });
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodesChange([{ type: 'position', id: 'send', position: { x: 713, y: 519 }, dragging: true }]); });
+    expect(seen.context!.yaml).toBe(yaml);
+    expect(seen.context!.graph.nodes.find(node => node.id === 'send')).toMatchObject({ x: 713, y: 519 });
+    await act(async () => { finish({ ok: true, yaml: yaml.replace('cmd:fetch', 'cmd:updated'), issues: [] }); await Bun.sleep(30); });
+    expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:updated');
+    expect(seen.context!.graph.nodes.find(node => node.id === 'send')).toMatchObject({ x: 713, y: 519 });
+    await act(async () => { buttons(root.root, '되돌리기')[1]!.props.onClick(); await Bun.sleep(20); });
+    expect(seen.context!.graph.nodes.find(node => node.id === 'send')).toMatchObject({ x: 713, y: 519 });
+    act(() => root.unmount());
+  });
+
+  test('a scoped reply that changes an outside step is refused with the count; in-scope and omitted steps apply and save', async () => {
+    const steps = { fetch: { label: 'Fetch', step: 'web-search', arg: 'original' }, send: { label: 'Send', step: 'web-search', arg: 'outside' } };
+    const outside = { ok: true, yaml: T1, issues: [], steps: { fetch: { ...steps.fetch, arg: 'updated' }, send: { ...steps.send, arg: 'modified' } } };
+    const changed = { ok: true, yaml: T1, issues: [], steps: { fetch: { ...steps.fetch, arg: 'updated' }, send: steps.send } };
+    const omitted = { ok: true, yaml: T1, issues: [] };
+    const { root, saves, seen } = setup([
+      { status: 200, body: { ok: true, yaml: T1, issues: [], steps } },
+      { status: 200, body: outside },
+      { status: 200, body: changed },
+      { status: 200, body: omitted },
+    ]);
+    await say(root.root, 'initial');
+    outside.yaml = seen.context!.yaml;
+    changed.yaml = seen.context!.yaml;
+    omitted.yaml = seen.context!.yaml;
+    const canvas = root.root.findByType(GraphCanvasEditor);
+    await act(async () => { canvas.findAll((item) => typeof item.props.onNodeClick === 'function')[0]!.props.onNodeClick({}, { id: 'fetch' }); });
+    await say(root.root, 'scoped change touching send');
+    expect(text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }))).toContain('범위 밖 변경 1건: 적용 거부');
+    const save = () => root.root.findAllByType('button').find((button) => text(button) === '저장')!;
+    await act(async () => { save().props.onClick(); await Bun.sleep(20); });
+    expect(saves.at(-1)!.steps).toEqual(steps);
+    await say(root.root, 'scoped change');
+    await act(async () => { save().props.onClick(); await Bun.sleep(20); });
+    expect(saves.at(-1)!.steps).toEqual({ fetch: { ...steps.fetch, arg: 'updated' }, send: steps.send });
+    await say(root.root, 'scoped without steps');
+    await act(async () => { save().props.onClick(); await Bun.sleep(20); });
+    expect(saves.at(-1)!.steps).toEqual({ fetch: { ...steps.fetch, arg: 'updated' }, send: steps.send });
+    act(() => root.unmount());
+  });
+
+  test('while a scoped remake waits for its restore, another request cannot start (one request, its reply wins)', async () => {
+    const scopedReply = { ok: true, yaml: T1, issues: [] };
+    const remadeReply = { ok: true, yaml: T1, issues: [] };
+    const intruderReply = { ok: true, yaml: T1, issues: [] };
+    const { root, seen, calls } = setup([
+      { status: 200, body: { ok: true, yaml: T1, issues: [] } },
+      { status: 200, body: scopedReply },
+      { status: 200, body: remadeReply },
+      { status: 200, body: intruderReply },
+    ]);
+    await say(root.root, 'create');
+    scopedReply.yaml = seen.context!.yaml.replace('cmd:fetch', 'cmd:scoped');
+    remadeReply.yaml = seen.context!.yaml.replace('cmd:fetch', 'cmd:remade');
+    intruderReply.yaml = seen.context!.yaml.replace('cmd:send', 'cmd:intruder');
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodeClick({}, { id: 'fetch', type: 'canvas' }); });
+    await say(root.root, 'edit fetch');
+    const before = calls.length;
+    const chat = root.root.findByProps({ 'data-testid': 'graph-wizard-chat' });
+    await act(async () => {
+      buttons(root.root, '다시 만들기').at(-1)!.props.onClick();
+      chat.findByProps({ 'aria-label': '만들고 싶은 일' }).props.onChange({ target: { value: 'intrude' } });
+      chat.findByType('form').props.onSubmit({ preventDefault() {} });
+      await Bun.sleep(20);
+    });
+    for (let i = 0; i < 50 && seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe !== 'cmd:remade'; i++) await act(async () => { await Bun.sleep(20); });
+    expect(calls.length - before).toBe(1);
+    expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:remade');
+    expect(seen.context!.graph.nodes.find(node => node.id === 'send')!.recipe).toBe('cmd:send');
+    act(() => root.unmount());
+  });
+
+  test('remaking an applied scoped turn restores first and applies again (no stale-canvas refusal)', async () => {
+    const scopedReply = { ok: true, yaml: T1, issues: [] };
+    const remadeReply = { ok: true, yaml: T1, issues: [] };
+    const { root, seen } = setup([
+      { status: 200, body: { ok: true, yaml: T1, issues: [] } },
+      { status: 200, body: scopedReply },
+      { status: 200, body: remadeReply },
+    ]);
+    await say(root.root, 'create');
+    scopedReply.yaml = seen.context!.yaml.replace('cmd:fetch', 'cmd:scoped');
+    remadeReply.yaml = seen.context!.yaml.replace('cmd:fetch', 'cmd:remade');
+    await act(async () => { root.root.findByType(ReactFlow).props.onNodeClick({}, { id: 'fetch', type: 'canvas' }); });
+    await say(root.root, 'edit fetch');
+    expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:scoped');
+    await act(async () => { buttons(root.root, '다시 만들기').at(-1)!.props.onClick(); await Bun.sleep(20); });
+    for (let i = 0; i < 50 && seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe !== 'cmd:remade'; i++) await act(async () => { await Bun.sleep(20); });
+    const chatText = text(root.root.findByProps({ 'data-testid': 'graph-wizard-chat' }));
+    expect(chatText).not.toContain('캔버스가 바뀌어');
+    expect(chatText).not.toContain('적용 거부');
+    expect(seen.context!.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:remade');
     act(() => root.unmount());
   });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-PARK-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Separate rail CLI processes preserve each work owner and checkpoint, apply resume once, and hold an outside receipt."
+    }
+  }
+}

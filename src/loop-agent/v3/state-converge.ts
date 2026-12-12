@@ -33,6 +33,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { parse } from 'yaml';
+import { hostLayoutHomeDirs } from '../../worker/host-layout.js';
 import type { CheckObs } from './resource-check.js';
 
 // ── vocabulary ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -109,12 +110,14 @@ function parseSense(raw: unknown, at: string, errors: string[]): Sense | null {
   if (k.kind === 'run') { if (!argvOf(o.argv)?.length) errors.push(`${at}.run.argv (a list) is required`); if (o.count !== undefined) { try { new RegExp(s(o.count)); } catch { errors.push(`${at}.run.count is not a regex`); } } }
   if (k.kind === 'dirs') {   // HOST-DIR-POLICY-YAML — 허용 뿌리 밖 새 디렉터리(폴더·심볼릭 아닌 것만) 0
     if (!Array.isArray(o.allow) || !o.allow.length || !o.allow.every(x => typeof x === 'string' && s(x))) errors.push(`${at}.dirs.allow (a list of allowed top-level names) is required`);
+    if (o.allow_from !== undefined && o.allow_from !== 'host_layout') errors.push(`${at}.dirs.allow_from must be host_layout`);
+    if (o.allow_from === 'host_layout' && s(o.root) && s(o.root) !== '~') errors.push(`${at}.dirs.allow_from host_layout requires root ~`);
     if (typeof o.window_h !== 'number' || !(o.window_h > 0)) errors.push(`${at}.dirs.window_h (hours, > 0 — the «new dir» window) is required`);
   }
   const read = o.count !== undefined ? 'count' : o.read === 'ok' ? 'ok' : 'stdout';
   return { kind: k.kind, ...(s(o.file) ? { file: s(o.file) } : {}), ...(s(o.var) ? { var: s(o.var) } : {}), ...(s(o.key) ? { key: s(o.key) } : {}),
     ...(argvOf(o.argv) ? { argv: argvOf(o.argv)! } : {}), ...(o.count !== undefined ? { count: s(o.count) } : {}), ...(k.kind === 'run' ? { read } : {}),
-    ...(k.kind === 'dirs' ? { root: s(o.root) || '~', allow: (Array.isArray(o.allow) ? o.allow : []).map(x => s(x)).filter(Boolean), window_h: typeof o.window_h === 'number' ? o.window_h : 24 } : {}) };
+    ...(k.kind === 'dirs' ? { root: s(o.root) || '~', allow: [...new Set([...(Array.isArray(o.allow) ? o.allow : []).map(x => s(x)).filter(Boolean), ...(o.allow_from === 'host_layout' ? hostLayoutHomeDirs() : [])])], window_h: typeof o.window_h === 'number' ? o.window_h : 24 } : {}) };
 }
 function parseExpect(raw: unknown, at: string, errors: string[]): Expect | null {
   if (!isObj(raw)) { errors.push(`${at} (equals · absent · present · contains · at_least · equals_on) is required`); return null; }

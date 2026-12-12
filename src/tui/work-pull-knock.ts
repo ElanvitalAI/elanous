@@ -62,6 +62,12 @@ export interface WorkPullKnockDeps {
   /** 주기 스케줄러(주입형 — 시험 우주가 결정성을 준다). 기본 = 60 s setInterval. */
   readonly schedule?: (fire: () => void, intervalMs: number, phaseMs?: number) => () => void;
   readonly intervalMs?: number;
+  /** WORK-NEXT-NO-SIDE-LS-CHILD ② — after a «일감 0» the next pull waits intervalMs × 2^streak, at most this long (a claim
+   *  or wip-continue resets the streak · absent or ≤ intervalMs = every interval, the pre-backoff knock). Policy
+   *  `knock.empty_backoff_max_s` (graphs/policies/work-pull.yaml). */
+  readonly emptyBackoffMaxMs?: number;
+  /** Clock (시험 주입) — absent = Date.now. */
+  readonly now?: () => number;
   /** WORK-NEXT-GIT-SINGLE-FLIGHT — the seat id: its knocks start at a fixed per-seat phase inside the interval
    *  ({@link seatPhaseMs}) so N hands rebooted together (rail · update-all) do not poll in the same second. */
   readonly seat?: string;
@@ -94,12 +100,23 @@ export function wireWorkPullKnock(deps: WorkPullKnockDeps): () => void {
       log('turn-life:work-pull-knock', { skipped: 'person-turn-not-started' });
       return;
     }
+    const t = now();
+    if (emptyStreak > 0 && t - lastEmptyAt < emptyWaitMs(emptyStreak) - intervalMs / 2) {
+      log('turn-life:work-pull-knock', { skipped: 'empty-backoff', streak: emptyStreak });
+      return;
+    }
     const out = deps.pull();
     if (out === null) { log('turn-life:work-pull-knock', { skipped: 'busy' }); return; }
-    if ('claimed' in out) log('turn-life:work-pull-knock', out.wip ? { claimed: 'wip-continue', cell: out.claimed } : { claimed: out.claimed });
-    else log('turn-life:work-pull-knock', { noWork: out.noWork });
+    if ('claimed' in out) { emptyStreak = 0; log('turn-life:work-pull-knock', out.wip ? { claimed: 'wip-continue', cell: out.claimed } : { claimed: out.claimed }); }
+    else { emptyStreak += 1; lastEmptyAt = t; log('turn-life:work-pull-knock', { noWork: out.noWork }); }
   };
   const intervalMs = deps.intervalMs ?? 60_000;
+  const backoffMaxMs = Math.max(intervalMs, deps.emptyBackoffMaxMs ?? intervalMs);
+  const now = deps.now ?? Date.now;
+  let emptyStreak = 0;
+  let lastEmptyAt = 0;
+  // the wait after `streak` empty pulls: interval × 2^(streak−1)… capped — 1 empty = the next interval, 2 = 2×, 3 = 4× …
+  const emptyWaitMs = (streak: number): number => Math.min(backoffMaxMs, intervalMs * 2 ** Math.min(20, streak - 1));
   const stop = (deps.schedule ?? defaultSchedule)(fire, intervalMs, deps.seat ? seatPhaseMs(deps.seat, intervalMs) : 0);
   return () => { stop(); };
 }

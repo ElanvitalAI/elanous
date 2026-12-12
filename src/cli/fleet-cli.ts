@@ -5,6 +5,11 @@ import * as ui from '../ui.js';
 import { discoverCloudResources } from '../fleet/cloud-resource-discovery.js';
 import { writeStdoutJson } from './stdout-json.js';
 
+/** Keep one capsule transition on one physical output line while the batch is still running. */
+export function fleetBatchProgressLine(line: string): string {
+  return `  ${line.split(/\r?\n/, 1)[0]}`;
+}
+
 export function registerFleetCommands(program: Command): void {
   // ── fleet (멀티 인스턴스 통합 뷰 · §10 Control Plane/Fleet) ──
   const fleetCmd = program.command('fleet')
@@ -119,6 +124,7 @@ export function registerFleetCommands(program: Command): void {
     .option('--dry-run', 'Print the plan (slots · lanes · placement) without spawning')
     .option('--json', 'Print the plan and the envelopes as JSON')
     .action(async (opts: { goalsFile: string; kind: string; graph?: string; handBackend?: string; repo?: string; llmSlots?: string; brain?: string; decompose?: boolean; dryRun?: boolean; json?: boolean }) => {
+      const batchStartedAtMs = Date.now();
       const { readFileSync } = await import('node:fs');
       const { join, resolve } = await import('node:path');
       const entry = process.argv[1];
@@ -213,7 +219,9 @@ export function registerFleetCommands(program: Command): void {
       const eligibleRemoteHosts = contract.universe === 'prod' && opts.kind === 'child-harness' && Object.keys(byHost).length > 0
         ? (await import('../kit/resource-facts/index.js')).hostsByTag('role:hand')
         : undefined;
-      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
+      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost,
+        ...(opts.kind === 'child-harness' ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
+        params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
       let result;
       if (opts.dryRun) result = await batch.runFleetBatch({ ...common, dryRun: true, fleet: { spawn: async () => ({ ok: false, refused: 'dry run', selection: null }), collect: async () => ({ refused: 'dry run' }), stop: async () => ({ ok: false, refused: 'dry run' }) } });
@@ -281,6 +289,7 @@ export function registerFleetCommands(program: Command): void {
           }
           const [launched, handled] = await Promise.all([
             launchGoals.length > 0 || !split ? batch.runFleetBatch({ ...common, goals: launchGoals, fleet, remote, remoteFleet: placedInProd ? undefined : remoteFleet, owner: 'cli', signal: abort.signal,
+              onProgress: opts.json ? undefined : (line) => { console.log(fleetBatchProgressLine(line)); },
               ...(cellDoor ? { cellDoor } : {}), claimSeat: `fleet-batch@${hostname().split('.')[0]}#${process.pid}` }) : null,
             split ? split.done : null,
           ]);

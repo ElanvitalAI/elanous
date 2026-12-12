@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import type { UserConfig } from '../user-config/types.js';
 import type { CloudVmAdapter } from '../release-loop/cloud-vm-adapter.js';
-import { createCommandCloudVmAdapter } from '../release-loop/cloud-vm-adapter.js';
+import { createCommandCloudVmAdapter, isCloudVmHost } from '../release-loop/cloud-vm-adapter.js';
 import { shadowedCloudVm } from '../res-policy/auto-record.js';
 import { NODE_REGISTRY, type PodPoolMember, type PodPoolScheduler } from '../task-orchestrator/surfaces/pod-pool.js';
+import type { ReadOptions } from '../kit/resource-facts/facts.js';
 import { ResourceLedger } from '../control-plane/ledger.js';
 import { debug } from '../debug/log.js';
 import { reconcileCloudBurstAuto, type CloudBurstAutoInput, type CloudBurstVmHost } from './cloud-burst-auto.js';
@@ -29,8 +30,9 @@ export function cloudBurstRuntimeConfig(config: UserConfig): CloudBurstRuntimeCo
   const burst = (fleet as Record<string, unknown>).cloudBurst;
   if (!burst || typeof burst !== 'object' || Array.isArray(burst)) return undefined;
   const raw = burst as Record<string, unknown>;
+  const host = raw.host;
   const valid = typeof raw.joinCommand === 'string' && raw.joinCommand.startsWith('/')
-    && (raw.host === 'aws2' || raw.host === 'aws3' || raw.host === 'gcp2')
+    && isCloudVmHost(host)
     && typeof raw.context === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(raw.context)
     && Number.isSafeInteger(raw.capacity) && Number(raw.capacity) > 0
     && Number.isSafeInteger(raw.threshold) && Number(raw.threshold) > 0
@@ -40,7 +42,7 @@ export function cloudBurstRuntimeConfig(config: UserConfig): CloudBurstRuntimeCo
     && typeof raw.owner === 'string' && raw.owner.trim().length > 0
     && (raw.purpose === 'gate' || raw.purpose === 'implementation' || raw.purpose === 'execution');
   if (!valid) return undefined;
-  return { joinCommand: raw.joinCommand as string, host: raw.host as CloudBurstVmHost, context: raw.context as string,
+  return { joinCommand: raw.joinCommand as string, host, context: raw.context as string,
     capacity: Number(raw.capacity), threshold: Number(raw.threshold), hourlyCostKrw: Number(raw.hourlyCostKrw),
     ttlHours: raw.ttlHours as BurstTtlHours, imageDigest: raw.imageDigest as string, owner: raw.owner as string,
     purpose: raw.purpose as BurstPurpose };
@@ -79,6 +81,7 @@ export function installCloudBurstAuto(input: {
   readonly cloudVmCommand?: string;
   readonly cloudVm?: CloudVmAdapter;
   readonly ledger?: ResourceLedger;
+  readonly worldFacts?: ReadOptions;
   readonly isWarm: (member: PodPoolMember, expectedImageDigest: string) => Promise<boolean>;
   readonly runJoinCommand?: (command: string, args: string[]) => Promise<void>;
   readonly now?: () => number;
@@ -109,6 +112,7 @@ export function installCloudBurstAuto(input: {
       imageDigest: config.imageDigest, hourlyCostKrw: config.hourlyCostKrw, ttlHours: config.ttlHours };
     const result = await reconcileCloudBurstAuto(burstInput, {
       ledger,
+      worldFacts: input.worldFacts,
       cloudVm: vm,
       join: host => input.join ? input.join(host, config.capacity)
         : input.runJoinCommand ? input.runJoinCommand(config.joinCommand!, [host, '--caps', String(config.capacity), '--image-digest', config.imageDigest])

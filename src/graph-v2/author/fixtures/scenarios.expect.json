@@ -1,0 +1,102 @@
+{
+ "schema": 1,
+ "seeds": 3,
+ "rows": [
+  {
+   "id": "telegram-link-to-slack",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "morning-market-brief",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "folder-watch-docs",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "app-deploy-approval",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "webhook-code-approve-notify",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "youtube-keyword-pdf",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "image-gen-pdf-publish",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "weekly-report-mail",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "retry-then-human",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "scope-parallel",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "n8n-import-attachment",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  },
+  {
+   "id": "sketch-image-summary",
+   "seeds": 3,
+   "applicable": 3,
+   "fiveChecks": 3,
+   "shapeOk": 3,
+   "lossless": 3
+  }
+ ]
+}

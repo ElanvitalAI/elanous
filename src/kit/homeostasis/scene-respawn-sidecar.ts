@@ -47,6 +47,28 @@ const onStop = () => {
 process.once('SIGTERM', onStop);
 process.once('SIGINT', onStop);
 
+// SIM-SIDECAR-ORPHAN-GUARD (12-10 msb1 load 80~160): the scene spawns this detached at 20 Hz; when the scene process was
+// killed (simkit timeout · gate cancel) its `finally` never ran and 275 sidecars lived on for 6 h. The sidecar now stops
+// itself when its spawner is gone (re-parented) or after a hard lifetime (ELANOUS_SIM_SIDECAR_MAX_MS · default 120 s ·
+// the scene needs < 25 s). A stop that does not drain in 3 s exits hard.
+// Review #45091 r1: a re-parent to a subreaper (not pid 1) BEFORE this line ran would pin the subreaper as «parent» —
+// so the spawner names itself (ELANOUS_SIM_SIDECAR_PARENT_PID) and that pid's liveness is the truth; ppid is the fallback.
+const namedParent = Number(process.env.ELANOUS_SIM_SIDECAR_PARENT_PID) || 0;
+const bootPpid = process.ppid;
+const parentGone = (): boolean => {
+  if (namedParent > 1) { try { process.kill(namedParent, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'EPERM'; } }
+  return process.ppid !== bootPpid || process.ppid === 1;
+};
+const maxLifeMs = Math.max(1_000, Number(process.env.ELANOUS_SIM_SIDECAR_MAX_MS) || 120_000);
+const bornAt = Date.now();
+const guard = (): void => {
+  const orphaned = parentGone();
+  if (!orphaned && Date.now() - bornAt < maxLifeMs) { setTimeout(guard, 500).unref(); return; }
+  onStop();
+  setTimeout(() => process.exit(0), 3_000).unref();
+};
+setTimeout(guard, 500).unref();
+
 let seq = 0;
 const ports: InnerPorts = {
   now: () => new Date(),

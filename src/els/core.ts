@@ -122,7 +122,7 @@ export interface ElsCoreDeps {
   readonly load: () => SpaceJournal;
   readonly save: (journal: SpaceJournal) => void;
   /** `env` carries ELANOUS_ELS_WS (the server adds ELANOUS_ELS_SOCKET) so an eln started in the pane can report its children here. */
-  readonly spawn: (command: readonly string[], cwd: string, title: string, env: Readonly<Record<string, string>>, parent?: SpawnParent) => ElsPty;
+  readonly spawn: (command: readonly string[], cwd: string, title: string, env: Readonly<Record<string, string>>, parent?: SpawnParent, contractEnv?: Readonly<Record<string, string>>) => ElsPty;
   /** D1a: adopt a pane whose PTY an outside holder still owns after a restart; undefined = it is gone. */
   readonly reattach?: (pane: Pane) => ElsPty | undefined;
   /** SERVE-RESTART-KEEPS-LIVE-HOLDERS: does an outside holder still run this pane's PTY (meta · live child · socket)?
@@ -185,6 +185,8 @@ export interface ElsNewInput extends NewPaneSeatIdentity {
   readonly network?: 'inherit' | 'off';
   readonly env?: Record<string, string>;
   readonly parentEnv?: NodeJS.ProcessEnv;
+  /** Validated by the socket ingress. ELS adds its own pane identity at spawn. */
+  readonly contractEnv?: Readonly<Record<string, string>>;
   readonly requiresSecret?: boolean;
 }
 
@@ -996,7 +998,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       const parentSeat = parentRow ? parentRow.seatIdentity ?? parentRow.ownerSeat : undefined;
       // HAND-WORKSPACE: the resolver may move the PTY into the seat's hand folder — make it first (12-02 ENOENT), or say why not.
       let workRoots: ReturnType<typeof resolveHandWorkRoots>;
-      try { workRoots = resolveHandWorkRoots({ seat: seatEnv ?? parentSeat, cwd: input.cwd, ensureDirs: true, kind: 'tui' }); }
+      try { workRoots = input.contractEnv ? null : resolveHandWorkRoots({ seat: seatEnv ?? parentSeat, cwd: input.cwd, ensureDirs: true, kind: 'tui' }); }
       catch (error) { return { exitCode: 1, message: `els new: ${message(error)}` }; }
       if (workRoots?.ensureError) process.stderr.write(`els new: hand folders not made (${workRoots.ensureError}) — pane keeps ${input.cwd}\n`);
       const spawnCwd = workRoots ? workRoots.effectiveCwd : input.cwd;
@@ -1008,7 +1010,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           if (Object.hasOwn(triage.env, key)) safeInputEnv[key] = triage.env[key]!;
         }
       }
-      try { pty = deps.spawn(input.command, spawnCwd, label, { ...safeInputEnv, ELANOUS_ELS_WS: ws.name, ELANOUS_ELS_PANE: paneId, ...(seatEnv ? { ELANOUS_TRACK: seatEnv } : {}), ...(workRoots ? workRoots.env : {}), ...workerEnv }, input.parent); }
+      try { pty = deps.spawn(input.command, spawnCwd, label, { ...safeInputEnv, ELANOUS_ELS_WS: ws.name, ELANOUS_ELS_PANE: paneId, ...(seatEnv ? { ELANOUS_TRACK: seatEnv } : {}), ...(workRoots ? workRoots.env : {}), ...workerEnv }, input.parent, input.contractEnv); }
       catch (error) { return { exitCode: 1, message: `els new: failed to spawn: ${message(error)}` }; }
       let address = '';
       try {

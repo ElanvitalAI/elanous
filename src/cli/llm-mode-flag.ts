@@ -21,17 +21,12 @@ export function extractLlmModeFlag(argv: readonly string[]): LlmModeFlagResult {
   return { mode, argv: remaining };
 }
 
-/** Consume the global flag before Commander parses argv. An inherited mode is
- *  preserved when this process has no override of its own. */
+/** Consume the global flag before Commander parses argv. Isolation pins fake
+ *  before dispatch so a session provider or an explicit real flag cannot bypass it. */
 export function applyLlmModeFlagFromArgv(testUniverse = false): LlmModeOverride | undefined {
   const result = extractLlmModeFlag(process.argv);
-  if (result.mode !== undefined) {
-    process.argv = result.argv;
-    process.env.ELANOUS_LLM_MODE = result.mode;
-  } else if (testUniverse && process.env.ELANOUS_LLM_MODE !== 'fake') {
-    // `--test` selects the live isolated harness universe. Gate-test envs may
-    // set the legacy fake switch globally, so the explicit universe wins.
-    process.env.ELANOUS_LLM_MODE = 'real';
-  }
-  return result.mode;
+  if (result.mode !== undefined) process.argv = result.argv;
+  const mode = testUniverse || process.env.ELANOUS_TEST_FAKE_LLM === '1' ? 'fake' : result.mode;
+  if (mode !== undefined) process.env.ELANOUS_LLM_MODE = mode;
+  return mode;
 }

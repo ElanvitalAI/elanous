@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORPHAN-NODE-KEEPALIVE-LEAK": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A bounded POSIX command cleans up its Node keepalive descendant on exit or deadline and preserves ordinary stdout"
+    }
+  }
+}

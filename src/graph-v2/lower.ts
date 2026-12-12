@@ -7,6 +7,8 @@ import { HARNESS_CORE_KINDS, getNodeKind } from '../graph-kinds/registry.js';
 import { UnitNotFoundError, createGraphUnitResolver, type ResolvedGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { resolveHandRuntimeHandler } from './hand-runtime-selection.js';
 import { validateGraphV2MapWhere, type GraphV2MapWhere } from './map-where.js';
+import { parseBrowserPort, type BrowserPort } from './browser-profile-port.js';
+import { parseComputerPort, type ManagedPodPort } from './managed-pod-port.js';
 import {
   collectV2PolicyRefs,
   isPolicyDefaultValid,
@@ -78,6 +80,7 @@ export {
 
 export interface GraphV2Issue { readonly path: string; readonly message: string }
 export interface LowerGraphV2Options {
+  readonly spaceLock?: import('./space-scope-lock.js').SpacePolicyLock;
   readonly label?: string;
   readonly bundleExt?: GraphExtensionMap;
   readonly sourceNamespace?: string;
@@ -419,7 +422,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       errors.push({ path: `${path}/id`, message: 'node.id 는 유효한 id 여야 한다' }); continue;
     }
     const ext = parseExt(combineExt(`${path}/ext`, errors, parseExt(node.ext, `${path}/ext`, errors),
-      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'ext',
+      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'browser', 'computer', 'ext',
         ...(record(node.input)?.memoryScope === undefined ? [] : ['input'])])), `${path}/ext`, errors);
     nodeExtById.set(node.id, ext);
     const map = record(node.map);
@@ -471,6 +474,15 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     }
     const withPayload = record(node.with);
     if (node.with !== undefined && !withPayload) errors.push({ path: `${path}/with`, message: 'with 는 맵이어야 한다' });
+    // CANVAS-PORT-BROWSER-PROFILE — the browser port names a profile (never the default box); it reaches the body as node input.
+    let browserPort: BrowserPort | undefined;
+    // `with.browser` is reserved for the port: the node input's `browser` only ever comes from `browser:` below.
+    if (withPayload && Object.hasOwn(withPayload, 'browser')) errors.push({ path: `${path}/browser`, message: 'browser 포트는 노드의 browser: 하나로만 쓴다 (with.browser 는 쓰지 않는다)' });
+    else if (node.browser !== undefined) {
+      const parsed = parseBrowserPort(node.browser);
+      if (!parsed.port) errors.push({ path: `${path}/browser`, message: parsed.error ?? 'browser 포트가 올바르지 않다' });
+      else browserPort = parsed.port;
+    }
     const inputDeclaration = record(node.input);
     if (inputDeclaration?.memoryScope !== undefined && (Object.keys(inputDeclaration).some(key => key !== 'memoryScope') ||
       !['instance', 'template', 'global'].includes(String(inputDeclaration?.memoryScope))))
@@ -613,7 +625,17 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
         ...(map.fail_fast === true ? { failFast: true } : {}),
       }
       : undefined;
+    // CANVAS-PORT-MANAGED-POD — `computer: managed-pod` reaches the capability boundary as node input (the lease wrapper reads it).
+    let podPort: ManagedPodPort | undefined;
+    if (withPayload && Object.hasOwn(withPayload, 'computer')) errors.push({ path: `${path}/computer`, message: 'computer 포트는 노드의 computer: 하나로만 쓴다 (with.computer 는 쓰지 않는다)' });
+    else if (node.computer !== undefined) {
+      const parsed = parseComputerPort(node.computer);
+      if (parsed.error) errors.push({ path: `${path}/computer`, message: parsed.error });
+      else if (parsed.port) podPort = parsed.port;
+    }
     const v1Input: Record<string, unknown> = { ...(withPayload ?? {}),
+      ...(browserPort ? { browser: { ...browserPort } } : {}),
+      ...(podPort ? { computer: { ...podPort } } : {}),
       ...(type ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),
       ...(uses ? { uses } : {}), ...(packs ? { packs } : {}),
       ...(inputDeclaration?.memoryScope ? { memoryScope: inputDeclaration.memoryScope } : {}),
@@ -703,6 +725,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     doc,
     hitlNodeIds,
     errors,
+    spaceLock: options.spaceLock,
   });
   if (policyRaw?.hitl !== undefined && policyHitl && (policyHitl.length !== hitlNodeIds.length ||
       hitlNodeIds.some(id => !policyHitl.includes(id)) || policyHitl.some(id => !hitlNodeIds.includes(id))))

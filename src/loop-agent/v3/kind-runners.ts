@@ -156,6 +156,16 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const recovery = io.recovery(stateRoot);
     pc.add('setup', io.nowMs() - setupT0);
     const smartIn = await pc.time('smart-load', () => io.smart(ctx, llm));
+    const l0 = io.l0();
+    const { pendingOwnMail } = await import('../own-inbox.js');
+    const { readPrescriptionMailPolicy } = await import('../../kit/mail-door/prescription-mail.js');
+    const requestPolicy = readPrescriptionMailPolicy();
+    const firstMail = ctx.store && requestPolicy ? pendingOwnMail(ctx.store, BUTLER_SEAT, ctx.view.now.getTime(), 1)[0] : undefined;
+    const urgent = firstMail && requestPolicy?.requestDuty.senders.includes(firstMail.from.trim().toUpperCase()) && firstMail.deadlineAt && (firstMail.kind === 'request' || firstMail.intent === 'request');
+    const roomBeforeBody = tickDeadlineMs === null || tickDeadlineMs - io.nowMs() >= turnSec * 1000;
+    const earlyInbox = urgent && roomBeforeBody ? await pc.time('inbox', () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: 1, fallback: { address: BUTLER_SEAT, l0 }, l0,
+      acts: !['off', 'shadow'].includes(ctx.ports.memory.level().level),
+      voice: m => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, Object.keys(ctx.ports.memory.readState().frozenLast).length) }))) : null;
     // JUDGE-BUTLER-PRESIGN-TIME: the sign deadline is measured from the body start (≥ tick_sign_min_sec · never past the wall)
     const bodyStartMs = io.nowMs();
     const view = { ...ctx.view, recovery, signDeadlineMs: signDeadlineMs(wall, bodyStartMs) };
@@ -165,11 +175,10 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     // not its private oldest-first inbox (11-30: 21 of 131 questions answered, 0 inside 15 min, 0 receipts). Same voice turn (voiceOnce).
     const res = await pc.time('body', () => withPolicies(policies, () => wakeButler({ view, ports: bodyPorts, inbox: null, llm, cards, smart: smartIn })));
     phase?.finish();
-    const l0 = io.l0();
     // JUDGE-TICK-COMPLETE ⊕ JUDGE-BUTLER-PRESIGN-TIME (review #43868): voice turns only for the whole turns left before the wall
     // (one turn ≈ brain_timeout_sec). 0 turns left → no voice LLM call this tick: the report is saved, the mail waits a tick.
     const inboxMax = tickDeadlineMs === null ? 10 : Math.min(10, Math.floor((tickDeadlineMs - io.nowMs()) / 1000 / turnSec));
-    const inbox = inboxMax <= 0 ? null : await pc.time('inbox', () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: inboxMax, fallback: { address: BUTLER_SEAT, l0 }, l0,
+    const inbox = inboxMax <= 0 ? earlyInbox : await pc.time('inbox', () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: inboxMax, fallback: { address: BUTLER_SEAT, l0 }, l0,
       acts: !['off', 'shadow'].includes(ctx.ports.memory.level().level),
       voice: (m) => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, res.tick.frozenHands) })));
     const tailT0 = io.nowMs();
@@ -340,26 +349,33 @@ const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
   return { summary: r, text: `${agentId} ${scaleLine(r.status)} · leased ${r.leased}${r.hostsRegistered.length ? ` · hosts registered ${r.hostsRegistered.join(',')}` : ''}${r.cards ? ` · L0 cards ${r.cards}` : ''}` };
 };
 
-/** gate-desk.scale — GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick = demand →
+/** gate-desk.scale — GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick reads its inbox, then turns demand into
  *  scale-up / scale-down request rows only (kit/gate-desk capacity.ts planScale · numbers = job-kinds.yaml capacity:). The guardian
  *  pulse answers them (liveGuardianCapacity) — this node never leases, never runs a job. Report = <home>/last-tick.json (the goal). */
-const gateDeskScale: KindRunner = async ({ stateRoot, agentId }) => {
+const gateDeskScale: KindRunner = async ({ stateRoot, agentId, nowMs = Date.now() }) => {
   const id = agentId ?? 'gate-desk';
   const { liveScaleTick } = await import('../../kit/gate-desk/live.js');
   const { lintAgentDir } = await import('./agent-yaml.js');
   const { cardsRoot } = await import('../card.js');
   const { agentHome } = await import('../memory.js');
-  const base = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled?.policies ?? {};
-  const phase = (await import('../../kit/op-phase/live.js')).phaseTickBegin('GATE-DESK', base as Record<string, number>, { stateRoot });
+  const { readDeskMailbox } = await import('../../kit/gate-desk/mailbox-read.js');
+  const compiled = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
+  const base = compiled?.policies ?? {};
+  const address = compiled?.address ?? 'GATE-DESK';
+  const phase = (await import('../../kit/op-phase/live.js')).phaseTickBegin(address, base as Record<string, number>, { stateRoot });
   const budget = Number(phase.policies.tick_budget_sec ?? 0);
-  const r = liveScaleTick(stateRoot, { tickBudgetSec: budget });
-  phase.finish();
-  const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec };
-  const summary = { ...r, kpi, level: 'live' };
-  const home = agentHome(stateRoot, id);
-  mkdirSync(home, { recursive: true });
-  const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
-  return { summary, text: `${id} · ${r.lanes.map(l => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ') || '줄 없음'} · 요청 ${r.requested.map(q => `${q.kind} ${q.lane} ${q.slots}`).join(',') || '0'} · 대기 응답 ${r.pending} · 틱 ${r.budget.usedSec}s/${budget}s` };
+  try {
+    const inbox = readDeskMailbox(stateRoot, address, nowMs);
+    const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget });
+    const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec };
+    const summary = { ...r, inbox, kpi, level: 'live' };
+    const home = agentHome(stateRoot, id);
+    mkdirSync(home, { recursive: true });
+    const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
+    return { summary, text: `${id} · ${r.lanes.map(l => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ') || '줄 없음'} · 요청 ${r.requested.map(q => `${q.kind} ${q.lane} ${q.slots}`).join(',') || '0'} · 대기 응답 ${r.pending} · 틱 ${r.budget.usedSec}s/${budget}s` };
+  } finally {
+    phase.finish();
+  }
 };
 
 /** shadow-agreement.observe — generic read-only canonical-ledger observer; only writes its own agent-home evidence/KPI files. */

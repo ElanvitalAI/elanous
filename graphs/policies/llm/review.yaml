@@ -36,10 +36,15 @@ review:
     # stayed half of the mix): the last `runs` results of a reviewer (stage-ledger/review.jsonl) all failed, none an overload → out
     # for block_min after the last → its PRs go to the other half · then one run probes it again (kit/review-mix reviewFailureStreaks).
     failure_streak: { runs: 3, block_min: 60 }
-    # REVIEW-DELTA-FAIL-BLAMES-REVIEWER: PR-side / delta-assessment failures that do not reflect reviewer health.
+    # REVIEW-DELTA-FAIL-BLAMES-REVIEWER (12-11 22:18 · 12-12 07:15 실측: one PR's delta failures put claude-acp · gemini-acp · grok
+    # out 60 min each): PR-side failures — the PR's diff, not the reviewer's health — never enter the streak above (like a refusal).
     non_reviewer_reasons:
       - delta-assessment-incomplete
       - delta-assessment-invalid
+      - no-verdict-line
+    # … they are bounded per PR instead: the same PR head failing for one of those reasons this many times → no more reviewer runs on
+    # that head (refusal `pr-head-retry-spent` · no model call) until a new head is pushed.
+    pr_head_retry_max: 3
   # Claude account pool (accounts from accounts.yaml claude · no second list): reset-nearest first · a sample older than
   # probe_max_age_min is re-read with one cheap CLI call per logged-in account before deciding.
   claude_pool:

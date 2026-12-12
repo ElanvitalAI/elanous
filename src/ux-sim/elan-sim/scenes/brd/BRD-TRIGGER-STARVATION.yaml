@@ -1,0 +1,20 @@
+# BRD-TRIGGER-STARVATION — #45493: the flow KPI missed for hours while the BRD trigger never fired (BRD ticks 0). The first tick
+# acts; then the world keeps missing and BRD does not wake → the federation silence detector (window = elan-sim.yaml) fires.
+schema: elan-sim-scene@1
+id: BRD-TRIGGER-STARVATION
+title: 흐름 위반 중 BRD 트리거 굶주림(틱 0) 3틱 → silence 경보
+agent: brd
+assumptions: { seed: 1, clock: "2026-12-11T12:00:00+09:00", llm: stub }
+tick_min: 60
+ticks:
+  - measures: { readyToClaimPerH: 11, readyCells: 52 }
+    boards: { current: "0.4.12", next: "0.4.13", ready: { "0.4.12": [{ id: SUPPLY-CELL-A, priority: P1 }], "0.4.13": [] } }
+    brain:
+      - { summary: "배정 쪽을 움직인다", commands: [{ cmd: ask-dsp, cell: SUPPLY-CELL-A, why: "재고는 있는데 claim 이 없다" }] }
+  - { wake: false, measures: { readyToClaimPerH: 9 } }
+  - { wake: false, measures: { readyToClaimPerH: 8 } }
+  - { wake: false, measures: { readyToClaimPerH: 7 } }
+expect:
+  - { tick: 1, kind: acted, row: ask-dsp }
+  - { tick: 1, kind: alarm, alarm: silence, none: true }
+  - { tick: 4, kind: alarm, alarm: silence }

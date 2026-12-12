@@ -1,0 +1,34 @@
+check:
+  # Hosts for the tsc preflight of the combined commit (space list · the guardian's hosts.pregate fact when empty).
+  tsc_hosts: ''
+  timeout_sec: 1800
+  # v2 map-reduce: the combined check runs as these shards in parallel, each placed on a pool host (tsc_hosts · round robin past
+  # the hosts the supervisor moved off). A shard on a spot host that is preempted = unmeasured, never red.
+  shards: [ratchet, tsc, isolation]
+  spot_hosts: ''                # space list of tsc_hosts that are spot (interruptible) · '' = none
+  # TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted · the bundle
+  # stays), never a red that splits the train (12-07: «host fails most shards» 8 · SIGTERM «Polite quit» kills · ssh drops).
+  infra_red:
+    - 'terminated by signal'
+    - 'host fails most shards'
+    - 'ETIMEDOUT'
+    - 'ssh: |Connection (refused|reset|closed)|kex_exchange_identification|Broken pipe'
+    - 'No space left on device|ENOSPC|Cannot allocate memory'
+    # 12-07 11:3x: the pregate repo is a blob:none partial clone — a lazy blob fetch that fails inside merge-tree / checkout is the
+    # host's, not the car's (#43684)
+    - 'promisor remote|could not fetch [0-9a-f]{7,} from promisor|fatal: unable to read [0-9a-f]{40}|git merge-tree --write-tree'
+  # a red on a host whose last N shards of that kind were all red is confirmed on another host before it counts
+  # (12-07 2h: ratchet@msb1 red 69 / 138 · ratchet@aws2 29 / 89). 0 = off.
+  host_red_streak: 2
+  # an unmeasured train keeps its cars together and is checked once more on the next pool hosts before they go back to the queue
+  unmeasured_keep_bundle: 1
+  # 대표 12-07 11:3x (classify-red hold 42/h · the main reason bundles end as one-car trains): a solo red that names no file, or a «cannot
+  # tell» hold on a car never re-checked, is re-checked once on the NEXT pool hosts before it is blamed or held
+  recheck_next_hosts: true
+  # SHARD-HOST-COLD-BENCH (12-10 18:2x KST: 9 of 22 shard verdicts in 30 min unmeasured — all on the 17:38 spot batch (16 GB ·
+  # slot cap «0 GB of -1 GB» under slots.mem_reserve_gb 16) · new cars kept drawing them · 1 empty train): the last `after` attempts
+  # of one shard kind on a host (any cars · rc 2 «not started») inside `window_min` → that host takes no shard of that kind until the
+  # window passes (then one attempt re-probes it). Only while another host is eligible. Remove the block to turn it off.
+  host_unmeasured_bench:
+    after: 2
+    window_min: 45

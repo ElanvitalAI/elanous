@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-FLEET-POOL-0C2BEA": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Fleet pool policy is split by responsibility and preserves placement and universe isolation"
+    }
+  }
+}

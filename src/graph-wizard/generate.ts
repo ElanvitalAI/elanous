@@ -31,6 +31,8 @@ export interface GraphWizardTurn { role: 'user' | 'assistant'; text: string }
 
 export interface GraphWizardRequest {
   prompt: string;
+  /** Use the existing generator transport for a graph v2 draft; validation belongs to the author. */
+  format?: 'graph-v2';
   kind?: GraphKind;
   /** 있으면 prompt 는 «이 그래프를 고치라»는 지시다 — 결과는 고친 «전체» YAML. */
   currentYaml?: string;
@@ -689,6 +691,16 @@ export async function generateGraphFromPrompt(req: GraphWizardRequest, deps: Gra
   const kind: GraphKind = req.kind === 'workflow' ? 'workflow' : 'harness';
   const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : '';
   if (!prompt) throw new GraphWizardInputError('prompt is required');
+  if (req.format === 'graph-v2') {
+    const schema = readFileSync(join(import.meta.dir, '../../graphs/_schema/graph.v2.schema.yaml'), 'utf8');
+    const text = await (deps.callLLM ?? defaultCallLLM)([
+      'Return a complete graph YAML v2 document in a yaml code fence, using only the canonical schema below.',
+      schema,
+      ...(req.currentYaml ? ['Current graph:', req.currentYaml] : []),
+      prompt,
+    ].join('\n'));
+    return { ok: true, id: '', yaml: extractYaml(text), issues: [], attempts: 1, summary: '' };
+  }
   if (req.packId !== undefined && kind !== 'harness') throw new GraphWizardInputError('pack selection requires a harness graph');
   let evidence: string | undefined;
   if (req.packId !== undefined) {

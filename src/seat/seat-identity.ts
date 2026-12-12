@@ -70,6 +70,7 @@ export function seatOfElsPane(pane: string, rows: readonly { readonly address: s
 /** Resolve the seat (first match of {@link SEAT_IDENTITY_ORDER}) — null = this is not a seat. Never reads seat-state/<SEAT>. */
 export function resolveSeatIdentity(input: SeatIdentityInput): SeatIdentity | null {
   const env = input.env ?? process.env;
+  if (env.ELANOUS_LLM_MODE === 'fake') return null; // Isolated CLI launches cannot inherit seat authority.
   if (clean(env.ELANOUS_ELS_PARENT_PANE)) return null; // a worker child shares its parent's folder but is not that seat
   // SEAT-TUI-SINGLETON-PASSIVE — a TUI that found its seat already driven (seat-drive-lease.ts) marks its own env: it and
   // its children are «not a seat» (no seat mail, loops, steward). Judging another process passes `env: {}` — unaffected.

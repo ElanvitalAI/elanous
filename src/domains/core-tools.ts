@@ -24,6 +24,7 @@ import { runRecall, CONTEXT_NOW_SPEC, type RecallSearch } from '../tool-runtime/
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 import { SCHEDULE_MANAGE_SPEC, dispatchScheduleManage } from './schedule-manage-tool.js';
 import { PROPOSE_SCHEDULE_SPEC, proposeSchedule } from './chat-schedule.js';
+import { AUTHOR_WEAVE_SPEC, authorWeaveFromChat } from '../graph-v2/author/chat-weave.js';
 import { SESSION_MANAGE_SPEC, dispatchSessionQuery } from './session-query-tool.js';
 import { AUTOPILOT_MISSION_SPEC, dispatchAutopilotMissions } from '../autopilot/mission-tool.js';
 import { surfaceEventsDbPath, openSurfaceEventsDb, recallEvents } from './surface-events.js';
@@ -175,6 +176,7 @@ const CORE_TOOL_HANDLERS: Record<string, (args: Record<string, unknown>, onParti
   firecrawl: (args) => runFirecrawl(args),
   schedule_manage: dispatchScheduleManage,
   propose_schedule: async (args) => proposeSchedule(args),
+  author_weave: (args) => authorWeaveFromChat(args), // CANVAS-CHAT-TO-CANVAS — chat line → Weave draft card (never applies)
   session_manage: (args) => dispatchSessionQuery(args), // 대화 세션 검색·열람·목록·삭제(내용/ID/텔레그램)
   memory_recall: dispatchMemoryRecall,
   memory_save: (args) => dispatchMemorySave(args),
@@ -206,7 +208,7 @@ const SELF_RECALL_BUDGET_SPEC: LLMToolSpec = {
     },
   },
 };
-export const CORE_TOOL_SPECS: LLMToolSpec[] = [firecrawlPluginSpec(), SCHEDULE_MANAGE_SPEC, PROPOSE_SCHEDULE_SPEC, SESSION_MANAGE_SPEC, MEMORY_RECALL_SPEC, MEMORY_SAVE_SPEC, FACT_CHECK_SPEC, SELF_RECALL_BUDGET_SPEC, CONTEXT_NOW_SPEC, AUTOPILOT_MISSION_SPEC, OPS_STATUS_SPEC, SE_BUILD_SPEC, LOGS_QUERY_SPEC, MISSION_DECIDE_SPEC, COO_ADMIN_SPEC, RELEASE_STATUS_SPEC, RELEASE_CHANGE_SPEC, OPS_SEATS_SPEC, DECISIONS_PENDING_SPEC, PROACT_METER_SPEC];
+export const CORE_TOOL_SPECS: LLMToolSpec[] = [firecrawlPluginSpec(), SCHEDULE_MANAGE_SPEC, PROPOSE_SCHEDULE_SPEC, AUTHOR_WEAVE_SPEC, SESSION_MANAGE_SPEC, MEMORY_RECALL_SPEC, MEMORY_SAVE_SPEC, FACT_CHECK_SPEC, SELF_RECALL_BUDGET_SPEC, CONTEXT_NOW_SPEC, AUTOPILOT_MISSION_SPEC, OPS_STATUS_SPEC, SE_BUILD_SPEC, LOGS_QUERY_SPEC, MISSION_DECIDE_SPEC, COO_ADMIN_SPEC, RELEASE_STATUS_SPEC, RELEASE_CHANGE_SPEC, OPS_SEATS_SPEC, DECISIONS_PENDING_SPEC, PROACT_METER_SPEC];
 
 export interface CoreTools {
   specs: LLMToolSpec[];

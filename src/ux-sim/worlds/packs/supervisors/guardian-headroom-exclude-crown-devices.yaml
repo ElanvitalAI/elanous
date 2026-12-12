@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUARDIAN-HEADROOM-EXCLUDE-CROWN-DEVICES
+    module: src/ux-sim/sim-world/supervisors/guardian-headroom-exclude-crown-devices.ts

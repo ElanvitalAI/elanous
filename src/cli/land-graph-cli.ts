@@ -370,10 +370,10 @@ export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: s
   return g;
 }
 
-export function readTerraReview(dir: string, pr: number, head: string): TerraReview | null {
+export function readTerraReview(dir: string, pr: number, head: string, postLand = false): TerraReview | null {
   try {
     const { readLandReviewLive } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
-    const fromLedger = readLandReviewLive(join(dir, '..'), pr, head);
+    const fromLedger = readLandReviewLive(join(dir, '..'), pr, head, postLand);
     if (fromLedger) {
       return {
         verdict: fromLedger.verdict,
@@ -402,7 +402,7 @@ export function readTerraReview(dir: string, pr: number, head: string): TerraRev
     // SEC4-REVIEW-PATH-ONLY (대표 12-07 21:5x «PASS/WARN 이면 clear»): the same knob the admission reads — a PASS/WARN with 0 security-4
     // findings keeps its verdict when the policy no longer lets an unsettled core proof block it (the open core stays FU). Only a counted
     // 0 relaxes — a malformed securityFindings (unknown count) keeps the strict «fail», the same as the admission (#43886 r3).
-    if (!settled && legacyReviewSecurityCount(j) === 0 && ['pass', 'warn'].includes(String(j.verdict).toLowerCase()) && !reviewHoldPolicyOrStrict().proofBlocksClearVerdict) {
+    if (!postLand && !settled && legacyReviewSecurityCount(j) === 0 && ['pass', 'warn'].includes(String(j.verdict).toLowerCase()) && !reviewHoldPolicyOrStrict().proofBlocksClearVerdict) {
       return { verdict: j.verdict, securityFindings: sec };
     }
     return { verdict: settled ? 'warn' : 'fail',
@@ -728,6 +728,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     // TEMP-HQ-SECURITY-ADVISORY (graphs/policies/security-review.yaml): the switch ⊕ the post-land security review queue.
     securityReview: now => secReview.liveSecurityReviewState(now),
     postLandPolicy: { ...secPolicy.postLand, receiptLine: secPolicy.receiptLine },
+    postLandReadback: (pr, head) => readTerraReview(reviewDir, pr, head, true),
     postLandReview(pr, head, scope) {
       const { liveReviewIo } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
       const { requestReview } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
@@ -1071,7 +1072,7 @@ export function liveLandDeskDeps(
   stateRoot: string,
   repoRoot = join(import.meta.dir, '..', '..'),
   opts: { includeFactsDesk?: boolean } = {},
-): Pick<LandDeps, 'desk' | 'tickBudgetSec' | 'decideBudgetSec' | 'decideMainIndependent' | 'deskOutage' | 'finisherDesk' | 'factsDesk' | 'decidePolicy'> {
+): Pick<LandDeps, 'desk' | 'tickBudgetSec' | 'decideBudgetSec' | 'decideMainIndependent' | 'decideReviewIndependent' | 'deskOutage' | 'finisherDesk' | 'factsDesk' | 'decidePolicy'> {
   const out: ReturnType<typeof liveLandDeskDeps> = {};
   let pol: Record<string, unknown> = {};
   try {
@@ -1085,6 +1086,9 @@ export function liveLandDeskDeps(
     // LAND-DECIDE-BUDGET-STARVE: verdict classes a main move never changes — not re-measured on a main move alone.
     const mi = pol.decide_main_independent;
     if (Array.isArray(mi)) out.decideMainIndependent = mi.filter((x): x is string => typeof x === 'string' && x.length > 0);
+    // LAND-DECIDE-BUDGET-STARVATION: verdict classes a review / waiver never turns into a land — not re-measured on a review-only move.
+    const ri = pol.decide_review_independent;
+    if (Array.isArray(ri)) out.decideReviewIndependent = ri.filter((x): x is string => typeof x === 'string' && x.length > 0);
   } catch { /* no budget: the tick still never waits on a land */ }
   // Read the authoritative ledger on every tick, bypassing the LLM decision cache.
   let landingOverrides: ReturnType<typeof readLandDecideOverrides> = {};
@@ -1237,11 +1241,20 @@ export function repairCellDeps(): Pick<LandDeps, 'repairCell'> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
   const { listChecklist, addItem } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
-  const { loadRepairCellPolicy } = require('../land-graph/repair-cell.js') as typeof import('../land-graph/repair-cell.js');
+  const { loadRepairCellPolicy, latestMustFix } = require('../land-graph/repair-cell.js') as typeof import('../land-graph/repair-cell.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
+  // ELAN-REPAIR-GOAL-CONTRACT-MISSING: the review ledger read once per pass (size ⊕ mtime cache) for the review classes' must-fix lines
+  const reviewLedger = join(getElanousConfigDir(), 'stage-ledger', 'review.jsonl');
+  let reviewText: { key: string; text: string } | null = null;
   return {
     repairCell: {
       policy: () => loadRepairCellPolicy(),
+      mustFix: (pr, head) => {
+        if (!existsSync(reviewLedger)) return null;
+        const st = statSync(reviewLedger); const key = `${st.size}:${st.mtimeMs}`;
+        if (reviewText?.key !== key) reviewText = { key, text: readFileSync(reviewLedger, 'utf8') };
+        return latestMustFix(reviewText.text, pr, head);
+      },
       redLine: (dir, step) => { const raw = redRaw(dir, step); return raw ? pickRedLine(raw) : null; },
       board() {
         const version = readBoardPointer();
@@ -2105,17 +2118,27 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const rl = require('../kit/smart-merge/repair-lane.js') as typeof import('../kit/smart-merge/repair-lane.js');
       const policy = rl.loadRepairPolicy();
       if (!policy) throw new Error('repair-lane policy unreadable (src/kit/smart-merge/policy.yaml repair_lane:)');
-      const { repairRun, cachedBehindByMain } = require('../land-graph/repair-run.js') as typeof import('../land-graph/repair-run.js');
+      const { repairRun, cachedBehindByMain, readRebuildLandings } = require('../land-graph/repair-run.js') as typeof import('../land-graph/repair-run.js');
+      const { parse } = require('yaml') as typeof import('yaml');
+      const { queuePrRebuild } = await import('../autopilot/runner.js');
+      const { bindsCell, prCellBinding } = await import('../land-graph/cell-link.js');
+      const { readBoardPointer } = await import('../ops-dashboard/current-version.js');
+      const { listChecklist } = await import('../release-loop/checklist.js');
+      const rebuildPolicy = parse(readFileSync(rl.POLICY_PATH, 'utf8'))?.repair_lane?.rebuild;
+      if (typeof rebuildPolicy?.base !== 'string' || !rebuildPolicy.base || typeof rebuildPolicy.seat !== 'string' || !rebuildPolicy.seat) {
+        throw new Error('repair_lane.rebuild requires base and seat');
+      }
       const d = deps(); const now = d.now();
       const cfg = readConfig(); const target = landTarget(cfg); const repo = target.root ?? process.cwd();
       const release = acquireLock(d.stateRoot, now.getTime(), undefined, 'repair-lane.lock');
       if (!release) { emit({ outcome: 'ok', skipped: 'another repair run holds the lock' }, !!o.json, () => 'repair run: another run holds the lock'); return; }
       try {
         const g = gitAt(repo, { timeoutMs: 60_000 });
-        g(['fetch', '-q', 'origin', 'main']);
-        const main = g(['rev-parse', '--verify', 'origin/main^{commit}']).stdout.trim();
+        const baseRef = `origin/${rebuildPolicy.base}`;
+        const fetch = g(['fetch', '-q', 'origin', rebuildPolicy.base]);
+        const main = g(['rev-parse', '--verify', `${baseRef}^{commit}`]).stdout.trim();
         sweepStaleSmartDirs({ lockDir: smartMergeLockDir(), repo: g, nowMs: now.getTime() });
-        const behindCache = cachedBehindByMain(d.stateRoot, main, head => { const c = g(['rev-list', '--count', `${head}..origin/main`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; });
+        const behindCache = cachedBehindByMain(d.stateRoot, main, head => { const c = g(['rev-list', '--count', `${head}..${baseRef}`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; });
         const hosts = repairFocusedHosts(policy.focusedRoute);
         // SMART-MERGE-REMOTE ①: the whole repair runs on a room host whose installed eln answers `land repair one --here`
         // (probed once per run · `hq` policy or none capable → the HQ rule) — the HQ only waits on ssh and records the outcome.
@@ -2127,6 +2150,17 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
         }) : [];
         const place = rl.repairPlacement(policy, capable);
         let r: Awaited<ReturnType<typeof repairRun>>;
+        const viewRebuildPr = (n: number) => ghJson(['pr', 'view', String(n), '--json', 'state,headRefOid,baseRefName,title,body,headRefName'], target) as GhPr;
+        const rebuildChecks = new Map<number, GhPr>();
+        let rebuildBoard: { version: string; items: ReturnType<typeof listChecklist>['items'] } | undefined;
+        const boardForRebuild = () => {
+          if (!rebuildBoard) {
+            const version = readBoardPointer();
+            if (!version) throw new Error('current release board unavailable');
+            rebuildBoard = { version, items: listChecklist(version).items };
+          }
+          return rebuildBoard;
+        };
         try {
           r = await repairRun({ stateRoot: d.stateRoot, now, prs: await d.listPrs(), policy: { ...policy, parallel: place.parallel }, incident: d.incident ?? null,
             behind: behindCache.behind,
@@ -2164,12 +2198,36 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
               try { return JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as import('../kit/smart-merge/repair-lane.js').RepairOutcome; }
               catch { return { pr: t.pr, head: t.head, result: out.status === null ? 'transient' : 'failed', why: `repair child rc ${out.status}: ${(out.stderr || out.stdout).trim().slice(-300)}` }; }
             },
+            rebuild: {
+              base: rebuildPolicy.base,
+              landed: () => readRebuildLandings(d.stateRoot, boardForRebuild().version),
+              knownCells: () => boardForRebuild().items.map(item => item.id),
+              verifyLanding: (cell, n) => {
+                const merged = rebuildChecks.get(n) ?? viewRebuildPr(n);
+                rebuildChecks.set(n, merged);
+                const binding = prCellBinding({ title: merged.title, body: merged.body ?? null, headRef: merged.headRefName ?? null }, boardForRebuild().items);
+                return merged.state === 'MERGED' && merged.baseRefName === rebuildPolicy.base && bindsCell(binding, cell).ok;
+              },
+              close: (pr, body) => {
+                const current = viewRebuildPr(pr.number);
+                if (current.state !== 'OPEN' || current.headRefOid !== pr.head || current.baseRefName !== pr.base
+                  || current.title !== pr.title || current.body !== pr.body || current.headRefName !== pr.headRef) return false;
+                return d.closePr?.(pr, body).ok ?? false;
+              },
+              launch: async pr => {
+                if (fetch.status !== 0 || !main) throw new Error(`${baseRef} refresh failed`);
+                const current = await d.prNow?.(pr.number);
+                if (current?.state !== 'OPEN' || current.head !== pr.head || current.base !== pr.base) throw new Error('PR head changed or unavailable');
+                return queuePrRebuild(pr, { repo: target.slug ?? repo, cwd: repo }, rebuildPolicy, d.stateRoot);
+              },
+            },
             // REPAIR-LANE-STOP-AFTER-N: one comment per PR·head the lane gave up on (the repair row marks it posted)
             comment: (n, body) => ghRun(['pr', 'comment', String(n), '--body', body], target).ok,
             post: (to, body, opts) => d.post(to, body, opts) });
         } finally { behindCache.flush(); }
         emit(r, !!o.json, () => [rl.repairLaneLine(r.board), `pre-sort ${Object.entries(r.byClass).map(([k, v]) => `${k} ${v}`).join(' · ')} · focused hosts ${hosts.join(',') || 'none'}${r.landAlarm ? ' · ⚠ 착지 슬롯 대기 초과 → GUARDIAN' : ''}`,
-          ...r.outcomes.map(x => `#${x.pr} @${x.head.slice(0, 12)} ${x.result} · ${x.why.split('\n')[0]}`)].join('\n'));
+          ...r.outcomes.map(x => `#${x.pr} @${x.head.slice(0, 12)} ${x.result} · ${x.why.split('\n')[0]}`),
+          ...r.rebuildActions.map(x => `#${x.pr} ${x.action} · ${x.evidence}`)].join('\n'));
       } finally { release(); }
     }));
   // One repair in its own process (the run's parallel worker) — prints one RepairOutcome JSON line. The HQ host merges and pushes;

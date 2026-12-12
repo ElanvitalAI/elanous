@@ -9,5 +9,8 @@ max_turns: 200
 # A backend that answered without running any tool on this host (12-11: agy 25 of 25 first turns · «no tool ran on this host») left
 # the checkout untouched — the mission moves to the next enabled backend of mix.yaml hq_relay.order, at most this many backends.
 backend_attempts: 3
+# No arbitrary response text in logs: keep only these generic diagnostic words.
+response_diagnostic_max_words: 64
+response_diagnostic_words: [i, cannot, can, could, not, no, unable, use, using, tool, tools, command, commands, execute, run, call, available, unavailable, access, permission, denied, request, need, required, to, the, a, an, is, are, was, were, do, does, did, have, has, will, would, please, first, then, must, and, or, for, this, that, in, on, by, with, through, server, mcp, function, functions]
 tool_timeout_sec: 120
 ship_timeout_sec: 600

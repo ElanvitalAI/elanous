@@ -18,6 +18,9 @@ import {
 import { canvasNodeBodyBrain, fromYaml, setCanvasNodeBodyBrain, toYaml } from '../editor/graph-canvas-model';
 import { WorkflowNodeEditor } from './WorkflowNodeEditor';
 import { GraphCanvasEditor } from '../editor/GraphCanvasEditor';
+import { QueryClient } from '@tanstack/react-query';
+import { NexusProvider } from '@/nexus/hooks/use-nexus-context';
+import type { NexusClient } from '@/nexus/client';
 import { hostRoleValues } from '../../../../../src/loop-agent/v3/agent-ports';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -133,6 +136,79 @@ describe('C1 — node → Elan → policy, Auto shows the routed pick and why', 
     act(() => effort.props.onChange({ target: { value: 'high' } }));
     expect(committed.at(-1)?.nodes?.[0]?.with).toEqual({ brain: { effort: 'high' } });
     act(() => r.unmount());
+  });
+});
+
+describe('BODY-BRAIN-FEED — the fold reads GET /v1/brain/choices when its caller gives no lists', () => {
+  test('roles · models offered from the feed · Auto = the door pick for the node kind · not-a-door-role → policy default with the feed why', async () => {
+    const asked: Array<string | undefined> = [];
+    const client = {
+      baseUrl: 'http://localhost',
+      getBrainChoices: async (role?: string) => {
+        asked.push(role);
+        return role === 'review'
+          ? { roles: ROLES, models: MODELS, brainRoles: ['review'], role, routed: { ok: true, id: 'catalog-b', why: 'cold window first' }, routedWhy: null, problems: [] }
+          : { roles: ROLES, models: MODELS, brainRoles: ['review'], role: role ?? null, routed: null, routedWhy: `«${role}» 는 두뇌 문 역할이 아니다 — 정책 기본`, problems: [] };
+      },
+    } as unknown as NexusClient;
+    const flat = (n: unknown): string => typeof n === 'string' ? n : n && typeof n === 'object' && 'children' in n ? (n as { children: unknown[] }).children.map(flat).join(' ') : '';
+    for (const [kind, want, why] of [['review', 'Auto → catalog-b', 'cold window first'], ['agent', AUTO_POLICY_LABEL, '두뇌 문 역할이 아니다']] as const) {
+      const definition = { name: 'w', nodes: [{ id: 'step-1', prompt: 'hi', kind }] };
+      let r!: ReturnType<typeof create>;
+      await act(async () => {
+        r = create(createElement(NexusProvider, { client, queryClient: new QueryClient() },
+          createElement(WorkflowNodeEditor, { definition, nodeId: 'step-1', onChange: () => {}, onClose: () => {}, onDelete: () => {} })),
+          { createNodeMock: () => ({ focus() {}, setSelectionRange() {}, selectionStart: 0, selectionEnd: 0 }) });
+      });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).toContain(want);
+      expect(flat(r.root.findByProps({ 'data-testid': 'node-brain-why' }))).toContain(why);
+      const body = r.root.findByProps({ 'aria-label': '몸' });
+      expect(body.findAllByType('option').map((o) => o.props.value)).toEqual(['auto', ...ROLES]);
+      const brain = r.root.findByProps({ 'aria-label': '두뇌' });
+      expect(brain.findAllByType('option').map((o) => o.props.value)).toEqual(['auto', ...MODELS]);
+      await act(async () => r.unmount());
+    }
+    expect(asked).toEqual(['review', 'agent']);
+  });
+});
+
+describe('BODY-BRAIN-FEED review r1 — the Auto pick belongs to the kind it was asked for', () => {
+  test('switching to a node of another kind whose ask fails shows «Auto (정책 기본)», not the earlier pick', async () => {
+    const client = {
+      baseUrl: 'http://localhost',
+      getBrainChoices: async (role?: string) => {
+        if (role !== 'review') throw new Error('door down');
+        return { roles: ROLES, models: MODELS, brainRoles: ['review'], role, routed: { ok: true, id: 'catalog-b', why: 'cold window first' }, routedWhy: null, problems: [] };
+      },
+    } as unknown as NexusClient;
+    const flat = (n: unknown): string => typeof n === 'string' ? n : n && typeof n === 'object' && 'children' in n ? (n as { children: unknown[] }).children.map(flat).join(' ') : '';
+    const definition = { name: 'w', nodes: [{ id: 'a', prompt: 'hi', kind: 'review' }, { id: 'b', prompt: 'hi', kind: 'agent' }] };
+    const qc = new QueryClient();
+    const el = (nodeId: string) => createElement(NexusProvider, { client, queryClient: qc },
+      createElement(WorkflowNodeEditor, { definition, nodeId, onChange: () => {}, onClose: () => {}, onDelete: () => {} }));
+    let r!: ReturnType<typeof create>;
+    await act(async () => { r = create(el('a'), { createNodeMock: () => ({ focus() {}, setSelectionRange() {}, selectionStart: 0, selectionEnd: 0 }) }); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).toContain('Auto → catalog-b');
+    await act(async () => { r.update(el('b')); });
+    expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).not.toContain('catalog-b');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).toContain(AUTO_POLICY_LABEL);
+    expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).not.toContain('catalog-b');
+    // review answered → agent asked (in flight) → back to review (in flight) → no earlier review answer before it settles
+    await act(async () => { r.update(el('a')); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).toContain('Auto → catalog-b');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow = client.getBrainChoices!;
+    (client as { getBrainChoices: typeof slow }).getBrainChoices = async (role?: string) => { await gate; return slow(role); };
+    await act(async () => { r.update(el('b')); });
+    await act(async () => { r.update(el('a')); });
+    expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).not.toContain('catalog-b');
+    await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(flat(r.root.findByProps({ 'data-testid': 'node-brain' }))).toContain('Auto → catalog-b');
+    await act(async () => r.unmount());
   });
 });
 

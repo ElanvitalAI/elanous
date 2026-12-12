@@ -1,12 +1,13 @@
 // Done-when: eln-model child argv is `agent --json` followed by the unchanged goal, without root-only provider/model flags.
 // Done-when: the child receives the selected model as ELANOUS_LLM_MODEL in its actual process environment.
 // Done-when: the model and goal remain distinct when a second model is selected.
-// Done-when: a provider-rejection edge (a model id that is not a model id shape) refuses the spawn — no child starts.
+// Done-when: invalid model IDs are refused before spawn; synthetic provider rejections after spawn never become done.
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { streamOpenAIEvents } from '../../../llm.js';
 import { createChildHarnessFleetDriver } from '../../../worker/fleet-child-harness.js';
 import { createWorkerFleet, loadWorkerFleetPolicy } from '../../../worker/fleet.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
@@ -74,6 +75,56 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('child-harness.provider-rejection', { refused: refusedLine });
     if (!refusedLine || !refusedLine.includes('is not a model id')) {
       return { ok: false, diff: 'provider rejection edge: the refusal line does not name the bad model id', reason: 'provider rejection edge: the refusal line does not name the bad model id' };
+    }
+    // A syntactically valid model reaches the provider. These are synthetic responses, not live provider calls.
+    for (const fixture of [
+      { name: 'unknown-model', reply: 'provider rejected unknown model', status: 400 },
+      { name: 'unauthorized', reply: 'provider rejected authentication', status: 401 },
+      { name: 'rate-limited', reply: 'provider rejected rate limit', status: 429 },
+    ]) {
+      const attempts: { argv: string[]; model: string | undefined }[] = [];
+      const received: string[] = [];
+      const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+        received.push((await req.json() as { model: string }).model);
+        return new Response(JSON.stringify({ error: { message: fixture.reply } }), { status: fixture.status, headers: { 'content-type': 'application/json' } });
+      } });
+      let providerError = '';
+      const rejectingDriver = createChildHarnessFleetDriver({
+        git: (_cwd, args) => {
+          if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[4]!, { recursive: true });
+          return args[0] === 'rev-parse' ? 'base0\n' : '';
+        },
+        start: (argv, _cwd, env) => {
+          attempts.push({ argv: [...argv], model: env.ELANOUS_LLM_MODEL });
+          const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
+          child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true;
+          // Simulated process bridge; the HTTP client below is the actual shipped provider implementation.
+          setTimeout(async () => {
+            try {
+              for await (const _ of streamOpenAIEvents(`http://127.0.0.1:${server.port}/chat/completions`, undefined, { model: env.ELANOUS_LLM_MODEL, messages: [] }, undefined, undefined, undefined, false, 1000, 'error', true)) {}
+              child.emit('close', 0);
+            } catch (err) {
+              providerError = String(err);
+              child.stderr.emit('data', Buffer.from(providerError));
+              child.emit('close', 1);
+            }
+          }, 0);
+          return child as unknown as ChildProcess;
+        },
+        rssBytes: () => null,
+      });
+      const model = `synthetic-${fixture.name}`;
+      const spawned = await rejectingDriver.spawn({ owner: 'sim', goal: 'fix the widget',
+        params: { repo, runtime: 'eln-model', model, budget: JSON.stringify({ turns: 1 }) } }, policy, () => {});
+      for (let i = 0; i < 100 && !rejectingDriver.end(spawned.ref); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      const end = rejectingDriver.end(spawned.ref);
+      server.stop(true);
+      ctx.recorder.event('child-harness.synthetic-provider-rejection', {
+        seed: ctx.seed, fixture: fixture.name, status: fixture.status, providerError, received, attempts, end,
+      });
+      if (attempts.length !== 1 || attempts[0]?.model !== model || !goalOk(attempts[0]) || received.length !== 1 || received[0] !== model || !providerError.includes(String(fixture.status)) || !end || end.state === 'done') {
+        return { ok: false, diff: `synthetic provider rejection ${fixture.name} was not observed as incomplete`, reason: 'provider rejection accepted as success' };
+      }
     }
     return { ok: true };
   },

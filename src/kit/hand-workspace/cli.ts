@@ -7,7 +7,7 @@
 import type { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
 import {
-  ensureHandWorkspace, handWorkspaceStatus, handWorktreePath, HAND_KINDS, HandWorkspaceError, shortHost,
+  ensureHandWorkspace, handWorkspaceStatus, handWorktreePath, HAND_KINDS, LAYOUT_KEYS, HandWorkspaceError, shortHost,
   type HandKind, type HandWorkspaceStatus,
 } from './index.js';
 
@@ -126,6 +126,26 @@ export function registerHandCommands(program: Command): void {
       const events = rows.flatMap((r) => ('error' in r ? [] : worldRowsFor(r, r.host, at)));
       try { if (events.length) recordWorldEvents(events); } catch (e) { process.stderr.write(`hand workspace: world ledger not written: ${e instanceof Error ? e.message : String(e)}\n`); }
       out(o.json, { hosts: rows, recorded: events.length }, () => [...rows.flatMap(statusLines), `recorded ${events.length} world rows`].join('\n'));
+    });
+  ws.command('migrate').description('Plan or move one legacy entry on this host after its seat has drained')
+    .requiredOption('--entry <file>', 'JSON file containing source (absolute path), seat, and destination (work, tmp, logs, or worktrees)')
+    .option('--hq-root <dir>').option('--apply-drained', 'Apply after finishing the seat’s work and pausing new launches').option('--json')
+    .action(async (o: { entry: string; hqRoot?: string; applyDrained?: boolean; json?: boolean }) => {
+      try {
+        const { readFileSync } = await import('node:fs');
+        const { migrateHandWorkspace } = await import('./migrate.js');
+        const { source, seat, destination } = JSON.parse(readFileSync(o.entry, 'utf8'));
+        if (typeof source !== 'string' || typeof seat !== 'string' || !LAYOUT_KEYS.includes(destination)) {
+          throw new Error('Entry must supply source, seat, and a valid destination');
+        }
+        const result = migrateHandWorkspace({ source, seat, destination, hqRoot: o.hqRoot, drained: o.applyDrained });
+        out(o.json, result, () => `${result.outcome}: ${result.source} → ${result.target}${result.reason ? ` · ${result.reason}` : ''}`);
+        if (result.outcome === 'deferred') process.exitCode = 1;
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        out(o.json, { outcome: 'refused', reason }, () => `Migration refused: ${reason}`);
+        process.exitCode = 1;
+      }
     });
   ws.command('path').description('The worktree folder for a cell / PR by the naming rule: <root>/<SEAT>/worktrees/<id>-<yyyymmdd>')
     .requiredOption('--seat <seat>').requiredOption('--id <id>', 'cell id or pr-<n>').option('--hq-root <dir>')

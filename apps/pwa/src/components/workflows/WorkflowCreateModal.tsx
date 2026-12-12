@@ -14,6 +14,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useQuery } from '@tanstack/react-query';
 import { useNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { FileText, Sparkles, FilePlus, X, Loader2 } from 'lucide-react';
@@ -92,7 +93,7 @@ export function WorkflowCreateModal({ onApply, onOpenAI, onClose }: WorkflowCrea
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">New workflow</h2>
+          <h2 className="text-sm font-semibold">{workflowText('workflow.new')}</h2>
           <button
             type="button"
             onClick={close}

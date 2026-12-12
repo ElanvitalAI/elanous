@@ -9,7 +9,10 @@ import { debug } from '../debug/log.js';
 import { registerReleaseCommands } from '../cli/release-cli.js';
 import { addItem, checklistHistory, listChecklist, setItem } from './checklist.js';
 import { exportJson } from './feature-store.js';
-import { placeCell, seatMove } from './placement.js';
+import { placeCell as placeCellAt, seatMove } from './placement.js';
+// a NEW cell placeCell writes is an ops cell here: the CEO load is under test, not the contract — a kind-less new cell is a code cell
+// the door asks a contract of (CELL-DOOR-NO-KIND-MEANS-CODE)
+const placeCell: typeof placeCellAt = (input, deps) => placeCellAt({ dispatchKind: 'ops', ...input }, deps);
 import { getSchedule, setSchedule } from './release-schedule.js';
 
 let dir = '';

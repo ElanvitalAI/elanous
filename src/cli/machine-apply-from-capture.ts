@@ -1,4 +1,6 @@
 import { Option, type Command } from 'commander';
+import { homedir } from 'node:os';
+import { reconcileTerminalKit, terminalKitFromCapture } from '../onboarding/desktop-terminal.js';
 import { win32 } from 'node:path';
 import { applyMachineSetupPlan, type MachineSetupApplyDeps, type MachineSetupApplyResult } from './machine-setup-apply.js';
 import { buildMachineSetupPlan, formatMachineSetupPlan, readMachineCaptureForPlan } from './machine-setup-plan.js';
@@ -7,6 +9,7 @@ import { applyMachineWslBootstrap, applyMachineWslProfile, machineWslResumeTaskD
 export interface MachineApplyFromCaptureDeps extends MachineSetupApplyDeps {
   readonly platform?: () => string;
   readonly wsl?: MachineWslSetupDeps;
+  readonly home?: string;
 }
 
 const WSL_CODEX_CREDENTIAL_GUIDANCE = 'Before WSL setup, sign in once with codex login --device-auth on Windows. Windows owns Codex credentials; WSL setup does not create or refresh them. Windows-to-WSL access-only mirror delivery is a follow-up.';
@@ -27,6 +30,8 @@ export function applyMachineCapture(input: {
   readonly confirmed: boolean;
   readonly run?: MachineSetupApplyDeps['run'];
   readonly root?: boolean;
+  readonly capturePath?: string;
+  readonly home?: string;
 }): MachineSetupApplyResult {
   // The source capture identifies repositories to register. Its installed package
   // list is not target state: every selected profile item remains in the plan.
@@ -36,12 +41,28 @@ export function applyMachineCapture(input: {
     sourceCapture: input.capture,
     ...(input.distribution ? { distribution: input.distribution } : {}),
   });
-  return applyMachineSetupPlan({
-    plan,
+  const kit = input.platform === 'macos' && input.capturePath ? terminalKitFromCapture(input.capture) : undefined;
+  const packageOperations = kit?.brew.map(({ name, kind }) => ({
+    id: `terminal-kit-${name}`, phase: 'local', kind: 'install', manager: 'brew',
+    packages: [name], packageKind: kind, privilege: 'user', consent: 'explicit',
+    reason: 'Install an approved terminal kit package',
+  } as const)) ?? [];
+  const result = applyMachineSetupPlan({
+    plan: { ...plan, operations: [...plan.operations, ...packageOperations] },
     confirmed: input.confirmed,
     ...(input.run ? { run: input.run } : {}),
     ...(input.root !== undefined ? { root: input.root } : {}),
   });
+  if (!kit || !input.capturePath) return result;
+  const files = reconcileTerminalKit(kit, input.home ?? homedir(), input.capturePath, input.confirmed && result.applied);
+  const failures = files.filter(({ status }) => status === 'unavailable' || status.startsWith('payload-'))
+    .map(({ path, status }) => ({ operation: 'terminal-kit-copy', target: path, reason: status }));
+  const { terminalKitBrew, ...setup } = result;
+  return {
+    ...setup,
+    failures: [...result.failures, ...failures],
+    terminalKit: { files, brew: terminalKitBrew ?? kit.brew.map(({ name }) => ({ name, status: 'planned' })) },
+  };
 }
 
 export function registerMachineApplyFromCaptureCommand(command: Command, deps: MachineApplyFromCaptureDeps = {}): void {
@@ -49,7 +70,7 @@ export function registerMachineApplyFromCaptureCommand(command: Command, deps: M
   const err = deps.err ?? { error: (value: string) => console.error(value) };
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
   command
-    .requiredOption('--from <capture>', 'source machine-capture JSON; package values and dotfiles are never copied')
+    .requiredOption('--from <capture>', 'trusted machine-capture JSON with its sibling .terminal-kit directory when present')
     .option('--profile <profile>', 'default, developer, or headquarters', 'default')
     .option('--platform <platform>', 'target platform; inferred from the current host when omitted')
     .option('--distribution <name>', 'WSL distribution to create', 'Ubuntu')
@@ -58,7 +79,7 @@ export function registerMachineApplyFromCaptureCommand(command: Command, deps: M
     .option('--wsl-user <name>', 'Linux account to create in the WSL distribution', 'elanous')
     .option('--resume', 'resume WSL setup after reboot; normally started by the scheduled task')
     .option('--allow-cloud-vm', 'explicitly continue WSL2 setup on a detected cloud VM despite reboot risk')
-    .option('--yes', 'explicitly approve running package-manager commands')
+    .option('--yes', 'explicitly approve package installs and copying missing terminal kit files')
     .option('--json', 'structured stdout; command stdout is suppressed while interactive prompts remain on the terminal')
     .action((options: { from: string; profile: string; platform?: string; distribution: string; resumeTrigger: 'onstart' | 'onlogon'; wslUser: string; resume?: boolean; resumeTaskWrapper?: string; allowCloudVm?: boolean; yes?: boolean; json?: boolean }) => {
       try {
@@ -67,7 +88,8 @@ export function registerMachineApplyFromCaptureCommand(command: Command, deps: M
         const platform = options.platform ?? (deps.platform ?? currentMachineSetupPlatform)();
         const wslHost = platform === 'wsl' && (deps.wsl?.platform ?? process.platform) === 'win32';
         const capturePath = wslHost ? win32.resolve(options.from) : options.from;
-        if (!options.yes && !options.json) {
+        const hasTerminalKit = platform === 'macos' && !!terminalKitFromCapture(capture);
+        if (!options.yes && !options.json && !hasTerminalKit) {
           const plan = buildMachineSetupPlan({ profile: options.profile, platform, sourceCapture: capture,
             ...(platform === 'wsl' ? { distribution: options.distribution } : {}) });
           out.log(`${wslHost ? `${WSL_CODEX_CREDENTIAL_GUIDANCE}\n\n` : ''}${formatMachineSetupPlan(plan)}\n\nNo commands executed. Add --yes to apply.`);
@@ -112,6 +134,8 @@ export function registerMachineApplyFromCaptureCommand(command: Command, deps: M
         }
         const result = applyMachineCapture({
           capture,
+          capturePath: options.from,
+          home: deps.home,
           profile: options.profile,
           platform,
           ...(platform === 'wsl' ? { distribution: options.distribution } : {}),
@@ -124,7 +148,12 @@ export function registerMachineApplyFromCaptureCommand(command: Command, deps: M
           const summary = result.failures.map(item => `${item.operation} (${item.target}): ${item.reason}`);
           out.log(`machine apply · ${platform} · attempted ${result.attempted} · succeeded ${result.succeeded} · failures ${result.failures.length} · manual ${result.manual.length}`);
           if (summary.length) out.log(summary.join('\n'));
-          if (!result.applied) err.error('machine apply blocked; inspect the source capture and plan before retrying');
+          if (result.terminalKit) {
+            for (const item of result.terminalKit.files) out.log(`terminal kit · ${item.status} · ${item.path}`);
+            for (const item of result.terminalKit.brew) out.log(`terminal kit · ${item.status} · ${item.name}`);
+          }
+          if (!options.yes) out.log('No install or copy performed. Add --yes to apply.');
+          else if (!result.applied) err.error('machine apply blocked; inspect the source capture and plan before retrying');
         }
         if (options.yes && (result.failures.length || !result.applied)) setExitCode(1);
       } catch (error) {

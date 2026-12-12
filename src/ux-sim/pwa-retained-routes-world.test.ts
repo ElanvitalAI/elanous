@@ -4,7 +4,12 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { handleStaticAppRequest } from '../nexus/api/static-app.js';
+import { FEATURE_MATURITY } from '../maturity/feature-maturity.js';
 import { createPwaRouteWorld, PWA_RETAINED_ROUTES } from './pwa-retained-routes-world';
+
+// Every built page must be classified once in FEATURE_MATURITY.pwaRoute (the one route table) and served by the real
+// static handler. PWA_RETAINED_ROUTES stays the short «must never disappear» core and must be a subset of it.
+const CLASSIFIED_ROUTES = [...new Set([...Object.keys(FEATURE_MATURITY.pwaRoute), '/404'])].sort();
 
 function appRouterPages(root: string): string[] {
   const pages: string[] = [];
@@ -52,11 +57,12 @@ test('the merged App Router catalog matches the allowlist and the real Nexus sta
   });
 
   try {
-    expect(world.registeredRoutes).toEqual([...PWA_RETAINED_ROUTES].sort());
-    for (const route of PWA_RETAINED_ROUTES.filter((path) => path !== '/404')) {
+    expect(world.registeredRoutes).toEqual(CLASSIFIED_ROUTES);
+    expect(PWA_RETAINED_ROUTES.filter((route) => !CLASSIFIED_ROUTES.includes(route))).toEqual([]);
+    for (const route of CLASSIFIED_ROUTES.filter((path) => path !== '/404')) {
       expect(await world.request(route)).toEqual({ status: 200, route });
     }
-    for (const route of ['/workspace', '/approvals', '/ops/release', '/market', '/pitch', '/showroom']) {
+    for (const route of ['/workspace', '/approvals', '/market', '/pitch', '/showroom']) {
       expect(await world.request(route)).toEqual({ status: 404, route: null });
     }
     expect(existsSync(join(app, 'apps/page.tsx'))).toBe(true);

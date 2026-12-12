@@ -93,7 +93,16 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # «main-touched» · 47 of them on a verdict below): a PR whose last verdict is one of these classes is not re-measured on a main move
   # alone — main moving cannot give it a receipt, clear a RED receipt or answer a must-fix review. A new head · receipt · review · hold
   # still re-decides it at once. Remove a class here to re-measure it on every main move again.
-  decide_main_independent: [no-receipt, pregate-red, review-must-fix]
+  # LAND-DECIDE-BUDGET-STARVATION (12-12 10:40Z tick: 15 of 32 inline re-measures were stacked PRs «waits-on-base» re-decided on a main
+  # move — the hot-file-split chain #43765…#43776 · their verdict follows the BASE PR, whose state ⊕ head already sit in the hold
+  # fingerprint (base:…), so a base move still re-decides them at once).
+  decide_main_independent: [no-receipt, pregate-red, review-must-fix, waits-on-base]
+  # LAND-DECIDE-BUDGET-STARVATION (same tick: 6 of 32 re-measures were pregate-red PRs «hold-changed» only because a review row of some
+  # head moved the review-hold part · #44504 24.7 s): a verdict of these classes is not re-measured when ONLY the review-hold part of the
+  # hold fingerprint moved — a review / waiver cannot land a PR with no receipt or a RED one, nor a stacked PR whose base is still open.
+  # An own hold · JUD · base · incident change, a new head or a new receipt still re-decides it. Remove a class to re-measure it on
+  # every review move again.
+  decide_review_independent: [no-receipt, pregate-red, waits-on-base]
   # LAND-DECIDE-BUDGET-MEMO (12-09 16:3x 실측: 608 decide-cache entries on 80 distinct main shas · 80 serial `git diff` = 35–43 s a tick):
   # the decide pass reads this many commits of main's first-parent log ONCE and places every cache sha in it; an older sha falls back
   # to its own diff. Remove the key to go back to one diff per sha.

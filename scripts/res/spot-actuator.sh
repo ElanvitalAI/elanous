@@ -237,7 +237,7 @@ case $step in
 
   version)
     # spot onboarding «catch-up»: a spot worker boots from the daily worker golden image (RES golden-daily) — the installed eln must run
-    # (rail-catchup.py admits a fixed host list; a disposable worker is not on it)
+    # The fleet ledger admits the host to this path while it is still quarantined from worker routing.
     v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1) || die 1 "eln does not run on $host"
     [[ $v =~ [0-9a-f]{40} ]] || die 1 "eln --version unreadable: ${v:0:120}"
     # SPOT-CATCHUP-TO-HQ: with a wanted commit, an older eln is moved to it from the worker's source checkout (no release download)
@@ -291,19 +291,24 @@ case $step in
     # ONE real task on the worker: a fresh worktree of origin/main ⊕ bun install (cache) ⊕ the focused test(s) of the offer JSON
     tests=$(j '.tests | join(" ")'); [[ -n $tests ]] || die 2 "no tests given"
     repo=$(j '.repoDir'); [[ -n $repo ]] || die 2 "no repoDir given"
+    # phase clocks = policy onboard.task_budget_s (the caller waits their sum ⊕ margin) — no budget, no run
+    t_fetch=$(j .budget.fetchS); t_install=$(j .budget.installS); t_test=$(j .budget.testS)
+    [[ $t_fetch =~ ^[0-9]+$ && $t_install =~ ^[0-9]+$ && $t_test =~ ^[0-9]+$ ]] || die 2 "no task budget given (policy onboard.task_budget_s)"
     id=$(date +%s)-$RANDOM
     out=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "bash -s" 2>&1 <<EOS
-set -e; cd $repo; timeout 120 git fetch -q origin main
+set -e; cd $repo; timeout $t_fetch git fetch -q origin main
 w=/tmp/elanous-spot-$step-$id; git worktree add -q --detach \$w FETCH_HEAD; cd \$w
-s=\$(date +%s); timeout 600 bun install --frozen-lockfile >/dev/null 2>&1 || true
-set +e; timeout 900 bun test $tests > /tmp/elanous-spot-$id.log 2>&1; rc=\$?; tail -4 /tmp/elanous-spot-$id.log
+s=\$(date +%s); timeout $t_install bun install --frozen-lockfile >/dev/null 2>&1 || true
+set +e; timeout $t_test bun test $tests > /tmp/elanous-spot-$id.log 2>&1; rc=\$?; tail -4 /tmp/elanous-spot-$id.log
 sha=\$(git rev-parse HEAD); cd $repo; git worktree remove --force \$w
 echo "SPOT_TASK sha=\$sha secs=\$((\$(date +%s)-s)) rc=\$rc"; exit \$rc
 EOS
 ); rc=$?
     printf '%s\n' "$out" | tail -5 >&2
     (( rc == 0 )) || die 1 "task failed on $host: $(tail -1 <<<"$out")"
-    jq -nc --arg l "$(grep SPOT_TASK <<<"$out" | tail -1)" --arg t "$tests" '{task:$l,tests:$t}' ;;
+    task=$(tail -1 <<<"$out")
+    [[ $task =~ ^SPOT_TASK\ sha=[0-9a-f]{40}\ secs=[0-9]+\ rc=0$ ]] || die 1 "task PASS receipt missing on $host"
+    jq -nc --arg l "$task" --arg t "$tests" '{task:$l,tests:$t}' ;;
 
   notice)
     out=$(ssh -o BatchMode=yes -o ConnectTimeout=6 "$host" 'cat ~/.elanous/spot/notice.json 2>/dev/null || echo "{\"notice\":null}"' 2>/dev/null) || die 5 "unreachable"

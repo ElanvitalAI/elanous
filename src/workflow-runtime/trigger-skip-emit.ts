@@ -53,7 +53,7 @@ export interface TriggerSkipRecord {
    *  `'draft'`; field is kept open so a future M4-6 follow-up
    *  (e.g. `'paused'` · `'archived'`) lands without a sink schema
    *  change. */
-  reason: 'draft';
+  reason: 'draft' | 'first-fire-held';
 }
 
 /** Build a callable that fans the skip event into the two MSS / U0

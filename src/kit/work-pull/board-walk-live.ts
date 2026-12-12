@@ -20,6 +20,8 @@ import type { BoardCell, WorkNextDiskSnapshot } from '../../steward/space/work-n
 import { liveBlockView } from './block-view.js';
 import { boardOfCell, cellLookupBoards, workNextAcrossBoards, type BoardWorkNextResult, type WorkNextBoards } from './board-walk.js';
 import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
+import { panesForWalk } from './panes-cache.js';
+import { PANES_CACHE_DEFAULT } from './policy.js';
 import { livePullPolicy, pullBoards, readRoster, hasCoordinatorAuthority, rosterRank } from './index.js';
 import { liveSeatRoles } from '../seat-area/index.js';
 import { readAllOpenPrs } from './open-pr-pages.js';
@@ -71,8 +73,11 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   const activeOf = (): Map<string, number> | null => {
     if (active !== undefined) return active;
     try {
+      // WORK-NEXT-NO-SIDE-LS-CHILD — the federation pane list in process, shared for panes.ttl_s (never an `eln side ls` child).
+      const body = panesForWalk(pull.policy.panesCache ?? PANES_CACHE_DEFAULT);
+      if (body === null) { active = null; return active; }
       const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
-      active = new Map(parsePanes(sources.panes(), now, sources.sessionActivity).flatMap((s) =>
+      active = new Map(parsePanes(body, now, sources.sessionActivity).flatMap((s) =>
         s.lastActiveMs !== undefined ? [[s.seat, s.lastActiveMs] as const] : s.activity === 'idle' && s.idleForMs !== null ? [[s.seat, now - s.idleForMs] as const] : s.activity === 'working' ? [[s.seat, now] as const] : []));
     } catch { active = null; }
     return active;

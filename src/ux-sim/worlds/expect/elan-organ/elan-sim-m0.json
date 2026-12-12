@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-M0": {
+      "expect": "green",
+      "reason": "BRD receipt rows and unsupported boundaries are verified against literals.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

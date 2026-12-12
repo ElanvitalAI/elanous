@@ -43,9 +43,9 @@ test('requestSlotLease denies stale image, missing namespace, zero providers, an
   expect(requestSlotLease(request({ requestId: 'prov', env: { imageFresh: true, namespace: 'elanous-test', providersAvailable: 0 } }), { now, path, policy }))
     .toEqual({ status: 'denied', reasonCode: 'env-no-provider', alternatives: [] });
   expect(requestSlotLease(request({ requestId: 'cap' }), { now, path }))
-    .toEqual({ status: 'denied', reasonCode: 'capacity-unknown', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+    .toEqual({ status: 'denied', reasonCode: 'capacity-unknown', alternatives: ['mshq', 'minih', 'aws1'] });
   expect(requestSlotLease(request({ requestId: 'badcap' }), { now, path, policy: { capacity: Number.NaN, writtenBy: 'RES' } }))
-    .toEqual({ status: 'denied', reasonCode: 'capacity-invalid', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+    .toEqual({ status: 'denied', reasonCode: 'capacity-invalid', alternatives: ['mshq', 'minih', 'aws1'] });
   expect(requestSlotLease(request({ requestId: 'invalid', host: '' }), { now, path, policy }))
     .toEqual({ status: 'denied', reasonCode: 'invalid-request', alternatives: [] });
   const events = readResourceLedger(path);
@@ -69,9 +69,9 @@ test('a full capacity policy queues with position and alternative hosts instead 
   expect(requestSlotLease(podRequest({ requestId: 'pod-1' }), { now, path, policy: { capacity: 1, version: 'v1', writtenBy: 'RES' } })) // 출처: #39745 — capacity 1 포화에서 첫 요청 granted
     .toEqual({ status: 'granted', leaseId: 'slot:pod-pool:pod-1', expiresAt: '2026-11-23T00:01:00.000Z', policyVersion: 'v1' });
   expect(requestSlotLease(podRequest({ requestId: 'pod-2' }), { now, path, policy: { capacity: 1, version: 'v1', writtenBy: 'RES' } })) // 출처: #39745 — capacity 1 포화에서 queued 위치 1
-    .toEqual({ status: 'queued', position: 1, alternatives: ['mshq', 'aws1', 'gcp2'] });
+    .toEqual({ status: 'queued', position: 1, alternatives: ['mshq', 'aws1'] });
   expect(requestSlotLease(podRequest({ requestId: 'pod-3' }), { now, path, policy: { capacity: 1, version: 'v1', writtenBy: 'RES' } })) // 출처: #39745 — capacity 1 포화에서 queued 위치 2
-    .toEqual({ status: 'queued', position: 2, alternatives: ['mshq', 'aws1', 'gcp2'] });
+    .toEqual({ status: 'queued', position: 2, alternatives: ['mshq', 'aws1'] });
   expect(readResourceLedger(path).filter(event => event.event === 'lease.granted')).toHaveLength(1);
 });
 

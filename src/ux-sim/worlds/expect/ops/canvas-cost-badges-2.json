@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CANVAS-COST-BADGES-2": {
+      "expect": "green",
+      "reason": "A qualifying result supplies all three badge metrics and a monthly estimate. A failed retry preserves its raw result and leaves the monthly estimate unknown.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

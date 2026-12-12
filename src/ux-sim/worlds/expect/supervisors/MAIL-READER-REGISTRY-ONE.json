@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIL-READER-REGISTRY-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "24h of machine mail to the 13 reader-less addresses leaves 0 rows there: every mail is an owner held row (no loss) folded into owner digests; turn replies, 🚨 and ✋ reach the owner as mail; a live OPC tab is delivered directly; the literal sites read the one registry."
+    }
+  }
+}

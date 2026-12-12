@@ -12,6 +12,8 @@ const done = (ok: boolean, output: unknown): WorkflowRunEvent[] => [
 async function mount(events: WorkflowRunEvent[], readOnly = false, initialPin = false, putFails = false, options: {
   health?: unknown; runId?: string; runEvents?: WorkflowRunEvent[]; runMode?: 'only' | 'from' | 'full'; runError?: Error;
   runList?: Array<{ runId: string; startedAt: number; mode?: 'only' | 'from' | 'full'; events: WorkflowRunEvent[] }>;
+  automationRunsPerMonth?: number | null;
+  automationScheduled?: boolean;
 } = {}) {
   const calls = { read: mock(async () => ({ workflow: 'wf', pins: initialPin ? { n: { nodeId: 'n', value: 'saved', updatedAt: 'now' } } : {} })),
     put: mock(async (_name: string, _nodeId: string, _value: unknown) => {
@@ -50,7 +52,14 @@ async function mount(events: WorkflowRunEvent[], readOnly = false, initialPin = 
   let renderer!: ReturnType<typeof create>;
   await act(async () => {
     renderer = create(<NexusProvider client={client} queryClient={qc}>
-      <NodeRunPanel workflowName="wf" nodeId="n" events={events} readOnly={readOnly} />
+      <NodeRunPanel
+        workflowName="wf"
+        nodeId="n"
+        events={events}
+        readOnly={readOnly}
+        automationRunsPerMonth={options.automationRunsPerMonth}
+        automationScheduled={options.automationScheduled}
+      />
     </NexusProvider>);
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
@@ -225,5 +234,227 @@ test('«retry from» skips a newer single-node test run and uses the newest run 
   expect(panel.button('실패 노드부터 다시')?.props.disabled).toBe(false);
   await panel.click('실패 노드부터 다시');
   expect(panel.calls.run).toHaveBeenLastCalledWith('wf', '', { fromNode: 'n', fromRunId: 'full-run' });
+  await panel.close();
+});
+
+const withMeta = (nodeId: string, result: Record<string, unknown>): WorkflowRunEvent => ({
+  type: 'node_done',
+  nodeId,
+  result: result as WorkflowRunEvent['result'],
+});
+
+test('renders node usage badges with seconds, tokens, and subscription/API/grant cost split while preserving unrelated cards', async () => {
+  const qualifyingEvents: WorkflowRunEvent[] = [
+    withMeta('n', {
+      ok: true,
+      output: { summary: 'ready' },
+      durationMs: 3_000,
+      usage: { tokens: 3_000 },
+      cost: { subscriptionUsd: 0.25, apiUsd: 0.25, grantUsd: 0.5, usd: 1 },
+    }),
+  ];
+
+  const panel = await mount(qualifyingEvents, false, false, false, { health: { workflowRunModes: true } });
+  const badges = panel.renderer.root.findAllByProps({ 'data-testid': 'node-usage-badges' });
+  expect(badges).toHaveLength(1);
+  expect(panel.text()).toContain('시간 3.00초');
+  expect(panel.text()).toContain('토큰 3,000');
+  expect(panel.text()).toContain('비용 $1.00');
+  expect(panel.text()).toContain('구독 $0.25 (25%)');
+  expect(panel.text()).toContain('API $0.25 (25%)');
+  expect(panel.text()).toContain('grant $0.50 (50%)');
+  // Unrelated cards remain intact
+  expect(panel.text()).toContain('성공 · 3.00초');
+  expect(panel.text()).toContain('summary');
+  expect(panel.button('이 노드만 시험')).toBeDefined();
+  expect(panel.button('이 출력 고정')).toBeDefined();
+  expect(panel.renderer.root.findAllByProps({ 'data-testid': 'automation-monthly-estimate' })).toHaveLength(0);
+  await panel.close();
+
+  // Unknown tokens or duration render «—» instead of guessed zeros
+  const partialEvents: WorkflowRunEvent[] = [
+    withMeta('n', {
+      ok: true,
+      output: 'granted',
+      durationMs: 1_500,
+      cost: { usd: 0.5, grantId: 'grant-123' },
+    }),
+  ];
+  const partial = await mount(partialEvents);
+  expect(partial.text()).toContain('시간 1.50초');
+  expect(partial.text()).toContain('토큰 —');
+  expect(partial.text()).toContain('비용 $0.50');
+  expect(partial.text()).toContain('구독 $0.00 (0%)');
+  expect(partial.text()).toContain('API $0.00 (0%)');
+  expect(partial.text()).toContain('grant $0.50 (100%)');
+  await partial.close();
+});
+
+test('renders Automation monthly estimate for scheduled workflows and «—» when cost data is missing', async () => {
+  const multiNodeRun: WorkflowRunEvent[] = [
+    withMeta('n', {
+      ok: true,
+      output: 'step-1',
+      durationMs: 1_000,
+      tokens: 1_000,
+      usd: 0.5,
+      billing: 'subscription',
+      paidUsd: 0,
+    }),
+    withMeta('n2', {
+      ok: true,
+      output: 'step-2',
+      durationMs: 2_000,
+      tokens: 500,
+      usd: 0.3,
+      billing: 'api',
+    }),
+    withMeta('n3', {
+      ok: true,
+      output: 'step-3',
+      durationMs: 500,
+      tokens: 250,
+      usd: 0.2,
+      billing: 'grant',
+    }),
+  ];
+
+  const scheduled = await mount(multiNodeRun, false, false, false, { automationRunsPerMonth: 22 });
+  const card = scheduled.renderer.root.findAllByProps({ 'data-testid': 'automation-monthly-estimate' });
+  expect(card).toHaveLength(1);
+  expect(scheduled.text()).toContain('Automation 월간 추정 · 월 22회');
+  expect(scheduled.text()).toContain('예상 비용 $22.00/월');
+  expect(scheduled.text()).toContain('77.00초');
+  expect(scheduled.text()).toContain('38,500 토큰');
+  expect(scheduled.text()).toContain('구독 $11.00 (50%)');
+  expect(scheduled.text()).toContain('API $6.60 (30%)');
+  expect(scheduled.text()).toContain('grant $4.40 (20%)');
+  // Node n badge still reflects node n specifically
+  expect(scheduled.text()).toContain('시간 1.00초');
+  expect(scheduled.text()).toContain('토큰 1,000');
+  expect(scheduled.text()).toContain('비용 $0.50');
+  await scheduled.close();
+
+  // Scheduled Automation without qualifying cost lines renders «—», never a guessed $0.00
+  const unmeasured = await mount(done(true, { answer: 1 }), false, false, false, { automationRunsPerMonth: 22 });
+  expect(unmeasured.renderer.root.findAllByProps({ 'data-testid': 'automation-monthly-estimate' })).toHaveLength(1);
+  expect(unmeasured.text()).toContain('Automation 월간 추정 · 월 22회');
+  expect(unmeasured.text()).toContain('예상 비용 —');
+  expect(unmeasured.text()).not.toContain('$0.00');
+  await unmeasured.close();
+});
+
+test('E1: a node with no attributable cost lines shows cost «—» (never a guessed 0) · no schedule = no monthly card', async () => {
+  const nonQualifyingCases: WorkflowRunEvent[][] = [
+    done(true, { answer: 1 }),
+    done(false, null),
+    [withMeta('n', { ok: true, output: 'u', durationMs: 100, tokens: 50, usd: 0.5, billing: 'unknown' })],
+    [withMeta('n', { ok: true, output: 'no-bill', durationMs: 100, tokens: 50, usd: 0.5 })],
+  ];
+
+  for (const events of nonQualifyingCases) {
+    for (const automationRunsPerMonth of [undefined, null, 0, -4]) {
+      const panel = await mount(events, false, false, false, { automationRunsPerMonth });
+      const badges = panel.renderer.root.findAllByProps({ 'data-testid': 'node-usage-badges' });
+      expect(badges).toHaveLength(1);
+      expect(panel.text()).toContain('비용 —');
+      expect(panel.text()).not.toContain('비용 $0');
+      expect(panel.renderer.root.findAllByProps({ 'data-testid': 'automation-monthly-estimate' })).toHaveLength(0);
+      await panel.close();
+    }
+  }
+  const known = await mount([withMeta('n', { ok: true, output: 'no-bill', durationMs: 1_500, tokens: 50, usd: 0.5 })], false, false, false, {});
+  expect(known.text()).toContain('비용 —');
+  expect(known.text()).toContain('시간 1.50초');
+  expect(known.text()).toContain('토큰 50');
+  await known.close();
+  const empty = await mount([], false, false, false, { automationRunsPerMonth: undefined });
+  expect(empty.renderer.root.findAllByProps({ 'data-testid': 'node-usage-badges' })).toHaveLength(0);
+  await empty.close();
+});
+
+test('an enabled schedule whose monthly count is unknown still shows the Automation card with «—»', async () => {
+  const panel = await mount(done(true, { answer: 1 }), false, false, false, { automationRunsPerMonth: null, automationScheduled: true });
+  expect(panel.renderer.root.findAllByProps({ 'data-testid': 'automation-monthly-estimate' })).toHaveLength(1);
+  expect(panel.text()).toContain('월 —회');
+  expect(panel.text()).toContain('예상 비용 —');
+  await panel.close();
+});
+
+test('tokens in usage and dollars in cost reach the monthly card together', async () => {
+  const events = [{ type: 'node_done', nodeId: 'n', result: { ok: true, output: 'split', durationMs: 1_000, usage: { tokens: 700 }, cost: { usd: 0.25, billing: 'api' } } }] as unknown as WorkflowRunEvent[];
+  const panel = await mount(events, false, false, false, { automationRunsPerMonth: 4 });
+  expect(panel.text()).toContain('예상 비용 $1.00/월');
+  expect(panel.text()).toContain('2,800 토큰');
+  await panel.close();
+});
+
+test('a failed retry replaces the previous node usage badges and invalidates the monthly estimate', async () => {
+  const success = withMeta('n', {
+    ok: true,
+    output: 'summary',
+    durationMs: 2_400,
+    usage: { inputTokens: 1_200, outputTokens: 800 },
+    cost: { subscriptionUsd: 0.25, apiUsd: 0.5, grantUsd: 0.25 },
+  });
+  const schedule = { automationRunsPerMonth: 20 };
+  const completed = await mount([success], false, false, false, schedule);
+  try {
+    expect(completed.text()).toContain('토큰 2,000');
+    expect(completed.text()).toContain('비용 $1.00');
+    expect(completed.text()).toContain('예상 비용 $20.00/월 · 48.00초 · 40,000 토큰');
+  } finally {
+    await completed.close();
+  }
+
+  const retry = withMeta('n', { ok: false, output: '', error: 'Retry failed', durationMs: 300 });
+  const failed = await mount([success, retry], false, false, false, schedule);
+  try {
+    expect(failed.text()).toContain('Retry failed');
+    expect(failed.text()).toContain('시간 0.30초');
+    expect(failed.text()).toContain('토큰 —');
+    expect(failed.text()).toContain('비용 —');
+    expect(failed.text()).toContain('예상 비용 —');
+    expect(failed.text()).not.toContain('구독 $');
+    expect(failed.text()).not.toContain('API $');
+    expect(failed.text()).not.toContain('grant $');
+  } finally {
+    await failed.close();
+  }
+});
+
+test('a measured positive cost below six decimals is shown as under the floor, never as $0', async () => {
+  const panel = await mount([withMeta('n', { ok: true, output: 'tiny', durationMs: 100, tokens: 5, usd: 0.0000004, billing: 'api' })], false, false, false, {});
+  expect(panel.text()).toContain('비용 <$0.000001');
+  await panel.close();
+});
+
+test('mixed succeeded and failed nodes preserve unknown monthly estimate instead of understating cost', async () => {
+  const mixedRun: WorkflowRunEvent[] = [
+    withMeta('n', {
+      ok: true,
+      output: 'step-1',
+      durationMs: 1_000,
+      tokens: 1_000,
+      usd: 0.5,
+      billing: 'api',
+    }),
+    withMeta('n2', {
+      ok: false,
+      error: 'downstream failed',
+      durationMs: 500,
+      tokens: 250,
+      usd: 0.3,
+      billing: 'api',
+    }),
+  ];
+
+  const panel = await mount(mixedRun, false, false, false, { automationRunsPerMonth: 22 });
+  expect(panel.renderer.root.findAllByProps({ 'data-testid': 'node-usage-badges' })).toHaveLength(1);
+  expect(panel.text()).toContain('비용 $0.50');
+  expect(panel.renderer.root.findAllByProps({ 'data-testid': 'automation-monthly-estimate' })).toHaveLength(1);
+  expect(panel.text()).toContain('Automation 월간 추정 · 월 22회');
+  expect(panel.text()).toContain('예상 비용 —');
+  expect(panel.text()).not.toContain('예상 비용 $');
   await panel.close();
 });

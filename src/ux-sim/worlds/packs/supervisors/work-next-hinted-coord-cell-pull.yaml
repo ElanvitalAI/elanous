@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WORK-NEXT-HINTED-COORD-CELL-PULL, module: src/ux-sim/sim-world/supervisors/work-next-hinted-coord-cell-pull.ts }

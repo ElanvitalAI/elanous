@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SWEEP-TUI": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Captured TC pane replays through the read-only TUI sweep."
+    }
+  }
+}

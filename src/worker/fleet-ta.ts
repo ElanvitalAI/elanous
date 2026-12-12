@@ -2,10 +2,12 @@
 // fleet worker. spawn starts the run in the background and answers at once; node lifecycle events of THIS run become
 // contract `tool` events; the TA result envelope becomes the contract `result`; stop aborts the run (graph runner signal).
 // A graph's nodes may be Pod harness jobs — the fleet sees the run, the graph owns its nodes.
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentEventEmitter } from '../agent-events/emit.js';
 import type { MessageEnvelope as MsgEnvelope } from '../msg/msg-store.js';
 import type { GraphNodeLifecycleEvent, GraphRunOptions } from '../graph-runner/runner-types.js';
+import { fleetOrganWorkdir, type FleetOrganWorkdir } from './fleet-organ-workdir.js';
 import type { FleetDriver } from './fleet.js';
 import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import type { WorkerOwnEvent } from './contract.js';
@@ -25,6 +27,8 @@ export interface TaFleetDriverOpts {
 
 interface Run {
   readonly abort: AbortController;
+  readonly workdir?: FleetOrganWorkdir;
+  completion?: Promise<void>;
   done: boolean;
   result: { ok: boolean; summary: string } | null;
   stopReason: string | null;
@@ -48,7 +52,8 @@ export function createTaFleetDriver(opts: TaFleetDriverOpts = {}): FleetDriver {
       const runTa = opts.runTa ?? (await import('../orchestrate/ta-worker.js')).runTaWorker;
       const onLifecycle = opts.onLifecycle ?? (await import('../graph-runner/runner.js')).onGraphNodeLifecycle;
       const runId = typeof params.runId === 'string' && params.runId ? params.runId : randomUUID();
-      const run: Run = { abort: new AbortController(), done: false, result: null, stopReason: null };
+      const workdir = fleetOrganWorkdir(params.workdir, `ta-${randomUUID()}`);
+      const run: Run = { ...(workdir ? { workdir } : {}), abort: new AbortController(), done: false, result: null, stopReason: null };
       runs.set(runId, run);
       const off = onLifecycle((event) => {
         if (event.runId !== runId || (event.phase !== 'start' && event.phase !== 'end')) return;
@@ -57,15 +62,16 @@ export function createTaFleetDriver(opts: TaFleetDriverOpts = {}): FleetDriver {
           : { kind: 'tool', name: event.nodeId, phase: 'end', ok: event.outcome !== 'fail', ...(event.reason ? { summary: event.reason } : {}) };
         emit(tool);
       });
-      void runTa({
+      run.completion = runTa({
         correlationId: typeof params.correlationId === 'string' && params.correlationId ? params.correlationId : randomUUID(),
         from: input.owner,
         cellId: input.cellId,
-        graphPath,
+        graphPath: workdir ? resolve(workdir.contract.repo ?? workdir.cwd, graphPath) : graphPath,
+        ...(workdir ? { cwd: workdir.cwd } : {}),
         runId,
         input: mergedInput,
         ...(input.parent ? { parent: input.parent } : {}),
-        runOptions: { ...opts.runOptions, signal: run.abort.signal },
+        runOptions: { ...opts.runOptions, ...(workdir ? { workdir: workdir.contract } : {}), signal: run.abort.signal },
       }, {
         ...(opts.emitter !== undefined ? { emitter: opts.emitter } : {}),
         ...(opts.postResult ? { postResult: opts.postResult } : {}),
@@ -89,12 +95,21 @@ export function createTaFleetDriver(opts: TaFleetDriverOpts = {}): FleetDriver {
       return run.result ? { result: run.result } : {};
     },
 
+    async cleanup(runId) {
+      const run = runs.get(runId);
+      if (run && !run.done && run.workdir) {
+        return { salvaged: [], removed: [], left: [{ path: run.workdir.cwd, reason: 'TA run is still exiting' }] };
+      }
+      return run?.workdir?.cleanup() ?? { salvaged: [], removed: [], left: [] };
+    },
+
     async stop(runId, reason) {
       const run = runs.get(runId);
       if (!run) throw new Error(`TA run ${runId} is not in this process`);
       if (run.done) return `TA run ${runId} already ended`;
       run.stopReason = reason;
       run.abort.abort(new Error(reason));
+      if (run.workdir) await run.completion;
       return `TA run ${runId} aborted: ${reason}`;
     },
   };

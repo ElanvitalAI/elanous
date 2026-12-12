@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COORD-OP-REQUEST-NO-REPLY": {
+      "expect": "green",
+      "greenSince": "COORD-OP-REQUEST-NO-REPLY",
+      "reason": "Three OP requests reach coordinator inboxes and get linked replies; overdue silence enters the audit ladder."
+    }
+  }
+}

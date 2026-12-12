@@ -1,0 +1,18 @@
+# MAIL-AUTO-REPLY-INVARIANT — 영수는 우편이 아니다(CEO 12-12 15:4x «메시지 노이즈가 섞이지 않도록 근본 구조 개선» · 내부 문서 `MSG-TOPOLOGY` 불변식 2).
+#
+# S: 24h 자동 핑퐁 4,361 · 최장 답 사슬 545단(MK ↔ UX 546/546) · 자기 루프 809 · 접수·반려 템플릿 1,604.
+# C: 판정 장치(MsgStore.consumeDoorResponse · #45657)는 착지했지만 종류 이름이 TypeScript 정규식 리터럴이었고(정책 인테그리티 위반),
+#    자기 우편은 kind wake 만 접혀 TC → TC 592 같은 자기 루프가 그대로 남았으며, 접은 자기 우편은 깨우지도 않았다.
+# A: 이 표 하나가 종류를 정한다 — 읽는 곳 = src/kit/mail-door/auto-reply.ts · 쓰는 곳 = MsgStore.consumeDoorResponse(모든 문).
+#      door 있는 답(reply_kinds · rejection_kinds · 또는 replyTo)이 door 있는 원 우편에 → 우편 행 대신 원 우편의 영수 행(accepted · rejected)
+#      답의 답 → 우편 행 없음
+#      door 있는 자기 우편: wake_kinds 이거나 self_wake: true 이면서 요청·제안·경보가 아니면 → 우편 행 대신 자기 자리 벨(예약 깨움)
+#    예외 = 요청(ask · propose · intent request) · 경보(intent alert) · crown · goal · 일급(first-class lane) · 🚨 접두어(mail-readers.yaml) — 언제나 우편.
+# 바꿀 것은 여기서 — TypeScript 가 아니다.
+schema: mail-auto-reply/1
+
+reply_kinds: [reply, receipt, template]
+rejection_kinds: [reject, rejected, rejection]
+wake_kinds: [wake, wakeup, scheduled-wake]
+# door 있는 자기 우편(요청·제안·경보가 아닌 것)은 종류와 무관하게 벨 — TC → TC 592 · GUARDIAN → GUARDIAN 100(24h 실측)
+self_wake: true

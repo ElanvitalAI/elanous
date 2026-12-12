@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/DESIGN-LIVE-PREVIEW-OVERLAY-3": {
+      "expect": "green",
+      "reason": "Both registered desktop overlay scenes pass in the test universe, and refused previews leave the document intact with zero resource requests.",
+      "greenSince": "2026-12-12 DESIGN-LIVE-PREVIEW-OVERLAY-3"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+# APP-PUBLISH-PREVIEW-LINK-NEXUS (0.4.13 P0 · plugins/app-publish-preview · WORKFLOW-CANVAS §26).
+# The Nexus generated-deployment `simulate` answer carries a preview link a person can open before approving a promote.
+# Read by src/nexus/apps/generated-app-publish.ts (loadPreviewLinkPolicy) — a malformed file throws at load (fail closed).
+version: 1
+preview:
+  # How long a preview link opens the sealed build. The answer's `expiresAt` = simulate time + this.
+  link_ttl_minutes: 30
+  # After expiry the link answers 410 «preview link expired» this long, then the preview server is closed.
+  expired_notice_minutes: 10
+  # Open previews kept at once on one Nexus (oldest closed first). A new preview of the same member app replaces the old.
+  max_open: 8

@@ -331,6 +331,12 @@ export function WorkflowGraph({
   // multi-select pan-into-view fitView trigger + the Cmd+D duplicate /
   // F2 rename shortcuts (which target the first selected node).
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // React Flow calls this from an effect keyed on the handler: a fresh arrow and a fresh array each render re-render the
+  // canvas forever wherever the handler is not memoized (jsdom/test renderer #23099). Stable handler · same ids = same state.
+  const onSelectionChange = useCallback(({ nodes: sel }: { nodes: Node[] }) => {
+    const next = sel.filter((n) => n.type !== 'note').map((n) => n.id);
+    setSelectedIds((prev) => (prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next));
+  }, []);
   const { record, undo, redo, canUndo, canRedo } = useGraphHistory();
   const clipboard = useRef<GraphClipboard | null>(null);
 
@@ -758,7 +764,7 @@ export function WorkflowGraph({
         // Tier E3.3 (2026-05-11) — track selection so power-user
         // shortcuts (Cmd+D / F2) target the right node and the
         // SelectionPanController can pan multiple nodes into view.
-        onSelectionChange={({ nodes: sel }) => setSelectedIds(sel.filter((n) => n.type !== 'note').map((n) => n.id))}
+        onSelectionChange={onSelectionChange}
         proOptions={{ hideAttribution: true }}
         // Ergonomic-port Tier E2.1 (2026-05-11) — custom connection
         // line that fades in over ~300ms. Keeps a stray click from
@@ -1036,6 +1042,8 @@ type WorkflowNodeData = {
     id: string;
     variant: NodeVariant;
     badge: string;
+    /** Card title (v2 `label` · the wf DAG passes its id). */
+    label?: string;
     preview: string;
     hasWhen: boolean;
     triggerRule?: string;
@@ -1133,7 +1141,7 @@ function CompactNodeCard({
       >
         {raw.badge}
       </span>
-      <span style={{ fontSize: 11, fontWeight: 500 }}>{raw.id}</span>
+      <span style={{ fontSize: 11, fontWeight: 500 }} title={raw.label && raw.label !== raw.id ? raw.id : undefined}>{raw.label || raw.id}</span>
       {tone && (
         <span
           style={{
@@ -1163,6 +1171,8 @@ function renderNodeCard(
     id: string;
     variant: NodeVariant;
     badge: string;
+    /** Card title — a v2 node's `label` (WORKFLOW-CANVAS §5-6); the wf DAG passes its id. */
+    label?: string;
     preview: string;
     hasWhen: boolean;
     triggerRule?: string;
@@ -1203,7 +1213,7 @@ function renderNodeCard(
         >
           {n.badge}
         </span>
-        <span style={{ fontWeight: 500, fontSize: 11 }}>{n.id}</span>
+        <span style={{ fontWeight: 500, fontSize: 11 }} title={n.label && n.label !== n.id ? n.id : undefined}>{n.label || n.id}</span>
         {tone && (
           <span
             aria-label={statusTitle}

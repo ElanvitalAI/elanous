@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/TEST-UNIVERSE-WORKTREE-UNDER-PROD": {
+      "expect": "green",
+      "reason": "Harness worktrees stay below the test state root with default config and with a configured pool outside it.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

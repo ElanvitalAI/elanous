@@ -240,6 +240,113 @@ describe('GRAPH-WIZARD chat', () => {
   });
 });
 
+describe('GRAPH-WIZARD scoped remake serialization', () => {
+  beforeEach(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; });
+  afterEach(() => { delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT; });
+
+  test('a scoped remake whose restore is delayed holds the request slot: a typed-and-sent request is not started, and only the remake reply applies', async () => {
+    // Deferred replies: each request waits until the test answers it (so they can come back in any order).
+    const requests: Array<{ prompt: string; answer: (yaml: string) => void }> = [];
+    const client: WizardClient = { graphWizard: (body) => new Promise(resolve => {
+      requests.push({ prompt: String((body as { prompt?: unknown }).prompt ?? ''), answer: yaml => resolve({ ok: true, yaml, issues: [] } as never) });
+    }) };
+    // A canvas whose restore lands only when the test releases it (a slow render).
+    const state: { graph: CanvasGraph; pendingRestore: CanvasGraph | null } = { graph: fromYaml(CREATE_YAML), pendingRestore: null };
+    const current = (): CanvasSnapshot => ({ graph: state.graph, yaml: toYaml(state.graph), selectedNodeIds: ['fetch'] });
+    let root!: ReturnType<typeof create>;
+    act(() => {
+      root = create(<GraphWizardChat client={client} current={current}
+        onApply={(graph) => { state.graph = graph; }}
+        onRestore={(graph) => { state.pendingRestore = graph; }} />);
+    });
+    const base = toYaml(state.graph);
+    // 1 · a scoped turn is applied
+    await say(root.root, 'edit fetch');
+    expect(requests).toHaveLength(1);
+    await act(async () => { requests[0]!.answer(base.replace('cmd:fetch', 'cmd:scoped')); await Bun.sleep(10); });
+    expect(state.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:scoped');
+    // 2 · «다시 만들기»: the restore is now pending (not on the canvas yet)
+    await act(async () => { buttons(root.root, '다시 만들기').at(-1)!.props.onClick(); await Bun.sleep(30); });
+    expect(state.pendingRestore).not.toBeNull();
+    expect(requests).toHaveLength(1);
+    // 3 · the person types (rendered) and then sends another request while the remake waits
+    const chat = () => root.root.findByProps({ 'data-testid': 'graph-wizard-chat' });
+    await act(async () => { chat().findByProps({ 'aria-label': '만들고 싶은 일' }).props.onChange({ target: { value: 'intrude' } }); });
+    expect(chat().findByProps({ 'aria-label': '만들고 싶은 일' }).props.value).toBe('intrude');
+    await act(async () => { chat().findByType('form').props.onSubmit({ preventDefault() {} }); await Bun.sleep(30); });
+    expect(requests).toHaveLength(1); // not started: the slot belongs to the remake
+    expect(chat().findAllByProps({ 'data-testid': 'wizard-pending' })).toHaveLength(1); // pending shows from the wait's start
+    expect(chat().findAllByType('button').filter(button => text(button) === '만들기').every(button => button.props.disabled)).toBe(true);
+    // 4 · the restore reaches the canvas → the remake's request starts (only it)
+    await act(async () => { state.graph = state.pendingRestore!; state.pendingRestore = null; await Bun.sleep(60); });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.prompt).toContain('edit fetch');
+    expect(requests.some(request => request.prompt.includes('intrude'))).toBe(false);
+    // 5 · its reply applies; nothing else ever does
+    await act(async () => { requests[1]!.answer(base.replace('cmd:fetch', 'cmd:remade')); await Bun.sleep(20); });
+    expect(state.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:remade');
+    expect(requests).toHaveLength(2);
+    act(() => root.unmount());
+  });
+  test('the request slot is taken synchronously: two submits from the same (stale) render start one request; a remake from that render starts none, and the late reply is the only one applied', async () => {
+    const requests: Array<{ prompt: string; answer: (yaml: string) => void }> = [];
+    const client: WizardClient = { graphWizard: (body) => new Promise(resolve => {
+      requests.push({ prompt: String((body as { prompt?: unknown }).prompt ?? ''), answer: yaml => resolve({ ok: true, yaml, issues: [] } as never) });
+    }) };
+    const state: { graph: CanvasGraph } = { graph: fromYaml(CREATE_YAML) };
+    const current = (): CanvasSnapshot => ({ graph: state.graph, yaml: toYaml(state.graph), selectedNodeIds: ['fetch'] });
+    let root!: ReturnType<typeof create>;
+    act(() => {
+      root = create(<GraphWizardChat client={client} current={current}
+        onApply={(graph) => { state.graph = graph; }} onRestore={(graph) => { if (graph) state.graph = graph; }} />);
+    });
+    const base = toYaml(state.graph);
+    // A first scoped turn is applied, so a «다시 만들기» button exists.
+    await say(root.root, 'edit fetch');
+    await act(async () => { requests[0]!.answer(base.replace('cmd:fetch', 'cmd:first')); await Bun.sleep(10); });
+    const chat = () => root.root.findByProps({ 'data-testid': 'graph-wizard-chat' });
+    await act(async () => { chat().findByProps({ 'aria-label': '만들고 싶은 일' }).props.onChange({ target: { value: 'second' } }); });
+    // Handlers captured from ONE render — `pending` in their closures is still null.
+    const submit = chat().findByType('form').props.onSubmit as (event: { preventDefault(): void }) => void;
+    const remakeClick = buttons(root.root, '다시 만들기').at(-1)!.props.onClick as () => void;
+    await act(async () => { submit({ preventDefault() {} }); submit({ preventDefault() {} }); remakeClick(); await Bun.sleep(30); });
+    expect(requests).toHaveLength(2); // the first turn's + exactly one more
+    expect(requests[1]!.prompt).toContain('second');
+    await act(async () => { requests[1]!.answer(base.replace('cmd:fetch', 'cmd:second')); await Bun.sleep(20); });
+    expect(state.graph.nodes.find(node => node.id === 'fetch')!.recipe).toBe('cmd:second');
+    expect(requests).toHaveLength(2);
+    act(() => root.unmount());
+  });
+  test('«취소» during a scoped remake\'s restore wait starts no request and frees the slot', async () => {
+    const requests: string[] = [];
+    const client: WizardClient = { graphWizard: (body) => new Promise(resolve => {
+      requests.push(String((body as { prompt?: unknown }).prompt ?? ''));
+      const yaml = toYaml(fromYaml(CREATE_YAML)).replace('cmd:fetch', `cmd:r${requests.length}`);
+      resolve({ ok: true, yaml, issues: [] } as never);
+    }) };
+    const state: { graph: CanvasGraph } = { graph: fromYaml(CREATE_YAML) };
+    const current = (): CanvasSnapshot => ({ graph: state.graph, yaml: toYaml(state.graph), selectedNodeIds: ['fetch'] });
+    let root!: ReturnType<typeof create>;
+    act(() => {
+      root = create(<GraphWizardChat client={client} current={current}
+        onApply={(graph) => { state.graph = graph; }} onRestore={() => { /* the restore never lands */ }} />);
+    });
+    await say(root.root, 'edit fetch');
+    await act(async () => { await Bun.sleep(10); });
+    expect(requests).toHaveLength(1);
+    await act(async () => { buttons(root.root, '다시 만들기').at(-1)!.props.onClick(); await Bun.sleep(20); });
+    const chat = () => root.root.findByProps({ 'data-testid': 'graph-wizard-chat' });
+    const pending = chat().findByProps({ 'data-testid': 'wizard-pending' });
+    await act(async () => { pending.findAllByType('button').find(button => text(button) === '취소')!.props.onClick(); await Bun.sleep(80); });
+    expect(requests).toHaveLength(1);
+    expect(chat().findAllByProps({ 'data-testid': 'wizard-pending' })).toHaveLength(0);
+    await say(root.root, 'next');
+    await act(async () => { await Bun.sleep(10); });
+    expect(requests).toHaveLength(2); // the slot is free again
+    act(() => root.unmount());
+  });
+});
+
 describe('GRAPH-WIZARD helpers', () => {
   test('history is capped at the last ten turns and currentYaml is omitted for an empty canvas', () => {
     const turns = Array.from({ length: 14 }, (_, index) => ({ role: index % 2 ? 'assistant' as const : 'user' as const, text: `t${index}` }));

@@ -1,6 +1,7 @@
 // Autopilot triage 라우터(P1.1) 단위테스트 — 순수함수(무네트워크).
 import { describe, test, expect } from 'bun:test';
 import {
+  exhaustedPrLanding,
   heuristicTriage, detectTier, triageGoal, buildTriagePrompt, parseTriageResponse,
   isExecutionModel, ENGINE_BY_MODEL, EXECUTION_MODELS,
 } from './triage.js';
@@ -136,4 +137,13 @@ describe('isExecutionModel', () => {
     expect(isExecutionModel('task')).toBe(true);
     expect(isExecutionModel('nope')).toBe(false);
   });
+});
+
+test('exhausted PRs need another landed PR for every claimed cell', () => {
+  const pr = { number: 12, title: 'CELL-ONE', body: '칸: CELL-ONE · CELL-TWO' };
+  const landed = [{ pr: 13, cells: ['CELL-ONE'] }, { pr: 14, cells: ['CELL-TWO'] }];
+  expect(exhaustedPrLanding(pr, landed, [])).toEqual([{ cell: 'CELL-ONE', pr: 13 }, { cell: 'CELL-TWO', pr: 14 }]);
+  expect(exhaustedPrLanding(pr, [landed[0]!], ['CELL-TWO'])).toEqual([]);
+  expect(exhaustedPrLanding({ ...pr, body: '칸: CELL-THREE' }, landed, ['CELL-THREE'])).toEqual([]);
+  expect(exhaustedPrLanding({ ...pr, body: '칸: CELL-ONE' }, [{ pr: 12, cells: ['CELL-ONE'] }], [])).toEqual([]);
 });

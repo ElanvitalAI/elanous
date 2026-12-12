@@ -19,6 +19,14 @@ import type { DesignGateResult } from '../design/design-gate.js';
 import type { PriorDraftFinding } from '../self-implement/prior-draft-findings.js';
 import { parseShardIdentity, shardReviewContractBlock, withoutShardIdentity } from './shard-boundary-intent.js';
 
+/** A confirmed main merge that cannot be assessed as a delta needs a full verdict. */
+export function requiresFullReviewAfterMainMerge(reason: string): boolean {
+  return reason === 'main-merge-has-resolution-changes'
+    || reason === 'main-merge-resolution-unknown'
+    || reason === 'main-merge-tree-mismatch'
+    || reason === 'main-merge-tree-unavailable';
+}
+
 export interface ReviewIntentInput {
   /** 무엇을 왜 — 골 원문. */
   readonly goal: string;
@@ -1099,4 +1107,31 @@ export function extractIntentBlocks(goal: string, includeSections = false): Extr
   return includeSections
     ? { acceptance, scopeBoundaries, unverifiedBoundaryCandidates, sections }
     : { acceptance, scopeBoundaries, unverifiedBoundaryCandidates };
+}
+
+const CARRIED_PRIOR_PREFIX = /^\s*앞 지적\(직전 head must #\d+\):\s*/u;
+const CARRIED_PRIOR_TAIL = ' — 근거:';
+
+/**
+ * REVIEW-DELTA-NESTED-PRIOR-FINDINGS — the prior mustFix a delta re-review numbers. Carried findings
+ * («앞 지적(직전 head must #N): <claim> — 근거: <line>») are unwrapped to their claim, however deeply
+ * they were re-wrapped, and each claim id (whitespace-collapsed claim) is kept once in first-seen order.
+ * A finding without the carry prefix is kept byte-identical.
+ */
+export function normalizePriorFindings(mustFix: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const finding of mustFix) {
+    let claim = finding;
+    while (CARRIED_PRIOR_PREFIX.test(claim)) claim = claim.replace(CARRIED_PRIOR_PREFIX, '');
+    if (claim !== finding) {
+      const tail = claim.indexOf(CARRIED_PRIOR_TAIL);
+      claim = (tail >= 0 ? claim.slice(0, tail) : claim).trim();
+    }
+    const id = claim.replace(/\s+/gu, ' ').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(claim);
+  }
+  return out;
 }

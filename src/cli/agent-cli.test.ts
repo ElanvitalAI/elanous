@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { KgsSqliteStore } from '../knowledge/kgs/sqlite-store.js';
 import { createPack } from '../knowledge/kgs/pack.js';
+import type { RunTurnResult } from '../session/chat.js';
 import { buildCliAgentTools, dispatchGuardedCliTool, isPotentiallyDestructiveShellCommand, runChatTurnCli, setCliConfirmBashCommandForTesting, setCliRunTurnForTesting } from './agent-cli.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ setDefaultTimeout(60_000);
 const dispatchFixture = {
   longPathRepeat: 140,
   readOffset: 123,
-  zeroTokens: 0,
+  zeroTokens: 0 as number,
   confirmationCount: 2,
   acceptedPrompt: 1,
   // Source: .rules/30-harness/testing-gates.md §R-TST36; dispatch confirmation mutex allows only one active prompt.
@@ -600,7 +601,7 @@ describe('terminal do destructive-command gate', () => {
           const reply = JSON.stringify(dispatchResult);
           onDelta?.(reply);
           return { text: reply, provider: 'test', model: 'test',
-            meta: { id: sessionId }, usedTokens: dispatchFixture.zeroTokens, droppedMessages: dispatchFixture.zeroTokens, memoryIds: [] };
+            meta: { id: sessionId } as RunTurnResult['meta'], usedTokens: dispatchFixture.zeroTokens, droppedMessages: dispatchFixture.zeroTokens, memoryIds: [] };
         });
         const result = await simCli(['agent', '--json', 'inspect safely'], {
           cwd: dispatchHome, configRoot: dispatchHome, allowPaths: [['agent']], env: {
@@ -618,7 +619,7 @@ describe('terminal do destructive-command gate', () => {
         readResult = await dispatchTool('Read', args);
         onDelta?.('Read plan displayed.');
         return { text: 'Read plan displayed.', provider: 'test', model: 'test',
-          meta: { id: sessionId }, usedTokens: dispatchFixture.zeroTokens, droppedMessages: dispatchFixture.zeroTokens, memoryIds: [] };
+          meta: { id: sessionId } as RunTurnResult['meta'], usedTokens: dispatchFixture.zeroTokens, droppedMessages: dispatchFixture.zeroTokens, memoryIds: [] };
       });
       const result = await simCli(['agent', '--json', 'inspect safely'], {
         cwd: dispatchHome, configRoot: dispatchHome, allowPaths: [['agent']], env: {
@@ -673,7 +674,7 @@ describe('terminal do destructive-command gate', () => {
         const reply = JSON.stringify(dispatched);
         onDelta?.(reply);
         return { text: reply, provider: 'test', model: 'test',
-          meta: { id: sessionId }, usedTokens: dispatchFixture.zeroTokens,
+          meta: { id: sessionId } as RunTurnResult['meta'], usedTokens: dispatchFixture.zeroTokens,
           droppedMessages: dispatchFixture.zeroTokens, memoryIds: [] };
       });
       const result = await simCli(['agent', '--json', 'inspect safely'], {

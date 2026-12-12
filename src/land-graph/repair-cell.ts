@@ -30,6 +30,10 @@ export interface RepairCellPolicy {
   cell: { idPrefix: string; priority: 'P0' | 'P1' | 'P2'; dispatchKind: 'code' | 'ops' | 'measure' | 'decision' | 'umbrella'; owner: string };
   /** refusal class → prescription line. */
   classes: Record<string, string>;
+  /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: refusal class → the cell's core claim ⊕ done-when (`{pr}` · `{cls}`) · absent = the merge claim. */
+  claims?: Record<string, string>;
+  /** Classes whose cell carries the blocking review's must-fix findings (the review of this head · RepairCellDeps.mustFix). */
+  reviewClasses?: string[];
 }
 
 export const repairCellPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'loop-agents', 'land-steward', 'repair-cell.yaml');
@@ -59,10 +63,20 @@ export function parseRepairCellPolicy(text: string): RepairCellPolicy {
     if (typeof v !== 'string' || !v.trim()) bad(`classes.${k}: prescription must be a non-empty string`);
     classes[k] = (v as string).trim();
   }
+  const claims: Record<string, string> = {};
+  const cc = y.contract_claims as Record<string, unknown> | undefined;
+  if (cc !== undefined && (!cc || typeof cc !== 'object' || Array.isArray(cc))) bad('contract_claims must be a mapping class → claim');
+  for (const [k, v] of Object.entries(cc ?? {})) {
+    if (!(k in classes)) bad(`contract_claims.${k}: not a listed class`);
+    if (typeof v !== 'string' || !v.trim()) bad(`contract_claims.${k}: claim must be a non-empty string`);
+    claims[k] = (v as string).trim();
+  }
+  const rcRaw = y.review_classes;
+  if (rcRaw !== undefined && (!Array.isArray(rcRaw) || rcRaw.some(x => typeof x !== 'string' || !(x in classes)))) bad('review_classes must list listed classes');
   return {
     perTickMax: max as number,
     cell: { idPrefix: c.id_prefix as string, priority: c.priority as RepairCellPolicy['cell']['priority'], dispatchKind: c.dispatch_kind as RepairCellPolicy['cell']['dispatchKind'], owner: c.owner as string },
-    classes,
+    classes, claims, reviewClasses: (rcRaw as string[] | undefined) ?? [],
   };
 }
 
@@ -73,7 +87,15 @@ export function loadRepairCellPolicy(path = repairCellPolicyPath()): RepairCellP
 
 /** One refused decision of this tick. `finisher` = the finisher kind that owns the refusal (decision next «finisher <kind>») · null = none.
  *  `rework` = a repair-lane `skip · merge-conflict` verdict (semantic conflict · «the author reworks») — no finisher runs on that head. */
-export interface RefusedPr { pr: PrInfo; cls: string; why: string; finisher: string | null; rework?: boolean }
+export interface RefusedPr { pr: PrInfo; cls: string; why: string; finisher: string | null; rework?: boolean;
+  /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the blocking review's must-fix findings on this head (policy review_classes only). */
+  mustFix?: readonly string[] }
+
+/** The policy's claim for a class (`{pr}` · `{cls}` filled) · null = none (the merge claim). */
+export function repairClaimOf(p: Pick<RepairCellPolicy, 'claims'>, pr: number, cls: string): string | null {
+  const t = p.claims?.[cls];
+  return t ? t.replaceAll('{pr}', String(pr)).replaceAll('{cls}', cls) : null;
+}
 
 export type RepairCellPlan =
   | { pr: number; kind: 'add'; id: string; input: ChecklistAddInput; deadEnd: string }
@@ -111,10 +133,14 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     const deadEnd = dead.length ? dead.map(j => `${j.kind} ${j.state}: ${(j.why ?? '').slice(0, 200)}`).join(' · ')
       : r.rework ? `repair lane rework verdict (${r.cls}) · the author is the only repairer` : `no finisher kind for ${r.cls}`;
     const h12 = pr.head.slice(0, 12);
+    const claim = repairClaimOf(p, pr.number, r.cls);
     const body = [
       `PR: #${pr.number} «${pr.title.trim()}»`,
       `branch: ${pr.headRef ?? '?'} · head: ${h12} · author: ${pr.author || '?'}`,
       `refusal: ${r.cls} — ${r.why.slice(0, 400)}`,
+      // verbatim (terra r1): every finding whole, its own lines kept — the repairer reads the reviewer's words, not a summary
+      // each finding byte for byte between its own markers (no indent, no trim, no cut)
+      ...(r.mustFix?.length ? [`must-fix (review of ${h12}) — ${r.mustFix.length} finding(s), verbatim:`, ...r.mustFix.flatMap((m, i) => [`<<< must-fix ${i + 1}`, m, `>>> must-fix ${i + 1}`])] : []),
       `finisher: ${deadEnd}`,
       `prescription: ${rx}`,
       `next: check out ${pr.headRef ?? `pull/${pr.number}/head`}, fix, push → pregate light → gh pr ready · the land graph lands it`,
@@ -123,8 +149,8 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     out.push({
       pr: pr.number, kind: 'add', id, deadEnd,
       input: { id, title: `land repair #${pr.number}: ${r.cls} — ${pr.title.trim()}`.slice(0, 160), owner: p.cell.owner, priority: p.cell.priority, dispatchKind: p.cell.dispatchKind, body,
-        doneCriterion: `#${pr.number} merged or obsolete-closed, or a new head has a green same-head receipt and is no longer refused for ${r.cls}`, source: `PR #${pr.number}`,
-        contract: repairCellContract(id, pr.number, r.cls) },
+        doneCriterion: claim ?? `#${pr.number} merged or obsolete-closed, or a new head has a green same-head receipt and is no longer refused for ${r.cls}`, source: `PR #${pr.number}`,
+        contract: repairCellContract(id, pr.number, r.cls, claim) },
     });
   }
   return out;
@@ -143,11 +169,13 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
  * 세 얼굴: 관측 = TickResult.repairCells `added` (was `add-failed`) / 판단 근거 = the cell door accepting the contract /
  *          수복과 인계 = the LAND-REPAIR cell → fleet conductor land-repair goal on the PR branch → pregate → the train.
  */
-export function repairCellContract(id: string, pr: number, cls: string): GoalContract {
+export function repairCellContract(id: string, pr: number, cls: string, claim?: string | null): GoalContract {
   const scene = { kind: 'sim' as const, ref: `supervisors/GOAL-${id}-PROOF`, status: 'new' as const };
   return {
     contract: 'goal-contract@1',
-    core: [{ id: 'C1', claim: `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`, security4: 'none', proof: scene }],
+    // ELAN-REPAIR-GOAL-CONTRACT-MISSING: a class with its own claim (repair-cell.yaml contract_claims · e.g. review-must-fix = a new head
+    // whose review passes, or an [review-over-strict] reason posted after the review) — else the merge claim
+    core: [{ id: 'C1', claim: claim ?? `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`, security4: 'none', proof: scene }],
     sim: { device: 'supervisors', status: 'exists' },
     edges: [{ id: 'E1', case: `The merged head of #${pr} still conflicts or turns red on main's new definitions`, expect: 'pinned', proof: scene }],
     universe: [{ id: 'U1', universe: 'test', event: `A land tick reads #${pr}'s repaired head with a green same-head receipt`, proof: scene }],
@@ -158,7 +186,9 @@ export function repairCellContract(id: string, pr: number, cls: string): GoalCon
  *  already lives on another board: re-register it on this board (`--allow-duplicate-id`), the old board keeps its history row. */
 export interface RepairCellDeps { policy(): RepairCellPolicy; board(): { version: string; ids: ReadonlySet<string> } | null; add(version: string, input: ChecklistAddInput, o?: { reuse?: boolean }): void;
   /** LAND-REFUSAL-SELF-HEAL ④: the red line of a PREGATE-RED step (receipt dir · step) for the cell body · null = unreadable. */
-  redLine?(dir: string, step: string): string | null }
+  redLine?(dir: string, step: string): string | null;
+  /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the must-fix findings of the latest review of this PR head · null = none / unreadable. */
+  mustFix?(pr: number, head: string): readonly string[] | null }
 /** TickResult.repairCells — added · would-add · add-failed · skip with why · error = policy / board unreadable. */
 export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'added' | 'reused' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
 
@@ -173,6 +203,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   try { board = rc.board(); } catch (e) { return { outcomes: [], error: `board unreadable: ${String(e).slice(0, 200)}` }; }
   if (!board) return { outcomes: [], error: 'no current board' };
   const refused: RefusedPr[] = [];
+  const held: RepairCellTick['outcomes'] = [];
   for (const x of decisions) {
     const pr = prs.get(x.pr);
     // CONFLICT-REWORK-SKIP-VERDICT: the repair lane's rework verdict is `skip · merge-conflict` (not `refuse`) — it is read here
@@ -187,9 +218,16 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     // CONFLICT-REWORK-CLS-GAPS: tsc-preflight and content-vanished are the same shape — a repair-lane skip the author owns,
     // with no finisher job. Without this flag the plan says «no finisher kind» and hides which skip it was.
     const rework = x.action === 'skip' && (x.cls === 'merge-conflict' || x.cls === 'tsc-preflight' || x.cls === 'content-vanished') && x.next?.owner === 'author';
-    refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin, ...(rework ? { rework } : {}) });
+    // ELAN-REPAIR-GOAL-CONTRACT-MISSING: a review refusal carries the findings that block it (the repairer fixes those, not a guess)
+    let must: readonly string[] | null = null;
+    if (policy.reviewClasses?.includes(x.cls)) {
+      try { must = rc.mustFix ? rc.mustFix(x.pr, pr.head) : null; } catch { must = null; }
+      // no findings read = no cell this tick (a cell without them would block the next ones: its id is then «on the board»)
+      if (!must?.length) { held.push({ pr: x.pr, action: 'skip', why: `${x.cls}: the review findings of ${pr.head.slice(0, 12)} are not readable yet — retried next tick` }); continue; }
+    }
+    refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin, ...(rework ? { rework } : {}), ...(must?.length ? { mustFix: must } : {}) });
   }
-  const outcomes: RepairCellTick['outcomes'] = [];
+  const outcomes: RepairCellTick['outcomes'] = [...held];
   for (const p of planRepairCells(refused, jobs, board.ids, policy)) {
     if (p.kind === 'skip') { outcomes.push({ pr: p.pr, action: 'skip', why: p.why }); continue; }
     if (!live) { outcomes.push({ pr: p.pr, id: p.id, action: 'would-add', why: p.deadEnd }); continue; }
@@ -203,4 +241,20 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     }
   }
   return { version: board.version, outcomes };
+}
+
+/** ELAN-REPAIR-GOAL-CONTRACT-MISSING (pure): the must-fix findings of the LATEST completed review of `pr` at `head` in the review
+ *  ledger text (`<configRoot>/stage-ledger/review.jsonl` · phase result · meta.reviewed) · null = no such review / no findings. */
+export function latestMustFix(ledgerText: string, pr: number, head: string): string[] | null {
+  let found: string[] | null = null;
+  for (const line of ledgerText.split('\n')) {
+    if (!line.includes(`"pr":${pr}`) || !line.includes(head)) continue;
+    let row: { phase?: unknown; meta?: { pr?: unknown; head?: unknown; reviewed?: unknown; failed?: unknown; must?: unknown } };
+    try { row = JSON.parse(line) as typeof row; } catch { continue; }
+    const m = row.meta;
+    if (row.phase !== 'result' || !m || m.pr !== pr || m.head !== head || m.reviewed !== true || m.failed === true) continue;
+    // verbatim (terra r2): no trim, no rewrap — only empty findings are dropped
+    found = Array.isArray(m.must) ? m.must.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+  }
+  return found?.length ? found : null;
 }

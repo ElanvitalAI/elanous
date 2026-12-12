@@ -314,6 +314,11 @@ autopsy:
   # of these classes goes back to `routed` with the stored goal dropped, so the write node writes it again from the current
   # template ⊕ the cell's contract (the recard path already does this; the autopsy retry kept the refused text).
   rewrite_on_retry: [launch-contract-refused]
+  # REAUTHOR-INHERITS-GOAL-CONTRACT (12-12 감사: recard / rewrite dropped the goal text and the contract it carried — 38 goal-rejected
+  # in 24h · an elan repair PR piled up 5 rows because every new head / revive started the count again). Re-authorings (recard ·
+  # rewrite_on_retry) one goal row — one cell · one LAND-REPAIR PR — gets IN TOTAL: a revive (attempts → 0) or a new head never
+  # resets it. Spent = the row stays / becomes a card. 2 × placement.retry_max = one revive's worth of second chances.
+  reauthor_max: 6
 
 # ── infra failure (a host fault is not a goal fault) ────────────────────────────────────────────────────────────────
 # FLEET-INFRA-FAILURE-NO-ATTEMPT (12-05: 157 goals carded · 72 «No space left on device» · 11 «child-harness spawn: Command
@@ -336,7 +341,11 @@ infra_failure:
     - '(?i)ssh: connect to host \S+ port \d+: (operation timed out|connection timed out|connection refused|no route to host)'
     - '(?i)ssh: could not resolve hostname'
     - '본부는 unknown gen unknown'          # FLEET-DECOMPOSE-FLEET-FAILURES: the HQ write guard could not read the HQ generation — a host fact (12 cards «hq-unknown · retries spent»)
-  host_cooldown_min: 60
+  # FLEET-HOST-HOLD-SHORT (OP 12-12 12:5x KST · after #45561 restored the 10-min tick): one «no slots» refusal held msb1 (32 cores)
+  # 60 min (03:14Z → 04:14Z) although its 8 short missions placed 02:43–03:05Z were ending — 11:40–12:45 KST placed 14 batches/h with
+  # 7 goals waiting and the 32-core host out of placement for 3 ticks. A hold is re-read every tick; 20 min = two ticks of retry
+  # for a real host fault (disk · ssh) while a slot-full host is back within the hour's work. Was 60.
+  host_cooldown_min: 20
   no_hold_patterns:
     - '^prelaunch(?:\r?\n|$)'
   requeue_max: 6

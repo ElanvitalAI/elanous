@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/TRIGGER-PRED-SLOPE-RELATE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "TRIGGER-PRED-SLOPE-RELATE: Fed->USD/KRW replay seeds 1..5 fire slope and relate at 2022-06-15T18:30Z and 19:40Z; relate target_min_delta keeps KRW noise on the hike bar from confirming the shock."
+    }
+  }
+}

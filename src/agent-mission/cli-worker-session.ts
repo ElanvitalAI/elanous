@@ -1,3 +1,6 @@
+import { realpathSync } from 'node:fs';
+import { delimiter } from 'node:path';
+import { resolveElanWorkdirContract, type ElanWorkdirParentFacts, type ElanWorkdirPolicy } from '../worker/workdir-contract.js';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { CodexAppServerClient } from '../acp/codex-app-server-client.js';
@@ -151,4 +154,21 @@ export function openClaudeStreamWorkerSession(io: { stdin: Writable; stdout: Rea
     async interrupt() { if (running) await write({ type: 'control_request', request_id: `int-${++nextControl}`, request: { subtype: 'interrupt' } }); },
     async close() { closed = true; rl.close(); approvals.length = 0; io.stdin.end(); },
   };
+}
+
+// Capture this installation when the mission starts. The resulting shim argv
+// names the versioned entry so a later attempt cannot follow the current link.
+export function resolvePinnedMissionWorker(facts: ElanWorkdirParentFacts, policy: ElanWorkdirPolicy) {
+  return resolveElanWorkdirContract({
+    ...facts, runtimeRoot: realpathSync(facts.runtimeRoot), installedEln: null,
+  }, policy);
+}
+
+export const MISSION_PINNED_ELN_BIN = 'ELANOUS_MISSION_PINNED_ELN_BIN_DIR';
+
+export function applyMissionWorkerPin(env: Record<string, string>, base: Readonly<Record<string, string | undefined>>, agent?: string): void {
+  const binDir = base[MISSION_PINNED_ELN_BIN];
+  if (!binDir || (agent !== 'codex' && agent !== 'agy')) return;
+  env.PATH = [binDir, ...(env.PATH ?? '').split(delimiter).filter(dir => dir && dir !== binDir)].join(delimiter);
+  env.ELANOUS_ELN_BIN_DIR = binDir;
 }

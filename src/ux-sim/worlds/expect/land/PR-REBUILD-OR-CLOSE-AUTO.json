@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PR-REBUILD-OR-CLOSE-AUTO": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A landed cell closes its exhausted PR with evidence. An unlanded PR launches one rebuild across head changes."
+    }
+  }
+}

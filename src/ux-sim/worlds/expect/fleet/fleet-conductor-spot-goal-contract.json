@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT": {
+      "expect": "red",
+      "reason": "FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT-1: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

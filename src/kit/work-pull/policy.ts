@@ -39,7 +39,21 @@ export interface PullPolicy {
   /** WORK-NEXT-ALL-ACTIVE-VERSIONS ② — a coordinator-held cell the coordinator ITSELF changed last stays with it this many
    *  minutes before a pool hand may take it as writer (`coordinator_hold_min` · absent/0 = no hold: lent at once). */
   readonly coordinatorHoldMin?: number;
+  /** WORK-NEXT-NO-SIDE-LS-CHILD — the shared owners'-activity pane read (`panes.ttl_s` · `panes.max_stale_s`): a read
+   *  younger than ttl is used as is · up to max_stale is used while one in-process refresh runs · older = «panes unreadable»
+   *  (every owner counts as active · no lease is taken). Absent = {@link PANES_CACHE_DEFAULT}. */
+  readonly panesCache?: PanesCachePolicy;
+  /** WORK-NEXT-NO-SIDE-LS-CHILD ② — the TUI idle knock (`knock.interval_s` · `knock.empty_backoff_max_s`): one pull every
+   *  interval; after a «일감 0» the next pull waits interval × 2^streak up to empty_backoff_max (a claim resets it).
+   *  Absent = {@link KNOCK_DEFAULT}. */
+  readonly knock?: KnockPolicy;
 }
+
+export interface PanesCachePolicy { readonly ttlMs: number; readonly maxStaleMs: number; /** how long `work next` waits for a refresh before it walks on what it has */ readonly refreshWaitMs?: number }
+export interface KnockPolicy { readonly intervalMs: number; readonly emptyBackoffMaxMs: number }
+/** The pre-policy values (an unreadable / older policy file): the knock every 60 s with no backoff (its old literal). */
+export const PANES_CACHE_DEFAULT: PanesCachePolicy = { ttlMs: 30_000, maxStaleMs: 300_000, refreshWaitMs: 3_000 };
+export const KNOCK_DEFAULT: KnockPolicy = { intervalMs: 60_000, emptyBackoffMaxMs: 60_000 };
 
 /** WORK-BLOCK-CLOCK — minutes from the block row's `at` (graphs/policies/work-pull.yaml `block.clock`). */
 export interface BlockClock {
@@ -60,7 +74,7 @@ export const legacyPullPolicy = (): PullPolicy => {
     writerLeaseMin, progress: ['claim', 'cell-change', 'activity'], blockResolve: ['reply-to', 'addressed-mail'],
     doorPrHoldMin: writerLeaseMin, fallthroughBoards: 0,
     blockClock: null, blockKinds: [], blockRefuseKinds: [], blockDefaultKind: 'question', blockMaxOpenPerHand: null, reofferAfterReblock: true,
-    stimulus: null, coordinatorHoldMin: 0,
+    stimulus: null, coordinatorHoldMin: 0, panesCache: PANES_CACHE_DEFAULT, knock: KNOCK_DEFAULT,
   };
 };
 
@@ -124,6 +138,20 @@ export function parsePullPolicy(text: string): PullPolicy {
   const hold = raw.coordinator_hold_min ?? 0;
   if (typeof hold !== 'number' || !Number.isFinite(hold) || hold < 0) throw new Error('work-pull policy: coordinator_hold_min must be a number ≥ 0');
   const stimulus = raw.stimulus === undefined || raw.stimulus === null ? null : parseStimulusPolicy(raw.stimulus);
+  const seconds = (section: Record<string, unknown>, key: string, fallbackMs: number, min: number): number => {
+    const v = section[key];
+    if (v === undefined) return fallbackMs;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min) throw new Error(`work-pull policy: ${key} must be a number ≥ ${min}`);
+    return v * 1000;
+  };
+  const panesRaw = (raw.panes ?? {}) as Record<string, unknown>;
+  const panesCache: PanesCachePolicy = { ttlMs: seconds(panesRaw, 'ttl_s', PANES_CACHE_DEFAULT.ttlMs, 0), maxStaleMs: seconds(panesRaw, 'max_stale_s', PANES_CACHE_DEFAULT.maxStaleMs, 0),
+    refreshWaitMs: seconds(panesRaw, 'refresh_wait_s', PANES_CACHE_DEFAULT.refreshWaitMs!, 0) };
+  if (panesCache.maxStaleMs < panesCache.ttlMs) throw new Error('work-pull policy: panes.max_stale_s must be ≥ panes.ttl_s');
+  const knockRaw = (raw.knock ?? {}) as Record<string, unknown>;
+  const intervalMs = seconds(knockRaw, 'interval_s', KNOCK_DEFAULT.intervalMs, 1);
+  const knock: KnockPolicy = { intervalMs, emptyBackoffMaxMs: seconds(knockRaw, 'empty_backoff_max_s', intervalMs, 1) };
+  if (knock.emptyBackoffMaxMs < knock.intervalMs) throw new Error('work-pull policy: knock.empty_backoff_max_s must be ≥ knock.interval_s');
   return {
     coordinatorDepths: depths as number[],
     priorities: strings(order.priorities, 'order.priorities'),
@@ -135,7 +163,7 @@ export function parsePullPolicy(text: string): PullPolicy {
     doorPrHoldMin: prHold,
     fallthroughBoards: nextBoards,
     blockClock, blockKinds, blockRefuseKinds, blockDefaultKind, blockMaxOpenPerHand: cap as number | null, reofferAfterReblock: reoffer,
-    stimulus, coordinatorHoldMin: hold,
+    stimulus, coordinatorHoldMin: hold, panesCache, knock,
   };
 }
 

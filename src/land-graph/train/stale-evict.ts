@@ -182,20 +182,56 @@ export function evictedHeadOf(evicted: ReadonlyMap<number, { head: string }>, pr
  *  decide ⊕ apply. `rows()` = land ledger ⊕ train ledger tails (oldest first, either order is fine — rows carry `at`). */
 export function createStaleEvictPort(o: {
   policy: StaleEvictPolicy; now: () => number; rows: () => readonly LedgerRow[];
-  queue: { read(): readonly { pr: number; note: string }[]; take(prs: readonly number[]): void };
-  headOf: (pr: number) => { head: string; committedMs: number } | null;
+  /** `transact` (the queue file's flock door): the take re-checks each line under the lock — only the exact line that was judged leaves */
+  queue: { read(): readonly { pr: number; note: string }[]; take(prs: readonly number[]): void; transact?: (update: (before: string) => string | undefined) => boolean };
+  /** TRAIN-SERVE-LOOP-STARVE: may answer a promise (the live read is a git fetch) — awaited only for PRs past min_refusals */
+  headOf: (pr: number) => { head: string; committedMs: number } | null | Promise<{ head: string; committedMs: number } | null>;
   ledger: (row: LedgerRow) => void; disposition: (row: LedgerRow) => void; card?: (to: string, body: string, subject: string) => void;
-}): (busy: ReadonlySet<number>) => number[] {
+}): (busy: ReadonlySet<number>) => Promise<number[]> {
   let last = -Infinity;
-  return (busy) => {
+  return async (busy) => {
     const nowMs = o.now();
     if (nowMs - last < o.policy.everyMin * MINUTE_MS) return [];
     last = nowMs;
     const queue = o.queue.read();
     if (!queue.length) return [];
-    const evictions = decideStaleEvictions({ rows: o.rows(), queue, policy: o.policy, nowMs, headOf: o.headOf, busy });
+    const rows = o.rows();
+    // pass 1 names the PRs whose head age decides (past min_refusals) · their reads are awaited · pass 2 decides on those answers
+    const asked: number[] = [];
+    decideStaleEvictions({ rows, queue, policy: o.policy, nowMs, headOf: (pr) => { asked.push(pr); return null; }, busy });
+    const heads = new Map<number, { head: string; committedMs: number } | null>();
+    for (const pr of asked) { try { heads.set(pr, await o.headOf(pr)); } catch { heads.set(pr, null); } }
+    // the reads were awaited: decide on the queue as it is NOW — a line re-written meanwhile (another author · a new head) is judged
+    // as it stands, and a line whose noted head is not the head that was read stays (its age was not measured)
+    const lineHead = (note: string) => note.match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.toLowerCase();
+    const now = o.queue.read();
+    const evictions = decideStaleEvictions({ rows, queue: now, policy: o.policy, nowMs, busy, headOf: (pr) => {
+      const h = heads.get(pr) ?? null;
+      const noted = now.filter((l) => l.pr === pr).map((l) => lineHead(l.note)).filter((x): x is string => !!x);
+      return h && noted.every((n) => h.head.startsWith(n)) ? h : null;
+    } });
+    // under the queue lock: a line leaves only if it is still the line that was judged (PR ⊕ note) — a line re-written by another
+    // author between the decision and the take (a new head) stays. No lock door (sims) = the plain take by PR.
+    const judged = new Map(evictions.map((e) => [e.pr, e.note]));
+    const takeJudged = (prs: readonly number[]): number[] => {
+      if (!o.queue.transact) { o.queue.take(prs); const left = new Set(o.queue.read().map((l) => l.pr)); return prs.filter((p) => !left.has(p)); }
+      const gone: number[] = [];
+      o.queue.transact((before) => {
+        gone.length = 0;
+        const rows = before.split('\n');
+        const keep = rows.filter((row) => {
+          const line = row.trim();
+          if (!line) return false;
+          const bar = line.indexOf('|'); const pr = Number(bar < 0 ? line : line.slice(0, bar)); const note = bar < 0 ? '' : line.slice(bar + 1);
+          if (prs.includes(pr) && judged.get(pr) === note) { gone.push(pr); return false; }
+          return true;
+        });
+        return gone.length ? `${keep.join('\n')}${keep.length ? '\n' : ''}` : undefined;
+      });
+      return [...gone];
+    };
     return applyStaleEvictions(evictions, o.policy, {
-      take: (prs) => { o.queue.take(prs); const left = new Set(o.queue.read().map((l) => l.pr)); return prs.filter((p) => !left.has(p)); },
+      take: takeJudged,
       ledger: o.ledger, disposition: o.disposition, ...(o.card ? { card: o.card } : {}),
     }, nowMs);
   };

@@ -611,7 +611,7 @@ export const nativeToolCatalog: NativeToolCatalogEntry[] = [
     kind: 'other',
     aliases: ['ChecklistAdd', 'checklist_add'],
     displayName: 'ChecklistAdd',
-    description: 'Add one cell to a release checklist (owner · priority · deadlineVersion · predecessors · refs; kind/dispatchKind/CEO load/accelerator afterwards via ChecklistEdit). Same ledger, HQ lease fence and claim-history audit as `elanous release checklist add`, in-process.',
+    description: 'Add one cell to a release checklist (owner · priority · deadlineVersion · predecessors · refs · dispatchKind · contract — no dispatchKind = a code cell that needs a goal-contract@1; kind/CEO load/accelerator afterwards via ChecklistEdit). Same ledger, HQ lease fence and claim-history audit as `elanous release checklist add`, in-process.',
     promptSummary: '`ChecklistAdd(id, title, version?, owner?, kind?, …)` (add a release checklist cell · in-process)',
     host: ['skill', 'tui'],
     safety: ['mutating'],

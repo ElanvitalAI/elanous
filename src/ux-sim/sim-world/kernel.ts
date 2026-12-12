@@ -11,7 +11,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
 import { sandboxedRunnerCommand, sandboxIsolationEvents } from '../world.js';
@@ -20,9 +19,10 @@ import { classifySimWorldOutcome, judgeSimWorldScenario, resolveSimWorldExpectat
 import { readSimWorldExpectTable } from './expect-load.js';
 import { checkSimWorldRatchet } from './ratchet.js';
 import { canonicalJson, createSimWorldRecorder, SIM_WORLD_RECORD_FILES, type SimWorldRecorderOptions } from './recorder.js';
+import { loadSimWorldPack } from './pack-loader.js';
+export { loadSimWorldPack } from './pack-loader.js';
 import { beginSceneChildren, reapSceneChildren } from './scene-children.js';
-import { discoverShardPackScenarios } from './shard-registry.js';
-import { type SimWorldDeviceDef, type SimWorldEngine, type SimWorldEngineOption, type SimWorldExpectTable, type SimWorldPack,
+import { type SimWorldDeviceDef, type SimWorldEngine, type SimWorldEngineOption, type SimWorldExpectTable,
   type SimWorldPackId, type SimWorldReservedId, type SimWorldScenario, type SimWorldSummary, type SimWorldVerdict, type SimWorldVerdictRecord } from './types.js';
 import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds } from './world-registry.js';
 
@@ -74,62 +74,7 @@ function kernelEvent(events: SimWorldKernelEvent[], kind: string, world: SimWorl
   debug.log('ux.sim.world-kernel', kind, { world, detail });
 }
 
-/** One pack's registered scenes (also read by the judge kit: a scene id named in a doneCriterion / PR body is a registered one).
- *  Supports monolithic `sim-world-<world>.yaml` and/or per-supervisor shards under `packs/<world>/*.yaml` (SIM-SUPERVISORS-SHARD). */
-export function loadSimWorldPack(world: SimWorldPackId, packRoot: string): SimWorldPack {
-  const file = join(packRoot, `sim-world-${world}.yaml`);
-  const shardDir = join(packRoot, 'packs', world);
-  const expectShardDir = join(packRoot, 'expect', world);
-  const hasFile = existsSync(file);
-  const hasShards = existsSync(shardDir);
-  const hasExpectShards = existsSync(expectShardDir);
-  if (!hasFile && !hasShards && !hasExpectShards) {
-    throw new Error(`sim world pack not found: ${file} (and no ${shardDir} shards)`);
-  }
-  const ids = new Set<string>();
-  const scenarios: SimWorldPack['scenarios'][number][] = [];
-  const loadPackFile = (packPath: string, requireNonEmpty: boolean): void => {
-    const value = parseYaml(readFileSync(packPath, 'utf8')) as Partial<SimWorldPack> | null;
-    if (!value || value.schema !== 1 || value.world !== world || !Array.isArray(value.scenarios)) {
-      throw new Error(`sim world pack is invalid (needs schema: 1, world: ${world}, scenarios: []): ${packPath}`);
-    }
-    if (requireNonEmpty && value.scenarios.length === 0) {
-      throw new Error(`sim world pack shard is empty: ${packPath}`);
-    }
-    for (const row of value.scenarios) {
-      if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(row.id) || ids.has(row.id)
-        || typeof row.module !== 'string' || !/^src\/ux-sim\/sim-world\/[A-Za-z0-9/_.-]+\.ts$/u.test(row.module) || row.module.includes('..')) {
-        throw new Error(`sim world pack row is invalid or duplicated in ${packPath}: ${JSON.stringify(row)}`);
-      }
-      ids.add(row.id);
-      scenarios.push(row);
-    }
-  };
-  if (hasFile) loadPackFile(file, false);
-  if (hasShards) {
-    const shardFiles = readdirSync(shardDir).filter((name) => name.endsWith('.yaml')).sort();
-    if (shardFiles.length === 0) {
-      throw new Error(`sim world pack shard dir is empty: ${shardDir}`);
-    }
-    for (const name of shardFiles) {
-      loadPackFile(join(shardDir, name), true);
-    }
-  }
-  if (hasExpectShards) {
-    const autoDiscovered = discoverShardPackScenarios(world, packRoot, {
-      repoRoot: packRoot === SIM_WORLD_PACK_ROOT ? REPO_ROOT : resolve(packRoot, '../../..'),
-      existingIds: ids,
-    });
-    for (const row of autoDiscovered) {
-      ids.add(row.id);
-      scenarios.push(row);
-    }
-  }
-  return { schema: 1, world, scenarios };
-}
-
-// #126458 P0 SIM-WORLD-REGISTRY-NO-SHARED-EDIT: 기대표는 월드별 조각 worlds/expect/<world>.json 이 원천.
-// 레거시 단일 sim-world-expect.json 이 그 자리에 있으면(테스트 fixture 등) 그것이 원천으로 이긴다.
+// Expectation table and deterministic RNG belong to the kernel, not the pack loader.
 const readTable = (file: string): SimWorldExpectTable => readSimWorldExpectTable(file);
 const firstLine = (text: string) => text.split('\n').find((line) => line.trim())?.trim() ?? '(empty diff)';
 function seededRandom(key: string): () => number {

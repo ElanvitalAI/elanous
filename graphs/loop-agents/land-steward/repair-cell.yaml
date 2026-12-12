@@ -30,3 +30,12 @@ classes:
   # CONFLICT-REWORK-CLS-GAPS: the land tick used to skip these with no cls, so no LAND-REPAIR cell was ever planned.
   tsc-preflight: "standalone typecheck failed before the train (train-pretsc) — fix the type errors the repair lane names, push"
   content-vanished: "merging main leaves this PR's own diff empty — close it, or push only the lines that must stay (the repair lane does not close the PR)"
+  # ELAN-REPAIR-GOAL-CONTRACT-MISSING (12-12 13:39 KST: the 1st refusal «review fail by terra on this head» × 15 on 7 PRs — no cell,
+  # no repair goal: the class was not listed, and the land-repair organ skips a head that already has a green receipt).
+  review-must-fix: "the review of this head FAILED with must-fix findings (listed below) — fix each on a new head and push (pregate light → re-review), or, when a finding is outside this PR's scope, post a [review-over-strict] PR comment AFTER the review naming the finding and why"
+# ELAN-REPAIR-GOAL-CONTRACT-MISSING: a class whose done is not «merged main and no longer refused» names its own core claim ⊕ done-when
+# (`{pr}` · `{cls}` are filled). Absent = the merge claim (repair-cell.ts repairCellContract).
+contract_claims:
+  review-must-fix: "a new head of #{pr} clears the blocking review: its review passes, or each out-of-scope must-fix finding has a [review-over-strict] reason posted after the review"
+# Classes whose cell body carries the must-fix findings of the latest review of the refused head (the review ledger).
+review_classes: [review-must-fix]

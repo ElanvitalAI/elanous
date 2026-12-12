@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HOT-FILE-SPLIT-GRAPH-YAML-8B3610": {
+      "expect": "green",
+      "reason": "The production overlap recorder measures a seven-day drop from 14.95 to 2.1 for synthetic feature pairs after the split.",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

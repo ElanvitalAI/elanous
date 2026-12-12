@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/TEST-UNIVERSE-SEAT-CWD-LEAK": {
+      "expect": "green",
+      "greenSince": "2026-12-07 TEST-UNIVERSE-SEAT-CWD-LEAK",
+      "reason": "A test flag, config directory, legacy fake switch, or inherited isolated root suppresses seat identity and fences pinned providers. The production control still recognizes the seat."
+    }
+  }
+}

@@ -1,0 +1,33 @@
+# WEAVE-PLAY (0.4.13 · 내부 문서 `WEAVE-PLAY`) — the numbers a Weave Play reads. The code has no thresholds of its own:
+# src/graph-v2/play/policy.ts parses this file (fail closed on anything malformed).
+#   sim      = the fake boundary every Play runs against (M0 plays only in the sim universe — network 0 · secrets 0 · tokens 0).
+#   edges    = edge scenarios generated from a seed (RFC-sim-edge-creator §3b axis subset) and the cap on how many one ask may run.
+version: 1
+universes: [sim]
+sim:
+  # The built-in assumption set used when neither the request nor the stored `<graph>.play.yaml` names one.
+  default_set: 기본
+  default_seed: 1
+  # Fake clock start when a set names none (ISO) · each node visit advances the fake clock by step_ms.
+  default_clock: '2026-01-01T00:00:00.000Z'
+  step_ms: 1000
+  # A boundary answer slower than this on the fake clock is a timeout (never a wall-clock wait).
+  node_timeout_ms: 30000
+  # Contracts that send something outside: their calls are caught and become Play outputs (the output widget).
+  outside_send_contracts: [notify.channel@1, app-publish.action@1, store.write@1, hand.handoff@1]
+  # Contracts registered on the fake boundary for every Play, beside the ones the graph itself requires.
+  boundary_contracts: [extract.item@1, notify.channel@1, app-publish.action@1, store.read@1, store.write@1, market-data.quote@1, hand.turn@1, hand.handoff@1]
+  # Output widget body cap (characters).
+  output_body_max: 4000
+  # Distinct graph texts a daemon keeps lowered for Plays (a Play and its edge scenarios share one lowering).
+  graph_cache_max: 32
+edges:
+  default_count: 12
+  max_count: 64
+  axes: [node-fail, node-timeout, flaky-boundary, empty-trigger, clock-skew]
+  # flaky-boundary: how many calls of the picked boundary fail before it answers.
+  flaky_fail_first: 2
+  # clock-skew: how far the fake clock starts away from the set's clock.
+  clock_skew_ms: 86400000
+  # Each edge scenario gets this many fake-clock milliseconds more than node_timeout_ms when the axis is node-timeout.
+  timeout_overshoot_ms: 1000

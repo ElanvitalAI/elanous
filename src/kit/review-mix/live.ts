@@ -37,10 +37,48 @@ export function liveReviewFailureBlocks(stateRoot: string, policy: ReviewMixPoli
       const reason = metaReason || rowReason;
       const nonReviewer = reason !== '' && matchesNonReviewerReason(reason, policy.nonReviewerReasons);
       const refused = typeof row.meta.refused === 'string' || (reason !== '' && REFUSAL_REASON_RE.test(reason)) || nonReviewer;
-      return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, failed: row.meta.failed === true, overload: row.meta.overload === true, refused }] : [];
+      return Number.isFinite(at) ? [{ reviewer: row.meta.reviewer, at, failed: row.meta.failed === true, overload: row.meta.overload === true, refused, reason }] : [];
     });
     return reviewFailureStreaks(results, policy.failureStreak, now);
   } catch { return {}; }
+}
+
+/** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: the PR-side half of the rule — a non-reviewer failure (policy non_reviewer_reasons) never
+ *  blames the reviewer, so the PR itself carries the bound: rows = the review ledger's result rows · the same PR ⊕ head failed for
+ *  a non-reviewer reason `pr_head_retry_max` times → spent (the reason line) · fewer / no rule → null · head `*` = any head of
+ *  the PR (an upper bound: the cheap pre-check before the head is read). Pure (sims · tests). */
+export function prHeadRetrySpent(rows: ReadonlyArray<unknown>, pr: number, head: string, policy: Pick<ReviewMixPolicy, 'nonReviewerReasons' | 'prHeadRetryMax'>, extra: readonly string[] = []): string | null {
+  const max = policy.prHeadRetryMax;
+  if (!max || !policy.nonReviewerReasons?.length || !head) return null;
+  const h = head.toLowerCase();
+  // One run can be written by two writers (placement ⊕ the review loop's settle row): both carry the run's id (`runId` = slot
+  // token or placement call ⊕ reviewer) → counted once. A row with no id (written before it) is its own run. Never a time
+  // window: separate runs always count, however close (review r2–r4).
+  const runs = new Map<string, string>();
+  let anon = 0;
+  for (const r of rows) {
+    const row = r as { phase?: string; reason?: unknown; meta?: { pr?: unknown; head?: unknown; reviewed?: unknown; failureReason?: unknown; runId?: unknown } };
+    if (row.phase !== 'result' || Number(row.meta?.pr) !== pr || typeof row.meta?.head !== 'string' || (h !== '*' && row.meta.head.toLowerCase() !== h)) continue;
+    if (row.meta.reviewed === true) continue;
+    const reason = typeof row.meta.failureReason === 'string' && row.meta.failureReason.trim() ? row.meta.failureReason : typeof row.reason === 'string' ? row.reason : '';
+    if (!matchesNonReviewerReason(reason, policy.nonReviewerReasons)) continue;
+    const id = typeof row.meta.runId === 'string' && row.meta.runId ? `${row.meta.head.toLowerCase()}|${row.meta.runId}` : `anon-${anon++}`;
+    runs.set(id, reason.replace(/\s+/gu, ' ').trim());
+  }
+  const reasons = [...runs.values()];
+  for (const reason of extra) if (matchesNonReviewerReason(reason, policy.nonReviewerReasons)) reasons.push(reason.replace(/\s+/gu, ' ').trim());
+  if (reasons.length < max) return null;
+  return `pr-head-retry-spent: #${pr} @${h === '*' ? 'any head' : h.slice(0, 12)} failed ${reasons.length}× for PR-side reasons (max ${max} · ${[...new Set(reasons)].slice(-3).join(' | ').slice(0, 240)}) — push a new head`;
+}
+
+/** The live reading of prHeadRetrySpent (the review stage ledger) · unreadable ledger → null (fail-open: the review runs). */
+export function livePrHeadRetrySpent(stateRoot: string, pr: number, head: string, policy: ReviewMixPolicy = loadReviewMixPolicy(), extra: readonly string[] = []): string | null {
+  if (!policy.prHeadRetryMax) return null;
+  try {
+    const { fileReviewLedgerStore } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
+    const read = fileReviewLedgerStore(stateRoot).read();
+    return read.ok ? prHeadRetrySpent(read.rows, pr, head, policy, extra) : null;
+  } catch { return null; }
 }
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -56,7 +94,7 @@ export function matchesNonReviewerReason(reason: string, nonReviewerReasons: rea
 }
 
 /** The `self review` refusal classes (PR state, not reviewer health) as they appear in a pre-`refused` row's failureReason. */
-const REFUSAL_REASON_RE = /\b(waiver-needed|delta-base-invalid|delta-diff-over-budget|main-merge-unknown|main-merge-resolution-unknown)\b/u;
+const REFUSAL_REASON_RE = /\b(waiver-needed|delta-base-invalid|delta-diff-over-budget|main-merge-unknown|main-merge-resolution-unknown|pr-head-retry-spent)\b/u;
 
 /** The lowest level across codex accounts (= is there any codex account with room); null = no decision available. */
 export function liveCodexLevel(): CodexLevel | null {

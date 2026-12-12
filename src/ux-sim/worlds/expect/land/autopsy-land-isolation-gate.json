@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/AUTOPSY-LAND-ISOLATION-GATE": {
+      "expect": "green",
+      "reason": "The actual gate ignores block comment examples while refusing real hardcoding.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

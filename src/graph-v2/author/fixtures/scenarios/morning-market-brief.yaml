@@ -1,0 +1,20 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: morning-market-brief, version: 1.0.0, layer: flow, purpose: Summarize the market every morning and notify the owner }
+loop:
+  root: workflow
+  stage: live
+  trigger: { cron: "30 7 * * 1-5" }
+entry: quotes
+nodes:
+  - { id: quotes, type: market-data, requires: market-data.quote@1, with: { symbols: [AAPL, MSFT] } }
+  - id: brief
+    type: make
+    call: verb-make@^1
+    uses: [llm-judge]
+    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+  - { id: notify, type: notify, requires: notify.channel@1, with: { text: "$brief.result", kind: notify } }
+edges:
+  - { from: quotes, on: outcome, map: { ok: brief, fail: failed } }
+  - { from: brief, on: outcome, map: { done: notify, rework: brief, needs-human: failed, failed: failed } }
+  - { from: notify, to: done }
+terminal: [done, failed]

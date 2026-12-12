@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/DESIGN-DEBUG-ORGAN-SPLIT": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "elanous-design (audience product) keeps planner · canvas · reviewer; desktop-debug (audience hq · guardian convener) carries probe · repro · repair; a product organ declaring an HQ task role is refused; a synthetic desktop.layout immune case forms desktop-debug only and nothing once resolved."
+    }
+  }
+}

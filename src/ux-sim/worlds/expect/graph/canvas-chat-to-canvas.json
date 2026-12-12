@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CANVAS-CHAT-TO-CANVAS": {
+      "expect": "green",
+      "greenSince": "2026-12-12 CANVAS-CHAT-TO-CANVAS",
+      "reason": "Every one-line chat scenario × seed reaches a Weave draft card, the canvas model and a first applied version only through the canvas apply door."
+    },
+    "graph/CANVAS-CHAT-TO-CANVAS-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-12 CANVAS-CHAT-TO-CANVAS",
+      "reason": "Failed draft is a red card, the one retry carries its reasons, same answer is one draft, bad ids are 404, long lines are refused, nothing applies by itself."
+    }
+  }
+}

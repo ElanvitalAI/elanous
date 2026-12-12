@@ -1,0 +1,17 @@
+# COS-REVERT-CLEAN-WINDOW — the control of COS-REVERT-CONFOUNDER: the same calibration and the same KPI drop with NO confounding
+# fact in the window → the auto-revert still fires once (the confounder scene is not vacuous · the fix must not stop every revert).
+schema: elan-sim-scene@1
+id: COS-REVERT-CLEAN-WINDOW
+title: 보정 적용 뒤 KPI 하락 · 교란 없음 → 자동 되돌림 1
+agent: cos-revert
+assumptions: { seed: 1, clock: "2026-12-12T02:00:00Z", llm: stub }
+world:
+  calibration: { at_min: -1, seat: TRAIN-MANAGER, knob: pins_active_max, from: 4, to: 6 }
+  verdicts:
+    - { at_min: -30, lands: 10, greens: 6 }
+    - { at_min: 35, lands: 5, greens: 2 }
+  ticks_min: [0, 20, 50, 60]
+expect:
+  - { kind: acted, row: adopt }
+  - { kind: acted, row: revert, count: 1 }
+  - { kind: acted, row: defer, none: true }

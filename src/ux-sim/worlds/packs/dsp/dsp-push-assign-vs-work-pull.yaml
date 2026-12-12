@@ -1,0 +1,5 @@
+schema: 1
+world: dsp
+scenarios:
+  - id: DSP-PUSH-ASSIGN-VS-WORK-PULL
+    module: src/ux-sim/sim-world/dsp/dsp-push-assign-vs-work-pull.ts

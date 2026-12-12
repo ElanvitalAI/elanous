@@ -855,7 +855,8 @@ edges:
     mode: 'spawn', allowPaths: [['graph', 'run']], stateRoot, cwd: root, timeoutMs: 30_000,
   });
   try {
-    for (let i = 0; i < 100 && !existsSync(marker); i++) await Bun.sleep(50);
+    // 출처: #45368 pregate — 부하 걸린 Pod 에서 스폰된 재개 둘이 5 s 안에 표식을 못 써 RED(로컬 4.8 s) · 시험 한도 60 s 안에서 30 s 까지 기다린다
+    for (let i = 0; i < 600 && !existsSync(marker); i++) await Bun.sleep(50);
     expect(existsSync(marker)).toBe(true);
     const secondResume = await spawnGraph(stateRoot, 'run', graph, '--resume', first.runId, '--json');
     expect(secondResume.code).toBe(1);

@@ -9,7 +9,7 @@
 //
 // Until real `kind: subgraph` exists, units come from the node `group:` tag (HARNESS-FULL-GRAPH). No tag ⇒ no units.
 
-import type { RunGraphDetail } from '@/nexus/client';
+import type { RunGraphDetail } from '../../nexus/client';
 
 export type GroupedRunGraph = Omit<RunGraphDetail, 'nodes'> & {
   nodes: Array<RunGraphDetail['nodes'][number] & { group?: string }>;

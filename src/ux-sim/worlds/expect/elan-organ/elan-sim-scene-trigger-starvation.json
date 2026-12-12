@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SCENE-TRIGGER-STARVATION": {
+      "expect": "green",
+      "reason": "Three consecutive KPI violations without owner actions or BRD ticks emit one silence alarm; a healthy KPI emits none.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

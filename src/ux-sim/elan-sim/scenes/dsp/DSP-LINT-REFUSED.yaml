@@ -1,0 +1,21 @@
+# DSP-LINT-REFUSED — 12-11 13:24 #44652 put a policy ref the DSP agent.yaml does not declare; DSP's v3 body sat lint REFUSED 3h+
+# with one deduped mail as its only trace. #45350 (AGENT-LINT-REFUSED-SILENT): a refused tick = one incident row
+# agent-yaml-refused:dsp (merged while open) ⊕ the audit's «틱 정지». The overlay re-creates the #44652 shape on the shipped file.
+schema: elan-sim-scene@1
+id: DSP-LINT-REFUSED
+title: DSP agent.yaml 에 선언 안 된 $policies 참조 → lint REFUSED · 틱 정지 · incident 1행
+agent: dsp
+assumptions: { seed: 1, clock: "2026-12-11T13:24:00+09:00", llm: stub }
+tick_min: 5
+overlay:
+  replace:
+    - { from: "$policies.working_hands_ratio_min", to: "$policies.working_hands_ratio_min_undeclared" }
+ticks:
+  - {}
+  - {}
+expect:
+  - { tick: 1, kind: refused }
+  - { tick: 1, kind: tick-stop }
+  - { tick: 1, kind: incident, count: 1 }
+  - { tick: 2, kind: incident, count: 1 }
+  - { tick: 2, kind: tick-stop }

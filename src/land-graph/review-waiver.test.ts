@@ -270,8 +270,12 @@ describe('LAND-REVIEW-WAIVER-DELEGATION · delegation paths', () => {
     expect(reviewAdmission(later, HOLD)).toMatchObject({ admit: false, cls: 'review-fail' });
     const { w: c, id } = await cardWorld();
     c.prs = [];
+    // Closed = the PR reads as not OPEN (a PR only missing from the list is read again · REVIEW-WAIVER-SETTLE-HELD-NOT-CLOSED).
+    const readNow = c.ports.prNow;
+    c.ports.prNow = async (n) => ({ ...pr(n), state: 'CLOSED' as const });
     await run(c);
     expect(c.ledger.show(id).status).toBe('withdrawn');
+    c.ports.prNow = readNow;
     c.prs = [pr(42901)];
     const r = await run(c);
     expect(r.escalated).toEqual([]);
@@ -409,6 +413,66 @@ describe('LAND-REVIEW-WAIVER-DELEGATION · delegation paths', () => {
     const listed = w.prs;
     w.ports.prNow = async () => pr(42901, H2); // moved after listPrs ran
     w.ports.listPrs = async () => listed;
+    const r = await run(w);
+    expect(r.signed).toEqual([]);
+    expect(r.voided).toMatchObject([{ decision: id }]);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toEqual([]);
+  });
+
+  test('REVIEW-WAIVER-SETTLE-HELD-NOT-CLOSED: a YES whose OPEN PR is missing from the run list waits (unreadable) and then signs — never void', async () => {
+    const { w, id } = await cardWorld();
+    await tapAs(w, id, 'a:rd');
+    const open = w.prs;
+    // The run's list lost the PR (priority refresh held it: head unreadable) and the PR itself cannot be read this run.
+    w.ports.listPrs = async () => [];
+    w.ports.prNow = async () => null;
+    const r1 = await run(w);
+    expect(r1.voided).toEqual([]);
+    expect(r1.signed).toEqual([]);
+    expect(r1.waiting).toEqual(expect.arrayContaining([expect.objectContaining({ pr: 42901, why: expect.stringContaining('unreadable at settle') })]));
+    // Next run: still missing from the list, but the PR reads OPEN on the card's head → crown YES → CROWN waiver row → hold released.
+    w.ports.prNow = async (n) => open.find(p => p.number === n) ?? null;
+    const r2 = await run(w);
+    expect(r2.voided).toEqual([]);
+    expect(r2.signed).toMatchObject([{ pr: 42901, head: H1, decision: id }]);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toMatchObject([{ head: H1, by: 'CROWN', via: 'telegram' }]);
+    expect(admitted(w, open[0]!)).toMatchObject({ admit: true, via: 'waiver' });
+  });
+
+  test('REVIEW-WAIVER-SETTLE-HELD-NOT-CLOSED: an unanswered card whose OPEN PR is missing from the run list is kept · the later YES signs', async () => {
+    const { w, id } = await cardWorld();
+    const open = w.prs;
+    w.ports.listPrs = async () => [];
+    w.ports.prNow = async () => null; // unreadable this run
+    const r1 = await run(w);
+    expect(r1.voided).toEqual([]);
+    expect(w.ledger.show(id).status).toBe('open');
+    w.ports.prNow = async (n) => open.find(p => p.number === n) ?? null; // reads OPEN on the card's head
+    const r2 = await run(w);
+    expect(r2.voided).toEqual([]);
+    expect(w.ledger.show(id).status).toBe('open');
+    await tapAs(w, id, 'a:rd');
+    const r3 = await run(w);
+    expect(r3.signed).toMatchObject([{ pr: 42901, head: H1, decision: id }]);
+    expect(admitted(w, open[0]!)).toMatchObject({ admit: true, via: 'waiver' });
+  });
+
+  test('REVIEW-WAIVER-SETTLE-HELD-NOT-CLOSED: a CLOSED PR with no head voids the YES (state before head)', async () => {
+    const { w, id } = await cardWorld();
+    await tapAs(w, id, 'a:rd');
+    w.ports.listPrs = async () => [];
+    w.ports.prNow = async () => ({ ...w.prs[0]!, state: 'CLOSED' as const, head: '' });
+    const r = await run(w);
+    expect(r.signed).toEqual([]);
+    expect(r.voided).toMatchObject([{ decision: id }]);
+  });
+
+  test('REVIEW-WAIVER-SETTLE-HELD-NOT-CLOSED: a YES whose PR reads CLOSED is still void', async () => {
+    const { w, id } = await cardWorld();
+    await tapAs(w, id, 'a:rd');
+    const closed = { ...w.prs[0]!, state: 'CLOSED' as const };
+    w.ports.listPrs = async () => [];
+    w.ports.prNow = async () => closed;
     const r = await run(w);
     expect(r.signed).toEqual([]);
     expect(r.voided).toMatchObject([{ decision: id }]);

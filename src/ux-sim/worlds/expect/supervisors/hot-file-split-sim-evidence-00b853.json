@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-SIM-EVIDENCE-00B853": {
+      "expect": "green",
+      "reason": "A published receipt binds to its PR head in the test universe and preserves unrelated judgments.",
+      "greenSince": "HOT-FILE-SPLIT-SIM-EVIDENCE-00B853"
+    }
+  }
+}

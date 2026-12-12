@@ -3,8 +3,60 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { agentHome } from '../../loop-agent/memory.js';
-import { convergeEvents, loadMemoryPolicy, readMemory, recall, recordMemory, reinforce, rememberTreatment, type CaseTreatmentEvent } from './memory-ledger.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
+import { checkCoreEdgeProof } from '../principles-lint/core-edge-proof.js';
+import { loadFleetDecomposePolicy, parseCellText, sizeGoal } from '../../worker/fleet-decompose.js';
+import { convergeEvents, loadMemoryPolicy, readMemory, recall, recordMemory, recordReResolve, reinforce, rememberTreatment, rememberReResolve, suggestReResolveEdges, type CaseTreatmentEvent } from './memory-ledger.js';
 import type { AntigenSignature } from './types.js';
+
+test('re-resolve memory suggests the learned prerequisite only for the same path', () => {
+  const root = mkdtempSync(join(tmpdir(), 're-resolve-memory-'));
+  try {
+    const path = 'src/kit/elan-progenitor/browser-progenitor.ts';
+    recordMemory(rememberReResolve({ path, reason: 'hidden prerequisite', suggestion: 'prerequisite prepare needed', at }), root);
+    recordMemory(rememberReResolve({ path, reason: 'new edge', suggestion: 'edge discovered', at }), root);
+    recordMemory(rememberReResolve({ path, reason: 'core misjudged', suggestion: 'core needs revision', at }), root);
+    expect(suggestReResolveEdges([path], readMemory(root))).toEqual(['prerequisite prepare needed', 'edge discovered', 'core needs revision']);
+    expect(suggestReResolveEdges(['src/unrelated.ts'], readMemory(root))).toEqual([]);
+    const prior = getElanousConfigDirOverride();
+    try {
+      setElanousConfigDir(root, 'programmatic');
+      const goal = { subject: 'goal' as const, id: 'NEXT', evidenceTags: [], targetPaths: [path] };
+      const suggestions = ['prerequisite prepare needed', 'edge discovered', 'core needs revision'];
+      expect(checkCoreEdgeProof('goal', goal).suggestions).toEqual(expect.arrayContaining(suggestions));
+      expect(checkCoreEdgeProof('goal', { ...goal, targetPaths: ['src/unrelated.ts'] }).suggestions).not.toContain('prerequisite prepare needed');
+      const policy = loadFleetDecomposePolicy();
+      const size = (file: string) => sizeGoal({ goal: { id: 'NEXT', goal: 'goal', files: [file] }, parsed: parseCellText('goal', policy), files: [file], radiusFiles: 0, pastFailures: 0 }, policy);
+      expect(size(path).memory_suggestions).toEqual(suggestions);
+      const unrelatedGoal = { ...goal, targetPaths: ['src/unrelated.ts'] };
+      const withMemory = { lint: checkCoreEdgeProof('goal', unrelatedGoal), size: size('src/unrelated.ts') };
+      setElanousConfigDir(join(root, 'empty'), 'programmatic');
+      expect(withMemory).toEqual({ lint: checkCoreEdgeProof('goal', unrelatedGoal), size: size('src/unrelated.ts') });
+    } finally {
+      resetElanousConfigDir();
+      if (prior) setElanousConfigDir(prior, 'programmatic');
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('recordReResolve persists valid findings and rejects invalid findings without writing', () => {
+  const root = mkdtempSync(join(tmpdir(), 're-resolve-record-'));
+  try {
+    const finding = { path: 'src/kit/elan-progenitor/browser-progenitor.ts', reason: 'hidden prerequisite' as const, suggestion: 'prerequisite prepare needed', at: '2026-12-07T00:00:00Z' };
+    expect(recordReResolve(finding, root)).toEqual({
+      kind: 'b-memory', key: `edge-pattern:${finding.path}`, at: finding.at,
+      body: { type: 'edge-pattern', path: finding.path, reason: finding.reason, suggestion: finding.suggestion },
+    });
+    expect(() => recordReResolve({ ...finding, path: ' ' }, root)).toThrow('Invalid re-resolve memory');
+    expect(readMemory(root)).toHaveLength(1);
+    expect(suggestReResolveEdges([finding.path], readMemory(root))).toEqual(['prerequisite prepare needed']);
+    expect(suggestReResolveEdges(['src/unrelated.ts'], readMemory(root))).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const signature: AntigenSignature = { zone: 'queue', antigen: 'car-left-queue', cause: 'unloaded', target: 'car-17' };
 const key = 'queue:car-left-queue:unloaded';

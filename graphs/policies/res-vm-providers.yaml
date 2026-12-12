@@ -1,0 +1,69 @@
+# LEASE-PROVIDER-ADAPTER-AZURE — the guardian lease door's VM shape: one leased machine per request, made by a provider adapter
+# (대표 12-10 22:1x «수호자 임대 문에 Azure 공급자가 없다 — 해결» · 12:0x «임대 원장 관리는 수호자를 통해서 · CLI/API 로 신고·등록·해제»).
+# 🔗 code src/res-graphs/vm-lease.ts (ledger ⊕ reconcile) · src/res-graphs/vm-lease-azure.ts (az seam) · CLI `eln res lease request --provider azure --os windows11`
+#
+# S: `eln res lease` asked only for RAM/cpu over a fixed host catalog (aws1 · gcp1 …): no OS choice, no Azure, no create/delete. 12-10 the
+#    Windows recording VMs were made with `az` by hand, adopted afterwards, and the stop path could not delete them (cloud-vm.sh fixed RG).
+# C: a VM made outside the door is an anomaly; a stop that leaves a disk/NIC/IP keeps billing; a password in argv/log is a leak.
+# Q: which provider, OS image, size, priority and cost — and how does a stop leave nothing behind?
+# A: this file (one source). A lease = ONE resource group named from the lease id and tagged owner=guardian-lease; request creates the
+#    VM inside it; stop deletes the group and reads `az resource list -g` back — only «0 resources and no group» closes the row.
+# 세 얼굴: 관측 = `eln res lease list` (vm rows: provider · subscription · RG · VM id · image · NSG · IP · priority · cost) ⊕ receipts.jsonl
+#          ⊕ `eln res spend` / 판단 근거 = this file (images · sizes · prices · caps) ⊕ vm-leases.json / 수복과 인계 = every step «ensure»
+#          (resume from the ledger) · spot eviction → evicted → retry (auto up to caps.max_attempts) · expiry → the guardian tick stops it ·
+#          a leftover keeps the row open and raises one GUARDIAN card.
+version: 1
+
+# --os values the door understands. A provider that does not list an OS refuses it by name (never a silent linux).
+os_values: [linux, windows11, windows-server]
+
+providers:
+  azure:
+    adapter: azure-cli               # src/res-graphs/vm-lease-azure.ts — `az` with argv arrays, the login session of the host (`az login`)
+    subscription: current            # `current` = the az CLI's default account; the resolved id is pinned on the lease row
+    location: koreacentral           # measured 12-10: the recording VMs ran here (rg-win-zero-rec-1211)
+    group_prefix: rg-eln-lease-      # RG = prefix ⊕ lowercased lease id · the RG is the lease (stop deletes the RG)
+    default_size: Standard_D4s_v5    # 4 vCPU · 16 GB · nested virtualization (WSL2/Hyper-V) — the size the 12-10 Windows 11 VM used
+    # Windows runs only on sizes that support nested virtualization (WSL2 inside the VM). Dsv5/Esv5/Dsv4/Esv4 do; B-series do not.
+    nested_virt_size_pattern: '^Standard_(D|E)[0-9]+a?s_v[45]$'
+    # $/h estimates (Azure retail price API · koreacentral · fetched 12-10) — the ledger's spend estimate, not the bill.
+    sizes:
+      Standard_D2s_v5: { linux: { regular: 0.118, spot: 0.021806 }, windows: { regular: 0.21, spot: 0.038808 } }
+      Standard_D4s_v5: { linux: { regular: 0.236, spot: 0.043613 }, windows: { regular: 0.42, spot: 0.077616 } }
+    images:
+      linux: Canonical:ubuntu-24_04-lts:server:latest
+      windows11: MicrosoftWindowsDesktop:windows-11:win11-25h2-pro:latest
+      windows-server: MicrosoftWindowsServer:WindowsServer:2025-datacenter-azure-edition:latest
+    # Windows 11 on Azure is licensed per VM as a client OS (the 12-10 recording VM: licenseType Windows_Client); Server images are PAYG.
+    licenses: { windows11: Windows_Client }
+    # Standard (not TrustedLaunch): the 12-10 Windows 11 VM ran WSL2 (nested Hyper-V) on Standard — keep what was measured to work.
+    security_type: Standard
+    os_disk_gb: 128                  # Windows images need ≥ 127 GB; one size for all keeps the price estimate simple
+    spot:
+      default: true                  # 대표 스팟 기본 — `--regular` asks for pay-as-you-go
+      eviction_policy: Delete        # Delete = an evicted VM bills nothing (its disk goes too); retry makes a fresh one
+      max_price: -1                  # -1 = pay up to the regular price, never evicted for price (only for capacity)
+    admin:
+      user: elanadmin                # the local admin of the VM (Windows: RDP · linux: ssh)
+      password_length: 24            # generated per lease · stored in `eln secret` (res-lease-admin-<id>) · never printed or put in argv
+    # management ports — opened only to these sources (never 0.0.0.0/0). tailnet = the CGNAT range of the tailnet; the requester's
+    # public egress IP is added at request time (`--admin-from <cidr>` adds more).
+    admin_ports: { linux: [22], windows: [3389] }
+    admin_sources: [100.64.0.0/10]
+    add_requester_egress_ip: true
+  # the capacity planner's catalog hosts (aws1 · gcp1 …) are linux machines started/stopped by the burst graph. They are asked for by
+  # size WITHOUT --provider (`--ram 64G` — the planner picks the host); `--provider aws|gcp` is refused (code capacity) because the planner
+  # takes no provider filter, and a Windows --os is refused by name (os-unsupported) until these providers get a create adapter.
+  aws:
+    adapter: capacity
+    os: [linux]
+  gcp:
+    adapter: capacity
+    os: [linux]
+
+caps:
+  max_live: 3                        # live VM leases at once (requested … stopping · failed)
+  max_ttl_min: 1440                  # one lease lives at most a day; longer = renew by a new request
+  budget_usd_per_lease: 15           # estimated rate × ttl over this (or over --budget) → refused needs-ceo
+  max_attempts: 3                    # a failed step / an eviction is retried this many times, then the row waits for a person (named step)
+  reconcile_lock_stale_min: 60       # a tick that died longer ago than this does not hold the door

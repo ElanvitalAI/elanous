@@ -28,7 +28,12 @@ export function loadHqRelayMissionPolicy() {
   if (typeof p?.relay_url_env !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(p.relay_url_env)) {
     throw new Error('mission-hq-relay: invalid relay_url_env');
   }
+  if (!Array.isArray(p?.response_diagnostic_words) || !p.response_diagnostic_words.every((word: unknown) => typeof word === 'string' && /^[a-z]+$/.test(word))) {
+    throw new Error('mission-hq-relay: invalid response_diagnostic_words');
+  }
   return {
+    diagnosticWords: new Set<string>(p.response_diagnostic_words),
+    diagnosticMaxWords: positive('response_diagnostic_max_words'),
     urlEnv: p.relay_url_env as string,
     slots: positive('max_concurrent_per_spot'),
     turns: positive('max_turns'),
@@ -239,7 +244,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           try {
             result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. Keep all commits local. The mission worker ships the result to HQ and writes your final response. Reply with the actual work and verification.\n\n${prompt}`, record.cwd, async command => {
               return runRelayMissionShell(command, { cwd: record.cwd, env: toolEnv, timeoutMs: policy.toolMs });
-            }, policy.turns, sessionId);
+            }, policy.turns, sessionId, id === 'agy');
           } finally {
             await closeHqRelaySession(relayOptions, sessionId);
           }
@@ -251,7 +256,13 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           failures.push({ backend: id, why });
           // a tool already ran here = the checkout carries this brain's work — another brain never restarts on top of it
           const next = result.toolRuns.length === 0 ? backends[i + 1] : undefined;
-          debug.log('brain.relay', 'mission-backend-failover', { host, missionId: record.missionId, backend: id, why, toolRuns: result.toolRuns.length, next: next ?? null },
+          const responseDiagnostic = result.toolRuns.length === 0
+            ? result.answer.split(/\s+/).slice(0, policy.diagnosticMaxWords).map(token => {
+              const word = token.match(/^([a-z]+)[.,!?]?$/i)?.[1]?.toLowerCase();
+              return word && policy.diagnosticWords.has(word) ? word : '<redacted>';
+            }).join(' ')
+            : undefined;
+          debug.log('brain.relay', 'mission-backend-failover', { host, missionId: record.missionId, backend: id, why, toolRuns: result.toolRuns.length, next: next ?? null, ...(responseDiagnostic !== undefined ? { responseDiagnostic } : {}) },
             { level: next ? 'warn' : 'info' });
           if (!next) break;
         }

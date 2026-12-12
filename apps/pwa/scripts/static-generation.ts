@@ -315,6 +315,9 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/policies');
     // Hand declarations import their tracked JSON schema during type checking.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/hands');
+    // DESIGN-RAIL-HOME — the Design screens type-import the ONE design board model (apps/desktop/src/design/design-model.ts ·
+    // shipped in the package with the store) instead of a copy.
+    linkStagedRepoDirectory(repoRoot, stagedRepo, 'apps/desktop/src/design');
     const appNodeModules = join(appDir, 'node_modules');
     linkRepositoryNodeModules(repoRoot, stagedRepo, appNodeModules);
     if (existsSync(appNodeModules)) symlinkSync(appNodeModules, join(stagedApp, 'node_modules'), 'dir');

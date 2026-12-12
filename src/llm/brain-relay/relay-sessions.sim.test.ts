@@ -7,6 +7,9 @@
 // each without queueing (queue:false · the spill an immediate refusal triggers), and — none free — a FIFO wait on the asked backend
 // bounded by queue_wait_sec (shortened here so «saturated» arrives in ms). `burst` asks one after another (a deterministic fill
 // order); `together` fires all 24 at once (the concurrent admission race · review #45263).
+//
+// HQ-RELAY-CODEX-FIRST-WHILE-AGY-CAPPED (OP 12-12 16:1x): agy both weekly groups at 100 % → codex asked first · codex 3 → 9 (3 per
+// account). Revert when the agy windows reset: order agy first · codex 3 (and these numbers back).
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { RelayAdmission, type AdmitResult } from './admission';
@@ -46,63 +49,90 @@ async function burst(policy: RelayPolicy, n: number, payerFactor: (payer: string
   return { got, by, saturated: got.filter(b => b === null).length, snap: adm.snapshot() };
 }
 
-describe('HQ-RELAY-SESSIONS-AGY-FIRST · live mix.yaml', () => {
-  test('C1 policy values: order agy → codex → claude → grok · agy 20 · codex 3 · claude 2', () => {
+describe('pace-aware relay pin', () => {
+  test('24 capsules skip capped agy and fill codex and claude before fallback', async () => {
+    const policy = fast(live.policy);
+    const factor = (payer: string) => payer === 'agy' || payer === 'grok' ? 0 : null;
+    const admission = new RelayAdmission(policy, { payerFactor: factor });
+    const pins: string[] = [];
+    const seats: (string | null)[] = [];
+    const refusals: string[] = [];
+    for (let i = 0; i < 24; i++) {
+      pins.push(relayBrainFor(policy, 'spot-capsule', false, factor).model ?? '');
+      const turn = await ask(admission, policy, `pace-${i}`);
+      seats.push(turn.backend);
+      if (!turn.result.ok) refusals.push(turn.result.refusal);
+    }
+    expect(pins.filter(pin => pin === 'hq:agy')).toHaveLength(0);
+    expect(refusals.filter(reason => reason === 'payer-at-cap')).toHaveLength(0);
+    expect(seats.slice(0, 9)).toEqual(Array(9).fill('codex'));
+    expect(seats.slice(9, 11)).toEqual(Array(2).fill('claude'));
+    expect(seats.slice(11)).toEqual(Array(13).fill(null));
+  });
+  test('all capped payers are named when no pin is available', () => {
+    const p = { ...live.policy, order: ['agy', 'codex', 'claude'] };
+    expect(relayBrainFor(p, 'spot-capsule', false, () => 0)).toEqual({ model: null, why: 'no available hq_relay backend · payer at cap: agy, openai-codex, claude' });
+  });
+
+  test('zero factor skips the payer; unknown preserves configured order', () => {
+    const p = { ...live.policy, order: ['agy', 'codex', 'claude', 'grok'] };
+    expect(relayBrainFor(p, 'spot-capsule', false, payer => payer === 'agy' ? 0 : null).model).toBe('hq:codex');
+    expect(relayBrainFor(p, 'spot-capsule', false, () => null).model).toBe('hq:agy');
+  });
+});
+
+describe('HQ-RELAY-SESSIONS · live mix.yaml (codex first while agy is capped)', () => {
+  test('C1 policy values: order codex → agy → claude → grok · agy 20 · codex 9 · claude 2', () => {
     expect(live.errors).toEqual([]);
     const p = live.policy;
-    expect(p.order).toEqual(['agy', 'codex', 'claude', 'grok']);
+    expect(p.order).toEqual(['codex', 'agy', 'claude', 'grok']);
     expect(p.backends.agy!.maxSessions).toBe(20);
-    expect(p.backends.codex!.maxSessions).toBe(3);
+    expect(p.backends.codex!.maxSessions).toBe(9);
     expect(p.backends.claude!.maxSessions).toBe(2);
-    expect(p.backends.agy!.maxSessions + p.backends.codex!.maxSessions + p.backends.claude!.maxSessions).toBe(25);
+    expect(p.backends.agy!.maxSessions + p.backends.codex!.maxSessions + p.backends.claude!.maxSessions).toBe(31);
   });
 
-  test('E2 BRAIN-DOOR: a remote body now asks hq:agy first', () => {
-    expect(relayBrainFor(live.policy, 'spot-capsule', false).model).toBe('hq:agy');
+  test('E2 BRAIN-DOOR: a remote body asks hq:codex first', () => {
+    expect(relayBrainFor(live.policy, 'spot-capsule', false).model).toBe('hq:codex');
   });
 
-  test('C2 sequential fill (deterministic order) · 24 capsules · grok payer at its cap → 25 seats · saturated 0 ≤ 1/24 · agy fills first · claude ≤ 2', async () => {
-    // grok's payer at cap (the 12-11 fact «grok(결제자 한도)»): the spot share is agy + codex + claude = 25
+  test('C2 sequential fill (deterministic order) · 24 capsules · grok payer at its cap → saturated 0 · codex fills first · claude untouched', async () => {
     const r = await burst(fast(live.policy), 24, payer => (payer === 'grok' ? 0 : null));
-    expect(r.saturated / 24).toBeLessThanOrEqual(1 / 24);
     expect(r.saturated).toBe(0);
-    // agy fills first: the first twenty capsules are all agy, codex only after agy is full, claude only after codex is full
-    expect(r.got.slice(0, 20)).toEqual(Array(20).fill('agy'));
-    expect(r.got.slice(20, 23)).toEqual(Array(3).fill('codex'));
-    expect(r.by('claude')).toBeLessThanOrEqual(2);
-    expect(r.snap.find(s => s.backend === 'claude')!.running).toBeLessThanOrEqual(2);
-    expect(r.by('agy') + r.by('codex') + r.by('claude')).toBe(24);
+    expect(r.got.slice(0, 9)).toEqual(Array(9).fill('codex'));
+    expect(r.got.slice(9)).toEqual(Array(15).fill('agy'));
+    expect(r.by('claude')).toBe(0);
   });
 
-  test('C2 concurrent: 24 capsules fire at once · grok at cap → saturated ≤ 1/24 · agy 20 · codex 3 · claude ≤ 2 · running never past max', async () => {
+  test('C2 concurrent: 24 capsules fire at once · grok at cap → saturated 0 · codex 9 · agy 15 · running never past max', async () => {
     const r = await together(fast(live.policy), 24, payer => (payer === 'grok' ? 0 : null));
-    expect(r.saturated / 24).toBeLessThanOrEqual(1 / 24);
-    expect(r.by('agy')).toBe(20);
-    expect(r.by('codex')).toBe(3);
+    expect(r.saturated).toBe(0);
+    expect(r.by('codex')).toBe(9);
+    expect(r.by('agy')).toBe(15);
     expect(r.by('grok')).toBe(0);
     for (const s of r.snap) expect(s.running).toBeLessThanOrEqual(s.max);
     expect(r.snap.find(s => s.backend === 'claude')!.running).toBeLessThanOrEqual(2);
   });
 
-  test('C3 past the ceiling: 26 capsules at once · grok at cap → exactly 1 saturated (the 26th) · nothing past max', async () => {
-    const r = await together(fast(live.policy), 26, payer => (payer === 'grok' ? 0 : null));
+  test('C3 past the ceiling: 32 capsules at once · grok at cap → exactly 1 saturated (the 32nd) · nothing past max', async () => {
+    const r = await together(fast(live.policy), 32, payer => (payer === 'grok' ? 0 : null));
     expect(r.saturated).toBe(1);
-    expect([r.by('agy'), r.by('codex'), r.by('claude'), r.by('grok')]).toEqual([20, 3, 2, 0]);
+    expect([r.by('agy'), r.by('codex'), r.by('claude'), r.by('grok')]).toEqual([20, 9, 2, 0]);
     for (const s of r.snap) expect(s.running).toBeLessThanOrEqual(s.max);
   });
 
-  test('every payer open → 26 capsules all seated (grok takes the 26th) · claude still ≤ 2', async () => {
-    const r = await burst(fast(live.policy), 26, () => null);
+  test('every payer open → 32 capsules all seated (grok takes the 32nd) · claude still ≤ 2', async () => {
+    const r = await burst(fast(live.policy), 32, () => null);
     expect(r.saturated).toBe(0);
     expect(r.by('claude')).toBe(2);
     expect(r.by('grok')).toBe(1);
   });
 
-  test('E1 pace gate kept: agy payer at its cap → agy refused, spill to codex/claude · nothing burns agy', async () => {
+  test('E1 pace gate kept (12-12 fact): agy payer at its cap → nothing burns agy · codex 9 · claude 2 take the turns', async () => {
     const r = await burst(fast(live.policy), 24, payer => (payer === 'agy' || payer === 'grok' ? 0 : null));
     expect(r.by('agy')).toBe(0);
-    expect(r.by('codex')).toBe(3);
+    expect(r.by('codex')).toBe(9);
     expect(r.by('claude')).toBe(2);
-    expect(r.saturated).toBe(19);
+    expect(r.saturated).toBe(13);
   });
 });

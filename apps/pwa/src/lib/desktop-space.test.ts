@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { chatSwitchFor } from './project-chat-list';
 import { adoptOpenedTerminal, cellLayoutPolicy, defaultCellState, openCell } from './cell-layout';
 import {
   desktopSpaceCells,
+  projectDesktopUrl,
+  desktopModeEntry,
   desktopModeTransition,
   initialDesktopMode,
   requestedTerminalCount,
@@ -38,6 +41,22 @@ describe('desktop spaces', () => {
     expect(initialDesktopMode(memory, 'alpha', null, true)).toBe('chat');
     expect(initialDesktopMode(memory, 'beta', 'terminal')).toBe('terminal');
     expect(loadDesktopSpace(memory, 'alpha')).toBe('terminal');
+  });
+
+  test('switching projects restores the target mode instead of propagating Terminal', () => {
+    const entries = new Map<string, string>();
+    const memory = { getItem: (key: string) => entries.get(key) ?? null, setItem: (key: string, value: string) => { entries.set(key, value); } };
+    saveDesktopSpace(memory, 'alpha', 'terminal');
+    saveDesktopSpace(memory, 'beta', 'chat');
+    const move = chatSwitchFor('alpha', 'beta', 'session');
+    if (move.kind !== 'load') throw new Error(`unexpected move: ${move.kind}`);
+    const url = new URL(move.url, 'http://device');
+    projectDesktopUrl(url);
+    expect(initialDesktopMode(memory, 'beta', desktopModeEntry(url.searchParams.get('mode')))).toBe('chat');
+    const explicit = projectDesktopUrl(new URL(move.url, 'http://device'), false, 'terminal');
+    expect(initialDesktopMode(memory, 'beta', desktopModeEntry(explicit.searchParams.get('mode')))).toBe('terminal');
+    expect(projectDesktopUrl(new URL(move.url, 'http://device'), true).searchParams.has('new-chat')).toBe(true);
+    expect(chatSwitchFor('alpha', 'alpha', 'session').kind).toBe('switch');
   });
 
   test('split and structured terminal requests switch, and Back to chat returns', () => {

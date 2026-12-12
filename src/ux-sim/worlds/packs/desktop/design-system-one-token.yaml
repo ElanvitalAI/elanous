@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-SYSTEM-ONE-TOKEN
+    module: src/ux-sim/sim-world/desktop/design-system-one-token.ts
+policy:
+  token: --accent
+  invalidSystem: unknown-system-for-test
+  seeds: 3

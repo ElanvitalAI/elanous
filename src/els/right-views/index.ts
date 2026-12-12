@@ -5,11 +5,13 @@ import type { RightViewDef } from '../right-panel.js';
 import { createFileExplorerView } from './file-explorer.js';
 import { createObsidianView } from './obsidian.js';
 import { createShellView } from './shell.js';
+import { createSimView } from './sim.js';
 
 export const RIGHT_VIEWS: readonly RightViewDef[] = [
   { id: 'shell', title: 'Shell', create: createShellView },
   { id: 'files', title: 'Files', create: createFileExplorerView },
   { id: 'obsidian', title: 'Obsidian', create: createObsidianView },   // fixed vault: no cwdChange
+  { id: 'sim', title: 'Sim', create: createSimView },                  // ELAN-SIM-ELS-SURFACE: YAML screen elan-sim@1 · test universe
 ];
 
 /** config `els.rightView` → a registered id (anything else = the default, the first row). */

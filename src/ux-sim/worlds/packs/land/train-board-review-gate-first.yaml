@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-BOARD-REVIEW-GATE-FIRST
+    module: src/ux-sim/sim-world/land/train-board-review-gate-first.ts

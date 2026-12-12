@@ -1,0 +1,4 @@
+# Timing for the real-process regression and supervisors scene.
+keepalive_ms: 1000
+probe_budget_ms: 1000
+probe_interval_ms: 25

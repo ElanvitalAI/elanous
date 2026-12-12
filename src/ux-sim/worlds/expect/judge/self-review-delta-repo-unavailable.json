@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SELF-REVIEW-DELTA-REPO-UNAVAILABLE": {
+      "expect": "green",
+      "greenSince": "SELF-REVIEW-DELTA-REPO-UNAVAILABLE",
+      "reason": "A linked worktree pins and saves a fresh delta at the full PR head. A divergent baseline produces a fresh full review with one reason line."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: DESIGN-LIVE-PREVIEW-OVERLAY-3
+    module: src/ux-sim/sim-world/judge/design-live-preview-overlay-3.ts

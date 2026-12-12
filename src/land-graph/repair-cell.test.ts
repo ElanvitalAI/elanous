@@ -5,7 +5,7 @@ import { cellDoor, type ChecklistAddInput } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
 import { repairOffClassDecision, type PrInfo, type TickResult } from './land-graph.js';
 import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/conflict-rework-auto-dispatch.js';
-import { loadRepairCellPolicy, parseRepairCellPolicy, planRepairCells, repairCellPass, type RefusedPr } from './repair-cell.js';
+import { latestMustFix, loadRepairCellPolicy, parseRepairCellPolicy, planRepairCells, repairCellPass, type RefusedPr } from './repair-cell.js';
 
 const YAML = `
 version: 1
@@ -26,7 +26,7 @@ const job = (p: PrInfo, kind: FinishJob['kind'], state: FinishJob['state'], o: P
 describe('parseRepairCellPolicy', () => {
   test('reads every field', () => {
     expect(P).toEqual({ perTickMax: 2, cell: { idPrefix: 'LAND-REPAIR-', priority: 'P0', dispatchKind: 'code', owner: 'OP' },
-      classes: { 'merge-conflict': 'merge main by hand', 'ratchet-preflight': 'run the ratchet', 'no-receipt': 'read the RED receipt' } });
+      classes: { 'merge-conflict': 'merge main by hand', 'ratchet-preflight': 'run the ratchet', 'no-receipt': 'read the RED receipt' }, claims: {}, reviewClasses: [] });
   });
   test('a broken policy throws loudly (never defaulted)', () => {
     expect(() => parseRepairCellPolicy('')).toThrow('repair-cell policy: empty or not a mapping');
@@ -265,5 +265,51 @@ describe('CONFLICT-REWORK-CLS-GAPS — a vanished head and a train-pretsc head e
     });
     const out = repairCellPass({ policy: () => policy, board: () => board(), add: () => {} }, decisions, new Map([[3010, a], [3011, b]]), [], true);
     expect(out.outcomes.map(o => `${o.pr}:${o.action}`)).toEqual(['3010:added', '3011:added']);
+  });
+});
+
+describe('ELAN-REPAIR-GOAL-CONTRACT-MISSING — a terra FAIL (review-must-fix) gets its LAND-REPAIR cell with the findings and the review claim', () => {
+  const origin = { by: 'generator', generator: 'land-graph', purpose: 'work' } as const;
+  const p = pr(45578);
+  const ledger = [
+    JSON.stringify({ at: '2026-12-12T03:00:00Z', phase: 'result', meta: { pr: 45578, head: p.head, reviewed: true, verdict: 'fail', must: ['old finding'] } }),
+    JSON.stringify({ at: '2026-12-12T03:26:22Z', phase: 'result', meta: { pr: 45578, head: p.head, reviewed: true, verdict: 'fail', must: ['wrong reply on a missing kind loses the request'] } }),
+    JSON.stringify({ at: '2026-12-12T03:30:00Z', phase: 'result', meta: { pr: 45578, head: 'z'.repeat(40), reviewed: true, verdict: 'fail', must: ['other head'] } }),
+  ].join('\n');
+  test('latestMustFix: the newest completed review of that head · none = null', () => {
+    expect(latestMustFix(ledger, 45578, p.head)).toEqual(['wrong reply on a missing kind loses the request']);
+    expect(latestMustFix(ledger, 45579, p.head)).toBeNull();
+  });
+  test('the shipped policy lists review-must-fix with its claim · the cell carries the findings and passes the real cell door', () => {
+    const shipped = loadRepairCellPolicy();
+    expect(shipped.reviewClasses).toEqual(['review-must-fix']);
+    const decisions: TickResult['decisions'] = [{ pr: 45578, head: p.head, action: 'refuse', cls: 'review-must-fix', why: 'review fail by terra on this head', next: { owner: 'COS', action: 'review-must-fix' } }];
+    const added: ChecklistAddInput[] = [];
+    const out = repairCellPass({ policy: () => shipped, board: () => ({ version: '0.4.13', ids: new Set<string>() }), add: (_v, input) => { added.push(input); },
+      mustFix: (n, h) => latestMustFix(ledger, n, h) }, decisions, new Map([[45578, p]]), [], true);
+    expect(out.outcomes).toEqual([{ pr: 45578, id: 'LAND-REPAIR-45578', action: 'added', why: 'no finisher kind for review-must-fix' }]);
+    const cell = added[0]!;
+    expect(cell.body).toContain('must-fix (review of 45578ccccccc) — 1 finding(s), verbatim:\n<<< must-fix 1\nwrong reply on a missing kind loses the request\n>>> must-fix 1');
+    expect(cell.doneCriterion).toBe('a new head of #45578 clears the blocking review: its review passes, or each out-of-scope must-fix finding has a [review-over-strict] reason posted after the review');
+    expect(cell.contract?.core[0]?.claim).toBe(cell.doneCriterion);
+    expect(() => cellDoor({ ...cell, origin })).not.toThrow();
+  });
+  test('findings ride verbatim (multi-line · long) · unreadable findings = no cell this tick (retried), never a cell without them', () => {
+    const shipped = loadRepairCellPolicy();
+    const long = `  first line ${'x'.repeat(900)}\n  second line keeps  double  spaces  `;
+    const decisions: TickResult['decisions'] = [{ pr: 45578, head: p.head, action: 'refuse', cls: 'review-must-fix', why: 'review fail by terra on this head', next: { owner: 'COS', action: 'review-must-fix' } }];
+    const added: ChecklistAddInput[] = [];
+    const base = { policy: () => shipped, board: () => ({ version: '0.4.13', ids: new Set<string>() }), add: (_v: string, input: ChecklistAddInput) => { added.push(input); } };
+    repairCellPass({ ...base, mustFix: () => [long] }, decisions, new Map([[45578, p]]), [], true);
+    expect(added[0]!.body).toContain(`<<< must-fix 1\n${long}\n>>> must-fix 1`);
+    expect(latestMustFix(JSON.stringify({ phase: 'result', meta: { pr: 45578, head: p.head, reviewed: true, must: [long, '  '] } }), 45578, p.head)).toEqual([long]);
+    const none: ChecklistAddInput[] = [];
+    const out = repairCellPass({ ...base, add: (_v, input) => { none.push(input); }, mustFix: () => null }, decisions, new Map([[45578, p]]), [], true);
+    expect(none).toEqual([]);
+    expect(out.outcomes).toEqual([{ pr: 45578, action: 'skip', why: 'review-must-fix: the review findings of 45578ccccccc are not readable yet — retried next tick' }]);
+  });
+  test('a claim for an unlisted class is refused loudly', () => {
+    expect(() => parseRepairCellPolicy(`${YAML}contract_claims:\n  tsc: "x"\n`)).toThrow('contract_claims.tsc: not a listed class');
+    expect(() => parseRepairCellPolicy(`${YAML}review_classes: [tsc]\n`)).toThrow('review_classes must list listed classes');
   });
 });

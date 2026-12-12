@@ -85,10 +85,18 @@ export async function reconcileCloudInventory(deps: CloudInventoryDeps = {}): Pr
   const deadlineMs = inv.cloudOnlyDeadlineMin * 60_000;
   const deadlines: CloudOnlyDeadline[] = incidents.filter(i => i.kind === 'cloud-only').map(i => {
     const host = i.hosts[0]!;
-    const detectedAt = previous?.deadlines.find(x => x.host === host && x.provider === i.provider)?.detectedAt ?? at;
-    const due = Date.parse(detectedAt) + deadlineMs;
+    const old = previous?.deadlines.find(x => x.host === host && x.provider === i.provider);
+    const detectedAt = old?.detectedAt ?? at;
+    const due = old ? Date.parse(old.dueAt) : now.getTime() + deadlineMs;
     return { host, provider: i.provider, detectedAt, dueAt: new Date(due).toISOString(), overdue: now.getTime() >= due, action: 'register-or-terminate' };
   });
+  // An unmeasured provider cannot prove that a previously seen VM disappeared.
+  // Keep its original deadline (and age it) until a measured census resolves it.
+  for (const old of previous?.deadlines ?? []) {
+    if (!census.measured.includes(old.provider) && !active.some(h => h.host === old.host && providerOf(h) === old.provider)) {
+      deadlines.push({ ...old, overdue: now.getTime() >= Date.parse(old.dueAt) });
+    }
+  }
 
   const lastCost = previous?.costReportAt ?? null;
   const costDue = lastCost === null || now.getTime() - Date.parse(lastCost) >= inv.costReportEveryH * 3600_000;

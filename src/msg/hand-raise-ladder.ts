@@ -38,11 +38,14 @@ export const HAND_SWEEP_WINDOW_MS = 2 * 60 * 60_000;
 /** Same-shape hands at one receiver that become one «change the rule» item. */
 export const HAND_BULK_MIN = 3;
 export const HAND_CEO = 'CEO';
+/** The coach rung's NAME (ladder identity). Mail to it goes where the reader registry says (copyAddressFor · MAIL-READER-REGISTRY-ONE:
+ *  no body reads the CLAUDE-OP box → OP, or COS when OP is the sender). */
 export const HAND_CEO_COPY_TO = 'CLAUDE-OP';
 
 // HandAction lives in the leaf hand-action.ts so seat/space-lead.ts can name it without this ladder (CHAIN-CUT-HAND-RAISE-LADDER).
 export { HAND_ACTIONS, type HandAction } from './hand-action.js';
 import { appendOnce } from './append-once.js';
+import { copyAddressFor } from '../kit/mail-door/readers.js';
 export { appendOnce } from './append-once.js';
 import { HAND_ACTIONS, type HandAction } from './hand-action.js';
 
@@ -457,7 +460,7 @@ export function forwardOnce(store: MsgStore, hand: HandMail, to: string, text: s
   if (to !== HAND_CEO) return appendOnce(store, key, () => { const env = escalationEnvelope(store, hand, to, text, auto, waitedMs); return { ...env, refs: [...(env.refs ?? []), ...also] }; });
   const root = rootOf(store, hand);
   const written = appendOnce(store, key, () => ({
-    from: hand.receiver, to: HAND_CEO_COPY_TO, kind: 'request', intent: 'alert',
+    from: hand.receiver, to: copyAddressFor(HAND_CEO_COPY_TO, hand.receiver), kind: 'request', intent: 'alert',
     refs: [`needhuman:${hand.id}`, `hand-of:${root.id}`, `hand-escalated-from:${hand.id}`, ...also, 'hand-ceo', `block:${hand.blockId}`, `seat:${root.sender}`],
     body: `[✋ → CEO decision card · copy] ${hand.receiver} gave no outcome on ${root.sender}'s ✋ #${root.id}${auto ? ` in ${minutes(waitedMs)}m` : ''} — ${oneLine(text)} · ${oneLine(root.body, 240)}`,
   }));

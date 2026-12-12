@@ -1,3 +1,44 @@
 summary:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/video/youtube-summary.ts"'
   timeout_ms: 120000
+# On the Guardian host, request a clean Azure Windows 11 lease and open its
+# interactive session. Capture to a private MP4 on Windows, then stop the lease
+# with eln res lease stop <id> and wait for its stopped ledger row before assembly.
+# Observation JSON: leaseId, startedAt (UTC capture start), cleanMachine,
+# testKeysOnly, masks [{x,y,width,height}], steps [{id,atMs,actions}].
+# Log each step at the point its caption/count should change. actions is the
+# number of new person actions at that step. Cover all key surfaces with fixed
+# opaque masks and use only test keys, including in the private source capture.
+onboarding-video-w11:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/video-pipeline.ts" onboarding-video-w11'
+  timeout_ms: 900000
+  recording:
+    provider: azure
+    os: windows11
+    width: 1920
+    height: 1080
+    fps: 30
+    approval_actions: 1
+    seat_state_root: elanous-hq/seat-state
+    evidence_root: OP/evidence
+    evidence_dir: onboarding-video
+    video_file: onboarding.mp4
+    event_file: events.jsonl
+    capture_input: gdigrab
+    tools: {lease: eln, video: ffmpeg, probe: ffprobe, captions: magick}
+    caption:
+      fonts:
+        - /System/Library/Fonts/Supplemental/Arial.ttf
+        - /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+        - 'C:/Windows/Fonts/arial.ttf'
+      size: 32
+      padding: 16
+      bottom: 36
+    steps:
+      - {id: first-screen, caption: First screen}
+      - {id: approval, caption: Approve once}
+      - {id: member, caption: Member}
+      - {id: vault, caption: Vault}
+      - {id: ai-list, caption: AI list}
+      - {id: ready, caption: Ready}
+      - {id: first-task, caption: First task}

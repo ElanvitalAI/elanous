@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-ACP-BIN-MISSING": {
+      "expect": "green",
+      "reason": "The current adapter starts Claude after its old version is deleted. A missing adapter blocks the reviewer by name.",
+      "greenSince": "REVIEW-ACP-BIN-MISSING"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { JSDOM } from 'jsdom';
+import { assertPickToLayerDom } from './pick-to-layer-dom-assertion.js';
 import {
   PICK_DESCRIBE_FUNCTION,
   pickAttachmentText,
@@ -123,6 +124,7 @@ function renderDesignDom(layer: DesignLayerNode | null): {
   selectedLayerPressed: string | null;
   propertyLabels: string[];
   statusText: string;
+  html: string;
 } {
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="status" role="status"></div><div id="layers" role="tree"></div><div id="properties"></div></body></html>',
@@ -142,6 +144,7 @@ function renderDesignDom(layer: DesignLayerNode | null): {
         selectedLayerPressed: null,
         propertyLabels: [],
         statusText: status.textContent,
+        html: dom.serialize(),
       };
     }
 
@@ -175,6 +178,7 @@ function renderDesignDom(layer: DesignLayerNode | null): {
       selectedLayerPressed: renderedLayers[0]?.getAttribute('aria-pressed') ?? null,
       propertyLabels,
       statusText: status.textContent,
+      html: dom.serialize(),
     };
   } finally {
     dom.window.close();
@@ -229,7 +233,9 @@ export async function runDesignPickToLayerScene(
     refusedEmptyPick: observation.refusedEmptyPick,
   });
 
+  const domAssertion = assertPickToLayerDom(rendered.html, layer?.id ?? '');
   const ok =
+    domAssertion.ok &&
     Boolean(picked) &&
     Boolean(layer) &&
     rendered.layerDomCount === 1 &&
@@ -243,7 +249,7 @@ export async function runDesignPickToLayerScene(
 
   return ok
     ? { ok: true, observation }
-    : { ok: false, reason: 'browser-tab selection did not produce the expected Design layer DOM', diff: JSON.stringify({ rendered, observation }), observation };
+    : { ok: false, reason: 'browser-tab selection did not produce the expected Design layer DOM', diff: JSON.stringify({ domAssertion, rendered, observation }), observation };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

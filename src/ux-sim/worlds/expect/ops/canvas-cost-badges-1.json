@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CANVAS-COST-BADGES-1": {
+      "expect": "green",
+      "reason": "Three named synthetic seeds give literal subscription/API/grant shares and monthly totals; inputs outside the completion condition stay null.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

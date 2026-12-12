@@ -1,0 +1,7 @@
+schema: 1
+world: graph
+scenarios:
+  - id: CANVAS-CHAT-TO-CANVAS
+    module: src/ux-sim/sim-world/graph/canvas-chat-to-canvas.ts
+  - id: CANVAS-CHAT-TO-CANVAS-EDGE
+    module: src/ux-sim/sim-world/graph/canvas-chat-to-canvas.ts

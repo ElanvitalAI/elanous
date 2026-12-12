@@ -54,7 +54,10 @@ rail:
   # if popped out, focused if already there. Same browser (tabs · history · sign-in) as the cell, the panel and the window.
   # `shortcut` is display text and must match the Browser menu's toggle (apps/desktop/src/browser-keymap.ts · CmdOrCtrl+Shift+B).
   - { id: browser, label: Browser, route: /chat, action: open-browser, icon: globe, emoji: "🌐", shortcut: "⌘⇧B", visible: true, requires: [] }
-  - { id: design-check, label: Design, route: /design-check, emoji: "🎨", visible: true, requires: [] }
+  # DESIGN-RAIL-HOME (대표 12-12 · ELANOUS-DESIGN §2 · Figma xq2JyLt9 ED1 24:2): 🎨 Design opens the Design home (/design ·
+  # start in words · start cards · recent projects). The craft/direction check is formally INSIDE it as the «Check» tab.
+  - { id: design, label: Design, route: /design, emoji: "🎨", visible: true, requires: [] }
+  - { id: design-check, label: Check, route: /design-check, inside: design, visible: true, requires: [] }
   # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59): Slack-style rooms. On the rail it is shown but disabled for the polish goal
   # cut (DESKTOP-RAIL-EMOJI-MENU) — the /rooms screen itself is unchanged.
   - { id: rooms, label: Rooms, route: /rooms, emoji: "🏢", disabled: true, visible: true, requires: [] }

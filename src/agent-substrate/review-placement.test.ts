@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { exerciseClaudeReviewUpgrade } from '../ux-sim/sim-world/judge/review-acp-bin-missing.js';
 import { BrainDoor } from '../kit/brain-door/live.js';
 import { decideReviewer, loadReviewMixPolicy, reviewerModel } from '../kit/review-mix/index.js';
 import { explicitReviewerOf, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
@@ -345,4 +346,14 @@ describe('REVIEW-CAP-ZERO-1209 explicit reviewer', () => {
       expect(['terra', 'claude-acp']).toContain(plain!.reviewer);
     }
   });
+});
+
+test('Claude ACP review follows the stable launcher after the previous Claude version is removed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-acp-upgrade-'));
+  try {
+    const result = await exerciseClaudeReviewUpgrade(root);
+    expect(result.before).toBe('current adapter / 2.1.325');
+    expect(result.after).toBe('current adapter / 2.1.341');
+    expect(result.missing).toStartWith('reviewer-bin-missing:');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

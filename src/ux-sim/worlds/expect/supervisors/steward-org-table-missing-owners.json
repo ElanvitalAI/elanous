@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STEWARD-ORG-TABLE-MISSING-OWNERS": {
+      "expect": "green",
+      "greenSince": "0.4.13 STEWARD-ORG-TABLE-MISSING-OWNERS",
+      "reason": "With no seat registry and a hands-only workspace, a block on DSP/TC/GUARDIAN stays on that owner (liaison-map actors are on the org table); an unknown address still reroutes to OP."
+    }
+  }
+}

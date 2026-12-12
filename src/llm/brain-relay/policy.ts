@@ -146,13 +146,20 @@ export function liveRelayRef(backend: RelayBackend): { ref: string | null; provi
 /** BRAIN-DOOR (pure): the brain a body of `kind` gets — `hq:<first enabled backend>` when the policy routes that body kind through
  *  the relay on this host (`onHq` = the body runs on the HQ host), else null with why (the body keeps its own brain resolution:
  *  local credentials · OpenRouter · the fleet payer draw). Callers also check whether the relay is serving. */
-export function relayBrainFor(policy: RelayPolicy, kind: string, onHq: boolean): { model: string | null; why: string } {
+export function relayBrainFor(policy: RelayPolicy, kind: string, onHq: boolean, paceFactor: (payer: string) => number | null = () => null): { model: string | null; why: string } {
   if (!policy.enabled) return { model: null, why: 'hq_relay is off' };
   const mode = policy.bodies[kind] ?? 'off';
   if (mode === 'off') return { model: null, why: `hq_relay.bodies.${kind} is off` };
   if (mode === 'remote' && onHq) return { model: null, why: `hq_relay.bodies.${kind} = remote and this body runs on HQ` };
-  const backend = policy.order.find(id => policy.backends[id]?.enabled);
-  return backend ? { model: `${HQ_RELAY_REF_PREFIX}${backend}`, why: `hq_relay.bodies.${kind} = ${mode} → ${backend}` } : { model: null, why: 'no enabled hq_relay backend' };
+  const capped: string[] = [];
+  const backend = policy.order.find(id => {
+    const backend = policy.backends[id];
+    if (!backend?.enabled) return false;
+    if (paceFactor(backend.payer) !== 0) return true;
+    capped.push(backend.payer);
+    return false;
+  });
+  return backend ? { model: `${HQ_RELAY_REF_PREFIX}${backend}`, why: `hq_relay.bodies.${kind} = ${mode} → ${backend}` } : { model: null, why: capped.length ? `no available hq_relay backend · payer at cap: ${[...new Set(capped)].join(', ')}` : 'no enabled hq_relay backend' };
 }
 
 /** The capsule-side model ref for «brain = <backend> via HQ»: `hq:<backend id>`. The capsule never names a model — HQ's policy does. */

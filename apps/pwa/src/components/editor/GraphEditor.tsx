@@ -10,10 +10,14 @@ import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { NexusApiError, type GraphKindEntry, type NexusClient } from '@/nexus/client';
 import { graphEditorHref, graphEditorNodeGroups, resolveGraphEditorMode, type GraphEditorMode, type GraphEditorNodeGroup } from './graph-editor-mode';
 import { WorkflowsPanel } from '@/components/workflows/WorkflowsPanel';
+import { CanvasAgentCatalog } from '@/components/workflows/CanvasAgentCatalog';
 import { RunGraphView } from '@/components/workflows/RunGraphView';
 import { GraphCanvasEditor, type GraphCanvasContext } from './GraphCanvasEditor';
 import { grantCanvasGraphAccess, shareableCanvasGraphId, type GraphAccessClient } from './graph-canvas-save';
 import { GraphRunControl } from './GraphRunControl';
+import { WeavePlayControl } from './WeavePlayControl';
+import { WeavePlayPanel } from './WeavePlayPanel';
+import { emptySession, type WeavePlaySession } from './weave-play-model';
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { GraphWizardChat, GraphWizardEntry } from './GraphWizardChat';
 import type { WizardClient } from './graph-wizard';
@@ -273,6 +277,8 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
   const [canvas, setCanvas] = useState<CanvasSession | null>(null);
   const [shareContext, setShareContext] = useState<GraphCanvasContext | null>(null);
   const [runStatus, setRunStatus] = useState<Record<string, NodeRunStatus> | undefined>(undefined);
+  const [weavePlay, setWeavePlay] = useState<WeavePlaySession>(() => emptySession(''));
+  const onWeavePlay = useCallback((update: (session: WeavePlaySession) => WeavePlaySession) => setWeavePlay(update), []);
   const [selectedPack, setSelectedPack] = useState('');
   const packs = useQuery({ queryKey: ['graph-wizard-packs'], queryFn: () => client.getGraphWizardPacks!(),
     enabled: mode === 'harness' && Boolean(client.getGraphWizardPacks), retry: false });
@@ -313,13 +319,13 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
       <button type="button" aria-pressed={showLibrary && mode === 'workflow'} onClick={() => openLibrary('workflow')}>{workflowText('workflow.list')}</button>
       <button type="button" aria-pressed={showLibrary && mode === 'harness'} onClick={() => openLibrary('harness')}>실행 그래프 목록</button>
     </header>
-    <div className={showLibrary ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}><SharedGraphCanvas groups={groups} client={client} /></div>
+    <div className={showLibrary ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}><CanvasAgentCatalog client={client} /><SharedGraphCanvas groups={groups} client={client} /></div>
     {showLibrary && <div className="flex min-h-0 flex-1 flex-col">
       {!(mode === 'harness' && canvas) && <GraphWizardEntry onStart={(prompt) => {
         selectMode('harness');
         openCanvas({ saved: false, wizardPrompt: prompt });
       }} />}
-      {mode === 'workflow' ? <WorkflowsPanel palette={palette} /> : canvas ? <>
+      {mode === 'workflow' ? <WorkflowsPanel palette={palette} weaveDraftId={params?.get('weaveDraft') ?? null} /> : canvas ? <>
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
           <button type="button" onClick={() => { setCanvas(null); setShareContext(null); setRunStatus(undefined); }}>← 그래프 목록</button>
           <GraphShareControl key={canvas.key} context={shareContext} client={client} />
@@ -343,8 +349,10 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
               {...(wizard.highlight ? { highlight: wizard.highlight } : {})} nodeLabels={wizard.labels}
               {...(wizard.steps ? { wizardSteps: wizard.steps } : {})} onChange={onCanvasChange}
               installedPacks={packs.data?.packs} onKnowledgePackChange={setSelectedPack}
-              renderActions={(context) => <GraphRunControl context={context} client={client} onStatus={onRunStatus} />}
+              renderActions={(context) => <><GraphRunControl context={context} client={client} onStatus={onRunStatus} />
+                <WeavePlayControl context={context} client={client} session={weavePlay} onSession={onWeavePlay} onStatus={onRunStatus} /></>}
               onSaved={() => { void queries.invalidateQueries({ queryKey: ['run-graphs'] }); }} />
+            <WeavePlayPanel session={weavePlay} client={client} graph={shareContext?.graph ?? null} onSession={onWeavePlay} onStatus={onRunStatus} />
           </div>
           <GraphWizardChat key={canvas.key} client={wizardClientOf(client)} current={wizard.current} laid={wizard.laid} {...(selectedPack ? { packId: selectedPack } : {})}
             onApply={(graph, added, autoLayout, labels, steps) => { setWizardDriven(true); wizard.apply(graph, added, autoLayout, labels, steps); }} onRestore={wizard.restore}

@@ -39,6 +39,9 @@ export interface Lease {
   failReason?: string;
   /** Local/LAN capacity lease: no cloud start/stop — the graph only registers and drains it. */
   local?: boolean;
+  /** CANVAS-PORT-MANAGED-POD: a weave node holds this lease — the node starts and stops the pod itself (src/graph-v2/managed-pod-port.ts);
+   *  the burst graph never activates, registers or drains it. */
+  owner?: 'weave-node';
 }
 export interface ReadyRow { host: string; state: 'ready' | 'failed'; verifiedAt: string; evidence: string; sha?: string | null }
 export interface Reservation { active: boolean; host: 'msb1'; nonReleaseSlots: number; phase: ReleasePhase; version: string | null; since: string; until?: string | null }
@@ -193,7 +196,7 @@ export function mintLeaseId(leases: readonly Lease[], prefix: 'L' | 'R', host: s
   for (let n = 2; ; n += 1) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
 }
 
-export function requestLease(root: string, input: { host: string; ttlMin: number; budgetUsd?: number | null; reason: string; requester: string; ratePerHourUsd?: number | null }, now: Date): Lease {
+export function requestLease(root: string, input: { host: string; ttlMin: number; budgetUsd?: number | null; reason: string; requester: string; ratePerHourUsd?: number | null; owner?: Lease['owner'] }, now: Date): Lease {
   if (!input.reason.trim()) throw new Error('lease needs --reason');
   if (!(input.ttlMin > 0 && input.ttlMin <= 24 * 60)) throw new Error('ttl must be within (0, 24h]');
   const leases = loadLeases(root);
@@ -203,9 +206,9 @@ export function requestLease(root: string, input: { host: string; ttlMin: number
   if (open) throw new Error(`${input.host} already has lease ${open.id} (${open.state})`);
   const lease: Lease = { id: newId, host: input.host, ttlMin: input.ttlMin,
     budgetUsd: input.budgetUsd ?? null, reason: input.reason, requester: input.requester, state: 'requested', requestedAt: now.toISOString(),
-    ratePerHourUsd: input.ratePerHourUsd ?? null };
+    ratePerHourUsd: input.ratePerHourUsd ?? null, ...(input.owner ? { owner: input.owner } : {}) };
   saveLeases(root, [...leases, lease]);
-  receipt(root, { kind: 'lease-requested', lease: lease.id, host: lease.host, ttlMin: lease.ttlMin, reason: lease.reason, requester: lease.requester }, now);
+  receipt(root, { kind: 'lease-requested', lease: lease.id, host: lease.host, ttlMin: lease.ttlMin, reason: lease.reason, requester: lease.requester, ...(input.owner ? { owner: input.owner } : {}) }, now);
   return lease;
 }
 
@@ -264,6 +267,7 @@ export function dueLeases(root: string, now: Date): DueAction[] {
   expireStaleRequestedLeases(root, now);
   const out: DueAction[] = [];
   for (const lease of loadLeases(root)) {
+    if (lease.owner === 'weave-node') continue;
     if (lease.state === 'requested') { if (!lease.requesterDone) out.push({ action: 'activate', lease }); }
     else if (lease.state === 'draining') out.push({ action: 'drain', lease, why: 'draining' });
     else if (lease.state === 'active') {

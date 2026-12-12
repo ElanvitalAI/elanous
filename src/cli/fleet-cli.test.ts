@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test';
 import { Command } from 'commander';
-import { registerFleetCommands } from './fleet-cli.js';
+import { fleetBatchProgressLine, registerFleetCommands } from './fleet-cli.js';
+
+test('batch capsule progress stays on one output line', () => {
+  expect(fleetBatchProgressLine('[timeout] capsule:1 · wallclock-cap\nchild transcript')).toBe('  [timeout] capsule:1 · wallclock-cap');
+});
 
 test('registerFleetCommands preserves fleet subcommands, default list, and option flags', () => {
   const program = new Command();

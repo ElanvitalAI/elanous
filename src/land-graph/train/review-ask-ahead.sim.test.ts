@@ -7,7 +7,10 @@ import { dispatchTrainReview, reviewSettledOn } from './review-dispatch.js';
 
 // 출처: #43641 — 12-07 08:3x replay with synthetic PR IDs, four REVIEW_REQUIRED receipts and two plain cars.
 const NOW = new Date('2026-12-07T08:35:00+09:00');
-const policy = parseLandTrainPolicy(readFileSync(new URL('../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
+const shipped = parseLandTrainPolicy(readFileSync(new URL('../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
+// The reorder scene measures the old race (review-required cars board while their review runs) — TRAIN-BOARD-REVIEW-GATE-FIRST
+// (board-review-gate-first.sim.test.ts) covers the shipped gate, where only cleared cars board.
+const policy = { ...shipped, intake: { ...shipped.intake, boardReviewClearedOnly: false } };
 // 출처: #43641 — synthetic car IDs, with plain cars interleaved among security cars.
 const cars = [
   { pr: 101, reviewRequired: true },
@@ -86,5 +89,17 @@ describe('12-07 08:3x review ask ahead', () => {
     expect(train.map(({ pr }) => pr)).toEqual(withPort
       ? [103, 201, 101, 102, 202, 104]
       : [101, 201, 102, 103, 202, 104]);
+  });
+
+  test('shipped gate: only the settled security car boards next to the plain cars · the rest wait for their review', async () => {
+    const { deps, io } = scene();
+    const reviewed = cars.find(({ pr }) => pr === 103)!;
+    expect(recordReviewResult(io, {
+      pr: reviewed.pr, head: reviewed.head, actor: 'REVIEW-LOOP', via: 'review-loop',
+      reviewer: 'terra', reviewed: true, verdict: 'PASS', disposition: 'clear',
+      must: [], edge: [], rejected: [], securityFindings: [],
+    }, NOW).ok).toBe(true);
+    const train = await pickTrain(deps, shipped, new Set(), new Set());
+    expect(train.map(({ pr }) => pr)).toEqual([201, 103, 202]);
   });
 });

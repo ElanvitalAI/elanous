@@ -1,0 +1,16 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: n8n-rss-digest, version: 1.0.0, layer: flow, purpose: Imported n8n RSS digest flow }
+loop:
+  root: workflow
+  stage: live
+  trigger: { cron: "0 6 * * *" }
+entry: feed
+nodes:
+  - { id: feed, type: extract, requires: extract.item@1, with: { url: "https://example.test/feed" } }
+  - { id: digest, type: judge }
+  - { id: send, type: notify, requires: notify.channel@1, with: { text: "$feed.result.text", kind: notify } }
+edges:
+  - { from: feed, on: outcome, map: { ok: digest, fail: failed } }
+  - { from: digest, on: outcome, map: { ok: send, fail: done } }
+  - { from: send, to: done }
+terminal: [done, failed]

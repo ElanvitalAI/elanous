@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-ORGAN-V0-4": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The real design organ tick matches the literal lifecycle outcomes and an unreadable outcomes fixture is rejected."
+    }
+  }
+}

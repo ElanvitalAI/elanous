@@ -440,9 +440,10 @@ test('criterionEvidenceCommand reads a done-when «완료 증거 명령:» and d
   expect(criterionEvidenceCommand('완료 경계 증거 명령: bun test src/oauth/llm-call-gate.test.ts · 판정식: PASS')).toBe('bun test src/oauth/llm-call-gate.test.ts');
   expect(criterionEvidenceCommand('판정식: PASS (실행: pytest tests/smart_merge_v2)')).toBeNull();
   expect(criterionEvidenceCommand('src/release-loop/checklist.test.ts 가 통과')).toBe('bun test src/release-loop/checklist.test.ts');
-  expect(evidenceCommandOf({ title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: marked })).toBeNull();
+  // JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: «--cell» (the form `eln work cell new` writes) is a judging.yaml evidence_command option
+  expect(evidenceCommandOf({ title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: marked })).toBe('eln sim run ops/STATUS-BOARD-STALL-VISIBLE --cell STATUS-BOARD-STALL-VISIBLE');
   expect(evidenceCommandOf({ title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: '증거 확인: src/release-loop/checklist.test.ts 통과' })).toBe('bun test src/release-loop/checklist.test.ts');
-  expect(evidenceCommandOf({ title: '명령 없는 제목', doneCriterion: marked })).toBeNull();
+  expect(evidenceCommandOf({ title: '명령 없는 제목', doneCriterion: marked.replace('--cell', '--touched') })).toBeNull();
   expect(evidenceCommandCandidateOf({ title: '완료 경계 증거 명령: eln logs --since 24h', doneCriterion: 'src/release-loop/checklist.test.ts' })).toBe('eln logs --since 24h');
 });
 

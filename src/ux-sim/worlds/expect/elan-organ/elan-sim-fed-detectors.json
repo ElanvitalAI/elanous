@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-FED-DETECTORS": {
+      "expect": "green",
+      "reason": "Empty traces produce zero alarms. The shipped policy produces all four alarms, and a different YAML policy changes all four outcomes.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

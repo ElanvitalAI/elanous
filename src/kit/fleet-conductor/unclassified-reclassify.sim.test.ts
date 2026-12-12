@@ -109,6 +109,23 @@ describe('FLEET-SPOT-IDLE-LOST-BATCH', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test('FLEET-SLOTS0-WITH-ENVELOPES: a plan that read slots 0 but launched and wrote envelopes is harvested, not refused · no host hold', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fc-slots0-'));
+    try {
+      const goals = { S1: placed('S1', { batch: 'fc-aws', host: 'aws2', attempts: 0 }) };
+      const batches = { 'fc-aws': { id: 'fc-aws', host: 'aws2', goals: ['S1'], at: '2026-12-06T09:15:29.282Z', state: 'placed', account: null } };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches, pregates: {} }));
+      const out = { plan: { slots: { slots: 0, cpuSlots: 0, limitedBy: 'cpu' } }, envelopes: [{ id: 'S1', state: 'failed', summary: 'incomplete blocked · terminal aborted (failed)' }] };
+      const ports = { hosts: () => ['aws2'], readBatch: () => JSON.stringify(out) } as unknown as ConductorPorts;
+      nodeHarvest({ now: NOW, dir, runId: 'r1', policy, ports });
+      const l = readLedger({ dir });
+      expect(l.batches['fc-aws']!.state).toBe('harvested');
+      expect(l.goals.S1!.status).not.toBe('verified');            // its result is read, not re-placed as «nothing ran»
+      expect(l.goals.S1!.infraRequeues ?? 0).toBe(0);
+      expect(Object.keys(l.hostHolds ?? {})).not.toContain('aws2');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('harvest: the ledger is saved before shipping · no new ship past ship.budget_sec (the rest wait for the next tick)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fc-ship-'));
     try {

@@ -44,6 +44,12 @@ export const DESIGN_PREVIEWS_PATH = '/v1/design-previews';
 /** `GET /v1/design-previews/<system>` — one preview document. */
 export const DESIGN_PREVIEW_PATH_PREFIX = '/v1/design-previews/';
 
+/** `GET|POST /v1/design/boards` — design boards of the resolved project (DESIGN-RAIL-HOME). */
+export const DESIGN_BOARDS_PATH = '/v1/design/boards';
+
+/** `GET|PUT /v1/design/boards/<id>` — one design board. */
+export const DESIGN_BOARD_PATH_PREFIX = '/v1/design/boards/';
+
 /** `GET /v1/devices` — 디바이스 함대 스냅샷. */
 export const DEVICES_PATH = '/v1/devices';
 

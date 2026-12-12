@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MEMBERS-DB-OFFSITE-BACKUP": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Member database is encrypted to a remote object store, restored into an isolated SQLite file, and reported through the test-universe RES CLI."
+    }
+  }
+}

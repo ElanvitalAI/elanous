@@ -1,0 +1,16 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-POPUP-CLI-ADDRESS
+    module: src/ux-sim/sim-world/els/ELS-POPUP-CLI-ADDRESS.ts
+fixture:
+  host: test-host
+  otherHost: other-host
+  principal: els-pane:agent
+  text: echo prepared
+  controller: 00000000-0000-4000-8000-000000000001
+  shell: sh
+  ordinaryWorkspace: main
+  overlayId: popup-test
+  cols: 60
+  rows: 20

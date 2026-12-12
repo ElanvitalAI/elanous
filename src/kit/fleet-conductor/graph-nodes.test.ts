@@ -2,9 +2,10 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hostBatchRoom, loadFleetConductorPolicy, missionStartupFailure, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
-import { classifyEnvelope, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
+import { classifyEnvelope, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
+import { simWorldScenarios as reauthorScene } from '../../ux-sim/sim-world/supervisors/reauthor-inherits-goal-contract.js';
 import { contractFromDocument } from '../goal-contract/index.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/worker/fleet-conductor-spot-goal-contract.js';
@@ -346,4 +347,81 @@ test('places two implementation goals on idle spots and three repairs locally in
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('REAUTHOR-INHERITS-GOAL-CONTRACT: contract order goal text → row (board) contract → the repair kind template · none = null', () => {
+  const policy = loadFleetConductorPolicy();
+  const a = simCellContract('A'); const b = simCellContract('B');
+  const text = writeGoal({ id: 'A', version: '0.4.13', priority: 'P0', title: 't', done: 'd', kind: 'implement', world: 'ops', contract: a }, 'Do it.', policy);
+  expect(inheritedContract({ id: 'A', kind: 'implement', goal: text, contract: b }, policy)).toEqual({ contract: a, source: 'goal' });
+  expect(inheritedContract({ id: 'A', kind: 'implement', goal: 'no contract here', contract: b }, policy)).toEqual({ contract: b, source: 'board' });
+  expect(inheritedContract({ id: 'LAND-REPAIR-123', kind: 'land-repair' }, policy)?.source).toBe('template');
+  expect(inheritedContract({ id: 'LAND-REPAIR-x', kind: 'land-repair' }, policy)).toBeNull();
+  expect(inheritedContract({ id: 'PLAIN', kind: 'implement' }, policy)).toBeNull();
+});
+
+test('REAUTHOR-INHERITS-GOAL-CONTRACT: re-authorings are counted per row in total — a revive counts one (never resets) · spent = stays carded', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-reauthor-revive-'));
+  const dir = join(root, 'loop-agents', 'fleet-conductor');
+  mkdirSync(dir, { recursive: true });
+  try {
+    const policy = loadFleetConductorPolicy();
+    const max = policy.autopsy.reauthorMax!;
+    expect(max).toBeGreaterThan(0);
+    const d = { dir, now: new Date('2026-12-12T05:00:00Z'), policy, ports: {} as ConductorPorts, runId: 'reauthor-count' };
+    const contract = simCellContract('R');
+    const goal = writeGoal({ id: 'R', version: '0.4.13', priority: 'P0', title: 't', done: 'd', kind: 'implement', world: 'ops', contract }, 'Do it.', policy);
+    const g: GoalRow = { id: 'R', version: '0.4.13', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd', route: 'goal', why: '', status: 'carded', attempts: 0, at: '2026-12-12T04:00:00Z', triedHosts: [], goal, reauthors: max - 2 };
+    expect(dropGoalText(d, g, true)).toEqual({ contract: 'goal' });
+    expect([g.reauthors, g.goal, g.contract]).toEqual([max - 1, undefined, contract]);
+    // a revive: attempts back to 0 · it is one re-authoring (never a reset) · the contract stays
+    const infra = 'No space left on device';
+    const carded = (x: GoalRow): GoalRow => ({ ...x, status: 'carded', attempts: 3, goal: 'text again', summary: infra, failureHistory: [infra], failureHistoryComplete: true });
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { R: carded(g) }, batches: {}, pregates: {} }));
+    reviveInfraCarded(d);
+    const after = readLedger(d).goals.R!;
+    expect([after.status, after.attempts, after.reauthors, after.contract]).toEqual(['routed', 0, max, contract]);
+    // spent in total → a second revive leaves it carded with its text, and says so
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { R: carded(after) }, batches: {}, pregates: {} }));
+    reviveInfraCarded(d);
+    const spent = readLedger(d).goals.R!;
+    expect([spent.status, spent.attempts, spent.reauthors, spent.goal]).toEqual(['carded', 3, max, 'text again']);
+    expect(readFileSync(join(dir, 'events.jsonl'), 'utf8')).toContain('"kind":"reauthor-spent"');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scene supervisors/REAUTHOR-INHERITS-GOAL-CONTRACT: a recarded / rewritten goal keeps its contract when the board cell has none → verify passes', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-reauthor-'));
+  try {
+    const ctx = { universeRoot, recorder: { step: () => undefined, event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await reauthorScene[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+});
+
+test('REAUTHOR-INHERITS-GOAL-CONTRACT: a row whose goal text carries contract A while its board cell carries a different B keeps A through read → route → write → verify (terra r3)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-reauthor-ab-'));
+  const dir = join(root, 'loop-agents', 'fleet-conductor');
+  mkdirSync(dir, { recursive: true });
+  try {
+    const policy = loadFleetConductorPolicy();
+    const A = simCellContract('AB-ROW'); const B = simCellContract('AB-OTHER');
+    const goal = writeGoal({ id: 'AB-ROW', version: '0.4.13', priority: 'P0', title: 't', done: 'd', kind: 'implement', world: 'ops', contract: A }, 'Do it.', policy);
+    const row: GoalRow = { id: 'AB-ROW', version: '0.4.13', kind: 'implement', world: 'ops', priority: 'P0', title: 't', done: 'd', route: 'goal', why: 'placed', status: 'carded',
+      cls: 'unclassified', attempts: 1, at: '2026-12-12T04:00:00Z', triedHosts: [], goal, summary: 'over 40 min · incomplete blocked · stopped: goal timeout: over 40 min · turns 9' };
+    // a second row: a verified goal text without any contract, whose re-authorings are spent — the read-node rewrite cards it
+    const spent: GoalRow = { ...row, id: 'AB-SPENT', status: 'verified', goal: 'old text without a contract', reauthors: policy.autopsy.reauthorMax!, cls: undefined, summary: undefined };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [row.id]: row, [spent.id]: spent }, batches: {}, pregates: {} }));
+    const board = [{ id: 'AB-ROW', title: 't', status: 'yellow', priority: 'P0', doneCriterion: 'd', owner: 'TC', dispatchKind: 'code', contract: B }];
+    const ports = { boards: () => ['0.4.13'], throughput: () => ({ lands: 9, target: 30 }), boardList: () => board.map(x => ({ ...x })), boardSet: () => true,
+      brain: async () => null, hosts: () => [], preemptible: () => true, accountPin: () => ({ account: null, why: 'test' }), launch: () => ({ ok: false, detail: 'no host' }),
+      readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'test' }), pregatePoll: () => null, prView: () => null, prReady: () => false, mail: () => false } as unknown as ConductorPorts;
+    const d = { dir, now: new Date('2026-12-12T05:00:00Z'), policy, ports, runId: 'reauthor-ab' };
+    await nodeRead(d); nodeRoute(d); await nodeWrite(d); nodeVerify(d);
+    const l = readLedger(d);
+    const kept = contractFromDocument(l.goals['AB-ROW']!.goal ?? '');
+    expect(l.goals['AB-ROW']!.status).toBe('verified');
+    expect('value' in kept ? kept.value.core[0]!.claim : kept.error).toBe(A.core[0]!.claim);
+    expect(A.core[0]!.claim).not.toBe(B.core[0]!.claim);
+    expect([l.goals['AB-SPENT']!.status, l.goals['AB-SPENT']!.goal]).toEqual(['card', 'old text without a contract']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

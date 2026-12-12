@@ -316,7 +316,10 @@ import { dispatchPersonaRoute } from "./personas.js";
 import { handleMe, operatorSignal } from "./operator.js";
 import { requestDebugAudience } from "./debug-audience.js";
 import { handleGraphRunRoute } from "../../graph-runner/graph-run-api.js";
+import { handleGraphRunFeed, isGraphRunFeedRoute } from "./graph-run-feed.js";
+import { BRAIN_CHOICES_PATH, handleBrainChoices } from "./brain-choices-api.js";
 import { handleGraphsV2, isGraphsV2Route } from "./graphs-v2-api.js";
+import { handleWeavePlay, isWeavePlayRoute } from "./weave-play-api.js";
 import { handlePluginGraphApiRun } from "../../graph-runner/plugin-graph-entry.js";
 import { isSelfVerifiedGraphWebhookRequest } from "./graph-route-allowlist.js";
 import { handleOpsApi } from "./ops-api.js";
@@ -405,6 +408,7 @@ import {
   handleDesignDirectionPost,
 } from "./design-check.js";
 import { handleDesignPreviews } from "./design-previews-route.js";
+import { handleDesignBoards } from "./design-boards.js";
 import { handleDesignSystemCreate } from "./design-system-create-route.js";
 import {
   handleHitlAuditRecent,
@@ -429,6 +433,8 @@ import {
   DESIGN_DIRECTION_PATH,
   DESIGN_PREVIEW_PATH_PREFIX,
   DESIGN_PREVIEWS_PATH,
+  DESIGN_BOARDS_PATH,
+  DESIGN_BOARD_PATH_PREFIX,
   DESIGN_SYSTEM_PATH,
   IPA_PATH_PREFIX,
   MANIFEST_PATH,
@@ -673,6 +679,7 @@ import {
   handleGraphWizardPost,
   handleGraphWizardPacksGet,
 } from "./graph-wizard-api.js";
+import { GRAPH_AUTHOR_DRAFT_ROUTE, handleGraphAuthorChatPost, handleGraphAuthorDraftGet, handleGraphAuthorPost } from "./graph-author-handler.js";
 import { syncInstalledPluginNodes } from "../../graph-kinds/installed-plugin-nodes.js";
 import { elanousStateRoot } from "../../autopilot/state-paths.js";
 import {
@@ -3269,6 +3276,24 @@ export async function routeRequest(
       return jsonResponse({ error: "forbidden" }, 403);
     return handlePluginGraphApiRun(req, pluginGraphRun[1]!);
   }
+  // CANVAS-RUN-OVERLAY feed — 위브 런 오버레이가 읽는 런 원장 투영(읽기 전용). 런 출력엔 노드가 찍은 무엇이든 실릴 수 있어
+  // «실행» 문과 같은 운영자 게이트를 탄다(운영자 프록시 · owner bearer · 임시 토큰).
+  if (isGraphRunFeedRoute(pathname)) {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    const signal = operatorSignal(req, opts.metaApi);
+    const credential = bearerCredential(req, opts.metaApi);
+    if (
+      !signal.operator ||
+      (signal.operatorSource !== "op-proxy" &&
+        credential !== "bearer-match" &&
+        credential !== "temp-token")
+    ) {
+      debug.log("nexus.run-feed", "refused", { path: pathname, source: signal.operatorSource });
+      return jsonResponse({ error: "forbidden" }, 403);
+    }
+    return handleGraphRunFeed(method, pathname, {}, new URL(req.url).search)!;
+  }
   // CGE-RUN — 편집기 «실행»은 운영자 전용이다: 사용자 그래프가 셸 노드를 부를 수 있으므로 같은 출처 무토큰 통과는 받지 않는다
   // (운영자 프록시 헤더 · owner bearer 일치 · owner 가 발급한 짧은 임시 토큰만 — 명시 토큰은 언제나 필요).
   if (/^\/v1\/graphs\/[^/]+\/(?:run|runs\/[^/]+)$/.test(pathname)) {
@@ -3309,6 +3334,24 @@ export async function routeRequest(
       return jsonResponse({ error: "forbidden" }, 403);
     }
     return handleGraphsV2(method, pathname, req);
+  }
+  // WEAVE-PLAY-CORE — ▶ Play a weave in the sim universe (play · assumption sets · past Plays). Same operator gate as the v2
+  // canvas door; checked before the generic /v1/graphs/<id>/… mutation and read blocks below.
+  if (isWeavePlayRoute(pathname)) {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    const signal = operatorSignal(req, opts.metaApi);
+    const credential = bearerCredential(req, opts.metaApi);
+    if (
+      !signal.operator ||
+      (signal.operatorSource !== "op-proxy" &&
+        credential !== "bearer-match" &&
+        credential !== "temp-token")
+    ) {
+      debug.log("weave.play", "refused", { path: pathname, source: signal.operatorSource });
+      return jsonResponse({ error: "forbidden" }, 403);
+    }
+    return handleWeavePlay(method, pathname, req);
   }
 
   // The authenticated operator proxy and a verified browser session authorize a human's explicit read grant.
@@ -4737,6 +4780,19 @@ retry.addEventListener('click',async()=>{
     return handleHarnessRunTraversalGet(req);
   }
 
+  // DESIGN-RAIL-HOME — design boards (home list · board/canvas load + save). Reads follow
+  // design-check/design-previews; POST/PUT are owner-authenticated before the body is read.
+  if (
+    pathname === DESIGN_BOARDS_PATH ||
+    pathname.startsWith(DESIGN_BOARD_PATH_PREFIX)
+  ) {
+    if (method === "POST" || method === "PUT") {
+      if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+        return jsonResponse({ error: "unauthorized" }, 401);
+    }
+    if (method === "GET" || method === "POST" || method === "PUT")
+      return handleDesignBoards(req, pathname);
+  }
   // Design direction is a write: check owner auth before the handler reads the body.
   // Keep this POST ahead of the mutation fallback, and never make it a public route.
   if (method === "POST" && pathname === DESIGN_DIRECTION_PATH) {
@@ -4771,6 +4827,23 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi || !checkAuth(req, opts.metaApi))
       return jsonResponse({ error: "unauthorized" }, 401);
     return handleGraphsValidatePost(req, opts.metaApi);
+  }
+
+  if (method === "POST" && pathname === "/v1/graphs/author") {
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    if (!checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    return handleGraphAuthorPost(req, opts.graphWizard);
+  }
+  if (method === "POST" && pathname === "/v1/graphs/author/chat") {
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    if (!checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    return handleGraphAuthorChatPost(req, opts.graphWizard);
+  }
+  // CANVAS-CHAT-TO-CANVAS — the chat card's «open in Weave» reads the kept draft (read-only · same owner auth as author).
+  if (method === "GET" && GRAPH_AUTHOR_DRAFT_ROUTE.test(pathname)) {
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    if (!checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    return handleGraphAuthorDraftGet(GRAPH_AUTHOR_DRAFT_ROUTE.exec(pathname)![1]!);
   }
 
   // GRAPH-WIZARD — 설치된 팩 목록과 말 → 그래프 YAML(저장 안 함). 같은 소유자 인증.
@@ -5219,6 +5292,13 @@ retry.addEventListener('click',async()=>{
       return jsonResponse({ error: "meta-api-not-wired" }, 503);
     const { handleSkillProblems } = await import("./skill-problems.js");
     return handleSkillProblems(req, opts.metaApi);
+  }
+
+  // CANVAS-NODE-BODY-BRAIN feed — the node inspector's body roles · brain routes · Auto pick (read-only · signed-in user).
+  if (pathname === BRAIN_CHOICES_PATH) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return handleBrainChoices(req);
   }
 
   if (method === "GET" && pathname === "/v1/persona-presets") {

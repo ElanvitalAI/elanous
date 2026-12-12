@@ -8,15 +8,33 @@ import { useWorkflowRunModes } from '@/nexus/hooks/use-workflow-run-modes';
 import { useWorkflowRun, useWorkflowRuns } from '@/nexus/hooks/use-workflows';
 import { nexusKeys } from '@/nexus/hooks/query-keys';
 import { useDeleteWorkflowPin, usePutWorkflowPin, useWorkflowPins } from '@/nexus/hooks/use-workflow-pins';
+import { calculateRunEventCostShares, estimateAutomationMonthlyCost } from './cost-badges';
 import { formatOutput, latestNodeResult } from './node-run-result';
 
-export function NodeRunPanel({ workflowName, nodeId, events, readOnly }: {
+export function NodeRunPanel({ workflowName, nodeId, events, readOnly, automationRunsPerMonth, automationScheduled }: {
   workflowName: string;
   nodeId: string;
   events: ReadonlyArray<WorkflowRunEvent>;
   readOnly: boolean;
+  automationRunsPerMonth?: number | null;
+  /** The workflow has an enabled schedule: the Automation card shows even when its monthly count is unknown («—»). */
+  automationScheduled?: boolean;
 }) {
   const result = latestNodeResult(events, nodeId);
+  const costShares = result?.costShares;
+  const hasAutomationSchedule =
+    typeof automationRunsPerMonth === 'number' &&
+    Number.isFinite(automationRunsPerMonth) &&
+    automationRunsPerMonth > 0;
+  const runCostShares = useMemo(
+    () => (hasAutomationSchedule ? calculateRunEventCostShares(events) : null),
+    [events, hasAutomationSchedule],
+  );
+  const showAutomationCard = hasAutomationSchedule || automationScheduled === true;
+  const monthlyEstimate = useMemo(
+    () => (hasAutomationSchedule ? estimateAutomationMonthlyCost(automationRunsPerMonth, runCostShares) : null),
+    [automationRunsPerMonth, hasAutomationSchedule, runCostShares],
+  );
   const pins = useWorkflowPins(workflowName);
   const putPin = usePutWorkflowPin();
   const deletePin = useDeleteWorkflowPin();
@@ -81,6 +99,34 @@ export function NodeRunPanel({ workflowName, nodeId, events, readOnly }: {
           <p className={result.ok ? 'text-success' : 'text-error'}>
             {result.ok ? '성공' : '실패'}{result.durationMs !== undefined ? ` · ${(result.durationMs / 1000).toFixed(2)}초` : ''}
           </p>
+          {(
+            <div
+              data-testid="node-usage-badges"
+              aria-label={`${nodeId} 사용량 배지`}
+              className="flex flex-wrap gap-1.5"
+            >
+              <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 tabular-nums">
+                시간 {formatSeconds(result.seconds ?? (result.durationMs !== undefined ? result.durationMs / 1000 : null))}
+              </span>
+              <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 tabular-nums">
+                토큰 {formatTokenCount(result.tokens ?? knownTokens(result))}
+              </span>
+              <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 font-medium tabular-nums">
+                비용 {costShares ? formatUsd(costShares.totalUsd) : '—'}
+              </span>
+              {costShares && <>
+              <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 tabular-nums">
+                구독 {formatUsd(costShares.subscriptionUsd)} ({formatSharePct(costShares.subscriptionShare)})
+              </span>
+              <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 tabular-nums">
+                API {formatUsd(costShares.apiUsd)} ({formatSharePct(costShares.apiShare)})
+              </span>
+              <span className="rounded border border-border bg-surface-elevated px-1.5 py-0.5 tabular-nums">
+                grant {formatUsd(costShares.grantUsd)} ({formatSharePct(costShares.grantShare)})
+              </span>
+              </>}
+            </div>
+          )}
           {!result.ok && result.error && <p role="alert" className="break-words text-error">{result.error}</p>}
           {formatted && (
             <details className="rounded border border-border bg-surface-elevated px-2 py-1">
@@ -95,6 +141,33 @@ export function NodeRunPanel({ workflowName, nodeId, events, readOnly }: {
           )}
         </div>
       ) : <p className="mt-2 text-text-tertiary">아직 실행 기록이 없습니다</p>}
+      {showAutomationCard && (
+        <div
+          data-testid="automation-monthly-estimate"
+          aria-label="Automation 월간 추정"
+          className="mt-2 space-y-1 rounded border border-border bg-surface-elevated px-2 py-1.5"
+        >
+          <p className="font-medium">Automation 월간 추정 · 월 {hasAutomationSchedule ? automationRunsPerMonth : '—'}회</p>
+          {monthlyEstimate ? (
+            <div className="space-y-0.5 tabular-nums">
+              <p>
+                예상 비용 {formatUsd(monthlyEstimate.totalUsd)}/월
+                {monthlyEstimate.seconds !== null ? ` · ${formatSeconds(monthlyEstimate.seconds)}` : ''}
+                {monthlyEstimate.tokens !== null ? ` · ${formatTokenCount(monthlyEstimate.tokens)} 토큰` : ''}
+              </p>
+              <p className="text-text-secondary">
+                구독 {formatUsd(monthlyEstimate.subscriptionUsd)} ({formatSharePct(monthlyEstimate.subscriptionShare)})
+                {' · '}
+                API {formatUsd(monthlyEstimate.apiUsd)} ({formatSharePct(monthlyEstimate.apiShare)})
+                {' · '}
+                grant {formatUsd(monthlyEstimate.grantUsd)} ({formatSharePct(monthlyEstimate.grantShare)})
+              </p>
+            </div>
+          ) : (
+            <p className="text-text-tertiary">예상 비용 —</p>
+          )}
+        </div>
+      )}
       {!readOnly && (
         <div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2">
           <button type="button" disabled={!supported || running} onClick={() => void startNodeRun('test')}
@@ -131,4 +204,40 @@ function formatOutputFull(output: unknown): string {
     try { return JSON.stringify(JSON.parse(output), null, 2); } catch { return output; }
   }
   try { return JSON.stringify(output, null, 2) ?? String(output); } catch { return String(output); }
+}
+
+function formatSeconds(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined) return '—';
+  return `${seconds.toFixed(2)}초`;
+}
+
+/** Tokens a result reports even when its cost is unknown (cost «—» keeps the measured tokens). */
+function knownTokens(result: unknown): number | null {
+  const r = result && typeof result === 'object' ? result as Record<string, unknown> : {};
+  for (const src of [r['cost'], r['usage'], r]) {
+    const t = src && typeof src === 'object' ? (src as Record<string, unknown>)['tokens'] : undefined;
+    if (typeof t === 'number' && Number.isFinite(t) && t >= 0) return t;
+  }
+  return null;
+}
+
+function formatTokenCount(tokens: number | null | undefined): string {
+  if (tokens === null || tokens === undefined) return '—';
+  return tokens.toLocaleString('en-US');
+}
+
+// Source: formatUsd's finest step is six decimals; a measured positive cost below it is shown as «under», never «$0».
+const USD_FLOOR = 0.000001;
+
+function formatUsd(usd: number): string {
+  if (usd === 0) return '$0.00';
+  if (usd > 0 && usd < USD_FLOOR) return `<$${USD_FLOOR.toFixed(6)}`;
+  if (Math.abs(usd * 100 - Math.round(usd * 100)) < 1e-6) return `$${usd.toFixed(2)}`;
+  if (usd >= 0.0001) return `$${Number(usd.toFixed(4))}`;
+  return `$${Number(usd.toFixed(6))}`;
+}
+
+function formatSharePct(share: number): string {
+  const pct = share * 100;
+  return `${Math.abs(pct - Math.round(pct)) < 1e-4 ? Math.round(pct) : Number(pct.toFixed(1))}%`;
 }

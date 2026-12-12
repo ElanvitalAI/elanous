@@ -1,0 +1,26 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELAY-AGY-NO-TOOL-CALL
+    module: src/ux-sim/sim-world/supervisors/RELAY-AGY-NO-TOOL-CALL.ts
+fixture:
+  peer: 127.0.0.1
+  url: http://127.0.0.1
+  token: synthetic-relay-token
+  command: printf relay-scene
+  output: relay-scene
+  plainPrompt: plain
+  plainAnswer: '2'
+  marker: MARK:relay-shell
+  mcpCallShape: agy-1.5.27
+  fixturePath: test/fixtures/fake-acp-llm-server.ts
+  startProbeMs: 10000
+  sessionOpenMs: 10000
+  toolTimeoutMs: 10000
+  turnTimeoutSec: 30
+  toolResultWaitSec: 10
+  queueWaitSec: 1
+  maxSessions: 1
+  maxTurns: 3
+  memoryBytes: 17179869184
+  rssMb: 100

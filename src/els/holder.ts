@@ -310,7 +310,10 @@ function listen(server: Server, socketPath: string): Promise<NodeJS.ErrnoExcepti
 /** PTY 종료 뒤에도 최종 snapshot 을 이만큼 더 들려준다(서버가 마지막 화면을 els 저널에 저장할 시간). */
 export const HOLDER_EXIT_GRACE_MS = 30_000;
 
+export const HOLDER_CONTRACT_ENV = 'ELANOUS_ELS_HOLDER_CONTRACT_ENV';
+
 export interface HolderStart {
+  readonly contractEnv?: Readonly<Record<string, string>>;
   readonly stateRoot: string;
   readonly paneId: string;
   readonly cwd: string;
@@ -349,7 +352,7 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
   let adoption: AdoptionTrust | undefined = adoptionSecret !== undefined && ADOPTION_SECRET_RE.test(adoptionSecret)
     && Number.isSafeInteger(adoptionPid) && adoptionPid > 0 && adoptionStart ? { secret: adoptionSecret, pid: adoptionPid, start: adoptionStart } : undefined;
   // 입양 비밀은 절대 pane 자식 env 로 내려가지 않는다(pane 안의 임의 코드가 읽으면 위조 답이 가능해진다).
-  const childEnv: Record<string, string> = { ...start.env, ELANOUS_CEO_TELEGRAM_TOKEN: '' };
+  const childEnv: Record<string, string> = { ...start.contractEnv, ...start.env, ELANOUS_CEO_TELEGRAM_TOKEN: '' };
   delete childEnv[ADOPTION_SECRET_ENV];
   delete childEnv[ADOPTION_SERVER_PID_ENV];
   delete childEnv[ADOPTION_SERVER_START_ENV];
@@ -396,7 +399,7 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
     // 최종 env 구성 직전에 홀더 전용 키를 무조건 지운다. buildPtyEnv 의 unset 은 caller-승자 규칙이라
     // childEnv 가 명시적으로 싣는 이 pane 자신의 PANE_TOKEN 은 유지되고 폴백의 사본만 잘린다.
     handle = startPty({ cmd: start.command[0], args: start.command.slice(1), kind: 'shell', nickname: start.title,
-      workdir: start.cwd, purpose: 'els-pane', env: childEnv,
+      workdir: start.cwd, purpose: 'els-pane', env: childEnv, exactEnv: start.contractEnv !== undefined,
       unsetEnv: [ADOPTION_SECRET_ENV, ADOPTION_SERVER_PID_ENV, ADOPTION_SERVER_START_ENV, PANE_TOKEN_ENV],
       ...(start.cols !== undefined ? { cols: start.cols } : {}), ...(start.rows !== undefined ? { rows: start.rows } : {}) });
   } catch (error) {
@@ -619,6 +622,8 @@ export function spawnHolderDetached(start: HolderStart & { readonly execPath?: s
   // The server's owner credential never rides into a holder (nor its pane): whether it comes from process.env or start.env.
   const holderEnv: Record<string, string | undefined> = { ...process.env, ...start.env };
   delete holderEnv.ELANOUS_ELS_OWNER_TOKEN;
+  delete holderEnv[HOLDER_CONTRACT_ENV];
+  if (start.contractEnv) holderEnv[HOLDER_CONTRACT_ENV] = JSON.stringify(start.contractEnv);
   // The ELS-only Telegram adapter credential must never ride into any pane.
   // OP receives only its scoped ingress socket secret through envFor(OP).
   delete holderEnv.ELANOUS_CEO_TELEGRAM_TOKEN;
@@ -1093,18 +1098,18 @@ function spawnPreflightFailure(command: readonly string[], cwd: string, env: Rea
 }
 
 /** 새 pane: detached 홀더를 띄우고 그 소켓에 붙는 어댑터를 돌려준다(server.ts 의 기본 spawn 계약). */
-export function holderPty(stateRoot: string): (command: readonly string[], cwd: string, title: string, env: Readonly<Record<string, string>>) => ElsPty {
-  return (command, cwd, title, env) => {
+export function holderPty(stateRoot: string): (command: readonly string[], cwd: string, title: string, env: Readonly<Record<string, string>>, contractEnv?: Readonly<Record<string, string>>) => ElsPty {
+  return (command, cwd, title, env, contractEnv) => {
     const paneId = env.ELANOUS_ELS_PANE;
     if (!paneId) throw new Error('els holder: ELANOUS_ELS_PANE is missing (newPane always sets it)');
     // D11: 스폰 «전» 점검 — 없는 실행 파일·cwd·shebang 인터프리터는 els new 가 실패 코드·사유로 거부한다(원문 invalid-and-spoof.raw · JUD-B #107020).
-    const why = spawnPreflightFailure(command, cwd, env);
+    const why = spawnPreflightFailure(command, cwd, { ...contractEnv, ...env });
     if (why) throw new Error(why);
     // The server's one login capture rides to the holder; while it is still running the spawn waits for it (the adapter retries its connect).
     const generationNonce = randomUUID();
-    void loginEnvForSpawn()
+    void (contractEnv ? Promise.resolve(undefined) : loginEnvForSpawn())
       .catch(() => undefined)
-      .then((loginEnv) => { spawnHolderDetached({ stateRoot, paneId, cwd, title, env, command, generationNonce, ...(loginEnv === undefined ? {} : { loginEnv }) }); })
+      .then((loginEnv) => { spawnHolderDetached({ stateRoot, paneId, cwd, title, env, command, generationNonce, contractEnv, ...(loginEnv === undefined ? {} : { loginEnv }) }); })
       .catch((error: unknown) => { process.stderr.write(`els holder: spawn failed for ${paneId}: ${error instanceof Error ? error.message : String(error)}\n`); });
     return connectHolderElsPty(stateRoot, paneId, undefined, processIdentity, createConnection, generationNonce);
   };

@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DESIGN-ONE-LINE-TO-LINK-SCENE
+    module: src/ux-sim/sim-world/design/design-one-line-to-link.ts

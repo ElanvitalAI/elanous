@@ -1,0 +1,5 @@
+schema: 1
+world: fed
+scenarios:
+  - id: WORK-NEXT-NO-SIDE-LS-CHILD
+    module: src/ux-sim/sim-world/fed/work-next-no-side-ls-child.ts

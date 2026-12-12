@@ -1,0 +1,5 @@
+schema: 1
+world: harness
+scenarios:
+  - id: TEST-UNIVERSE-WORKTREE-UNDER-PROD
+    module: src/ux-sim/sim-world/harness/test-universe-worktree.ts

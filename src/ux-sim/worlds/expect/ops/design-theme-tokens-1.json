@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-THEME-TOKENS-1": {
+      "expect": "green",
+      "reason": "The desktop driver verifies scoped ThemeProvider restoration, isolation, and project rejection paths after real CLI injection.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

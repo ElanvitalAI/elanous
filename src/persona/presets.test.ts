@@ -4,9 +4,10 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
+import { createDesignBoard } from '../../apps/desktop/src/design/design-model.js';
 import { parsePersonaYaml } from './loader.js';
 import { PersonaRegistry } from './registry.js';
-import { choosePersonaId, clonePreset, editPersona, findPreset, loadPresetIndex, loadPresets, presetToProfileYaml } from './presets.js';
+import { choosePersonaId, clonePreset, editPersona, findPreset, loadPresetIndex, loadPresets, presetToProfileYaml, simulateDesignPersonas } from './presets.js';
 import { registerPersonaCommands } from '../cli/persona-cli.js';
 
 const dirs: string[] = [];
@@ -113,4 +114,42 @@ describe('PS1 persona presets → my persona', () => {
     expect(screen).toContain('내 페르소나:');
     expect(readFileSync(join(dir, 'mira.yaml'), 'utf8')).toContain('title: CMO');
   });
+});
+
+test('Design personas report a missing continuation per profile without replacing human stickies', () => {
+  const board = createDesignBoard({
+    id: 'checkout', projectId: 'fixture', title: 'Checkout',
+    steps: [
+      { id: 'start', title: 'Start', kind: 'screen', frameId: 'start-frame', nextStepIds: ['finish'], stickies: ['Review copy'] },
+      { id: 'finish', title: 'Finish', kind: 'screen', frameId: null, nextStepIds: [] },
+    ],
+    frames: [{ id: 'start-frame', title: 'Start', stepId: 'start', device: 'web', width: 320, height: 240, layers: [] }],
+  });
+  const result = simulateDesignPersonas(board);
+  expect(result.outcomes.map(({ personaId, blocked }) => [personaId, blocked?.stepId])).toEqual([
+    ['first-user', 'start'], ['older-adult', 'start'], ['keyboard-only', 'start'], ['low-vision', 'start'],
+  ]);
+  expect(result.outcomes.find((outcome) => outcome.personaId === 'keyboard-only')?.blocked?.reason)
+    .toBe('No button links to the next step');
+  expect(board.steps[0]?.stickies).toEqual(['Review copy']);
+  expect(result.board.steps[0]?.stickies).toContain('Review copy');
+  expect(simulateDesignPersonas(result.board).board).toEqual(result.board);
+});
+
+test('Design personas report when size and contrast cannot be measured', () => {
+  const board = createDesignBoard({
+    id: 'measurements', projectId: 'fixture', title: 'Measurements',
+    steps: [
+      { id: 'start', title: 'Start', kind: 'screen', frameId: 'start-frame', nextStepIds: ['finish'] },
+      { id: 'finish', title: 'Finish', kind: 'screen', frameId: 'finish-frame', nextStepIds: [], completesFlow: true },
+    ],
+    frames: [
+      { id: 'start-frame', title: 'Start', stepId: 'start', device: 'web', width: 320, height: 240,
+        layers: [{ id: 'next', name: 'Continue', kind: 'button', tokenRefs: {}, flowTarget: 'finish', keyboardAccessible: true }] },
+      { id: 'finish-frame', title: 'Finish', stepId: 'finish', device: 'web', width: 320, height: 240, layers: [] },
+    ],
+  });
+  expect(simulateDesignPersonas(board).outcomes.map(({ blocked }) => blocked?.reason)).toEqual([
+    undefined, 'Next button target size cannot be measured', undefined, 'Next button text contrast cannot be measured',
+  ]);
 });

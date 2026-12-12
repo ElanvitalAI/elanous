@@ -25,6 +25,7 @@ export type RailOutcome = 'ok' | 'failed' | 'refused';
 export interface RailKpi { readonly name: string; readonly kinds: readonly string[] | null; readonly outcome: RailOutcome | null; readonly agg: KpiAgg; readonly windowH: number }
 export interface RailPolicy extends StagePolicyBase {
   readonly title: string;
+  readonly parkLedgerLockFile: string | null;
   /** The request kinds = the path ids (the last catch-all path is not a kind). */
   readonly kinds: readonly string[];
   readonly installKinds: readonly string[];
@@ -47,6 +48,9 @@ export function parseRailPolicy(doc: unknown): { policy: RailPolicy | null; erro
   const base = parseStagePolicy(doc, RAIL_STAGE);
   const errors = [...base.errors];
   const d = isObj(doc) ? doc : {};
+  const lockFile = d.park_ledger_lock_file;
+  const parkLedgerLockFile = typeof lockFile === 'string' && /^[a-z][a-z0-9_-]*\.db$/u.test(lockFile) ? lockFile : null;
+  if (lockFile !== undefined && !parkLedgerLockFile) errors.push('park_ledger_lock_file: a SQLite filename');
   const kinds = (base.policy?.paths ?? []).filter(p => p.match).map(p => p.id);
   const installKinds = strs(d.install_kinds) ?? [];
   for (const k of installKinds) if (!kinds.includes(k)) errors.push(`install_kinds: ${k} is not a path`);
@@ -71,7 +75,7 @@ export function parseRailPolicy(doc: unknown): { policy: RailPolicy | null; erro
     kpis.push({ name, kinds: kk, outcome, agg, windowH });
   }
   if (errors.length || !base.policy) return { policy: null, errors };
-  return { errors: [], policy: { ...base.policy, title: typeof d.title === 'string' ? d.title : RAIL_STAGE, kinds, installKinds, subscribers, actorEnv,
+  return { errors: [], policy: { ...base.policy, title: typeof d.title === 'string' ? d.title : RAIL_STAGE, kinds, installKinds, subscribers, actorEnv, parkLedgerLockFile,
     terminalHuman: actor.terminal_human === true, incident: { keyPrefix: keyPrefix!, severity: typeof inc.severity === 'string' ? inc.severity : 'P1' }, kpis } };
 }
 

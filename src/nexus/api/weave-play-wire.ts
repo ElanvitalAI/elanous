@@ -1,0 +1,159 @@
+// WEAVE-PLAY (0.4.13 · 내부 문서 `WEAVE-PLAY` §3·§4·§5·§6) — the wire between the daemon's Play door and the canvas.
+// Shared verbatim by the core PR (src/graph-v2/play/** ⊕ src/nexus/api/weave-play-api.ts) and the canvas PR
+// (apps/pwa/src/components/editor/WeavePlay*.tsx). Types ⊕ the route table only.
+import type { RunStep } from '../../self-implement/run-step-types';
+
+/** M0 plays only in the sim universe (fake boundary · network 0 · secrets 0 · tokens 0). test/live = M2. */
+export type PlayUniverse = 'sim';
+
+/** One faked answer at the boundary: keyed by node id (wins) or by capability contract id (e.g. `notify.channel@1`). */
+export interface PlayStub {
+  readonly ok?: boolean;
+  readonly outcome?: string;
+  readonly result?: unknown;
+  /** Simulated latency on the fake clock (never a wall-clock sleep). */
+  readonly delayMs?: number;
+}
+
+/** A named set of assumptions — everything that goes INTO a Play, in one place (대표 06:4x «가정·변수 쉽게 통제»). */
+export interface PlayAssumptionSet {
+  readonly name: string;
+  readonly seed?: number;
+  /** Fake clock start (ISO). */
+  readonly clock?: string;
+  /** Trigger payload the Play starts with. */
+  readonly trigger?: Record<string, unknown>;
+  readonly stubs?: Readonly<Record<string, PlayStub>>;
+  /** Boundary key (node id or contract id) → how many calls fail before it answers (a flaky outside service). */
+  readonly failFirst?: Readonly<Record<string, number>>;
+  /** LLM-shaped nodes: replay a recorded cassette or answer with a deterministic stub. Never a live call. */
+  readonly llm?: 'replay' | 'stub';
+  /** Grid devices the Play's body nodes see (M1 · ignored in M0 except echoed back). */
+  readonly grid?: Readonly<Record<string, { readonly state: 'up' | 'down' | 'slow' | 'reclaimed'; readonly latencyMs?: number }>>;
+  readonly budgetUsd?: number;
+  /** Node id → `with:` overrides applied for this set only (never written to the graph). */
+  readonly vars?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+}
+
+/** `simkit-assumptions@1` — the SimKit-common assumption-set shape (BOUNDARY.md · owned by Weave Play · read by Elan Sim). For a weave it is `<graph>.play.yaml`, sitting beside the graph like `<graph>.layout.yaml`; never part of the graph's version hash. */
+export interface PlayAssumptionsDoc {
+  readonly apiVersion: 'elanous.dev/simkit-assumptions/v1';
+  /** `<graph id>` the sets belong to. */
+  readonly graph: string;
+  readonly default?: string;
+  readonly sets: readonly PlayAssumptionSet[];
+}
+
+/** A live edit: change one node's `with:` values and continue the paused Play from that node. */
+export interface PlayOverride {
+  readonly node: string;
+  readonly with: Readonly<Record<string, unknown>>;
+  /** Free text «why» kept on the intervention row. */
+  readonly why?: string;
+}
+
+export interface PlayRequest {
+  /** A draft text to play (unsaved canvas). Absent = the stored active version of the graph id in the path. */
+  readonly yaml?: string;
+  readonly universe?: PlayUniverse;
+  /** Assumption set name (from the stored `.play.yaml` or `assumptions` below). Absent = doc default → built-in «기본». */
+  readonly set?: string;
+  /** Inline assumptions (unsaved panel edits). */
+  readonly assumptions?: PlayAssumptionsDoc;
+  /** Partial Play: start AT this node. Upstream outputs come from `recordedPlayId` (a past Play) or the set's stubs. */
+  readonly from?: string;
+  readonly recordedPlayId?: string;
+  /** Breakpoint: pause BEFORE this node (status `paused` · `pausedAt`). */
+  readonly stopBefore?: string;
+  /** Continue a paused Play (same playId) — optionally with a live edit on the paused node. */
+  readonly continuePlayId?: string;
+  readonly override?: PlayOverride;
+  /** Also generate and run N edge scenarios from this seed (pass-rate table). */
+  readonly edges?: { readonly count: number; readonly seed: number };
+}
+
+/** What a Play produced at the boundary, shaped for the output widget's three surfaces (web · terminal · design) ⊕ messages. */
+export interface PlayOutput {
+  readonly kind: 'message' | 'web' | 'terminal' | 'design' | 'json';
+  readonly node: string;
+  readonly contract?: string;
+  readonly title: string;
+  /** Plain text / HTML (web, sandboxed iframe srcdoc) / ANSI-stripped text (terminal) / JSON text. */
+  readonly body: string;
+}
+
+/** A live edit recorded in the Play ledger («개입» row) — replay compares before/after. */
+export interface PlayIntervention {
+  readonly seq: number;
+  readonly node: string;
+  readonly by: string;
+  readonly at: string;
+  readonly before: Readonly<Record<string, unknown>>;
+  readonly after: Readonly<Record<string, unknown>>;
+  readonly why?: string;
+}
+
+export interface PlayResult {
+  readonly playId: string;
+  readonly runId: string;
+  readonly graphId: string;
+  readonly graphHash: string;
+  readonly universe: PlayUniverse;
+  readonly set: string;
+  readonly status: 'done' | 'failed' | 'paused' | 'needs-human';
+  readonly pausedAt?: string;
+  /** The paused node's current `with:` values (live-edit «before» · present only when status = paused). */
+  readonly pausedWith?: Readonly<Record<string, unknown>>;
+  readonly from?: string;
+  /** Run-ledger steps — feed straight into `runOverlay()` (badges · replay slider). */
+  readonly steps: readonly RunStep[];
+  readonly outputs: readonly PlayOutput[];
+  readonly interventions: readonly PlayIntervention[];
+  /** Always 0 in sim (fake boundary) — shown so the user sees «0원 Play». */
+  readonly costUsd: number;
+  readonly llmCalls: { readonly replayed: number; readonly stubbed: number; readonly live: 0 };
+}
+
+export type EdgeAxis = 'node-fail' | 'node-timeout' | 'flaky-boundary' | 'empty-trigger' | 'clock-skew';
+
+export interface EdgeRow {
+  readonly id: string;
+  readonly seed: number;
+  readonly axis: EdgeAxis;
+  readonly target: string;
+  readonly status: PlayResult['status'];
+  readonly invariants: {
+    /** Ended in a declared terminal or `needs-human` — never a throw or a hang. */
+    readonly settled: boolean;
+    /** No node visited more than its declared cap. */
+    readonly visitsWithinCap: boolean;
+    /** Each outside-effect boundary call at most once per idempotency key. */
+    readonly effectsOnce: boolean;
+  };
+  readonly pass: boolean;
+  readonly playId: string;
+}
+
+export interface EdgeReport {
+  readonly count: number;
+  readonly seed: number;
+  readonly passed: number;
+  /** passed / count, 0..1. */
+  readonly rate: number;
+  readonly rows: readonly EdgeRow[];
+}
+
+export type PlayResponse =
+  | { readonly ok: true; readonly play: PlayResult; readonly edges?: EdgeReport }
+  | { readonly ok: false; readonly error: string; readonly lines?: readonly string[] };
+
+/** Routes (owner-auth /v1 gate):
+ *  POST /v1/graphs/<id>/play                 body PlayRequest → PlayResponse
+ *  GET  /v1/graphs/<id>/play/assumptions     → PlayAssumptionsDoc (empty doc with one «기본» set when none stored)
+ *  PUT  /v1/graphs/<id>/play/assumptions     body PlayAssumptionsDoc → { ok: true } (validated · stored beside the graph)
+ *  GET  /v1/graphs/<id>/play/<playId>        → PlayResponse (a past Play — replay / partial-play source) */
+export const WEAVE_PLAY_ROUTES = {
+  play: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play`,
+  assumptions: (id: string) => `/v1/graphs/${encodeURIComponent(id)}/play/assumptions`,
+  get: (id: string, playId: string) => `/v1/graphs/${encodeURIComponent(id)}/play/${encodeURIComponent(playId)}`,
+} as const;

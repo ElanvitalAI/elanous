@@ -25,6 +25,7 @@
  *          판단 근거 = the policy ⊕ guards ⊕ Jev probabilities / 수복과 인계 = drain by fact · retire by owner mark · incident GUARDIAN (card OP).
  */
 import { execFile, spawnSync } from 'node:child_process';
+import { acquireLockAsync, withFileLockSync } from '../storage/file-lock.js';
 import { spawnElanousSync } from '../instance/spawn-elanous';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -40,7 +41,7 @@ import { policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
 import { hostRoom } from '../kit/stage-slots/index.js';
 import { liveLaneHosts, liveStageSlotsPolicy, withGuardianHeadroom } from '../kit/stage-slots/live.js';
 import { meshPeersFromWorld, parseWorkerMeshPolicy, WORKER_MESH_POLICY_PATH } from './worker-mesh.js';
-import { onboardHostAsync, type OnboardDeps, type OnboardOutcome } from './onboard-door.js';
+import { onboardHostAsync, type OnboardDeps, type OnboardOutcome, type OnboardRegister } from './onboard-door.js';
 import { kitJevAsk, monthSpendUsd, type JevAsk } from './vm-autoscale.js';
 import { resolveGateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/read.js';
@@ -92,7 +93,7 @@ export interface SpotPolicy {
   meshPeerRoles: string[];
   /** SPOT-IMPLEMENT-ROLE: `hand` in registerRoles is written only after one real fleet capsule PASSed on a worker of the same image
    *  family (proof file) and the brain key is leased to the host (`eln secret lease` ids) — resource-onboard-verify-first */
-  onboard: { smokeTests: string[]; registerRoles: string[]; hand: { role: string; proofDir: string; secretLeases: string[]; relayLeases: string[] } | null; catchupSourceDir: string | null };
+  onboard: { smokeTests: string[]; taskBudgetS: TaskBudgetS; registerRoles: string[]; hand: { role: string; proofDir: string; secretLeases: string[]; relayLeases: string[] } | null; catchupSourceDir: string | null };
   drillTasks: string[][];
   goingAway: { dir: string; keepAfterGoneMin: number; goneGraceS: number };
   decide: { jevSite: string; ruleFallback: boolean };
@@ -183,7 +184,7 @@ export function parseSpotPolicy(text: string): SpotPolicy {
     providers: { sshKey: str(pv, 'ssh_key', 'providers'), aptPackages: pv.apt_packages === undefined ? [] : strList(pv.apt_packages, 'providers.apt_packages'), repoSubdir: str(pv, 'repo_subdir', 'providers'), joinBucket: str(pv, 'join_bucket', 'providers'), joinRegion: str(pv, 'join_region', 'providers'), aws: { keyName: str(aws, 'key_name', 'providers.aws'), securityGroup: str(aws, 'security_group', 'providers.aws'), user: str(aws, 'user', 'providers.aws') },
       gcp: { project: str(gcp, 'project', 'providers.gcp'), impersonate: str(gcp, 'impersonate', 'providers.gcp'), user: str(gcp, 'user', 'providers.gcp'), diskGb: num(gcp, 'disk_gb', 'providers.gcp', true) } },
     meshPeerRoles: [...mesh.world_roles],
-    onboard: { smokeTests: strList(ob.smoke_tests, 'onboard.smoke_tests'), registerRoles: strList(ob.register_roles, 'onboard.register_roles'),
+    onboard: { smokeTests: strList(ob.smoke_tests, 'onboard.smoke_tests'), taskBudgetS: taskBudgetOf(rec(ob.task_budget_s, 'onboard.task_budget_s')), registerRoles: strList(ob.register_roles, 'onboard.register_roles'),
       catchupSourceDir: ob.catchup_source_dir === undefined ? null : str(ob, 'catchup_source_dir', 'onboard'),
       hand: ob.hand === undefined ? null : ((h) => ({ role: str(h, 'role', 'onboard.hand'), proofDir: str(h, 'proof_dir', 'onboard.hand'), secretLeases: strList(h.secret_leases, 'onboard.hand.secret_leases'),
         relayLeases: h.relay_leases === undefined ? [] : strList(h.relay_leases, 'onboard.hand.relay_leases') }))(rec(ob.hand, 'onboard.hand')) },
@@ -198,6 +199,28 @@ export function workerRepoDir(pol: SpotPolicy): string { return `~/${DEFAULT_SEA
 export function loadSpotPolicy(path = spotPolicyPath()): SpotPolicy { return parseSpotPolicy(readFileSync(path, 'utf8')); }
 
 /** The actuator's offer JSON (camelCase · provider plumbing folded in). */
+/** The real-task clock (policy onboard.task_budget_s): the actuator's per-phase timeouts and the caller's wait come from one row. */
+export interface TaskBudgetS { fetch: number; install: number; test: number; margin: number }
+function taskBudgetOf(b: Rec): TaskBudgetS {
+  return { fetch: num(b, 'fetch', 'onboard.task_budget_s', true), install: num(b, 'install', 'onboard.task_budget_s', true),
+    test: num(b, 'test', 'onboard.task_budget_s', true), margin: num(b, 'margin', 'onboard.task_budget_s', true) };
+}
+/** Pure: how long the guardian waits for one smoke/task run — every phase the actuator may spend ⊕ the margin. */
+export function taskTimeoutMs(pol: Pick<SpotPolicy, 'onboard'>): number {
+  const b = pol.onboard.taskBudgetS;
+  return (b.fetch + b.install + b.test + b.margin) * 1000;
+}
+// 출처: spot-actuator.sh waits — launch ≤ 90 s API + 300 s running · join ≤ 5 min ssh + tailnet · terminate ≤ 60 s
+const SPOT_STEP_TIMEOUT_MS: Readonly<Record<string, number>> = { quota: 120_000, version: 900_000, price: 60_000, launch: 480_000, join: 900_000, notice: 20_000, cloud: 60_000, terminate: 450_000, simulate: 30_000, list: 60_000 };
+/** How long the guardian waits for one actuator step — smoke/task from the policy budget, the rest from the actuator's own waits. */
+export function spotStepTimeoutMs(step: string, pol: Pick<SpotPolicy, 'onboard'>): number {
+  return step === 'smoke' || step === 'task' ? taskTimeoutMs(pol) : SPOT_STEP_TIMEOUT_MS[step] ?? 120_000;
+}
+/** The smoke/task actuator argument: repo ⊕ tests ⊕ the phase budgets the script must obey. */
+export function taskArg(pol: SpotPolicy, tests: readonly string[]): Record<string, unknown> {
+  const b = pol.onboard.taskBudgetS;
+  return { repoDir: workerRepoDir(pol), tests: [...tests], budget: { fetchS: b.fetch, installS: b.install, testS: b.test } };
+}
 export function offerArg(o: SpotOffer, pol: SpotPolicy, maxPriceUsd?: number): Record<string, unknown> {
   const p = o.provider === 'aws' ? pol.providers.aws : pol.providers.gcp;
   return { ...o, ...(o.provider === 'aws' ? { keyName: pol.providers.aws.keyName, securityGroup: pol.providers.aws.securityGroup }
@@ -1286,9 +1309,14 @@ export async function nodeOnboard(d: SpotDeps, host?: string): Promise<Out> {
   const fleet = loadFleet(d.root);
   const workers = fleet.workers.filter(w => w.state === 'onboarding' && (!host || w.host === host));
   if (!workers.length) return { outcome: 'fail', why: 'no onboarding worker' };
-  const results = await Promise.all(workers.map(w => onboardSpotWorker(d, fleet, w)));
+  const outcomes = await Promise.all(workers.map(w => onboardSpotWorker(d, w.host)));
+  const current = loadFleet(d.root);
+  const results = outcomes.map(result => result.outcome === 'registered'
+    ? { outcome: 'ok', host: result.host, roles: current.workers.find(w => w.host === result.host)?.roles,
+        ...(result.handHeld ? { handHeld: result.handHeld } : {}) }
+    : { outcome: 'fail', host: result.host, step: result.step });
   if (host) return results[0]!;
-  const cleanup = fleet.workers.some(w => w.state === 'failed' && !w.endedAt);
+  const cleanup = current.workers.some(w => w.state === 'failed' && !w.endedAt);
   return { outcome: cleanup || results.some(r => r.outcome === 'fail') ? 'fail' : 'ok', results };
 }
 
@@ -1301,33 +1329,98 @@ export async function catchupStep(d: SpotDeps, host: string): Promise<ActResult>
   return actuateSpot(d, 'version', host, { ...catchupArg(d.policy, d.hqSha?.() ?? null, mirror), ...(mirror ? { repoDir: workerRepoDir(d.policy) } : {}) });
 }
 
-async function onboardSpotWorker(d: SpotDeps, fleet: SpotFleet, w: SpotWorker): Promise<Out> {
+/** CLI dispatch uses the guardian ledger so an untracked hostname keeps the generic onboarding path. */
+export async function onboardManagedSpot(root: string, host: string, input: { requester: string; reason: string }): Promise<OnboardOutcome | undefined> {
+  const fleet = loadFleet(root);
+  const worker = fleet.workers.find(w => w.host === host.trim().toLowerCase());
+  if (!worker) return undefined;
+  return onboardSpotWorker({ ...liveDeps(), root }, worker.host, input);
+}
+
+async function onboardSpotWorker(d: SpotDeps, host: string,
+  input?: { requester: string; reason: string }): Promise<OnboardOutcome & { handHeld?: string }> {
+  const incident = (reason: string): OnboardOutcome => ({ outcome: 'incident', host, step: 'detect', rc: 1, reason });
+  if (!/^[a-z0-9][a-z0-9._-]{0,62}$/.test(host)) return incident('invalid spot host');
+  let lock;
+  try { lock = await acquireLockAsync(join(dirOf(d), `onboard-${host}.lock`), { breakDeadHolder: true }); }
+  catch (error) { return incident(`spot onboarding lock: ${String(error)}`); }
+  try {
+    const fleet = loadFleet(d.root);
+    const worker = fleet.workers.find(w => w.host === host);
+    if (worker?.state !== 'onboarding') return incident(`spot worker is ${worker?.state ?? 'absent'}; expected onboarding`);
+    return await onboardLockedSpot(d, worker, input);
+  } finally { lock.release(); }
+}
+
+/**
+ * The onboarding row's last write. nodeWatch takes the fleet lock, not the per-host onboarding lock, so a preemption seen during the
+ * long smoke may already have turned the row draining/gone. Under the fleet lock this re-reads the disk row and applies the change
+ * only while it is still «onboarding» — else returns the state that won (a preemption is never overwritten).
+ */
+export function commitOnboarding(d: Pick<SpotDeps, 'root' | 'now'>, host: string, apply: (row: SpotWorker) => void): string | null {
+  return withFleetLock(d, () => {
+    const disk = readFleet(d.root);
+    const row = disk.workers.find(x => x.host === host);
+    if (row?.state !== 'onboarding') return row?.state ?? 'absent';
+    apply(row);
+    saveFleetLocked(d, disk);
+    return null;
+  });
+}
+
+async function onboardLockedSpot(d: SpotDeps, w: SpotWorker,
+  input = { requester: 'guardian-spot', reason: `spot worker ${w.offerId}` }): Promise<OnboardOutcome & { handHeld?: string }> {
   const offer = offerById(d.policy, w.offerId);
   const actuate = async (step: string, host: string, tag: string): Promise<ActResult> =>
     step === 'catchup' ? catchupStep(d, host)
       : step === 'auth' ? actuateSpot(d, 'auth', host, { repoDir: workerRepoDir(d.policy) })
-      : step === 'smoke' ? actuateSpot(d, 'smoke', host, { ...(offer ? offerArg(offer, d.policy) : {}), repoDir: workerRepoDir(d.policy), tests: d.policy.onboard.smokeTests })
+      : step === 'smoke' ? actuateSpot(d, 'smoke', host, { ...(offer ? offerArg(offer, d.policy) : {}), ...taskArg(d.policy, d.policy.onboard.smokeTests) })
       : d.resAsync ? d.resAsync(step, host, tag) : d.res(step, host, tag);
-  let o = d.onboard ? d.onboard(w.host) : await onboardHostAsync(d.root, w.host,
-    { requester: 'guardian-spot', reason: `spot worker ${w.offerId}` }, { actuate, now: d.now, smokePr: 'spot-task', ...d.onboardSafety });
   let held: string | null = null;
-  if (o.outcome === 'registered') {
-    // the world registry: the guardian's own spot host row (roles ⊕ paid ⊕ preemptible) — pregate world facts, the fleet pool and the
-    // fleet conductor's brain pin see it from now. The hand role waits for its proof ⊕ the key lease (SPOT-IMPLEMENT-ROLE).
-    const gate = await handGate(d, w, offer);
+  /** Publish ⊕ register ⊕ the ready row as ONE step under the fleet lock — nodeWatch applies a preemption under the same lock, so
+   *  either the watch wrote first (the row is no longer onboarding: nothing is published) or it sees the ready row and drains it. */
+  const commit = async (detection: { cpus: number; os: string; ramGiB: number }, register: OnboardRegister) => {
+    const gate = await handGate(d, w, offer);   // the lease ssh runs before the lock (a lock holder never waits on the network)
     held = gate.held;
-    try { registerSpotRow(d, w, gate.roles, o.detection.cpus); }
-    catch (e) { o = { outcome: 'incident', host: w.host, step: 'register', rc: 1, reason: `world facts: ${e instanceof Error ? e.message : String(e)}` }; }
+    const error = withFleetLock(d, () => {
+      const disk = readFleet(d.root);
+      const row = disk.workers.find(x => x.host === w.host);
+      if (row?.state !== 'onboarding') return `spot worker turned ${row?.state ?? 'absent'} during onboarding`;
+      try { registerSpotRow(d, w, gate.roles, detection.cpus); }
+      catch (e) { return `world facts: ${e instanceof Error ? e.message : String(e)}`; }
+      const failed = register();
+      if (failed) { try { d.facts.retire(w.host); } catch { /* the failed ready row keeps it out */ } return failed; }
+      row.roles = w.roles; if (w.ncpu !== undefined) row.ncpu = w.ncpu;
+      setState(row, 'ready', d.now, `onboarded ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`);
+      saveFleetLocked(d, disk);
+      return null;
+    });
+    if (error) throw new Error(error);
+  };
+  let o: OnboardOutcome;
+  if (d.onboard) {
+    o = d.onboard(w.host);
+    if (o.outcome === 'registered') {
+      try { await commit(o.detection, () => null); }
+      catch (e) { o = { outcome: 'incident', host: w.host, step: 'register', rc: 1, reason: e instanceof Error ? e.message : String(e) }; }
+    }
+  } else {
+    o = await onboardHostAsync(d.root, w.host, input, {
+      actuate, now: d.now, smokePr: 'spot-task', spot: true, commitRegister: commit,
+      registryLedgerPath: d.worldLedgerPath, ...d.onboardSafety,
+    });
   }
   if (o.outcome !== 'registered') {
-    w.failureAt = d.now.toISOString();
-    setState(w, 'failed', d.now, `onboard ${o.step} exit ${o.rc}: ${o.reason}`); saveFleet(d, fleet);
-    event(d, { kind: 'onboard-fail', host: w.host, step: o.step, rc: o.rc, reason: o.reason.slice(0, 200) });
-    return { outcome: 'fail', host: w.host, step: o.step };
+    const failure = o;
+    const won = commitOnboarding(d, w.host, row => {
+      row.failureAt = d.now.toISOString();
+      setState(row, 'failed', d.now, `onboard ${failure.step} exit ${failure.rc}: ${failure.reason}`);
+    });
+    event(d, { kind: 'onboard-fail', host: w.host, step: o.step, rc: o.rc, reason: o.reason.slice(0, 200), ...(won ? { kept: won } : {}) });
+    return o;
   }
-  setState(w, 'ready', d.now, `onboarded ${o.detection.os}/${o.detection.cpus}c/${o.detection.ramGiB}G`); saveFleet(d, fleet);
   event(d, { kind: 'onboard', host: w.host, steps: o.steps.map(s => s.step), roles: w.roles, ...(held ? { handHeld: held } : {}) });
-  return { outcome: 'ok', host: w.host, roles: w.roles, ...(held ? { handHeld: held } : {}) };
+  return { ...o, ...(held ? { handHeld: held } : {}) };
 }
 
 /** retire — the decided host, else every failed/stuck row that may still hold a cloud instance. Owner mark only (actuator). */
@@ -1343,6 +1436,19 @@ export async function nodeRetire(d: SpotDeps, hostArg?: string): Promise<Out> {
     const c = readJson<{ candidates?: SpotCandidate[] } | null>(join(dirOf(d), 'candidates.json'), null);
     for (const x of c?.candidates ?? []) if (x.action === 'retire' && x.allowed && x.host) want.add(x.host);
   }
+  // Claim before terminate: under the fleet lock take each wanted row's latest state (an onboarding commit may have written ready
+  // since the read above) and turn a still-onboarding row failed — the onboarding commit re-checks under the same lock and then
+  // publishes nothing, so a host being terminated never ends ready.
+  withFleetLock(d, () => {
+    const disk = readFleet(d.root);
+    for (const w of fleet.workers.filter(x => want.has(x.host))) {
+      const row = disk.workers.find(x => x.host === w.host);
+      if (!row) continue;
+      if (row.state === 'onboarding') { row.failureAt = d.now.toISOString(); setState(row, 'failed', d.now, 'retire: stuck onboarding'); }
+      Object.assign(w, row);
+    }
+    saveFleetLocked(d, disk);
+  });
   const done: string[] = []; const failed: string[] = [];
   await Promise.all(fleet.workers.filter(w => want.has(w.host)).map(async w => {
     const offer = offerById(d.policy, w.offerId);
@@ -1526,34 +1632,46 @@ export async function nodeWatch(d: SpotDeps): Promise<Out> {
   }
 
   const skipped = workers.filter(w => !observations.has(w.host)).map(w => w.host);
-  // Other nodes can update the fleet while probes are in flight.
-  const fleet = loadFleet(d.root);
+  // Other nodes can update the fleet while probes are in flight: re-read and apply under the fleet lock — the same lock an
+  // onboarding commit holds while it publishes and writes ready, so a preemption and a PASS never interleave.
   const dir = goingAwayDir(d);
   const wrote: string[] = []; const gone: string[] = [];
-  for (const w of fleet.workers.filter(eligible)) {
-    const observation = observations.get(w.host);
-    if (!observation) continue;
-    const { fact, cloudGone, resolved } = observation;
-    if (!fact) continue;
-    if (w.state !== 'draining' || !w.notice) {
-      writeGoingAway(dir, fact); wrote.push(w.host);
-      w.notice = fact;
-      const rec = resolved ?? { t: fact.noticeAt, seenAt: d.now.toISOString(), source: 'notice' as const };
-      fleet.preemptions.push({ host: w.host, at: rec.t, t: rec.t, seenAt: rec.seenAt, source: rec.source === 'seen' ? 'seen' : fact.source, timeSource: rec.source });
-      unregisterBurstHost(d.root, w.host);    // no new pregate on it from this minute
-      try { d.facts.retire(w.host); } catch { /* the going-away fact still drains it */ }
-      if (w.state === 'ready') markReady(d.root, w.host, 'failed', `going away (${fact.source} · goneBy ${fact.goneBy})`, d.now);
-      setState(w, 'draining', d.now, `notice ${fact.source}`);
-      event(d, { kind: 'going-away', host: w.host, source: fact.source, goneBy: fact.goneBy });
-    }
-    if (cloudGone && fact.source.startsWith('cloud-api:') && /gone|terminated/.test(fact.source)) {
-      meterRow(d, w, 'stop', `spot ${fact.source}`); closeCost(w, d.now); setState(w, 'gone', d.now, fact.source); gone.push(w.host);
-    }
+  let lockError: string | null = null;
+  try {
+    withFleetLock(d, () => {
+      const fleet = readFleet(d.root);
+      for (const w of fleet.workers.filter(eligible)) {
+        const observation = observations.get(w.host);
+        if (!observation) continue;
+        const { fact, cloudGone, resolved } = observation;
+        if (!fact) continue;
+        if (w.state !== 'draining' || !w.notice) {
+          writeGoingAway(dir, fact); wrote.push(w.host);
+          w.notice = fact;
+          const rec = resolved ?? { t: fact.noticeAt, seenAt: d.now.toISOString(), source: 'notice' as const };
+          fleet.preemptions.push({ host: w.host, at: rec.t, t: rec.t, seenAt: rec.seenAt, source: rec.source === 'seen' ? 'seen' : fact.source, timeSource: rec.source });
+          unregisterBurstHost(d.root, w.host);    // no new pregate on it from this minute
+          try { d.facts.retire(w.host); } catch { /* the going-away fact still drains it */ }
+          if (w.state === 'ready') markReady(d.root, w.host, 'failed', `going away (${fact.source} · goneBy ${fact.goneBy})`, d.now);
+          setState(w, 'draining', d.now, `notice ${fact.source}`);
+          event(d, { kind: 'going-away', host: w.host, source: fact.source, goneBy: fact.goneBy });
+        }
+        if (cloudGone && fact.source.startsWith('cloud-api:') && /gone|terminated/.test(fact.source)) {
+          meterRow(d, w, 'stop', `spot ${fact.source}`); closeCost(w, d.now); setState(w, 'gone', d.now, fact.source); gone.push(w.host);
+        }
+      }
+      fleet.preemptions = fleet.preemptions.filter(p => minutesBetween(d.now, preemptionTime(p) ?? d.now) <= 24 * 60);
+      saveFleetLocked(d, fleet);
+    });
+  } catch (e) {
+    // the fleet lock was not had in time: nothing applied this tick — the probe result is still recorded and the next tick retries
+    lockError = e instanceof Error ? e.message : String(e);
+    wrote.length = 0; gone.length = 0;
   }
-  fleet.preemptions = fleet.preemptions.filter(p => minutesBetween(d.now, preemptionTime(p) ?? d.now) <= 24 * 60);
   const pruned = pruneGoingAway(dir, d.policy.goingAway.keepAfterGoneMin, d.now);
-  writeJson(join(dirOf(d), 'watch-last.json'), { ts: d.now.toISOString(), wrote, gone, pruned, skipped });   // Record the probe result before waiting for the fleet lock.
-  saveFleet(d, fleet);
+  const unapplied = lockError ? workers.filter(w => observations.has(w.host)).map(w => w.host) : [];
+  writeJson(join(dirOf(d), 'watch-last.json'), { ts: d.now.toISOString(), wrote, gone, pruned, skipped: [...skipped, ...unapplied], ...(lockError ? { lockError } : {}) });
+  if (lockError) return { outcome: 'fail', error: lockError, wrote, gone, pruned, skipped: [...skipped, ...unapplied] };
   return { outcome: wrote.length || gone.length ? 'notice' : 'quiet', wrote, gone, pruned, skipped };
 }
 
@@ -1565,21 +1683,26 @@ export function nodeWatchVerify(d: SpotDeps): Out {
   return { outcome: 'fail', rewrote: missing };
 }
 
-/** One atomic edit of the resource-facts policy file's `hosts` map (the guardian's spot rows only — callers check the note). */
+/** One atomic edit of the resource-facts policy file's `hosts` map (the guardian's spot rows only — callers check the note).
+ *  The read-modify-write runs under the file's lock: per-host onboarding locks let two hosts publish at once. */
 export function editFactsPolicy(path: string, edit: (hosts: Record<string, unknown>) => void): void {
-  const doc = readJson<Rec>(path, {});
-  const hosts = (doc.hosts && typeof doc.hosts === 'object' ? doc.hosts : {}) as Record<string, unknown>;
-  edit(hosts); doc.hosts = hosts; writeJson(path, doc);
+  mkdirSync(dirname(path), { recursive: true });
+  withFileLockSync(`${path}.lock`, () => {
+    const doc = readJson<Rec>(path, {});
+    const hosts = (doc.hosts && typeof doc.hosts === 'object' ? doc.hosts : {}) as Record<string, unknown>;
+    edit(hosts); doc.hosts = hosts; writeJson(path, doc);
+  }, { breakDeadHolder: true });
 }
 
 // ── live wiring ─────────────────────────────────────────────────────────────────────────────────────────────────────
-interface NodeContext { input?: { vars?: { stateRoot?: string; seatState?: string } } }
+/** policy — the policy this wiring runs under (default: the checked-in file); the step clocks come from it. */
+interface NodeContext { input?: { vars?: { stateRoot?: string; seatState?: string } }; policy?: SpotPolicy }
 export function liveDeps(ctx: NodeContext = {}): SpotDeps {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { seatStateRoot } = require('../seat/seat-identity.js') as typeof import('../seat/seat-identity.js');
   const seatState = ctx.input?.vars?.seatState ?? process.env.ELANOUS_SEAT_STATE ?? seatStateRoot();
   const root = resRoot(seatState);
-  const policy = loadSpotPolicy();
+  const policy = ctx.policy ?? loadSpotPolicy();
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const stateRoot = ctx.input?.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
   const run = (bin: string, args: string[], timeout: number): ActResult => {
@@ -1591,8 +1714,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
       resolve({ status: error ? (typeof error.code === 'number' ? error.code : null) : 0, stdout, stderr: stderr || error?.message || '' });
     });
   });
-  // 출처: spot-actuator.sh waits — launch ≤ 90 s API + 300 s running · join ≤ 5 min ssh + tailnet · terminate ≤ 60 s
-  const t: Record<string, number> = { quota: 120_000, version: 900_000, price: 60_000, launch: 480_000, join: 900_000, notice: 20_000, cloud: 60_000, terminate: 450_000, simulate: 30_000, list: 60_000 };
+  const t = (step: string) => spotStepTimeoutMs(step, policy);
   return {
     now: new Date(), root, seatState, policy, worldLedgerPath: resourceLedgerPath(stateRoot),
     gateMirror: () => resolveGateRemoteSettings(getUserConfig().gateRemote).mirror,   // throws → the catch-up step fails (no silent skip)
@@ -1600,8 +1722,8 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
       // the installed eln of this HQ (~/.local/share/elanous/install.json commit) — the commit every spot worker catches up to
       try { const c = (JSON.parse(readFileSync(join(homedir(), '.local', 'share', 'elanous', 'install.json'), 'utf8')) as { commit?: unknown }).commit; return typeof c === 'string' ? c : null; } catch { return null; }
     },
-    spot: (step, host, offer) => run(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t[step] ?? 120_000),
-    spotAsync: (step, host, offer, signal) => runAsync(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t[step] ?? 120_000, signal),
+    spot: (step, host, offer) => run(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t(step)),
+    spotAsync: (step, host, offer, signal) => runAsync(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, [step, host, JSON.stringify(offer ?? {})], t(step), signal),
     resAsync: (step, host, tag) => runAsync(process.env.ELANOUS_RES_ACTUATOR || DEFAULT_RES_ACTUATOR, [step, host, tag], step === 'signal' ? 30_000 : 900_000),
     res: (step, host, tag) => run(process.env.ELANOUS_RES_ACTUATOR || DEFAULT_RES_ACTUATOR, [step, host, tag], step === 'signal' ? 30_000 : 900_000),
     leases: () => loadLeases(root),
@@ -1780,7 +1902,7 @@ export async function runDrill(step: string, d: SpotDeps, host?: string): Promis
       // the brief's «3 small goals» on the worker: each a real task (origin/main ⊕ bun install ⊕ focused tests) through the spot seam
       if (!host) return { outcome: 'error', error: 'host required' };
       const results = d.policy.drillTasks.map((tests, i) => {
-        const t0 = Date.now(); const r = d.spot('task', host, { repoDir: workerRepoDir(d.policy), tests });
+        const t0 = Date.now(); const r = d.spot('task', host, taskArg(d.policy, tests));
         return { i: i + 1, tests, ok: r.status === 0, secs: Math.round((Date.now() - t0) / 1000), line: String(lastJson(r).task ?? tailOf(r)) };
       });
       event(d, { kind: 'drill-tasks', host, results });

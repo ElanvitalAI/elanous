@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-DATA-EL-IDS-2": {
+      "expect": "green",
+      "reason": "The exported board validator and desktop save entry check valid and invalid IDs.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

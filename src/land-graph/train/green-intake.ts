@@ -43,7 +43,7 @@ type GreenIntakeDeps = Pick<ServeDeps, 'ledger' | 'card' | 'loopOwner'> & {
   queue: ReturnType<typeof fileQueueStore>;
   dir: string;
   facts(prs: readonly number[], checkRounds?: boolean): Promise<ReadonlyMap<number, GreenPr>>;
-  readCurrent(pr: number): Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined;
+  readCurrent(pr: number): Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined | Promise<Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined>;
   carries?: GreenCarries;
   /** TRAIN-STALE-PR-EVICT: the last eviction per PR (train ledger `train.stale-evict`) · absent = none */
   evicted?(): ReadonlyMap<number, { head: string }>;
@@ -219,7 +219,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     for (const r of pending) {
       const pr = facts.get(r.pr);
       if (!pr || current.has(r.pr) || seen.get(r.receipt) === r.at) continue;
-      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carriedFor(r, pr), evictedFor(r.pr, pr)) === 'admit') current.set(r.pr, d.readCurrent(r.pr));
+      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carriedFor(r, pr), evictedFor(r.pr, pr)) === 'admit') current.set(r.pr, await d.readCurrent(r.pr));
     }
     const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; repeats?: number; final?: boolean }[] = [];
     if (!d.queue.transact(before => {

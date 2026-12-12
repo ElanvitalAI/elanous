@@ -476,3 +476,30 @@ export function imageFileName(src: string, mediaType: string, index: number): st
 export function formatSum(n: number): string {
   return n.toLocaleString('en-US', { maximumFractionDigits: 6 });
 }
+
+/** CANVAS-CHAT-TO-CANVAS — only the structured `weave` card from the `author_weave` tool selects the Weave draft card
+ *  (src/graph-v2/author/chat-weave.ts). A malformed payload is no card — the tool's text answer still shows. */
+export function weaveDraftFromOutput(raw: unknown): import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard | null {
+  const checkNames = ['schema', 'lint', 'cap', 'scope', 'dryRun'];
+  const visit = (value: unknown, depth: number): import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard | null => {
+    if (depth > 5) return null;
+    if (typeof value === 'string') { try { return visit(JSON.parse(value), depth + 1); } catch { return null; } }
+    if (!value || typeof value !== 'object') return null;
+    if (Array.isArray(value)) { for (const item of value) { const found = visit(item, depth + 1); if (found) return found; } return null; }
+    const rec = value as Record<string, unknown>;
+    const w = rec.weave as Record<string, unknown> | undefined;
+    if (w && typeof w === 'object' && typeof w.draftId === 'string' && /^[a-f0-9]{20}$/.test(w.draftId) && typeof w.request === 'string'
+      && typeof w.draftYaml === 'string' && typeof w.applicable === 'boolean' && typeof w.nodeCount === 'number'
+      && Array.isArray(w.nodes) && Array.isArray(w.edges) && Array.isArray(w.reasons) && w.reasons.every(r => typeof r === 'string')
+      && w.checks && typeof w.checks === 'object' && checkNames.every(n => typeof (w.checks as Record<string, { pass?: unknown }>)[n]?.pass === 'boolean'))
+      return w as unknown as import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard;
+    for (const item of Object.values(rec)) { const found = visit(item, depth + 1); if (found) return found; }
+    return null;
+  };
+  return visit(raw, 0);
+}
+
+/** The chat tool's own name (a bridged MCP name ends with it). */
+export function isAuthorWeaveTool(name: string): boolean {
+  return name === 'author_weave' || name.endsWith('__author_weave');
+}

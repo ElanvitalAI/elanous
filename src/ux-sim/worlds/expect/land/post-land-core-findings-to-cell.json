@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-FINDINGS-TO-CELL": {
+      "expect": "green",
+      "reason": "A zero-security review with open core findings opens one owner cell. Edge-only review closes as before.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

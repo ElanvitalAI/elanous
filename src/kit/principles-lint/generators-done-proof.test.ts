@@ -139,6 +139,7 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
     const decision = placeCell(
       {
         id: 'PLACE-PROOF-1',
+        dispatchKind: 'ops',   // the doneProof path under test — a kind-less new cell is a code cell (CELL-DOOR-NO-KIND-MEANS-CODE)
         title: 'Place cell with proof',
         owner: 'TC',
         priority: 'P1',
@@ -156,6 +157,7 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
     placeCell(
       {
         id: 'PLACE-PROOF-2',
+        dispatchKind: 'ops',   // the doneProof path under test — a kind-less new cell is a code cell (CELL-DOOR-NO-KIND-MEANS-CODE)
         title: 'Place cell with default proof',
         owner: 'TC',
         priority: 'P1',
@@ -177,6 +179,7 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
       id: 'OPS-ADD-EXPLICIT',
       title: 'Explicit proof add',
       version: V,
+      dispatchKind: 'ops',
       proofUniverse: 'sim',
       proofCommand: 'eln sim run supervisors/PRINCIPLES-DOOR --seeds 1..5',
     }, { fence });
@@ -190,12 +193,17 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
       id: 'OPS-ADD-FALLBACK',
       title: 'Default proof add',
       version: V,
+      dispatchKind: 'ops',
     }, { fence });
     expect(fallback.ok).toBe(true);
     expect(fallback.item?.doneProof).toEqual({
       universe: 'ops-synthetic',
       command: 'eln work who OPS-ADD-FALLBACK',
     });
+
+    // CELL-DOOR-NO-KIND-MEANS-CODE: no dispatchKind = a code cell — refused at add without a contract (the reason comes back to the tool)
+    await expect(dispatchChecklistAdd({ id: 'OPS-ADD-NO-KIND', title: 'Kind-less add', version: V }, { fence })).rejects.toThrow(/core-edge-proof/);
+    expect(listChecklist(V).items.some((i) => i.id === 'OPS-ADD-NO-KIND')).toBe(false);
 
     await expect(dispatchChecklistAdd({
       id: 'OPS-ADD-PARTIAL',

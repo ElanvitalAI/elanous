@@ -419,6 +419,7 @@ scenarios:
   - { id: LAND-STACK-BASE-WAIT, module: src/ux-sim/sim-world/supervisors/land-stack-base-wait.ts }
   # CONFLICT-REWORK-AUTO-DISPATCH (OP 12-09 LAND-30) — a semantic-conflict rework head becomes a fleet land-repair goal through the real cell door
   - { id: CONFLICT-REWORK-AUTO-DISPATCH, module: src/ux-sim/sim-world/supervisors/conflict-rework-auto-dispatch.ts }
+  - { id: LAND-REPAIR-ONE-GOAL-PER-PR, module: src/ux-sim/sim-world/supervisors/land-repair-one-goal-per-pr.ts }
   # CONFLICT-REWORK-CLS-GAPS — a vanished head and a train-pretsc head each reach one owner action
   - { id: GOAL-CONFLICT-REWORK-CLS-GAPS-PROOF, module: src/ux-sim/sim-world/supervisors/goal-conflict-rework-cls-gaps-proof.ts }
   # MACHINE-LEDGER-LIVENESS-ONE-SOURCE — a stop outside the ledger does not block assignment
@@ -473,3 +474,7 @@ scenarios:
   - { id: LANE-CLASSIFIER-JEV-ANSWERS, module: src/ux-sim/sim-world/supervisors/lane-classifier.ts }
   # ELAN-V2-LINT-KERNEL-1 — synthetic contract event through the exported handler; out-of-scope input keeps origin/main
   - { id: ELAN-V2-LINT-KERNEL, module: src/ux-sim/sim-world/supervisors/elan-v2-lint-kernel.ts }
+  # LEASE-PROVIDER-ADAPTER-AZURE (대표 12-10 22:1x): the guardian lease door's vm shape — provider adapter ⊕ --os · one lease = one RG · 잔재 0.
+  - { id: LEASE-PROVIDER-ADAPTER, module: src/ux-sim/sim-world/supervisors/lease-provider-adapter.ts }
+  - { id: LEASE-PROVIDER-ADAPTER-2, module: src/ux-sim/sim-world/supervisors/lease-provider-adapter.ts }
+  - { id: LEASE-PROVIDER-ADAPTER-3, module: src/ux-sim/sim-world/supervisors/lease-provider-adapter.ts }

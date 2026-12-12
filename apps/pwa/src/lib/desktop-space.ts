@@ -76,6 +76,12 @@ export const NEW_CHAT_EVENT = 'elanous:new-chat';
 export const DESKTOP_MODE_QUERY = 'mode';
 export const NEW_CHAT_QUERY = 'new-chat';
 
+export function projectDesktopUrl(url: URL, newChat = false, entry: DesktopSpace | null = null): URL {
+  if (entry) url.searchParams.set(DESKTOP_MODE_QUERY, entry);
+  if (newChat) url.searchParams.set(NEW_CHAT_QUERY, '');
+  return url;
+}
+
 export function desktopModeEntry(value: unknown): DesktopSpace | null {
   return isSpace(value) ? value : null;
 }

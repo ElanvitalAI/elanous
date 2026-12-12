@@ -8,14 +8,13 @@
  * HAND-WORKSPACE (대표 12-02): the layout and the only folder maker live in src/kit/hand-workspace (policy
  * graphs/policies/hand-workspace.yaml · one hand root per host). `ensureDirs` makes them through that kit — a resolver that
  * moves a child's cwd into a folder nobody made was the 12-02 ENOENT (81 GATE-DESK launches · VM hands' first turn).
- * Legacy `<hqRoot>/work/<SEAT>` · `<hqRoot>/tmp/<SEAT>` stay allowed for in-progress trees (migration = its own cell).
  * WORKSPACE-BY-NEED (대표 12-02 13:3x «작업 공간이 반드시 다들 있어야 하는가»): «who» (ELANOUS_TRACK · attribution) and «where»
  * (a work folder) are two things. Only a seat whose seat-roles rule declares `workspace: worktree` (the hands) gets the hand
  * folder, cwd move and TMPDIR here; any other identity — a loop, a coordinator, a GATE-DESK job requester, a CLI query — gets
  * nothing (null: cwd and TMPDIR untouched · no folder made). A folder that cannot be made never fails a launch: the child keeps
  * its own existing cwd or drops to the OS temp folder, and `ensureError` says why.
  */
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { RAIL_EDGE_CHECKOUT } from '../kit/stage-ledger/rail-world-install.js';
@@ -40,7 +39,7 @@ export const SCRATCH_ROOT_ENV = 'ELANOUS_SCRATCH_ROOT';
 
 const hqDirName = DEFAULT_SEAT_STATE_SEGMENTS[0]!;
 const seatNameRe = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-const cwdSeatRe = /^(.*)\/(?:seats|work|tmp)\/([A-Za-z][A-Za-z0-9_-]{0,63})(?:\/|$)/;
+const cwdSeatRe = /^(.*)\/seats\/([A-Za-z][A-Za-z0-9_-]{0,63})(?:\/|$)/;
 /** `<hq>/<handRoot>/<SEAT>/…` — matched first and non-greedy: the hand tree has its own `work`/`tmp` folders below the seat. */
 function handCwdMatch(normalized: string): { hq: string; seat: string } | null {
   let root: string;
@@ -52,7 +51,7 @@ function handCwdMatch(normalized: string): { hq: string; seat: string } | null {
 const forbiddenHomeScratchRe = /^(?:\.?(?:cc|cx|hand|tchcc)\d+[-._]|tmp-|.*[-.][A-Za-z0-9]{6,8}$)/i;
 
 const allowedHqTopLevel = new Set([
-  'seats', 'work', 'worktrees', 'repo.git', 'repo-fresh.git', 'seat-state', 'tmp', 'bin', 'tools', 'receipts', 'evidence',
+  'seats', 'repo.git', 'repo-fresh.git', 'seat-state', 'bin', 'tools', 'receipts', 'evidence',
   ...(() => { try { const r = loadHandWorkspacePolicy().root; return r.startsWith('/') ? [] : [r]; } catch { return []; } })(),
 ]);
 
@@ -80,7 +79,7 @@ export function inferSeatFromCwdOrEnv(
   return null;
 }
 
-/** Derive `<hqRoot>` from a seat/work/tmp cwd when present, otherwise `<homeDir>/<hqDirName>`. */
+/** Derive `<hqRoot>` from a seat cwd when present, otherwise `<homeDir>/<hqDirName>`. */
 export function inferHqRoot(cwd?: string, homeDir = homedir()): string {
   if (cwd) {
     const normalized = cwd.replace(/\\/g, '/');
@@ -150,17 +149,11 @@ export function isForbiddenRootScratchPath(targetPath: string, hqRoot: string, h
   return false;
 }
 
-/** True only when `targetPath` stays strictly inside the seat's hand folder `<handRoot>/<SEAT>`, `<hqRoot>/seats/<SEAT>`,
- *  or the legacy `<hqRoot>/work/<SEAT>` · `<hqRoot>/tmp/<SEAT>` (in-progress trees before the hand root). */
+/** True when the target is inside the hand workspace or seat configuration directory. */
 export function isAllowedHandWorkspacePath(targetPath: string, seat: string, hqRoot: string): boolean {
   const s = normalizeSeatId(seat);
-  if (!s) return false;
-  return (
-    isWithin(targetPath, handWorkspacePaths(s, { hqRoot }).seatDir)
-    || isWithin(targetPath, join(hqRoot, 'work', s))
-    || isWithin(targetPath, join(hqRoot, 'tmp', s))
-    || isWithin(targetPath, join(hqRoot, 'seats', s))
-  );
+  return !!s && (isWithin(targetPath, handWorkspacePaths(s, { hqRoot }).seatDir)
+    || isWithin(targetPath, join(hqRoot, 'seats', s)));
 }
 
 export interface ResolveHandWorkRootsOpts {
@@ -227,12 +220,10 @@ export function resolveHandWorkRoots(opts: ResolveHandWorkRootsOpts): HandWorkRo
   const defaultWork = paths.workDir;
   const defaultScratch = paths.tmpDir;
 
-  // An inherited env root is kept only when it already exists or sits inside this seat's hand folder: a parent's stale
-  // legacy root that is gone must not become a child cwd nobody makes (12-02 ENOENT).
+  // Inherited roots may select a subdirectory of this seat's current workspace.
   const keep = (v: string | undefined): string | null => {
     const t = v?.trim();
-    if (!t || isForbiddenRootScratchPath(t, hqRoot, homeDir)) return null;
-    return isWithin(t, paths.seatDir) || existsSync(t) ? t : null;
+    return t && isWithin(t, paths.seatDir) ? t : null;
   };
   const workRoot = keep(env[WORK_ROOT_ENV]) ?? defaultWork;
   const scratchRoot = keep(env[SCRATCH_ROOT_ENV]) ?? defaultScratch;

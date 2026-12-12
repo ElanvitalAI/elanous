@@ -11,9 +11,10 @@ describe('owner contract from pipeline-check.yaml', () => {
     const c = ownerContract(policy, { at, measures: { conductor_queue: 7, idle_hosts: 4 } }, 'dsp', nowMs)!;
     const supply = policy.stages.find(s => s.stage === 'supply')!;
     expect(c.rows.map(r => r.kpi.name)).toEqual(supply.checks.map(x => `contract:supply.${x.measure}`));
-    expect(c.rows.map(r => r.breached)).toEqual([false, true]);
-    expect(c.breaches).toHaveLength(1);
-    expect(c.breaches[0]).toStartWith('contract-breach: 계약 위반 — supply 단계 idle_hosts 4');
+    // PIPELINE-SUPPLY-REFILL-15: queue 7 is under the 대표 floor 15 — both lines broken
+    expect(c.rows.map(r => r.breached)).toEqual([true, true]);
+    expect(c.breaches).toHaveLength(2);
+    expect(c.breaches.some(b => b.startsWith('contract-breach: 계약 위반 — supply 단계 idle_hosts 4'))).toBe(true);
   });
   test('a stale or absent reading is unobservable, never a breach', () => {
     const stale = ownerContract(policy, { at, measures: { conductor_queue: 0, idle_hosts: 9 } }, 'DSP', Date.parse(at) + (policy.kpiLine.staleMin + 1) * 60_000)!;

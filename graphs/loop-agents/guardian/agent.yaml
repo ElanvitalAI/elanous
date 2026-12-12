@@ -461,6 +461,7 @@ supervises:
   - { graph: guardian-spot-status, kpis: [host_load_per_cpu] }     # 임대관(lease) · 스팟 상시 의무 — 30분 상황(스팟 수 · $/h · 월말 페이스 · 시간당 착지)
   - { graph: resource-ledger-compact, kpis: [host_load_per_cpu] }   # 임대관(lease) · RESOURCE-LEDGER-COMPACT — 닫힌 지 오래된 할당 행 → 보관 조각 (원장 전체 읽기 락 대기 해소)
   - { graph: vm-roster, kpis: [host_load_per_cpu] }               # 임대관(lease) · CLOUD-VM-ROSTER — 임대 없는/만료/유휴 클라우드 VM 정지 ⊕ «클라우드 오늘 $N»
+  - { graph: guardian-vm-lease, kpis: [host_load_per_cpu] }       # 임대관(lease) · LEASE-PROVIDER-ADAPTER-AZURE — vm 임대 문(공급자 어댑터 ⊕ --os) · 퇴거 재시도 · 만료 자동 해제 · RG 삭제 → 잔재 0
   # ── TRIGGER-SELF-EVAL 실례 (대표 12-01 11:0x) — 조건 발화 → 수호자 그래프 즉시 (each graph names loop:guardian@1 back) ──
   - { graph: cond-land-slot-pressure, kpis: [land_slot_wait_p50] }   # 단계 슬롯 · 대기 ÷ 슬롯 > 3 지속 → 즉시 재평가 ⊕ 사건
   - { graph: cond-host-baseline-drift, kpis: [unnormalized_cases] }  # 기준선관 · 어긋남 → 즉시 수렴 (STATE-CONVERGE #41228)

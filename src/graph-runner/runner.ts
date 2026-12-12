@@ -879,7 +879,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   if (options.releaseGateExecutor && (!options.resumeRunId || !options.fromNodeId)) throw new Error('gate executor override requires a release resume boundary');
   if (options.releaseGatePodPool !== undefined && (!options.resumeRunId || !options.fromNodeId)) throw new Error('gate pod pool override requires a release resume boundary');
   if (options.releaseGateShardReroute && (!options.resumeRunId || options.fromNodeId !== 'gate')) throw new Error('shard reroute requires release resume --from gate');
-  const root = options.deps?.root ?? getTestStateRoot() ?? effectiveInstanceRoot();
+  const root = options.workdir?.stateRoot ?? options.deps?.root ?? getTestStateRoot() ?? effectiveInstanceRoot();
   const matchingRuns = options.resumeRunId && !options.resumeGraphId
     ? listGraphRuns(root).runs.filter((run) => run.runId === options.resumeRunId && run.graphPath === resolve(path)) : [];
   if (matchingRuns.length > 1) throw new Error(`ambiguous run id: ${options.resumeRunId}`);
@@ -3576,9 +3576,11 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         });
         const gateProgressPath = isReleaseLoop && current === 'gate' ? `${contextPath}.gate-progress.jsonl` : undefined;
         const gateCorrelationScope = isReleaseLoop && (current === 'gate' || current === 'residual-run');
-        const childOpts = commandRoot ? { ...opts, cwd: commandRoot } : { ...opts };
+        const workdirBody = options.workdir?.body;
+        const cwd = commandRoot ?? workdirBody?.worktree ?? workdirBody?.scratchDir;
+        const childOpts = cwd ? { ...opts, cwd } : { ...opts };
         if (gateProgressPath) {
-          childOpts.env = { ...process.env, ...childOpts.env, ELANOUS_GATE_PROGRESS_FILE: gateProgressPath };
+          childOpts.env = { ...(!options.workdir ? process.env : {}), ...childOpts.env, ELANOUS_GATE_PROGRESS_FILE: gateProgressPath } as NodeJS.ProcessEnv;
         }
         let readingProgress = gateProgressPath !== undefined;
         let progressOffset = 0;
@@ -3676,8 +3678,8 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         });
         try {
           if (gateCorrelationScope) {
-            const gateEnv: NodeJS.ProcessEnv = { ...process.env, ...childOpts.env, ELANOUS_RUN_ID: runId,
-              ELANOUS_GRAPH_RUN_ID: runId, ELANOUS_GATE_INVOCATION: gateInvocation };
+            const gateEnv = { ...(!options.workdir ? process.env : {}), ...childOpts.env, ELANOUS_RUN_ID: runId,
+              ELANOUS_GRAPH_RUN_ID: runId, ELANOUS_GATE_INVOCATION: gateInvocation } as NodeJS.ProcessEnv;
             if (executionId) gateEnv.ELANOUS_BATCH_ID = executionId;
             else delete gateEnv.ELANOUS_BATCH_ID;
             childOpts.env = gateEnv;
@@ -3704,7 +3706,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         }
       };
       if (owner) debug.log('plugin.credentials', 'injected', { plugin: owner.name, fields: credentialFields, count: credentialFields.length });
-      const env = { ...process.env };
+      const env = { ...(options.workdir?.env ?? process.env) };
       for (const key of declaredEnv) delete env[key];
       Object.assign(env, credentials);
       Object.assign(env, commandSecrets);
@@ -3712,7 +3714,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       // state stamp so a cmd: child resolves its default config in the same universe.
       // The ignored config-dir environment variable must not appear to propagate the flag.
       delete env.ELANOUS_CONFIG_DIR;
-      if (options.pinChildUniverse) {
+      if (options.workdir || options.pinChildUniverse) {
         // The run's own ledger root is the parent universe — the child writes where the run is recorded.
         env.ELANOUS_STATE_DIR = root;
         debug.log('graph-runner', 'child-universe-pinned', { graphId, runId, node: current, configDir: getElanousConfigDirOverride() ?? null, stateDir: env.ELANOUS_STATE_DIR, why: 'pinChildUniverse' });
@@ -3729,7 +3731,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
       }
       env.ELANOUS_GRAPH_DRY_RUN = state.dryRun ? '1' : '0';
       env.ELANOUS_GRAPH_DIR = dirname(resolve(path));
-      env.ELANOUS_RUNTIME_ROOT = resolve(import.meta.dir, '../..');
+      env.ELANOUS_RUNTIME_ROOT = options.workdir?.eln.runtimeRoot ?? resolve(import.meta.dir, '../..');
       // GH-BUDGET-PER-ACTOR: a cmd child is this graph run's GitHub actor (innermost launcher wins) — the gh governor bills it
       // by run and gives the land / release graphs their reserved lane (graphs/policies/gh-governor.yaml lanes).
       env[GH_ACTOR_ENV] = graphRunActor(graphId, runId);
@@ -3871,6 +3873,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
                 ...(options.preconditionDeadlineAtMs === undefined ? {} : { preconditionDeadlineAtMs: options.preconditionDeadlineAtMs }),
                 ...(recordEntry ? { unitContext: { parentRunId: runId, ancestors: [], remainingSteps: node.budget?.innerSteps ?? 100, entryNodeId: selectedEntry } } : {}), // 출처: 별도 자식 런 진입점 지정(ancestors 비움)
                 pinChildUniverse: options.pinChildUniverse,
+                ...(options.workdir ? { workdir: options.workdir } : {}),
                 inheritedCap: nodeEffectiveCap(graph, runCap, mapNodeId),
                 loopBudgetScopes,
                 deps: options.deps,
@@ -4062,6 +4065,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
           ...(options.verifiedAppSlug ? { verifiedAppSlug: options.verifiedAppSlug } : {}),
           ...(options.preconditionDeadlineAtMs === undefined ? {} : { preconditionDeadlineAtMs: options.preconditionDeadlineAtMs }),
           pinChildUniverse: options.pinChildUniverse,
+          ...(options.workdir ? { workdir: options.workdir } : {}),
           inheritedCap: nodeEffectiveCap(graph, runCap, current),
           unitContext: { parentRunId: runId, ancestors: isSeparateChildRunFanOutNode(node) ? [] : [...(options.unitContext?.ancestors ?? []), graphId],
             remainingSteps: allowance.granted,
@@ -4417,8 +4421,13 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     // A dry run never executes the switch recipe; preview its pinned policy choice instead.
     const dryRunCutover = state.dryRun && graphId === 'release-loop' && current === 'gate-cutover-switch'
       ? releaseGateCutoverPath(state.input) : undefined;
+    // CANVAS-CHAT-AUTHOR: a dry run never parks for a person. A declared two-option HITL whose edge maps only its
+    // option exits (no `ok`) previews the default — the «no» a timed-out approval takes — instead of dead-ending.
+    const dryRunHitlDefault = state.dryRun && dryRunCutover === undefined && reported === undefined && node.kind === 'hitl'
+      && node.hitl?.options.length === 2 && !graph.edges.some(edge => edge.from === current && (edge.to !== undefined || Object.hasOwn(edge.map ?? {}, 'ok')))
+      ? node.hitl.options.find(option => option.default === true)?.exit : undefined;
     const namedOutcome: string | undefined = typeof dryRunCutover === 'string' ? dryRunCutover
-      : typeof reported === 'string' ? reported : undefined;
+      : typeof reported === 'string' ? reported : dryRunHitlDefault;
     const publicOutcome = namedOutcome === undefined ? undefined : redactCredentials(namedOutcome);
     const outcomeIsSecret = namedOutcome !== undefined && publicOutcome !== namedOutcome;
     if (!options.quiet) console.error(`[graph] ${current} ${ok ? 'ok' : 'fail'} (${seconds.toFixed(2)}s)`);
@@ -4801,6 +4810,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
             ...(options.preconditionDeadlineAtMs === undefined ? {} : { preconditionDeadlineAtMs: options.preconditionDeadlineAtMs }),
             ...(baseEventBus === undefined ? {} : { eventBus: baseEventBus }),
             dryRun: state.dryRun, quiet: true, signal: options.signal, pinChildUniverse: options.pinChildUniverse,
+                  ...(options.workdir ? { workdir: options.workdir } : {}),
             releaseCommandSource: options.releaseCommandSource,
             branchCutTip: lastJsonObject(findReleaseCutNode(state.nodes)?.output)?.commit as string | undefined,
             branchGraphSnapshot: state.graphSnapshot,

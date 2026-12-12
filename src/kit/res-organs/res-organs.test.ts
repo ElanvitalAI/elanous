@@ -1,3 +1,4 @@
+import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
 // GUARDIAN-FULL-ELAN — the resource organs one by one (kit/res-organs). Every expectation is an independent literal (OP rule 11):
 // reason words, statuses, counts and caps are typed out here, never read back from the policy or the product's tables.
 // The 12-03 shapes are anonymized (host-a = the flapping ready-pool host · host-b = the stale draining lease · host-gone = the
@@ -67,17 +68,24 @@ describe('vm-host rows — flapping · start-failed · absent · held', () => {
   test('a deleted VM still in the catalog → absent → the overlay takes it out of the catalog · listed again → returned → back', () => {
     mkdirSync(root, { recursive: true });
     writeFileSync(join(root, 'host-catalog.json'), JSON.stringify([{ host: 'host-gone', kind: 'cloud', ramGiB: 64, cpu: 8, ratePerHourUsd: 0.7, source: 'discovered' }]));
+    const ledgerPath = join(root, 'world.jsonl');
+    recordWorldEvents([{
+      event: 'world-actor', at: at(0), by: 'sim-guardian',
+      actor: { id: 'vm:host-gone', kind: 'vm', mode: 'owner', registered: true, host: 'host-gone',
+        meta: { roles: ['burst'], health: 'healthy' } },
+    }], ledgerPath);
+    const world = { ledgerPath, policyFile: join(root, 'facts.json') };
     const cloud = cloudStatesFrom(parseCloudMap('# host\tprovider\tname\tlocation\nhost-gone\tgcp\tvm-gone\tzone-1\nhost-a\taws\tvm-a\tregion-1\n'),
       { gcp: new Map([['vm-other', 'RUNNING']]), 'aws@region-1': null }, ['host-gone', 'host-a']);
     expect([...cloud.entries()]).toEqual([['host-gone', 'absent']]);   // aws did not answer → host-a unknown, never «absent»
     const rows = vmHostRows({ catalog: cloudCat([['host-gone', 0.7]]), leases: [], holds: new Map(), absent: [], cloud, nowMs: T0, policy: POLICY });
     expect(rows[0]!.status).toBe('absent');
     setAbsent(root, 'host-gone', 'cloud list', at(0));
-    expect(loadCatalog(root).find(h => h.host === 'host-gone')?.leasable).toBe(false);
+    expect(loadCatalog(root, world).find(h => h.host === 'host-gone')?.leasable).toBe(false);
     const back = vmHostRows({ catalog: cloudCat([['host-gone', 0.7]]), leases: [], holds: new Map(), absent: readAbsent(root), cloud: new Map([['host-gone', 'stopped' as const]]), nowMs: T0, policy: POLICY });
     expect(back[0]!.status).toBe('returned');
     expect(clearAbsent(root, 'host-gone')).toBe(true);
-    expect(loadCatalog(root).find(h => h.host === 'host-gone')?.leasable).toBe(undefined);
+    expect(loadCatalog(root, world).find(h => h.host === 'host-gone')?.leasable).toBe(undefined);
     expect(withAbsentOverlay(cloudCat([['x', 1]]), [{ host: 'x', since: at(0), why: 'w' }])[0]!.leasable).toBe(false);
   });
 });

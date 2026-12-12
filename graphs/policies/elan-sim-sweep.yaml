@@ -1,0 +1,77 @@
+# ELAN-SIM-FED-SWEEP (대표 12-12 16:0x «엘란 시뮬 통해서 적극 연방 전체 문제를 잘 캐치하고 · 엘란 시뮬도 더 고도화» ·
+# 16:1x «위브도 사용 · TUI 수준(els)으로도») — 정본 내부 문서 `ELAN-SIM` §12.
+# The one reader: src/ux-sim/elan-sim/sweep/policy.ts. A broken or missing file is a loud error (absent ≠ default) — the
+# sweep never judges on guessed numbers. The scene runner's own numbers stay in elan-sim.yaml (one file per concern).
+#
+# S: the 12-12 federation audit (seat-state/OP/elan-health-audit-1212) found TC 꼴 4 · 멈춤 5 · 저하 11 by hand, a day late.
+# C: the elan sim ran only at the PR gate; nothing replayed the shipped scenes against the installed code, nobody compared each
+#    Elan's real ticks with what it should do, and the screens (els panes) said «⚠ 멈춤 의심» to no one.
+# Q: what does an hourly patrol need to find those shapes first, without paging a person?
+# A: four layers (scenes · live · tui · replay) → one ledger row per (elan · shape) → a new shape becomes one board cell (owner
+#    from liaison-map) · a repeat folds into its row · one folded mail to COS. Numbers below.
+schema: 1
+
+window_h: 24                     # the live and TUI layers read this much history
+
+# ── ① scenes: every registered scene on the installed policy + code (same engine as the policy-change gate) ─────────
+scenes:
+  max_files: 200                 # a pack larger than this is refused (the patrol is a patrol, not a soak)
+
+# ── ② live: each Elan's real ticks (its own ledger) against the expected shape (the 12-12 audit's yardsticks as code) ─
+live:
+  read_tail_mb: 8                # read at most the last N MB of one ledger file (prescriptions.jsonl grows 5 MB/day)
+  action_kinds: [act, sign, reap, world, escalate, hand-assign, hand-reap, hand-wake]   # cases.jsonl kinds that count as an action
+  tick_kind: tick
+  tick_breach_pattern: '위반'                 # a tick row whose why carries this is a KPI-breach tick
+  tick_acts_pattern: '행동 (\d+)/(\d+)'      # «행동 done/planned» on the tick row
+  tick_no_action:   { min_ticks: 12 }        # ≥ N ticks in the window and 0 action rows → «틱은 도는데 행동 0»
+  breach_no_action: { min_ticks: 12, min_ratio_pct: 40 }   # breach ticks with 0 done ≥ N and ≥ ratio of breach ticks
+  orphan_address:   { min_rows: 20 }         # prescriptions whose actor has no reading body (not in liaison-map · answerable false)
+  pingpong:         { min_each_way: 50 }     # A→B and B→A rows (mail intake · voice) each ≥ N in the window — two-cycle echo
+  self_loop:        { min_rows: 20 }         # rows from an address to itself
+  zombie:           { min_ticks: 1 }         # RETIRED.yaml beside it and still ≥ N ticks in the window
+  stalled:          { days: 3 }              # last tick older than this (not retired) → «N일 틱 없음»
+  ledger_bloat:     { size_mb: 40, growth_mb_per_day: 5 }   # one file ≥ size_mb, or growth since the previous sweep ≥ per day
+
+# ── ③ tui: the seat / Elan panes as a person sees them (els ls --json ⊕ els pane read · READ ONLY — no key, no restart) ─
+tui:
+  read_timeout_ms: 20000
+  max_panes: 60
+  unchanged_min: 45              # the same screen (hash) for this long while els says WORKING → «같은 화면 N분 무변화»
+  stuck_badges: [BLOCKED, STALLED, WAITING_APPROVAL]
+  # screen text patterns (one line matches · regex · case-sensitive) → shape
+  patterns:
+    stall-suspect:   ['⚠ 멈춤 의심', 'a person is needed']
+    screen-error:    ['^\s*(✗|❌) .*(error|오류|실패)', 'Unhandled', 'ENOSPC']
+    approval-prompt: ['Do you want to (proceed|allow)', '\(y/n\)', '약관에 동의', 'Allow this (command|tool)']
+    restart-needed:  ['재기동 필요']
+  unsent_input: '^(?:│ › |❯ )(?![▏█]?Enter )(\S.{2,}?)\s*│?$'   # text in an input box that was never sent (eln box «│ › …» · hand prompt «❯ …» — a list cursor «›» at column 0 is not a box)
+  screen_says_ok: ['healthy', '✓ .*틱']             # «화면은 정상» markers — with a live «행동 0» finding = mismatch
+
+# ── ④ replay: re-run recent real judgements on the replay brain (ELAN-SIM-BRAIN-REPLAY) — skipped (named) until it lands;
+#    its numbers arrive with the flip detector, not before (no unread policy field).
+
+# ── severity → what happens. No layer pages a person (대표 자생 해결 · 카드 남발 금지). ─────────────────────────────
+severity:
+  high:   [scene-fail, orphan-address, pingpong, zombie, tui-stall-suspect, breach-no-action, replay-flip]
+  medium: [tick-no-action, self-loop, stalled, ledger-bloat, tui-approval-prompt, tui-unsent-input, tui-unchanged, tui-mismatch, tui-screen-error, scene-error]
+  low:    [tui-restart-needed]
+
+# ── records · cells · the one folded mail ───────────────────────────────────────────────────────────────────────
+ledger:
+  dir: elan-sim/sweep            # under the state root: findings.jsonl (one row per sweep per key) · state.json (sizes · screens)
+cells:
+  enabled: true
+  min_severity: medium           # a new shape at or above this becomes a cell
+  repeat_before_cell: 2          # seen in this many sweeps first (one flap is not a cell)
+  per_sweep_max: 3               # board cells a single sweep may add
+  per_day_max: 12
+  priority: P1
+  prefix: ELAN-SWEEP-
+  owner_fallback: OP             # an Elan with no liaison-map owner
+mail:
+  to: COS                        # the one door (OP 수신 = COS 한 문)
+  from: OP                       # the patrol is an OP organ
+  kind: info
+  only_when_new: true            # no new shape, no cell → no mail (a quiet hour is quiet)
+  lines_max: 12

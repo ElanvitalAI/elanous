@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MISSION-WORKER-VERSION-PIN": {
+      "expect": "green",
+      "reason": "Codex and agy execute the startup installation after current changes, while Claude retains the launcher behavior.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

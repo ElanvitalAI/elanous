@@ -55,7 +55,7 @@ export const DEFAULT_LISTS: AnalystLists = {
   coordinators: ['OP', 'TC', 'JUD', 'UX', 'MK'],   // KPI-OWNERS (OP 11-29): RES·REL have no reader (loop agents now)
   machineSenders: ['ORCHESTRATOR', 'LAND-GRAPH'],
   agentSenders: ['ORCHESTRATOR', 'LAND-GRAPH', 'LAND-STEWARD', 'JUDGE-BUTLER', 'GUARDIAN', 'SIGNAL-DIGEST', 'GRAPH-TRIGGER', 'POSTOFFICE', 'TC-ADV', 'FED-ANALYST'],
-  notDormant: ['CLAUDE-OP', 'OP', 'CEO'],
+  notDormant: ['OP'],   // MAIL-READER-REGISTRY-ONE: CLAUDE-OP · CEO have no reader (graphs/policies/mail-readers.yaml) — never exempt
   handPrefixes: ['TC-H', 'MVP', 'HAND', 'MOB'],
 };
 
@@ -122,8 +122,10 @@ export function topology(mailsIn: readonly MailRow[], n: AnalystNumbers, l: Anal
   const badEdges = [...req].filter(([, e]) => e.requests >= n.edge_min_requests && (e.answered / e.requests) * 100 < n.edge_answer_min_pct)
     .map(([edge, e]) => ({ edge, ...e })).sort((a, b) => b.requests - a.requests);
   // dormant = the mail-route dormant table ⊕ (when the pane list is known) an address with no pane — minus loop agents/advisors
-  const dormantSet = (to: string) => !l.notDormant.includes(to) && !l.agentSenders.includes(to)
-    && (live.dormantTable.includes(to) || (live.panes !== null && !live.panes.has(to)));
+  // MAIL-READER-REGISTRY-ONE: the dormant table (⊕ the reader registry, live.ts) wins over not_dormant / agent_senders — a loop's
+  // own address that no body reads (LAND-GRAPH · ORCHESTRATOR) is a blackhole, not an exemption.
+  const dormantSet = (to: string) => live.dormantTable.includes(to)
+    || (!l.notDormant.includes(to) && !l.agentSenders.includes(to) && live.panes !== null && !live.panes.has(to));
   const dm = new Map<string, number>();
   for (const m of mails) if (dormantSet(m.to)) dm.set(m.to, (dm.get(m.to) ?? 0) + 1);
   const dormantEdges = [...dm].map(([to, c]) => ({ to, mails: c })).sort((a, b) => b.mails - a.mails || a.to.localeCompare(b.to));

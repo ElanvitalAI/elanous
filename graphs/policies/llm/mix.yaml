@@ -155,10 +155,16 @@ hq_relay:
   # sum was the supply ceiling — +10 spots (≤ 2 capsules each) want ~24 at once, and every turn past 11 fell to GLM. agy 6 → 20 (well under
   # the 52 measured without a 429) · codex 3 · claude 2 kept. Spot share of agy 20 = implement 14 : review 6 (review joins once
   # REVIEW-ON-SPOT-VIA-RELAY lands · until then implement may take all 20) — one FIFO pool, the ratio is the planning line, not a fence.
-  order: [agy, codex, claude, grok]
+  # HQ-RELAY-CODEX-FIRST-WHILE-AGY-CAPPED (OP 12-12 16:1x · 대표 15:3x «파이프라인별 압력 관리»): agy Gemini ⊕ Claude/GPT groups are both
+  # 100 % weekly (reset 12-13 12:46/12:54 KST) → every hq:agy turn is refused «payer-at-cap» (1563 in 24 h) and the spot capsule
+  # falls to the GLM fallback — 8 of 27 harvested batches 15:00–16:00 yielded 0 PRs, all on spots. The pin takes order[0] without
+  # the pace factor (relayBrainFor), so the roomiest payer goes first by hand: codex (team 1 % · pace 0.2 · reset credits expire
+  # 12-13 07:24 KST) 3 → 9 = 3 per account. Revert: agy windows reset → order [agy, codex, claude, grok] · codex 3. Structural fix =
+  # the pin skips a factor-0 payer (cell HQ-RELAY-PIN-PACE-AWARE).
+  order: [codex, agy, claude, grok]
   backends:
     agy:    { route: relay.agy, payer: agy, max_sessions: 20 }             # agy acp (v1 ⊕ v1→v2 shim) · Ultra · first
-    codex:  { route: terra, payer: openai-codex, max_sessions: 3 }         # HQ codex subscription · 3-account HQ rotation → 3
+    codex:  { route: terra, payer: openai-codex, max_sessions: 9 }         # HQ codex subscription · 3-account HQ rotation · 3 per account while agy is capped
     claude: { route: claude-acp, payer: claude, max_sessions: 2 }          # claude-agent-acp (ACP v2) · spared (account windows)
     grok:   { route: grok, payer: grok, max_sessions: 1 }                  # native grok subscription (subscription-only)
   queue_wait_sec: 60

@@ -20,7 +20,7 @@ class Guard:
     def note(self, value): pass
     def finish(self): pass
 p.load_host_admission = lambda: (['fixture'], [], [])
-p.select_launcher_host = lambda args: setattr(args, 'host', 'fixture')
+p.select_launcher_host = lambda args, *rest: setattr(args, 'host', 'fixture')
 p.check_identity = lambda *args: None
 p.completed_head_receipt = lambda *args: None
 p.sweep_dead_inflight = lambda *args: None
@@ -47,7 +47,18 @@ else:
     raise AssertionError('pregate did not reach review_work_item')
 `;
 
-export interface PregateCallerFixtureResult { readonly clean: { readonly status: number | null; readonly stdout: string; readonly stderr: string }; readonly dirty: { readonly status: number | null; readonly stdout: string; readonly stderr: string }; readonly caller: string; readonly callerReal: string }
+export interface PregateRun { readonly status: number | null; readonly stdout: string; readonly stderr: string }
+
+export interface PregateCallerFixtureResult { readonly clean: PregateRun; readonly dirty: PregateRun; readonly caller: string; readonly callerReal: string }
+
+/** Run the real pregate.main() from `cwd` for PR 1 whose head branch is `pr`; host/network/receipt edges are stubbed. */
+export function runPregateMainFrom(cwd: string, inflightDir: string): PregateRun {
+  const result = spawnSync('python3', ['-B', '-c', harness, pregate], {
+    cwd, encoding: 'utf8', timeout: 20_000,
+    env: { ...process.env, RES_INFLIGHT_DIR: inflightDir },
+  });
+  return { status: result.status, stdout: result.stdout ?? '', stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}` };
+}
 
 export function runLivePregateCallerFixtures(): PregateCallerFixtureResult {
   const root = mkdtempSync(join(tmpdir(), 'pregate-caller-live-'));
@@ -62,13 +73,7 @@ export function runLivePregateCallerFixtures(): PregateCallerFixtureResult {
     git('-C', caller, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'initial');
     git('-C', caller, 'worktree', 'add', '--force', '-q', sibling, 'pr');
     writeFileSync(join(sibling, 'unfinished'), 'dirty sibling');
-    const run = () => {
-      const result = spawnSync('python3', ['-B', '-c', harness, pregate], {
-        cwd: caller, encoding: 'utf8', timeout: 20_000,
-        env: { ...process.env, RES_INFLIGHT_DIR: join(root, 'inflight') },
-      });
-      return { status: result.status, stdout: result.stdout ?? '', stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}` };
-    };
+    const run = () => runPregateMainFrom(caller, join(root, 'inflight'));
     const clean = run();
     writeFileSync(join(caller, 'unfinished'), 'dirty caller');
     const dirty = run();

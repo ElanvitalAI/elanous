@@ -646,11 +646,14 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
           u.since = Date.now();
           const before = new Set(runBodyDirs(workdir?.runDir));
           const r = await fleet.spawn({ target: rung, goal: composeGoal(u.unit), owner: id, parent: `elan:${id}`,
+            ...(rung === 'ta' ? { cellId: u.unit } : {}),
             // ELAN-ORGAN-REPO-PARAM (12-03 land-repair-task on gcp3: 8 child-harness spawns refused «a child harness needs
             // params.repo» → budget suicide): the world's repo location is the organ's repo (the driver's own key).
             // ELAN-WORKDIR-CONTRACT: the run contract rides along — the organ's body derives its own dirs from it, never from PATH/HOME
             params: { env, leases: leases.map(l => ({ name: l.name, leaseId: l.leaseId })), locations: world.locations, weight, elan: id, deliverable: spec.organs.deliverable,
-              ...(world.locations.repo ? { repo: world.locations.repo } : {}), ...(workdir ? { workdir } : {}) } });
+              ...(world.locations.repo ? { repo: world.locations.repo } : {}), ...(workdir ? { workdir } : {}),
+              ...(rung === 'hand' && world.locations.handWorkspace ? { ws: world.locations.handWorkspace } : {}),
+              ...(rung === 'ta' && world.locations.taGraph ? { graph: world.locations.taGraph } : {}) } });
           steps += 1; acted = true;
           // the body dirs this spawn made are this unit's: spawns run one after another (awaited) and a running sibling writes inside
           // its own dir, never a new one

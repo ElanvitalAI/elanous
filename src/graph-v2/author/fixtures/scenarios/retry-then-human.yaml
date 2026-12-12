@@ -1,0 +1,16 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: retry-then-human, version: 1.0.0, layer: flow, purpose: Retry a failing step and ask a person when retries run out }
+policy: { hitl: [approve] }
+allow: { capabilities: [extract, notify] }
+entry: fetch
+nodes:
+  - { id: fetch, type: extract, requires: extract.item@1, max_visits: 3, with: { url: "$input.url" } }
+  - id: approve
+    type: hitl
+    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
+  - { id: notify, type: notify, requires: notify.channel@1, with: { text: "$fetch.result.text", kind: notify } }
+edges:
+  - { from: fetch, on: outcome, map: { ok: notify, fail: approve } }
+  - { from: approve, on: outcome, map: { approved: fetch, rejected: done } }
+  - { from: notify, to: done }
+terminal: [done, failed]

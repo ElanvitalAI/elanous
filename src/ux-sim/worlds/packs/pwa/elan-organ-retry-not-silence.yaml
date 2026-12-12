@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: ELAN-ORGAN-RETRY-NOT-SILENCE
+    module: src/ux-sim/sim-world/pwa/elan-organ-retry-not-silence.ts

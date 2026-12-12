@@ -16,6 +16,7 @@ import { raise as raiseIncident, resolve as resolveIncident, type IncidentIo } f
 import { cosDoorVerdict, readCosDoorPolicy, type CosDoorPolicy, type CosDoorVerdict } from '../mail-door/cos-door.js';
 import { classifyStewardMail, readStewardMailPolicy, type StewardMailPolicy } from '../mail-route/steward-mail.js';
 import { appendOnce, HAND_CEO, HAND_CEO_COPY_TO, type FederationLadder } from '../../msg/hand-raise-ladder.js';
+import { copyAddressFor } from '../mail-door/readers.js';
 import type { MsgStore } from '../../msg/msg-store.js';
 import type { HandStuckPolicy } from './index.js';
 
@@ -380,7 +381,7 @@ export function evaluateStuckDecisionAndEscalation(opts: {
     // (B) Separate >= 30m unanswered escalation up one ladder rung
     if (escalateUnansweredMin !== undefined && group.maxWaitMin >= escalateUnansweredMin) {
       const nextOwner = opts.ladder.parentOf(group.owner);
-      const target = nextOwner === HAND_CEO ? HAND_CEO_COPY_TO : nextOwner;
+      const target = nextOwner === HAND_CEO ? copyAddressFor(HAND_CEO_COPY_TO, group.owner) : nextOwner;   // MAIL-READER-REGISTRY-ONE
       const escKey = `stuck-escalate:${group.owner}:${target}:${group.hands.join(',')}`;
       const body = `[✋ 30분 무응답 승격] 대기 주인 ${group.owner} 무응답 ${group.maxWaitMin}m (≥${escalateUnansweredMin}m) · 막힌 손 ${group.count} (${group.hands.join(', ')}) → 상위 ${nextOwner} 승격. 사유: ${group.sampleReason}`;
       escalations.push(postImportantCard('unanswered-escalation', escKey, target, group, body, [`hand-escalated-from:${group.owner}`, `escalated-to:${nextOwner}`]));

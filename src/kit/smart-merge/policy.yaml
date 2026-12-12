@@ -86,6 +86,9 @@ repair_lane:
   # red / failed on one PR·head, counted across engine hashes (a policy edit re-opened every stale rework row) → needs-rebuild: the
   # lane and the land graph stop on that head · one PR comment (rebuild on a new branch or close · fleet XS8) · a new head resets.
   needs_rebuild_after: 3
+  rebuild:
+    base: main
+    seat: OP
   rework_owner_fallback: DSP   # a semantic conflict with no writer seat → DSP re-assigns it
   # generated files: main's copy wins on conflict (the generators below re-derive them from the merged sources)
   take_main:

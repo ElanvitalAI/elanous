@@ -237,7 +237,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
         try {
           const body = await loadBody(id, { stateRoot, card: c });
           // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
-          // A refused agent.yaml → the v2 card ⊕ one deduped L0 card (supervisorTick — the same entry the sims drive).
+          // A refused agent.yaml posts one deduped L0 card. DSP stops before running its body or inbox pass.
           // JUDGE-SCALE-OUT-WIRE (D6): the body's loop-scale-out.dispatch node runs the live dispatcher (after observe ok AND error)
           const nodeRunners = {
           'dsp.supply-watermark': async () => {
@@ -268,6 +268,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           };
           const { cardsRoot: cr } = await import('./card.js');
           const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners);
+          if (id === 'dsp' && def.refused) return r;
           // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
           // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤ max (12) bundled replies per tick → seen (= ack) → decision / commitment on the
           // L0's bus → each open ✋ to it gets ONE outcome → the backlog past the 6 h window is folded (undo line) → bus cursor ack

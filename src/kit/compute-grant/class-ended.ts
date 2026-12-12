@@ -43,7 +43,14 @@ export function classEndedNotice(locale: ClassLocale, ended: ClassEnded, from: s
 
 /** Accept-Language → the notice language (Korean when it leads, English otherwise). */
 export function classLocale(acceptLanguage: string | null | undefined): ClassLocale {
-  return /^\s*ko\b/i.test(acceptLanguage ?? '') ? 'ko' : 'en';
+  return /^\s*ko(\b|[_-])/i.test(acceptLanguage ?? '') ? 'ko' : 'en';
+}
+
+/** The notice language for a chat turn: Hangul in the person's own words → ko; else LANG; else the machine's locale (a Korean
+ *  Windows has no LANG — Intl gives «ko-KR»). Returned as a locale tag for classLocale. */
+export function classNoticeLocale(said: string, env: { readonly [name: string]: string | undefined }, machineLocale: string | undefined): string | null {
+  if (/[\uac00-\ud7a3]/.test(said)) return 'ko';
+  return env['LANG'] || machineLocale || null;
 }
 
 /** A failed turn that may be a switched-off class key: the provider refused the key (401/402/403) or named its limit. */
@@ -63,9 +70,14 @@ export async function settleEndedClassSeats(deps: {
   fetch?: Fetch;
   now?: () => Date;
   timeoutMs?: number;
+  /** the refusal's own words — when they name a provider, only class seats of that provider are asked (an unrelated key's 401
+   *  next to an old ended class seat keeps its own error) */
+  failure?: string;
 }): Promise<EndedSeat[]> {
   let seats: SeatEntry[];
   try { seats = readSeats(deps.seatsPath).filter((s) => s.llm || (s.benefit && s.benefit.kind === 'provider-credential')); } catch { return []; }
+  const named: string[] = [...((deps.failure ?? '').toLowerCase().match(/openrouter|openai|anthropic|gemini|codex|grok|glm|claude/g) ?? [])];
+  if (named.length) seats = seats.filter((s) => !s.llm || named.includes(s.llm.provider.toLowerCase()) || named.some((n) => s.llm!.provider.toLowerCase().includes(n)));
   const out: EndedSeat[] = [];
   const timeoutMs = deps.timeoutMs ?? 6000;
   const fetchWithin: Fetch = (url, init) => (deps.fetch ?? fetch)(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
@@ -94,6 +106,11 @@ export async function settleEndedClassSeats(deps: {
 export async function classCreditTurnNotice(failure: string | null | undefined, acceptLanguage: string | null | undefined): Promise<string | null> {
   if (!looksLikeCreditRefusal(failure)) return null;
   try {
+    // a test that did not isolate its config dir never asks (or clears) this machine's real class seats
+    if (process.env.NODE_ENV === 'test') {
+      const { getElanousConfigDirOverride } = await import('../../elanous-config-dir.js');
+      if (!getElanousConfigDirOverride()) return null;
+    }
     const { seatsFile } = await import('./client.js');
     const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
     const seatsPath = seatsFile(effectiveInstanceRoot());
@@ -101,6 +118,7 @@ export async function classCreditTurnNotice(failure: string | null | undefined, 
     const ended = await settleEndedClassSeats({
       seatsPath,
       release: async (grant, fetchWithin) => (await releaseClassSeat({ seatsPath, codexDeps: localCodexDeps(), grant, fetch: fetchWithin })).ok,
+      ...(failure ? { failure } : {}),
     });
     const first = ended[0];
     return first ? classEndedNotice(classLocale(acceptLanguage), first.ended, first.from, ended.every((e) => e.cleared)) : null;

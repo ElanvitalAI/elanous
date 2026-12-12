@@ -1,0 +1,14 @@
+# ELAN-SIM-ELS-SURFACE — the Elan Sim screen (정본 내부 문서 `ELS-UI-YAML` §11 · ELAN-SIM.md §6g).
+# One screen = layout ⊕ composites (graphs/ui/components/*.yaml) · zero screen TS · bindings = run:elan-sim/* (no new source).
+# Host: els right sidetab mode `sim` (src/els/right-views/sim.ts → src/els/ui-screen-host.ts). Effects: emit → authorize → door.
+screen: elan-sim@1
+uses: [sim-controls@1, elan-picker@1, scene-list@1, tick-progress@1, coalition-alarm@1, mail-topology@1, result-card@1]
+layout: { cols: [1], rows: [2, 6, 6, 9, 4, 4, 4], z: [base, alert] }
+areas:
+  - { at: [0, 0], use: sim-controls, props: { run: "run:elan-sim/ui" } }
+  - { at: [0, 1], use: elan-picker, props: { agents: "run:elan-sim/agents" } }
+  - { at: [0, 2], use: scene-list, props: { scenes: "run:elan-sim/scenes" } }
+  - { at: [0, 3], use: tick-progress, props: { ticks: "run:elan-sim/ticks", expect: "run:elan-sim/expect" }, when: "run:elan-sim/ticks" }
+  - { at: [0, 4], use: coalition-alarm, props: { alarms: "run:elan-sim/alarms" }, when: "run:elan-sim/alarms" }
+  - { at: [0, 5], use: mail-topology, props: { mail: "run:elan-sim/mail" }, when: "run:elan-sim/mail" }
+  - { at: [0, 6], use: result-card, props: { result: "run:elan-sim/result" }, when: "run:elan-sim/result" }

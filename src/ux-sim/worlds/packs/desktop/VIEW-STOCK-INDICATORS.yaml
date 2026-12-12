@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: VIEW-STOCK-INDICATORS
+    module: src/ux-sim/sim-world/desktop/VIEW-STOCK-INDICATORS.ts

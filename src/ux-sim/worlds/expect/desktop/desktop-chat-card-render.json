@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CHAT-CARD-RENDER": { "expect": "green", "reason": "Chat cards render and invalid or unknown input falls back safely.", "greenSince": "2026-12-12" }
+  }
+}

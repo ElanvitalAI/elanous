@@ -56,6 +56,8 @@ export interface FleetBatchPolicy {
    *  `remeasureSec`, and starts lanes as room appears · absent = refuse at once (the old one-shot measure). */
   readonly slotWait?: { readonly maxMin: number; readonly remeasureSec: number };
   readonly goalTimeoutMin: number;
+  /** Time reserved inside the wallclock cap for stopping, ledger writes and salvage. */
+  readonly wallclockFinalizeReserveMs?: number;
   /** true: on the declared HQ host heavy children are placed elsewhere or refused, never run locally. */
   readonly refuseLocalOnHq: boolean;
   /** ELAN-LIGHT-BODY-SLOTS: bodies whose work is a model's (document · data · media work graphs — no build, no test run) — their own
@@ -101,6 +103,12 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
       return maxMin === null || remeasureSec === null ? {} : { slotWait: { maxMin, remeasureSec } };
     })()),
     goalTimeoutMin: need('goal_timeout_min', posInt(raw.goal_timeout_min), 'a positive integer is required'),
+    ...(raw.wallclock_finalize_reserve_ms === undefined ? {} : (() => {
+      const reserve = nonNeg(raw.wallclock_finalize_reserve_ms);
+      if (reserve === null) errors.push('batch.wallclock_finalize_reserve_ms: a number ≥ 0 is required');
+      else if (reserve >= Number(raw.goal_timeout_min) * 60_000) errors.push('batch.wallclock_finalize_reserve_ms: must be less than goal_timeout_min');
+      return reserve === null ? {} : { wallclockFinalizeReserveMs: reserve };
+    })()),
     ...(raw.light_bodies === undefined ? {} : (() => {
       const l = (raw.light_bodies ?? {}) as Record<string, unknown>;
       const kinds = Array.isArray(l.kinds) && l.kinds.length && l.kinds.every(k => typeof k === 'string' && k) ? (l.kinds as string[]) : null;
@@ -407,6 +415,10 @@ export interface RunFleetBatchInput {
   readonly signal?: AbortSignal;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly now?: () => number;
+  /** Each capsule transition, flushed by an interactive caller while the batch is still running. */
+  readonly onProgress?: (line: string) => void;
+  /** Absolute cap of the enclosing batch, including preflight and decomposition time. */
+  readonly wallclockDeadlineAtMs?: number;
   /** FLEET-BATCH-SLOT-WAIT-REMEASURE: the host facts again (default liveBatchHost) — read every slot_wait.remeasure_sec while lanes wait. */
   readonly remeasureHost?: () => BatchHost;
   /** ELAN-WORKDIR-CONTRACT: the batch's run contract, resolved ONCE by the caller — validated before any spawn (refused = no goal
@@ -517,6 +529,8 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = input.now ?? Date.now;
   const timeoutMs = input.policy.goalTimeoutMin * 60_000; // not-policy: minutes → ms
+  const finalizeReserveMs = input.kind === 'child-harness' ? (input.policy.wallclockFinalizeReserveMs ?? 0) : 0;
+  const stopAtMs = timeoutMs - finalizeReserveMs;
   let running = 0;
   let maxConcurrent = 0;
   const targets = placed ? rankedBatchHosts(input.byHost ?? {}, input.hqHost ?? '', input.eligibleRemoteHosts) : [];
@@ -565,6 +579,10 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   const runOne = async (id: string): Promise<BatchEnvelope> => {
     const g = byId.get(id)!;
     if (input.signal?.aborted) return { ...base(id), state: 'stopped', summary: 'batch stopped before this goal started' };
+    if (input.wallclockDeadlineAtMs !== undefined && now() >= input.wallclockDeadlineAtMs - finalizeReserveMs) {
+      input.onProgress?.(`[timeout] ${id} · wallclock-cap before launch`);
+      return { ...base(id), state: 'timeout', summary: 'wallclock-cap before launch' };
+    }
     const body = resolveBatchGoalBody(g, input.bodyKinds);
     if (!body.ok) return { ...base(id), state: 'refused', summary: body.refused };
     const cellId = g.cellId?.trim();
@@ -620,6 +638,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     }
     if (!spawned.ok) return { ...base(id), state: 'refused', summary: spawned.refused };
     const workerId = spawned.workerId;
+    input.onProgress?.(`[started] ${id} ${workerId}`);
     if (cellReq) { try { input.cellDoor?.bind(cellReq, workerId, null); } catch { /* the pending row still names the seat */ } }
     running += 1; maxConcurrent = Math.max(maxConcurrent, running);
     const started = now();
@@ -628,8 +647,9 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
       for (;;) {
         let c;
         try { c = await fleet.collect(workerId); } catch (error) { c = { refused: `collect threw: ${errText(error)}` }; }
-        if ('refused' in c) return { ...base(id), workerId, state: 'failed', summary: c.refused };
+        if ('refused' in c) { input.onProgress?.(`[failed] ${id} ${workerId} · ${c.refused}`); return { ...base(id), workerId, state: 'failed', summary: c.refused }; }
         if (c.final) {
+          input.onProgress?.(`[${stopReason?.state ?? (c.result?.ok ? 'done' : 'failed')}] ${id} ${workerId} · ${c.result?.summary ?? c.state}`);
           const left = c.cleanup?.left.map((l) => `${l.path} (${l.reason})`) ?? [];
           const salvagedPr = stopReason?.state === 'timeout' ? Number(c.result?.outputPr?.split('#').at(-1) ?? 0) : 0;
           if (salvagedPr > 0) {
@@ -640,10 +660,14 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
           const summary = stopReason ? `${stopReason.why}${c.result?.summary ? ` · ${c.result.summary}` : ''}` : (c.result?.summary ?? `ended ${c.state}`);
           return { ...base(id), workerId, state, summary, left, ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
         }
-        if (!stopReason && (input.signal?.aborted || now() - started > timeoutMs)) {
-          stopReason = input.signal?.aborted ? { state: 'stopped', why: typeof input.signal.reason === 'string' ? input.signal.reason : 'batch stopped' } : { state: 'timeout', why: `over ${input.policy.goalTimeoutMin} min` };
+        if (!stopReason && (input.signal?.aborted || (finalizeReserveMs ? now() - started >= stopAtMs : now() - started > timeoutMs)
+          || (input.wallclockDeadlineAtMs !== undefined && now() >= input.wallclockDeadlineAtMs - finalizeReserveMs))) {
+          stopReason = input.signal?.aborted ? { state: 'stopped', why: typeof input.signal.reason === 'string' ? input.signal.reason : 'batch stopped' } : { state: 'timeout', why: finalizeReserveMs || input.wallclockDeadlineAtMs !== undefined
+            ? `wallclock-cap: ${input.policy.goalTimeoutMin} min` : `over ${input.policy.goalTimeoutMin} min` };
+          input.onProgress?.(`[${stopReason.state}] ${id} ${workerId} · ${stopReason.why}`);
           const r = await fleet.stop(workerId, stopReason.state === 'timeout' ? `${GOAL_TIMEOUT_STOP}: ${stopReason.why}` : stopReason.why).catch((error: unknown) => ({ ok: false as const, refused: errText(error) }));
           if (!r.ok) return { ...base(id), workerId, state: stopReason.state, summary: `${stopReason.why} · stop refused: ${r.refused}` };
+          if (r.detail?.includes('terminal ledger failed')) input.onProgress?.(`[${stopReason.state}] ${id} ${workerId} · ${r.detail}`);
           continue;
         }
         if (input.signal) {

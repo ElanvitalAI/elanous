@@ -24,7 +24,7 @@
 import { spawn as spawnProcess, execFileSync, type ChildProcess } from 'node:child_process';
 import { processTreeRssBytes } from '../platform/process-tree-probe.js';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { HARNESS_POLICY_ENV } from '../self-implement/harness-policy.js';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../self-implement/run-ledger.js';
@@ -624,6 +624,18 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       if (!c) throw new Error(`child harness ${id} is not in this process`);
       if (c.end) return `child harness ${id} already ended`;
       c.stopReason = reason;
+      // Capture the dirty checkout before salvage commits it. This is observation only; a failed stat does not delay termination.
+      let diffStat: string | null = null;
+      if (isGoalTimeoutStop(reason) && c.repo) {
+        try {
+          const at = salvageCheckout(c.worktree, capsuleCheckouts(c.worktree, (cwd, args) => host.git(cwd, args)), c.baseSha,
+            (options.salvagePushPolicy ?? loadSalvagePushPolicy(workerFleetPolicyPath())).remote, (cwd, args) => host.git(cwd, args));
+          const untracked = host.git(at, ['ls-files', '--others', '--exclude-standard']).trim().split('\n').filter(Boolean)
+            .map((path) => `${path} | ${statSync(join(at, path)).size} bytes`).join('\n');
+          diffStat = [host.git(at, ['diff', '--stat', 'HEAD']).trim(), untracked]
+            .filter(Boolean).join(' · ') || null;
+        } catch { /* the terminal row still records that the diff stat was unmeasured */ }
+      }
       const child = c.current;
       if (child) {
         if (child.pid) {
@@ -638,7 +650,28 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         } catch { try { child.kill('SIGTERM'); } catch { /* gone */ } }
       }
       await c.ended;
-      return `child harness ${id} stopped: ${reason}`;
+      let ledgerFailure: string | null = null;
+      if (isGoalTimeoutStop(reason)) {
+        try {
+          const facts = findCapsuleRun(c.workdir.stateRoot, id, 0);
+          if (!facts) ledgerFailure = 'run id absent';
+          else {
+            const dir = runLedgerDir(c.workdir.stateRoot);
+            const rows = loadRunLedger(facts.runId, dir) ?? [];
+            if (!rows.some((row) => row.event === 'terminal')) {
+              const phase = [...rows].reverse().find((row) => row.event === 'node-enter' || row.event === 'pipeline-node-entry');
+              const round = [...rows].reverse().find((row) => typeof row.data.round === 'number');
+              appendRunLedgerEntry({ runId: facts.runId, event: 'terminal', data: {
+                terminal: 'failed', ok: false, reason: 'wallclock-cap',
+                phase: phase?.data.node ?? phase?.data.phase ?? null,
+                round: round?.data.round ?? null, diffStat,
+                reference: c.outputPr ?? null,
+              } }, dir);
+            }
+          }
+        } catch (error) { ledgerFailure = error instanceof Error ? error.message : String(error); }
+      }
+      return `child harness ${id} stopped: ${reason}${ledgerFailure ? ` · terminal ledger failed: ${ledgerFailure}` : ''}`;
     },
 
     async cleanup(id) {

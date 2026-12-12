@@ -60,7 +60,7 @@ describe('contract settlement inputs (JUDGE-GREEN-ZERO-1209)', () => {
   });
   test('planned scenes never registered are named · a registered one is not', () => {
     const row = (ref: string) => ({ id: 'C1', claim: 'c', security4: 'none', proof: { kind: 'sim', ref, status: 'new' } });
-    const contract = { contract: 'goal-contract@1', core: [row('chaos/GOAL-ACTOR-RESOLVE-PROOF'), row(`supervisors/${SCENE}`)], edges: [], universe: [] } as unknown as GoalContract;
-    expect(contractUnregisteredScenes(contract)).toEqual(['chaos/GOAL-ACTOR-RESOLVE-PROOF']);
+    const contract = { contract: 'goal-contract@1', core: [row('chaos/UNREGISTERED-CONTRACT-SCENE-FIXTURE'), row(`supervisors/${SCENE}`)], edges: [], universe: [] } as unknown as GoalContract;
+    expect(contractUnregisteredScenes(contract)).toEqual(['chaos/UNREGISTERED-CONTRACT-SCENE-FIXTURE']);
   });
 });

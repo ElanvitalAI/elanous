@@ -42,10 +42,11 @@ import { checkpointPass, emptyCheckpointState, liveFetchCheckpoints, liveSeedRes
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
 import { hostPathAbsolute } from '../../worker/host-layout.js';
 import { contractFromDocument, type GoalContract } from '../goal-contract/index.js';
+import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import {
   briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
-  pregateVerdict, routeCandidate, shipBranchOf, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route,
+  pregateVerdict, routeCandidate, shipBranchOf, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route, goalTextContract, inheritedContract
 } from './index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -162,7 +163,7 @@ export interface GoalRow {
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string;
   route: Route; why: string; status: GoalStatus; attempts: number; at: string;
   goal?: string; brain?: 'llm' | 'template'; batch?: string; host?: string; triedHosts: string[];
-  askRunId?: string; askHost?: string; base?: string; seat?: string; correlation?: string;
+  askRunId?: string; askHost?: string; base?: string; seat?: string; correlation?: string; repairHead?: string;
   pr?: number | null; cls?: string; summary?: string; ship?: ShipRow;
   /** SPOT-WORK-CHECKPOINT-TO-HQ: the checkpoint this goal's last placement resumed from (host lost mid-work) */
   resumedFrom?: { host: string; head: string; ref: string; at: string };
@@ -176,6 +177,28 @@ export interface GoalRow {
   files?: string[];
   /** FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the cell's goal-contract@1 (read from the board) — the write node embeds it as ## CONTRACT */
   contract?: GoalContract;
+  /** REAUTHOR-INHERITS-GOAL-CONTRACT: re-authorings this row had in total (recard · rewrite_on_retry) — never reset (revive · new head) */
+  reauthors?: number;
+}
+
+export type ContractKept = { contract: 'goal' | 'board' | null };
+/** REAUTHOR-INHERITS-GOAL-CONTRACT: drop a goal's stored text so the write node writes it again — the contract that text carried stays
+ *  on the row first (① goal text → ② the row's board contract; ③ the kind's template is the write node's, after the board is read).
+ *  `count` = a re-authoring (recard · rewrite_on_retry): bounded by autopsy.reauthor_max in total per row → false = spent (the text
+ *  is kept · the caller cards it · a revive and a contractless-text rewrite count too).
+ *  Returns where the kept contract came from (the caller's event names it). */
+export function dropGoalText(d: ConductorDeps, g: GoalRow, count: boolean): ContractKept | false {
+  const n = g.reauthors ?? 0;
+  const max = d.policy.autopsy.reauthorMax;
+  if (count && max !== undefined && n >= max) {
+    event(d, { kind: 'reauthor-spent', cell: g.id, reauthors: n, max });
+    return false;
+  }
+  const fromGoal = goalTextContract(g.goal);
+  if (fromGoal) g.contract = fromGoal;
+  if (count) g.reauthors = n + 1;
+  delete g.goal; delete g.brain;
+  return { contract: fromGoal ? 'goal' : g.contract ? 'board' : null };
 }
 export function batchGoalFromRow(g: GoalRow, text: string, pr: number | null): BatchGoalRow {
   const files = Array.isArray(g.files) ? g.files.filter((f): f is string => typeof f === 'string' && f.trim() !== '') : [];
@@ -273,10 +296,14 @@ export function reviveInfraCarded(d: ConductorDeps): Out {
       const history = g.failureHistory ?? legacyTryReasons(g.summary, d.policy.infraFailure.legacyTrySegment);
       if (g.failureHistory && !g.failureHistoryComplete) continue;
       if (!pattern || !history.length || history.some(reason => !infraFailureOf(reason, d.policy))) continue;
+      // REAUTHOR-INHERITS-GOAL-CONTRACT (terra r1): a revive writes the goal again — one re-authoring, never a reset of the count ·
+      // spent in total → the row stays a card (reauthor-spent names it)
+      if (!dropGoalText(d, g, true)) continue;
       g.revived = { at: d.now.toISOString(), attempts: g.attempts, cls: g.cls ?? null, host: g.host ?? null };
       if (g.host) g.triedHosts = [...new Set([...g.triedHosts, g.host])];
+      // a revive resets the attempts, never the re-authorings · the text's contract stays on the row (dropGoalText above)
       g.attempts = 0; g.infraRequeues = 0; g.status = 'routed'; g.cls = 'infra'; g.why = `revived: infra (${pattern})`;
-      delete g.goal; delete g.brain; delete g.batch;
+      delete g.batch;
       revived.push(g.id);
     }
     saveLedger(d, l);
@@ -428,7 +455,9 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
       event(d, { kind: 'ask-refused', id: g.id, why: g.why });
       continue;
     }
-    g.status = 'routed'; g.why = 'rewritten: the goal text had no ## CONTRACT'; delete g.goal; delete g.brain;
+    // REAUTHOR-INHERITS-GOAL-CONTRACT (terra r3): this rewrite is a re-authoring too — counted, and spent = a card (never once more)
+    if (!dropGoalText(d, g, true)) { g.status = 'card'; g.why = 'rewrite of a contractless goal · re-authorings spent (autopsy.reauthor_max)'; continue; }
+    g.status = 'routed'; g.why = 'rewritten: the goal text had no ## CONTRACT';
   }
   if (backfill || rewrite.length) {
     saveLedger(d, l);
@@ -492,8 +521,16 @@ export function nodeRoute(d: ConductorDeps): Out {
   const c = readJson<{ candidates?: Candidate[] }>(join(d.dir, 'candidates.json'), {});
   const l = readLedger(d);
   const routed: Record<string, string> = {};
+  const joined: Record<string, string> = {};
   for (const cand of c.candidates ?? []) {
     if (l.goals[cand.id]) continue;
+    // ELAN-REPAIR-GOAL-CONTRACT-MISSING: one repair goal per PR — a board repair cell whose PR an Elan unit row already repairs joins it
+    const rpr = repairPrOf(cand.id, d.policy);
+    const twin = rpr === null ? undefined : liveRepairRowFor(l.goals, rpr, cand.id.slice(0, cand.id.length - String(rpr).length));
+    if (twin) { joined[cand.id] = twin.id; event(d, { kind: 'repair-joined', cell: cand.id, pr: rpr, goal: twin.id }); continue; }
+    // a contractless legacy Elan row for the same PR would be refused again — it ends, the board cell (with its contract) runs
+    const retired = rpr === null ? [] : retireContractlessRepairRows(l.goals, rpr, cand.id);
+    if (retired.length) event(d, { kind: 'repair-superseded', cell: cand.id, pr: rpr, retired });
     const r = routeCandidate(cand, d.policy);
     l.goals[cand.id] = { ...cand, route: r.route, why: r.why, status: r.route === 'goal' ? 'routed' : 'card', attempts: 0, at: d.now.toISOString(), triedHosts: [] };
     routed[cand.id] = r.route;
@@ -502,7 +539,7 @@ export function nodeRoute(d: ConductorDeps): Out {
   saveLedger(d, l);
   const routes = Object.values(routed);
   const pending = Object.values(l.goals).some(g => g.status === 'routed');
-  return { outcome: pending ? 'goals' : routes.length ? 'cards' : 'none', routed, ...(recarded.length ? { recarded } : {}) };
+  return { outcome: pending ? 'goals' : routes.length ? 'cards' : 'none', routed, ...(recarded.length ? { recarded } : {}), ...(Object.keys(joined).length ? { joined } : {}) };
 }
 
 /** FLEET-AUTOPSY-RECARD (12-04 live: 51/52 failed envelopes carded `blocked` — the old `\bblocked\b` rule matched the envelope's
@@ -556,9 +593,11 @@ function recardFixed(d: ConductorDeps, l: Ledger): string[] {
     .sort((a, b) => rank(a.g.priority) - rank(b.g.priority))
     .slice(0, d.policy.autopsy.recardPerTick);
   for (const { g, c } of rows) {
-    event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls });
+    // REAUTHOR-INHERITS-GOAL-CONTRACT: the stored text's contract stays on the row · re-authorings spent in total → it stays a card
+    const kept = dropGoalText(d, g, true);
+    if (!kept) { g.cls = c.cls; g.why = `${c.cls} · re-authorings spent (autopsy.reauthor_max)`; continue; }
+    event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls, contract: kept.contract, reauthors: g.reauthors });
     g.cls = c.cls; g.attempts += 1; g.status = 'routed'; g.why = `recarded: ${c.cls}`;
-    delete g.goal; delete g.brain;
   }
   // an «unclassified» card the current classes name (a person's class · or a retry class with no attempt left): the row says why now,
   // it stays a card (no second mail)
@@ -566,7 +605,7 @@ function recardFixed(d: ConductorDeps, l: Ledger): string[] {
     g.cls = c.cls; g.why = `${c.cls}${c.action === 'retry' ? ' · retries spent' : ''}`;
     event(d, { kind: 'reclassified', cell: g.id, cls: c.cls });
   }
-  return [...rows.map(({ g }) => g.id), ...splits.map(({ g }) => g.id)];
+  return [...rows.filter(({ g }) => g.status === 'routed').map(({ g }) => g.id), ...splits.map(({ g }) => g.id)];
 }
 
 // ── write (llm) ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -592,6 +631,8 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
   const save = (id: string, brain: string | null): void => {
     const l = readLedger(d); const g = l.goals[id];
     if (!g || g.status !== 'routed') return;
+    // REAUTHOR-INHERITS-GOAL-CONTRACT ③: no contract from the goal text or the board → the kind's common template (repair kinds)
+    if (!g.contract) { const t = inheritedContract(g, d.policy); if (t) { g.contract = t.contract; event(d, { kind: 'contract-template', cell: g.id, source: t.source }); } }
     const cand: Candidate = { id: g.id, version: g.version, priority: g.priority, title: g.title, done: g.done, kind: g.kind, world: g.world, ...(g.contract ? { contract: g.contract } : {}) };
     g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
     g.brain = brain && brain.trim() ? 'llm' : 'template';
@@ -1281,7 +1322,11 @@ export function nodeHarvest(d: ConductorDeps): Out {
       event(d, { kind: 'batch-unreadable', batch: b.id, host: b.host });
       continue;
     }
-    if (out.slots === 0) {   // the host had no slot — nothing ran: place the same goals again on the next host
+    // FLEET-SLOTS0-WITH-ENVELOPES (OP 12-12 20:0x KST): the batch plan may read slots 0 at start (load from the host's other batch) and
+    // still launch every lane — aws2 fc-202612120945-101591 «slots 0 · launched 10 of 10 · failed 10» · fc-202612120737-11547 «slots 0 ·
+    // launched 1 of 1» ran 160 min. Those were read as «nothing ran»: 11 goals re-placed with their results dropped and aws2 held
+    // 11 times. Nothing ran only when every envelope is `refused` (or none was written); a launched lane is harvested like any batch.
+    if (out.slots === 0 && out.envelopes.every(e => e.state === 'refused')) {   // the host had no slot — nothing ran: place the same goals again on the next host
       b.state = 'refused'; refused.push(b.id);
       // FLEET-INFRA-FAILURE-NO-ATTEMPT · FLEET-SPOT-IDLE-LOST-BATCH: a host with no slot is the host's state, never the goal's — no
       // attempt is spent (12-06 mbp refused 4 batches in 2 h at load 0.8/core, each one burning an attempt of 6 goals) and the host
@@ -1389,7 +1434,12 @@ export function nodeAutopsy(d: ConductorDeps): Out {
     if (c.action === 'retry' && g.attempts < d.policy.placement.retryMax) {
       g.attempts += 1;
       // LAUNCH-REFUSED-REWRITE: the stored text was what the host refused — the write node writes it again (template ⊕ cell contract)
-      if (d.policy.autopsyRewriteOnRetry.includes(c.cls)) { g.status = 'routed'; delete g.goal; delete g.brain; }
+      // REAUTHOR-INHERITS-GOAL-CONTRACT: the refused text's contract stays on the row · re-authorings spent in total → a card
+      if (d.policy.autopsyRewriteOnRetry.includes(c.cls)) {
+        const kept = dropGoalText(d, g, true);
+        if (kept) { g.status = 'routed'; event(d, { kind: 'rewrite-on-retry', cell: g.id, cls: c.cls, contract: kept.contract, reauthors: g.reauthors }); }
+        else { g.status = 'card'; g.why = `${c.cls} · re-authorings spent (autopsy.reauthor_max)`; }
+      }
       else g.status = 'verified';
     }
     else if (splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }

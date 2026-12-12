@@ -1,0 +1,19 @@
+# CELL-DOOR-NO-KIND-MEANS-CODE: a complete goal-contract@1 the CLI test fixtures attach to a cell with no dispatch kind (a code cell
+# at the door). Planned (status new) sim proofs in an existing world — the door accepts them without a scene module.
+contract: goal-contract@1
+core:
+  - id: C1
+    claim: The fixture cell meets its done-when
+    security4: none
+    proof: { kind: sim, ref: supervisors/CHECKLIST-TEST-FIXTURE, status: new }
+sim: { device: supervisors, status: exists }
+edges:
+  - id: E1
+    case: Input outside the fixture's done-when keeps today's result
+    expect: pinned
+    proof: { kind: sim, ref: supervisors/CHECKLIST-TEST-FIXTURE, status: new }
+universe:
+  - id: U1
+    universe: test
+    event: A synthetic event reaches the fixture cell's entry point
+    proof: { kind: sim, ref: supervisors/CHECKLIST-TEST-FIXTURE, status: new }

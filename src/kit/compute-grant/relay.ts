@@ -95,16 +95,9 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request): Promise<Response> } {
   const now = deps.now ?? Date.now;
-  const tries = new Map<string, number[]>();
-  const tooMany = (peer: string | null): boolean => {
-    const key = peer ?? 'unknown';
-    const t = now();
-    const list = (tries.get(key) ?? []).filter((x) => t - x < 60_000);
-    list.push(t);
-    tries.set(key, list);
-    if (tries.size > 10_000) tries.clear();
-    return list.length > deps.policy().relay.redeemPerPeerPerMin;
-  };
+  const failures = new Map<string, number[]>();
+  const recentFailures = (key: string, time: number) =>
+    (failures.get(key) ?? []).filter((attempt) => time - attempt < 60_000);
   const audit = (row: GrantAuditRow) => { try { deps.record(row); } catch { /* audit never blocks a run */ } };
 
   return {
@@ -137,42 +130,60 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
       if (request.method === 'POST' && (url.pathname === '/v1/grant/preview' || url.pathname === '/v1/grant/redeem')) {
         const isRedeem = url.pathname.endsWith('/redeem');
         const event = isRedeem ? 'redeem' : 'preview';
-        if (tooMany(peer)) { audit({ event, outcome: 'refused', code: 'rate-limited', peer }); return refuse('rate-limited'); }
+        const key = peer ?? 'unknown';
+        const limit = policy.relay.redeemPerPeerPerMin;
+        const limited = () => {
+          audit({ event, outcome: 'refused', code: 'rate-limited', peer });
+          return refuse('rate-limited');
+        };
+        if (recentFailures(key, now()).length >= limit) return limited();
         const body = await readJson(request, policy.relay.maxBodyBytes);
+        // Another request may spend the failure budget while this request reads its body.
+        if (recentFailures(key, now()).length >= limit) return limited();
+        const failed = (response: Response) => {
+          const time = now();
+          const attempts = recentFailures(key, time);
+          if (attempts.length < limit) {
+            attempts.push(time);
+            failures.set(key, attempts);
+            if (failures.size > 10_000) failures.clear();
+          }
+          return response;
+        };
         const code = normalizeShareCode(String(body?.code ?? ''));
-        if (!body || !code) return refuse('unknown-code');
+        if (!body || !code) return failed(refuse('unknown-code'));
         // A redeem that asks for an app never takes a seat on a credit code (the person pasted it in the wrong place).
         if (body.kind === 'app' && !deps.store.appShare(code)) {
-          if (!deps.store.code(code)) { audit({ event, outcome: 'refused', code: 'unknown-code', peer, detail: 'app' }); return refuse('unknown-code'); }
+          if (!deps.store.code(code)) { audit({ event, outcome: 'refused', code: 'unknown-code', peer, detail: 'app' }); return failed(refuse('unknown-code')); }
           audit({ event, outcome: 'refused', code: 'not-an-app', peer });
-          return json({ error: { code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Connections & codes.' } }, 409);
+          return failed(json({ error: { code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Connections & codes.' } }, 409));
         }
         // A credit redeem (or preview) that meets an app code takes nothing.
         if (body.kind === 'credit' && deps.store.appShare(code)) {
           audit({ event, outcome: 'refused', code: 'not-credit', peer });
-          return json({ error: { code: 'not-credit', message: 'This code is for an app — add it in Apps.' } }, 409);
+          return failed(json({ error: { code: 'not-credit', message: 'This code is for an app — add it in Apps.' } }, 409));
         }
         // kind: app — preview = the manifest · redeem = the manifest for this install (no token: an app is not money).
         if (deps.store.appShare(code)) {
           const install = String(body.install ?? '');
-          if (isRedeem && !/^[A-Za-z0-9-]{8,64}$/.test(install)) return json({ error: { code: 'bad-install', message: 'Missing device id.' } }, 400);
+          if (isRedeem && !/^[A-Za-z0-9-]{8,64}$/.test(install)) return failed(json({ error: { code: 'bad-install', message: 'Missing device id.' } }, 400));
           const name = String(body.name ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').slice(0, 60) || 'member';
           const r = isRedeem ? deps.store.redeemApp(code, install, name) : (() => { const refusal = deps.store.appShareRefusal(code); return refusal ? { ok: false as const, refusal } : { ok: true as const, share: deps.store.appShare(code)! }; })();
-          if (!r.ok) { audit({ event, outcome: 'refused', code: r.refusal, peer, detail: 'app' }); return refuse(r.refusal); }
+          if (!r.ok) { audit({ event, outcome: 'refused', code: r.refusal, peer, detail: 'app' }); return failed(refuse(r.refusal)); }
           audit({ event, outcome: 'ok', peer, detail: `app:${r.share.app_id}` });
           return json({ kind: 'app', from: r.share.label, app: JSON.parse(r.share.manifest_json) as unknown });
         }
         const refusal = deps.store.codeRefusal(code);
         // a full code may still answer a redeem retry for a seat this device already holds — the store decides that case
-        if (refusal && !(isRedeem && refusal === 'seats-full')) { audit({ event, outcome: 'refused', code: refusal, peer }); return refuse(refusal); }
+        if (refusal && !(isRedeem && refusal === 'seats-full')) { audit({ event, outcome: 'refused', code: refusal, peer }); return failed(refuse(refusal)); }
         const grant = deps.store.grant(deps.store.code(code)!.grant_id)!;
         if (!isRedeem) { audit({ event, grant: grant.id, outcome: 'ok', peer }); return json({ offer: badge(deps.store, grant) }); }
         const install = String(body.install ?? '');
-        if (!/^[A-Za-z0-9-]{8,64}$/.test(install)) return json({ error: { code: 'bad-install', message: 'Missing device id.' } }, 400);
+        if (!/^[A-Za-z0-9-]{8,64}$/.test(install)) return failed(json({ error: { code: 'bad-install', message: 'Missing device id.' } }, 400));
         const name = String(body.name ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').slice(0, 60) || 'member';
         const redeemKey = typeof body.redeemKey === 'string' && /^egr_[A-Za-z0-9_-]{32,64}$/.test(body.redeemKey) ? body.redeemKey : undefined;
         const r = deps.store.redeem(code, install, name, redeemKey);
-        if (!r.ok) { audit({ event, grant: grant.id, outcome: 'refused', code: r.refusal, peer }); return refuse(r.refusal); }
+        if (!r.ok) { audit({ event, grant: grant.id, outcome: 'refused', code: r.refusal, peer }); return failed(refuse(r.refusal)); }
         const spec = policy.llmKeys[grant.provider];
         if (spec?.delivery === 'relay') {
           // relay delivery: the seat key is minted now (budget / share refusals show at once) and stays in the relay's memory; the
@@ -182,7 +193,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
             if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
             audit({ event, grant: grant.id, seat: r.seat.id, outcome: prepared.code === 'provider-error' || prepared.code === 'unavailable' ? 'error' : 'refused', code: prepared.code, peer });
             if (prepared.code === 'provider-error') return json({ error: { code: 'key-issue-failed', message: 'Could not prepare your access right now — try again in a minute.' } }, 502);
-            if (prepared.code in STATUS) return refuse(prepared.code as RefusalCode);
+            if (prepared.code in STATUS) return failed(refuse(prepared.code as RefusalCode));
             return json({ error: { code: 'unavailable', message: 'The person who shared this credit has to reconnect it.' } }, 503);
           }
           const tools = relayToolSetup(policy.relay.publicBase ?? url.origin, spec);
@@ -206,7 +217,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
             if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
             audit({ event, grant: grant.id, seat: r.seat.id, outcome: issued.refusal === 'provider-error' ? 'error' : 'refused', code: issued.refusal, peer, ...(issued.detail ? { detail: issued.detail } : {}) });
             if (issued.refusal === 'provider-error') return json({ error: { code: 'key-issue-failed', message: 'Could not make your key right now — try again in a minute.' } }, 502);
-            return refuse(issued.refusal);
+            return failed(refuse(issued.refusal));
           }
           audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: `key:${issued.issued.keyId}` });
           return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat),

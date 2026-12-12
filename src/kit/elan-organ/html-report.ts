@@ -212,6 +212,8 @@ export const organHtmlReportHandler: InProcessHandler = async (ctx) => {
     const maxChars = Number(said.max_chars);
     if (narrativeNode && !(Number.isInteger(maxChars) && maxChars > 0)) throw new Error('narrative.max_chars: required positive integer');
     const narrative = narrativeNode ? narrativeFrom(ctx.outputs[narrativeNode], maxChars) : {};
+    if (narrativeNode && Object.hasOwn(ctx.outputs, narrativeNode) && (!narrative.summary || !narrative.recommendation))
+      throw new Error('narrative: expected summary and recommendation; retry the prompt node');
     const html = renderReportTemplate(readFileSync(templatePath, 'utf8'), { ...data, narrative }, obj(input.labels) as Record<string, string>);
     const marks = obj(input.facts) as Record<string, string>;
     const read = htmlFacts(html, marks);

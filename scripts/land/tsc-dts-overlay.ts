@@ -1,10 +1,11 @@
 // Scratch declaration overlay shared by land preflight and the changed-file typecheck gate.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import ts from 'typescript';
 import type { TscRadiusPolicy } from '../../src/kit/tsc-radius/index.js';
 import { expandHome } from '../../src/kit/tsc-radius/live.js';
+import { overlayJsonImports } from '../../src/kit/tsc-radius/overlay-json-import.js';
 import type { Dts } from './tsc-dts-cache.js';
 import { git } from './tsc-radius-process.js';
 
@@ -44,13 +45,31 @@ export function buildOverlay(tree: string, dts: Dts, roots: readonly string[], p
     // without it every importing root failed TS2307 (PREGATE-OVERLAY-TS2307 · #43730 src/definitions/bundle-simulation.ts).
     else if (!existsSync(join(dts.dir, file.replace(/\.tsx?$/, '.d.ts')))) place(file);
   }
+  // PREGATE-TSC-OVERLAY-JSON-IMPORT: a cached .d.ts keeps its relative JSON import (src/graph-runner/app-build/
+  // s2-declaration-rules.d.ts → plugins/…/s2-declaration-rules.json). Place every JSON a placed or cached module imports, wherever
+  // it lives, so `typeof <json>` resolves as in the full tsc (it was `any` → 16 false diagnostics on clean PRs · #45383).
+  // git grep exits 1 when nothing matches — that is «no JSON imports», not a failure
   const sources = [...new Set([...roots, ...dts.extraRoots])].filter((f) => existsSync(join(tree, f)));
+  const scanned = (() => { try { return git(tree, ['grep', '-l', '-E', '\\.json[\'"]', '--', ...policy.radius.landRootPrefixes, 'types', ...sourcePrefixes]); } catch { return ''; } })()
+    .split('\n').filter(Boolean);
+  // the program's roots (and a reused cache's extra roots) are read too — a root outside the scanned prefixes imports JSON as well
+  const importers = [...new Set([...scanned, ...sources])];
+  // always the TREE's JSON: a copy that came with the cache (an older main) is replaced, never trusted
+  for (const json of overlayJsonImports(importers, (f) => { try { return readFileSync(join(tree, f), 'utf8'); } catch { return null; } })) {
+    if (existsSync(join(tree, json))) place(json);
+  }
   for (const file of sources) { place(file); rmSync(join(dir, file.replace(/\.tsx?$/, '.d.ts')), { force: true }); }
   // Only the ROOTS are program entries. A reused cache's extra roots (land files changed since its main) are placed as source so an
   // import resolves to the .ts instead of the stale .d.ts, but they join the program only when something imports them — listing
   // them made every changed test file a root of the PWA env pass (Next's ProcessEnv: 62 false TS2345, #42590 aws2 12-04).
   const entries = [...new Set(roots)].filter((f) => existsSync(join(tree, f)));
-  for (const name of readdirSync(tree)) if (/^tsconfig[^/]*\.json$/.test(name)) copyFileSync(join(tree, name), join(dir, name));
+  for (const name of readdirSync(tree)) {
+    if (!/^tsconfig[^/]*\.json$/.test(name)) continue;
+    const destination = join(dir, name);
+    // An imported config may already be hardlinked to the source tree.
+    rmSync(destination, { force: true });
+    copyFileSync(join(tree, name), destination);
+  }
   symlinkSync(join(tree, 'node_modules'), join(dir, 'node_modules'));
   for (const app of ['desktop', 'pwa']) {
     const appModules = join(tree, `apps/${app}/node_modules`);

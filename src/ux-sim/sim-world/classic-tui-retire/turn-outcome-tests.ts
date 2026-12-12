@@ -1,6 +1,7 @@
 // CLASSIC-DEL-SHIMS-COMMITMENT-2 — canonical turn-outcome coverage survives the move.
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { sceneChildTestCommand, sceneChildTestEnv } from '../../simkit/scene-child-test.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -13,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const oldPath = 'src/dashboard/input/turn-outcome-shadow.test.ts';
       const newExists = existsSync(resolve(root, newPath));
       const oldExists = existsSync(resolve(root, oldPath));
-      const test = Bun.spawnSync(['bun', 'test', newPath], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+      const test = Bun.spawnSync(sceneChildTestCommand([newPath]), { cwd: root, stdout: 'pipe', stderr: 'pipe', env: sceneChildTestEnv() });
       const output = test.stdout.toString() + test.stderr.toString();
       const testPassed = test.exitCode === 0 && /\b7 pass\b/.test(output) && /\b0 fail\b/.test(output);
       ctx.recorder.event('turn-outcome-test-move', { newExists, oldExists, testPassed });

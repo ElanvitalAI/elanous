@@ -29,7 +29,9 @@ export const ELAN_LEDGER_POLICY_PATH = resolve(import.meta.dir, '../../../graphs
 // ── policy ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface ElanLedgerPolicy {
   readonly paths: { readonly rx: Readonly<Record<string, string>>; readonly knob: string };
-  readonly rx: { readonly handoffDueMin: number; readonly successionTail: readonly string[] };
+  /** noReader (TC-ELAN-ACTS-ON-MAIL): addresses with no body that reads this family's ledger — refused as an actor when a row is
+   *  written and skipped in a succession chain (a legacy chain naming one stops before it · absent = none refused). */
+  readonly rx: { readonly handoffDueMin: number; readonly successionTail: readonly string[]; readonly noReader?: readonly string[] };
   readonly knob: { readonly freezeAfterNoEffect: number; readonly freezeDoor: string; readonly freezeDueMin: number; readonly freezeTtlMin?: number };
   readonly unmeasured: { readonly door: string; readonly dueMin: number; readonly ownerless: string };
 }
@@ -101,8 +103,10 @@ export type RxInput = Omit<RxRow, 'kind' | 'status' | 'step' | 'at' | 'successio
 export function rxRow(i: RxInput, now: Date, p: ElanLedgerPolicy): RxRow {
   for (const f of ['id', 'elan', 'kpi', 'symptom', 'actor', 'door', 'verify'] as const) if (!String(i[f] ?? '').trim()) throw new Error(`Rx ${i.id || '?'}: ${f} required`);
   if (!Number.isFinite(Date.parse(i.due))) throw new Error(`Rx ${i.id}: due must be a time`);
+  const noReader = new Set((p.rx.noReader ?? []).map(a => a.toUpperCase()));
+  if (noReader.has(i.actor.toUpperCase())) throw new Error(`Rx ${i.id}: actor ${i.actor} reads no ledger of this family (rx.noReader) — name an owner with a door`);
   const chain: string[] = [];
-  for (const a of [...(i.succession ?? []), ...p.rx.successionTail]) if (a && a !== i.actor && !chain.includes(a)) chain.push(a);
+  for (const a of [...(i.succession ?? []), ...p.rx.successionTail]) if (a && a !== i.actor && !chain.includes(a) && !noReader.has(a.toUpperCase())) chain.push(a);
   return { kind: 'rx', id: i.id, elan: i.elan, kpi: i.kpi, symptom: i.symptom, actor: i.actor, door: i.door, due: new Date(i.due).toISOString(), verify: i.verify, succession: chain, step: 0, status: 'open', at: now.toISOString() };
 }
 
@@ -169,11 +173,15 @@ export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: Ela
     if (ok === true) { out.push({ id: r.id, from: r.status, to: 'verified', row: { ...r, status: 'verified', at, why: `verify holds: ${r.verify}` } }); continue; }
     if (now.getTime() <= Date.parse(r.due)) continue;
     // a legacy row written without a chain still climbs the policy tail (OP · DIRECTOR) — never «spent» on an empty chain
+    // noReader addresses are skipped in place — the chain and the step index keep their positions (a legacy [DIRECTOR, OP] at step 1
+    // still hands to OP), so a skipped address never shifts the next owner
+    const noReader = new Set((p.rx.noReader ?? []).map(a => a.toUpperCase()));
     const chain = r.succession.length ? r.succession : p.rx.successionTail.filter(a => a !== r.actor);
-    const next = chain[r.step];
+    let at_ = r.step; while (at_ < chain.length && noReader.has(chain[at_]!.toUpperCase())) at_ += 1;
+    const next = chain[at_];
     const why = `due ${r.due} passed · ${ok === null ? (pred ? `${pred.kpi} unmeasured` : 'verify is text only') : `verify false: ${r.verify}`} · ${r.actor} missed`;
     out.push(next
-      ? { id: r.id, from: r.status, to: 'handoff', row: { ...r, actor: next, succession: chain, step: r.step + 1, status: 'handoff', due: new Date(now.getTime() + p.rx.handoffDueMin * MIN_MS).toISOString(), at, why } }
+      ? { id: r.id, from: r.status, to: 'handoff', row: { ...r, actor: next, succession: chain, step: at_ + 1, status: 'handoff', due: new Date(now.getTime() + p.rx.handoffDueMin * MIN_MS).toISOString(), at, why } }
       : { id: r.id, from: r.status, to: 'escalated', row: { ...r, status: 'escalated', at, why: `${why} · succession spent` } });
   }
   return out;

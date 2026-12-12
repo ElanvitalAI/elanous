@@ -59,7 +59,7 @@ import { SessionDeleteConfirm } from './SessionDeleteConfirm';
 import { NewProjectButton } from './NewProjectButton';
 import { moveChatToProject } from '@/lib/new-project';
 import { moveTargets } from '../../../../../src/maturity/desktop-new-project';
-import { DESKTOP_MODE_QUERY, NEW_CHAT_EVENT, NEW_CHAT_QUERY, type DesktopSpace } from '@/lib/desktop-space';
+import { NEW_CHAT_EVENT, projectDesktopUrl, type DesktopSpace } from '@/lib/desktop-space';
 import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
 import { projectStatus } from '@/lib/desktop-home';
 import { StatusDot } from '@/components/home/StatusDot';
@@ -235,8 +235,7 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
     onSelect?.();
     const url = new URL('/app/chat/', window.location.href);
     if (projectId) url.searchParams.set('project', projectId);
-    if (desktopMode === 'terminal') url.searchParams.set(DESKTOP_MODE_QUERY, 'terminal');
-    window.location.assign(url);
+    window.location.assign(projectDesktopUrl(url, false, desktopMode === 'terminal' ? 'terminal' : null));
   };
   const newTerminal = () => {
     window.dispatchEvent(new CustomEvent(TERMINAL_PANES_EVENT, { detail: { action: 'new' } }));
@@ -292,9 +291,7 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
     try { chatStorage()?.setItem(move.slotKey, move.sessionId); } catch { /* the target page opens its remembered chat */ }
     onSelect?.();
     const url = new URL(move.url, window.location.href);
-    if (newChat) url.searchParams.set(NEW_CHAT_QUERY, '');
-    else if (desktopMode === 'terminal') url.searchParams.set(DESKTOP_MODE_QUERY, 'terminal');
-    window.location.assign(url);
+    window.location.assign(projectDesktopUrl(url, newChat));
   };
   const showOperational = !shell.desktop || desktopEntryShown(DESKTOP_MENU_TREE.chats.operational, { advanced: shell.advanced });
 
@@ -457,8 +454,7 @@ export function ChatConversationList({ onSelect, desktopMode }: { onSelect?: () 
     // A full load: the project conversation binds from the address (/chat?project=<id>), read once on arrival.
     if (projectId === currentProject) return;
     const params = new URLSearchParams({ project: projectId });
-    if (desktopMode === 'terminal') params.set(DESKTOP_MODE_QUERY, 'terminal');
-    window.location.assign(`/app/chat/?${params}`);
+    window.location.assign(projectDesktopUrl(new URL(`/app/chat/?${params}`, window.location.href)));
   };
   const currentKey = chatGroupKey(currentProject);
 

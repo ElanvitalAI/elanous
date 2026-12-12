@@ -41,6 +41,15 @@ export interface InterRoundPolicy {
   /** REVIEW-DELTA-FROM-R2: a saved review of an older head makes every later model round a delta verdict (`delta_from_r2` ·
    *  absent/false = the old full-review doors · the revert switch). */
   readonly deltaFromR2: boolean;
+  /** REVIEW-MUSTFIX-INFLATION: the prior-must list of a delta round (`delta_prior` · absent = undefined = the old behaviour). */
+  readonly deltaPrior?: DeltaPriorPolicy;
+}
+
+export interface DeltaPriorPolicy {
+  /** Rows shown to the reviewer per delta round; security-4 rows are always shown. */
+  readonly maxFindings: number;
+  /** A partly judged delta round is a verdict (unjudged non-security priors carry); false = all-or-fail. */
+  readonly partialAssessment: boolean;
 }
 
 const num = (v: unknown, k: string): number => {
@@ -94,6 +103,12 @@ export function parseInterRoundPolicy(text: string): InterRoundPolicy {
     splitNewRounds: num(v.split_new_rounds, 'verdict.split_new_rounds'),
     prescriptions,
     deltaFromR2: doc.delta_from_r2 === true,
+    ...(doc.delta_prior ? { deltaPrior: {
+      maxFindings: (() => { const n = num(doc.delta_prior.max_findings, 'delta_prior.max_findings');
+        if (!Number.isInteger(n) || n < 1) throw new Error('review-inter-round: delta_prior.max_findings must be a positive integer');
+        return n; })(),
+      partialAssessment: doc.delta_prior.partial_assessment === true,
+    } } : {}),
   };
 }
 

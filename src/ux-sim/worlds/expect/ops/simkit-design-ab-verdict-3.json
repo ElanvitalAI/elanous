@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIMKIT-DESIGN-AB-VERDICT-3": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The desktop command-path test drives the measurement and A/B entrypoints, and SimKit rejects empty packs and missing scene IDs."
+    }
+  }
+}

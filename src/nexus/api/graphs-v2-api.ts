@@ -6,14 +6,25 @@
 //   POST /v1/graphs/<id>/v2/apply     { baseYaml, nextYaml, why } → applyCanvasEdit (checks → new version ⊕ row);
 //                                     the first apply of a graph not yet stored seeds its base as the active version
 //   POST /v1/graphs/<id>/v2/rollback  { toHash } | { row } ⊕ why → rollbackCanvas (a rollback row)
+//   GET  /v1/graphs/<id>/v2/freeze/<runId>   the run-end strip, rebuilt from the run ledger (WEAVE-FREEZE-APPEND)
+//   POST /v1/graphs/<id>/v2/freeze/<runId>   { choice: once | discard | freeze | apply, why?, confirm? } — the door
+//                                     re-folds the run itself; [적용] needs the confirmed proposal text (operator = person)
 //   POST /v1/graphs/import            { name, text } → importDrop through the real doors (src/graph-v2/import-doors.ts)
+//   POST /v1/graphs/<id>/v2/check     { nextYaml, baseYaml? } → the apply checks only (schema ⊕ lowering) — nothing stored
+//   POST /v1/graphs/<id>/v2/layout    { layout: <graph-layout/v1 text> | null, hash } → the coordinate sidecar beside the stored
+//                                     versions (WORKFLOW-CANVAS §5-2: coordinates only, never a new version); GET …/v2 returns it
 // The engines are src/graph-v2/author/apply-history.ts (#45359) and src/graph-v2/import-drop.ts (#45374): this file only
 // parses requests and maps verdicts to HTTP. The dropped file text is never stored or echoed back.
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { listActiveGraphVersions } from '../../graph-runner/graph-publish.js';
+import { graphLayoutRef, parseGraphLayoutYaml, stringifyGraphLayoutYaml } from '../../graph-v2/layout-file.js';
+import { listActiveGraphVersions, loadGraphPublishPolicy } from '../../graph-runner/graph-publish.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { debug } from '../../debug/log.js';
 import {
+  DEFAULT_APPLY_CHECKS,
+  diffGraphV2,
   applyCanvasEdit,
   pinActiveGraph,
   readCanvasApplyHistory,
@@ -23,10 +34,13 @@ import {
 } from '../../graph-v2/author/apply-history.js';
 import { importDrop, type ImportDoors } from '../../graph-v2/import-drop.js';
 import { serverImportDoors } from '../../graph-v2/import-doors.js';
+import { freezeDoor, type FreezeDoorChoice, type FreezeDoorResult } from '../../graph-v2/author/weave-freeze-door.js';
 import { jsonResponse } from './json-response.js';
 
 export interface GraphsV2ApiDeps extends ApplyHistoryOptions {
   readonly importDoors?: ImportDoors;
+  /** Run ledger directory for the freeze door (default: this state root's). */
+  readonly ledgerDir?: string;
 }
 
 const ID = '([A-Za-z0-9][A-Za-z0-9._-]*)';
@@ -34,12 +48,16 @@ const V2_READ = new RegExp(`^/v1/graphs/${ID}/v2$`);
 const V2_HISTORY = new RegExp(`^/v1/graphs/${ID}/v2/history$`);
 const V2_APPLY = new RegExp(`^/v1/graphs/${ID}/v2/apply$`);
 const V2_ROLLBACK = new RegExp(`^/v1/graphs/${ID}/v2/rollback$`);
+const FREEZE = new RegExp(`^/v1/graphs/${ID}/v2/freeze/${ID}$`);
 const IMPORT = '/v1/graphs/import';
 const LIST = '/v1/graphs/v2';
+const V2_CHECK = new RegExp(`^/v1/graphs/${ID}/v2/check$`);
+const V2_LAYOUT = new RegExp(`^/v1/graphs/${ID}/v2/layout$`);
 
 /** True when the path belongs to this door (the caller applies the operator gate first). */
 export function isGraphsV2Route(pathname: string): boolean {
-  return pathname === IMPORT || pathname === LIST || V2_READ.test(pathname) || V2_HISTORY.test(pathname) || V2_APPLY.test(pathname) || V2_ROLLBACK.test(pathname);
+  return pathname === IMPORT || pathname === LIST || FREEZE.test(pathname) || V2_READ.test(pathname) || V2_HISTORY.test(pathname) || V2_APPLY.test(pathname) || V2_ROLLBACK.test(pathname)
+    || V2_CHECK.test(pathname) || V2_LAYOUT.test(pathname);
 }
 
 async function body(req: Request): Promise<Record<string, unknown> | Response> {
@@ -62,6 +80,32 @@ function why(value: unknown, fallback: string): string {
 }
 
 const BY = 'canvas';
+/** The freeze door is operator-gated (http-server): the one acting is the person at the console. */
+const FREEZE_BY = 'operator';
+
+function freezeResponse(result: FreezeDoorResult): Response {
+  if (result.ok) return jsonResponse(result);
+  const status = result.error === 'run_not_found' || result.error === 'graph_not_stored' ? 404
+    : result.error === 'confirm_required' || result.error === 'run_of_other_graph' || result.error === 'run_graph_unknown' ? 400
+      : result.error === 'run_in_progress' ? 409
+      : result.error === 'person_only' ? 403 : result.error === 'not_applicable' ? 422 : 500;
+  return jsonResponse(result, status);
+}
+
+function layoutPath(id: string, deps: GraphsV2ApiDeps): string {
+  const policy = deps.policy ?? loadGraphPublishPolicy();
+  return join(deps.root ?? effectiveInstanceRoot(), policy.ledgerSubdir, 'layouts', `${id}.layout.yaml`);
+}
+
+/** A stored sidecar, or undefined (absent · unreadable — the canvas then auto-places). */
+function readLayout(id: string, deps: GraphsV2ApiDeps): string | undefined {
+  try { const path = layoutPath(id, deps); return existsSync(path) ? readFileSync(path, 'utf8') : undefined; } catch { return undefined; }
+}
+
+/** graph-layout/v1 — the one reader (src/graph-v2/layout-file.ts): coordinates and visual grouping only. */
+function checkLayout(text: string): string | null {
+  try { parseGraphLayoutYaml(text); return null; } catch (error) { return error instanceof Error ? error.message : String(error); }
+}
 
 /** Active versions whose stored snapshot is graph.yaml v2 (release graphs and other v1 publishes stay out). */
 function storedV2Graphs(deps: GraphsV2ApiDeps): Array<{ id: string; hash: string }> {
@@ -84,7 +128,24 @@ export async function handleGraphsV2(method: string, pathname: string, req: Requ
   if (read) {
     if (method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
     const pinned = pinActiveGraph(read[1]!, deps);
-    return pinned ? jsonResponse({ id: pinned.graphId, hash: pinned.hash, yaml: pinned.yaml }) : jsonResponse({ error: 'not-found', id: read[1] }, 404);
+    if (!pinned) return jsonResponse({ error: 'not-found', id: read[1] }, 404);
+    const layout = readLayout(pinned.graphId, deps);
+    return jsonResponse({ id: pinned.graphId, hash: pinned.hash, yaml: pinned.yaml, ...(layout === undefined ? {} : { layout }) });
+  }
+  const freeze = FREEZE.exec(pathname);
+  if (freeze) {
+    const [, graphId, runId] = freeze as unknown as [string, string, string];
+    if (method === 'GET') return freezeResponse(freezeDoor({ graphId, runId, choice: 'strip', by: BY }, deps));
+    if (method !== 'POST') return jsonResponse({ error: 'method-not-allowed' }, 405);
+    const parsed = await body(req);
+    if (parsed instanceof Response) return parsed;
+    const choice = parsed.choice;
+    if (choice !== 'once' && choice !== 'discard' && choice !== 'freeze' && choice !== 'apply') return jsonResponse({ error: 'choice must be once · discard · freeze · apply' }, 400);
+    const result = freezeDoor({ graphId, runId, choice: choice as FreezeDoorChoice, by: FREEZE_BY,
+      ...(typeof parsed.why === 'string' ? { why: why(parsed.why, '') } : {}),
+      ...(typeof parsed.confirm === 'string' ? { confirm: parsed.confirm } : {}) }, deps);
+    debug.log('nexus.graphs-v2', 'freeze', { graphId, runId, choice, ok: result.ok, ...(result.ok ? {} : { error: result.error }) });
+    return freezeResponse(result);
   }
   const history = V2_HISTORY.exec(pathname);
   if (history) {
@@ -95,6 +156,38 @@ export async function handleGraphsV2(method: string, pathname: string, req: Requ
   const parsed = await body(req);
   if (parsed instanceof Response) return parsed;
 
+  const check = V2_CHECK.exec(pathname);
+  if (check) {
+    const { nextYaml } = parsed;
+    if (typeof nextYaml !== 'string') return jsonResponse({ error: 'nextYaml is required' }, 400);
+    const baseYaml = typeof parsed.baseYaml === 'string' ? parsed.baseYaml : nextYaml;
+    let diff;
+    try { diff = diffGraphV2(parseYaml(baseYaml), parseYaml(nextYaml)); }
+    catch (error) { return jsonResponse({ ok: false, issues: [{ check: 'yaml', path: '<root>', message: error instanceof Error ? error.message : String(error) }] }); }
+    const issues = DEFAULT_APPLY_CHECKS.flatMap((c) => c.run({ graphId: check[1]!, baseYaml, nextYaml, diff }));
+    return jsonResponse({ ok: issues.length === 0, issues });
+  }
+  const layout = V2_LAYOUT.exec(pathname);
+  if (layout) {
+    const id = layout[1]!;
+    const pinned = pinActiveGraph(id, deps);
+    if (!pinned) return jsonResponse({ error: 'not-found', id }, 404);
+    const path = layoutPath(id, deps);
+    // Write or delete, the client names the version it drew on — a stale session neither binds nor removes coordinates.
+    if (typeof parsed.hash !== 'string' || parsed.hash !== pinned.hash) return jsonResponse({ error: 'stale_base', detail: `layout drawn on ${String(parsed.hash)} · active ${pinned.hash} — reopen the canvas` }, 409);
+    if (parsed.layout === null) { rmSync(path, { force: true }); return jsonResponse({ ok: true, id, layout: null }); }
+    if (typeof parsed.layout !== 'string') return jsonResponse({ error: 'layout must be a graph-layout/v1 text or null' }, 400);
+    const problem = checkLayout(parsed.layout);
+    if (problem) return jsonResponse({ error: 'invalid-layout', reason: problem }, 422);
+    // Bound to the version it was drawn on (`<id>@<hash 12>`); the graph version itself never moves.
+    const doc = parseGraphLayoutYaml(parsed.layout);
+    const text = stringifyGraphLayoutYaml({ ...doc, graph: graphLayoutRef(id, pinned.hash) }, Object.keys(doc.nodes));
+    mkdirSync(join(path, '..'), { recursive: true });
+    const temp = `${path}.${process.pid}.tmp`;
+    try { writeFileSync(temp, text); renameSync(temp, path); } finally { rmSync(temp, { force: true }); }
+    debug.log('nexus.graphs-v2', 'layout', { id, hash: pinned.hash, nodes: Object.keys(doc.nodes).length });
+    return jsonResponse({ ok: true, id, hash: pinned.hash, layout: text });
+  }
   const apply = V2_APPLY.exec(pathname);
   if (apply) {
     const id = apply[1]!;

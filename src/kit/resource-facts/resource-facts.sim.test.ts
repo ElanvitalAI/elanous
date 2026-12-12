@@ -56,7 +56,7 @@ test('seed ① guardian marks msb1 unhealthy → every caller drops it; healthy 
   tick();
   expect(everyCallerSees('msb1')).toEqual(Object.fromEntries(Object.keys(everyCallerSees('msb1')).map(k => [k, false])));
   expect(CALLERS.pickHost!('pregate')).toEqual(['minim5']);
-  expect(pickHost('tsc', { facts: facts(), probe, leaseFull: new Set() }).skipped).toContainEqual({ host: 'msb1', why: 'unhealthy (load 135/32 · ssh flaps)' });
+  expect(pickHost('tsc', { facts: facts(), probe, leaseFull: new Set() }).skipped).toContainEqual({ host: 'msb1', why: 'registry health down' });
 
   recordWorldEvents([line('msb1', 'loop:guardian', { meta: { health: 'healthy' } })], ledger);
   tick();
@@ -84,7 +84,7 @@ test('seed ③ OP reserves mbp in the policy file → dropped; a guardian «heal
 
 test('seed ④ a paid VM approved in the ledger becomes a gate host; approval revoked → gone', () => {
   expect(CALLERS.hostsFor!('pregate')).not.toContain('gcp2');
-  recordWorldEvents([line('gcp2', 'OP', { meta: { paidApproved: true } })], ledger);
+  recordWorldEvents([line('gcp2', 'OP', { meta: { roles: ['test', 'gate', 'burst'], paid: true, paidApproved: true } })], ledger);
   tick();
   expect(CALLERS.pickHost!('pregate')).toEqual(['msb1']); // local before paid even when the VM is idler
   expect(CALLERS.hostsFor!('pregate')).toContain('gcp2');

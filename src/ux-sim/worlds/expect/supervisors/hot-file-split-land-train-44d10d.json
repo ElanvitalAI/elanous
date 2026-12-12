@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-LAND-TRAIN-44D10D": {
+      "expect": "green",
+      "reason": "The train parser loads risk and check modules and accepts a legacy inline override.",
+      "greenSince": "HOT-FILE-SPLIT-LAND-TRAIN-44D10D"
+    }
+  }
+}

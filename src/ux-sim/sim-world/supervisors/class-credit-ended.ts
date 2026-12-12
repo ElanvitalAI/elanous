@@ -70,6 +70,9 @@ async function run({ recorder }: SimWorldScenarioContext): Promise<SimWorldScena
     const quiet = await settle('pc-running');
     if (quiet.length || readSeats(seats('pc-running')).length !== 1) return fail('running-kept', { quiet });
     store.revokeGrant(a.g.id);
+    // an unrelated provider's refusal (a person's own Anthropic key) next to the ended class seat → that seat is not asked
+    const other = await settleEndedClassSeats({ seatsPath: seats('pc-withdrawn'), fetch: fetchRelay, now, failure: 'anthropic HTTP 401 invalid x-api-key', release: async () => true });
+    if (other.length || readSeats(seats('pc-withdrawn')).length !== 1) return fail('other-provider', { other });
     const w = await settle('pc-withdrawn');
     if (w.length !== 1 || w[0]!.ended !== 'withdrawn' || !w[0]!.cleared || readSeats(seats('pc-withdrawn')).length !== 0) return fail('withdrawn', { w, left: readSeats(seats('pc-withdrawn')).length });
     recorder.event('instructor-withdraws', { ended: w[0]!.ended, cleared: w[0]!.cleared, seatFile: 0 });
@@ -93,7 +96,7 @@ async function run({ recorder }: SimWorldScenarioContext): Promise<SimWorldScena
     // 5 · what the student reads: one sentence per case, both languages — no provider words, no status code, no link, no key
     const notices = (['en', 'ko'] as const).flatMap((l) => (['withdrawn', 'expired', 'spent'] as const).map((k) => classEndedNotice(l, k, 'Class A')));
     const leak = notices.filter((n) => /openrouter|HTTP|\b40[0-9]\b|https?:|sk-|User not found|Key limit/i.test(n));
-    if (leak.length || classLocale('ko-KR,ko;q=0.9') !== 'ko' || classLocale('en-US') !== 'en' || classLocale(null) !== 'en' || !notices[3]!.startsWith('강사가 이 수업 세션을 종료했습니다')) return fail('notice', { leak, ko: notices[3] });
+    if (leak.length || classLocale('ko-KR,ko;q=0.9') !== 'ko' || classLocale('en-US') !== 'en' || classLocale('ko_KR.UTF-8') !== 'ko' || classLocale('kor') !== 'en' || classLocale(null) !== 'en' || !notices[3]!.startsWith('강사가 이 수업 세션을 종료했습니다')) return fail('notice', { leak, ko: notices[3] });
     // a clean-up that failed never claims the device was cleared · a class label carrying a link shows no link
     const kept = classEndedNotice('en', 'withdrawn', 'Class A', false);
     const linked = classEndedNotice('en', 'withdrawn', 'Class https://evil.example/x 401 A');

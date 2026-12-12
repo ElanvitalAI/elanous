@@ -17,6 +17,7 @@ import { assignableOrder, parseCensusPolicy } from './census.js';
 import type { WorkerProfile } from './profile.js';
 import { createWorkerFleet, type FleetDriver } from './fleet.js';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { pullBeforeReadingMail } from '../ux-sim/sim-world/dsp/dsp-push-assign-vs-work-pull.js';
 
 const NOW = Date.parse('2026-12-03T13:30:00.000Z');
 const SILENCE = 45;
@@ -298,3 +299,12 @@ describe('stale leases — the door releases them before it offers', () => {
 });
 
 afterEach(() => { resetElanousConfigDir(); });
+
+test('a fresh DSP assignment wins the next pull before its mail is read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsp-push-pull-'));
+  try {
+    expect(pullBeforeReadingMail(dir, NOW, 'fresh')).toEqual({ code: 0, cell: 'ASSIGNED', owned: ['ASSIGNED'] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

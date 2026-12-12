@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-DESK-MAILBOX-READ": {
+      "expect": "green",
+      "reason": "Across consecutive desk ticks, direct and old-address mail are acknowledged, a duplicate PR and head produce one job, and each request receives one reply.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

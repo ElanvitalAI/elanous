@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PR-REBUILD-OR-CLOSE-AUTO
+    module: src/ux-sim/sim-world/land/PR-REBUILD-OR-CLOSE-AUTO.ts

@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { resolveRepositoryName } from '../harness/repository-name.js';
 import type { DoneProof } from '../kit/principles-lint/index.js';
-import { addItem, rolloverYellowAtCut, checklistHistory, listChecklist, ownerMatches, parseOwner, setItem, validateCeoLoad, type Checklist, type ChecklistItem } from './checklist.js';
+import { addItem, cellDoor, rolloverYellowAtCut, checklistHistory, listChecklist, ownerMatches, parseOwner, setItem, validateCeoLoad, type Checklist, type ChecklistDispatchKind, type ChecklistItem } from './checklist.js';
+import type { GoalContract } from '../kit/goal-contract/index.js';
 import { assignedVersions, move, moveMany, releasedVersion } from './feature-store.js';
 import { debug } from '../debug/log.js';
 import { placementConfig, validCeoCap, type CeoCalendar } from './placement-config.js';
@@ -13,7 +14,9 @@ export type { CeoCalendar } from './placement-config.js';
 type CeoWork = Pick<ChecklistItem, 'id' | 'ceoMinutes' | 'ceoDate'>;
 
 export type PlacementPriority = 'P0' | 'P1' | 'P2';
-export interface PlacementCell { id: string; title: string; owner: string; priority: PlacementPriority; grade?: ReturnType<typeof rubricGrade>; predecessors: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean }
+export interface PlacementCell { id: string; title: string; owner: string; priority: PlacementPriority; grade?: ReturnType<typeof rubricGrade>; predecessors: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean;
+  /** CELL-DOOR-NO-KIND-MEANS-CODE: a NEW cell's dispatch kind ⊕ goal-contract@1 — no kind = code, refused at the door without a contract */
+  dispatchKind?: ChecklistDispatchKind; contract?: GoalContract }
 export interface PlacementDecision { id: string; from: string | null; version: string; reason: string; displaced: Array<{ id: string; from: string; to: string; reason: string }> }
 export interface RebalanceResult {
   decisions: PlacementDecision[];
@@ -258,11 +261,16 @@ export function placeCell(input: PlacementCell, deps: PlacementDeps = {}): Place
   const decision = { id: input.id, from, version: chosen.version, reason, displaced };
   if (!deps.dryRun) {
     const by = deps.by ?? 'OP';
+    const newCell = { origin: { by: 'hand' as const, via: 'placement' }, id: input.id, title: input.title, owner: input.owner, doneProof: deps.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` },
+      ...(input.dispatchKind ? { dispatchKind: input.dispatchKind } : {}), ...(input.contract ? { contract: input.contract } : {}) };
+    // CELL-DOOR-NO-KIND-MEANS-CODE (terra r1): the door judges a NEW cell before any displaced cell is moved — a refused cell leaves
+    // the board as it was (no P2 moved for a cell that never lands)
+    if (!from) cellDoor(newCell);
     for (const shifted of displaced) move(shifted.id, shifted.from, shifted.to, by, undefined, undefined, shifted.reason);
     if (from && from !== chosen.version) move(input.id, from, chosen.version, by, undefined, undefined, reason);
     if (from && (existing?.priority !== input.priority || JSON.stringify(existing.predecessors ?? []) !== JSON.stringify(input.predecessors) || (input.deadlineVersion !== undefined && existing.deadlineVersion !== input.deadlineVersion) || (input.ceoMinutes !== undefined && existing.ceoMinutes !== input.ceoMinutes) || (input.ceoDate !== undefined && existing.ceoDate !== input.ceoDate) || (input.accelerator !== undefined && (existing?.accelerator === true) !== (input.accelerator === true))))
       setItem(chosen.version, input.id, { priority: input.priority, predecessors: input.predecessors, ...(input.deadlineVersion ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator !== undefined ? { accelerator: input.accelerator === true ? true : null } : {}) }, by);
-    if (!from) addItem(chosen.version, { origin: { by: 'hand', via: 'placement' }, id: input.id, title: input.title, owner: input.owner, priority: input.priority, predecessors: input.predecessors, deadlineVersion, doneProof: deps.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` }, ...(load.ceoMinutes !== undefined ? { ceoMinutes: load.ceoMinutes } : {}), ...(load.ceoDate !== undefined ? { ceoDate: load.ceoDate } : {}), ...(accelerator ? { accelerator: true } : {}) });
+    if (!from) addItem(chosen.version, { ...newCell, priority: input.priority, predecessors: input.predecessors, deadlineVersion, ...(load.ceoMinutes !== undefined ? { ceoMinutes: load.ceoMinutes } : {}), ...(load.ceoDate !== undefined ? { ceoDate: load.ceoDate } : {}), ...(accelerator ? { accelerator: true } : {}) });
   }
   return decision;
 }

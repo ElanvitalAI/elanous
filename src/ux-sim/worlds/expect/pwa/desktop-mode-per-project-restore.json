@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/DESKTOP-MODE-PER-PROJECT-RESTORE": {
+      "expect": "green",
+      "reason": "Project switches restore the target mode while explicit terminal entry remains terminal.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

@@ -320,6 +320,7 @@ batch:
   # «slot-timeout». A batch whose first measure gave room keeps that count (unchanged). Absent = the old one-shot refusal.
   slot_wait: { max_min: 20, remeasure_sec: 60 }
   goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
+  wallclock_finalize_reserve_ms: 300000 # begin terminal recording and salvage within the 90-minute cap
   # ELAN-LIGHT-BODY-SLOTS (대표 12-06 17:5x real mission: HQ load 88/18 → «cpu: 0 slots» refused every document Elan of the lecture-prep
   # organ). A body whose deliverable is a model's work (the work-graph runtime of deliverable_runtime) holds its own RSS, runs no test
   # and spends no local core — the load never gates it; RAM and LLM still do.

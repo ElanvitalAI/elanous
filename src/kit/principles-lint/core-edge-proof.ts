@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, posix, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { contractFromCard, parseGoalContract, type GoalProof } from '../goal-contract/index.js';
+import { readMemory, suggestReResolveEdges } from '../immune/memory-ledger.js';
 import { SIM_WORLD_IDS } from '../../ux-sim/sim-world/types.js';
 import type { PrincipleStage, PrincipleSubject } from './index.js';
 
@@ -35,7 +36,7 @@ function proofExists(proof: GoalProof, root: string, policy: ContractPolicy): bo
     const [, world, scene] = parts;
     if (proof.status === 'new') return SIM_WORLD_IDS.some(id => id === world);
     if (resolve(root) !== ROOT && isDir(resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR())))) return !!sceneRow(world!, scene!, root);
-    const { simSceneIndex } = require('../requirement-judge/sim-evidence.js') as typeof import('../requirement-judge/sim-evidence.js');
+    const { simSceneIndex } = require('../requirement-judge/sim-evidence-scenes.js') as typeof import('../requirement-judge/sim-evidence-scenes.js');
     return simSceneIndex().get(scene!) === world;
   }
   if (isAbsolute(proof.ref) || proof.ref.split(/[\\/]/).includes('..')) return false;
@@ -112,8 +113,23 @@ export function sceneImportsTarget(proof: GoalProof, paths: readonly string[], r
   return hit === 'all' || hit.size > 0;
 }
 
+/** CELL-DOOR-NO-KIND-MEANS-CODE (12-12 감사: the door skipped a cell with no dispatchKind while the fleet conductor
+ *  (fleet-conductor.yaml board.eligible.unset_dispatch_kind) and supply-refill take that same cell as code — 957 contractless
+ *  0.4.13 cells reached the board and 81 goal-rejected rows in 24h landed at conductor verify instead of at add time). The kind a
+ *  cell without one is judged as = goal-contract.yaml `unset_dispatch_kind` (default code — the conductor's default) — for a declared
+ *  writer (origin set); a refusal throws at the writer (checklist cellDoor → CliUserError with the fix line), never a silent drop. */
+export function unsetDispatchKind(root = ROOT): string {
+  try {
+    const v = (parse(readFileSync(resolve(root, 'graphs/policies/goal-contract.yaml'), 'utf8')) as { unset_dispatch_kind?: unknown } | null)?.unset_dispatch_kind;
+    return typeof v === 'string' && v.trim() ? v.trim() : 'code';
+  } catch { return 'code'; }
+}
+
 export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubject): { error?: string; fix?: string; suggestions?: string[] } {
-  if (subject.subject === 'cell' && subject.contract === undefined && subject.dispatchKind !== 'code' && !(stage === 'claim' && subject.doneCriterion)) return {};
+  // a declared writer (CLI hand · agent tool · generator — `origin` set) with no dispatchKind is judged as unset_dispatch_kind · store
+  // calls without an origin are test/sim drivers (the same scope as done-proof-required) and keep the declared kind only
+  const kind = subject.subject === 'cell' ? subject.dispatchKind ?? (subject.origin ? unsetDispatchKind() : undefined) : undefined;
+  if (subject.subject === 'cell' && subject.contract === undefined && kind !== 'code' && !(stage === 'claim' && subject.doneCriterion)) return {};
   if (subject.subject === 'cell' && stage === 'cell-door' && subject.contract === undefined && subject.existingCard) return {};
   const result = subject.subject === 'cell' ? contractFromCard(subject) : subject.contract ?? parseGoalContract(undefined);
   try {
@@ -169,6 +185,11 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
       return Object.entries(entry.cases).filter(([id, name]) => !edges.some(row => row.from_catalogue === `${group}/${id}` || row.case.toLowerCase().includes(name.toLowerCase())))
         .map(([id, name]) => `${name} (${group}/${id})`);
     });
+    if (paths.length) {
+      for (const suggestion of suggestReResolveEdges(paths, readMemory())) {
+        if (!suggestions.includes(suggestion) && !edges.some(row => row.case.toLowerCase().includes(suggestion.toLowerCase()))) suggestions.push(suggestion);
+      }
+    }
     if ('error' in result) errors.unshift(result.error);
     return { ...(errors.length ? { error: errors.join(' · '), ...(missing.length ? { fix } : {}) } : {}), suggestions };
   } catch (error) {

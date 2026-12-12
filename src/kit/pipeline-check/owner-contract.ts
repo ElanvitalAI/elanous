@@ -1,6 +1,6 @@
 // kit/pipeline-check · owner contract — PRESCRIPTION-TO-OWNER-KPI ① (0.4.12 P0 · RCA seat-state/OP/COORDINATOR-ELAN-RCA-1211.md S2).
 //
-// S: graphs/policies/pipeline-check.yaml names an owner per stage and that stage's lines (supply → DSP: conductor_queue ≥ 6 ·
+// S: graphs/policies/pipeline-check.yaml names an owner per stage and that stage's lines (supply → DSP: conductor_queue ≥ 15 ·
 //    idle_hosts ≤ 0). The check measures them every 30 min (last.json). 12-11 03:20Z the supply stage stood at idle_hosts 4–13
 //    for hours while DSP's brain took a «periodic: 위반 없이 추세를 본다» turn — the lines were not in DSP's KPIs.
 // C: the contract lived in one file, the owner's KPIs in another (agent.yaml) — two sources, and only the check read the first.

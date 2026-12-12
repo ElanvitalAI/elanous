@@ -5,6 +5,45 @@
 // must stop at the job's deadline.
 import type { GrantJobSpec } from './policy.js';
 
+export type ProviderKind = 'llm' | 'media' | 'gpu' | 'saas';
+export type ProviderVerb = 'issue' | 'relay' | 'limit' | 'revoke';
+/** The four verbs every provider adapter must declare — the loader checks exactly this list. */
+export const PROVIDER_VERBS: readonly ProviderVerb[] = ['issue', 'relay', 'limit', 'revoke'];
+export interface ProviderOperation { method: string; path: string }
+export type ProviderAdapterSpec = { kind: ProviderKind; base: string } & Record<ProviderVerb, ProviderOperation>;
+
+/** Parse untrusted policy data before it can be used as a provider endpoint. */
+export function loadProviderAdapter(raw: unknown): ProviderAdapterSpec {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('provider adapter must be an object');
+  const spec = raw as Record<string, unknown>;
+  for (const verb of PROVIDER_VERBS) {
+    const operation = spec[verb];
+    if (!operation || typeof operation !== 'object' || Array.isArray(operation)) throw new Error(`provider adapter missing ${verb}`);
+    const { method, path } = operation as Record<string, unknown>;
+    if (typeof method !== 'string' || !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
+        typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || /[?#\\\\]/.test(path) || path.split('/').some(p => p === '..' || p === '.')) {
+      throw new Error(`provider adapter invalid ${verb}`);
+    }
+  }
+  if (!['llm', 'media', 'gpu', 'saas'].includes(String(spec.kind))) throw new Error('provider adapter invalid kind');
+  if (typeof spec.base !== 'string') throw new Error('provider adapter invalid base');
+  let base: URL;
+  try { base = new URL(spec.base); } catch { throw new Error('provider adapter invalid base'); }
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) throw new Error('provider adapter invalid base');
+  return spec as unknown as ProviderAdapterSpec;
+}
+
+/** The request one verb of an adapter makes: `{name}` path segments are filled from `params` (URL-encoded); a missing one is refused. */
+export function adapterRequest(spec: ProviderAdapterSpec, verb: ProviderVerb, params: Record<string, string> = {}): { method: string; url: string } {
+  const { method, path } = spec[verb];
+  const filled = path.replace(/\{([A-Za-z0-9_]+)\}/g, (_, name: string) => {
+    const value = params[name];
+    if (typeof value !== 'string' || !value) throw new Error(`provider adapter ${verb} needs ${name}`);
+    return encodeURIComponent(value);
+  });
+  return { method, url: `${spec.base.replace(/\/+$/, '')}${filled}` };
+}
+
 export interface ProviderRunResult {
   ok: boolean;
   /** what the member sees (job output) — never provider account data */

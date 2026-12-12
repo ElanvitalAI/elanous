@@ -668,6 +668,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
       await sample(b);
       const result = await run(b, 'stop', () => b.driver.stop(b.ref, reason));
       if (result.ok) {
+        if (!b.adopted && reason.includes('wallclock-cap')) record(b, { kind: 'output', stream: 'stdout', text: `worker stopped: ${reason}\n` });
         ledger(() => opts.store.appendEvent({ workerId, type: 'stopped' }));
         if (!b.adopted && !terminal(b.lastState ?? 'working')) record(b, { kind: 'state', state: 'failed', message: `stopped: ${reason}` });
         const cleanup = await finish(b);

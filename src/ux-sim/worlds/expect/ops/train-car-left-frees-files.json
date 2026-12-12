@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-CAR-LEFT-FREES-FILES": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A bypassed car releases its files before run completion when enabled. Shared files and files acquired by a later run retain their owners."
+    }
+  }
+}

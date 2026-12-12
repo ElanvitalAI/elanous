@@ -7,8 +7,11 @@
 # The line N is NOT here — it is pipeline-check.yaml stages[supply].checks conductor_queue at_least (one source).
 version: 1
 owner: DSP
-require_idle_host: true          # the cell's C1: refill when conductor_queue < N AND idle_hosts > 0
-max_goals_per_tick: 12           # at most this many goals injected in one DSP tick (fills N − queue, never more)
+# PIPELINE-SUPPLY-REFILL-15 (OP 12-12 16:2x · 대표 «공급 큐 15~30 · 노는 호스트 0»): the idle-host gate kept the queue under the line
+# whenever every host was busy for a moment, so the next free host found an empty queue. Refill on queue < N alone (N = 15 now).
+# Revert: true (the cell's C1: refill when conductor_queue < N AND idle_hosts > 0).
+require_idle_host: false
+max_goals_per_tick: 15           # at most this many goals injected in one DSP tick (fills N − queue, never more) · PIPELINE-SUPPLY-REFILL-15: ≥ N so an empty queue reaches the line in one tick (was 12 · revert with N)
 author_max_per_tick: 40          # cells whose pin is authored (git grep) in one tick — the time bound of the pin node
 budget_sec: 60                   # per priority tier: the pin node stops authoring that tier past this wall time (what it found so far is used)
 # board cells eligible (yellow · dispatchKind code) by priority TIER (SUPPLY-CANDIDATE-TIER-WIDEN · 0.4.12 P0): tier 0 first · the next
@@ -23,12 +26,21 @@ exclude_id_patterns:             # cells another door owns (PR repair · superse
   - '^SUPERSEDE-'
   - '^CROWN-'
   - 'PROD-DEPLOY|^ENT-.*PROD|CUSTOMER|KYUNGDONG|^KD-|BOOTH-|^DESKTOP-.*(WIN|MAC|SIGN)'
-human_text_pattern: '사람\s*(결정|승인|판단)|결정 카드|decision card|고객|customer|notariz|서명 인증서|signing cert|로그인|login|credential|자격 증명|구매|결제|purchase|billing|실기 테스트|녹화|촬영|Figma|피그마|1Password'
+human_text_pattern: '사람\s*(결정|승인|판단)|결정 카드|decision card|고객|customer|notariz|서명 인증서|signing cert|로그인|login|credential|자격 증명|구매|결제|purchase|billing|실기 테스트|녹화|촬영|1Password'
 main_window_days: 14             # a cell id named in an origin/main subject this recent = already worked → skipped
 refire_after_h: 24               # a cell this node injected is not injected again inside this window (pin store `injectedAt`)
 conductor_lock_stale_min: 30     # another run's conductor.lock younger than this = busy (the inject defers to the next tick)
 goal_status_queued: [routed, written, verified]          # conductor ledger rows counted as «queue» (= pipeline-check probe)
 goal_status_live: [routed, written, verified, placed, running, done]   # a cell with a row in one of these is not injected again
+# SUPPLY-LIVE-FILES-DONE-HOLD (0.4.13 P0): which rows HOLD their files (authoring `live-files` ⊕ the inject-lock clash) — in-flight only.
+# 12-12 measured: 284 of 309 held files came from `done` rows (PRs merged/closed included) → 228 promoted pins dropped as live-files ·
+# P0/P1 238 candidates → 0 goals while the promote brain (luna) answered 77/77. A done row holds only while its PR is open AND
+# for files_held_done_max_h from the row's `at` (96 of 147 done rows still had an open fleet PR, most from 12-11 · stuck PRs must
+# not starve supply · replay of the 23:43 tick: 11 dropped → 2 freed without the bound · 9 with it).
+# Revert = delete the three keys (back to goal_status_live · done held forever).
+files_held_statuses: [routed, written, verified, placed, running]
+files_held_done_while_pr_open: true
+files_held_done_max_h: 12
 pin:
   max_files: 3                   # files pinned per goal (the starting point)
   expand_files: 3                # the capsule may touch this many more existing files to wire the change (PR «범위 확장» line)

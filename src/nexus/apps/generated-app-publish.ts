@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { stringify } from 'yaml';
+import { parse as parseYaml, stringify } from 'yaml';
 import { parseAppManifest, type AppManifest } from './app-contract.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { loadNexusAppHost, type NexusAppHost } from './app-host.js';
@@ -24,6 +24,32 @@ export interface GeneratedPublisherOptions {
   databaseDirectory?: string; sessionDirectory?: string;
   /** Test seam only; production binds a Tailscale interface, never 0.0.0.0. */
   listen?: (host: NexusAppHost, slug: string, previousUrl?: string) => Promise<AppListener>;
+  /** Preview link transport (simulate). Defaults to `listen` when given, else the tailnet address or this machine's loopback. */
+  previewListen?: (host: NexusAppHost, slug: string) => Promise<AppListener>;
+  /** Test seam: the tailnet share switch the default preview transport follows (off → loopback). */
+  previewShareSwitch?: PreviewShareSwitch;
+  /** Preview link lifetime; defaults to graphs/policies/app-publish-preview.yaml. */
+  previewPolicy?: PreviewLinkPolicy;
+  /** Policy file read at construction when `previewPolicy` is absent (a bad file refuses to construct). */
+  previewPolicyPath?: string;
+  /** Clock for the preview expiry gate (test seam). */
+  now?: () => number;
+}
+
+/** APP-PUBLISH-PREVIEW-LINK-NEXUS: how long a simulate preview link opens the sealed build (policy SSOT, no literal here). */
+export interface PreviewLinkPolicy { linkTtlMs: number; expiredNoticeMs: number; maxOpen: number }
+export const PREVIEW_LINK_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/app-publish-preview.yaml');
+export function loadPreviewLinkPolicy(path = PREVIEW_LINK_POLICY_PATH): PreviewLinkPolicy {
+  const document = object(parseYaml(readFileSync(path, 'utf8')));
+  if (document.version !== 1) throw new Error('app-publish-preview policy: unsupported version');
+  const preview = object(document.preview);
+  const minutes = (key: string, max: number) => {
+    const value = preview[key];
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) throw new Error(`app-publish-preview policy: preview.${key} invalid`);
+    return value;
+  };
+  return { linkTtlMs: minutes('link_ttl_minutes', 24 * 60) * 60_000, expiredNoticeMs: minutes('expired_notice_minutes', 24 * 60) * 60_000,
+    maxOpen: minutes('max_open', 256) };
 }
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const RUN = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
@@ -52,9 +78,10 @@ function tailnetIp(host: string): boolean {
     && octets[0] === 100 && octets[1]! >= 64 && octets[1]! <= 127;
 }
 
-/** Transport only: reuse the existing app host; each app gets a distinct origin. */
-export function listenOnAppHost(host: NexusAppHost, slug: string, address: string, testLoopback = false, previousUrl?: string): AppListener {
-  if (!SLUG.test(slug) || !tailnetIp(address) && !(testLoopback && address === '127.0.0.1')) fail();
+/** Transport only: reuse the existing app host; each app gets a distinct origin.
+ *  `allowLoopback` = tests, or a preview link on a one-machine member's own loopback (never a public promote). */
+export function listenOnAppHost(host: NexusAppHost, slug: string, address: string, allowLoopback = false, previousUrl?: string): AppListener {
+  if (!SLUG.test(slug) || !tailnetIp(address) && !(allowLoopback && address === '127.0.0.1')) fail();
   const previous = previousUrl ? new URL(previousUrl) : undefined;
   if (previous && (previous.protocol !== 'http:' || previous.hostname !== address || !previous.port)) fail();
   let origin = '';
@@ -87,6 +114,26 @@ async function productionListener(host: NexusAppHost, slug: string, previousUrl?
   return listenOnAppHost(host, slug, ip, false, previousUrl);
 }
 
+/** The tailnet share switch as this universe may act on it (a test/sim universe reads `disabled` · #45459). */
+export type PreviewShareSwitch = () => 'ask' | 'enabled' | 'disabled';
+const readPreviewShareSwitch: PreviewShareSwitch = () => {
+  // Lazy: the share reader lives on the CLI side (config + universe resolver); the publisher only asks its answer.
+  const { readShareSwitch } = require('../../cli/share-auto-mount.js') as typeof import('../../cli/share-auto-mount.js');
+  return readShareSwitch();
+};
+
+/** A preview opens on the tailnet address when there is one, otherwise on this machine's loopback (1-machine member).
+ *  With the tailnet share switched off (`disabled` — always so in a test/sim universe) it opens on loopback only. */
+export async function previewListener(host: NexusAppHost, slug: string, shareSwitch: PreviewShareSwitch = readPreviewShareSwitch): Promise<AppListener> {
+  let shared: string = 'disabled';
+  try { shared = shareSwitch(); } catch { /* unreadable switch → closed side: loopback */ }
+  if (shared === 'disabled') return listenOnAppHost(host, slug, '127.0.0.1', true);
+  const probe = await probeTailscale().catch(() => undefined);
+  const ip = probe?.alive ? probe.ips?.find(tailnetIp) : undefined;
+  return listenOnAppHost(host, slug, ip ?? '127.0.0.1', !ip);
+}
+interface OpenPreview { ownerId: string; slug: string; host: NexusAppHost; temp: string; listener?: AppListener; timer?: ReturnType<typeof setTimeout> }
+
 /** Existing manifest, snapshot, source lock and mount are the deployment engine. */
 export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) {
   const requestedArtifactRoot = resolve(options.artifactRoot);
@@ -97,6 +144,61 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
   const sessionDirectory = resolve(options.sessionDirectory ?? join(artifactRoot, 'app-session-tokens'));
   const ledger = join(artifactRoot, 'generated-app-deployments');
   mkdirSync(ledger, { recursive: true, mode: 0o700 });
+  const now = options.now ?? Date.now;
+  const previewPolicy = options.previewPolicy ?? loadPreviewLinkPolicy(options.previewPolicyPath);
+  const previews = new Map<string, OpenPreview>();
+  // Preview copies die with the process that served them; a restart never re-serves a stale one.
+  for (const entry of readdirSync(ledger, { withFileTypes: true })) {
+    if (entry.isDirectory() && !entry.isSymbolicLink() && entry.name.startsWith('.preview-'))
+      rmSync(join(ledger, entry.name), { recursive: true, force: true });
+  }
+  const closePreview = (id: string) => {
+    const preview = previews.get(id);
+    if (!preview) return;
+    previews.delete(id);
+    if (preview.timer) clearTimeout(preview.timer);
+    preview.listener?.stop();
+    preview.host.close();
+    rmSync(preview.temp, { recursive: true, force: true });
+  };
+  /** Serve the checked snapshot (its own app host · throwaway auth and DB) on a link that refuses after `expiresAt`.
+   *  Owns `host` and `temp` from the call on: on any refusal they are closed here and the caller answers the receipt only. */
+  const openPreview = async (id: string, ownerId: string, slug: string, host: NexusAppHost, temp: string) => {
+    const entry: OpenPreview = { ownerId, slug, host, temp };
+    try {
+      for (const [key, open] of [...previews]) if (open.ownerId === ownerId && open.slug === slug) closePreview(key);
+      while (previews.size >= previewPolicy.maxOpen) closePreview(previews.keys().next().value!);
+    } catch (error) { host.close(); rmSync(temp, { recursive: true, force: true }); throw error; }
+    previews.set(id, entry);
+    try { return await startPreview(id, entry); }
+    catch (error) {
+      // Replaced by a newer preview of the same app while the listener was starting (closePreview already ran),
+      // or the listener failed / answered a bad URL: nothing stays open.
+      if (previews.get(id) === entry) closePreview(id);
+      else entry.listener?.stop();
+      throw error;
+    }
+  };
+  const startPreview = async (id: string, entry: OpenPreview) => {
+    const { host, slug } = entry;
+    const expiresAtMs = now() + previewPolicy.linkTtlMs;
+    const gated = new Proxy(host, { get(target, property, receiver) {
+      if (property !== 'handle') return Reflect.get(target, property, receiver);
+      return (request: Request) => now() >= expiresAtMs
+        ? Response.json({ error: 'preview-link-expired' }, { status: 410, headers: { 'cache-control': 'no-store' } })
+        : target.handle(request);
+    } });
+    const listen = options.previewListen ?? (options.listen ? (h: NexusAppHost, s: string) => options.listen!(h, s)
+      : (h: NexusAppHost, s: string) => previewListener(h, s, options.previewShareSwitch));
+    entry.listener = await listen(gated, slug);
+    if (previews.get(id) !== entry) fail(); // superseded while starting: the newer preview owns the app
+    const endpoint = new URL(entry.listener.url);
+    if (endpoint.protocol !== 'http:' || !endpoint.port || !(tailnetIp(endpoint.hostname) || endpoint.hostname === '127.0.0.1')
+      || endpoint.pathname !== '/' || endpoint.search || endpoint.hash || endpoint.username || endpoint.password) fail();
+    entry.timer = setTimeout(() => closePreview(id), previewPolicy.linkTtlMs + previewPolicy.expiredNoticeMs);
+    entry.timer.unref?.();
+    return { previewUrl: entry.listener.url, expiresAt: new Date(expiresAtMs).toISOString() };
+  };
   mkdirSync(appsRoot, { recursive: true, mode: 0o700 });
   const listeners = new Map<string, AppListener>();
   const privateSlugs = new Map<string, string>();
@@ -321,8 +423,9 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
       const slug = built.manifest.slug;
       if (expectedSlug && expectedSlug !== slug) fail();
       if (request.action === 'simulate') {
-        const temp = mkdtempSync(join(ledger, '.check-'));
+        const temp = mkdtempSync(join(ledger, '.preview-'));
         let checkHost: NexusAppHost | undefined;
+        let kept = false;
         try {
           const checkApps = join(temp, 'apps'); mkdirSync(checkApps);
           const copied = join(checkApps, slug);
@@ -337,9 +440,15 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
           await verifyEntry(checkHost, slug);
           await requireCurrentOwner();
           const seal: Seal = { id: 'sim-' + randomUUID(), ownerId, runId: request.runId, slug, fingerprint: built.fingerprint };
+          // APP-PUBLISH-PREVIEW-LINK-NEXUS: the checked snapshot stays up as the preview link (url + expiresAt) so a
+          // person can open what they approve. No link transport → the receipt alone, as before (the preset then stops).
           write(seal);
-          return { status: 'simulated', receipt: seal.id, scope: 'manifest-and-app-host-snapshot', runId: request.runId };
-        } finally { checkHost?.close(); rmSync(temp, { recursive: true, force: true }); }
+          let link: { previewUrl: string; expiresAt: string } | undefined;
+          kept = true; // openPreview owns the check host and its copy from here, open or closed
+          try { link = await openPreview(seal.id, ownerId, slug, checkHost, temp); } catch { link = undefined; }
+          return { status: 'simulated', receipt: seal.id, scope: 'manifest-and-app-host-snapshot', runId: request.runId,
+            ...(link ? { previewUrl: link.previewUrl, url: link.previewUrl, expiresAt: link.expiresAt } : {}) };
+        } finally { if (!kept) { checkHost?.close(); rmSync(temp, { recursive: true, force: true }); } }
       }
       if (request.action !== 'publish') fail();
       const seal = read(request.receipt, RECEIPT) as unknown as Seal;
@@ -461,7 +570,10 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
       }
       return { restored, unavailable };
     },
-    close() { for (const listener of listeners.values()) listener.stop(); listeners.clear(); },
+    close() {
+      for (const listener of listeners.values()) listener.stop(); listeners.clear();
+      for (const id of [...previews.keys()]) closePreview(id);
+    },
   };
 }
 export type GeneratedAppPublisher = ReturnType<typeof createGeneratedAppPublisher>;

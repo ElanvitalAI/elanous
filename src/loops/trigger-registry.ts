@@ -23,9 +23,9 @@
 import { triggerRegistryPath, rowFrom, listTriggers, fireFrom, listFires } from './trigger-ledger-read.js';
 export { triggerRegistryPath, listTriggers, listFires } from './trigger-ledger-read.js';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { readDefinitionYaml } from '../definitions/yaml.js';
 import { currentTriggerRoot, installedTriggerPath, stableTriggerFile } from './trigger-install-paths.js';
@@ -40,7 +40,7 @@ import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { isNowInQuietWindow, isQuietWindowExempt, type ReleaseWindowQuietPolicy } from './release-window-quiet.js';
 import { applyRegistryPragmas } from './trigger-tick-guard.js';
 import { readIsolation, recordChild, recordInProcessDurations, recordIsolatedRun, type RowIsolatePolicy } from './trigger-row-isolate.js';
-import { admitLaneLaunch, classifyReserve, recentLaunchStarts, recentReservedStarts, startRateGate, type StartRateGate, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
+import { admitLaneLaunch, capDeferredSinceLastStart, oldestCapDeferredWindows, ordinaryAged, recentForcedStarts, recordForcedStart, dropForcedStart, classifyReserve, recentLaunchStarts, recentReservedStarts, startRateGate, type StartRateGate, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
   type LaunchedProcess, type LaunchRow, type RunTimeoutPolicy, type SlotHolder, type TriggerLane } from './trigger-launch.js';
 
 export type TriggerStage = 'shadow' | 'live' | 'retired';
@@ -259,7 +259,8 @@ export interface TickEvent {
     | 'expired' | 'cooldown-held' | 'max-wait-card' | 'condition-error' | 'outcome-alarm' | 'unknown-alarm'
     | 'skipped-in-flight' | 'stale-in-flight' | 'hq-fenced' | 'quiet-window-skipped' | 'retry-read-error' | 'retry-write-error'
     | 'launched' | 'deferred' | 'run-timeout' | 'run-lost' | 'shed' | 'supervisor-starved' | 'launch-cap'
-    | 'row-slow' | 'row-isolated' | 'row-released' | 'row-isolate-launched' | 'row-isolate-timeout' | 'row-isolate-error';
+    | 'row-slow' | 'row-isolated' | 'row-released' | 'row-isolate-launched' | 'row-isolate-timeout' | 'row-isolate-error'
+    | 'starved-force-start';
   detail?: string;
 }
 
@@ -445,12 +446,37 @@ function num(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+/** Shipped trigger files, including previously registered graphs whose headers no longer parse. */
+export function shippedTriggerFiles(root: string, registeredPaths: ReadonlySet<string> = new Set()): string[] {
+  const graphs = join(root, 'graphs');
+  return readdirSync(graphs, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && /\.ya?ml$/.test(entry.name))
+    .flatMap(entry => {
+      const path = join(entry.parentPath, entry.name);
+      if (entry.parentPath === join(graphs, 'triggers')) {
+        return entry.name === 'recipes.yaml' || entry.name.endsWith('.rhythm.yaml') ? [] : [relative(root, path)];
+      }
+      try {
+        const { doc } = readDefinitionYaml(path);
+        return doc.hasIn(['loop', 'trigger']) || (doc.errors.length && registeredPaths.has(path)) ? [relative(root, path)] : [];
+      } catch {
+        return [relative(root, path)];
+      }
+    }).sort();
+}
+
+/** Use a source hash when invalid YAML cannot produce a normalized declaration hash. */
+export function triggerSourceIdentity(source: ReturnType<typeof readDefinitionYaml>): { graphId?: string; declaredSha: string } {
+  const id = source.doc.get('graph_id');
+  return { ...(typeof id === 'string' && SAFE_ID.test(id) ? { graphId: id } : {}), declaredSha: sha(source.source) };
+}
+
 /** Read the trigger declaration from a graph's `loop:` header. Throws when a field the engine needs is missing. */
-export function readTriggerDecl(file: string, root: string): TriggerDecl {
+export function readTriggerDecl(file: string, root: string, source?: ReturnType<typeof readDefinitionYaml>): TriggerDecl {
   const path = resolve(root, file);
   // Trigger declarations include legacy graph forms, so share YAML syntax loading but
   // leave graph/trigger validation to the existing consumer rather than template lint.
-  const parsed = readDefinitionYaml(path).doc;
+  const parsed = (source ?? readDefinitionYaml(path)).doc;
   if (parsed.errors.length) throw parsed.errors[0];
   const doc = parsed.toJS() as Record<string, unknown> | null;
   if (!doc || typeof doc.graph_id !== 'string' || !SAFE_ID.test(doc.graph_id)) throw new Error(`trigger graph has no safe graph_id: ${file}`);
@@ -1016,6 +1042,8 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   }
   const lane: TriggerLane = row.lane === 'reflex' ? 'reflex' : 'think';
   const timeoutSec = runTimeoutSec(launcher.timeouts, row.graphId, row.goalDeadlineMin, lane);
+  // a holder object, not a `let`: atCapacity sets it inside a closure (TS keeps a closure-assigned `let` narrowed to its initial null)
+  const forcedRef: { v: { streak: number; refused: string; starvedAfter: number } | null } = { v: null };
   const atCapacity = (): boolean => {
     // TRIGGER-SUPERVISOR-RESERVED-SLOTS: a supervisor graph (run_concurrency.supervisor_reserve) admits into its own slots.
     // TWO-TIER-CLOCK-REFLEX-THINK: a reflex trigger admits in its own lane; a think trigger counts think holders only.
@@ -1026,7 +1054,18 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     // GATE-DESK-DISPATCH-STARVED: a reflex run (bounded by reflex_lane.max ⊕ its run cap) skips the start gate when the pack says so —
     // in the ordinary share it sat behind every reserve start of the pass (gate-desk 0 passes 02:56Z→03:40Z 12-11).
     const startExempt = lane === 'reflex' && !!launcher.timeouts.reflex?.startRateExempt;
-    const capped = startExempt ? null : deps.launchBudget?.admit(supervisor) ?? null;
+    let capped = startExempt ? null : deps.launchBudget?.admit(supervisor) ?? null;
+    // TRIGGER-ORDINARY-SHARE-STARVATION C3: an ordinary trigger refused `starved_after` windows in a row since its last start gets one
+    // start over the share — while the shared ledger holds fewer than force_max forced starts in the start_rate window (re-read inside
+    // the claim transaction · recorded with the claim). Only the start gate is passed over: the lane / hq_max check below still holds.
+    forcedRef.v = null;
+    const aging = launcher.timeouts.startRate?.aging;
+    if (capped && !supervisor && aging && launcher.timeouts.startRate) {
+      const streak = capDeferredSinceLastStart(db, row.graphId);
+      if (streak >= aging.starvedAfter && recentForcedStarts(db, deps.now().getTime(), launcher.timeouts.startRate.windowSec) < aging.forceMax) {
+        forcedRef.v = { streak, refused: capped, starvedAfter: aging.starvedAfter }; capped = null;
+      }
+    }
     if (capped) { defer(capped, at); return true; }
     const verdict = admitLaneLaunch(launcher.timeouts, row.graphId, lane, slotHolders(db, launcher), attempt);
     if (verdict.ok) return false;
@@ -1044,6 +1083,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     const ok = claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey, graphPath,
       startedAt: at, timeoutSec, inputJson: JSON.stringify(input) });
     if (ok) deps.launchBudget?.take();
+    if (ok && forcedRef.v) recordForcedStart(db, runId, row.graphId, at);
     return ok;
   }).immediate();
   if (claimed === null) return;
@@ -1057,10 +1097,16 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   catch (error) {
     const why = `launch failed: ${error instanceof Error ? error.message : String(error)}`;
     finishLaunch(db, runId, 'failed', deps.now().toISOString(), why);
+    if (forcedRef.v) dropForcedStart(db, runId); // TRIGGER-ORDINARY-SHARE-STARVATION: a failed spawn is not a start — the next starved one may take it
     await fail(db, row, window, attempt, why, deps, events);
     return;
   }
   recordLaunchPid(db, runId, proc.pid, proc.pidStartedAt);
+  const f = forcedRef.v;
+  if (f) {
+    events.push({ graphId: row.graphId, window, event: 'starved-force-start', detail: `${f.streak} cap-deferred windows since its last start ≥ starved_after ${f.starvedAfter} — one start over the share (${f.refused}) · run ${runId}` });
+    debug.log('loops.trigger-registry', 'starved-force-start', { graphId: row.graphId, window, runId, streak: f.streak, refused: f.refused }, { level: 'warn' });
+  }
   setFire(db, row.graphId, window, { dispatched_at: at }, at, { status: 'running', attempt });
   events.push({ graphId: row.graphId, window, event: 'launched', cause, detail: `attempt ${attempt} run ${runId} pid ${proc.pid} · timeout ${timeoutSec}s` });
   debug.log('loops.trigger-registry', 'launched', { graphId: row.graphId, window, attempt, runId, pid: proc.pid, timeoutSec, graphPath, cause });
@@ -1487,6 +1533,30 @@ async function hqShareAllowed(rows: readonly TriggerRow[], deps: TriggerTickDeps
 /** TRIGGER-TICK-NONBLOCKING: a run with a launch row is alive while that row is open and its runner is the recorded process —
  *  read before the run's own ledger exists (the child may not have written it yet), so the in-flight hold never misses it. */
 /** TRIGGER-LAUNCH-CAP: last launch start per trigger — the per-tick budget's fairness order. */
+const cadenceCache = new Map<string, number | null>();
+/**
+ * TRIGGER-ORDINARY-SHARE-STARVATION: a trigger's own cadence — cron = the gap between its last two fires (cached per cron ⊕ zone) ·
+ * condition = its max_wait fire when it declares one, else `conditionCadenceMin` (policy) · unknown = null (never aged by cadence).
+ */
+export function triggerCadenceMs(row: Pick<TriggerRow, 'cron' | 'timeZone' | 'condition'>, conditionCadenceMin: number, now: Date): number | null {
+  if (row.cron) {
+    // the gap that ends at the current window (irregular crons · DST) — cached per cron ⊕ zone ⊕ that window
+    const p1 = previousLoopFire(row.cron, now, row.timeZone);
+    const key = `${row.cron}|${row.timeZone ?? ''}|${p1 ?? ''}`;
+    if (cadenceCache.has(key)) return cadenceCache.get(key)!;
+    if (cadenceCache.size > 4096) cadenceCache.clear();
+    const p0 = p1 ? previousLoopFire(row.cron, new Date(Date.parse(p1) - 60_000), row.timeZone) : null;
+    const ms = p1 && p0 ? Date.parse(p1) - Date.parse(p0) : null;
+    cadenceCache.set(key, ms);
+    return ms;
+  }
+  if (row.condition) {
+    const c = row.condition;
+    return (c.onMaxWait === 'fire' && c.maxWaitMin !== undefined ? c.maxWaitMin : conditionCadenceMin) * 60_000;
+  }
+  return null;
+}
+
 function lastLaunchStarts(db: Database): Map<string, string> {
   ensureLaunchTable(db);
   const rows = db.query('SELECT graph_id, MAX(started_at) AS m FROM graph_trigger_launches GROUP BY graph_id').all() as Array<{ graph_id: string; m: string }>;
@@ -1620,8 +1690,22 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
     // SUPERVISOR-RESERVE-RESHAPE: then the supervisors' other KPI inputs (supervisor_reserve inputs — ordinary share, first in line)
     const inputs = new Set(deps.launcher!.timeouts.reserve?.inputs ?? []);
     const last = lastLaunchStarts(db);
+    // TRIGGER-ORDINARY-SHARE-STARVATION C2: a starved ordinary trigger (last start older than cadence_factor × its cadence, or a window
+    // waiting on the cap past wait_max_min) goes ahead of the inputs — the inputs' 1–2 min cadences took the whole share every pass.
+    const aging = deps.launchBudget && startRate?.aging;
+    const aged = new Set<string>();
+    if (aging) {
+      const nowMs = deps.now().getTime(); const oldest = oldestCapDeferredWindows(db);
+      for (const row of rows) {
+        if (reserved.has(row.graphId) || row.lane === 'reflex') continue;
+        if (ordinaryAged(aging, nowMs, last.get(row.graphId), triggerCadenceMs(row, aging.conditionCadenceMin, deps.now()), oldest.get(row.graphId))) aged.add(row.graphId);
+      }
+      if (aged.size && !options.only) debug.log('loops.trigger-registry', 'aged-first', { aged: aged.size, sample: [...aged].slice(0, 10) });
+    }
     rows.sort((a, b) => Number(reserved.has(b.graphId)) - Number(reserved.has(a.graphId))
-      || Number(inputs.has(b.graphId)) - Number(inputs.has(a.graphId))
+      || Number(aged.has(b.graphId)) - Number(aged.has(a.graphId))
+      // among the starved the oldest last start goes first, an input or not
+      || (aged.has(a.graphId) ? 0 : Number(inputs.has(b.graphId)) - Number(inputs.has(a.graphId)))
       || (last.get(a.graphId) ?? '').localeCompare(last.get(b.graphId) ?? ''));
   }
   const starvationCards = options.only ? null : supervisorStarvation(db, rows, deps, events);

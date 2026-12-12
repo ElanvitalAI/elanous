@@ -1,0 +1,20 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: app-deploy-approval, version: 1.0.0, layer: flow, purpose: Ask a person before an app build is deployed }
+loop:
+  root: workflow
+  stage: live
+  trigger: { events: [app.build.passed] }
+policy: { hitl: [approve] }
+allow: { capabilities: [app-publish, notify] }
+entry: approve
+nodes:
+  - id: approve
+    type: hitl
+    hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }
+  - { id: publish, type: app-publish, requires: app-publish.action@1, with: { action: publish, artifact: "release-artifact" } }
+  - { id: tell, type: notify, requires: notify.channel@1, with: { text: deployed, kind: notify } }
+edges:
+  - { from: approve, on: outcome, map: { approved: publish, rejected: done } }
+  - { from: publish, on: outcome, map: { ok: tell, fail: failed } }
+  - { from: tell, to: done }
+terminal: [done, failed]

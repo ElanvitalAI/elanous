@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { appFrameAllow, appFrameSandbox, stripItemRects, toggleGrid, cellLayout, cellStateStorageKey, defaultCellState, endDriving, focusCell, gridColumnsFor, openCell, parseDesktopCellLayout, readCellState, reconcileNativeCells, startDriving, BROWSER_CELL_ID, writeCellState, type CellKind } from './desktop-cell-layout';
+import { appFrameAllow, appFrameSandbox, stripItemRects, toggleGrid, cellLayout, cellStateStorageKey, defaultCellState, endDriving, focusCell, gridColumnsFor, desktopLayoutFindings, openCell, parseDesktopCellLayout, readCellState, reconcileNativeCells, startDriving, BROWSER_CELL_ID, writeCellState, type CellKind } from './desktop-cell-layout';
 
 const policy = parseDesktopCellLayout(parse(readFileSync(join(import.meta.dir, '../../graphs/policies/desktop-layout.yaml'), 'utf8')));
 const mint = (): ((k: CellKind) => string) => { let n = 0; return (k) => `${k}-${++n}`; };
@@ -152,4 +152,33 @@ test('an app on the page origin never gets allow-same-origin', () => {
   expect(appFrameSandbox('https://app.elanous.local/evil', 'https://app.elanous.local', true)).not.toContain('allow-same-origin');
   expect(appFrameSandbox('https://app.elanous.local/evil', 'https://app.elanous.local')).not.toContain('allow-same-origin');
   expect(appFrameSandbox('not a url', 'https://app.elanous.local')).not.toContain('allow-same-origin');
+});
+
+test('the immune catalogue registers the desktop layout antigen family', () => {
+  const immune = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/immune.yaml'), 'utf8'));
+  expect(immune.antigens.filter(({ id }: { id: string }) => id.startsWith('desktop.layout.')).map(({ id }: { id: string }) => id))
+    .toEqual(['desktop.layout.mode-mixed', 'desktop.layout.panel-overflow', 'desktop.layout.app-too-small']);
+});
+
+test('browser-full exposes only the regions that violate its contract', () => {
+  const minimum = { app: policy.focus.minPx, panel: policy.strip.minPx };
+  const content = { width: minimum.app + minimum.panel, height: policy.strip.miniHeightPx };
+  const app = { x: 0, y: 0, ...content };
+  const clean = { browserFull: true, exposedRegions: [], content, app, panels: {}, minimum };
+  expect(desktopLayoutFindings(clean)).toEqual([]);
+  expect(desktopLayoutFindings({ ...clean, exposedRegions: ['knowledge'] })).toEqual([
+    { antigen: 'layout.mode-mixed', cause: 'side-visible', evidence: ['knowledge'] },
+  ]);
+});
+
+test('a native cell view outside the content is an overflow; a cell under the full browser is not a mode mix', () => {
+  const minimum = { app: policy.focus.minPx, panel: policy.strip.minPx };
+  const content = { width: minimum.app + minimum.panel, height: policy.strip.miniHeightPx };
+  const app = { x: 0, y: 0, ...content };
+  const browser = { x: 0, y: 0, width: content.width, height: content.height };
+  const clean = { browserFull: true, exposedRegions: [], content, app, panels: {}, cells: { browser }, minimum };
+  expect(desktopLayoutFindings(clean)).toEqual([]);
+  expect(desktopLayoutFindings({ ...clean, browserFull: false, cells: { files: { ...browser, x: 1 } } })).toEqual([
+    { antigen: 'layout.panel-overflow', cause: 'outside-content', evidence: [`cell.files ${JSON.stringify({ ...browser, x: 1 })}`] },
+  ]);
 });

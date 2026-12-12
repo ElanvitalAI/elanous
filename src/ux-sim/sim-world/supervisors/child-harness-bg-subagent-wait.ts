@@ -1,5 +1,6 @@
 // CHILD-HARNESS-BG-SUBAGENT-WAIT-1 — observe the main defect, not the future fix.
 import { resolve } from 'node:path';
+import { sceneChildTestCommand, sceneChildTestEnv } from '../../simkit/scene-child-test.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -7,9 +8,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Real turn handling reproduces premature completion and captures main controls',
   async run(ctx) {
     const root = resolve(import.meta.dir, '../../../..');
-    const proc = Bun.spawn(['bun', 'test', 'src/core-turn/child-harness-bg-subagent-wait.test.ts'], {
+    // The focused test sets its own config dir (setElanousConfigDir) — no ELANOUS_CONFIG_DIR env, which no CLI reads.
+    const proc = Bun.spawn(sceneChildTestCommand(['src/core-turn/child-harness-bg-subagent-wait.test.ts']), {
       cwd: root, stdout: 'pipe', stderr: 'pipe',
-      env: { ...process.env, ELANOUS_CONFIG_DIR: ctx.universeRoot },
+      env: sceneChildTestEnv(),
     });
     const [stdout, stderr, exit] = await Promise.all([
       new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,

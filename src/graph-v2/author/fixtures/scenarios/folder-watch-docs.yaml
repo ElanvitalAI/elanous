@@ -1,0 +1,18 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: folder-watch-docs, version: 1.0.0, layer: flow, purpose: Watch a folder and file new documents into a tidy library }
+loop:
+  root: workflow
+  stage: live
+  trigger: { events: [fs.file.created] }
+entry: read
+nodes:
+  - { id: read, type: extract, requires: extract.item@1, with: { path: "sample.txt" } }
+  - { id: sort, type: judge }
+  - { id: file-doc, type: store, requires: store.write@1, with: { op: upsert, collection: documents, key: "sample.txt", owner: sim-member, ownerScoped: true, value: "$read.result" } }
+  - { id: inbox, type: store, requires: store.write@1, with: { op: upsert, collection: unsorted, key: "sample.txt", owner: sim-member, ownerScoped: true, value: "$read.result" } }
+edges:
+  - { from: read, on: outcome, map: { ok: sort, fail: failed } }
+  - { from: sort, on: outcome, map: { ok: file-doc, fail: inbox } }
+  - { from: file-doc, to: done }
+  - { from: inbox, to: done }
+terminal: [done, failed]

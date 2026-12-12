@@ -1,9 +1,114 @@
 import { describe, expect, test } from 'bun:test';
-import { fanoutDoor, fanoutOwners, readPrescriptionMailPolicy, requestDuty } from './prescription-mail.js';
+import { Database } from 'bun:sqlite';
+import { episodeOf, type FleetVerdict } from '../fleet-audit/index.js';
+import { MsgStore } from '../../msg/msg-store.js';
+import { answerOwnInbox, pendingOwnMail } from '../../loop-agent/own-inbox.js';
+import { judgeButlerTickWith, type JudgeButlerTickIo } from '../../loop-agent/v3/kind-runners.js';
+import { fileMemory } from '../../judge-butler/memory.js';
+import { voiceOnce } from '../../judge-butler/agent.js';
+import type { ButlerPorts } from '../../judge-butler/body.js';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/COORD-OP-REQUEST-NO-REPLY.js';
+import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
+import { join } from 'node:path';
+import { fanoutDoor, fanoutOwners, overdueAsks, readPrescriptionMailPolicy, requestDuty } from './prescription-mail.js';
+
+test('coordinator request scene executes its registered shard and records replies, KPI and L0 card', async () => {
+  const slug = 'COORD-OP-REQUEST-NO-REPLY';
+  const worldRoot = join(process.cwd(), 'src/ux-sim/worlds');
+  const pack = parseYaml(readFileSync(join(worldRoot, 'packs/supervisors', `${slug}.yaml`), 'utf8'));
+  const expected = JSON.parse(readFileSync(join(worldRoot, 'expect/supervisors', `${slug}.json`), 'utf8'));
+  expect(pack.scenarios[0]).toEqual({ id: slug, module: `src/ux-sim/sim-world/supervisors/${slug}.ts` });
+  expect(pack.fixtures.sender).toBe('OP');
+  expect(pack.fixtures.recipients).toEqual(['GATE-DESK', 'GUARDIAN', 'JUDGE-BUTLER']);
+  expect(expected.entries[`supervisors/${slug}`].expect).toBe('green');
+  const root = join(process.cwd(), '.elanous-test');
+  mkdirSync(root, { recursive: true });
+  const universeRoot = mkdtempSync(join(root, 'coord-scene-'));
+  const events: unknown[] = [];
+  const ctx = { universeRoot, recorder: { event: (_name: string, value: unknown) => events.push(value) } } as unknown as SimWorldScenarioContext;
+  expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+  expect(events).toEqual([{ requests: 3, replies: 3, unanswered: 1, l0Cards: 1 }]);
+});
 
 const policy = readPrescriptionMailPolicy()!;
 const now = new Date('2026-12-11T03:00:00.000Z');
 const known = new Set(['OP', 'COS', 'DSP', 'GUARDIAN', 'TRAIN-MANAGER', 'GATE-DESK', 'BRD']);
+
+test('accepted receipt without a reply remains an overdue coordinator request', () => {
+  const db = new Database(':memory:');
+  try {
+    db.exec(`CREATE TABLE msg_messages (id INTEGER, sender TEXT, recipient TEXT, deadline_at TEXT, created_at TEXT, body TEXT, needs_ack INTEGER, reply_to INTEGER, kind TEXT, intent TEXT);
+      CREATE TABLE msg_receipts (message_id INTEGER, state TEXT);
+      INSERT INTO msg_messages VALUES (1, 'OP', 'GUARDIAN', '2026-12-11T02:00:00.000Z', '2026-12-11T01:00:00.000Z', 'request', 0, NULL, 'request', 'request');
+      INSERT INTO msg_receipts VALUES (1, 'accepted');`);
+    expect(overdueAsks(db, policy, now).map(a => a.to)).toEqual(['GUARDIAN']);
+    expect(overdueAsks(db, policy, now, new Set([1]))).toEqual([]);
+    db.exec(`INSERT INTO msg_messages VALUES (2, 'OTHER', 'OP', NULL, '2026-12-11T02:30:00.000Z', 'not the owner', 0, 1, 'reply', 'info')`);
+    expect(overdueAsks(db, policy, now).map(a => a.to)).toEqual(['GUARDIAN']);
+    db.exec(`INSERT INTO msg_messages VALUES (3, 'GUARDIAN', 'OP', NULL, '2026-12-11T02:40:00.000Z', 'cannot do: busy', 0, 1, 'reply', 'info')`);
+    expect(overdueAsks(db, policy, now)).toEqual([]);
+  } finally { db.close(); }
+});
+
+test('a deadline prescription is selected ahead of newer ordinary questions', () => {
+  const store = new MsgStore(':memory:', { now: () => now, addressBook: null, cosDoor: null, batonDir: null, incidentStateRoot: null });
+  try {
+    const urgent = store.post({ from: 'OP', to: 'GUARDIAN', kind: 'request', intent: 'request', needsAck: true, deadlineAt: '2026-12-11T04:00:00.000Z', body: 'urgent' }, { dedupe: false });
+    store.db.query('UPDATE msg_messages SET needs_ack = 0 WHERE id = ?').run(urgent.id);
+    store.post({ from: 'OTHER', to: 'GUARDIAN', kind: 'request', intent: 'request', body: 'ordinary' }, { dedupe: false });
+    expect(pendingOwnMail(store, 'GUARDIAN', now.getTime(), 1).map(m => m.id)).toEqual([urgent.id]);
+  } finally { store.close(); }
+});
+
+test('each deadline request from the same sender receives its own linked reply', async () => {
+  const store = new MsgStore(':memory:', { now: () => now, addressBook: null, cosDoor: null, batonDir: null, incidentStateRoot: null });
+  try {
+    const ids = [1, 2, 3].map(n => store.post({ from: 'OP', to: 'GUARDIAN', kind: 'request', intent: 'request', needsAck: true, deadlineAt: '2026-12-11T04:00:00.000Z', body: `request ${n}` }, { dedupe: false }).id);
+    await answerOwnInbox({ address: 'GUARDIAN', store, l0: 'OP', now, voice: async () => ({ reply: '못 함: 바쁨', refs: [], folded: false }) });
+    const replies = store.db.query('SELECT reply_to FROM msg_messages WHERE sender = ? ORDER BY reply_to').all('GUARDIAN') as { reply_to: number }[];
+    expect(replies.map(r => r.reply_to)).toEqual(ids);
+  } finally { store.close(); }
+});
+
+test('judge-butler answers a deadline request before a body that exhausts the tick', async () => {
+  const root = join(process.cwd(), '.elanous-test');
+  mkdirSync(root, { recursive: true });
+  const stateRoot = mkdtempSync(join(root, 'coord-request-'));
+  const store = new MsgStore(':memory:', { now: () => now, addressBook: null, cosDoor: null, batonDir: null, incidentStateRoot: null });
+  try {
+    const request = store.post({ from: 'OP', to: 'JUDGE-BUTLER', kind: 'request', intent: 'request', needsAck: true, deadlineAt: '2026-12-11T04:00:00.000Z', body: 'request' }, { dedupe: false });
+    let clock = 0;
+    const events: string[] = [];
+    const memory = fileMemory(stateRoot);
+    const ports: ButlerPorts = { memory, merged: new Set(), sign: () => {}, readCell: () => null, freshFacts: () => new Map(), expireHolds: () => { events.push('body'); clock = 30_000; return []; }, post: () => null, answerHand: () => null, escalateHand: () => null };
+    const io: JudgeButlerTickIo = {
+      liveContext: () => ({ view: { version: '', now, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports, store, inbox: null, stateRoot, close: () => {} }) as never,
+      smart: async () => null, voiceLlm: () => null, cards: () => undefined as never,
+      early: () => ({ tick_wall_budget_sec: 20, tick_tail_reserve_sec: 0, tick_reply_max: 1, tick_sign_min_sec: 1, brain_timeout_sec: 5 }),
+      compiled: () => null, processStartMs: () => 0, nowMs: () => clock, l0: () => 'OP',
+      lock: () => ({ held: false, release: () => {} }), phaseBegin: () => null, recovery: () => null,
+      beat: () => {}, liveWaitCells: async () => null, journalRollup: async () => null,
+      inboxPass: async () => {
+        events.push('inbox');
+        const llm = { complete: async () => ({ text: JSON.stringify({ reply: '못 함: 바쁨', actions: [] }), model: 'test' }) };
+        await answerOwnInbox({ address: 'JUDGE-BUTLER', store, l0: 'OP', now, voice: m => voiceOnce({ view: { version: '', now, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports, llm }, m) });
+        return null;
+      },
+    };
+    await judgeButlerTickWith(io)({ stateRoot, nowMs: now.getTime() });
+    expect(events).toEqual(['inbox', 'body']);
+    const replies = store.listThread(request.id).filter(m => m.replyTo === request.id && m.from === 'JUDGE-BUTLER' && m.to === 'OP');
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.body).toContain('못 함');
+  } finally { store.close(); }
+});
+
+test('an overdue prescription starts an audit ladder episode even while ticks run', () => {
+  const verdict = { id: 'guardian', flags: ['prescription-overdue'], breachSince: null } as unknown as FleetVerdict;
+  expect(episodeOf(verdict)).toBe('prescription@guardian');
+});
 
 describe('prescription-mail request duty', () => {
   test('an OP coord with no intent becomes a request with the policy deadline', () => {

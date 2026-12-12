@@ -7,6 +7,8 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import { defaultGraphsDir, loadGraphTemplatesFrom } from '../../self-implement/graph-templates.js';
 import { graphVersionHash, loadGraphTemplates, parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
+import { graphLayoutMatches, parseGraphLayoutYaml, stampGraphLayoutYaml } from '../../graph-v2/layout-file.js';
+import { graphLayoutRefForSource } from '../../graph-v2/layout-ref.js';
 import { flattenGraphTemplate } from '../../self-implement/graph-unit-resolver.js';
 import { validateGraphYaml } from './graph-kinds.js';
 import { parseWizardSteps, readWizardSteps, withWizardSteps } from '../../graph-wizard/saved-steps.js';
@@ -143,10 +145,32 @@ function resolveId(raw: string): string | null {
 
 function readDirYaml(dir: string): string[] {
   try {
-    return readdirSync(dir).filter((name) => name.endsWith('.yaml') || name.endsWith('.yml')).sort();
+    return readdirSync(dir).filter((name) => (name.endsWith('.yaml') || name.endsWith('.yml')) && !name.endsWith('.layout.yaml') && !name.endsWith('.layout.yml')).sort();
   } catch {
     return [];
   }
+}
+
+function validateLayout(value: unknown): Response | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') return jsonResponse({ error: 'invalid-layout', reason: 'layout must be a YAML string or null' }, 400);
+  try { parseGraphLayoutYaml(value); return null; }
+  catch (error) { return jsonResponse({ error: 'invalid-layout', reason: error instanceof Error ? error.message : String(error) }, 422); }
+}
+
+/** CANVAS-LAYOUT-FILE — the sidecar is written bound to the graph it sits next to (`graph: <id>@<irHash 12>`). */
+function boundLayout(layout: string, graphYaml: string, id: string): string {
+  const ref = graphLayoutRefForSource(graphYaml, `${id}.yaml`);
+  return ref ? stampGraphLayoutYaml(layout, ref) : layout;
+}
+
+function writeLayout(dir: string, id: string, value: unknown): void {
+  if (value === undefined) return;
+  const path = join(dir, `${id}.layout.yaml`);
+  if (value === null) { rmSync(path, { force: true }); return; }
+  const temp = join(dir, `.${id}.layout.yaml.${process.pid}.tmp`);
+  try { writeFileSync(temp, value as string); renameSync(temp, path); }
+  finally { rmSync(temp, { force: true }); }
 }
 
 /** Index by the declared `graph_id`, never by the file name the caller supplied. */
@@ -296,7 +320,25 @@ export function handleGraphsGet(pathname: string, dir = defaultGraphsDir(), deps
       }
     }
     const steps = mineHit ? readWizardSteps(mineDir, id, hit.text) : null;
-    return jsonResponse({ id, source: mineHit ? 'mine' : 'core', editable: Boolean(mineHit), yaml: hit.text, ...(steps ? { steps } : {}) });
+    const layoutPath = join(mineHit ? mineDir : coreDir, hit.file.replace(/\.ya?ml$/, '.layout.yaml'));
+    // A broken sidecar never blocks the graph: it is dropped (the canvas auto-places) and the reason is returned.
+    // A sidecar drawn for another graph version is still served (known ids keep their place) but marked stale.
+    let layout: string | undefined;
+    let layoutError: string | undefined;
+    let layoutStale = false;
+    try {
+      if (existsSync(layoutPath)) {
+        const text = readFileSync(layoutPath, 'utf8');
+        const parsed = parseGraphLayoutYaml(text);
+        layout = text;
+        const ref = graphLayoutRefForSource(hit.text, hit.file);
+        layoutStale = ref !== null && !graphLayoutMatches(parsed, ref);
+      }
+    } catch (error) {
+      layoutError = error instanceof Error ? error.message : String(error);
+      debug.log('nexus.graphs', 'layout-ignored', { id, reason: layoutError });
+    }
+    return jsonResponse({ id, source: mineHit ? 'mine' : 'core', editable: Boolean(mineHit), yaml: hit.text, ...(layout === undefined ? {} : { layout }), ...(layoutStale ? { layoutStale } : {}), ...(layoutError ? { layoutError } : {}), ...(steps ? { steps } : {}) });
   }
 
   const match = /^\/v1\/graphs\/([^/]+)$/.exec(pathname);
@@ -330,10 +372,12 @@ export async function handleGraphsPut(pathname: string, req: Request, deps: Grap
   const mineOwns = indexByDeclaredId(mineDir).has(id);
   if (coreOwns && !mineOwns) return jsonResponse({ error: 'core-read-only', id }, 403);
   if (!mineOwns) return jsonResponse({ error: 'not-found', id }, 404);
-  let body: { yaml?: unknown; steps?: unknown };
-  try { body = await req.json() as { yaml?: unknown; steps?: unknown }; }
+  let body: { yaml?: unknown; steps?: unknown; layout?: unknown };
+  try { body = await req.json() as { yaml?: unknown; steps?: unknown; layout?: unknown }; }
   catch { return jsonResponse({ error: 'bad_request', reason: 'json body required' }, 400); }
   if (typeof body?.yaml !== 'string') return jsonResponse({ error: 'bad_request', reason: 'yaml string required' }, 400);
+  const invalidLayout = validateLayout(body.layout);
+  if (invalidLayout) return invalidLayout;
   const rejected = rejectGraphYaml(body.yaml, id);
   if (rejected) return rejected;
   const steps = stepsOf(body.steps, body.yaml);
@@ -341,13 +385,32 @@ export async function handleGraphsPut(pathname: string, req: Request, deps: Grap
   const existing = indexByDeclaredId(mineDir).get(id)!;
   // Writes go only to <mine>/<id>.yaml; a hand-placed file under another name is not edited over HTTP.
   if (existing.file !== `${id}.yaml`) return jsonResponse({ error: 'file-name-mismatch', id, file: existing.file }, 409);
-  let written: { version: string; previous: string };
+  let written: { version: string | null; previous: string | null };
   const editedBy = actor ? `peer:${tokenHash(actor.peerToken).slice(0, 8)}` : null;
+  // CANVAS-LAYOUT-FILE: same graph bytes ⊕ a layout = a coordinate-only save — only the sidecar is written;
+  // the graph file, its version history and the peer-edit marker stay as they are.
+  const history = listGraphVersions(mineDir, id);
+  const layoutOnly = body.yaml === existing.text && body.layout !== undefined;
   try {
     written = withWizardSteps(mineDir, id, steps, () => {
+      const layout = typeof body.layout === 'string' ? boundLayout(body.layout, body.yaml as string, id) : body.layout;
+      if (layoutOnly) {
+        writeLayout(mineDir, id, layout);
+        // A hand-placed graph with no history stays unversioned — a coordinate save never mints a graph version.
+        const last = history.at(-1)?.version ?? null;
+        return { version: last, previous: history.at(-2)?.version ?? last };
+      }
       // Peer save: the marker goes down «before» the bytes, so a crash in between still refuses the run.
       if (editedBy) writePeerEdit(mineDir, id, { editedBy, version: 'pending', at: new Date().toISOString() });
-      const result = writeWithVersion(mineDir, id, existing, body.yaml as string);
+      const layoutPath = join(mineDir, `${id}.layout.yaml`);
+      const previousLayout = body.layout === undefined ? undefined : existsSync(layoutPath) ? readFileSync(layoutPath, 'utf8') : null;
+      writeLayout(mineDir, id, layout);
+      let result: { version: string; previous: string };
+      try { result = writeWithVersion(mineDir, id, existing, body.yaml as string); }
+      catch (error) {
+        if (previousLayout !== undefined) writeLayout(mineDir, id, previousLayout);
+        throw error;
+      }
       if (editedBy) writePeerEdit(mineDir, id, { editedBy, version: result.version, at: new Date().toISOString() });
       else clearPeerEdit(mineDir, id);
       return result;
@@ -355,8 +418,8 @@ export async function handleGraphsPut(pathname: string, req: Request, deps: Grap
   }
   catch (error) { return saveFailed(id, error); }
   const { version, previous } = written;
-  debug.log('nexus.graphs', 'saved', { id, version, previous, steps: steps ? Object.keys(steps).length : 0, ...(editedBy ? { editedBy } : {}) });
-  return jsonResponse({ id, source: 'mine', editable: true, saved: true, version, previous, ...(editedBy ? { editedBy } : {}) });
+  debug.log('nexus.graphs', 'saved', { id, version, previous, steps: steps ? Object.keys(steps).length : 0, ...(layoutOnly ? { layoutOnly } : {}), ...(editedBy ? { editedBy } : {}) });
+  return jsonResponse({ id, source: 'mine', editable: true, saved: true, version, previous, ...(layoutOnly ? { layoutOnly } : {}), ...(editedBy ? { editedBy } : {}) });
 }
 
 const VERSION_ID = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z(?:-\d{4})?$/;
@@ -486,18 +549,20 @@ function saveFailed(id: string, error: unknown): Response {
 
 /** POST /v1/graphs {id, yaml} — a brand-new «mine» graph (blank canvas → save). Records version v1. */
 export async function handleGraphsCreate(req: Request, deps: GraphsApiDeps = {}): Promise<Response> {
-  let body: { id?: unknown; yaml?: unknown; steps?: unknown };
-  try { body = await req.json() as { id?: unknown; yaml?: unknown; steps?: unknown }; }
+  let body: { id?: unknown; yaml?: unknown; steps?: unknown; layout?: unknown };
+  try { body = await req.json() as { id?: unknown; yaml?: unknown; steps?: unknown; layout?: unknown }; }
   catch { return jsonResponse({ error: 'bad_request', reason: 'json body required' }, 400); }
   const id = typeof body?.id === 'string' ? resolveId(body.id) : null;
   if (!id) return jsonResponse({ error: 'bad_request', reason: 'id must match [a-z0-9-]' }, 400);
   const reservedId = reserved(id);
   if (reservedId) return reservedId;
   if (typeof body.yaml !== 'string') return jsonResponse({ error: 'bad_request', reason: 'yaml string required' }, 400);
+  const invalidLayout = validateLayout(body.layout);
+  if (invalidLayout) return invalidLayout;
   const coreDir = deps.coreDir ?? defaultGraphsDir();
   const mineDir = deps.mineDir ?? mineGraphsDir();
   if (indexByDeclaredId(coreDir).has(id)) return jsonResponse({ error: 'core-read-only', id }, 403);
-  if (indexByDeclaredId(mineDir).has(id) || existsSync(join(mineDir, `${id}.yaml`))) return jsonResponse({ error: 'exists', id }, 409);
+  if (indexByDeclaredId(mineDir).has(id) || existsSync(join(mineDir, `${id}.yaml`)) || existsSync(join(mineDir, `${id}.layout.yaml`))) return jsonResponse({ error: 'exists', id }, 409);
   const rejected = rejectGraphYaml(body.yaml, id);
   if (rejected) return rejected;
   const steps = stepsOf(body.steps, body.yaml);
@@ -507,8 +572,14 @@ export async function handleGraphsCreate(req: Request, deps: GraphsApiDeps = {})
     version = withWizardSteps(mineDir, id, steps, () => {
       mkdirSync(mineDir, { recursive: true });
       writeFileSync(join(mineDir, `${id}.yaml`), body.yaml as string, { flag: 'wx' });
-      try { return recordVersion(mineDir, id, body.yaml as string); }
-      catch (error) { rmSync(join(mineDir, `${id}.yaml`), { force: true }); throw error; }
+      try {
+        writeLayout(mineDir, id, typeof body.layout === 'string' ? boundLayout(body.layout, body.yaml as string, id) : body.layout);
+        return recordVersion(mineDir, id, body.yaml as string);
+      } catch (error) {
+        rmSync(join(mineDir, `${id}.yaml`), { force: true });
+        if (body.layout !== undefined) rmSync(join(mineDir, `${id}.layout.yaml`), { force: true });
+        throw error;
+      }
     });
   } catch (error) { return saveFailed(id, error); }
   debug.log('nexus.graphs', 'saved', { id, version, created: true, steps: steps ? Object.keys(steps).length : 0 });

@@ -3,9 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { loadMachineLedger, machineMarkdownPath, renderLedgerMarkdown, setMachineField } from '../machines/machine-ledger.js';
 import { MACHINE_NAME, resolveMachineName } from '../roles/machine-name.js';
 import { readMachineProfile, seatRank, validSeatRank, writeMachineProfile } from '../roles/machine-profile.js';
-import { registerMachineCaptureCommand } from './machine-capture.js';
+import { registerMachineCaptureCommand, type MachineCaptureCliDeps } from './machine-capture.js';
 import { registerMachineSetupApplyCommand } from './machine-setup-apply.js';
-import { registerMachineApplyFromCaptureCommand } from './machine-apply-from-capture.js';
+import { registerMachineApplyFromCaptureCommand, type MachineApplyFromCaptureDeps } from './machine-apply-from-capture.js';
 import { registerMachineWslDiagnosisCommand } from './machine-wsl-diagnosis.js';
 import { registerMachineSetupPlanCommand } from './machine-setup-plan.js';
 import {
@@ -17,7 +17,10 @@ import {
 } from '../machines/my-machines.js';
 import { registerMachineMembershipCommands } from './machine-membership.js';
 
-export function registerMachineCommands(program: Command, root?: string): void {
+export function registerMachineCommands(program: Command, root?: string, deps: {
+  capture?: MachineCaptureCliDeps;
+  apply?: MachineApplyFromCaptureDeps;
+} = {}): void {
   const machine = program.command('machine').description('기계 식별자 · 맡은 일 · 자리 후보 순위');
   machine.command('set')
     .option('--id <id>', '기계 식별자')
@@ -74,9 +77,9 @@ export function registerMachineCommands(program: Command, root?: string): void {
   const setup = machine.command('setup').description('Build a dry-run setup plan for a machine profile');
   registerMachineSetupPlanCommand(setup.command('plan').description('Plan profile setup for macOS, Linux, or WSL without applying changes'));
   registerMachineSetupApplyCommand(setup.command('apply').description('Apply a setup plan after explicit --yes confirmation'));
-  registerMachineApplyFromCaptureCommand(machine.command('apply').description('Apply a curated profile using a captured source machine profile'));
+  registerMachineApplyFromCaptureCommand(machine.command('apply').description('Apply a curated profile and its allowlisted terminal kit from a capture'), deps.apply);
   registerMachineWslDiagnosisCommand(machine.command('diagnose'));
-  registerMachineCaptureCommand(machine.command('capture').description('Capture a machine profile without reading credential values'));
+  registerMachineCaptureCommand(machine.command('capture').description('Capture a machine profile without reading credential values'), deps.capture);
   registerMachineMembershipCommands(machine, { root });
   machine.command('connect <id>').description('Connect a personal machine: sanitize -> 1 real trial task -> admit')
     .option('--workspace <dir>', 'Workspace directory on this machine')

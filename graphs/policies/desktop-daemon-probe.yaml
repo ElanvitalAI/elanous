@@ -25,3 +25,4 @@ desktop_daemon_probe:
       - /usr/local/bin/elanous
   # `nexus show --json` is a bun start; 2s was too tight on a loaded machine. Runs off the UI thread.
   nexus_show_timeout_ms: 8000
+  wsl_registry_key: 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Lxss'

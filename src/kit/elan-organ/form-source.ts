@@ -27,6 +27,17 @@ export const TRAIN_OWN_NEXT = 'land-graph';
 /** The judge a land repair unit's Elan must pass (land-repair-task pack.yaml judges · elan-cli prReadyJudge). */
 export const LAND_REPAIR_DONE_WHEN = 'probe:pr-ready';
 
+/** A land repair unit's goal line (the Elan's unit text · its first line) — one format, read back by {@link landRepairUnitOf}. */
+export function landRepairUnitGoal(pr: number, head: string, cls: string, why: string): string {
+  return `PR #${pr} @ ${head.slice(0, 12)} — refused ${cls}: ${why.slice(0, 160)}`;
+}
+/** ELAN-REPAIR-GOAL-CONTRACT-MISSING: a goal text whose first line is a land repair unit → its PR ⊕ head prefix ⊕ refusal class ·
+ *  null = not a land repair unit (the fleet conductor's overflow door gives it the PR's one repair goal). */
+export function landRepairUnitOf(text: string): { pr: number; head: string; cls: string } | null {
+  const m = /^PR #(\d+) @ ([0-9a-f]{7,40}) — refused ([^:]+):/u.exec(text.split('\n')[0] ?? '');
+  return m ? { pr: Number(m[1]), head: m[2]!, cls: m[3]!.trim() } : null;
+}
+
 export interface OpenPrFact { readonly state: string; readonly isDraft: boolean; readonly headRefOid: string }
 
 export interface LandRepairFormDeps {
@@ -36,10 +47,15 @@ export interface LandRepairFormDeps {
   laneTouched(sinceMs: number): ReadonlySet<number>;
   /** pr@head the organ already ran on (formed.jsonl). */
   tried(): ReadonlySet<string>;
+  /** An existing board cell or conductor goal that owns this repair. */
+  existingRepair?(pr: number, head: string): string | undefined;
   /** A green pregate receipt for this PR at this head (PREGATE-GREEN lane dir). */
   greenReceipt(pr: number, head: string): string | null;
   /** The PR now (gh pr view) — a thrown error = this PR is unreadable this run (skipped with the reason, never guessed). */
   pr(pr: number): Promise<OpenPrFact>;
+  /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: a refusal class only a NEW head clears (repair-cell.yaml review_classes · a terra FAIL) —
+   *  a green pregate receipt on the refused head does not make it repaired, so the green skip does not apply. */
+  needsNewHead?(cls: string): boolean;
 }
 
 export interface FormedUnits {
@@ -57,7 +73,7 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
   const rows = deps.rows();
   if (typeof rows === 'string') return { form: false, reason: `source ${spec.form.source} unreadable: ${rows}`, units: [], skipped: [], unreadable: rows };
   const from = now.getTime() - spec.form.windowMin * 60_000; // not-policy: unit conversion (min → ms)
-  const lane = deps.laneTouched(from); const tried = deps.tried();
+  const lane = deps.laneTouched(from); const tried = new Set(deps.tried());
   const skipped: { pr: number; why: string }[] = [];
   const units: (LiveUnit & { head: string })[] = [];
   for (const r of [...rows].sort((a, b) => a.at.localeCompare(b.at) || a.pr - b.pr)) {
@@ -67,14 +83,17 @@ export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: Land
     if (r.nextOwner === TRAIN_OWN_NEXT) { skip(`the train's own next step (${r.cls ?? 'refused'} → land-graph)`); continue; }
     if (lane.has(r.pr)) { skip('the repair lane holds it (TRAIN-MANAGER)'); continue; }
     if (tried.has(key(r.pr, r.head))) { skip(`the organ already ran on ${r.head.slice(0, 12)}`); continue; }
-    const green = deps.greenReceipt(r.pr, r.head);
+    const existing = deps.existingRepair?.(r.pr, r.head);
+    if (existing) { skip(`repair already owned by ${existing}`); continue; }
+    const green = r.cls && deps.needsNewHead?.(r.cls) ? null : deps.greenReceipt(r.pr, r.head);
     if (green) { skip(`the same head is already green (${green}) — never re-gated`); continue; }
     let cur: OpenPrFact;
     try { cur = await deps.pr(r.pr); } catch (e) { skip(`unreadable: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`); continue; }
     if (cur.state !== 'OPEN') { skip(`not open (${cur.state})`); continue; }
     if (cur.isDraft) { skip('draft — its author is on it'); continue; }
     if (cur.headRefOid !== r.head) { skip('the head moved since the refusal — the train decides the new head'); continue; }
-    units.push({ id: String(r.pr), head: r.head, goal: `PR #${r.pr} @ ${r.head.slice(0, 12)} — refused ${r.cls ?? '?'}: ${(r.why ?? '').slice(0, 160)}`,
+    tried.add(key(r.pr, r.head));
+    units.push({ id: String(r.pr), head: r.head, goal: landRepairUnitGoal(r.pr, r.head, r.cls ?? '?', r.why ?? ''),
       items: [String(r.pr)], doneWhen: [LAND_REPAIR_DONE_WHEN] });
   }
   if (units.length < spec.form.unitsAtLeast)

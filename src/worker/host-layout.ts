@@ -24,6 +24,7 @@ export interface HostLayout {
   readonly dirs: Readonly<Record<HostLayoutKind, string>>;
   /** path under root → `~/…` where that sub-tree still lives until migration (longest prefix wins). */
   readonly current: Readonly<Record<string, string>>;
+  readonly toolDotdirs?: readonly string[];
 }
 
 export interface HostPathOpts { readonly owner?: string; readonly id?: string }
@@ -67,7 +68,15 @@ export function parseHostLayout(doc: unknown): { layout: HostLayout | null; erro
     else if (!p) errors.push(`host_layout.current.${k}: a ~/ path without ..`);
     else current[k] = p;
   }
-  return errors.length ? { layout: null, errors } : { layout: { root: root!, dirs, current }, errors };
+  const toolDotdirs = h.tool_dotdirs === undefined ? [] : h.tool_dotdirs;
+  if (!Array.isArray(toolDotdirs) || !toolDotdirs.every(v => typeof v === 'string' && /^\.[A-Za-z0-9_-][A-Za-z0-9._-]*$/u.test(v))) errors.push('host_layout.tool_dotdirs: a list of dot-directory names');
+  return errors.length ? { layout: null, errors } : { layout: { root: root!, dirs, current, toolDotdirs: toolDotdirs as string[] }, errors };
+}
+
+/** Home top-level names owned by the layout, including pre-migration locations. */
+export function hostLayoutHomeDirs(layout: HostLayout = loadHostLayout()): string[] {
+  const top = (p: string) => p.slice(2).split('/')[0]!;
+  return [...new Set([top(layout.root), ...Object.values(layout.current).map(top), ...(layout.toolDotdirs ?? [])])].sort();
 }
 
 let cached: HostLayout | null = null;

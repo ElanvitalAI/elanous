@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CANVAS-COST-BADGES": {
+      "expect": "green",
+      "reason": "A synthetic run with three cost lines gives matching badge totals; no cost lines stay «—».",
+      "greenSince": "2026-12-12"
+    }
+  }
+}
