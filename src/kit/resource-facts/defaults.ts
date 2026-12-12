@@ -18,9 +18,7 @@ export const DEFAULT_HOSTS: readonly DefaultHost[] = [
   { host: 'mshq', roles: ['hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 9 },
   { host: 'aws1', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 10 },
   { host: 'aws2', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 11 },
-  { host: 'aws3', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 11.5 },
   { host: 'gcp1', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 12 },
-  { host: 'gcp2', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: false, hq: false, health: 'unknown', priority: 13 },
 ];
 
 /** Measured warm worker limits; unlisted host/tier pairs have no capacity. */
@@ -109,7 +107,7 @@ export const DEFAULT_HQ_REPO_SEGMENTS: readonly string[] = [DEFAULT_SEAT_STATE_S
 
 /** Last-resort protected-host lease fallback (relocated from src/guardian/host-lease-policy.ts into resource-facts defaults). */
 export function defaultHostLeaseFallback(): {
-  readonly alternatives: readonly ['mshq', 'minih', 'aws1', 'gcp2'];
+  readonly alternatives: readonly ['mshq', 'minih', 'aws1'];
   readonly rules: ReadonlyArray<{
     readonly host: string;
     readonly matchKey: 'consumer' | 'purpose';
@@ -118,7 +116,7 @@ export function defaultHostLeaseFallback(): {
   }>;
 } {
   return {
-    alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] as const,
+    alternatives: ['mshq', 'minih', 'aws1'] as const,
     rules: [
       { host: 'gcp1', matchKey: 'consumer', matchValue: 'TSC-DIET', denyReason: 'exclusive-lease-conflict' },
       { host: 'msb1', matchKey: 'purpose', matchValue: 'release-cut-gate', denyReason: 'host-purpose-restricted' },

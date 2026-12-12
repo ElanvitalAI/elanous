@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: ELAN-SIM-SCENE-BRD-RATE-VS-STOCK
+    module: src/ux-sim/sim-world/elan-organ/elan-sim-scene-brd-rate-vs-stock.ts

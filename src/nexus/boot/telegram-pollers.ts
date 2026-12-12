@@ -38,7 +38,14 @@ export function wireNexusTelegramQaPollers(
   const mainToken = resolveChannelBotToken('telegram', cfg)?.token;
   const pollers = deps.interactivePollerTokens(deps.resolveTelegramChannels({ ...cfg.telegram, botToken: mainToken }));
   for (const channelConfig of pollers) {
-    const channelScopedConfig = { ...cfg, telegram: { ...cfg.telegram, botToken: channelConfig.botToken } };
+    // CROWN-CARD-SINGLE-CHANNEL-CALLBACK (대표 12-12 08:2x «채널 2군데로 카드 · 버튼 무반영») — the scoped config's botToken makes every
+    // channel look like «main» to resolveChannelBotToken (no tokenRef/env → botToken wins), so every poller attached the decision
+    // cards: two bots sent each card to the owner and overwrote one shared card state (nonce) → taps on one bot = stale-nonce.
+    // Only the main bot carries decision cards; another channel's scoped config turns them off.
+    const isMain = channelConfig.botToken === mainToken;
+    const raw = (cfg.raw ?? {}) as Record<string, unknown>;
+    const channelScopedConfig = { ...cfg, telegram: { ...cfg.telegram, botToken: channelConfig.botToken },
+      ...(isMain ? {} : { raw: { ...raw, decisions: { ...((raw.decisions as Record<string, unknown> | undefined) ?? {}), cards: false } } }) } as UserConfig;
     const start = (release?: () => void): NexusTelegramQaPollerWireHandle | null => {
       const handle = deps.createTriggerBot({
         token: channelConfig.botToken,

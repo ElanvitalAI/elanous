@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { spotWorkerScenarios } from '../ux-sim/sim-world/fleet/guardian-spot-workers';
+import { simWorldScenarios } from '../ux-sim/sim-world/fleet/spot-onboard-spot-hosts';
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types';
 
 const dirs: string[] = [];
@@ -26,3 +27,13 @@ test('pack yaml ⊕ expect fragment list every scene green', () => {
   const exp = JSON.parse(readFileSync('src/ux-sim/worlds/expect/fleet/guardian-spot-workers.json', 'utf8')) as { entries: Record<string, { expect: string }> };
   expect(Object.entries(exp.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(spotWorkerScenarios.map(s => `fleet/${s.id}=green`));
 });
+
+for (const seed of [1, 2, 3]) {
+  test(`SPOT-ONBOARD-SPOT-HOSTS seed ${seed}`, async () => {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'spot-onboard-sim-'));
+    dirs.push(universeRoot);
+    const ctx = { world: 'fleet', scenarioId: 'SPOT-ONBOARD-SPOT-HOSTS', seed, engine: 'graph',
+      universeRoot, recorder: { event: () => {} } } as unknown as SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+  }, 90_000);
+}

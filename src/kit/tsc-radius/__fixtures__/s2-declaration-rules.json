@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "failureRoutes": {
+    "pdf-missing": {
+      "outcome": "pdf",
+      "nodes": [
+        "file-plan"
+      ],
+      "target": "pdf-reserve"
+    },
+    "visitor-denied": {
+      "outcome": "visitor-policy",
+      "nodes": [
+        "visitor-policy"
+      ],
+      "target": "file-plan"
+    }
+  },
+  "catalog": {
+    "file-plan": {
+      "maxVisits": 2
+    }
+  }
+}

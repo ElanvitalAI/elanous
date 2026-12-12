@@ -5,8 +5,11 @@
 // one els writes for the pane (worker-<pane> · ELS-WORKER-LEDGER-LIVE) — the fleet adopts it, so a hand tab is one row
 // whether a person, OP or a supervisor opened it.
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { createHandMissionCapabilityRegistry, type HandMissionCapabilityOptions } from '../graph-runner/capability-providers/hand-mission.js';
 import type { GraphRunOptions } from '../graph-runner/runner-types.js';
+import { fleetOrganWorkdir, type FleetOrganWorkdir } from './fleet-organ-workdir.js';
+import { withContractEln } from './workdir-contract.js';
 import type { ElsResult } from '../els/core.js';
 import type { ElsRequest } from '../els/server.js';
 import type { WorkerRow } from '../nexus/worker-registry/types.js';
@@ -55,6 +58,8 @@ function structuredOutput(output: unknown): unknown {
 }
 
 export function createHandFleetDriver(els: HandElsRequester, graph?: HandFleetGraphOptions): FleetDriver {
+  const launches = new Map<string, FleetOrganWorkdir>();
+  const unparsed = new Map<string, string>();
   const runs = new Map<string, HandGraphRun>();
   const capabilityProviders = graph && createHandMissionCapabilityRegistry(graph.hand);
   const graphRefPrefix = 'hand-graph:';
@@ -82,9 +87,12 @@ export function createHandFleetDriver(els: HandElsRequester, graph?: HandFleetGr
         const runId = randomUUID();
         const ref = `${graphRefPrefix}${runId}`;
         const run: HandGraphRun = { abort: new AbortController() };
+        const workdir = fleetOrganWorkdir(params.workdir, `hand-${runId}`);
+        if (workdir) launches.set(ref, workdir);
         runs.set(ref, run);
-        run.settled = runGraph(path, {
+        run.settled = runGraph(workdir ? resolve(workdir.contract.repo ?? workdir.cwd, path) : path, {
           ...graph?.runOptions,
+          ...(workdir ? { workdir: workdir.contract } : {}),
           runId,
           input: graphInput,
           signal: run.abort.signal,
@@ -106,8 +114,8 @@ export function createHandFleetDriver(els: HandElsRequester, graph?: HandFleetGr
         return { ref, registryId: ref, adopt: false };
       }
       const ws = text(params.ws);
-      const cwd = text(params.cwd);
-      if (!ws || !cwd) throw new Error('a hand tab needs params.ws and params.cwd');
+      const legacyCwd = text(params.cwd);
+      if (!ws || (!legacyCwd && params.workdir === undefined)) throw new Error('a hand tab needs params.ws and params.cwd');
       let command: readonly string[];
       if (input.command) command = ['sh', '-c', input.command];
       else {
@@ -118,19 +126,35 @@ export function createHandFleetDriver(els: HandElsRequester, graph?: HandFleetGr
         command = fillRuntimeArgv(argv, { model: text(params.model) });
       }
       const title = text(params.title) ?? (input.cellId ? `${input.cellId}` : undefined);
-      const opened = await ask(els, { op: 'new', ws, cwd, command, ...(title ? { title } : {}) });
+      const workdir = fleetOrganWorkdir(params.workdir, `hand-${randomUUID()}`);
+      const cwd = workdir?.cwd ?? legacyCwd!;
+      const opened = await ask(els, { op: 'new', ws, cwd, command: workdir ? withContractEln(workdir.contract, command) : command,
+        ...(workdir ? { workdir: workdir.contract } : {}), ...(title ? { title } : {}) }).catch(error => { workdir?.cleanup(); throw error; });
       let pane: string;
-      try { pane = (JSON.parse(opened) as { pane?: string }).pane ?? ''; } catch { pane = ''; }
-      if (!pane) throw new Error(`els new answered without a pane: ${opened.slice(0, 200)}`);
+      try { pane = text((JSON.parse(opened) as { pane?: unknown }).pane) ?? ''; } catch { pane = ''; }
+      if (!pane) {
+        // The response does not name a pane, so whether one was created is unknown.
+        // Register a failed fleet worker so its checkout is visible to the caller.
+        // Never remove it: els may have opened a pane despite the malformed answer.
+        const ref = `unparsed:${randomUUID()}`;
+        if (workdir) launches.set(ref, workdir);
+        const kept = workdir ? ` checkout kept at ${workdir.cwd} (ref ${ref})` : '';
+        const summary = `els new answered without a pane: ${opened.slice(0, 200)}${kept}`;
+        unparsed.set(ref, summary);
+        emit({ kind: 'result', ok: false, summary });
+        return { ref, registryId: ref, adopt: false };
+      }
       if (goal) {
         try {
           await ask(els, { op: 'do', pane, text: goal, from: input.owner });
         } catch (error) {
           // a tab that never got its goal is closed, not left idle as an unknown worker.
-          await els({ op: 'close', pane }).catch(() => undefined);
+          const closed = await els({ op: 'close', pane }).catch(() => undefined);
+          if (closed?.exitCode === 0) workdir?.cleanup();
           throw new Error(`goal not queued to ${pane}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      if (workdir) launches.set(pane, workdir);
       return { ref: pane, registryId: handPaneWorkerId(pane), paneId: pane, adopt: true };
     },
 
@@ -145,6 +169,8 @@ export function createHandFleetDriver(els: HandElsRequester, graph?: HandFleetGr
     },
 
     async collect(pane, policy, state) {
+      const failed = unparsed.get(pane);
+      if (failed) return { result: { ok: false, summary: failed } };
       const run = graphRun(pane);
       if (run) return run.collected ?? {};
       const tail = screenTail(await ask(els, { op: 'read', pane }), policy.collectTailLines);
@@ -154,11 +180,26 @@ export function createHandFleetDriver(els: HandElsRequester, graph?: HandFleetGr
     },
 
     async stop(pane, reason) {
+      if (unparsed.has(pane)) return `Hand tab has no known pane: ${reason}`;
       const run = graphRun(pane);
       if (!run) return ask(els, { op: 'close', pane });
       run.abort.abort(new Error(reason));
       await run.settled;
       return `Hand graph stopped: ${reason}`;
+    },
+
+    async cleanup(pane) {
+      const launch = launches.get(pane);
+      if (unparsed.has(pane)) {
+        return { salvaged: [], removed: [], left: launch ? [{ path: launch.cwd, reason: 'els response did not identify the pane' }] : [] };
+      }
+      const run = graphRun(pane);
+      if (launch && run && !run.collected) {
+        return { salvaged: [], removed: [], left: [{ path: launch.cwd, reason: 'Hand graph is still exiting' }] };
+      }
+      const report = launch?.cleanup() ?? { salvaged: [], removed: [], left: [] };
+      if (report.left.length === 0) launches.delete(pane);
+      return report;
     },
 
     adoptRow(row: WorkerRow) {

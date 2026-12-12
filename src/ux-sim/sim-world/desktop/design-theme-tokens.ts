@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { sceneChildTestCommand, sceneChildTestEnv } from '../../simkit/scene-child-test.js';
 import type { SimWorldScenario } from '../types.js';
 
 const ROOT = resolve(import.meta.dir, '../../../..');
@@ -28,8 +29,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'DESIGN-THEME-TOKENS-3',
     title: 'Replay the scoped applied-theme event against an independent design expectation',
     async run(ctx) {
-      const child = Bun.spawn(['bun', 'test', '--test-name-pattern', 'scoped selection reports the applied theme and scope', TEST], {
+      const child = Bun.spawn(sceneChildTestCommand(['--test-name-pattern', 'scoped selection reports the applied theme and scope', TEST]), {
         cwd: ROOT,
+        env: sceneChildTestEnv(),
         stdout: 'pipe',
         stderr: 'pipe',
       });

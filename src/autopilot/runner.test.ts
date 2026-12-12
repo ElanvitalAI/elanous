@@ -5,7 +5,11 @@
 // underlying AcpAgent with the correct sessionId binding.
 
 import { describe, test, expect } from 'bun:test';
-import { AcpTurnRunner } from './runner.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { listHarnessQueue } from '../harness/harness-queue.js';
+import { AcpTurnRunner, queuePrRebuild } from './runner.js';
 import type { AcpAgent } from '../acp/client.js';
 import type {
   ContentBlock,
@@ -100,4 +104,20 @@ describe('AcpTurnRunner', () => {
       'prompt:sid-A',
     ]);
   });
+});
+
+test('a rebuild queues the common authoring door once per repository and source PR', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pr-rebuild-queue-'));
+  try {
+    const target = { repo: 'fixture/one', cwd: root };
+    const policy = { base: 'main', seat: 'OP' };
+    const first = await queuePrRebuild({ number: 12, head: 'first-head' }, target, policy, root);
+    expect(await queuePrRebuild({ number: 12, head: 'second-head' }, target, policy, root)).toEqual({ id: first.id, existing: true });
+    await queuePrRebuild({ number: 12, head: 'other-head' }, { ...target, repo: 'fixture/two' }, policy, root);
+    const rows = listHarnessQueue({ root });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.input).toContain('first-head');
+    expect(rows[0]?.launchArgs?.slice(0, 2)).toEqual(['harness', 'say']);
+    expect(rows[0]?.launchArgs?.slice(3, 5)).toEqual(['--base', 'main']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

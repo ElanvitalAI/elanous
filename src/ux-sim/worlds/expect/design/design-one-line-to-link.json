@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-ONE-LINE-TO-LINK-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "One line → the elanous-design organ (weave node organ:elanous-design@^1 · synthetic codex-only generator) drafts two alternatives → a person picks one → apply-to-code writes the CSS → the app-publish-preview preset promotes one link; a generator failure exits needs-human with no link and no cost row; a rejected preview reworks and the previous version keeps serving. The picked design draft (applied CSS · label · applyToCode receipt) builds through the real design draft → app source converter (DESIGN-DRAFT-TO-APP-SOURCE-BUILD) over the real Nexus generated-deployment handler (APP-PUBLISH-PREVIEW-LINK-NEXUS): a preview link that opens (HTTP 200) and refuses after expiry (410), then one public link; an empty draft or an unsafe slug is refused at build, asks nobody and links nothing."
+    }
+  }
+}

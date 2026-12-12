@@ -155,6 +155,8 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
 }
 
 export interface GraphRunOptions extends GraphRunReleaseOptions {
+  /** Parent-resolved Elan body contract for a TA graph. */
+  workdir?: import('../worker/workdir-contract.js').ElanWorkdirContract;
   /** Event envelope clock for deterministic simulation; defaults to the wall clock. */
   eventNow?: () => Date;
   input?: unknown;

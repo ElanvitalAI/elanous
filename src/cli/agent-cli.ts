@@ -461,22 +461,50 @@ tierCmd
  *  worker-fleet.yaml drivers.child-harness.background_wait) and run one more same-session turn with their results, up to
  *  max_rounds. Not a capsule child, or no live background subagent → returns at once (unchanged behaviour). Fail-open: a
  *  policy or registry error leaves the turn as it ended. */
-async function continueAfterBackgroundSubagents(cfg: ReturnType<typeof reloadUserConfig>, streamEvents?: boolean): Promise<void> {
+export interface BackgroundContinueHooks {
+  readonly registry: { list(): readonly BackgroundTaskView[]; get(id: string): BackgroundTaskView | undefined };
+  readonly sessionId: string | null;
+  readonly policyPath?: string;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+  readonly runTurn: (userText: string) => Promise<void>;
+}
+
+/** Shipped turn-end path. Production passes no hooks (global registry, active session, real chat turn). */
+export async function continueAfterBackgroundSubagents(
+  cfg: ReturnType<typeof reloadUserConfig>,
+  streamEvents?: boolean,
+  hooks?: BackgroundContinueHooks,
+): Promise<void> {
   try {
     const bg = await import('../worker/capsule-background-wait.js');
     if (!bg.isCapsuleChild(process.env[HARNESS_POLICY_ENV])) return;
-    const { globalAgentRegistry } = await import('../agent/registry.js');
+    const registry = hooks?.registry ?? await (async () => {
+      const { globalAgentRegistry } = await import('../agent/registry.js');
+      return {
+        list: () => globalAgentRegistry.list() as unknown as BackgroundTaskView[],
+        get: (id: string) => globalAgentRegistry.get(id) as unknown as BackgroundTaskView | undefined,
+      };
+    })();
     const { workerFleetPolicyPath } = await import('../worker/fleet.js');
-    const policy = bg.loadBackgroundWaitPolicy(workerFleetPolicyPath());
+    const policy = bg.loadBackgroundWaitPolicy(hooks?.policyPath ?? workerFleetPolicyPath());
     for (let round = 1; round <= policy.maxRounds; round++) {
-      const live = bg.liveBackgroundTasks(globalAgentRegistry.list() as unknown as BackgroundTaskView[]);
+      const live = bg.liveBackgroundTasks(registry.list());
       if (live.length === 0) return;
       debug.log('agent.capsule', 'background-wait', { round, live: live.map((t) => t.id) });
-      const waited = await bg.waitForBackgroundTasks({ ids: live.map((t) => t.id), get: (id) => globalAgentRegistry.get(id) as unknown as BackgroundTaskView | undefined, policy });
-      const sessionId = getActiveSessionId();
+      const waited = await bg.waitForBackgroundTasks({
+        ids: live.map((t) => t.id),
+        get: (id) => registry.get(id),
+        policy,
+        ...(hooks?.sleep ? { sleep: hooks.sleep } : {}),
+        ...(hooks?.now ? { now: hooks.now } : {}),
+      });
+      const sessionId = hooks ? hooks.sessionId : getActiveSessionId();
       if (!sessionId) return;
-      await runChatTurnCli({
-        cfg, userText: bg.backgroundResultsTurn(waited.finished, waited.stillRunning, policy.resultChars),
+      const userText = bg.backgroundResultsTurn(waited.finished, waited.stillRunning, policy.resultChars);
+      if (hooks) await hooks.runTurn(userText);
+      else await runChatTurnCli({
+        cfg, userText,
         explicitSessionId: sessionId, reuseActive: false, forceNew: false, json: true, streamEvents, surface: 'agent',
         confirmBashCommand: cliConfirmBashCommandForTesting, enableTools: true,
       });

@@ -1,17 +1,21 @@
 # Elan organ — Elanous Design (DESIGN-ORGAN-V0 · ELANOUS-DESIGN.md).
 # Live cluster over existing resident Elans and task templates mapped to codex-only brains (no Claude path).
+# DESIGN-DEBUG-ORGAN-SPLIT (대표 12-12 ②): the user's design organ = plan · draft · review only (audience product). The desktop debug
+# Elans (probe · repro · repair · ELANOUS-DESIGN §12f) live in the HQ organ desktop-debug (audience hq · under the immune system) —
+# a product organ declaring one of its task roles is refused by the organ loader (spec.ts audienceRoleClashes).
 apiVersion: elanous/elan-organ@1
 id: elanous-design
-title: "Elanous Design organ — existing templates + codex-only brains for UX planning, layer conversion, and code delivery"
-goal: "Every design unit completes UX flow, layer/token updates, verification, and memory via codex-only task Elans"
+title: "Elanous Design organ — existing templates + codex-only brains for planning, drafts, and review"
+goal: "Every design unit completes UX flow, layer/token drafts, review (SimKit verdict), and memory via codex-only task Elans"
 level: live
+audience: product
 priority: $policies.priority
 members:
   - { role: convener, kind: resident, agent: dsp, duty: "Convenes design units across task Elans and judges dissolution" }
   - { role: doctor, kind: resident, agent: run-doctor, duty: "Supervises live design runs and reaps stalled members" }
   - { role: planner, kind: task, template: mice-analyst, isolation: none, max: $policies.one_per_lane, brain: brain-base, label: "Plan", color: "#5b5bd6", duty: "Design brief analysis, requirements, and UX flow outline" }
   - { role: canvas, kind: task, template: mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Canvas", color: "#0fa3a3", duty: "Browser selection to layer conversion, theme tokens, and preview" }
-  - { role: builder, kind: task, template: dev-mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Builder", color: "#2f6feb", duty: "Apply design changes to code with SimKit verification" }
+  - { role: reviewer, kind: task, template: mission, isolation: none, max: $policies.one_per_lane, brain: brain-base, label: "Review", color: "#2f6feb", duty: "Review drafts against SimKit verdicts (ED10) and the design system — accept or send back; applying a picked draft to code is the person's step (apply-to-code), not this organ's" }
   - { role: hand, kind: hand, per_slot: $policies.hands_per_slot, duty: "Task slot worker hand" }
 form:
   source: unit-list
@@ -26,7 +30,7 @@ budget:
   wall_min: $policies.wall_min
 members_fresh_min: $policies.members_fresh_min
 captain:
-  order: [convener, builder, planner, canvas, doctor]
+  order: [convener, reviewer, planner, canvas, doctor]
 verbs:
   - { verb: collect }
   - { verb: research }
@@ -50,7 +54,7 @@ aggregate:
   resolve: { conflict: serialize, max_rounds: $policies.aggregate_rounds_max }
 signals:
   topics: [organ.formed, organ.captain, organ.split, organ.stage, organ.dissolved]
-  subscribers: [convener, doctor, planner, canvas, builder]
+  subscribers: [convener, doctor, planner, canvas, reviewer]
 contract:
   kpis:
     - { name: organ_backlog, at_most: $policies.backlog_max }
@@ -72,3 +76,23 @@ policies:
   members_down_max: 0
   arg_max_edits: 2
   aggregate_rounds_max: 2
+  max_reassign: 1
+# DESIGN-ONE-LINE-TO-LINK-SCENE (12-12): the minimum a weave needs to call this organ (`call: organ:elanous-design@^1`) —
+# the captain's package (the canvas drafts) and the boundary contract. Roles above are unchanged.
+package:
+  package:
+    id: design-drafts
+    title: "Design drafts"
+    parts:
+      - { role: canvas, artifact: canvas.drafts, required: true }
+  checks: []
+  conflict: { site: elan.organ.aggregate-conflict, max_reassign: $policies.max_reassign }
+boundary:
+  inputs: { units_from: "$input.drafts", role_by: "$item.role" }
+  outputs: { package: aggregate@1 }
+  exits:
+    done: "unitsLeft == 0"
+    needs-human: "unitsLeft > 0"
+    failed: "unitsDone == 0 && unitsLeft == 0"
+  kpis: [organ_backlog, organ_members_down]
+  slots: [canvas]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PLAY": {
+      "expect": "green",
+      "reason": "Weave Play in the sim universe: whole · partial · breakpoint · live edit · assumption sets · deterministic edge table · outside effects 0.",
+      "greenSince": "WEAVE-PLAY-CORE"
+    }
+  }
+}

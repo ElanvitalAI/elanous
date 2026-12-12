@@ -6,24 +6,27 @@
 //   S6 through the REAL driver: an agent capsule ends «done» with no PR and a dirty worktree → envelope done with the draft PR
 //   B1 background subagents: one finishes after two polls, one stays past the wait → follow-up turn names both
 //   B2 only a capsule child waits · policy literals from the repo YAML
+//   B3 sim-world seeds 1–5: the shipped turn-end waits on concurrent background children and records head, command, result
 import { expect, test } from 'bun:test';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { endAfterSalvage, loadSalvagePushPolicy, needsSalvagePush, salvageDraftBody, salvagePush, type SalvagePushOps } from './capsule-salvage-push.js';
+import { endAfterSalvage, loadSalvagePushPolicy, needsSalvagePush, salvageCheckout, salvageDraftBody, salvagePush, type SalvagePushOps } from './capsule-salvage-push.js';
 import {
   backgroundResultsTurn, isCapsuleChild, liveBackgroundTasks, loadBackgroundWaitPolicy, waitForBackgroundTasks, type BackgroundTaskView,
 } from './capsule-background-wait.js';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from './fleet-child-harness.js';
 import { loadWorkerFleetPolicy } from './fleet.js';
+import { continueAfterBackgroundSubagents, type BackgroundContinueHooks } from '../cli/agent-cli.js';
+import { HARNESS_POLICY_ENV } from '../self-implement/harness-policy.js';
 
 const TREE = resolve(import.meta.dir, '..', '..');
 const POLICY_PATH = join(TREE, 'graphs', 'policies', 'worker-fleet.yaml');
 const SP = { remote: 'origin', branchPrefix: 'capsule/', titlePrefix: 'capsule salvage:' };
 
-function fakeOps(state: { dirty: boolean; ahead: number; pushFails?: boolean }) {
+function fakeOps(state: { dirty: boolean; ahead: number; pushFails?: boolean; noRemoteHead?: boolean }) {
   const calls: string[] = [];
   const prs: { head: string; base: string; title: string }[] = [];
   const ops: SalvagePushOps = {
@@ -33,6 +36,7 @@ function fakeOps(state: { dirty: boolean; ahead: number; pushFails?: boolean }) 
       if (args.includes('commit')) { state.dirty = false; state.ahead += 1; return ''; }
       if (args[0] === 'rev-list') return `${state.ahead}\n`;
       if (args[0] === 'push' && state.pushFails) throw new Error('fatal: could not read Username for https://github.com');
+      if (args[0] === 'symbolic-ref' && state.noRemoteHead) throw new Error('Command failed: git symbolic-ref --quiet --short refs/remotes/origin/HEAD');
       if (args[0] === 'symbolic-ref') return 'origin/main\n';
       return '';
     },
@@ -85,6 +89,42 @@ test('real git preserves a dirty capsule diff in the pushed salvage branch', () 
   }
 });
 
+test('SALVAGE-NO-REMOTE-HEAD real git: a clone without origin/HEAD — the committed nested checkout is chosen, pushed, and its draft PR opens on main', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'salvage-nohead-'));
+  const remote = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  const nested = join(dir, 'work.worktrees', 'self-impl-a');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    git(dir, 'init', '--bare', remote);
+    git(dir, 'clone', remote, work);
+    git(work, 'config', 'user.name', 'Test');
+    git(work, 'config', 'user.email', 'test@example.invalid');
+    writeFileSync(join(work, 'source.txt'), 'before\n');
+    git(work, 'add', 'source.txt');
+    git(work, 'commit', '-m', 'base');
+    const base = git(work, 'rev-parse', 'HEAD').trim();
+    git(work, 'push', 'origin', 'HEAD:refs/heads/main');
+    git(work, 'fetch', 'origin');
+    expect(() => git(work, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')).toThrow();   // the msb1 fleet clone shape
+    mkdirSync(join(dir, 'work.worktrees'), { recursive: true });
+    git(work, 'worktree', 'add', '--detach', nested, base);
+    writeFileSync(join(nested, 'source.txt'), 'after\n');
+    git(nested, 'commit', '-qam', 'graph engine commit');
+    const head = git(nested, 'rev-parse', 'HEAD').trim();
+    const at = salvageCheckout(work, [work, nested], base, 'origin', (cwd, args) => git(cwd, ...args));
+    expect(at).toBe(nested);
+    const prs: { head: string; base: string }[] = [];
+    const result = salvagePush({ id: 'nohead', goal: 'keep the timeout work', baseSha: base, end: end('blocked', 'stopped: goal timeout: over 90 min'),
+      policy: SP, ops: { git: (args) => git(at, ...args), openDraftPr: (pr) => { prs.push({ head: pr.head, base: pr.base }); return 'https://example.invalid/pull/2'; } } });
+    expect(result.pushed).toBe(true);
+    expect(prs).toEqual([{ head: 'capsule/nohead', base: 'main' }]);
+    expect(git(dir, '--git-dir', remote, 'rev-parse', 'refs/heads/capsule/nohead').trim()).toBe(head);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('real git push failure keeps the capsule commit for recovery', () => {
   const dir = mkdtempSync(join(tmpdir(), 'salvage-reject-'));
   const work = join(dir, 'work');
@@ -126,6 +166,16 @@ test('S1 done without its PR, uncommitted green work → commit · push capsule/
   const e1 = endAfterSalvage(e0, s);
   expect([e1.state, e1.reason]).toEqual(['done', 'salvaged to https://github.com/o/r/pull/50001 (draft · capsule/cap1) (was: done without artifact: no PR named (197/0 · staged, not pushed))']);
   expect(e1.reply.endsWith('https://github.com/o/r/pull/50001')).toBe(true);
+});
+
+test('SALVAGE-NO-REMOTE-HEAD: a clone without refs/remotes/origin/HEAD still opens the draft PR on main (12-12 msb1 5/5 lost)', () => {
+  const f = fakeOps({ dirty: false, ahead: 3, noRemoteHead: true });
+  const e0 = end('blocked', 'stopped: goal timeout: over 90 min');
+  const s = salvagePush({ id: 'f88c8497-042', goal: 'HOMEOSTASIS-INNER-RESPAWN-ON-INSTALL', baseSha: 'b0', end: e0, policy: SP, ops: f.ops });
+  expect(s.pushed).toBe(true);
+  expect(s.prUrl).toBe('https://github.com/o/r/pull/50001');
+  expect(s.line).not.toContain('salvage push failed');
+  expect(f.prs).toEqual([{ head: 'capsule/f88c8497-042', base: 'main', title: 'capsule salvage: HOMEOSTASIS-INNER-RESPAWN-ON-INSTALL' }]);
 });
 
 test('S2 tool-cap budget end with commits only → pushed · state kept · «continue there»', () => {
@@ -217,4 +267,87 @@ test('B2 only a capsule child waits · repo policy literals', () => {
   expect(isCapsuleChild('… end with one line that starts with CHILD_HARNESS_END done …')).toBe(true);
   expect(loadBackgroundWaitPolicy(POLICY_PATH)).toEqual({ pollMs: 2000, maxWaitMs: 1_800_000, maxRounds: 3, resultChars: 1500 });
   expect(loadSalvagePushPolicy(POLICY_PATH)).toEqual({ remote: 'origin', branchPrefix: 'capsule/', titlePrefix: 'capsule salvage:' });
+});
+
+/** Seeded sim-world through the shipped turn-end. Two concurrent children; a child that never finishes is not result 0. */
+const BG_SEEDS = [1, 2, 3, 4, 5] as const;
+
+function writeFastWaitPolicy(path: string): void {
+  writeFileSync(path, [
+    'drivers:',
+    '  child-harness:',
+    '    background_wait:',
+    '      poll_ms: 1000',
+    '      max_wait_min: 0.05',
+    '      max_rounds: 1',
+    '      result_chars: 200',
+    '',
+  ].join('\n'));
+}
+
+test('B3 shipped turn-end · seeds 1–5 · concurrent children · head, command and result are the receipt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bg-subagent-wait-'));
+  const policyPath = join(root, 'wait.yaml');
+  writeFastWaitPolicy(policyPath);
+  const previous = process.env[HARNESS_POLICY_ENV];
+  process.env[HARNESS_POLICY_ENV] = 'end with one line that starts with CHILD_HARNESS_END done';
+  try {
+    const rows: { seed: number; head: string; command: string; followUp: string; results: Record<string, string>; stillRunning: string[] }[] = [];
+    for (const seed of BG_SEEDS) {
+      const head = `bgwait-seed-${seed}`;
+      const command = `eln agent --json --session capsule/bg-wait/${seed}`;
+      const tasks: Record<string, BackgroundTaskView> = {
+        a1: { id: 'a1', state: 'running', background: true, description: `${command} · scene` },
+        a2: { id: 'a2', state: 'running', background: true, description: `${command} · check` },
+      };
+      let polls = 0;
+      const followUps: string[] = [];
+      const hooks: BackgroundContinueHooks = {
+        registry: { list: () => Object.values(tasks), get: (id) => tasks[id] },
+        sessionId: `session-${head}`,
+        policyPath,
+        now: () => polls * 1000,
+        sleep: async () => {
+          polls += 1;
+          // Both children are live together. a1 finishes on poll 1; a2 finishes inside the wait except on seed 5.
+          if (polls === 1) tasks.a1 = { ...tasks.a1!, state: 'done', result: `${head} scene GREEN` };
+          if (polls === 2 && seed !== 5) tasks.a2 = { ...tasks.a2!, state: 'done', result: `${head} check GREEN` };
+        },
+        runTurn: async (userText) => { followUps.push(userText); },
+      };
+      await continueAfterBackgroundSubagents({} as never, false, hooks);
+      const followUp = followUps.join('\n');
+      expect(followUps.length).toBeGreaterThan(0);
+      expect(followUp).toContain(command);
+      expect(followUp).toContain(`${head} scene GREEN`);
+      expect(followUp).not.toContain('result: 0');
+      const results: Record<string, string> = {};
+      if (tasks.a1?.state === 'done') results.a1 = tasks.a1.result ?? '';
+      if (tasks.a2?.state === 'done') results.a2 = tasks.a2.result ?? '';
+      const stillRunning = Object.values(tasks).filter((t) => t.state === 'running').map((t) => t.id);
+      if (seed === 5) {
+        expect(stillRunning).toEqual(['a2']);
+        expect(followUp).toContain('a2');
+        expect(followUp).toContain('still running');
+      } else {
+        expect(stillRunning).toEqual([]);
+        expect(results.a2).toBe(`${head} check GREEN`);
+      }
+      expect(results.a1).not.toBe('0');
+      rows.push({ seed, head, command, followUp, results, stillRunning });
+    }
+    const out = join(root, 'seeds.json');
+    writeFileSync(out, `${JSON.stringify(rows.map(({ followUp: _followUp, ...row }) => row), null, 2)}\n`);
+    const readBack = JSON.parse(readFileSync(out, 'utf8')) as typeof rows;
+    expect(readBack).toHaveLength(5);
+    expect(readBack.map((r) => r.head)).toEqual(BG_SEEDS.map((s) => `bgwait-seed-${s}`));
+    expect(readBack.every((r) => r.command.startsWith('eln agent --json'))).toBe(true);
+    expect(readBack[4]!.stillRunning).toEqual(['a2']);
+    expect(readBack[4]!.results.a2).toBeUndefined();
+    expect(Object.values(readBack[0]!.results)).toEqual(['bgwait-seed-1 scene GREEN', 'bgwait-seed-1 check GREEN']);
+  } finally {
+    if (previous === undefined) delete process.env[HARNESS_POLICY_ENV];
+    else process.env[HARNESS_POLICY_ENV] = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

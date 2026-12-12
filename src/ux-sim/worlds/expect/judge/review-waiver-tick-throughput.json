@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAIVER-TICK-THROUGHPUT": {
+      "expect": "green",
+      "greenSince": "REVIEW-WAIVER-TICK-THROUGHPUT",
+      "reason": "One tick measures fifteen priority FAILs and records fourteen delegated waivers and one security card. The next tick skips stale FAILs."
+    }
+  }
+}

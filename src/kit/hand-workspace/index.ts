@@ -32,6 +32,7 @@ export interface HandWorkspacePolicy {
   readonly worktreeIdPattern: RegExp;
   readonly marker: string;
   readonly legacyRoots: readonly string[];
+  readonly legacyHomeEntries?: Readonly<Record<string, readonly string[]>>;
   /** WORKSPACE-BY-NEED: the folder under the root that holds per-job scratch folders (`_jobs` · never a seat name). */
   readonly jobsDir: string;
 }
@@ -78,6 +79,10 @@ export function parseHandWorkspacePolicy(text: string): HandWorkspacePolicy {
   let idRe: RegExp;
   try { idRe = new RegExp(String(r.worktree_id_pattern ?? fail('worktree_id_pattern required'))); } catch (e) { if (e instanceof HandWorkspaceError) throw e; return fail('worktree_id_pattern invalid'); }
   const legacy = Array.isArray(r.legacy_roots) ? r.legacy_roots.map((x, i) => segment(x, `legacy_roots[${i}]`)) : [];
+  const legacyHomeEntries = Object.fromEntries(Object.entries(r.legacy_home_entries ?? {}).map(([h, entries]) => {
+    if (!Array.isArray(entries)) return fail(`legacy_home_entries.${h} must list folder names`);
+    return [h, entries.map((entry, i) => segment(entry, `legacy_home_entries.${h}[${i}]`))];
+  }));
   return {
     version: 1, root, hostRoots, layout, kinds,
     dirMode: Number.parseInt(modeText, 8),
@@ -85,7 +90,7 @@ export function parseHandWorkspacePolicy(text: string): HandWorkspacePolicy {
     limits: { maxWorktreesPerSeat: posNum(lim.max_worktrees_per_seat, 'limits.max_worktrees_per_seat'), maxSeatMb: posNum(lim.max_seat_mb, 'limits.max_seat_mb') },
     worktreeIdPattern: idRe,
     marker: segment(r.marker, 'marker'),
-    legacyRoots: legacy,
+    legacyRoots: legacy, legacyHomeEntries,
     jobsDir: r.jobs_dir === undefined ? '_jobs' : (() => {
       const j = segment(r.jobs_dir, 'jobs_dir');
       return SEAT_RE.test(j) ? fail('jobs_dir must not look like a seat name (start it with _)') : j;
@@ -293,6 +298,7 @@ export interface HandWorkspaceStatus {
 
 export interface HandStatusDeps {
   readonly list: (dir: string) => string[] | null;
+  readonly isLinkedCheckout?: (dir: string) => boolean;
   readonly mtimeMs: (path: string) => number | null;
   readonly isDir: (path: string) => boolean;
   readonly exists: (path: string) => boolean;
@@ -301,7 +307,21 @@ export interface HandStatusDeps {
 }
 
 export const liveHandStatusDeps: HandStatusDeps = {
-  list: (d) => { try { return readdirSync(d); } catch { return null; } },
+  list: (d) => {
+    try { return readdirSync(d); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  },
+  isLinkedCheckout: (d) => {
+    const gitFile = join(d, '.git');
+    try {
+      return statSync(gitFile).isFile() && /^gitdir: .*[\\/]worktrees[\\/]/.test(readFileSync(gitFile, 'utf8'));
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+      throw error;
+    }
+  },
   mtimeMs: (p) => { try { return statSync(p).mtimeMs; } catch { return null; } },
   isDir: (p) => { try { return statSync(p).isDirectory(); } catch { return false; } },
   exists: (p) => existsSync(p),
@@ -344,24 +364,34 @@ export function handWorkspaceStatus(input: HandStatusInput, deps: HandStatusDeps
     seats.push({ seat: name, registered, dirs, worktrees, staleTmp, overWorktreeLimit: over,
       cleanupProposals: over ? worktrees.slice(0, worktrees.length - policy.limits.maxWorktreesPerSeat).map((w) => w.path) : [] });
   }
-  const hq = input.hqRoot ?? join(input.homeDir ?? homedir(), HQ_DIR);
-  const outsideRoot = only ? [] : policy.legacyRoots.map((r) => {
-    const path = join(hq, r); const list = deps.list(path);
-    return list === null ? null : { root: r, path, entries: list.filter((n) => !n.startsWith('.')).length };
-  }).filter((x): x is HandLegacyRoot => x !== null && resolve(x.path) !== resolve(root));
+  const home = input.homeDir ?? homedir();
+  const hq = input.hqRoot ?? join(home, HQ_DIR);
+  const outsideRoot: HandLegacyRoot[] = [];
+  if (!only) {
+    for (const name of policy.legacyRoots) {
+      const path = join(hq, name);
+      if (resolve(path) === resolve(root)) continue;
+      const entries = deps.list(path)?.length ?? 0;
+      if (entries) outsideRoot.push({ root: name, path, entries });
+    }
+    const source = join(home, 'source');
+    if (resolve(source) !== resolve(root)) {
+      const known = new Set(policy.legacyHomeEntries?.[host] ?? []);
+      const entries = (deps.list(source) ?? []).filter((name) => {
+        const path = join(source, name);
+        return resolve(path) !== resolve(root) && (known.has(name) || deps.isLinkedCheckout?.(path));
+      }).length;
+      if (entries) outsideRoot.push({ root: 'source', path: source, entries });
+    }
+  }
   return { schema: 'hand-workspace-status/1', host, root, rootExists: deps.isDir(root), freeMb: deps.freeMb(root), seats, unregistered, outsideRoot };
 }
 
-/** The remote one-liner a shell door runs on a host: the CLI when the host has it, else the same layout by mkdir.
- *  Older installs (no `eln hand workspace`) still resolve their child cwd to the legacy `<hq>/work/<SEAT>` · `<hq>/tmp/<SEAT>`,
- *  so the fallback branch — and only it — also makes those two (transition until every host runs this release). */
-export function remoteEnsureCommand(seatRaw: string, remoteHqRoot: string, kind: HandKind = 'remote', policy: HandWorkspacePolicy = loadHandWorkspacePolicy()): string {
+/** Provision remote folders through the installed CLI, with the host's policy and registration. */
+export function remoteEnsureCommand(seatRaw: string, remoteHqRoot: string, kind: HandKind = 'remote'): string {
   const seat = normalizeHandSeat(seatRaw);
   if (/[\s'"$`\\]/.test(remoteHqRoot)) throw new HandWorkspaceError('outside-root', `hand workspace: unsafe remote root ${remoteHqRoot}`);
-  const root = isAbsolute(policy.root) ? policy.root : `${remoteHqRoot}/${policy.root}`;
-  const dirs = policy.kinds[kind].map((k) => `'${root}/${seat}/${policy.layout[k]}'`).join(' ');
-  const legacy = `'${remoteHqRoot}/work/${seat}' '${remoteHqRoot}/tmp/${seat}'`;
-  return `{ ~/.local/share/elanous/bin/eln hand workspace ensure --seat ${seat} --kind ${kind} --hq-root '${remoteHqRoot}' >/dev/null 2>&1 || mkdir -p ${dirs} ${legacy}; }`;
+  return `~/.local/share/elanous/bin/eln hand workspace ensure --seat ${seat} --kind ${kind} --hq-root '${remoteHqRoot}' >/dev/null`;
 }
 
 // ── job scratch (WORKSPACE-BY-NEED · 대표 12-02 13:3x) ─────────────────────────────────────────────────────────────────────

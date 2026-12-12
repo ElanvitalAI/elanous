@@ -2,8 +2,9 @@
 // synthesis. Literal expectations (OPS-RULES 11: every number written out, never read from the product's constants) · one temp state
 // root per test · the shipped graphs/policies/op-phase.yaml ⊕ agent.yaml phase blocks · LLM 0 · the OP mail and the CEO card are
 // captured by the test seams (no real mail, no spawn) · the recommended rows are synthesized as finished dry-run job receipts.
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTestStateRoot } from '../../nexus/paths.js';
@@ -26,10 +27,31 @@ afterEach(() => { setTestStateRoot(null); rmSync(root, { recursive: true, force:
 
 const rows = (): PhaseRow[] => parseLedger(readFileSync(phaseLedgerPath(root), 'utf8'));
 const of = <T extends PhaseRow['type']>(t: T): Extract<PhaseRow, { type: T }>[] => rows().filter(r => r.type === t) as Extract<PhaseRow, { type: T }>[];
-const verdicts = (list: readonly [number, number, number][]): void => { // [minute, lands, greens]
+const verdicts = (list: readonly [number, number, number, string?][]): void => { // [minute, lands, greens]
   mkdirSync(join(root, 'loops'), { recursive: true });
-  appendFileSync(join(root, 'loops', 'throughput-controller.jsonl'), list.map(([m, lands, greens]) => JSON.stringify({ at: at(m).toISOString(), verdict: 'land-slots', lands, greens })).join('\n') + '\n');
+  appendFileSync(join(root, 'loops', 'throughput-controller.jsonl'), list.map(([m, lands, greens, verdict = 'land-slots']) => JSON.stringify({ at: at(m).toISOString(), verdict, lands, greens })).join('\n') + '\n');
 };
+const evidenceRow = (file: string, row: object): void => appendFileSync(join(root, file), JSON.stringify(row) + '\n');
+const incident = (minute: number): void => evidenceRow('cases/incident.jsonl', {
+  schema: 'case-ledger/1', domain: 'incident', id: 'gate-outage', state: 'detected', at: at(minute).toISOString(),
+  by: 'GUARDIAN', why: 'injected outage', meta: { kind: 'incident', severity: 'P0' },
+});
+const land = (pr: number, minute: number, mode = 'live'): void => evidenceRow('land-graph/ledger.jsonl', {
+  at: at(35).toISOString(), doneAt: at(minute).toISOString(), mode, event: 'landed', pr, head: 'a'.repeat(40),
+});
+function releaseEvidence(): void {
+  mkdirSync(join(root, 'release'));
+  const db = new Database(join(root, 'release', 'features.sqlite'));
+  try {
+    db.exec(`
+      CREATE TABLE assignments (feature_id TEXT, version TEXT, priority TEXT, evidence TEXT, PRIMARY KEY(feature_id, version));
+      CREATE TABLE evidence (feature_id TEXT, version TEXT, ref TEXT, at TEXT, by TEXT);
+      INSERT INTO assignments VALUES ('repair', '0.4.4', 'P0', 'PR #3101'), ('other', '0.4.4', 'P1', 'PR #3102'),
+        ('repair-ref', '0.4.4', 'P0', NULL);
+      INSERT INTO evidence VALUES ('repair-ref', '0.4.4', 'https://github.com/joosung80/elanous-agent/pull/3103', '2026-12-02T06:35:00.000Z', 'OP');
+    `);
+  } finally { db.close(); }
+}
 /** GUARDIAN-signed resource plan at minute m (RES-PLANNER row ⊕ the guardian signature). */
 const signedPlan = (m: number): void => { appendRow(root, resourcePlanRow(root, at(m))); signResourcePlans(root, at(m)); };
 /** A finished phase-dryrun job whose receipt is one recommended calibration: TRAIN-MANAGER.pins_active_max 4 → `to`. */
@@ -155,6 +177,11 @@ describe('outside the caps → OP first-class decision card · 30 min unanswered
 });
 
 describe('after an adoption the KPI must hold the predicted floor (30 min) → else auto revert + incident + OP decision card', () => {
+  beforeEach(() => {
+    for (const dir of ['cases', 'land-graph']) mkdirSync(join(root, dir));
+    writeFileSync(join(root, 'cases', 'incident.jsonl'), '');
+    writeFileSync(join(root, 'land-graph', 'ledger.jsonl'), '');
+  });
   const adopt = (): string => { verdicts([[-30, 10, 6]]); signedPlan(-5); const id = finishedJob(-1, 6); cosTick(root, at(0), deps); cosTick(root, at(20), deps); return id; };
   test('lands 5 < floor 9 → revert 1 (prior knobs) · verify reverted · decision card 1 · the same diff within 24 h → OP · no duplicate', () => {
     const id = adopt();
@@ -176,6 +203,105 @@ describe('after an adoption the KPI must hold the predicted floor (30 min) → e
     expect(of('calibration').find(r => r.id === again)!.routeWhy).toBe('같은 보정이 0시간 전 되돌려짐');
     expect(id.length > 0).toBe(true);
   });
+  test.each([
+    ['incident', () => incident(35), 'incident: gate-outage'],
+    ['P0 assignment evidence', () => { releaseEvidence(); land(3101, 35); }, 'landed P0: #3101'],
+    ['P0 evidence table', () => { releaseEvidence(); land(3103, 35); }, 'landed P0: #3103'],
+    ['bottleneck-stage change', () => verdicts([[36, 5, 2, 'pregate-wait']]), 'bottleneck stage: land → pregate'],
+    ['unavailable release evidence', () => land(3101, 35), 'landing/P0 evidence unavailable'],
+  ] as const)('%s defers rollback and excludes the old KPI from remeasurement', (label, inject, expected) => {
+    adopt();
+    verdicts([[35, 5, 2]]);
+    inject();
+    cosTick(root, at(50), deps);
+    cosTick(root, at(65), deps);
+    const [result] = of('verify');
+    expect(of('verify')).toHaveLength(1);
+    expect(result?.verdict).toBe('deferred');
+    if (result?.verdict !== 'deferred') throw new Error('expected deferral');
+    expect(result.confounders.join(' ')).toContain(expected);
+    expect(result.window).toEqual({ from: at(20).toISOString(), to: '2026-12-02T06:50:00.001Z' });
+    expect(result.remeasure).toEqual({ from: '2026-12-02T06:50:00.001Z', verifyAt: '2026-12-02T07:50:00.001Z' });
+    const stage = label === 'bottleneck-stage change' ? 'pregate-wait' : 'land-slots';
+    verdicts([[85, 5, 2, stage]]);
+    cosTick(root, at(111), deps);
+    expect(of('verify')).toHaveLength(1);
+    verdicts([[115, 10, 6, stage]]);
+    cosTick(root, at(120), deps);
+    expect(of('verify').map(v => [v.verdict, v.after.lands])).toEqual([['deferred', 5], ['ok', 10]]);
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(0);
+    expect(mails.filter(m => m.decision)).toHaveLength(0);
+    expect(liveActive(root, at(120).getTime()).active.knobs).toEqual({ 'TRAIN-MANAGER': { pins_active_max: 6 } });
+  });
+
+  test.each(['cases/incident.jsonl', 'land-graph/ledger.jsonl'] as const)('missing %s is empty evidence, not an unavailable source', file => {
+    adopt();
+    unlinkSync(join(root, file));
+    verdicts([[35, 5, 2]]);
+    cosTick(root, at(50), deps);
+    expect(of('verify').map(v => v.verdict)).toEqual(['reverted']);
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(1);
+  });
+
+  test.each(['cases/incident.jsonl', 'land-graph/ledger.jsonl'] as const)('malformed %s fails closed rather than looking absent', file => {
+    adopt();
+    writeFileSync(join(root, file), '{bad json\n');
+    verdicts([[35, 5, 2]]);
+    cosTick(root, at(50), deps);
+    const result = of('verify')[0];
+    expect(result?.verdict).toBe('deferred');
+    if (result?.verdict !== 'deferred') throw new Error('expected deferral');
+    expect(result.confounders).toContain(file.startsWith('cases/') ? 'incident evidence unavailable' : 'landing/P0 evidence unavailable');
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(0);
+  });
+
+  test('remeasurement ignores a verdict one millisecond before the clean hour and accepts the exact boundary', () => {
+    adopt();
+    incident(35);
+    verdicts([[35, 5, 2]]);
+    cosTick(root, at(50), deps);
+    // Deferral starts at 06:50:00.001; the clean trailing hour starts 07:50:00.001.
+    verdicts([[110, 5, 2]]);
+    cosTick(root, at(110), deps);
+    cosTick(root, new Date(at(110).getTime() + 1), deps);
+    expect(of('verify').map(v => v.verdict)).toEqual(['deferred']);
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(0);
+    evidenceRow('loops/throughput-controller.jsonl', { at: new Date(at(110).getTime() + 1).toISOString(), verdict: 'land-slots', lands: 5, greens: 2 });
+    cosTick(root, new Date(at(110).getTime() + 1), deps);
+    expect(of('verify').map(v => [v.verdict, v.after.lands])).toEqual([['deferred', 5], ['reverted', 5]]);
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(1);
+  });
+
+  test('fresh, clean KPI below the floor can roll back after deferrals', () => {
+    adopt();
+    incident(35);
+    verdicts([[35, 5, 2]]);
+    cosTick(root, at(50), deps);
+    incident(65);
+    verdicts([[111, 5, 2]]);
+    cosTick(root, at(111), deps);
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(0);
+    verdicts([[172, 5, 2]]);
+    cosTick(root, at(172), deps);
+    expect(of('verify').map(v => v.verdict)).toEqual(['deferred', 'deferred', 'reverted']);
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(1);
+  });
+
+  test('outside-window land completion, shadow landings, P1 and same-stage verdicts allow rollback', () => {
+    adopt();
+    releaseEvidence();
+    incident(19);
+    incident(51);
+    land(3101, 19); // receipt at minute 35, actual completion before adoption
+    land(3101, 51);
+    land(3103, 35, 'shadow');
+    land(3102, 35);
+    verdicts([[35, 5, 2, 'land-dead']]);
+    cosTick(root, at(50), deps);
+    expect(of('verify').map(v => v.verdict)).toEqual(['reverted']);
+    expect(of('desired').filter(d => d.revertOf)).toHaveLength(1);
+  });
+
   test('lands 12 ≥ floor 9 · greens 6 ≥ 5.4 → verify ok · knobs stay', () => {
     adopt();
     verdicts([[35, 12, 6]]);

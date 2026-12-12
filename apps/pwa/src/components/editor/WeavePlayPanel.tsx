@@ -1,0 +1,187 @@
+'use client';
+
+// WEAVE-PLAY-CANVAS — the Play result panel under the weave canvas:
+// ① output widget (web · terminal · design · message · json) ② edge table (axis · node · status · invariants · pass rate)
+// ③ live edit inspector (paused node · sim only) ④ assumption set preview (read-only YAML ⊕ diff line counts).
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
+import { getWeavePlay, type WeavePlayClient } from '@/lib/weave-play-api';
+import type { PlayOutput, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
+import type { CanvasGraph } from './graph-canvas-model';
+import { runPlay, type SessionUpdate } from './WeavePlayControl';
+import {
+  activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, elanSimUnlinked, edgeRowsSorted, INVARIANT_LABELS, liveEditDraft, OUTPUT_TAB_LABEL,
+  outputTabs, passRateText, pickOutputTab, resultOf, setDiffLines, setYaml, tabOf, type LiveEditDraft, type OutputTab, type WeavePlaySession,
+} from './weave-play-model';
+
+function OutputBody({ output }: { output: PlayOutput }) {
+  const tab = tabOf(output);
+  if (tab === 'web') {
+    // No `allow-scripts`: the Play's page is looked at, never run.
+    return <iframe data-el="weave.play.output.web" title={output.title} sandbox="" srcDoc={output.body}
+      className="h-48 w-full rounded border border-border bg-white" />;
+  }
+  if (tab === 'terminal') {
+    return <pre data-el="weave.play.output.terminal" className="max-h-48 overflow-auto rounded bg-black p-2 font-mono text-[11px] text-green-200">{output.body}</pre>;
+  }
+  if (tab === 'design') {
+    const src = designImageSrc(output.body);
+    return src
+      ? <img data-el="weave.play.output.design" src={src} alt={output.title} className="max-h-48 rounded border border-border" />
+      : <div data-el="weave.play.output.design" className="rounded border border-border p-2 text-xs"><strong>참조</strong> · {output.body}</div>;
+  }
+  if (tab === 'message') {
+    return <div data-el="weave.play.output.message" className="max-w-prose rounded-2xl rounded-bl-sm bg-sky-600/10 px-3 py-2 text-xs whitespace-pre-wrap">{output.body}</div>;
+  }
+  return <details data-el="weave.play.output.json" className="text-xs"><summary className="cursor-pointer">JSON 펼치기</summary>
+    <pre className="max-h-48 overflow-auto font-mono text-[11px]">{output.body}</pre></details>;
+}
+
+export function WeavePlayOutputs({ outputs, graph = null }: { outputs: readonly PlayOutput[]; graph?: CanvasGraph | null }) {
+  const [preferred, setPreferred] = useState<OutputTab | null>(null);
+  const tab = pickOutputTab(outputs, preferred);
+  if (!tab) return <p className="text-xs text-muted-foreground" data-el="weave.play.output.empty">출력 없음</p>;
+  return <div data-el="weave.play.output">
+    <div role="tablist" className="mb-1 flex gap-1">
+      {outputTabs(outputs).map((t) => <button key={t} type="button" role="tab" aria-selected={t === tab} data-el={`weave.play.output.tab.${t}`}
+        onClick={() => setPreferred(t)} className={`rounded px-2 py-0.5 text-xs ${t === tab ? 'bg-primary/15 font-semibold' : ''}`}>{OUTPUT_TAB_LABEL[t]}</button>)}
+    </div>
+    <div className="flex flex-col gap-2">
+      {outputs.filter((o) => tabOf(o) === tab).map((o, i) => <div key={`${o.node}-${i}`}>
+        <div className="mb-0.5 text-[11px] text-muted-foreground">{o.title} · <span className="font-mono">{o.node}</span>{o.contract ? ` · ${o.contract}` : ''}
+          {elanSimUnlinked(graph, o.node) && <span data-el="weave.play.output.elan-sim-unlinked" title="엘란·기관 노드는 엘란 시뮬이 돌립니다(M2) — M0 은 가정 세트 스텁 출력"
+            className="ml-1 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-800 dark:text-amber-300">엘란 시뮬 미연결</span>}</div>
+        <OutputBody output={o} />
+      </div>)}
+    </div>
+  </div>;
+}
+
+function LiveEdit({ result, draft, setDraft, onContinue, busy }: {
+  result: PlayResult; draft: LiveEditDraft; setDraft: (draft: LiveEditDraft) => void; onContinue: () => void; busy: boolean;
+}) {
+  const changed = Object.keys(changedWith(draft)).length;
+  const keys = Object.keys(draft.values);
+  return <section data-el="weave.play.live-edit" aria-label="라이브 편집" className="flex flex-col gap-1.5 text-xs">
+    <h3 className="font-semibold">라이브 편집 · <span className="font-mono">{draft.node}</span> 앞에서 멈춤</h3>
+    <p className="text-muted-foreground">sim 에서만 자유 · test/live 는 사람 확인(M1)</p>
+    {keys.length === 0 && <p className="text-muted-foreground">이 노드에는 with: 값이 없습니다 — 아래에 새 키를 더하세요.</p>}
+    {keys.map((key) => <label key={key} className="flex items-center gap-2">
+      <span className="w-28 truncate font-mono">{key}</span>
+      <input data-el={`weave.play.live-edit.value.${key}`} aria-label={`${draft.node}.${key}`} value={draft.values[key] ?? ''} disabled={busy}
+        onChange={(event) => setDraft({ ...draft, values: { ...draft.values, [key]: event.target.value } })}
+        className="min-w-0 flex-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono" />
+    </label>)}
+    <NewKey disabled={busy} onAdd={(key) => { if (key && !(key in draft.values)) setDraft({ ...draft, values: { ...draft.values, [key]: '' } }); }} />
+    <input aria-label="바꾸는 이유" placeholder="왜(선택)" value={draft.why} disabled={busy}
+      onChange={(event) => setDraft({ ...draft, why: event.target.value })} className="rounded border border-border bg-background px-1.5 py-0.5" />
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" data-el="weave.play.live-edit.continue" disabled={busy || changed === 0} onClick={onContinue}
+        className="rounded border border-violet-600/60 bg-violet-600/10 px-2.5 py-1 font-semibold disabled:opacity-50">바꾸고 이어 돌리기{changed ? ` (${changed})` : ''}</button>
+      <button type="button" data-el="weave.play.live-edit.promote" disabled title="기존 diff 엔진으로(M1)"
+        className="rounded border border-border px-2.5 py-1 opacity-50">정본으로 굳히기</button>
+      <span className="text-muted-foreground">플레이 {result.playId}</span>
+    </div>
+  </section>;
+}
+
+function NewKey({ onAdd, disabled }: { onAdd: (key: string) => void; disabled: boolean }) {
+  const [key, setKey] = useState('');
+  return <span className="flex items-center gap-1">
+    <input aria-label="새 키" placeholder="새 키" value={key} disabled={disabled} onChange={(event) => setKey(event.target.value)}
+      className="w-28 rounded border border-border bg-background px-1.5 py-0.5 font-mono" />
+    <button type="button" disabled={disabled || !key.trim()} onClick={() => { onAdd(key.trim()); setKey(''); }}
+      className="rounded border border-border px-2 py-0.5 disabled:opacity-50">키 더하기</button>
+  </span>;
+}
+
+export function WeavePlayPanel({ session, client, graph, onSession, onStatus }: {
+  session: WeavePlaySession;
+  client: WeavePlayClient;
+  graph: CanvasGraph | null;
+  onSession: SessionUpdate;
+  onStatus: (status: Record<string, NodeRunStatus> | undefined) => void;
+}): React.ReactNode {
+  const result = resultOf(session.phase);
+  const phase = session.phase;
+  const edges = 'edges' in phase ? phase.edges : null;
+  const set = activeSet(session);
+  const busy = phase.kind === 'playing';
+  const [draft, setDraft] = useState<LiveEditDraft | null>(null);
+  const [rowError, setRowError] = useState<string | null>(null);
+  // The graph epoch the panel shows now (-1 once unmounted) — a late answer for another epoch, an older row click or an
+  // unmounted panel is dropped.
+  const epochNow = useRef(session.epoch);
+  epochNow.current = session.epoch;
+  useEffect(() => () => { epochNow.current = -1; }, []);
+  const rowAsked = useRef(0);
+  // A new paused Play opens a fresh draft for its paused node; anything else closes the inspector.
+  const pausedKey = result?.status === 'paused' ? `${result.playId}:${result.pausedAt}:${result.interventions.length}` : null;
+  useEffect(() => { setDraft(result ? liveEditDraft(result, graph, set) : null); }, [pausedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rows = useMemo(() => (edges ? edgeRowsSorted(edges) : []), [edges]);
+  if (phase.kind === 'idle') return null;
+  const shown = session.shown ?? result;
+
+  const showRow = async (playId: string) => {
+    setRowError(null);
+    const { graphId, epoch } = session;
+    const ask = ++rowAsked.current;
+    const response = await getWeavePlay(client, graphId, playId);
+    if (epochNow.current !== epoch || rowAsked.current !== ask) return;
+    if (!response.ok) { setRowError(response.error); return; }
+    onSession((s) => (s.graphId === graphId && s.epoch === epoch ? { ...s, shown: response.play } : s));
+    onStatus(canvasStatusOf(response.play));
+  };
+  const showMain = () => {
+    onSession((s) => ({ ...s, shown: null }));
+    if (result) onStatus(canvasStatusOf(result));
+  };
+  const onContinue = () => {
+    if (!result || !draft) return;
+    const request = continueRequest(result, draft, set?.name ?? session.set, session.playedYaml);
+    const epoch = session.epoch;
+    if (request) void runPlay(client, session.graphId, epoch, request, onSession, onStatus, () => epochNow.current === epoch);
+  };
+  const others = (session.doc?.sets ?? []).filter((s) => s.name !== set?.name);
+
+  return <section data-el="weave.play.panel" aria-label="플레이 결과" className="flex max-h-[45vh] flex-col gap-3 overflow-y-auto border-t border-border px-3 py-2 text-xs">
+    {phase.kind === 'refused' && <div role="alert" data-el="weave.play.refused" className="text-red-700 dark:text-red-400">
+      <strong>{phase.error}</strong>{phase.lines.length > 0 && <ul className="list-disc pl-4">{phase.lines.map((line) => <li key={line}>{line}</li>)}</ul>}
+    </div>}
+    {shown && <div className="flex flex-wrap gap-4">
+      <div className="min-w-[16rem] flex-1">
+        <h3 className="mb-1 font-semibold">출력{session.shown ? <> · 엣지 플레이 <span className="font-mono">{session.shown.playId}</span>{' '}
+          <button type="button" data-el="weave.play.show-main" onClick={showMain} className="underline">본 플레이로</button></> : ''}</h3>
+        <WeavePlayOutputs outputs={shown.outputs} graph={graph} />
+      </div>
+      {result && result.status === 'paused' && draft && !session.shown && <div className="min-w-[16rem] flex-1">
+        <LiveEdit result={result} draft={draft} setDraft={setDraft} onContinue={onContinue} busy={busy} />
+      </div>}
+      {result && result.interventions.length > 0 && <div className="min-w-[12rem]" data-el="weave.play.interventions">
+        <h3 className="mb-1 font-semibold">개입 {result.interventions.length}</h3>
+        <ul className="flex flex-col gap-1">{result.interventions.map((row) => <li key={row.seq} className="font-mono text-[11px]">
+          #{row.seq} {row.node} · {JSON.stringify(row.before)} → {JSON.stringify(row.after)}{row.why ? ` · ${row.why}` : ''}
+        </li>)}</ul>
+      </div>}
+    </div>}
+    {edges && <div data-el="weave.play.edge-table">
+      <h3 className="mb-1 font-semibold">엣지 시나리오(Edge scenarios) · 시드 {edges.seed} · 통과 <span data-el="weave.play.edge-rate">{passRateText(edges)}</span></h3>
+      {rowError && <p role="alert" className="text-red-700 dark:text-red-400">{rowError}</p>}
+      <table className="w-full text-left">
+        <thead><tr className="text-muted-foreground"><th>축</th><th>대상 노드</th><th>상태</th>{INVARIANT_LABELS.map((inv) => <th key={inv.key}>{inv.label}</th>)}<th>판정</th></tr></thead>
+        <tbody>{rows.map((row) => <tr key={row.id} data-el="weave.play.edge-row" data-pass={row.pass ? 'pass' : 'fail'}
+          onClick={() => { void showRow(row.playId); }} aria-selected={session.shown?.playId === row.playId}
+          className={`cursor-pointer hover:bg-muted ${session.shown?.playId === row.playId ? 'bg-primary/10' : ''}`}>
+          <td className="font-mono">{row.axis}</td><td className="font-mono">{row.target}</td><td>{row.status}</td>
+          {INVARIANT_LABELS.map((inv) => <td key={inv.key}>{row.invariants[inv.key] ? '✓' : '✗'}</td>)}
+          <td className={row.pass ? 'text-emerald-700 dark:text-emerald-400' : 'font-semibold text-red-700 dark:text-red-400'}>{row.pass ? '통과' : '실패'}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    {set && <details data-el="weave.play.set-preview">
+      <summary className="cursor-pointer font-semibold">가정 세트(Assumptions) · {set.name}
+        {others.length > 0 && <span className="font-normal text-muted-foreground"> · {others.map((o) => `${o.name} 와 차이 ${setDiffLines(set, o)} 줄`).join(' · ')}</span>}</summary>
+      <pre className="mt-1 max-h-40 overflow-auto rounded bg-muted p-2 font-mono text-[11px]">{setYaml(set)}</pre>
+    </details>}
+  </section>;
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DECIDE-BUDGET-STARVATION": {
+      "expect": "green",
+      "reason": "The real land tick prioritizes landable cars and remeasures only changed inputs under budget.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

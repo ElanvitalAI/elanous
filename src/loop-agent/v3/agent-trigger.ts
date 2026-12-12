@@ -10,6 +10,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
+import { resolveWakePolicies } from './agent-yaml-values.js';
 import { liveOverlayPathFor, mergeOverlayText, readAgentOverlay } from './agent-overlay.js';
 
 const ID_RE = /^[a-z][a-z0-9-]{0,62}$/u;
@@ -63,12 +64,17 @@ export function agentTriggerLoop(triggerFile: string, id: string): Record<string
     : typeof card.fallback_seat === 'string' && card.fallback_seat ? card.fallback_seat.toUpperCase() : '';
   if (!/^[A-Z][A-Z0-9_-]{0,63}$/u.test(owner)) throw new Error(`loop.from_agent ${id}: agent.yaml needs card.fallback_seat (or wake.owner) — the trigger's exception-card owner`);
   const man = isObj(j.manifest) ? j.manifest : {};
+  const trigger = withTabWake(wake.trigger, id);
+  const cond = trigger.condition;
+  if (isObj(cond) && cond.predicate !== undefined) {
+    trigger.condition = { ...cond, predicate: resolveWakePolicies(cond.predicate, isObj(j.policies) ? j.policies : {}) };
+  }
   return {
     title: `${typeof card.name === 'string' ? card.name : id} (${id}) — loop agent tick (graphs/loop-agents/${id}/agent.yaml)`,
     managed_by: 'trigger-registry',
     description: typeof man.description === 'string' ? man.description : '',
     owner,
-    trigger: withTabWake(wake.trigger, id),
+    trigger,
     // GUARDIAN-V3-SMART: `wake.goal` = the agent's own result file when it is not the v2 shell (the guardian pulse writes
     // last-pulse.json) · absent = the shell's last-tick.json
     goal: isObj(wake.goal) ? wake.goal : { kind: 'file-mtime', path: agentGoalPath(id) },

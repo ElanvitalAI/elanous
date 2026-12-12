@@ -1,0 +1,39 @@
+graph_id: guardian-vm-lease
+version: 1
+# LEASE-PROVIDER-ADAPTER-AZURE (대표 12-10 22:1x «수호자 임대 문에 Azure 공급자가 없다 — 해결»): the vm lease door's standing tick.
+# KPI-OWNERS: 수호자 임대관(lease) — graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = tick · gate = done/failed. Policy = graphs/policies/res-vm-providers.yaml.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Guardian vm lease tick — request → active · spot eviction → retry · expiry/stop → group delete → 잔재 0
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 15 minutes one pass over RES/graph-state/vm-leases.json (src/res-graphs/vm-lease.ts): requested rows are made by their
+    provider adapter (one resource group per lease), an active spot VM the provider evicted is retried (≤ caps.max_attempts), an
+    active row past expiresAt is stopped without a person, and a stop deletes the group and reads it back — only «no group and
+    0 resources» closes the row with its hours and estimated cost; a leftover keeps the row open and sends one GUARDIAN card.
+    No live row → no provider call.
+  owner: GUARDIAN
+  trigger:
+    cron: '7,22,37,52 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/RES/graph-state/vm-lease-tick.json'   # written on every run (idle included) by src/res-graphs/vm-lease-tick.ts
+  failure:
+    goal_deadline_min: 40
+    max_attempts: 1
+    backoff_sec: [60]
+  legacy:
+    kind: marker
+    path: '{seatState}/OP/tools/.graph-cutover/guardian-vm-lease'
+  cutover_after: 0
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: tick, kind: agent, recipe: 'cmd:res-vm-lease-tick', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, error: failed } }

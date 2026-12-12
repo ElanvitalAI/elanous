@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-IMMUNE-LAYOUT-ANTIGENS
+    module: src/ux-sim/sim-world/desktop/desktop-immune-layout-antigens.ts

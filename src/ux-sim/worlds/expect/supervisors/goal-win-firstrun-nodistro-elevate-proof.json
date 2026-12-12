@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WIN-FIRSTRUN-NODISTRO-ELEVATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "WSL without a distribution runs the kit without elevation; missing WSL elevates once and other list errors remain errors."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CANVAS-LAYOUT-FILE": {
+      "expect": "green",
+      "reason": "Coordinate sidecars preserve the graph and are excluded from graph loading.",
+      "greenSince": "CANVAS-LAYOUT-FILE"
+    }
+  }
+}

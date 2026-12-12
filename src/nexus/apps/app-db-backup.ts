@@ -79,6 +79,41 @@ export interface AppDbBackupService {
   restoreTo(targetPath: string): { readonly path: string; readonly snapshotId: string; readonly walSegments: number; readonly rowsVerified: number; readonly targetEnvironment: 'isolated-restore' };
   close(): void;
 }
+
+/** Back up the private member ledger to the configured remote object store and prove it can be restored. */
+export function runMemberDbOffsiteBackup(options: {
+  readonly databasePath: string;
+  readonly store: ObjectStore;
+  readonly key?: Uint8Array;
+  readonly historicalKeys?: ReadonlyMap<string, Uint8Array>;
+  readonly now?: () => number;
+}): { readonly state: 'healthy' | 'unhealthy'; readonly reason: string; readonly latestBackupAt?: string; readonly rowsVerified?: number } {
+  if (!existsSync(options.databasePath)) return { state: 'unhealthy', reason: 'member-database-missing' };
+  if (options.store.provider === 'local') return { state: 'unhealthy', reason: 'off-host-storage-required' };
+  if (!options.key || options.key.byteLength !== 32) return { state: 'unhealthy', reason: 'backup-key-unavailable' };
+  const database = new Database(options.databasePath);
+  const rehearsalRoot = mkdtempSync(join(tmpdir(), 'members-db-restore-'));
+  // A vanished local receipt may mean the original disk was lost. Preserve any
+  // existing remote head instead of replacing it with a freshly recreated DB.
+  const service = createAppDbBackupService({ appSlug: 'members', databasePath: options.databasePath,
+    database, databaseWasPresent: existsSync(join(dirname(options.databasePath), 'offsite-backup-status.json')),
+    store: options.store, key: options.key,
+    historicalKeys: options.historicalKeys, now: options.now, schedule: false });
+  try {
+    service.initialize();
+    const status = service.status();
+    if (status.state !== 'healthy') return { state: 'unhealthy', reason: status.lastError ?? 'snapshot-unavailable' };
+    const restored = service.restoreTo(join(rehearsalRoot, 'members.sqlite'));
+    return { state: 'healthy', reason: 'isolated-restore-verified',
+      latestBackupAt: status.latestBackupAt, rowsVerified: restored.rowsVerified };
+  } catch (error) {
+    return { state: 'unhealthy', reason: error instanceof Error ? error.message : 'backup-or-restore-failed' };
+  } finally {
+    service.close();
+    database.close();
+    rmSync(rehearsalRoot, { recursive: true, force: true });
+  }
+}
 const isoKey = (date: string) => date.replace(/[-:.]/g, '').replace('T', '-').replace('Z', '');
 const sha256 = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex');
 const safeInteger = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;

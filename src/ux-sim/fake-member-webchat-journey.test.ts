@@ -1,12 +1,39 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createFakeMemberOidcWorld, FAKE_MEMBER_OIDC_REDIRECT_URI } from './fake-member-oidc-world.js';
 import { createRelayWebChatLedger, createWebChatHandoffLedger, membersApiWebChatServingGate, routeBareWebChatHostRequest, routeRequest } from '../nexus/api/http-server.js';
 import { DaemonSessionHistory } from '../boot/daemon-runtime.js';
 import { createDevProxyRuntimeRef } from '../nexus/api/admin-dev-proxy.js';
+
+/** Optional E4 visual receipt of actual fixture HTML and the observed synthetic chat reply.
+ * The chat rendering below is a fixture, not the production webchat application. */
+function captureSyntheticJourney(homeHtml: string, reply: string): void {
+  const output = process.env.ELANOUS_WEBCHAT_CAPTURE_DIR;
+  if (!output) return;
+  const chrome = process.env.CHROME_BIN || Bun.which('chromium') ||
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  if (!existsSync(chrome)) throw new Error(`synthetic screenshot browser missing: ${chrome}`);
+  mkdirSync(output, { recursive: true });
+  const escape = (value: string) => value.replace(/[&<>"']/g, (char) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
+  const pages = [
+    ['member-home', homeHtml],
+    ['webchat-one-roundtrip', `<!doctype html><html lang="ko"><meta charset="utf-8"><title>합성 웹채팅 1왕복</title><style>body{font:20px system-ui;background:#f3f5fb;color:#17203b;margin:60px auto;max-width:800px}main{background:white;border-radius:18px;padding:36px;box-shadow:0 8px 30px #dce1f0}p{padding:18px;border-radius:12px;background:#e9f0ff}p.reply{background:#e3f5e9}small{color:#607090}</style><main><h1>회원 웹채팅 · 합성 월드</h1><small>회원 홈 → 핸들 호스트 세션 교환 → 채팅 쌍 · 가짜 회원, 운영 화면 아님</small><p>사용자: 합성 웹채팅 왕복 확인</p><p class="reply">응답 (실제 합성 API): ${escape(reply.slice(0, 1800))}</p></main></html>`],
+  ] as const;
+  for (const [name, html] of pages) {
+    const file = join(output, `${name}.html`);
+    const image = join(output, `${name}.png`);
+    writeFileSync(file, html);
+    const result = spawnSync(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--disable-javascript', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND', '--window-size=1280,1200', '--hide-scrollbars', `--user-data-dir=${join(output, `chrome-${name}`)}`, `--screenshot=${image}`, pathToFileURL(file).href], { timeout: 30000, stdio: 'ignore' });
+    if (result.status !== 0 || !existsSync(image)) throw new Error(`synthetic screenshot ${name} failed: ${result.status ?? result.error?.message}`);
+  }
+  writeFileSync(join(output, 'receipt.json'), JSON.stringify({ universe: 'test', fixture: 'fake-member-webchat-journey', home: 'member-home.png', roundtrip: 'webchat-one-roundtrip.png', note: 'Rendered synthetic fixture; not a production app screen' }, null, 2) + '\n');
+}
 
 const API = 'https://members.example.test';
 const SITE = 'https://app.example.test';
@@ -84,7 +111,10 @@ test('fake signup and reserved handle reach the product webchat handoff only aft
       (await routeRequest(request, { metaApi: { history: new DaemonSessionHistory({ diskDir: root }), bearerToken: 'fake-daemon-owner', toolCwd: process.cwd() } } as never,
         {} as never, null, createDevProxyRuntimeRef())) ?? new Response(null, { status: 404 }) });
     expect(prompt?.status).toBe(200);
-    expect(await prompt!.text()).toContain('안녕하세요. 첫 웹채팅 답입니다.');
+    const reply = await prompt!.text();
+    const expectedReply = '안녕하세요. 첫 웹채팅 답입니다.';
+    expect(reply).toContain(expectedReply);
+    captureSyntheticJourney(html, expectedReply);
   } finally {
     world.close();
     rmSync(root, { recursive: true, force: true });

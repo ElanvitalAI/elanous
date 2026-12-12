@@ -229,6 +229,17 @@ export interface SeatWorkPullMountDeps {
   };
 }
 
+/** The knock cadence: work-pull.yaml `knock` (interval ⊕ «일감 0» backoff cap) · an explicit interval (tests) = that interval,
+ *  no backoff · unreadable policy = the pre-policy 60 s. */
+export function knockCadence(explicitMs: number | undefined): { intervalMs: number; emptyBackoffMaxMs?: number } {
+  if (explicitMs !== undefined) return { intervalMs: explicitMs };
+  try {
+    const wp = require('../kit/work-pull/policy.js') as typeof import('../kit/work-pull/policy.js');
+    const k = wp.livePullPolicy().policy.knock ?? wp.KNOCK_DEFAULT;
+    return { intervalMs: k.intervalMs, emptyBackoffMaxMs: k.emptyBackoffMaxMs };
+  } catch { return { intervalMs: 60_000 }; }
+}
+
 /** The live judge test: the seat's seat-roles.yaml rule is kind judge (JUD* · REVIEW*). Unreadable = not a judge. */
 export function liveIsJudgeSeat(seat: string): boolean {
   try {
@@ -295,7 +306,8 @@ export function mountSeatWorkPull(deps: SeatWorkPullMountDeps): (() => void) | n
     seat: deps.seat,
     personTurnStarted: deps.personTurnStarted,
     ...(deps.gate === undefined ? {} : { gate: deps.gate }),
-    intervalMs: deps.intervalMs,
+    // WORK-NEXT-NO-SIDE-LS-CHILD ② — the knock cadence is policy (work-pull.yaml `knock`), the test interval wins.
+    ...knockCadence(deps.intervalMs),
     schedule: deps.schedule,
     log: deps.log,
   });

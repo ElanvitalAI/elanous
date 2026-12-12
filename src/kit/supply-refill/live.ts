@@ -11,7 +11,7 @@ import { withConductorLock } from '../fleet-conductor/external-goal.js';
 import { withPrivateFileLock } from '../../nexus/api/private-file-lock.js';
 import { loadPipelineCheckPolicy, type PipelineCheckPolicy } from '../pipeline-check/index.js';
 import { extractOpenPrCellIds, type OpenPrRef } from '../supply-watermark/index.js';
-import { formatRefill, loadRefillPolicy, parsePromotion, refillTick, type BoardSlice, type Pin, type PinRepo, type PromoteAnswer, type PromoteAsk, type RefillGoal, type RefillPolicy, type RefillResult } from './index.js';
+import { formatRefill, heldFiles, loadRefillPolicy, parsePromotion, refillTick, type BoardSlice, type HoldRow, type Pin, type PinRepo, type PromoteAnswer, type PromoteAsk, type RefillGoal, type RefillPolicy, type RefillResult } from './index.js';
 
 export interface RefillWorld {
   now(): Date;
@@ -118,6 +118,15 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
   const refireMs = policy.refire_after_h * 3_600_000;
   const fresh = (at?: string) => !!at && now.getTime() - Date.parse(at) < refireMs;
 
+  // SUPPLY-LIVE-FILES-DONE-HOLD: open PR numbers (one snapshot read) — a done row holds its files only while its PR is open
+  // ONE snapshot per tick — the open-PR cell skip and the file hold read the same list (review r1)
+  let prsCache: readonly OpenPrRef[] | null | undefined;
+  const openPrList = (): readonly OpenPrRef[] | null => prsCache !== undefined ? prsCache : (prsCache = world.openPrs());
+  let openCache: ReadonlySet<number> | null | undefined;
+  const openPrNumbers = (): ReadonlySet<number> | null => openCache !== undefined ? openCache : (openCache = (() => {
+    const prs = openPrList();
+    return prs === null ? null : new Set(prs.map(p => p.number).filter((n): n is number => typeof n === 'number'));
+  })());
   let boardCache: readonly BoardSlice[] | null = null;
   const boards = (): readonly BoardSlice[] => (boardCache ??= world.boards(policy.lookahead_boards));
   /** the cell's «대상 경로:» line — written, or the old first line replaced when it names other files · false = write failed */
@@ -165,13 +174,12 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
     boards: () => boards(),
     exclusions: () => ({
       mainLog: world.git(['log', 'origin/main', `--since=${new Date(now.getTime() - policy.main_window_days * 86_400_000).toISOString()}`, '--format=%s%n%b']),
-      openPrCells: (() => { const prs = world.openPrs(); return prs === null ? null : extractOpenPrCellIds(prs); })(),
+      openPrCells: (() => { const prs = openPrList(); return prs === null ? null : extractOpenPrCellIds(prs); })(),
       conductorLive: new Set(Object.entries(goals ?? {}).filter(([, g]) => policy.goal_status_live.includes(g.status ?? '')).map(([id]) => id)),
       // a cell the authoring lint refused is not re-authored inside the same window (no grep budget spent on it every tick)
       recentlyInjected: new Set(Object.values(store).filter(p => fresh(p.injectedAt) || fresh(p.lintRefusedAt)).map(p => p.cell)),
       // the inject lock's own clash set, known at authoring (SUPPLY-CANDIDATE-TIER-WIDEN)
-      liveFiles: Object.values(goals ?? {}).filter(g => policy.goal_status_live.includes(g.status ?? ''))
-        .flatMap(g => (g as { files?: unknown }).files).filter((f): f is string => typeof f === 'string'),
+      liveFiles: heldFiles(goals, policy, openPrNumbers(), now.getTime()),
     }),
     repo,
     hot: () => new Set(world.hotFiles()),
@@ -188,8 +196,7 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
         // re-count under the lock — another writer may have filled the queue since the reading
         let queued = Object.values(l.goals).filter(g => policy.goal_status_queued.includes(g.status)).length;
         // … and the file groups of live rows (this organ's rows carry `files`) — one goal per file group across writers too
-        const taken = Object.values(l.goals).filter(g => policy.goal_status_live.includes(g.status))
-          .flatMap(g => (g as { files?: unknown }).files).filter((f): f is string => typeof f === 'string');
+        const taken = heldFiles(l.goals as Record<string, HoldRow>, policy, openPrNumbers(), now.getTime());
         const clash = (files: readonly string[]) => files.some(f => taken.some(t => t === f || t.startsWith(`${f}/`) || f.startsWith(`${t}/`)));
         for (const g of rows) {
           if (queued >= need) break;

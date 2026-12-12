@@ -34,6 +34,37 @@ export const PICK_STYLES_FUNCTION = `function (props) {
   return out;
 }`;
 
+/**
+ * DESIGN-BROWSER-ELEMENT-PICK — can the picked node become a Design layer? Facts only (the refusal is decided in
+ * TypeScript): inside a frame (not the top document), itself a frame, or not painted (display/visibility/opacity/zero box).
+ */
+export interface PickGuard {
+  inFrame: boolean;
+  frameElement: boolean;
+  hidden: 'display-none' | 'visibility-hidden' | 'opacity-zero' | 'zero-size' | 'detached' | null;
+}
+
+/** Function on the picked node: the PickGuard facts. Reads only. */
+export const PICK_GUARD_FUNCTION = `function () {
+  const el = this.nodeType === 1 ? this : this.parentElement;
+  const out = { inFrame: false, frameElement: false, hidden: null };
+  if (!el) { out.hidden = 'detached'; return out; }
+  const view = el.ownerDocument && el.ownerDocument.defaultView;
+  try { out.inFrame = !!view && view !== view.top; } catch (e) { out.inFrame = true; }
+  const tag = el.tagName.toLowerCase();
+  out.frameElement = tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed';
+  if (!el.isConnected) { out.hidden = 'detached'; return out; }
+  for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+    const cs = getComputedStyle(n);
+    if (cs.display === 'none') { out.hidden = 'display-none'; return out; }
+    if (n === el && (cs.visibility === 'hidden' || cs.visibility === 'collapse')) { out.hidden = 'visibility-hidden'; return out; }
+    if (Number.parseFloat(cs.opacity) === 0) { out.hidden = 'opacity-zero'; return out; }
+  }
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0) || !(r.height > 0)) out.hidden = 'zero-size';
+  return out;
+}`;
+
 /** Raw source signals gathered in the page (resolved in TypeScript by resolvePickSource). */
 export interface RawSourceSignals {
   attr?: { name: string; value: string; line?: string; column?: string } | null;

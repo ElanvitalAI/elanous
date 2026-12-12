@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-NEXT-HINTED-COORD-CELL-PULL": {
+      "expect": "green",
+      "reason": "A coordinator cell DSP hinted to a hand is claimed by that hand as writer (owner stays); unhinted hands, expired hints and the coordinator's own hold keep it out.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

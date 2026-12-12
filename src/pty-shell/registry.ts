@@ -422,6 +422,7 @@ export interface StartOpts {
   env?: Record<string, string>;
   /** 합성 «뒤»에 지울 키 — `env` 에서 뺀 키가 로그인 셸 캡처본에서 되살아나지 않게(과금 경로 스크럽 · `buildPtyEnv`). */
   unsetEnv?: readonly string[];
+  exactEnv?: boolean;
   shell?: string;
   cols?: number;
   rows?: number;
@@ -1404,7 +1405,7 @@ export function resolveSpawnShape(o: StartOpts): {
   // and SSH does not forward it by default, so prompt themes fall back to
   // 16-color. xterm.js accepts 24-bit, so claiming truecolor is safe.
   // Caller's explicit `o.env.COLORTERM` still wins.
-  const env = buildPtyEnv({
+  const env = o.exactEnv ? { COLORTERM: 'truecolor', ...o.env, TERM: term } : buildPtyEnv({
     COLORTERM: 'truecolor',
     ...(o.env ?? {}),
     TERM: term,

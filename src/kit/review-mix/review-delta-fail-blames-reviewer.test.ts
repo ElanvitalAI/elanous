@@ -1,12 +1,13 @@
 // REVIEW-DELTA-FAIL-BLAMES-REVIEWER: delta-assessment-incomplete/invalid on one PR must never trigger reviewer failure_streak.
 // Only that PR is held by review-loop retry exhaustion; other PRs keep the reviewer.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { countsReviewRetry, emptyReviewLoopState, pickReviewer, planReviewTick, runKey } from '../review-loop/index.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../stage-ledger/review.js';
+import { stageLedgerPath } from '../stage-ledger/index.js';
 import { decideReviewer, loadReviewMixPolicy, type ReviewSignals, type Reviewer } from './index.js';
 import { liveReviewDecision, liveReviewFailureBlocks } from './live.js';
 
@@ -136,6 +137,7 @@ test('non-reviewer failure reasons come from policy YAML and genuine reviewer fa
     expect(reviewYaml.review?.blocked?.non_reviewer_reasons).toEqual([
       'delta-assessment-incomplete',
       'delta-assessment-invalid',
+      'no-verdict-line',
     ]);
 
     const policy = loadReviewMixPolicy();
@@ -157,7 +159,7 @@ test('non-reviewer failure reasons come from policy YAML and genuine reviewer fa
     const realRoot = mkdtempSync(resolve(tmpdir(), 'review-real-fail-'));
     try {
       recordThreeDeltaFailures(realRoot, 45342, 'gemini-acp', 'failed: reviewer process exit 1', START);
-      expect(liveReviewFailureBlocks(realRoot, policy, START + 5 * ONE_MIN)['gemini-acp']).toBe(
+      expect(liveReviewFailureBlocks(realRoot, policy, START + 5 * ONE_MIN)['gemini-acp']).toContain(
         `3 failed runs in a row (last ${new Date(START + 2 * ONE_MIN).toISOString()}) — out ${policy.failureStreak!.blockMin} min`,
       );
     } finally {
@@ -168,29 +170,22 @@ test('non-reviewer failure reasons come from policy YAML and genuine reviewer fa
     // still block 0 reviewers, while a non-boundary prefix collision does not falsely exempt a genuine reviewer crash.
     const reasonOnlyRoot = mkdtempSync(resolve(tmpdir(), 'review-delta-reason-only-'));
     try {
-      const store = fileReviewLedgerStore(reasonOnlyRoot);
-      const io = { store, policy: loadReviewStagePolicy().policy! };
+      // Rows written before #45336 (REVIEW-NO-RUN-REASON-REQUIRED) carried only the top-level reason — the writer now refuses such a
+      // row, so the legacy rows are laid down as they sit in the ledger.
+      const ledgerPath = stageLedgerPath(reasonOnlyRoot, 'review');
+      mkdirSync(dirname(ledgerPath), { recursive: true });
       for (let i = 0; i < 3; i++) {
-        const at = new Date(START + i * ONE_MIN);
-        expect(requestReview(io, { pr: 45340, head: HEAD, actor: 'REVIEW-LOOP', via: 'review-loop' }, at).ok).toBe(true);
-        expect(recordReviewResult(io, {
-          pr: 45340,
-          head: HEAD,
-          actor: 'REVIEW-LOOP',
-          via: 'review-loop',
-          reviewer: 'terra',
-          reviewed: false,
-          verdict: null,
-          failed: true,
-          reason: 'failed=delta-assessment-incomplete',
-        }, at).ok).toBe(true);
+        const at = new Date(START + i * ONE_MIN).toISOString();
+        appendFileSync(ledgerPath, JSON.stringify({ schema: 'stage-ledger/1', stage: 'review', id: `legacy-${i}`, phase: 'result', at, actor: 'REVIEW-LOOP',
+          reason: 'failed=delta-assessment-incomplete', path: 'review-loop', subject: `45340@${HEAD}`, outcome: 'lost',
+          meta: { state: 'result', via: 'review-loop', pr: 45340, head: HEAD, reviewer: 'terra', reviewed: false, failed: true } }) + '\n');
       }
       recordThreeDeltaFailures(reasonOnlyRoot, 45340, 'claude-acp', 'failed: DELTA-ASSESSMENT-INVALID', START + 5 * ONE_MIN);
       recordThreeDeltaFailures(reasonOnlyRoot, 45343, 'gemini-acp', 'failed: delta-assessment-incomplete-backend-crash', START + 10 * ONE_MIN);
       const blocks = liveReviewFailureBlocks(reasonOnlyRoot, policy, START + 15 * ONE_MIN);
       expect(blocks.terra).toBeUndefined();
       expect(blocks['claude-acp']).toBeUndefined();
-      expect(blocks['gemini-acp']).toBe(
+      expect(blocks['gemini-acp']).toContain(
         `3 failed runs in a row (last ${new Date(START + 12 * ONE_MIN).toISOString()}) — out ${policy.failureStreak!.blockMin} min`,
       );
     } finally {

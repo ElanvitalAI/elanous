@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIMKIT-SITE-FIXTURE-SAVE-4": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The browser-world fixture pack is discovered and all four scenes pass on both engines for seeds 1 through 5."
+    }
+  }
+}

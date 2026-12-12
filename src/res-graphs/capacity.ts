@@ -21,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isReady, liveLease, loadLeases, loadReservation, READY_MAX_AGE_DAYS, receipt, saveLeases, type Lease } from './burst.js';
+import { resourceFacts, type ReadOptions } from '../kit/resource-facts/facts.js';
 import { readAbsent, withAbsentOverlay } from '../kit/res-organs/index.js';
 
 export type HostKind = 'local' | 'lan' | 'cloud';
@@ -60,7 +61,6 @@ export const DEFAULT_HOSTS: HostSpec[] = [
   { host: 'aws1', kind: 'cloud', type: 'r8g.4xlarge', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.13696, source: 'default' },
   { host: 'aws2', kind: 'cloud', type: 'r8g.4xlarge', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.13696, source: 'default' },
   { host: 'gcp1', kind: 'cloud', type: 'n2-highmem-16', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.345968, source: 'default' },
-  { host: 'gcp2', kind: 'cloud', type: 'n2-highmem-8', ramGiB: 64, cpu: 8, ratePerHourUsd: 0.672984, source: 'default' },
   { host: 'gcp3', kind: 'cloud', type: 'n2-highmem-16', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.345968, source: 'default' },
 ];
 
@@ -98,8 +98,21 @@ export function loadPolicy(root: string): CapacityPolicy {
   return { ...DEFAULT_POLICY, ...(cfg.policy ?? {}) };
 }
 
-/** defaults ⊕ discovered cache ⊕ config overrides (config wins). */
-export function loadCatalog(root: string): HostSpec[] {
+function burstCatalogHosts(options: ReadOptions) {
+  const facts = resourceFacts({ ...options, fresh: true });
+  const registry = new Map([...facts.hosts, ...(facts.retiredHosts ?? [])]
+    .filter(h => h.source === 'ledger').map(h => [h.host, h]));
+  const eligible = new Set([...registry.values()].filter(h => h.state === 'active' && h.paid && !h.hq
+    && (h.roles.includes('burst') || h.tags?.includes('role:burst')) && h.health !== 'unhealthy' && h.health !== 'reserved').map(h => h.host));
+  return { registry, eligible };
+}
+
+/** The cache and config supply sizing. New cloud aliases require a world registry row. */
+export function loadCatalog(root: string, world?: ReadOptions): HostSpec[] {
+  return loadCatalogWithRegistry(root, burstCatalogHosts(world ?? {}));
+}
+
+function loadCatalogWithRegistry(root: string, { registry, eligible }: ReturnType<typeof burstCatalogHosts>): HostSpec[] {
   const cache = readJson<HostSpec[]>(catalogPath(root), []);
   const cfg = readJson<{ hosts?: Array<Partial<HostSpec> & { host: string }> }>(configPath(root), {});
   const byHost = new Map<string, HostSpec>(DEFAULT_HOSTS.map(h => [h.host, { ...h }]));
@@ -111,12 +124,16 @@ export function loadCatalog(root: string): HostSpec[] {
   }
   // GUARDIAN-FULL-ELAN: a cloud host its provider no longer lists (kit/res-organs host-absent.json · the guardian's vm sub) is not
   // leasable until it is listed again (12-03: a deleted VM stayed in the catalog and every burst request tried it).
-  return withAbsentOverlay([...byHost.values()], readAbsent(root)).sort((a, b) => a.host.localeCompare(b.host));
+  const legacy = new Set(DEFAULT_HOSTS.map(h => h.host));
+  const catalog = [...byHost.values()].filter(h => h.kind !== 'cloud'
+    || (registry.has(h.host) ? eligible.has(h.host) : legacy.has(h.host)));
+  return withAbsentOverlay(catalog, readAbsent(root)).sort((a, b) => a.host.localeCompare(b.host));
 }
 
 export interface DiscoverDeps {
   sh?: (cmd: string, args: string[], timeoutMs: number) => { status: number | null; stdout: string };
   seatState?: string;
+  worldFacts?: ReadOptions;
 }
 const defaultSh = (cmd: string, args: string[], timeoutMs: number) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: timeoutMs });
@@ -129,18 +146,29 @@ const defaultSh = (cmd: string, args: string[], timeoutMs: number) => {
  */
 export function discoverCatalog(root: string, now: Date, deps: DiscoverDeps = {}): { hosts: HostSpec[]; failed: Rejection[] } {
   const sh = deps.sh ?? defaultSh; const seat = deps.seatState ?? join(process.env.HOME ?? '', 'elanous-hq', 'seat-state');
-  const current = loadCatalog(root); const failed: Rejection[] = []; const out: HostSpec[] = [];
+  const registry = burstCatalogHosts({ ...deps.worldFacts, now });
+  const current = loadCatalogWithRegistry(root, registry); const failed: Rejection[] = []; const out: HostSpec[] = [];
   let mapRows: string[][] = []; let rateRows: string[][] = [];
   const map = sh(join(seat, 'OP', 'tools', 'cloud-vm.sh'), ['map'], 15_000);
   if (map.status === 0) mapRows = map.stdout.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t'));
   try { rateRows = readFileSync(join(seat, 'OP', 'cloud-rates.tsv'), 'utf8').split('\n').map(l => l.split('\t')); } catch { /* keep defaults */ }
+  const known = new Set(current.map(h => h.host));
+  for (const host of registry.eligible) {
+    if (!known.has(host) && mapRows.some(row => row[0] === host)) {
+      current.push({ host, kind: 'cloud', ramGiB: 0, cpu: 0, ratePerHourUsd: 0, source: 'discovered' });
+    }
+  }
   for (const h of current) {
     if (h.source === 'config') { out.push(h); continue; }
     if (h.kind === 'cloud') {
       const type = mapRows.find(c => c[0] === h.host)?.[4];
       const spec = type ? INSTANCE_SPECS[type] : undefined;
-      if (!type || !spec) { failed.push({ host: h.host, why: type ? `unknown instance type ${type}` : 'not in cloud-vm.sh map' }); out.push(h); continue; }
+      if (!type || !spec) { failed.push({ host: h.host, why: type ? `unknown instance type ${type}` : 'not in cloud-vm.sh map' }); if (h.ramGiB > 0) out.push(h); continue; }
       const rate = Number(rateRows.find(c => c[0] === 'vm' && c[1] === type)?.[4]);
+      if (!(rate > 0 && Number.isFinite(rate)) && h.ratePerHourUsd <= 0) {
+        failed.push({ host: h.host, why: `no cloud rate for ${type}` });
+        continue;
+      }
       out.push({ ...h, type, ...spec, ratePerHourUsd: Number.isFinite(rate) && rate > 0 ? rate : h.ratePerHourUsd, source: 'discovered', discoveredAt: now.toISOString() });
       continue;
     }
@@ -153,7 +181,7 @@ export function discoverCatalog(root: string, now: Date, deps: DiscoverDeps = {}
       diskGiB: Number.isFinite(disk) ? Math.round(disk! / 2 ** 20) : null, source: 'discovered', discoveredAt: now.toISOString() });
   }
   writeJson(catalogPath(root), out);
-  return { hosts: out, failed };
+  return { hosts: withAbsentOverlay(out, readAbsent(root)), failed };
 }
 
 /** The planner: pure over catalog ⊕ lease/ready/reservation state. */

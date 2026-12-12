@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SCENE-DSP-LINT-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Three DSP wakes over three hours refuse the undeclared policy reference, skip the tick body, merge into one incident, and appear as a tick stop in the fleet audit. The first clean tick resumes DSP and resolves the incident."
+    }
+  }
+}

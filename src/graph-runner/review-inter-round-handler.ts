@@ -79,7 +79,7 @@ export function createReviewInterRoundHandler(deps: ReviewInterRoundHandlerDeps 
         evidence: evidence({ rounds: input?.rounds.length ?? 0 }) };
     }
     return { ok: true, outcome: triage.verdict,
-      result: { verdict: triage.verdict, why: triage.why, prescription: triage.prescription, facts: triage.facts },
+      result: { verdict: triage.verdict, why: triage.why, prescription: triage.prescription, facts: triage.facts, findings: triage.findings },
       evidence: evidence({ pr: triage.pr, rounds: input!.rounds.length }) };
   };
 }

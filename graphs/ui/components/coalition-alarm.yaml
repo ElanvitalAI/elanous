@@ -1,0 +1,17 @@
+# Coalition alarms — box ⊕ row(badge×4) ⊕ log (ELS-UI-YAML §11c): the federation detectors of the run.
+component: coalition-alarm@1
+props:
+  alarms: { type: bind, required: true }
+body:
+  - box:
+      chrome: { title: "연합 경보" }
+      children:
+        - column:
+            flex: [1, 1]
+            children:
+              - row:
+                  - badge: { bind: "{alarms}/pingpong" }
+                  - badge: { bind: "{alarms}/silence" }
+                  - badge: { bind: "{alarms}/runaway" }
+                  - badge: { bind: "{alarms}/deadlock" }
+              - log: { bind: "{alarms}/log" }

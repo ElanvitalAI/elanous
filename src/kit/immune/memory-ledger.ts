@@ -59,6 +59,37 @@ export function readMemory(stateRoot = effectiveInstanceRoot()): MemoryRow[] {
     .map(line => JSON.parse(line) as MemoryRow);
 }
 
+export type ReResolveReason = 'new edge' | 'hidden prerequisite' | 'core misjudged';
+
+/** Convert a re-resolution finding to an append-only edge-pattern memory. */
+export function rememberReResolve(input: { path: string; reason: ReResolveReason; suggestion: string; at: string }): MemoryRow {
+  if (!input.path.trim() || !input.suggestion.trim() || !Number.isFinite(Date.parse(input.at)) ||
+      !(['new edge', 'hidden prerequisite', 'core misjudged'] as readonly string[]).includes(input.reason)) {
+    throw new Error('Invalid re-resolve memory');
+  }
+  return { kind: 'b-memory', key: `edge-pattern:${input.path}`, at: input.at,
+    body: { type: 'edge-pattern', path: input.path, reason: input.reason, suggestion: input.suggestion } };
+}
+
+/** Persist a re-resolution finding in the selected instance's immune ledger. */
+export function recordReResolve(input: Parameters<typeof rememberReResolve>[0], stateRoot = effectiveInstanceRoot()): MemoryRow {
+  const row = rememberReResolve(input);
+  recordMemory(row, stateRoot);
+  return row;
+}
+
+/** Return learned suggestions only for explicitly matching paths. */
+export function suggestReResolveEdges(paths: readonly string[], rows: readonly MemoryRow[]): string[] {
+  const found = new Set<string>();
+  for (const row of rows) {
+    if (row.kind !== 'b-memory' || row.body.type !== 'edge-pattern' ||
+        typeof row.body.path !== 'string' || !paths.includes(row.body.path) ||
+        typeof row.body.suggestion !== 'string' || !row.body.suggestion.trim()) continue;
+    found.add(row.body.suggestion);
+  }
+  return [...found];
+}
+
 /** One affinity-maturation step of a B-memory antibody lineage. */
 export interface MaturationStep {
   stage: number;

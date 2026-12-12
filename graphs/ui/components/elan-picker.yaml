@@ -1,0 +1,9 @@
+# Elan picker — box ⊕ list (ELS-UI-YAML §11c). ⏎ on a row emits sim.select { list: agents, index, item }.
+component: elan-picker@1
+props:
+  agents: { type: bind, required: true }
+body:
+  - box:
+      chrome: { title: "엘란" }
+      children:
+        - list: { id: agents, bind: "{agents}", onSubmit: { emit: sim.select, args: { list: agents } } }

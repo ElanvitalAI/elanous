@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45594-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12 POST-LAND-CORE-45594",
+      "reason": "First-run follows truncated or replaced log generations without accepting stale success, while append and attach results remain intact."
+    }
+  }
+}

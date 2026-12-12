@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-THEME-TOKENS-3": {
+      "expect": "green",
+      "reason": "Replays the real ThemeProvider event against the desktop scene's independent expectation and rejects a mismatched replay.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

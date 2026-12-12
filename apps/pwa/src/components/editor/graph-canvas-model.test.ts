@@ -436,6 +436,7 @@ test('tap-added nodes line up in reading order; the rework edge is the only back
 
 function unitGraph(): CanvasGraph {
   const yaml = `graph_id: cge-units
+version: 1
 entry_node: intake-1
 terminal_nodes: [merge]
 nodes:

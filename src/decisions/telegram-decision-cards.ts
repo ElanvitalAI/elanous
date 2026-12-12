@@ -42,10 +42,25 @@ export function telegramTransport(bot: Pick<TelegramBot, 'sendInlineKeyboard' | 
   };
 }
 
-export interface AttachOptions { tickMs?: number; service?: DecisionCardService; /** Boot signer hook; default = TOFU signer on a real boot (no injected service). */ ensureSigner?: (() => void) | null }
+export interface AttachOptions { /** This bot's token — a bot that is not the main channel's never carries cards. */ botToken?: string; tickMs?: number; service?: DecisionCardService; /** Boot signer hook; default = TOFU signer on a real boot (no injected service). */ ensureSigner?: (() => void) | null }
 
 /** Wire cards onto a bot: callback taps, memo capture, and a ticker that runs only while this bot polls. Returns a stop fn. */
 export function attachTelegramDecisionCards(bot: TelegramBot, cfg: UserConfig, opts: AttachOptions = {}): () => void {
+  // CROWN-CARD-SINGLE-CHANNEL-CALLBACK — one card service per process: a second bot never sends cards (two bots = two chats with
+  // the same card and one shared nonce state → the other bot's buttons are refused as stale).
+  // The main bot = the «main» channel (else the first declared channel — resolveChannelBotToken's order) · with no channels, the
+  // configured telegram.botToken. Whenever one is known, only that very bot attaches.
+  const channels = cfg.telegram?.channels ?? [];
+  const mainChannelToken = (channels.find(c => c.name === 'main') ?? channels[0])?.botToken ?? (channels.length ? undefined : cfg.telegram?.botToken) ?? undefined;
+  // With a declared main channel, only a bot that proves it is that bot attaches (no token = not proven = refused).
+  if (mainChannelToken && opts.botToken !== mainChannelToken) {
+    debug.log('decisions.telegram', 'not-attached', { platform: 'telegram', reason: opts.botToken ? 'not-main' : 'no-bot-token', botId: opts.botToken?.split(':')[0] ?? null }, { level: 'warn' });
+    return () => undefined;
+  }
+  if (current && opts.service === undefined) {
+    debug.log('decisions.telegram', 'not-attached', { platform: 'telegram', reason: 'second-bot', botId: opts.botToken?.split(':')[0] ?? null }, { level: 'warn' });
+    return () => undefined;
+  }
   const owner = telegramDecisionOwner(cfg);
   if (!owner) {
     debug.log('decisions.telegram', 'not-attached', { platform: 'telegram', reason: 'no-owner' });

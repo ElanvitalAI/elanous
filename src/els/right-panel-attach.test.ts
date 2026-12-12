@@ -120,13 +120,15 @@ test('app: a codex / claude tab is told «Attach works with eln tabs only» and 
   expect(h.screen()).toContain('Attach works with eln tabs only');
 });
 
-test('app: ctrl+b O shows the Obsidian view; ctrl+b E cycles shell → files → obsidian', async () => {
+test('app: ctrl+b O shows the Obsidian view; ctrl+b E cycles shell → files → obsidian → sim', async () => {
   const h = harness('eln');
   await h.app.start('p1');
   h.app.key('\u0002O');
   expect(h.screen()).toContain('ideas');
   expect(h.screen()).toContain('Obsidian has the keys');
-  h.app.key('\u0002E');                                          // obsidian → shell (wraps)
+  h.app.key('\u0002E');                                          // obsidian → sim (ELAN-SIM-ELS-SURFACE)
+  expect(h.screen()).toContain('Sim has the keys');
+  h.app.key('\u0002E');                                          // sim → shell (wraps)
   expect(h.screen()).toContain('Shell has the keys');
   h.app.key('\u0002E');
   expect(h.screen()).toContain('Files has the keys');

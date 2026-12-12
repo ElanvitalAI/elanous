@@ -106,6 +106,10 @@ describe('PWA staged repository inputs', () => {
     writeFileSync(join(repo, consumer), "export { SOLAR_DECIDE } from '../../../plugins/upstage-solar-decide/plugin.js';\n");
     writeFileSync(join(repo, 'plugins/upstage-solar-decide/plugin.ts'), "export const SOLAR_DECIDE = 'synthetic';\n");
 
+    mkdirSync(join(repo, 'graphs/hands'), { recursive: true });
+    writeFileSync(join(repo, 'graphs/hands/hand.schema.json'), '{"type":"object"}');
+    mkdirSync(join(repo, 'src/kit/hand'), { recursive: true });
+
     // A page's policy-pack import (SplitPanes.tsx → graphs/policies/els-pane-split.yaml) resolves from the staged app.
     writeFileSync(join(repo, 'graphs/policies/pane-fixture.yaml'), 'version: 1\n');
     writeFileSync(join(repo, 'graphs/hands/hand.schema.json'), '{"type":"object"}\n');
@@ -116,6 +120,10 @@ describe('PWA staged repository inputs', () => {
     await runStaticBuild(appDir, {
       runBuild: (_sourceApp, stagedRepo, stagedApp) => {
         expect(readFileSync(join(stagedApp, pageDir, pageImport), 'utf8')).toBe('version: 1\n');
+        const handSchema = ts.resolveModuleName('../../../graphs/hands/hand.schema.json',
+          join(stagedRepo, 'src/kit/hand/declaration.ts'),
+          { moduleResolution: ts.ModuleResolutionKind.Bundler, resolveJsonModule: true }, ts.sys).resolvedModule;
+        expect(handSchema?.resolvedFileName).toBe(join(stagedRepo, 'graphs/hands/hand.schema.json'));
         expect(readFileSync(join(stagedRepo, 'src/kit/hand/../../../graphs/hands/hand.schema.json'), 'utf8')).toBe('{"type":"object"}\n');
         for (const path of expected) {
           const staged = join(stagedRepo, path);

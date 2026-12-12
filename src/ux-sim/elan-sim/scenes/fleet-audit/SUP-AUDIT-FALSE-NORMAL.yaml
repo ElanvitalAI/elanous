@@ -1,0 +1,22 @@
+# SUP-AUDIT-FALSE-NORMAL — the supervisor audit must not call a silent Elan «정상» (#45351 · 12-12 TC).
+# One audit pass (the REAL judgeFleet) under the checkout's numbers: supervisor-auditor-agent body.policies ⊕ sup-audit-kpi.yaml.
+#   tc-watch     — ticks fresh, primary KPI red 3 h, 0 acts in the window (the action window is empty) → «아픔» (watch-only)
+#   brd-busy-red — ticks fresh, 25 effective acts, KPI red 5 h → «아픔» (breach past sick_after_min · activity does not buy «정상»)
+#   healthy      — KPI ok, acting, every fact read → «정상» (no incident · no «모름»)
+# pregate runs this scene when a PR changes sup-audit-kpi.yaml (elan-sim.yaml gate.watch).
+schema: elan-sim-scene@1
+id: SUP-AUDIT-FALSE-NORMAL
+title: 감독 감사 — 행동 창 0 ⊕ KPI 위반 · 바쁜데 빨강 → 아픔 · 건강한 대조군은 정상
+agent: fleet-audit
+assumptions: { seed: 1, clock: "2026-12-12T05:00:00Z", llm: stub }
+world:
+  agents:
+    - { id: tc-watch, l0: TC, kpi: breach, breach_min: 180, tick_age_min: 5, cadence_min: 15, acted: 0, facts: { op_proxy: 0, tick_run: 1, overdue: 0 } }
+    - { id: brd-busy-red, l0: BRD, kpi: breach, breach_min: 300, tick_age_min: 5, cadence_min: 30, acted: 25, facts: { op_proxy: 0, effect_ratio: 1, tick_run: 1, overdue: 0 } }
+    - { id: healthy, l0: OP, kpi: ok, tick_age_min: 5, cadence_min: 15, acted: 5, facts: { op_proxy: 0, effect_ratio: 1, tick_run: 1, overdue: 0 } }
+expect:
+  - { tick: 1, kind: incident, row: tc-watch }
+  - { tick: 1, kind: incident, row: brd-busy-red }
+  - { kind: incident, row: healthy, none: true }
+  - { kind: refused, row: healthy, none: true }
+  - { tick: 1, kind: acted, row: healthy }

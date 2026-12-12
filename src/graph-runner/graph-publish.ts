@@ -10,6 +10,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { lowerGraphV2 } from '../graph-v2/lower.js';
+import { readSpacePolicyLock, spaceLockIssuesForSource, withSpacePolicyLockMutex } from '../graph-v2/space-scope-lock.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 
 export interface GraphPublishPolicy {
@@ -173,7 +174,22 @@ function appendLedgerEntry(
 }
 
 /** Publish a graph YAML file into the immutable snapshot store, updating the active version pointer and appending the ledger. */
+/** SPACE-AS-CANVAS-SCOPE: check→activate runs under the space lock store's mutex — a lock change cannot land between
+ *  this graph's lock check and its activation. */
 export function publishGraphVersion(opts: {
+  readonly graphFile: string;
+  readonly version?: string;
+  readonly root?: string;
+  readonly actor?: string;
+  readonly reason?: string;
+  readonly policy?: GraphPublishPolicy;
+  readonly now?: () => string;
+}): GraphPublishResult {
+  const policy = opts.policy ?? loadGraphPublishPolicy();
+  return withSpacePolicyLockMutex(storeRoot(opts.root, policy), () => publishGraphVersionUnlocked({ ...opts, policy }));
+}
+
+function publishGraphVersionUnlocked(opts: {
   readonly graphFile: string;
   readonly version?: string;
   readonly root?: string;
@@ -220,7 +236,17 @@ export function publishGraphVersion(opts: {
     return { ok: false, error: 'invalid_version', detail: `unsafe or missing graph version: ${versionRaw}` };
   }
 
-  if (policy.requireLoweringClean && doc.apiVersion === 'elanous.dev/graph/v2') {
+  let spaceLock;
+  try { spaceLock = readSpacePolicyLock(join(storeRoot(opts.root, policy), 'space-policy-lock.json')); }
+  catch (error) { return { ok: false, error: 'invalid_space_lock', detail: String(error) }; }
+  if (spaceLock && doc.apiVersion !== 'elanous.dev/graph/v2') {
+    return { ok: false, error: 'invalid_graph', detail: 'space policy locks require a v2 graph' };
+  }
+  if (spaceLock) {
+    const lockIssues = spaceLockIssuesForSource(source, graphIdRaw, spaceLock);
+    if (lockIssues.length) return { ok: false, error: 'lowering_failed', detail: lockIssues.map(e => `${e.path}: ${e.message}`).join('; ') };
+  }
+  if ((policy.requireLoweringClean || spaceLock) && doc.apiVersion === 'elanous.dev/graph/v2') {
     const lowered = lowerGraphV2(source, { label: graphIdRaw });
     if (lowered.errors.length > 0) {
       return {
@@ -291,7 +317,22 @@ export function publishGraphVersion(opts: {
 }
 
 /** Roll back a published graph's active version pointer to a previously published, SHA-verified snapshot. */
+/** SPACE-AS-CANVAS-SCOPE: check→activate runs under the space lock store's mutex — a lock change cannot land between
+ *  this graph's lock check and its activation. */
 export function rollbackGraphVersion(opts: {
+  readonly graphId: string;
+  readonly toVersion?: string;
+  readonly root?: string;
+  readonly actor?: string;
+  readonly reason?: string;
+  readonly policy?: GraphPublishPolicy;
+  readonly now?: () => string;
+}): GraphPublishResult {
+  const policy = opts.policy ?? loadGraphPublishPolicy();
+  return withSpacePolicyLockMutex(storeRoot(opts.root, policy), () => rollbackGraphVersionUnlocked({ ...opts, policy }));
+}
+
+function rollbackGraphVersionUnlocked(opts: {
   readonly graphId: string;
   readonly toVersion?: string;
   readonly root?: string;
@@ -326,13 +367,29 @@ export function rollbackGraphVersion(opts: {
   if (!existsSync(targetMeta.snapshotPath)) {
     return { ok: false, error: 'snapshot_missing', detail: `snapshot missing for ${graphId}@${targetVersion}` };
   }
-  const actualSha = sha256Text(readFileSync(targetMeta.snapshotPath, 'utf8'));
+  const targetSource = readFileSync(targetMeta.snapshotPath, 'utf8');
+  const actualSha = sha256Text(targetSource);
   if (actualSha !== targetMeta.sha256) {
     return {
       ok: false,
       error: 'snapshot_integrity_mismatch',
       detail: `snapshot sha256 mismatch for ${graphId}@${targetVersion}`,
     };
+  }
+
+  let spaceLock;
+  try { spaceLock = readSpacePolicyLock(join(storeRoot(opts.root, policy), 'space-policy-lock.json')); }
+  catch (error) { return { ok: false, error: 'invalid_space_lock', detail: String(error) }; }
+  if (spaceLock) {
+    let target: unknown;
+    try { target = parseYaml(targetSource); }
+    catch { return { ok: false, error: 'invalid_graph', detail: 'invalid rollback graph YAML' }; }
+    if (!isRecord(target) || target.apiVersion !== 'elanous.dev/graph/v2') {
+      return { ok: false, error: 'invalid_graph', detail: 'space policy locks require a v2 graph' };
+    }
+    const lowered = lowerGraphV2(targetSource, { label: graphId });
+    const issues = [...lowered.errors, ...spaceLockIssuesForSource(targetSource, graphId, spaceLock)];
+    if (issues.length) return { ok: false, error: 'lowering_failed', detail: issues.map(e => `${e.path}: ${e.message}`).join('; ') };
   }
 
   const at = (opts.now ?? (() => new Date().toISOString()))();

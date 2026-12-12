@@ -146,7 +146,10 @@ export interface FleetConductorPolicy {
     readonly budgetSec: number;
   };
   /** recardPerTick: carded goals the current classes re-route per tick (FLEET-UNCLASSIFIED-RECLASSIFY) */
-  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[] };
+  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[];
+    /** REAUTHOR-INHERITS-GOAL-CONTRACT: autopsy.reauthor_max — re-authorings (recard · rewrite_on_retry) one goal row (one cell · one
+     *  LAND-REPAIR PR) gets in total. Cumulative: a revive or a new head never resets it · spent = a card. Absent = unbounded. */
+    readonly reauthorMax?: number };
   /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a capsule that died of its host (disk full · git spawn · ssh) is a host failure, not a goal
    *  failure — it never spends `placement.retry_max`, the host leaves placement for `hostCooldownMin`, the goal is placed again
    *  (at most `requeueMax` such re-places, then one card). */
@@ -311,7 +314,8 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), unreachableTicks: num(p, 'unreachable_ticks', 'placement'),
     },
     ship,
-    autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true) },
+    autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true),
+      ...(a.reauthor_max === undefined ? {} : { reauthorMax: num(a, 'reauthor_max', 'autopsy', false) }) },
     infraFailure: ((x) => ({ patterns: strs(x, 'patterns', 'infra_failure').map((v, i) => re(v, `infra_failure.patterns[${i}]`)),
       noHoldPatterns: (x.no_hold_patterns === undefined ? [] : strs(x, 'no_hold_patterns', 'infra_failure', true))
         .map((v, i) => re(v, `infra_failure.no_hold_patterns[${i}]`)),
@@ -418,6 +422,30 @@ export function cellContractOf(x: Pick<BoardItem, 'contract'>): GoalContract | n
   if (x.contract === undefined || x.contract === null) return null;
   const r = parseGoalContract(x.contract);
   return 'value' in r && !r.legacy && !r.incomplete?.length ? r.value : null;
+}
+
+/** REAUTHOR-INHERITS-GOAL-CONTRACT: the complete goal-contract@1 a stored goal text carries in its ## CONTRACT section · null = none or
+ *  incomplete. supply-refill and LAND-REPAIR rows carry the contract only there (no `row.contract`) — read it before the text is dropped. */
+export function goalTextContract(goal: string | undefined): GoalContract | null {
+  if (!goal) return null;
+  const r = contractFromDocument(goal);
+  return 'value' in r && !r.legacy && !r.incomplete?.length ? r.value : null;
+}
+
+export type ContractSource = 'goal' | 'board' | 'template';
+/** REAUTHOR-INHERITS-GOAL-CONTRACT (12-12 감사: 24h goal-rejected 135 · 38 = a recard / rewrite_on_retry that dropped the goal text and
+ *  read the contract only from the board — dsp-supply-refill 18 · LAND-REPAIR 20). The contract a re-authored goal keeps, in order:
+ *  ① the one its stored goal text carried · ② the row's board-cell contract · ③ the common template of its kind (a repair kind
+ *  with its PR in the id → the same repairCellContract a LAND-REPAIR cell carries). null = none (the verify node refuses it, naming
+ *  the cell — never a silent drop). Pure. */
+export function inheritedContract(g: { id: string; kind: string; goal?: string; contract?: GoalContract; cls?: string }, p: FleetConductorPolicy): { contract: GoalContract; source: ContractSource } | null {
+  const fromGoal = goalTextContract(g.goal);
+  if (fromGoal) return { contract: fromGoal, source: 'goal' };
+  if (g.contract) return { contract: g.contract, source: 'board' };
+  const k = p.board.kinds.find(x => x.kind === g.kind && x.repairsPr);
+  const pr = k && g.id.startsWith(k.prefix) ? Number(g.id.slice(k.prefix.length)) : NaN;
+  if (Number.isSafeInteger(pr) && pr > 0) return { contract: repairCellContract(g.id, pr, g.cls ?? 'land-repair'), source: 'template' };
+  return null;
 }
 
 /** Candidates from several boards (working board first, then the future boards in release order) → one list: priority first

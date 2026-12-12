@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/ELAN-REPAIR-GOAL-CONTRACT-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "ELAN-REPAIR-GOAL-CONTRACT-MISSING: an Elan land repair unit for a terra FAIL PR rides the overflow door as the PR's one LAND-REPAIR goal with the repair cell's contract (review claim) — the real conductor nodes write, verify and place it, the launch lint accepts it, and a second Elan on the same PR joins it."
+    }
+  }
+}

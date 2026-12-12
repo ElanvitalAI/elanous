@@ -1,0 +1,17 @@
+apiVersion: elanous.dev/simkit-assumptions/v1
+graph: weave-play-demo
+default: 기본
+sets:
+  - name: 기본
+    seed: 1
+    trigger: { url: "https://example.test/post/1", text: "A post worth reading" }
+    llm: stub
+    stubs:
+      extract.item@1: { result: { text: "page 1: three facts about it" } }
+  - name: 슬랙 실패
+    seed: 1
+    trigger: { url: "https://example.test/post/1", text: "A post worth reading" }
+    llm: stub
+    stubs:
+      extract.item@1: { result: { text: "page 1: three facts about it" } }
+      notify: { ok: false, outcome: fail }

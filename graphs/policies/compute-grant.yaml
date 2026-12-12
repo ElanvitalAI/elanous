@@ -120,6 +120,25 @@ llm_keys:
       model_route: class-light-openrouter
       wire_api: responses
 
+# GRANT-PROVIDER-ADAPTER-STANDARD — a provider is a YAML adapter: kind (llm | media | gpu | saas) ⊕ base ⊕ four verbs
+# (issue · relay · limit · revoke), each { method, path }. `{name}` in a path is filled per call. A new provider = one more entry
+# here; an entry missing a verb is refused when the policy loads, naming the verb. 🔗 src/kit/compute-grant/providers.ts
+provider_adapters:
+  openrouter:
+    kind: llm
+    base: https://openrouter.ai/api/v1
+    issue: { method: POST, path: /keys }
+    relay: { method: POST, path: /responses }
+    limit: { method: PATCH, path: '/keys/{hash}' }
+    revoke: { method: DELETE, path: '/keys/{hash}' }
+  runpod:
+    kind: gpu
+    base: https://api.runpod.io
+    issue: { method: POST, path: /graphql }
+    relay: { method: POST, path: /graphql }
+    limit: { method: POST, path: /graphql }
+    revoke: { method: POST, path: /graphql }
+
 display:
   krw_per_usd: 1400 # ₩ shown next to $ (amounts given in won are converted at this rate)
   expiry_utc_offset_minutes: 540 # `--expires YYYY-MM-DD` on a key grant = 23:59:59 KST of that day

@@ -299,3 +299,21 @@ test('dirs sense: 허용 뿌리·dot·파일·심볼릭 건너뛰고 창 밖 낡
   expect(Object.fromEntries(r3.results.map(x => [`${x.target}:${x.item}`, x.status]))['box:root-dirs']).toBe('ok');
   expect(c.posts).toEqual([]);
 });
+
+test('guardian home dirs merges shipped host layout without hiding a new violation', () => {
+  const spec = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = spec.items.find(i => i.id === 'home-dirs-new')!;
+  expect(item.sense.allow).toContain('elanous');
+  expect(item.sense.allow).toContain('fleet-repo');
+  expect(item.sense.allow).toContain('fleet-work');
+  expect(item.sense.allow).toContain('.codex');
+  const w = world(['box']);
+  w.put('box', 'elanous/.keep', '');
+  w.put('box', 'fleet-repo/.keep', '');
+  w.put('box', 'fleet-work/.keep', '');
+  w.put('box', 'unexpected-new-dir/.keep', '');
+  const p = ports(w, '2026-12-01T04:00:00.000Z', [], {}, 'box');
+  const r = runStateConverge({ ...spec, items: [item] }, p.p);
+  expect(r.results[0]!.before).toBe('1: unexpected-new-dir');
+  expect(r.results[0]!.status).toBe('no-fix');
+});

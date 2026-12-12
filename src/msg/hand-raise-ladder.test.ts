@@ -91,7 +91,7 @@ test('a hand-level receiver climbs to its coordinator first (TC-H-CC-1 → TC), 
   } finally { store.close(); }
 });
 
-test('OP level: 10 more min → one CEO decision card ⊕ one copy to CLAUDE-OP (never twice)', () => {
+test('OP level: 10 more min → one CEO decision card ⊕ one copy to the HQ next rung (never twice)', () => {
   const store = freshStore();
   try {
     const h = harness(store);
@@ -108,7 +108,8 @@ test('OP level: 10 more min → one CEO decision card ⊕ one copy to CLAUDE-OP 
     expect(h.cards[0]).toMatchObject({ seat: 'TC-H-CC-1', reason: 'TOOL_DENIED', blockId: 'blk-cc1-1', msgId: atOp.id,
       title: '[✋ NEED HUMAN · TC-H-CC-1] [✋ NEED HUMAN · TC-H-CC-1] PR #40050 리뷰 결과를 어떻게 처리할지 결정 필요' });
     const copy = store.getMessage(second!.mailId!)!;
-    expect(copy.to).toBe('CLAUDE-OP');
+    // MAIL-READER-REGISTRY-ONE: no body reads CLAUDE-OP (→ OP) and OP is the sender → the HQ next rung (hand-routes hqNext = COS)
+    expect(copy.to).toBe('COS');
     expect(copy.refs).toEqual([`needhuman:${atOp.id}`, `hand-of:${raised.id}`, `hand-escalated-from:${atOp.id}`, 'hand-ceo', 'block:blk-cc1-1', 'seat:TC-H-CC-1']);
     expect(h.events()).toContain('needhuman.ceo-card');
     h.set(atOp.createdAtMs + 30 * MIN);

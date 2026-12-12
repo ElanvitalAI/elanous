@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-12 JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE",
+      "reason": "The judge signs a bound same-head PR when its reserved C0 device already exists and resolves other sim proofs by world"
+    }
+  }
+}

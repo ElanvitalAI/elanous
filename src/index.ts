@@ -33,9 +33,8 @@ import { isGoalAuthorFileName } from './self-implement/goal-document.js';
 import { DEV_PIPELINE_SINK_SURFACE } from './self-implement/self-cli-sink-surface.js';
 import { DEFAULT_TUI_TEST_READY_TIMEOUT_MS } from './self-implement/elanous-tui-spawn.js';
 
-import { applyTestStateDirFlagFromArgv } from './cli/test-state-dir-flag.js';
-import { applyTestFlagFromArgv, extractTestFlag, observeTestFlagOwnership, uncoveredTestFlagPaths, staleTestFlagPaths } from './cli/test-flag.js';
-import { applyLlmModeFlagFromArgv } from './cli/llm-mode-flag.js';
+import { observeTestFlagOwnership, uncoveredTestFlagPaths, staleTestFlagPaths } from './cli/test-flag.js';
+import { applyCliUniverseFlags } from './cli/universe-flags.js';
 
 import { recordImagePinFromConfigSet, registerImageCommands } from './cli/image-cli.js';
 
@@ -53,16 +52,7 @@ import { acpServerHelpText } from './boot/acp-server-help.js';
 // flag bg-launch'd children receive to inherit the parent's
 // `setTestStateRoot()` (replaces the removed ELANOUS_NEXUS_DIR env
 // inheritance · 2026-05-13 config-dir-unify).
-const appliedTestStateDir = applyTestStateDirFlagFromArgv();
-// ★ 전역 `--test` (P2 · 2026-07-26) — 사람/에이전트용 공개 입구. 위 두 내부 플래그와 같은
-//   격리 기계(applyIsolatedRoot)를 부른다. `--test` 를 스스로 선언한 명령은 그 명령이 계속
-//   소유하므로 여기서 손대지 않는다(OWNED_TEST_FLAG_PATHS · ratchet 테스트가 강제).
-const testUniverseRequested = appliedTestStateDir !== undefined || extractTestFlag(process.argv).found;
-applyTestFlagFromArgv();
-applyLlmModeFlagFromArgv(testUniverseRequested);
-// An explicit caller-supplied config directory must take precedence over the
-// test-instance default so scoped storage commands stay inside that directory.
-applyConfigDirFlagFromArgv();
+applyCliUniverseFlags();
 
 // Test files import this module to inspect the complete Commander tree. An
 // empty test-runner argv also looks like a bare next launch, so only the real
@@ -6863,21 +6853,27 @@ selfCmd
             localHost: ports.localHost, policy, prArgs: [arg], env: process.env,
             reviewArgv: prArgs.length === 1 ? argv : [arg, ...options],
             ...(selection.brain ? { brain: selection.brain,
-              runLocal: brain => structured
-                ? withPlacedBrainAccount(brain, () => runReview([arg], brain, true))
-                : runHere([arg], brain),
+              runLocal: async brain => {
+                if (structured) return withPlacedBrainAccount(brain, () => runReview([arg], brain, true));
+                // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①③: an unstructured run is still observed by placement (failure row · brain door)
+                const before = results.length;
+                const code = await runHere([arg], brain);
+                return { failed: code, results: results.slice(before), final: true };
+              },
               remoteArgv: brain => placedReviewArgv(arg, options, neutralOptions, brain, Boolean(opts.acp && !opts.model && !opts.acpBackend)) } : {}),
             ...(structured ? { takeResults } : opts.json ? {
               takeStdout: (stdout: Buffer) => results.push(...placement.reviewResultsFromStdout(stdout)),
             } : {}),
           }, { ...ports, fail: reason => { failureReason = reason; ports.fail?.(reason); } });
-          if (rc === placement.EX_TEMPFAIL) results.push({ pr, reviewed: false, refusal: 'review-placement-unavailable', failureReason });
+          if (rc === placement.EX_TEMPFAIL) results.push(placement.placementUnavailableResult(pr, failureReason));
           const code = rc ?? await runHere([arg]);
           exitCode ||= code;
         }
       }
     } catch (error) {
-      process.stderr.write(`self review: placement unavailable (${error instanceof Error ? error.message : String(error)})\n`);
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`self review: placement unavailable (${message})\n`);
+      if (results.length === 0) results.push(placement.placementUnavailableResult(placement.prNumbersOf(prArgs)[0], `placement unavailable: ${message}`));
       exitCode = placement.EX_TEMPFAIL;
     }
     if (opts.json) await writeStdoutJson(selfReviewJsonLine(results));
@@ -7201,6 +7197,8 @@ function ensureSimRegistered(): void {
   commands.splice(simCommandOrder, 1);
   registerSimCommands(program);
   const registered = commands.pop()!;
+  // ELAN-SIM-M0: `sim elan` lives in its own registrar (src/cli/sim-elan-cli.ts) and hangs under the same lazy `sim` command
+  (require('./cli/sim-elan-cli.js') as typeof import('./cli/sim-elan-cli.js')).registerElanSimCommand(registered);
   commands.splice(simCommandOrder, 0, registered);
   simRegistered = true;
 }
@@ -11472,6 +11470,25 @@ wfCmd
 // M4-5 (2026-05-12 · Phase 4 N5-5) — `elanous wf node {list,spec,search}`
 // node catalog reference. Source = src/workflow-runtime/node-catalog.ts
 // (single truth · F6 default · co-located with types.ts).
+wfCmd
+  .command('confirm-first-fire <name>')
+  .description('WEAVE-CRON-FIRST-FIRE-GATE (§13-2) — allow the first firing of a new schedule row that writes or sends outside (the person\'s «yes»)')
+  .option('--node <id>', 'Schedule trigger node id (default: the workflow\'s only schedule trigger)')
+  .action(async (name: string, opts: { node?: string }) => {
+    const { discoverWorkflows } = await import('./workflow-runtime/discovery.js');
+    const { approveCronFirstFire, cronTriggerKey, workflowCronDanger } = await import('./loops/cron-first-fire-gate.js');
+    const { effectiveInstanceRoot } = await import('./instance/resolve.js');
+    const entry = discoverWorkflows().find(candidate => candidate.definition.name === name);
+    const schedules = (entry?.definition.nodes ?? []).filter(node => 'scheduleTrigger' in node && (!opts.node || node.id === opts.node)) as Array<{ id: string; scheduleTrigger: { type?: string; cron?: string; interval?: number } }>;
+    if (!entry || schedules.length !== 1) { console.error(`confirm-first-fire: ${entry ? 'pick one schedule node with --node' : `no workflow named ${name}`}`); process.exit(1); }
+    const node = schedules[0]!;
+    const cron = node.scheduleTrigger.type === 'cron' && node.scheduleTrigger.cron ? node.scheduleTrigger.cron : `interval:${String(node.scheduleTrigger.interval ?? '?')}`;
+    const { danger, because } = workflowCronDanger(entry.definition);
+    approveCronFirstFire(effectiveInstanceRoot(), { triggerKey: cronTriggerKey(name, node.id), cron, danger, by: 'person:cli' });
+    console.log(`confirmed ${name}.${node.id} · ${cron} · ${danger}${because.length ? ` (${because.join(', ')})` : ''}`);
+    process.exit(0);
+  });
+
 const wfNodeCmd = wfCmd.command('node').description('Workflow node catalog reference — kinds, specs, and search.');
 
 wfNodeCmd

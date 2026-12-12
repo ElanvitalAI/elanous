@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-POPUP-CLI-ADDRESS": {
+      "expect": "green",
+      "greenSince": "0.4.12 ELS-POPUP-CLI-ADDRESS",
+      "reason": "Addressed popup preparation, mobile ownership and non-popup refusal exercise the actual els core in an isolated universe."
+    }
+  }
+}

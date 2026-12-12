@@ -1,0 +1,20 @@
+apiVersion: elanous.dev/graph/v2
+graph: { id: image-gen-pdf-publish, version: 1.0.0, layer: flow, purpose: Generate images, bundle them into a PDF and publish }
+entry: images
+nodes:
+  - id: images
+    type: make
+    call: verb-make@^1
+    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+  - id: bundle
+    type: make
+    call: verb-make@^1
+    contract: { inputs: [ask, context, prior], tools: read-only, outputs: [result, evidence] }
+  - { id: save, type: store, requires: store.write@1, with: { op: upsert, collection: bundles, key: "sample-run", owner: sim-member, ownerScoped: true, value: "$bundle.result" } }
+  - { id: publish, type: notify, requires: notify.channel@1, with: { text: "$bundle.result", kind: notify } }
+edges:
+  - { from: images, on: outcome, map: { done: bundle, rework: images, needs-human: failed, failed: failed } }
+  - { from: bundle, on: outcome, map: { done: save, rework: bundle, needs-human: failed, failed: failed } }
+  - { from: save, to: publish }
+  - { from: publish, to: done }
+terminal: [done, failed]

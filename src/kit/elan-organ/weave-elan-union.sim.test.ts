@@ -126,7 +126,7 @@ const d = (role: string, template: string, label: string, isolation: Dept['isola
 const weave = (id: string, nodes: WeaveNode[], edges: Array<[string, string]>): Weave =>
   ({ id, nodes, edges: edges.map(([from, to]) => ({ from, to })), organExits: { done: 'next', 'needs-human': 'ask', failed: 'failed' } });
 
-const SCENARIOS: readonly Scenario[] = [
+export const SCENARIOS: readonly Scenario[] = [
   { id: 'research-organ', say: '이 주제 조사해서 위키로', runs: 8,
     depts: [d('collector', 'mission', 'Collect'), d('curator', 'mission', 'Curate'), d('checker', 'mission', 'Check'), d('writer', 'mice-analyst', 'Write')],
     weave: weave('research-to-wiki', [{ id: 'intake', type: 'extract' }, { id: 'organ', type: 'subgraph', call: 'organ:research-organ@1' },
@@ -177,15 +177,17 @@ const SCENARIOS: readonly Scenario[] = [
 // ── the seeded world ──────────────────────────────────────────────────────────────────────────────────────────────────────
 function prng(seed: number): () => number { let s = seed >>> 0 || 1; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 
-interface RunResult { readonly spec: OrganSpec; readonly note: OrganMemoryNote | null; readonly units: string[]; readonly events: OrganEventLine[]; readonly silent: string[]; readonly ticks: number; readonly stage: StageState; readonly asks: number; readonly moveKinds: Set<string> }
+interface RunResult { readonly spec: OrganSpec; readonly contractDefects: number[]; readonly backlogSilence: number[]; readonly note: OrganMemoryNote | null; readonly units: string[]; readonly events: OrganEventLine[]; readonly silent: string[]; readonly ticks: number; readonly stage: StageState; readonly asks: number; readonly moveKinds: Set<string> }
 
 const deepFreeze = <T>(o: T): T => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); } return o; };
 
 /** The boundary adapter (draft of the organ: resolver): it reads the organ node of a frozen weave, then drives the organ. */
-async function runScenario(sc: Scenario, seed: number, weaveDoc: Weave): Promise<RunResult> {
+export async function runScenario(sc: Scenario, seed: number, weaveDoc: Weave): Promise<RunResult> {
   // the resolver's own call grammar (graph-runner/runner/organ-unit.ts) reads the organ node
   const organNode = weaveDoc.nodes.find(n => isOrganCall(n.call));
   if (!organNode || parseOrganCall(organNode.call!)?.id !== sc.id) throw new Error(`${sc.id}: the weave has no organ node for ${sc.id}`);
+  const contractDefects: number[] = [];
+  const backlogSilence: number[] = [];
   const moveKinds = new Set<string>();
   const r = prng(seed * 7919 + sc.id.length);
   const parsed = parseOrganSpec(organYaml(sc.id, sc.depts, sc.runs));
@@ -218,6 +220,10 @@ async function runScenario(sc: Scenario, seed: number, weaveDoc: Weave): Promise
     const before = state;
     const res = await organTick(spec, state, facts, board, at(t));
     state = res.state; board = res.board;
+    if (res.contract) {
+      contractDefects.push(res.contract.defects);
+      backlogSilence.push(res.contract.records.filter(rec => rec.kind === 'silence' && rec.kpi === 'organ_backlog').length);
+    }
     for (const m of res.moves) moveKinds.add(m.kind);
     if (downSlot) {
       const answered = res.moves.some(m => (m.kind === 'reap' || m.kind === 'rebind') && m.slot === downSlot) || res.missing.length > 0
@@ -236,7 +242,7 @@ async function runScenario(sc: Scenario, seed: number, weaveDoc: Weave): Promise
     note = res.note;
   }
   const stage = foldStage(events, elanStagePolicy(workCanvasPolicy()));
-  return { spec, note, units: units.map(u => u.id), events, silent, ticks: t, stage, asks, moveKinds };
+  return { spec, contractDefects, backlogSilence, note, units: units.map(u => u.id), events, silent, ticks: t, stage, asks, moveKinds };
 }
 
 const canon = (w: Weave): string => createHash('sha256').update(JSON.stringify(w)).digest('hex');

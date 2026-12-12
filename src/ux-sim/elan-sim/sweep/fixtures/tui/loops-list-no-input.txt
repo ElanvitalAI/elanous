@@ -1,0 +1,22 @@
+# elan: ↻ LOOPS (17) · state: WORKING · kind: eln
+[screen 80x24 cursor=(row 20, col 0, visible true)]
+● SUP · 감독별 루프 · 감독 16 · 루프 172 · 주인 없음 64 · 오류 5
+  read-only · ↑↓ 선택 · Enter/→← 접기·펼치기 · 자식 Enter = watch · Ctrl-C 복귀
+────────────────────────────────────────────────────────────────────────────────
+› ● ▸ 주인 없음 · 64건 · 소유 관계 미확인
+  ● ▸ bottleneck-doctor · 정상 · 1건 · KPI bottleneck_detect_to_prescription_min
+  ● ▸ brd · 정상 · 2건 · KPI ready_to_claim_per_hour, ready_cells, oldest_p0_age
+  ● ▸ dsp · 정상 · 5건 · KPI hand_switch_p50_min, idle_hands_with_ready_cells, b
+  ● ▸ fed-auditor · 정상 · 1건 · KPI coord_unhealthy
+  ● ▸ gate-desk · 정상 · 1건 · KPI lanes_over_target, pending_requests, pregate_
+  ● ▸ guardian · 오류 3 · 62건 · KPI prescription_consume_p50_min, unnormalized_
+  ● ▸ judge-butler · 정상 · 4건 · KPI greens_per_hour, judge_queue_median_wait,
+  ● ▸ memory-steward · 정상 · 1건 · KPI canary_recall_hit_rate, stale_cards
+  ● ▸ MK(mk-super-agent) · 대기 · 1건 · KPI organ_contract_breaches, capsule_rea
+  ● ▸ release-rocket · 오류 1 · 5건 · KPI late_milestones, canary_fail_to_rollba
+  ● ▸ review-loop · 대기 · 1건 · KPI review_waiting, review_capsule_success_rati
+  ● ▸ run-doctor · 정상 · 8건 · KPI block_resolve_p50_min, re_success_ratio, han
+  ● ▸ COS(steward-mail) · 정상 · 7건 · KPI stage_balance_breaches, op_queue_dept
+  ● ▸ TC(tc-super-agent) · 대기 · 1건 · KPI organ_contract_breaches, capsule_rea
+  ● ▸ train-manager · 오류 1 · 7건 · KPI lands_per_hour, hot_file_churn_refusals
+  ● ▸ UX(ux-super-agent) · 대기 · 1건 · KPI organ_contract_breaches, capsule_rea

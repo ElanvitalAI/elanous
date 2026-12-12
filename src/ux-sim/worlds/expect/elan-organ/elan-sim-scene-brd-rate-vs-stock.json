@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SCENE-BRD-RATE-VS-STOCK": {
+      "expect": "green",
+      "reason": "BRD rejects no action at 11 claims per hour despite 52 ready cells, retries once, and runs one ask-dsp fallback. At 50 claims per hour it takes no action.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

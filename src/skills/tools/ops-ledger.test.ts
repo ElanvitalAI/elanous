@@ -374,6 +374,7 @@ describe('ops-ledger msg tools — 채워 넣은 인자', () => {
   });
 });
 
+// dispatchKind ops in the ChecklistAdd fixtures: the ledger round trips are under test — a kind-less cell is a code cell the door asks a contract of (CELL-DOOR-NO-KIND-MEANS-CODE)
 describe('ops-ledger checklist tools (판)', () => {
   let dir: string;
   let oldTrack: string | undefined;
@@ -392,7 +393,7 @@ describe('ops-ledger checklist tools (판)', () => {
   });
 
   test('add → set → list 왕복 · 요약 · 담당 거르기 · 인자 검증', async () => {
-    const added = await dispatchChecklistAdd({ id: 'K1', title: '첫 칸', version: '9.9.9', owner: 'OP' });
+    const added = await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'K1', title: '첫 칸', version: '9.9.9', owner: 'OP' });
     expect(added.ok).toBe(true);
     expect(added.version).toBe('9.9.9');
     expect(added.item?.id).toBe('K1');
@@ -426,7 +427,7 @@ describe('ops-ledger checklist tools (판)', () => {
   test('쓰기 fence와 읽기·쓰기 저장소는 현재 인스턴스의 단일 root를 쓴다', async () => {
     const roots: string[] = [];
     const deps = { fence: (_command: string, root: string) => { roots.push(root); return null; } };
-    await dispatchChecklistAdd({ id: 'ROOT1', title: 'same root', version: '9.9.9' }, deps);
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'ROOT1', title: 'same root', version: '9.9.9' }, deps);
     await dispatchChecklistSet({ id: 'ROOT1', version: '9.9.9', status: 'red' }, deps);
     expect((await dispatchChecklistList({ version: '9.9.9' })).items.map(item => item.id)).toContain('ROOT1');
     await dispatchChecklistMove({ id: 'ROOT1', from: '9.9.9', to: '9.9.10', reason: 'root parity' }, deps);
@@ -435,8 +436,8 @@ describe('ops-ledger checklist tools (판)', () => {
   });
 
   test('출력 상한 — 이력은 historyLimit 로만 · 쓰기 결과는 그 칸 ⊕ 요약뿐', async () => {
-    await dispatchChecklistAdd({ id: 'H1', title: 'history', version: '9.9.9' });
-    await dispatchChecklistAdd({ id: 'H2', title: 'other', version: '9.9.9' });
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'H1', title: 'history', version: '9.9.9' });
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'H2', title: 'other', version: '9.9.9' });
     for (let i = 0; i < 30; i += 1) {
       await dispatchChecklistSet({ id: 'H1', version: '9.9.9', evidence: `근거 ${i} ${'x'.repeat(200)}` });
     }
@@ -462,7 +463,7 @@ describe('ops-ledger checklist tools (판)', () => {
   });
 
   test('채워 넣은 인자 — 실측 10-14 gpt-6-sol 의 넓은 채움이 칸을 덮지 않는다', async () => {
-    await dispatchChecklistAdd({ id: 'F1', title: 'fill', version: '9.9.8', owner: 'OP', priority: 'P0' });
+    await dispatchChecklistAdd({ dispatchKind: 'decision', id: 'F1', title: 'fill', version: '9.9.8', owner: 'OP', priority: 'P0' });
     // The exact live ChecklistSet arguments (minih · 13:26:18Z) — every property filled.
     const set = await dispatchChecklistSet({
       id: 'F1', version: '9.9.8', status: 'yellow', evidence: '우편 5통 확인', owner: 'OP', disposition: 'block',
@@ -474,11 +475,11 @@ describe('ops-ledger checklist tools (판)', () => {
     expect(cell).toMatchObject({ status: 'yellow', evidence: '우편 5통 확인', owner: 'OP', priority: 'P0' });
     expect(cell.kind).toBeUndefined();
     expect(cell.disposition).toBeUndefined();
-    expect(cell.dispatchKind).toBeUndefined();
+    expect(cell.dispatchKind).toBe('decision');   // the add's kind — the filled Set's «ops» does not overwrite it
     expect(cell.ceoMinutes).toBeUndefined();
 
     // Filled "" / [] read as absent on add and list too.
-    const added = await dispatchChecklistAdd({ id: 'F2', title: 'fill add', version: '', owner: '', priority: '', deadlineVersion: '', predecessors: [], refs: [] });
+    const added = await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'F2', title: 'fill add', version: '', owner: '', priority: '', deadlineVersion: '', predecessors: [], refs: [] });
     expect(added.ok).toBe(true);
     expect(added.item?.owner).toBeUndefined();
     expect(added.item?.priority).toBeUndefined();
@@ -488,8 +489,8 @@ describe('ops-ledger checklist tools (판)', () => {
   });
 
   test('ChecklistEdit — 한 번에 한 칸 · 값 인코딩 · 나머지는 그대로 · 본부 거부', async () => {
-    await dispatchChecklistAdd({ id: 'P1', title: 'pred', version: '9.9.9' });
-    await dispatchChecklistAdd({ id: 'E1', title: 'edit', version: '9.9.9', owner: 'OP', priority: 'P1' });
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'P1', title: 'pred', version: '9.9.9' });
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'E1', title: 'edit', version: '9.9.9', owner: 'OP', priority: 'P1' });
     const edits: Array<[string, string]> = [
       ['priority', 'P0'], ['disposition', 'known-issue'], ['kind', 'screen'], ['dispatchKind', 'ops'],
       ['deadlineVersion', '9.9.10'], ['predecessors', 'P1'], ['ceoMinutes', '15'], ['ceoDate', '2026-10-15'], ['accelerator', 'true'],
@@ -518,7 +519,7 @@ describe('ops-ledger checklist tools (판)', () => {
   });
 
   test('screen 칸 green 짝 경고', async () => {
-    await dispatchChecklistAdd({ id: 'S1', title: '다섯 화면', version: '9.9.9' });
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'S1', title: '다섯 화면', version: '9.9.9' });
     await dispatchChecklistEdit({ id: 'S1', version: '9.9.9', field: 'kind', value: 'screen' });
     const incomplete = await dispatchChecklistSet({ id: 'S1', version: '9.9.9', status: 'green', evidence: '짝: PWA ok · 데스크톱 ok' });
     expect(incomplete.parityWarning).toBeDefined();
@@ -528,7 +529,7 @@ describe('ops-ledger checklist tools (판)', () => {
 
   test('별칭 코드네임 판 해석', async () => {
     writeFileSync(join(effectiveInstanceRoot(), 'config.json'), JSON.stringify({ release: { codenames: { '9.9.9': 'aurora' } } }));
-    const added = await dispatchChecklistAdd({ id: 'K1', title: '별칭 칸', version: 'aurora' });
+    const added = await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'K1', title: '별칭 칸', version: 'aurora' });
     expect(added.version).toBe('9.9.9');
     const listed = await dispatchChecklistList({ version: 'aurora' });
     expect(listed.version).toBe('9.9.9');
@@ -536,7 +537,7 @@ describe('ops-ledger checklist tools (판)', () => {
   });
 
   test('본부 임대 거부는 구조화 실패로 돌아온다', async () => {
-    const denied = await dispatchChecklistAdd({ id: 'K1', title: '첫 칸', version: '9.9.9' }, { fence: () => '본부 아님' });
+    const denied = await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'K1', title: '첫 칸', version: '9.9.9' }, { fence: () => '본부 아님' });
     expect(denied.ok).toBe(false);
     expect(denied.error).toBe('본부 아님');
     expect(denied.item).toBeUndefined();
@@ -547,8 +548,8 @@ describe('ops-ledger checklist tools (판)', () => {
   });
 
   test('move — OP 는 이월하고 · 자리는 남의 칸을 못 옮긴다 · 이유 필수', async () => {
-    await dispatchChecklistAdd({ id: 'K2', title: 'carry', version: '0.2.9' });
-    await dispatchChecklistAdd({ id: 'K3', title: 'other seat', version: '0.2.9', owner: 'MK' });
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'K2', title: 'carry', version: '0.2.9' });
+    await dispatchChecklistAdd({ dispatchKind: 'ops', id: 'K3', title: 'other seat', version: '0.2.9', owner: 'MK' });
 
     await expect(dispatchChecklistMove({ id: 'K2', from: '0.2.9', to: '0.2.10' })).rejects.toThrow('이동 이유가 필요하다');
 
@@ -668,7 +669,7 @@ describe('ops-ledger 배선 — 카탈로그 ↔ 런타임 ↔ 등록부', () =>
         ['MsgPost', { from: 'OP', to: 'TC', body: 'probe' }],
         ['MsgList', { to: 'TC' }],
         ['MsgAck', { to: 'TC', id: 1 }],
-        ['ChecklistAdd', { id: 'K1', title: 'probe', version: '9.9.8' }],
+        ['ChecklistAdd', { dispatchKind: 'ops', id: 'K1', title: 'probe', version: '9.9.8' }],
         ['ChecklistSet', { id: 'K1', version: '9.9.8', status: 'yellow', evidence: 'probe' }],
         ['ChecklistEdit', { id: 'K1', version: '9.9.8', field: 'priority', value: 'P1' }],
         ['ChecklistList', { version: '9.9.8' }],
@@ -729,7 +730,7 @@ describe('ops-ledger 한 턴 시나리오 — OP 가 우편 5통을 읽고 판�
 
       const calls: Array<[string, Record<string, unknown>]> = [
         ['MsgList', { to: 'OP' }],
-        ['ChecklistAdd', { id: 'T1', title: 'turn cell', version: '9.9.8', owner: 'OP' }],
+        ['ChecklistAdd', { dispatchKind: 'ops', id: 'T1', title: 'turn cell', version: '9.9.8', owner: 'OP' }],
         ['ChecklistList', { version: '9.9.8', owner: 'OP' }],
         ['ChecklistSet', { id: 'T1', version: '9.9.8', status: 'red', evidence: '우편 3 근거' }],
         ['ChecklistEdit', { id: 'T1', version: '9.9.8', field: 'priority', value: 'P0' }],

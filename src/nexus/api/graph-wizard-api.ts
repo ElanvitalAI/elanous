@@ -1,5 +1,6 @@
 import { debug } from '../../debug/log.js';
-import { GraphWizardInputError, designGraphVariantPlan, generateGraphFromPrompt, wizardInstalledPacks, type GraphWizardDeps, type GraphWizardTurn } from '../../graph-wizard/generate.js';
+import { authorGraph } from '../../graph-v2/author/author.js';
+import { GraphWizardInputError, designGraphVariantPlan, wizardInstalledPacks, type GraphWizardDeps, type GraphWizardTurn } from '../../graph-wizard/generate.js';
 import { defaultGraphsDir } from '../../self-implement/graph-templates.js';
 import { loadGraphTemplates } from '../../self-implement/graph-yaml.js';
 import type { NexusEventBus } from './event-bus.js';
@@ -87,7 +88,9 @@ export async function handleGraphWizardPost(req: Request, deps: GraphWizardDeps 
       publishGraphCompose(eventBus, { result, goal: body.goal, templateId: body.templateId });
       return jsonResponse(result);
     }
-    const result = await generateGraphFromPrompt({
+    // CANVAS-CHAT-AUTHOR: the PWA graph wizard enters the same authoring door as `eln graph wizard` / `eln graph author`.
+    const result = await authorGraph({
+      legacyWizard: true,
       prompt,
       ...(body.kind ? { kind: body.kind as 'harness' | 'workflow' } : {}),
       ...(typeof body.currentYaml === 'string' && body.currentYaml.trim() ? { currentYaml: body.currentYaml } : {}),

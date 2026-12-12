@@ -24,7 +24,7 @@ import type { WorkingVersion } from '../../release-loop/working-version.js';
 import { cellWaitOf, prDoneTodo, prNamesCell, type AuthorTree, type CellLanes, type CellWait } from './cell-wait.js';
 import { autoParkOf, type AutoPark } from '../../kit/work-pull/autopark.js';
 import { autoParkMarksPath, markAutoPark } from '../../kit/work-pull/autopark-live.js';
-import { blockKindRefusal, hasCoordinatorAuthority, livePullPolicy, openPrHolder, recentDeclaredPr, rosterRank, type BlockResolve } from '../../kit/work-pull/index.js';
+import { blockKindRefusal, freshPullHint, hasCoordinatorAuthority, livePullPolicy, openPrHolder, recentDeclaredPr, rosterRank, type BlockResolve } from '../../kit/work-pull/index.js';
 import { blockWipRefusal, canonSeat, liveWriterPolicy, ownPrCells } from '../../kit/work-pull/seat-wip.js';
 import { liveSeatWip } from '../../kit/work-pull/seat-wip-live.js';
 import { liveWorkNext, liveWorkNextContext, type WorkNextContext } from '../../kit/work-pull/board-walk-live.js';
@@ -400,7 +400,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     stimulusCompletions: (s, area) => fileLearningStore(effectiveInstanceRoot()).count(s, area),
     isJudge: (s) => isJudgeRole(s, { parentOf: (x) => ladder.parentOf(x), roleOf: (x) => roles[x.toUpperCase()] }),
     priorityOrder: () => prependEmergencyIncidentCells(ctx.priority().order, opts.stateRoot ?? effectiveInstanceRoot()),
-    hintOf: (cell) => { const h = (ctx.priority().hints ?? {})[cell.id]; return h && Date.parse(h.until) > now ? h.seat : undefined; },
+    hintOf: (cell) => freshPullHint((ctx.priority().hints ?? {})[cell.id], now),
     lend: (row) => debug.log('pool', 'lend', row),
     blockOf,
     // WORK-BLOCK-CLOCK ③ — which seat a skipped blocked cell waits on, and since when (work-next.jsonl skipped.blocked).
@@ -431,6 +431,9 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
     return 4;
   }
   // WORK-NEXT-CURRENT-BOARD-FIRST — the working board first, the next scheduled boards only when it has 0 claimable.
+  // WORK-NEXT-NO-SIDE-LS-CHILD — owners' activity: the shared pane file, refreshed in process when older than panes.ttl_s.
+  { const { primePanes } = await import('../../kit/work-pull/panes-cache.js'); const { livePullPolicy: lp, PANES_CACHE_DEFAULT } = await import('../../kit/work-pull/policy.js');
+    await primePanes(lp().policy.panesCache ?? PANES_CACHE_DEFAULT); }
   const pullStartedMs = Date.now();
   const walkCtx = liveWorkNextContext(pullStartedMs);
   const result = liveWorkNext(seat, { ...(opts.version ? { version: opts.version } : {}), ...(opts.scope ? { scope: opts.scope } : {}), ctx: walkCtx });
@@ -648,22 +651,9 @@ export async function runWorkBlockCli(cellId: string, opts: { on?: string; reaso
   if (badRef) { console.error(`work block: --ref ${badRef} is not pr:<n> · run:<id> · cell:<id>`); return 2; }
   const { liveBlockTargetPane } = await import('../../kit/work-pull/block-target.js');
   const targetPane = await liveBlockTargetPane(opts.on ?? '');
-  const { readSeatRegistryV2, seatRegistryPath } = await import('../../loops/seat-registry.js');
-  const { defaultSeatStateRoot } = await import('../../knowledge/docs-roots.js');
   const { canonicalSeatId } = await import('../../msg/msg-store.js');
-  const { readWorkspaceFile, dynamicHandSeatIds } = await import('../../els/workspace-config.js');
-  const registry = readSeatRegistryV2(seatRegistryPath(defaultSeatStateRoot()));
-  const workspace = readWorkspaceFile(process.cwd(), homedir()).config;
-  const known = new Set<string>(registry.status === 'ready' ? registry.registry.seats.map((row) => row.address) : []);
-  if (workspace) {
-    if ('hq' in workspace && workspace.hq?.coordinator) known.add(workspace.hq.coordinator.toUpperCase());
-    for (const space of Object.values(workspace.spaces)) {
-      if (space.coordinator) known.add(space.coordinator.toUpperCase());
-      for (const member of space.seats) known.add(member.toUpperCase());
-    }
-    for (const member of Object.keys(workspace.seats)) known.add(member.toUpperCase());
-    for (const member of dynamicHandSeatIds(workspace)) known.add(member.toUpperCase());
-  }
+  // STEWARD-ORG-TABLE-MISSING-OWNERS — registry at the canonical seat-state root ⊕ workspace ⊕ liaison-map actors (TC · DSP · GUARDIAN …).
+  const known = await (await import('../../kit/work-pull/block-known-seats.js')).liveKnownBlockSeats(process.cwd(), homedir(), { canon: canonicalSeatId });
   const isKnownSeat = (s: string): boolean => {
     try { return known.has(canonicalSeatId(s)); } catch { return false; }
   };

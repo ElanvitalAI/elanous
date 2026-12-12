@@ -2,11 +2,12 @@
 // (OPS-RULES 11) · no cloud CLI · no ssh · no LLM. The graph walks live in src/ux-sim/sim-world/fleet/guardian-spot-workers.ts.
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
+import { loadReady, markReady, registerBurstHost } from './burst';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -869,4 +870,211 @@ test('SPOT-IDLE-NO-PLACEMENT: a spot with no batch and no desk job is idle whate
   // a lease always keeps the spot
   expect(guardSpot(three(), facts({ load: busyLoad, placed: {}, desk: {}, leases: ['spot-a', 'spot-b', 'spot-c'].map(h => ({ id: `L-${h}`, host: h, state: 'active', endsAt: '2026-12-16T00:00:00Z' })) }) as never, p, NOW)
     .filter(c => c.action === 'retire' && c.allowed)).toEqual([]);
+});
+
+test('spot smoke requires the remote task PASS receipt', () => {
+  const home = tmp();
+  const bin = join(home, '.bun', 'bin');
+  mkdirSync(bin, { recursive: true });
+  const ssh = join(bin, 'ssh');
+  const policy = loadSpotPolicy();
+  const offer = JSON.stringify({ ...taskArg(policy, policy.onboard.smokeTests), repoDir: policy.providers.repoSubdir });
+  for (const [receipt, status] of [
+    ['SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=2 rc=0', 0],
+    ['ssh returned without running the task', 1],
+    ['SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=2 rc=1', 1],
+    ['SPOT_TASK sha=not-a-commit secs=2 rc=0', 1],
+  ] as const) {
+    writeFileSync(ssh, `#!/bin/sh\ncat >/dev/null\necho '${receipt}'\n`, { mode: 0o700 });
+    const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'smoke', 'spot-sim', offer], {
+      encoding: 'utf8', env: { ...process.env, HOME: home },
+    });
+    expect(result.status).toBe(status);
+    expect(JSON.parse(result.stdout)).toMatchObject(status === 0 ? { task: receipt } : { error: 'task PASS receipt missing on spot-sim' });
+  }
+});
+
+// ── review r1 (#45486): preemption during onboarding · shared files under concurrent onboardings · the task clock ──
+const onboarded = (host: string) => ({ outcome: 'registered' as const, host, steps: [{ step: 'smoke' as const, rc: 0, tail: '' }],
+  detection: { os: 'linux', cpus: 8, ramGiB: 64, container: false, wsl: false }, receipt: { ready: true, board: true, pregatePool: true, catalog: true } });
+const onboardingFleet = (root: string) => saveFleet({ root, now: NOW }, { ...emptyFleet(), workers: [{ ...worker('spot-a', 'onboarding', NOW.toISOString()), offerId: loadSpotPolicy().offers[0]!.id }] });
+const turn = (root: string, state: string) => { const f = loadFleet(root); f.workers[0]!.state = state as 'ready'; saveFleet({ root, now: NOW }, f); };
+
+test('onboard: a preemption the watch writes during the smoke is never overwritten with ready · nothing is published', async () => {
+  const root = tmp(); onboardingFleet(root);
+  const registered: string[] = [];
+  const deps = { root, now: NOW, policy: loadSpotPolicy(), meter() {}, facts: { register(h: string) { registered.push(h); }, retire() {} },
+    onboard: (host: string) => { turn(root, 'draining'); return onboarded(host); } } as unknown as SpotDeps;
+  expect(await nodeOnboard(deps, 'spot-a')).toMatchObject({ outcome: 'fail', host: 'spot-a', step: 'register' });
+  expect(loadFleet(root).workers.map(w => `${w.host}:${w.state}`)).toEqual(['spot-a:draining']);
+  expect(registered).toEqual([]);
+});
+
+test('onboard: publish ⊕ ready run under the fleet lock nodeWatch applies under — a preemption cannot land in between', async () => {
+  const root = tmp(); onboardingFleet(root);
+  const lockHeld: boolean[] = [];
+  const held = () => existsSync(join(root, 'spot-workers', 'fleet.lock'));
+  const deps = { root, now: NOW, policy: loadSpotPolicy(), meter() {},
+    facts: { register() { lockHeld.push(held()); }, retire() {} },
+    onboard: (host: string) => onboarded(host) } as unknown as SpotDeps;
+  expect(await nodeOnboard(deps, 'spot-a')).toMatchObject({ outcome: 'ok', host: 'spot-a' });
+  expect(lockHeld).toEqual([true]);
+  expect(held()).toBe(false);
+  expect(loadFleet(root).workers[0]!.state).toBe('ready');
+});
+
+test('shared files: two processes onboarding different hosts at once keep every facts row and every ledger row', () => {
+  const root = tmp(); const policy = join(root, 'facts', 'policy.json');
+  const writer = (tag: string) => `
+    import { editFactsPolicy } from ${JSON.stringify(join(process.cwd(), 'src/res-graphs/spot-workers.ts'))};
+    import { appendOnboardLedger } from ${JSON.stringify(join(process.cwd(), 'src/res-graphs/onboard-door.ts'))};
+    for (let i = 0; i < 25; i++) {
+      editFactsPolicy(${JSON.stringify(policy)}, hosts => { hosts['${tag}-' + i] = { note: 'guardian-spot' }; });
+      appendOnboardLedger(${JSON.stringify(root)}, { host: '${tag}-' + i, at: new Date().toISOString(), outcome: 'registered', requester: 'guardian-spot', reason: 'race' });
+    }`;
+  const scripts = ['a', 'b'].map(tag => { const f = join(root, `${tag}.ts`); writeFileSync(f, writer(tag)); return f; });
+  const done = spawnSync('bash', ['-c', `bun ${scripts[0]} & bun ${scripts[1]} & wait`], { encoding: 'utf8', timeout: 60_000 });
+  expect(done.status).toBe(0);
+  const hosts = Object.keys((JSON.parse(readFileSync(policy, 'utf8')) as { hosts: Record<string, unknown> }).hosts).sort();
+  const rows = (JSON.parse(readFileSync(join(root, 'onboard-ledger.json'), 'utf8')) as Array<{ host: string }>).map(r => r.host).sort();
+  const want = ['a', 'b'].flatMap(t => Array.from({ length: 25 }, (_, i) => `${t}-${i}`)).sort();
+  expect(hosts).toEqual(want);
+  expect(rows).toEqual(want);
+  editFactsPolicy(policy, h => { delete h['a-0']; });
+  expect(Object.keys((JSON.parse(readFileSync(policy, 'utf8')) as { hosts: Record<string, unknown> }).hosts)).toHaveLength(49);
+}, 60_000);
+
+test('task clock: the guardian waits the actuator\'s whole policy budget · a 150 s task (synthetic clock) is not cut at 120 s', () => {
+  const p = loadSpotPolicy(); const b = p.onboard.taskBudgetS;
+  expect(spotStepTimeoutMs('smoke', p)).toBe(taskTimeoutMs(p));
+  expect(spotStepTimeoutMs('task', p)).toBe((b.fetch + b.install + b.test + b.margin) * 1000);
+  expect(spotStepTimeoutMs('auth', p)).toBe(120_000);
+  // synthetic clock: each phase inside its own budget, 150 s in all — the wait must outlast it (the old default cut it at 120 s)
+  const phases = { fetch: 10, install: 40, test: 100 };
+  expect(phases.fetch <= b.fetch && phases.install <= b.install && phases.test <= b.test).toBe(true);
+  expect((phases.fetch + phases.install + phases.test) * 1000).toBeGreaterThan(120_000);
+  expect((phases.fetch + phases.install + phases.test) * 1000).toBeLessThan(spotStepTimeoutMs('smoke', p));
+  // a task using every phase to its budget still ends inside the wait
+  expect((b.fetch + b.install + b.test) * 1000).toBeLessThan(spotStepTimeoutMs('smoke', p));
+  expect(() => parseSpotPolicy(POLICY.replace('install: 600', 'install: soon'))).toThrow('install must be');
+});
+
+test('task clock: the actuator runs each phase under the policy budget it was handed · no budget = no run', () => {
+  const home = tmp(); const bin = join(home, '.bun', 'bin'); mkdirSync(bin, { recursive: true });
+  const seen = join(home, 'script.txt');
+  writeFileSync(join(bin, 'ssh'), `#!/bin/sh\ncat > ${seen}\necho 'SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=150 rc=0'\n`, { mode: 0o700 });
+  const p = loadSpotPolicy();
+  const arg = { ...taskArg(p, ['x.test.ts']), budget: { fetchS: 7, installS: 11, testS: 13 } };
+  const ok = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'smoke', 'spot-sim', JSON.stringify(arg)], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  expect(ok.status).toBe(0);
+  const script = readFileSync(seen, 'utf8');
+  expect([/timeout 7 git fetch/, /timeout 11 bun install/, /timeout 13 bun test/].map(r => r.test(script))).toEqual([true, true, true]);
+  const { budget: _b, ...noBudget } = arg;
+  const refused = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'smoke', 'spot-sim', JSON.stringify(noBudget)], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  expect(refused.status).toBe(2);
+});
+
+const doorDeps = (root: string, health: string[], onSmoke: () => void, lockAtReady: boolean[] = []) => {
+  const ok = (stdout: string) => ({ status: 0, stdout, stderr: '' });
+  return { root, now: NOW, policy: loadSpotPolicy(), meter() {}, facts: { register() {}, retire() {} },
+    onboardSafety: { sourceTree: () => ({ id: 'source_tree_fresh', ok: true, remediated: false, detail: 'fresh' }),
+      registryHealth: (_h: string, v: string) => { health.push(v); if (v === 'ready') lockAtReady.push(existsSync(join(root, 'spot-workers', 'fleet.lock'))); } },
+    resAsync: async (step: string) => step === 'detect'
+      ? ok(JSON.stringify({ os: 'linux-ubuntu', cpus: 8, ramGiB: 32, ramBytes: 34359738368, container: 'none', wsl: false }) + '\n')
+      : ok('{}\n'),
+    res: () => ok('{}\n'),
+    spot: () => ok('{}\n'),
+    spotAsync: async (step: string) => {
+      if (step === 'smoke') { onSmoke(); return ok('{"task":"SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=150 rc=0"}\n'); }
+      return ok('{}\n');
+    },
+  } as unknown as SpotDeps;
+};
+
+test('onboard (door path): a preemption during the smoke never reaches the registry · ready.json · pregate pool', async () => {
+  const root = tmp(); onboardingFleet(root);
+  const health: string[] = [];
+  expect(await nodeOnboard(doorDeps(root, health, () => turn(root, 'gone')), 'spot-a')).toMatchObject({ outcome: 'fail', host: 'spot-a', step: 'register' });
+  expect(loadFleet(root).workers[0]!.state).toBe('gone');
+  expect(health).toEqual(['onboarding']);
+  expect(loadReady(root)['spot-a']?.state).toBe('failed');
+  expect(existsSync(join(root, 'burst-hosts.json')) ? readFileSync(join(root, 'burst-hosts.json'), 'utf8') : '[]').not.toContain('spot-a');
+});
+
+test('onboard (door path): a PASS writes the registry ready inside the fleet lock and the row ready', async () => {
+  const root = tmp(); onboardingFleet(root);
+  const health: string[] = []; const lockAtReady: boolean[] = [];
+  expect(await nodeOnboard(doorDeps(root, health, () => {}, lockAtReady), 'spot-a')).toMatchObject({ outcome: 'ok', host: 'spot-a' });
+  expect(health).toEqual(['onboarding', 'ready']);
+  expect(lockAtReady).toEqual([true]);
+  expect(loadFleet(root).workers[0]!.state).toBe('ready');
+  expect(loadReady(root)['spot-a']?.state).toBe('ready');
+});
+
+test('task clock at the process boundary: liveDeps waits the policy budget, not a fixed default (scaled synthetic clock)', async () => {
+  const root = tmp(); const actuator = join(root, 'actuator.sh');
+  // the fake worker task sleeps the seconds the offer names — 1.5 s fits a 2.5 s budget, 4 s does not
+  writeFileSync(actuator, '#!/bin/sh\nsleep "$(printf %s "$3" | sed -n \'s/.*"work":\\([0-9.]*\\).*/\\1/p\')"\necho \'{"task":"SPOT_TASK sha=0123456789abcdef0123456789abcdef01234567 secs=1 rc=0"}\'\n', { mode: 0o700 });
+  const real = loadSpotPolicy();
+  const scaled = { ...real, onboard: { ...real.onboard, taskBudgetS: { fetch: 0.5, install: 0.5, test: 1, margin: 0.5 } } };
+  const prev = process.env.ELANOUS_SPOT_ACTUATOR; process.env.ELANOUS_SPOT_ACTUATOR = actuator;
+  try {
+    const live = liveDeps({ input: { vars: { seatState: root, stateRoot: root } }, policy: scaled });
+    expect((await live.spotAsync!('smoke', 'spot-sim', { work: 1.5 })).status).toBe(0);
+    expect((await live.spotAsync!('smoke', 'spot-sim', { work: 4 })).status).not.toBe(0);
+    expect(live.spot('task', 'spot-sim', { work: 1.5 }).status).toBe(0);
+  } finally { if (prev === undefined) delete process.env.ELANOUS_SPOT_ACTUATOR; else process.env.ELANOUS_SPOT_ACTUATOR = prev; }
+  // the same wiring under the checked-in policy: a task over 120 s is inside the wait
+  expect(spotStepTimeoutMs('smoke', real)).toBeGreaterThan(150_000);
+}, 30_000);
+
+test('retire vs onboarding: a retire that claimed a stuck onboarding row is never undone by a PASS landing during the terminate', async () => {
+  const root = tmp(); onboardingFleet(root);
+  let release!: () => void; const terminating = new Promise<void>(r => { release = r; });
+  let entered!: () => void; const inTerminate = new Promise<void>(r => { entered = r; });
+  const retireDeps = { root, now: NOW, policy: loadSpotPolicy(), meter() {}, facts: { register() {}, retire() {} },
+    spot: () => ({ status: 0, stdout: '{}', stderr: '' }),
+    spotAsync: async (step: string) => { if (step === 'terminate') { entered(); await terminating; } return { status: 0, stdout: '{}', stderr: '' }; } } as unknown as SpotDeps;
+  const retiring = nodeRetire(retireDeps, 'spot-a');
+  await inTerminate;
+  const registered: string[] = [];
+  const onboardDeps = { ...retireDeps, facts: { register(h: string) { registered.push(h); }, retire() {} }, onboard: (host: string) => onboarded(host) } as unknown as SpotDeps;
+  expect(await nodeOnboard(onboardDeps, 'spot-a')).toMatchObject({ outcome: 'fail', why: 'no onboarding worker' });
+  release();
+  expect((await retiring).done).toEqual(['spot-a']);
+  expect(registered).toEqual([]);
+  expect(loadFleet(root).workers[0]!.state).toBe('failed');
+  expect(loadReady(root)['spot-a']?.state ?? 'absent').not.toBe('ready');
+});
+
+test('watch: a fleet lock held past the wait by another process still records the tick (skipped) and fails, not throws', async () => {
+  const root = tmp(); const policy = loadSpotPolicy();
+  saveFleet({ root, now: NOW }, { ...emptyFleet(), workers: [{ ...worker('spot-a', 'ready', NOW.toISOString()), offerId: policy.offers[0]!.id }] });
+  const lock = join(root, 'spot-workers', 'fleet.lock');
+  const holder = Bun.spawn(['bash', '-c', `touch ${lock}; for i in $(seq 1 60); do touch ${lock}; sleep 0.5; done`]);
+  try {
+    while (!existsSync(lock)) await Bun.sleep(20);
+    const spotAsync = async (step: string) => step === 'notice'
+      ? { status: 0, stdout: JSON.stringify({ schema: 1, host: 'spot-a', reason: 'spot-preempt', source: 'aws-instance-action', noticeAt: NOW.toISOString(), goneBy: new Date(NOW.getTime() + 120_000).toISOString() }), stderr: '' }
+      : { status: 0, stdout: '{"state":"running"}', stderr: '' };
+    const result = await nodeWatch({ root, now: NOW, policy, spotAsync, facts: { register() {}, retire() {} } } as unknown as SpotDeps);
+    expect(result).toMatchObject({ outcome: 'fail', skipped: ['spot-a'], error: expect.stringContaining('lock') });
+    expect(JSON.parse(readFileSync(join(root, 'spot-workers', 'watch-last.json'), 'utf8'))).toMatchObject({ skipped: ['spot-a'], lockError: expect.stringContaining('lock') });
+  } finally { holder.kill(); }
+}, 60_000);
+
+test('retire vs onboarding: a PASS committed before the retire claim is retired from its fresh ready row — ready.json failed, pool and facts dropped', async () => {
+  const root = tmp(); onboardingFleet(root);
+  const retired: string[] = [];
+  const deps = { root, now: NOW, policy: loadSpotPolicy(), meter() {}, facts: { register() {}, retire(h: string) { retired.push(h); } },
+    spot: () => ({ status: 0, stdout: '{}', stderr: '' }), spotAsync: async () => ({ status: 0, stdout: '{}', stderr: '' }) } as unknown as SpotDeps;
+  // the retire decision was read while the row was still onboarding; the PASS lands first (ready.json ready ⊕ pool row)
+  markReady(root, 'spot-a', 'ready', 'onboard pass', NOW);
+  registerBurstHost(root, { id: 'L', host: 'spot-a', ttlMin: 60, budgetUsd: null, reason: 'x', requester: 'guardian-spot', state: 'active', requestedAt: NOW.toISOString(), startedAt: NOW.toISOString(), endsAt: NOW.toISOString() }, 2);
+  turn(root, 'ready');
+  expect((await nodeRetire(deps, 'spot-a')).done).toEqual(['spot-a']);
+  expect(loadFleet(root).workers[0]!.state).toBe('retired');
+  expect(loadReady(root)['spot-a']?.state).toBe('failed');
+  expect(readFileSync(join(root, 'burst-hosts.json'), 'utf8')).not.toContain('spot-a');
+  expect(retired).toEqual(['spot-a']);
 });

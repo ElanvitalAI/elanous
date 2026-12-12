@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-BROWSER-ELEMENT-PICK": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A synthetic site's element picked with the browser pane's own page functions becomes one saved Design layer (selector, size, token references) in the chosen frame; hidden, in-iframe and iframe picks are refused with a reason and 0 layers; 0 network requests."
+    }
+  }
+}

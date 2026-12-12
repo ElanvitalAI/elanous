@@ -52,6 +52,8 @@ test('supervisors/GOAL-REVIEW-DELTA-FAIL-BLAMES-REVIEWER-PROOF sim scenario pass
         verdict: null,
         failed: true,
         reason: 'failed=delta-assessment-incomplete',
+        // #45336 (REVIEW-NO-RUN-REASON-REQUIRED): the writer needs a failureReason · the reason-only legacy rows live in the scene (S4)
+        failureReason: 'failed=delta-assessment-incomplete',
       }, at).ok).toBe(true);
     }
     expect(liveReviewFailureBlocks(directRoot, loadReviewMixPolicy(), start + 5 * 60_000)).toEqual({});

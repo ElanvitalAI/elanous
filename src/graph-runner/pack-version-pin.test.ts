@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { probeMissionWorkerVersionPin } from '../ux-sim/sim-world/fleet/mission-worker-version-pin.js';
+
 import { describe, expect, test } from 'bun:test';
 import {
   computePackContentSha256,
@@ -60,4 +65,15 @@ describe('GRAPH-PACK-VERSION-PIN', () => {
     expect(badDigest.ok).toBe(false);
     expect(badDigest.errors[0]?.code).toBe('digest_mismatch');
   });
+});
+
+test('MISSION-WORKER-VERSION-PIN keeps the startup installation only for Codex and agy', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mission-worker-version-pin-'));
+  try {
+    for (const { agent, observed, expected } of probeMissionWorkerVersionPin(root)) {
+      expect({ agent, observed }).toEqual({ agent, observed: expected });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

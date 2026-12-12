@@ -1,0 +1,9 @@
+# Mail topology — box ⊕ canvas (ELS-UI-YAML §11c): the Elan and the seats it mailed in the run.
+component: mail-topology@1
+props:
+  mail: { type: bind, required: true }
+body:
+  - box:
+      chrome: { title: "우편 흐름" }
+      children:
+        - canvas: { bind: "{mail}" }

@@ -10,7 +10,7 @@ export type { GraphV2Client };
 
 
 /** The version the canvas started from: its id, its text (the next apply's base) and its hash (null = not stored yet). */
-export interface V2Session { id: string; baseYaml: string; hash: string | null }
+export interface V2Session { id: string; baseYaml: string; hash: string | null; /** The stored coordinate sidecar (graph-layout/v1) — absent = auto-placement. */ layoutYaml?: string }
 
 /** The graph id of a v2 text, or null when the text is not graph.yaml v2. */
 export function v2GraphIdOf(yaml: string): string | null {
@@ -29,7 +29,7 @@ function status(error: unknown): number | undefined {
 export async function openV2(client: GraphV2Client, id: string): Promise<V2Session | null> {
   try {
     const version = await client.getGraphV2(id);
-    return { id: version.id, baseYaml: version.yaml, hash: version.hash };
+    return { id: version.id, baseYaml: version.yaml, hash: version.hash, ...(version.layout ? { layoutYaml: version.layout } : {}) };
   } catch (error) {
     if (status(error) === 404) return null;
     throw error;
@@ -53,7 +53,53 @@ export async function applyV2Draft(
   const known = session && session.id === id ? session : await openV2(client, id);
   const base = known ? known.baseYaml : draftYaml;
   const response = await client.applyGraphV2(id, { baseYaml: base, nextYaml: draftYaml, why });
-  return { session: { id, baseYaml: draftYaml, hash: response.hash }, response };
+  // The coordinates stay with the graph across an apply (the daemon keeps the sidecar; the next drag re-binds it).
+  const layoutYaml = known?.layoutYaml;
+  return { session: { id, baseYaml: draftYaml, hash: response.hash, ...(layoutYaml ? { layoutYaml } : {}) }, response };
+}
+
+/** A node moved on a stored v2 graph: write the sidecar only (the graph version does not move). Returns the stored text. */
+export async function saveV2Layout(client: GraphV2Client, session: V2Session, layoutYaml: string): Promise<V2Session> {
+  if (!session.hash) throw new Error('아직 적용 전인 v2 초안 — 먼저 [적용] 하면 좌표가 저장됩니다');
+  const saved = await client.putGraphV2Layout(session.id, layoutYaml, session.hash);
+  return { ...session, ...(saved.layout ? { layoutYaml: saved.layout } : {}) };
+}
+
+/** Live validation of a v2 draft through the daemon's v2 checks (never the wf DAG validator). */
+export async function checkV2Draft(client: GraphV2Client, session: V2Session | null, draftYaml: string): Promise<{ ok: boolean; issues: Array<{ check: string; path: string; message: string }> }> {
+  // A v2 session keeps its draft on the v2 checks even while the text is broken (no graph.id yet · a syntax error).
+  const id = v2GraphIdOf(draftYaml) ?? session?.id ?? null;
+  if (!id) return { ok: false, issues: [{ check: 'schema', path: '<root>', message: 'graph.yaml v2 가 아닙니다' }] };
+  return client.checkGraphV2(id, { nextYaml: draftYaml, ...(session && session.id === id ? { baseYaml: session.baseYaml } : {}) });
+}
+
+/**
+ * Coordinate saves of one canvas, one at a time and latest-wins: a drag while a save is in flight queues only its own
+ * text; older queued texts are dropped, so an earlier request can never land after (and over) a newer one.
+ * `onSaved` receives the answer of the last save only (an answer overtaken by a queued drag is not shown).
+ */
+export function createLayoutSaver(save: (session: V2Session, layoutYaml: string) => Promise<V2Session>,
+  onSaved: (drawnOn: V2Session, saved: V2Session) => void, onError: (error: unknown) => void) {
+  let inFlight: Promise<void> | null = null;
+  let next: { session: V2Session; layoutYaml: string } | null = null;
+  const pump = async (): Promise<void> => {
+    while (next) {
+      const job = next; next = null;
+      try {
+        const saved = await save(job.session, job.layoutYaml);
+        // A newer drag is already queued: this answer is history — only the last save reaches the canvas.
+        if (!next) onSaved(job.session, saved);
+      } catch (error) { if (!next) onError(error); }
+    }
+    inFlight = null;
+  };
+  return {
+    push(session: V2Session, layoutYaml: string): Promise<void> {
+      next = { session, layoutYaml };
+      inFlight ??= pump();
+      return inFlight;
+    },
+  };
 }
 
 export async function historyV2(client: GraphV2Client, id: string): Promise<GraphV2HistoryRow[]> {
@@ -81,4 +127,26 @@ export async function importDroppedFile(
 export function canSaveDraft(state: { selectedName: string | null; creatingNew: boolean; isReadonly: boolean; pending: boolean; draftYaml: string }): boolean {
   if (state.isReadonly || state.pending) return false;
   return Boolean(state.selectedName) || state.creatingNew || v2GraphIdOf(state.draftYaml) !== null;
+}
+
+/** CANVAS-CHAT-TO-CANVAS — the chat card's «Open in Weave» (`?weaveDraft=<id>`): the kept chat draft opens as an unapplied
+ *  session. Base = the stored version when the graph already exists (so [적용] is a diff against it), else the draft
+ *  itself (first version · the same rule as an imported file). Nothing is applied here. */
+export async function openChatDraft(
+  client: GraphV2Client & { getGraphAuthorDraft?(draftId: string): Promise<{ draftId: string; request: string; draftYaml: string }> },
+  draftId: string,
+): Promise<{ draftYaml: string; request: string; session: V2Session | null } | null> {
+  if (!client.getGraphAuthorDraft) return null;
+  const draft = await client.getGraphAuthorDraft(draftId);
+  const id = v2GraphIdOf(draft.draftYaml);
+  const stored = id ? await openV2(client, id) : null;
+  return { draftYaml: draft.draftYaml, request: draft.request, session: stored ?? (id ? { id, baseYaml: draft.draftYaml, hash: null } : null) };
+}
+
+/**
+ * After a freeze was applied on the daemon: reopen the new version only when the draft has nothing unapplied —
+ * otherwise keep the draft and say so (the next [적용] is then refused as stale and the person reloads on purpose).
+ */
+export function afterFreezeApplied(state: { draftYaml: string; session: V2Session | null }): 'reopen' | 'keep-draft' {
+  return state.session && state.draftYaml !== state.session.baseYaml ? 'keep-draft' : 'reopen';
 }

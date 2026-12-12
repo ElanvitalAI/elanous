@@ -40,7 +40,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   const { liveGreenSource } = await import('../land-graph/train/live.js');
   const { serveQueue, lastIntakeHolds } = await import('../land-graph/train/queue.js');
   const now = deps.now ?? Date.now;
-  const source = liveGreenSource(paths, github, env);
+  const source = liveGreenSource(paths, github, env, policy.check.timeoutSec * 1000);
   // TRAIN-STALE-PR-EVICT (graphs/policies/land-train.yaml intake.stale_evict): old PRs refused for one cause N× leave the queue → BRD.
   const se = policy.intake.staleEvict;
   const evictMod = se ? await import('../land-graph/train/stale-evict.js') : undefined;
@@ -120,7 +120,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const { parseLandTrainPolicy } = await import('../land-graph/train/plan.js');
         const paths = statusIo.paths?.() ?? live.livePaths();
         const policy = parseLandTrainPolicy(live.loadLandTrainPolicyFile());
-        const source = live.liveGreenSource(paths, statusIo.github, statusIo.env);
+        const source = live.liveGreenSource(paths, statusIo.github, statusIo.env, policy.check.timeoutSec * 1000);
         const queue = fileQueueStore(landTrainQueuePath(paths.stateRoot, statusIo.env));
         const since = (statusIo.now ?? Date.now)() - policy.train.receiptMaxAgeMin * 60_000;
         const lookbackH = policy.intake.greenOrphanLookbackH;
@@ -197,14 +197,18 @@ export function registerLandTrainCommand(land: Command, statusIo: {
             releaseStacks({ ...stackStore, ...edges, read, queue, needsMerge: (child, base) => ports.ledger({ event: 'train.stack-needs-merge', child, base }), ledger: (e) => ports.ledger(e),
               childState: (c) => ns.childState(c), stackPolicy: () => ns.stackPolicy(), breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner });
           },
-          resolve: (prs) => live.resolveCars(prs, paths, landDeps, undefined, undefined, { ledger, rehome: landDeps.rehome }),
+          // TRAIN-SERVE-LOOP-STARVE: policy intake.resolve = child → the pick's / unpark's resolve runs in `land train resolve` (an
+          // await: the serve keeps reaping shard and land children) · inline = the old in-process resolve (rollback switch)
+          resolve: policy.intake.resolve?.mode === 'child'
+            ? live.childResolve({ timeoutMs: policy.intake.resolve.timeoutSec * 1000 })
+            : (prs) => live.resolveCars(prs, paths, landDeps, undefined, undefined, { ledger, rehome: landDeps.rehome }),
           landed: (pr) => edges.baseLanded(pr),
           reviewAskAhead: live.liveReviewAskAhead(policy, paths),
           ...trainIdentityPorts(live, paths),
           // ELAN-HSC-POOL: the pool plan decides first (elan.stem.plan) · the cold child runs until ELAN-HSC-EXEC-PATH (no live cell source yet)
           repair: stemRepair(live.liveRepair(policy.check.timeoutSec * 1000), { body: policy.intake.repairBody, policy: () => loadStemPolicy(),
             cells: () => [], execPath: false, ledger: (e) => ports.ledger(e), now: () => Date.now() }),
-          runTrain: (cars) => runLandTrain(cars, ports, policy),
+          runTrain: (cars, hooks) => runLandTrain(cars, ports, policy, hooks?.onCarLeft ? { onCarLeft: hooks.onCarLeft } : {}),
           ledger: (e) => ports.ledger(e),
           breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner,
           handoff,
@@ -213,6 +217,21 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         // A managed worker exits after its own work and parked-car requeues settle.
         if (res.upgrade) process.exit(handoff ? 0 : upgrade.exitCode);
       } catch (e) { console.error(`land train serve: ${e instanceof Error ? e.message : String(e)}`); if (process.send && process.connected) process.disconnect?.(); process.exitCode = 1; }
+    });
+  // TRAIN-SERVE-LOOP-STARVE: the serve's resolve, in its own process (one JSON line `{"cars":[…],"skipped":[…]}` · the same ledger
+  // effects as the inline resolve: train.receipt-regate · train.receipt-carried rows ⊕ the receipt desk rehome)
+  train.command('resolve').argument('<prs...>').option('--json').description('resolve these queue PRs into train cars (the serve child · read-only but for the regate/carry rows)')
+    .action(async (args: string[]) => {
+      try {
+        const { parseLandTrainPolicy } = await import('../land-graph/train/plan.js');
+        const live = await import('../land-graph/train/live.js');
+        const policy = parseLandTrainPolicy(live.loadLandTrainPolicyFile());
+        const paths = live.livePaths();
+        const ports = live.livePorts(policy, paths);
+        const landDeps = (await import('./land-graph-cli.js')).defaultLandDeps();
+        const res = await live.resolveCars(prsOf(args), paths, landDeps, undefined, undefined, { ledger: (e) => ports.ledger(e), rehome: landDeps.rehome });
+        process.stdout.write(`${JSON.stringify(res)}\n`);
+      } catch (e) { console.error(`land train resolve: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   train.command('run').argument('<prs...>').option('--json').description('run the land train over these PRs (live lands)')
     .action(async (args: string[], o: { json?: boolean }) => {

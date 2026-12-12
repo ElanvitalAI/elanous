@@ -12,7 +12,7 @@ import type { GraphKindEntry, GraphWizardSteps, NexusClient } from '@/nexus/clie
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { nodeStatusClass } from '@/components/workflows/node-status-class';
 import {
-  CANVAS_NODE_SIZE, OUTCOME_SUGGESTIONS, addNode, autoLayoutToFit, canvasOutcomeLabel, canvasUnitNames, canvasUnitOf, collapseCanvasUnits, projectCanvasGroups, connect, defaultOutcome, emptyGraph, failTarget, fromYaml, mapServerIssues, moveNode, removeEdge, removeNode, setEntry, setFailTarget,
+  CANVAS_NODE_SIZE, OUTCOME_SUGGESTIONS, addNode, autoLayoutToFit, canvasOutcomeLabel, canvasUnitNames, canvasUnitOf, collapseCanvasUnits, projectCanvasGroups, connect, defaultOutcome, emptyGraph, failTarget, fromYaml, layoutToYaml, mapServerIssues, moveNode, removeEdge, removeNode, setEntry, setFailTarget,
   setCanvasNodeBodyBrain, setGraphId, setTerminal, terminalNodes, toYaml, updateEdge, updateNode, validateGraph,
   type CanvasFlow, type CanvasGraph, type CanvasIssue,
 } from './graph-canvas-model';
@@ -32,6 +32,8 @@ export interface GraphCanvasContext {
   /** The current YAML is what was last saved under `graphId`. */
   saved: boolean;
   graph: CanvasGraph;
+  selectedNodeIds?: readonly string[];
+  steps?: GraphWizardSteps;
 }
 
 const KIND_MIME = 'application/x-elanous-graph-kind';
@@ -190,12 +192,13 @@ export function GraphCanvasEditor({
   const effectiveSteps = (wizardSteps ?? loadedSteps) && Object.fromEntries(Object.entries(wizardSteps ?? loadedSteps ?? {}).map(([id, step]) =>
     [id, packOverrides[id] !== undefined && step.step === 'knowledge-rag' ? { ...step, arg: packOverrides[id] } : step]));
   const [selection, setSelection] = useState<Selection>(null);
+  const [scopeNodes, setScopeNodes] = useState<readonly string[]>([]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>(null);
   const [busy, setBusy] = useState<'validate' | 'save' | 'load' | null>(null);
   /** What the server holds for this editor session — decides create (POST) vs update (PUT). */
-  const [saved, setSaved] = useState<{ id: string; yaml: string; version?: number } | null>(
+  const [saved, setSaved] = useState<{ id: string; yaml: string; version?: number; layout?: string } | null>(
     () => (initialSaved && initialGraph ? { id: initialGraph.graphId, yaml: toYaml(initialGraph) } : null));
   const [notice, setNotice] = useState<string | null>(null);
   const [graphs, setGraphs] = useState<Array<{ id: string; source: string }>>([]);
@@ -342,20 +345,25 @@ export function GraphCanvasEditor({
 
   const kinds = useMemo(() => palette.map((entry) => entry.kind), [palette]);
   const yaml = useMemo(() => toYaml(graph), [graph]);
+  // CANVAS-LAYOUT-FILE — coordinates persist as `<id>.layout.yaml` once they are someone's (a drag or a loaded sidecar);
+  // until then the canvas auto-places and nothing is stored.
+  const layoutYaml = useMemo(() => { try { return layoutToYaml(graph); } catch { return undefined; } }, [graph]);
+  const positioned = userMoved.current || Boolean(graph.layout);
   const local = useMemo(() => validateGraph(graph, kinds), [graph, kinds]);
   const current = check?.yaml === yaml ? check : null;
   const serverIssues = current?.server ? current.issues : [];
   const issues = [...local.issues, ...serverIssues];
   const context: GraphCanvasContext = {
-    graphId: graph.graphId, yaml, graph,
+    graphId: graph.graphId, yaml, graph, selectedNodeIds: scopeNodes.filter(id => graph.nodes.some(node => node.id === id)),
+    ...(effectiveSteps ? { steps: effectiveSteps } : {}),
     valid: local.ok && serverIssues.length === 0,
-    saved: saved?.id === graph.graphId && saved.yaml === yaml &&
+    saved: saved?.id === graph.graphId && saved.yaml === yaml && (!positioned || saved.layout === layoutYaml) &&
       (savedSteps === null || savedSteps === JSON.stringify(effectiveSteps ?? {})),
   };
   const contextRef = useRef(context);
   contextRef.current = context;
   // `graph` too: a drag changes positions but not the YAML, and the wizard needs to see the canvas as it stands.
-  useEffect(() => { onChange?.(contextRef.current); }, [onChange, graph, yaml, context.valid, context.saved]);
+  useEffect(() => { onChange?.(contextRef.current); }, [onChange, graph, yaml, context.valid, context.saved, scopeNodes, JSON.stringify(effectiveSteps)]);
 
   useEffect(() => {
     if (!client) return;
@@ -370,6 +378,8 @@ export function GraphCanvasEditor({
     setGraph((current) => {
       try {
         const next = change(current);
+        // A v2 graph takes coordinate moves only (CANVAS-EDIT-DIFF owns v2 writes) — refuse the edit here, not in render.
+        if (next.source?.v2) toYaml(next);
         setEditError(null);
         return next;
       } catch (error) {
@@ -411,7 +421,7 @@ export function GraphCanvasEditor({
     id: node.id,
     type: 'canvas',
     position: { x: node.x, y: node.y },
-    selected: selection?.type === 'node' && selection.id === node.id,
+    selected: scopeNodes.includes(node.id),
     draggable: graph.nodes.some((candidate) => candidate.id === node.id),
     zIndex: 1,
     className: [nodeStatus ? nodeStatusClass(nodeStatus[node.id]) : '', newNodes.has(node.id) ? 'graph-wizard-new' : ''].filter(Boolean).join(' ') || undefined,
@@ -494,10 +504,11 @@ export function GraphCanvasEditor({
     setNotice(null);
     const savingYaml = yaml;
     const savingId = graph.graphId;
+    const savingLayout = positioned ? layoutYaml : undefined;
     try {
-      const result = await saveCanvasGraph(client, savingId, savingYaml, saved?.id === savingId ? 'update' : 'create', effectiveSteps);
+      const result = await saveCanvasGraph(client, savingId, savingYaml, saved?.id === savingId ? 'update' : 'create', effectiveSteps, savingLayout);
       if (result.ok) {
-        setSaved({ id: savingId, yaml: savingYaml, ...(result.version !== undefined ? { version: result.version } : {}) });
+        setSaved({ id: savingId, yaml: savingYaml, ...(result.version !== undefined ? { version: result.version } : {}), ...(savingLayout !== undefined ? { layout: savingLayout } : {}) });
         setSavedSteps(JSON.stringify(effectiveSteps ?? {}));
         setNotice(`«${savingId}» 를 ${result.created ? '새로 ' : ''}저장했습니다${result.version !== undefined ? ` (v${result.version})` : ''}`);
         onSaved?.(savingId);
@@ -514,15 +525,17 @@ export function GraphCanvasEditor({
     setBusy('load');
     try {
       const loaded = await client.getRunGraphYaml(id);
-      const next = fromYaml(loaded.yaml);
+      // A stored sidecar places the cards as they were left; without one the canvas auto-places.
+      let next: CanvasGraph;
+      try { next = fromYaml(loaded.yaml, loaded.layout); } catch { next = fromYaml(loaded.yaml); }
       userMoved.current = false;
-      setGraph(relayout(next));
+      setGraph(next.layout ? next : relayout(next));
       setPackOverrides({});
       setLoadedSteps(loaded.steps);
       setSavedSteps(JSON.stringify(loaded.steps ?? {}));
       setSelection(null);
       setCheck(null);
-      setSaved(loaded.source === 'mine' ? { id: loaded.id, yaml: toYaml(next) } : null);
+      setSaved(loaded.source === 'mine' ? { id: loaded.id, yaml: toYaml(next), ...(next.layout ? { layout: layoutToYaml(next) } : {}) } : null);
       setNotice(loaded.source === 'mine' ? `«${id}» 를 불러왔습니다` : `«${id}» 는 기본 제공 그래프입니다 — id 를 바꿔 내 그래프로 저장하세요`);
       fitSoon();
     } catch (error) {
@@ -659,18 +672,22 @@ export function GraphCanvasEditor({
             }}
             onNodeMouseEnter={(_event, node) => setHovered(node.id)}
             onNodeMouseLeave={() => setHovered(null)}
-            onNodeClick={(_event, node) => {
+            onNodeClick={(event, node) => {
               if (node.type === 'groupBox') return;
               if (isGroupNodeId(node.id) && !graph.nodes.some((entry) => entry.id === node.id)) { openUnit(node.id.slice(GROUP_NODE_PREFIX.length)); return; }
-              if (!navigation) setSelection({ type: 'node', id: node.id });
+              if (!navigation) {
+                setSelection({ type: 'node', id: node.id });
+                setScopeNodes(previous => event.shiftKey || event.metaKey || event.ctrlKey ? (previous.includes(node.id) ? previous.filter(id => id !== node.id) : [...previous, node.id]) : [node.id]);
+              }
             }}
             onEdgeClick={(_event, edge) => {
               if (navigation) return;
+              setScopeNodes([]);
               const projected = viewGraph.edges[Number(edge.id.slice(1))];
               const index = projected ? graph.edges.findIndex((candidate) => candidate.from === projected.from && candidate.to === projected.to && candidate.outcome === projected.outcome) : -1;
               if (index >= 0) setSelection({ type: 'edge', index });
             }}
-            onPaneClick={() => setSelection(null)}
+            onPaneClick={() => { setSelection(null); setScopeNodes([]); }}
             deleteKeyCode={null} fitView fitViewOptions={{ padding: 0.12, maxZoom: 1.1, minZoom: wizardMode ? WIZARD_FIT_MIN_ZOOM : FIT_MIN_ZOOM }}
             minZoom={0.3} maxZoom={1.5} className="!bg-background" style={CANVAS_CONTROL_TOKENS}>
             <Background />
@@ -816,7 +833,7 @@ function NodePanel({
         <button type="button" onClick={() => { onEdit((current) => removeNode(current, nodeId)); onRemoved(); }}
           className="rounded border border-red-500 px-2 py-1 text-red-500">노드 삭제</button>
       </div>
-      <NodeBodyBrainFold node={node.extra ?? {}} context={bodyBrain}
+      <NodeBodyBrainFold node={node.extra ?? {}} kind={node.kind} context={bodyBrain}
         onPick={(choice) => onEdit((current) => setCanvasNodeBodyBrain(current, nodeId, choice))} />
       <label className="flex flex-col gap-1 border-t border-border pt-2 text-muted-foreground">실패 시 다음 노드
         <select aria-label="실패 시 다음 노드" value={failTarget(graph, nodeId) ?? ''}

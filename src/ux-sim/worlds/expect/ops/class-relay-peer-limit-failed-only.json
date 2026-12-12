@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLASS-RELAY-PEER-LIMIT-FAILED-ONLY": {
+      "expect": "green",
+      "reason": "One classroom peer redeems 100 distinct seats within one minute. Ten wrong codes return unknown-code and the eleventh returns rate-limited.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

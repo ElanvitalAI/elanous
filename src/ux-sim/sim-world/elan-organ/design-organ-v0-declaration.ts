@@ -55,12 +55,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       resolvedBrains.push({ role: member.role, route: brain.route, family: brain.family });
     }
 
-    // literal expectation: three task members (planner · canvas · builder), each on the codex luna-default route — an
+    // literal expectation: three task members (planner · canvas · reviewer), each on the codex luna-default route — an
     // empty member list or another route is a failure, never a vacuous pass
     const expected = [
       { role: 'planner', route: 'luna-default', family: 'codex' },
       { role: 'canvas', route: 'luna-default', family: 'codex' },
-      { role: 'builder', route: 'luna-default', family: 'codex' },
+      { role: 'reviewer', route: 'luna-default', family: 'codex' },
     ];
     if (JSON.stringify(resolvedBrains) !== JSON.stringify(expected)) {
       return { ok: false, reason: 'task members do not resolve to the expected codex routes', diff: JSON.stringify({ expected, got: resolvedBrains }) };

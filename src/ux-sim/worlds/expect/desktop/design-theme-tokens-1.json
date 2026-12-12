@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-THEME-TOKENS-1": {
+      "expect": "green",
+      "reason": "CLI-injected project IDs exercise ThemeProvider restoration and isolation; real project routes reject invalid and unavailable inputs.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

@@ -1,3 +1,5 @@
+import { Command } from 'commander';
+import { registerFederationCommands } from '../cli/federation-cli.js';
 import { testSystemUnitRetirement } from './legacy-telegram-retirement.fixture.js';
 // E4 sim · HQ-MOVE-TOOLING-FIXES (0.4.3 P0):
 //   1. fence-audit recognizes --config-dir / --state-dir / --state-root / inline VAR=val / env-prefixed
@@ -282,8 +284,11 @@ describe('HQ-MOVE-TOOLING-FIXES — fence-audit, survival full order, standby to
 
   test('5. runbook A3 and §7 reflect installed `eln federation up --host` support', () => {
     const runbook = readFileSync(join(REPO, 'docs', 'conductor', 'HQ-STANDBY-SWITCH.md'), 'utf8');
-    const cli = readFileSync(join(REPO, 'src', 'cli', 'federation-cli.ts'), 'utf8');
-    expect(cli).toContain(".option('--host <host>'");
+    const program = new Command();
+    registerFederationCommands(program);
+    const federation = program.commands.find(command => command.name() === 'federation')!;
+    const up = federation.commands.find(command => command.name() === 'up')!;
+    expect(up.options.map(option => option.flags)).toContain('--host <host>');
     expect(runbook).not.toContain('`--host` 옵션은 없다');
     expect(runbook).not.toContain('그런 옵션은 없다');
     expect(runbook).toContain('eln federation up --host');

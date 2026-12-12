@@ -2,7 +2,9 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { ResourceLedger, type ResourceRecord } from '../control-plane/ledger.js';
-import type { CloudVmAdapter } from '../release-loop/cloud-vm-adapter.js';
+import { isCloudVmHost, type CloudVmAdapter, type CloudVmHost } from '../release-loop/cloud-vm-adapter.js';
+import { resourceFacts, type ReadOptions } from '../kit/resource-facts/facts.js';
+import { eligibility } from '../kit/resource-facts/route.js';
 import { archiveInventoryResource, registerInventoryResource } from './resource-inventory.js';
 import { prepareBudgetedBurstReadyLadders } from './burst-auto-wire-ladder.js';
 import type { BurstPurpose, BurstTtlHours } from './burst-auto-within-budget.js';
@@ -31,8 +33,7 @@ export interface CloudBurstAutoInput {
   readonly ttlHours: BurstTtlHours;
 }
 
-/** Only the worker aliases approved for automatic task bursts; protected and gate hosts are excluded. */
-export type CloudBurstVmHost = 'aws2' | 'aws3' | 'gcp2';
+export type CloudBurstVmHost = CloudVmHost;
 
 export interface CloudBurstAutoResult {
   readonly state: 'below-threshold' | 'budget-blocked' | 'warming' | 'waiting-for-admission' | 'admitted' | 'draining' | 'stopped';
@@ -40,7 +41,9 @@ export interface CloudBurstAutoResult {
   readonly reason?: string;
 }
 
-function providerFor(host: string): 'aws' | 'gcp' {
+function providerFor(host: string, tags: readonly string[] = []): 'aws' | 'gcp' {
+  if (tags.includes('cloud:aws')) return 'aws';
+  if (tags.includes('cloud:gcp')) return 'gcp';
   if (host.startsWith('aws')) return 'aws';
   if (host.startsWith('gcp')) return 'gcp';
   throw new Error(`cloud burst requires an aws or gcp cloud-vm host alias: ${host}`);
@@ -75,22 +78,25 @@ async function serializeRequest<T>(key: string, action: () => Promise<T>): Promi
   }
 }
 
+interface CloudBurstAutoDependencies {
+  readonly ledger?: ResourceLedger;
+  readonly worldFacts?: ReadOptions;
+  readonly cloudVm: CloudVmAdapter;
+  readonly join: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
+  readonly isWarm: (host: CloudBurstVmHost) => Promise<boolean>;
+  readonly activeLeases: (host: CloudBurstVmHost) => Promise<number>;
+  readonly admit: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
+  readonly withdraw: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
+}
+
 /** Reconcile one cost-bounded burst slot through the configured CloudVmAdapter boundary. */
 export async function reconcileCloudBurstAuto(
   input: CloudBurstAutoInput,
-  dependencies: {
-    readonly ledger?: ResourceLedger;
-    readonly cloudVm: CloudVmAdapter;
-    readonly join: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
-    readonly isWarm: (host: CloudBurstVmHost) => Promise<boolean>;
-    readonly activeLeases: (host: CloudBurstVmHost) => Promise<number>;
-    readonly admit: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
-    readonly withdraw: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
-  },
+  dependencies: CloudBurstAutoDependencies,
 ): Promise<CloudBurstAutoResult> {
   const ledger = dependencies.ledger ?? new ResourceLedger();
   if (!isSafeRequestId(input.requestId)) throw new Error('cloud burst requestId must be a safe identifier');
-  if (!(['aws2', 'aws3', 'gcp2'] as const).includes(input.host)) throw new Error(`cloud burst host alias is not approved: ${input.host}`);
+  if (!isCloudVmHost(input.host)) throw new Error(`cloud burst host alias is not approved: ${input.host}`);
   mkdirSync(dirname(ledger.path), { recursive: true, mode: 0o700 });
   return serializeRequest(ledger.path, async () => {
     const requestKey = createHash('sha256').update(input.requestId).digest('hex');
@@ -99,7 +105,7 @@ export async function reconcileCloudBurstAuto(
       if (!requestLock.stillHeld()) throw new Error('cloud burst request lock was lost');
       const existing = ledger.list({ kind: 'universe' }, input.now).find(candidate => candidate.id === lifecycleId(input.requestId));
       const lockedHost = existing?.attrs.host ?? input.host;
-      if (!(['aws2', 'aws3', 'gcp2'] as const).includes(lockedHost as CloudBurstVmHost)) throw new Error('cloud burst lifecycle has an invalid host');
+      if (!isCloudVmHost(lockedHost)) throw new Error('cloud burst lifecycle has an invalid host');
       const hostLock = await acquireLockAsync(`${ledger.path}.cloud-burst-host-${lockedHost}.lock`, CLOUD_BURST_LOCK_OPTIONS);
       try {
         if (!requestLock.stillHeld() || !hostLock.stillHeld()) throw new Error('cloud burst ownership lock was lost');
@@ -111,23 +117,15 @@ export async function reconcileCloudBurstAuto(
   });
 }
 
+// Existing reservations must still withdraw and drain if Guardian removes their host.
 async function reconcileCloudBurstAutoLocked(
   input: CloudBurstAutoInput,
-  dependencies: {
-    readonly ledger?: ResourceLedger;
-    readonly cloudVm: CloudVmAdapter;
-    readonly join: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
-    readonly isWarm: (host: CloudBurstVmHost) => Promise<boolean>;
-    readonly activeLeases: (host: CloudBurstVmHost) => Promise<number>;
-    readonly admit: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
-    readonly withdraw: (host: CloudBurstVmHost, purpose: BurstPurpose) => Promise<void>;
-  },
+  dependencies: CloudBurstAutoDependencies,
   ledger: ResourceLedger,
   assertOwnership: () => void,
 ): Promise<CloudBurstAutoResult> {
   if (!isSafeRequestId(input.requestId)) throw new Error('cloud burst requestId must be a safe identifier');
   if (!Number.isFinite(input.now) || input.now <= 0) throw new Error('cloud burst now must be a positive epoch');
-  if (!(['aws2', 'aws3', 'gcp2'] as const).includes(input.host)) throw new Error(`cloud burst host alias is not approved: ${input.host}`);
   if (!Number.isInteger(input.queueDepth) || input.queueDepth < 0 || !Number.isInteger(input.blockedCount) || input.blockedCount < 0)
     throw new Error('cloud burst queue depth and blocked count must be nonnegative integers');
   if (!Number.isInteger(input.threshold) || input.threshold < 1) throw new Error('cloud burst threshold must be positive');
@@ -145,10 +143,14 @@ async function reconcileCloudBurstAutoLocked(
   if (attrs.state === 'stopped') return { state: 'stopped' };
   const active = attrs.state === 'warming' || attrs.state === 'waiting-for-admission' || attrs.state === 'admitted' || attrs.state === 'draining';
   const demand = input.blockedCount > 0 && input.queueDepth >= input.threshold;
+  const facts = demand ? resourceFacts({ ...dependencies.worldFacts, fresh: true, now: new Date(input.now) }) : undefined;
+  const fact = facts?.hosts.find(h => h.host === input.host);
+  const approved = fact?.source === 'ledger' && fact.paid && !fact.hq && eligibility(fact, 'burst').ok;
+  if (demand && !approved && !active) throw new Error(`cloud burst host alias is not approved: ${input.host}`);
   const expired = row && Number(attrs.stopAfterAt) > 0 && input.now >= Number(attrs.stopAfterAt);
-  if (!demand || expired) {
+  if (!demand || expired || !approved) {
     if (!active) return { state: 'below-threshold' };
-    const host = String(attrs.host ?? input.host) as CloudBurstVmHost;
+    const host = String(attrs.host ?? input.host);
     const purpose = String(attrs.purpose ?? input.purpose) as BurstPurpose;
     assertOwnership(); await dependencies.withdraw(host, purpose);
     const leases = await dependencies.activeLeases(host);
@@ -166,10 +168,9 @@ async function reconcileCloudBurstAutoLocked(
     persist({ state: 'stopped', stoppedAt: input.now, queueDepth: 0 });
     return { state: 'stopped' };
   }
-  if (!demand && !row) return { state: 'below-threshold' };
   if (attrs.state === 'budget-blocked') return { state: 'budget-blocked', reason: 'monthly cloud budget denied this request' };
   if (!row) {
-    const provider = providerFor(input.host);
+    const provider = providerFor(input.host, fact?.tags);
     const purposePressure = { gate: { queued: 0, blocked: 0 }, implementation: { queued: 0, blocked: 0 }, execution: { queued: 0, blocked: 0 } };
     purposePressure[input.purpose] = { queued: input.queueDepth, blocked: input.blockedCount };
     const result = prepareBudgetedBurstReadyLadders({
@@ -208,7 +209,7 @@ async function reconcileCloudBurstAutoLocked(
       queueDepth: input.queueDepth, admissionAt: plan.admissionAt, stopAfterAt: plan.stopAfterAt, imageDigest: input.imageDigest });
     return { state: 'warming', admissionAt: plan.admissionAt };
   }
-  const host = String(attrs.host ?? input.host) as CloudBurstVmHost;
+  const host = String(attrs.host ?? input.host);
   if (host !== input.host) throw new Error(`cloud burst host changed for request ${input.requestId}`);
   const purpose = String(attrs.purpose ?? input.purpose) as BurstPurpose;
   const leases = attrs.state === 'draining' ? await dependencies.activeLeases(host) : 0;

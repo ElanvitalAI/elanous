@@ -19,6 +19,7 @@
  */
 import { readdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import ts from 'typescript';
 
 const ROOT = join(import.meta.dir, '..');
 const BASELINE = join(import.meta.dir, 'isolation-hardcode-baseline.txt');
@@ -44,7 +45,10 @@ const ELANOUS_PATH_SEGMENT = /['"`/]\.elanous(?:-test)?(?=['"`/]|$)|['"`]\.confi
 const SPLIT_CALL_LOOKAHEAD_LINES = 4;
 
 export function isHardcodeLine(line: string): boolean {
-  if (isCommentOnlyLine(line)) return false;
+  return !isCommentOnlyLine(line) && hasHardcode(line);
+}
+
+function hasHardcode(line: string): boolean {
   return line.includes('homedir()') && ELANOUS_PATH_SEGMENT.test(line);
 }
 
@@ -52,12 +56,11 @@ export function isHardcodeLine(line: string): boolean {
  *  (TEST-ISOLATION-HOLES: the multi-line `join(` form was invisible to the one-line rule). */
 function isSplitHardcode(lines: readonly string[], index: number): boolean {
   const line = lines[index]!;
-  if (isCommentOnlyLine(line) || !/\bhomedir\(\)\s*,\s*$/.test(line) || ELANOUS_PATH_SEGMENT.test(line)) return false;
+  if (!/\bhomedir\(\)\s*,\s*$/.test(line) || ELANOUS_PATH_SEGMENT.test(line)) return false;
   // The call's following argument lines joined into one string (`'.config',` and `'elanous',` may sit on two lines).
   let args = '';
   for (let k = index + 1; k <= Math.min(lines.length - 1, index + SPLIT_CALL_LOOKAHEAD_LINES); k++) {
     const next = lines[k]!;
-    if (isCommentOnlyLine(next)) continue;
     const closeAt = next.indexOf(')');
     args += ` ${(closeAt >= 0 ? next.slice(0, closeAt) : next).trim()}`;
     if (ELANOUS_PATH_SEGMENT.test(args)) return true;
@@ -87,10 +90,10 @@ export function isCommentOnlyLine(line: string): boolean {
 }
 
 function walk(dir: string, out: string[]): void {
-  for (const name of readdirSync(dir)) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const { name } = entry;
     const p = join(dir, name);
-    const st = statSync(p);
-    if (st.isDirectory()) {
+    if (entry.isDirectory() || (entry.isSymbolicLink() && statSync(p).isDirectory())) {
       if (name === 'node_modules' || name === '.git') continue;
       walk(p, out);
     } else if (name.endsWith('.ts') && !name.endsWith('.test.ts')) {
@@ -116,9 +119,13 @@ function scan(root = ROOT): Map<string, HardcodeScanEntry> {
  *  (표본: `src/config.ts` `resolveDataDir` · `src/domains/schedule-registry.ts` `cronRepoRoot`).
  *  받는 모양: `const|let|var <이름> = …homedir()` · 매개변수 기본값 `<이름>: T = homedir()` / `<이름> = homedir()`. */
 export function homedirAliases(source: string): Set<string> {
+  return collectHomedirAliases(source.split('\n').filter(line => !isCommentOnlyLine(line)));
+}
+
+function collectHomedirAliases(lines: readonly string[]): Set<string> {
   const names = new Set<string>();
-  for (const line of source.split('\n')) {
-    if (isCommentOnlyLine(line) || !line.includes('homedir()')) continue;
+  for (const line of lines) {
+    if (!line.includes('homedir()')) continue;
     const declared = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*[^;]*\bhomedir\(\)/.exec(line);
     if (declared?.[1]) names.add(declared[1]);
     for (const param of line.matchAll(/([A-Za-z_$][\w$]*)\s*(?::\s*[^=,)]+)?=\s*homedir\(\)/g)) {
@@ -128,13 +135,44 @@ export function homedirAliases(source: string): Set<string> {
   return names;
 }
 
+/** Mask block comment trivia before alias and path detection, preserving source coordinates. */
+function maskBlockComments(source: string): string {
+  if (!source.includes('/*')) return source;
+  const comments = new Map<number, number>();
+  const file = ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest);
+  const collect = (ranges: readonly ts.CommentRange[] | undefined) => {
+    for (const comment of ranges ?? []) {
+      if (comment.kind === ts.SyntaxKind.MultiLineCommentTrivia) comments.set(comment.pos, comment.end);
+    }
+  };
+  const visit = (node: ts.Node) => {
+    collect(ts.getLeadingCommentRanges(source, node.pos));
+    collect(ts.getTrailingCommentRanges(source, node.end));
+    for (const child of node.getChildren(file)) visit(child);
+  };
+  visit(file);
+
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const [start, end] of [...comments].sort(([a], [b]) => a - b)) {
+    if (start < cursor) continue;
+    parts.push(source.slice(cursor, start), source.slice(start, end).replace(/[^\r\n]/g, ' '));
+    cursor = end;
+  }
+  parts.push(source.slice(cursor));
+  return parts.join('');
+}
+
 export function scanHardcodeCandidates(source: string): HardcodeCandidate[] {
-  const aliases = [...homedirAliases(source)];
+  if (!source.includes('homedir()') || (!source.includes('.elanous') && !source.includes('.config'))) return [];
+  const originalLines = source.split('\n');
+  // Block comments are already masked. A remaining leading `*` can be real code.
+  const lines = maskBlockComments(source).split('\n').map(line => line.trimStart().startsWith('//') ? '' : line);
+  const aliases = [...collectHomedirAliases(lines)];
   const aliasPattern = aliases.length ? new RegExp(`\\b(?:${aliases.map((name) => name.replace(/[$]/g, '\\$')).join('|')})\\b`) : null;
-  const lines = source.split('\n');
   return lines.flatMap((line, index) => (
-    isHardcodeLine(line) || isSplitHardcode(lines, index) || (aliasPattern !== null && !isCommentOnlyLine(line) && ELANOUS_PATH_SEGMENT.test(line) && aliasPattern.test(line))
-      ? [{ lineNumber: index + 1, line }]
+    hasHardcode(line) || isSplitHardcode(lines, index) || (aliasPattern !== null && ELANOUS_PATH_SEGMENT.test(line) && aliasPattern.test(line))
+      ? [{ lineNumber: index + 1, line: originalLines[index]! }]
       : []
   ));
 }

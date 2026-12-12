@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-UNDO-REDO": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Real Design store events restore literal layer values across undo, redo, and project reopen. Empty undo leaves the board file unchanged."
+    }
+  }
+}

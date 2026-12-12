@@ -22,7 +22,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { addHold, expireDue, isSecurityHold, liftHold, readHolds } from '../hold-ledger/hold-ledger.js';
 import { appendOnce, loadFederationLadder, openHands } from '../msg/hand-raise-ladder.js';
 import { defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
-import { addItem, appendEvidenceLine, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
+import { addItem, appendEvidenceLine, judgeCellInput, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
 import { evidencePrRefs, HQ_REPO_DIR, readGreenTriageSources } from '../release-loop/green-triage.js';
 import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.js';
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
@@ -30,7 +30,6 @@ import { inJudgeDomain } from './body.js';
 import { collectPrFacts, type CollectorDeps } from './collector.js';
 import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
 import { GREEN_RULES } from './done-when.js';
-import type { CellIn } from './done-when.js';
 import { liveSecurityReviewState } from '../land-graph/security-review-policy.js';
 import { BUTLER_SEAT, butlerHome, fileMemory } from './memory.js';
 import type { VoiceInbox, VoiceLlm, VoiceMessage } from './voice.js';
@@ -55,10 +54,8 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
       return activeLease(fileLeaseStore(join(stateRoot, 'nexus', 'cell-writer-leases.jsonl')).read(), version, cellId, now.getTime())?.seat;
     } catch { return undefined; }
   };
-  const cells: CellIn[] = items.map(i => {
-    const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat;
-    return { id: i.id, title: i.title, status: i.status, contract: i.contract, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
-  });
+  const cellInput = (i: ChecklistItem) => judgeCellInput(i, leaseSeatFor(i.id) ?? i.writer?.seat);
+  const cells = items.map(cellInput);
   const triage = readGreenTriageSources({ binding: () => undefined }); // merged only (the butler builds its own binding below)
   const lg = require('../land-graph/land-graph.js') as typeof import('../land-graph/land-graph.js');
   const landed = new Map<number, string>();
@@ -174,7 +171,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   let restrictionSnapshot: RestrictionSnapshot | null = null;
   try { restrictionSnapshot = loadRestrictionSnapshot(join(import.meta.dir, '../../graphs/policies/judging.yaml')); } catch { /* unknown is fail-closed for signing */ }
   const freshFacts = createFreshFacts(collectorDeps, cell => evidencePrRefs(cell.evidence ?? ''));
-  const withSimE4 = (cell: CellIn, facts: () => ReturnType<typeof freshFacts>): CellIn => {
+  const withSimE4 = (cell: (typeof cells)[number], facts: () => ReturnType<typeof freshFacts>): ButlerView['cells'][number] => {
     const jobs = simJobs.get(cell.id);
     if (!jobs || !cell.evidence?.includes(SIM_E4_PREFIX)) return cell;
     const verifiedSimE4 = linkedSimEvidence(cell, version, facts(), jobs).find(l => cell.evidence!.split('\n').includes(l));
@@ -188,10 +185,10 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   };
   const ports: ButlerPorts = {
     memory, merged: new Set(triage.merged.keys()),
-    sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion' | 'contract'>, attribution); },
+    sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion' | 'contract' | 'doneProof'>, attribution); },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
-    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const writerSeat = leaseSeatFor(i.id) ?? i.writer?.seat; const c = { id: i.id, title: i.title, status: i.status, contract: i.contract, evidence: i.evidence ?? '', ...(i.doneCriterion ? { doneCriterion: i.doneCriterion } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(i.owner ? { owner: i.owner } : {}), ...(writerSeat ? { writerSeat } : {}) }; return withSimE4(c, () => freshFacts(c)); },
+    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const c = cellInput(i); return withSimE4(c, () => freshFacts(c)); },
     simLinks: {
       cells: () => [...simJobs.keys()],
       // every required scene's receipt is linked (one per tick) — null once all desk-backed lines are on the cell

@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import type { Command } from 'commander';
 import {
   railParkWorkPath,
-  readRailParkWork,
+  readRailParkSnapshot,
   reconcileRailParkReceipt,
+  withRailParkLedger,
   writeRailParkWork,
   type RailParkReceipt,
   type RailParkWork,
@@ -34,8 +35,7 @@ export function railServicePark(
   if (!opts.service || !opts.work || !opts.version || !deps.stateRoot) return fail(deps, 'service, work, version, and --config-dir are required');
   const epoch = Number(opts.epoch ?? '0');
   if (!Number.isSafeInteger(epoch) || epoch < 0) return fail(deps, 'epoch must be a non-negative integer');
-  const file = railParkWorkPath(deps.stateRoot, opts.service, opts.work);
-  if (readRailParkWork(file)) return fail(deps, 'work is already registered');
+  const { stateRoot } = deps;
   const work: RailParkWork = {
     schema: 'rail-park@1',
     service: opts.service,
@@ -46,8 +46,19 @@ export function railServicePark(
     state: 'parked',
     receipt: null,
   };
-  writeRailParkWork(file, work);
-  return emit(deps, 0, { ok: true, effect: 'parked', work });
+  try {
+    const owner = withRailParkLedger(stateRoot, () => {
+      const file = railParkWorkPath(stateRoot, work.service, work.workId);
+      const stored = readRailParkSnapshot(stateRoot, work.workId).get(work.workId);
+      if (stored) return stored.service;
+      writeRailParkWork(file, work);
+      return null;
+    });
+    if (owner !== null) return fail(deps, `work is already registered to ${owner}`);
+    return emit(deps, 0, { ok: true, effect: 'parked', work });
+  } catch (error) {
+    return fail(deps, error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** Apply one receipt through the registered reconciler and persist only an applied change. */
@@ -59,13 +70,35 @@ export function railServiceResume(file: string | undefined, deps: RailParkServic
   } catch (error) {
     return fail(deps, error instanceof Error ? error.message : String(error));
   }
-  if (receipt.schema !== 'rail-park@1' || !receipt.service || !receipt.workId) return fail(deps, 'receipt is not rail-park@1');
-  const path = railParkWorkPath(deps.stateRoot, receipt.service, receipt.workId);
-  const stored = readRailParkWork(path);
-  if (!stored) return emit(deps, 0, { ok: true, effect: 'held', reason: 'outside-registered-position' });
-  const result = reconcileRailParkReceipt(stored, receipt);
-  if (result.effect === 'applied') writeRailParkWork(path, result.work);
-  return emit(deps, 0, { ok: true, effect: result.effect, work: result.work });
+  if (receipt?.schema !== 'rail-park@1' || !receipt.service || !receipt.workId) return fail(deps, 'receipt is not rail-park@1');
+  const { stateRoot } = deps;
+  try {
+    const result = withRailParkLedger(stateRoot, () => {
+      const path = railParkWorkPath(stateRoot, receipt.service, receipt.workId);
+      const stored = readRailParkSnapshot(stateRoot, receipt.workId).get(receipt.workId);
+      if (!stored || stored.service !== receipt.service) return null;
+      const result = reconcileRailParkReceipt(stored, receipt);
+      if (result.effect === 'applied') writeRailParkWork(path, result.work);
+      return result;
+    });
+    if (!result) return emit(deps, 0, { ok: true, effect: 'held', reason: 'outside-registered-position' });
+    return emit(deps, 0, { ok: true, effect: result.effect, work: result.work });
+  } catch (error) {
+    return fail(deps, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** List every durable position, including dispositions already receipted. */
+export function railServiceSnapshot(deps: RailParkServiceCliDeps = {}): number {
+  const { stateRoot } = deps;
+  if (!stateRoot) return fail(deps, '--config-dir is required');
+  try {
+    const work = withRailParkLedger(stateRoot, () => [...readRailParkSnapshot(stateRoot).values()]
+      .sort((a, b) => a.workId.localeCompare(b.workId)));
+    return emit(deps, 0, { ok: true, work });
+  } catch (error) {
+    return fail(deps, error instanceof Error ? error.message : String(error));
+  }
 }
 
 export function registerRailParkServiceCommand(program: Command, deps: RailParkServiceCliDeps = {}): void {
@@ -80,6 +113,9 @@ export function registerRailParkServiceCommand(program: Command, deps: RailParkS
     .action((opts: { service: string; work: string; version: string; epoch?: string; checkpoint?: string }) => {
       process.exitCode = railServicePark(opts, deps);
     });
+  service.command('snapshot')
+    .description('list stored work owners, epochs, checkpoints and receipts')
+    .action(() => { process.exitCode = railServiceSnapshot(deps); });
   service.command('resume')
     .argument('<receipt>', 'rail-park@1 receipt JSON file')
     .action((file: string) => { process.exitCode = railServiceResume(file, deps); });

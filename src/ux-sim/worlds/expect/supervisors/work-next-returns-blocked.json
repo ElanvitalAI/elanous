@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-NEXT-RETURNS-BLOCKED": {
+      "expect": "green",
+      "reason": "The board walk skips blocked held and pool cells without writes and selects them after their block is removed.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

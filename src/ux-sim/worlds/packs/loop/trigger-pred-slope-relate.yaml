@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: TRIGGER-PRED-SLOPE-RELATE
+    module: src/ux-sim/sim-world/loop/trigger-pred-slope-relate.ts

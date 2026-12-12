@@ -154,10 +154,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // C1 — queue 2 · idle 3 · 10 cells (6 with paths · 4 without) → one tick → queue ≥ line, path cells first, every goal pinned + CONTRACT
     ctx.recorder.step('C1');
-    const c1 = await tick(join(ctx.universeRoot, 'C1'), [...pathCells, ...pathless], { queue: 2, idle: 3 });
+    // the start queue sits 4 under the line (as at line 6 · queue 2): the six path cells alone fill it · the line is the live policy value
+    const c1Start = Math.max(2, line - 4);
+    const c1 = await tick(join(ctx.universeRoot, 'C1'), [...pathCells, ...pathless], { queue: c1Start, idle: 3 });
     ctx.recorder.event('supply.refill', { step: 'C1', status: c1.status, injected: c1.injected, queue: c1.queueAfter });
     const pathInjected = c1.injected.filter(id => id.startsWith('PATH-CELL-')).length;
-    if (c1.queueAfter < line || pathInjected < Math.min(4, line - 2) || c1.status !== 'filled') return { ok: false, diff: `C1: ${JSON.stringify({ status: c1.status, queue: c1.queueAfter, injected: c1.injected })}` };
+    if (c1.queueAfter < line || pathInjected < Math.min(4, line - c1Start) || c1.status !== 'filled') return { ok: false, diff: `C1: ${JSON.stringify({ status: c1.status, queue: c1.queueAfter, injected: c1.injected })}` };
     const c1shape = goalShapeDiff(c1);
     if (c1shape) return { ok: false, diff: `C1: ${c1shape}` };
     if (c1.lines.length !== 0) return { ok: false, diff: `C1: cells that already name their paths got a second «대상 경로» line: ${c1.lines.join(' ; ')}` };
@@ -316,45 +318,48 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // (files on origin/main → medium) · cell line−1 answers a path not on main (refused) · cell line answers nothing → rung (b) both
     // go in as low pins with the expansion brief → queue = line · every grade ⊕ reason in the pin store and ledger
     ctx.recorder.step('L1-LADDER');
-    const lows = Array.from({ length: line + 2 }, (_, i) => lowCell(i + 1));
+    // the ladder fills the last `span` seats under the line (span = 6 at most — the scene's 12-file low pool and the promote round
+    // stay inside the policy caps at any line · PIPELINE-SUPPLY-REFILL-15 lifted the line 6 → 15)
+    const span = Math.min(line, 6), base = line - span;
+    const lows = Array.from({ length: span + 2 }, (_, i) => lowCell(i + 1));
     const asked: string[] = [];
     const brain = (route: string, prompt: string): string | null => {
       const n = Number(/CELL LQCELL-K(\d+)/u.exec(prompt)?.[1]);
       asked.push(`${route}#${n}`);
       if (!prompt.includes(`src/kit/qpool/k${n}.ts`)) return '{"files": []}';   // the candidates reach the brain
-      if (n <= line - 2) return `{"files": ["src/kit/qpool/k${n}.ts"], "world": "dsp"}`;
-      if (n === line - 1) return '{"files": ["src/kit/qpool/ghost.ts"]}';
+      if (n <= span - 2) return `{"files": ["src/kit/qpool/k${n}.ts"], "world": "dsp"}`;
+      if (n === span - 1) return '{"files": ["src/kit/qpool/ghost.ts"]}';
       return null;
     };
-    const l1 = await tick(join(ctx.universeRoot, 'L1'), lows, { queue: 0, idle: 3, brain });
+    const l1 = await tick(join(ctx.universeRoot, 'L1'), lows, { queue: base, idle: 3, brain });
     ctx.recorder.event('supply.refill', { step: 'L1-LADDER', status: l1.status, injected: l1.injected, ladder: l1.ladder });
-    const wantPromoted = lows.slice(0, line - 2).map(c => c.id);
-    const wantLow = [`LQCELL-K${line - 1}`, `LQCELL-K${line}`];
+    const wantPromoted = lows.slice(0, span - 2).map(c => c.id);
+    const wantLow = [`LQCELL-K${span - 1}`, `LQCELL-K${span}`];
     if (l1.queueAfter < line || l1.status !== 'filled' || JSON.stringify(l1.ladder.promoted) !== JSON.stringify(wantPromoted) || JSON.stringify(l1.ladder.lowBrief) !== JSON.stringify(wantLow))
       return { ok: false, diff: `L1-LADDER: ${JSON.stringify({ status: l1.status, queue: l1.queueAfter, ladder: l1.ladder })}` };
     const l1shape = goalShapeDiff(l1);
     if (l1shape) return { ok: false, diff: `L1-LADDER: ${l1shape}` };
-    const promotedDoc = l1.goals['LQCELL-K1'] ?? '', lowDoc = l1.goals[`LQCELL-K${line - 1}`] ?? '';
+    const promotedDoc = l1.goals['LQCELL-K1'] ?? '', lowDoc = l1.goals[`LQCELL-K${span - 1}`] ?? '';
     if (!promotedDoc.includes('pin medium · llm-promote') || promotedDoc.includes('확장 브리프') || !lowDoc.includes('## 낮은 확신 pin — 확장 브리프') || lowDoc.includes('qpool/ghost.ts'))
       return { ok: false, diff: 'L1-LADDER: goal grade lines wrong (promoted ≠ medium · low without brief · refused path leaked)' };
     // a low-brief pin is a guess: never the cell's «대상 경로:» line · a promoted (origin/main-checked) pin is
     if (l1.lines.some(x => wantLow.some(id => x.startsWith(`${id}|`))) || !l1.lines.includes('LQCELL-K1|대상 경로: src/kit/qpool/k1.ts'))
       return { ok: false, diff: `L1-LADDER: cell lines ${JSON.stringify(l1.lines)}` };
-    const p1 = l1.pins['LQCELL-K1'], pl = l1.pins[`LQCELL-K${line - 1}`];
+    const p1 = l1.pins['LQCELL-K1'], pl = l1.pins[`LQCELL-K${span - 1}`];
     if (p1?.ladder !== 'promoted' || p1.confidence !== 'medium' || pl?.ladder !== 'low-brief' || !pl.ladderWhy?.includes('not on origin/main') || !l1.ledger.some(r => r.includes('"event":"supply.refill.promote"')))
       return { ok: false, diff: `L1-LADDER: grade/reason not in the pin store or ledger: ${JSON.stringify({ p1, pl, ledger: l1.ledger.length })}` };
     // every asked cell hit the first route once (≤ max_per_tick) · an unanswered cell fell through every route
     const { brain_routes: routes, max_per_tick: askMax } = loadRefillPolicy().ladder.promote;
-    const askedCells = Math.min(line + 2, askMax);
-    if (asked.filter(x => x.startsWith(`${routes[0]}#`)).length !== askedCells || !routes.every(r => asked.includes(`${r}#${line}`)))
+    const askedCells = Math.min(span + 2, askMax);
+    if (asked.filter(x => x.startsWith(`${routes[0]}#`)).length !== askedCells || !routes.every(r => asked.includes(`${r}#${span}`)))
       return { ok: false, diff: `L1-LADDER: brain calls ${JSON.stringify(asked)}` };
 
     // L2-LOW-CAP — no brain answers at all → only low-brief goals, at most the policy cap · the rest are out with the reason
     ctx.recorder.step('L2-LOW-CAP');
     const cap = loadRefillPolicy().ladder.low_max_per_tick;
-    const l2 = await tick(join(ctx.universeRoot, 'L2'), lows, { queue: 0, idle: 3, brain: () => null });
-    if (l2.ladder.promoted.length || l2.ladder.lowBrief.length !== Math.min(cap, line) || l2.injected.length !== Math.min(cap, line)
-      || (cap < line && !Object.values(l2.ladder.out).some(w => w.includes(`low cap ${cap}`))))
+    const l2 = await tick(join(ctx.universeRoot, 'L2'), lows, { queue: base, idle: 3, brain: () => null });
+    if (l2.ladder.promoted.length || l2.ladder.lowBrief.length !== Math.min(cap, span) || l2.injected.length !== Math.min(cap, span)
+      || (cap < span && !Object.values(l2.ladder.out).some(w => w.includes(`low cap ${cap}`))))
       return { ok: false, diff: `L2-LOW-CAP: ${JSON.stringify({ injected: l2.injected, ladder: l2.ladder })}` };
 
     // OLD-LADDER — the same low pool, the code before (no ladder: promotion off · low not allowed) → exhausted · 0 injected

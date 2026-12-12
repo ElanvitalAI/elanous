@@ -9,7 +9,7 @@ import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
 import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
 import { loadReviewMixPolicy, REVIEWERS, type Reviewer } from '../kit/review-mix/index.js';
 import { OVERLOAD_RE } from '../kit/review-loop/index.js';
-import { liveReviewFailureBlocks } from '../kit/review-mix/live.js';
+import { livePrHeadRetrySpent, liveReviewFailureBlocks } from '../kit/review-mix/live.js';
 import { redactSecretText } from '../debug/log.js';
 import type { BrainChoice } from '../kit/brain-door/door.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../kit/resource-facts/defaults.js';
@@ -17,6 +17,14 @@ import { DEFAULT_HQ_REPO_SEGMENTS } from '../kit/resource-facts/defaults.js';
 export const REVIEW_PLACED_ENV = 'ELANOUS_REVIEW_PLACED';
 const LOCAL_SLOT_REVIEWERS: readonly Reviewer[] = REVIEWERS;
 export const EX_TEMPFAIL = 75;
+
+/** Door result row emitted when placement ends with EX_TEMPFAIL — always carries a non-empty failureReason. */
+export function placementUnavailableResult(pr: number | undefined, failureReason: string | undefined): Record<string, unknown> {
+  const reason = typeof failureReason === 'string' && failureReason.trim()
+    ? failureReason.trim()
+    : 'review-placement-unavailable';
+  return { ...(pr !== undefined ? { pr } : {}), reviewed: false, refusal: 'review-placement-unavailable', failureReason: reason };
+}
 
 export interface ReviewPlacementPolicy {
   /** claude-acp local slots on the HQ (kept for older readers — `localSlots['claude-acp']` is the same number). */
@@ -166,6 +174,11 @@ export function remoteReviewCommand(p: ReviewPlacementPolicy, reviewArgv: readon
   return `cd ${rpath(p.remoteCwd)} && ${REVIEW_PLACED_ENV}=1${brain ? ` ${REVIEW_BRAIN_ENV}=${q(JSON.stringify(brain))}` : ''}${slotToken ? ` ELANOUS_REVIEW_SLOT_TOKEN=${q(slotToken)}` : ''} ${brain?.reviewer === 'terra' && !brain.relay ? `ELANOUS_CODEX_ACCOUNT=${q(brain.account)} ` : ''}ELANOUS_REVIEW_OVERCAP_ALLOW=${q(overCapAllow.join(','))}${outbox ? ` ELANOUS_REVIEW_OUTBOX=${rpath(outbox)}` : ''} ${rpath(p.remoteEntry)} --config-dir ${rpath(p.remoteConfigDir)} self review ${reviewArgv.map(q).join(' ')}`;
 }
 
+/** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: a review run's failure that is a real sign-in fault on the host that ran it (the vendor CLI's
+ *  own words — 12-11 grok «Authentication required» ×24 · claude-acp «Your Claude session has expired»). Our own placement lines
+ *  («not signed-in on <host>» · «failure-streak blocked») are not evidence and never match (hyphenated / no vendor wording). */
+export const REVIEW_AUTH_FAILURE_RE = /authentication required|session (?:has )?expired|sign in again|not (?:signed|logged) in\b|\b401\b|unauthori[sz]ed/iu;
+
 /** ssh exit codes that mean «this host could not take it» (not a review result): no connection · no install / not runnable. */
 export const hostRefused = (rc: number | null): boolean => rc === null || rc === 255 || rc === 126 || rc === 127;
 
@@ -173,8 +186,15 @@ export interface PlacementRunDeps {
   readonly ssh: (host: string, command: string, opts: { input?: Buffer; capture?: boolean; reviewOutput?: boolean }) => { rc: number | null; stdout?: Buffer };
   /** REVIEW-ON-SPOT-VIA-RELAY: where a captured relayed body's answer goes when the caller took no stdout (absent = dropped). */
   readonly out?: (stdout: Buffer) => void;
-  readonly recordRetryFailure?: (pr: number, head: string, reviewer: Reviewer, reason: string) => void;
-  readonly reviewerBlocked?: (reviewer: Reviewer) => boolean;
+  /** `runId` = this review run's identity (the loop's slot token or this call ⊕ the reviewer) — the PR-head bound counts runs. */
+  readonly recordRetryFailure?: (pr: number, head: string, reviewer: Reviewer, reason: string, runId?: string) => void;
+  /** Why this reviewer is out now (its failure-streak line) · true = out with no line · false/null = in. */
+  readonly reviewerBlocked?: (reviewer: Reviewer) => boolean | string | null;
+  /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: this PR head spent its PR-side failures → the reason (no next reviewer) · null = not. */
+  readonly prHeadSpent?: (pr: number, head: string) => string | null;
+  /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: a review run's outcome on `host` with the brain the door chose → the brain door's receptor
+   *  (a real sign-in failure holds that host × provider · a success releases it). */
+  readonly reportBrain?: (host: string, brain: BrainChoice & { ok: true }, result: { ok: true } | { ok: false; error: string }) => void;
   readonly isHq?: () => boolean;
   readonly brainChoices?: () => (host: string, reviewer: Reviewer) => BrainChoice;
   /** REVIEW-ON-SPOT-VIA-RELAY: a host with no login for the reviewer may think through the HQ relay — the backend ⊕ URL, or why not.
@@ -244,6 +264,8 @@ export function reviewResultsFromStdout(stdout: Buffer): Record<string, unknown>
 interface LocalReviewOutcome {
   readonly failed: number;
   readonly results: readonly Record<string, unknown>[];
+  /** The caller already took these results (an unstructured run): observe them (failure row · brain door) — no next reviewer. */
+  readonly final?: boolean;
 }
 
 /** Run the review where the switch says. Returns null = run it here (local) · a number = the exit code of the placed run. */
@@ -254,6 +276,8 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
   remoteArgv?: (brain: PlacedReviewBrain) => readonly string[];
 }, d: PlacementRunDeps): Promise<number | null> {
   const t0 = d.now(); const prs = prNumbersOf(i.prArgs);
+  // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: one id per call (the review loop's slot token when it spawned us) — ⊕ reviewer = one run
+  const callRun = i.env.ELANOUS_REVIEW_SLOT_TOKEN?.trim() || d.callId();
   const remoteDir = `${i.policy.remoteConfigDir}/review-results`;
   const back = filesBackCommand(remoteDir, prs);
   let reviewer = i.brain?.reviewer;
@@ -287,7 +311,11 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     }
     return true;
   };
-  const blocked = (candidate: Reviewer) => decision?.blocked[candidate] ?? (d.reviewerBlocked?.(candidate) ? 'recent review failures' : undefined);
+  const blocked = (candidate: Reviewer) => {
+    if (decision?.blocked[candidate]) return decision.blocked[candidate];
+    const b = d.reviewerBlocked?.(candidate);
+    return typeof b === 'string' && b ? b : b ? 'recent review failures' : undefined;
+  };
   const placementFailures: string[] = [];
   const nextReviewer = () => order.find(candidate =>
     candidate !== reviewer && !tried.has(candidate) && !blocked(candidate));
@@ -297,24 +325,60 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     reviewer = next;
     d.log('fallback', { prs, reviewer, fallback });
   };
-  const retryAfter = (rc: number, results: readonly Record<string, unknown>[]) => {
+  // A failed review result → its failure row (the reason the PR-head bound and the streak read) · null = not a recordable failure.
+  const failureOf = (rc: number, results: readonly Record<string, unknown>[]): { pr: number; head: string; reason: string } | null => {
     const result = results[0];
-    if (!rc || !reviewer || !result || (result.reviewed === true && result.invalid !== true) ||
-        result.refusal || result.stale === true || typeof result.headCommit !== 'string') return false;
-    const next = nextReviewer();
-    if (!next) return false;
-    expectedHead ??= result.headCommit;
+    const [pr] = prs;
+    if (!rc || !reviewer || !result || pr === undefined || (result.reviewed === true && result.invalid !== true) ||
+        result.refusal || result.stale === true || typeof result.headCommit !== 'string') return null;
     const reason = redactSecretText(result.invalid === true ? `invalid-${String(result.invalidReason ?? 'unspecified')}`
       : String(result.failureReason ?? result.error ?? 'reviewed=false')).slice(0, 400); // 출처: #43690 · same reason limit as the CLI mix.
-    const [pr] = prs;
-    if (pr !== undefined) d.recordRetryFailure?.(pr, expectedHead, reviewer, reason);
+    return { pr, head: expectedHead ?? result.headCommit, reason };
+  };
+  const retryAfter = (rc: number, results: readonly Record<string, unknown>[]) => {
+    const failure = failureOf(rc, results);
+    if (!failure || !reviewer) return false;
+    expectedHead ??= failure.head;
+    const { pr, reason } = failure;
+    // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: the row is written even when no reviewer is left — the PR-head bound counts every run.
+    d.recordRetryFailure?.(pr, expectedHead, reviewer, reason, `${callRun}#${reviewer}`);
+    const next = nextReviewer();
+    if (!next) return false;
+    // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: a PR-side failure follows the PR to the next reviewer only while its head has retries
+    //   left — spent → this call ends with the failure (no reviewer burned on a diff no reviewer can assess).
+    const spent = d.prHeadSpent?.(pr, expectedHead);
+    if (spent) { d.log('pr-head-retry-spent', { prs, reviewer, head: expectedHead, why: spent }); return false; }
     advance(next, `${reviewer} review failed: ${reason}`);
     return true;
+  };
+  // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: a real sign-in failure (Authentication required · session expired · not logged in) is the
+  //   host's fault, not the PR's or the mix's — fed back to the brain door so that host × provider is HELD until a sign-in or a
+  //   success (brain-door.yaml host_scoped auth/expired) · a reviewed result reports ok (releases it).
+  const feedBrain = (host: string, results: readonly Record<string, unknown>[]) => {
+    if (!reviewer || !d.reportBrain) return;
+    const v = verdictsNow.get(host);
+    if (!v?.ok) return;
+    const r = results[0];
+    if (!r) return;
+    if (r.reviewed === true && r.invalid !== true) { d.reportBrain(host, v, { ok: true }); return; }
+    const why = String(r.failureReason ?? r.error ?? '');
+    if (REVIEW_AUTH_FAILURE_RE.test(why)) {
+      d.log('brain-auth-held', { host, reviewer, account: v.account, why: why.slice(0, 160), prs });
+      d.reportBrain(host, v, { ok: false, error: redactSecretText(why).slice(0, 300) });
+    }
+  };
+  let verdictsNow = new Map<string, BrainChoice>();
+  // An unstructured run (the caller took its results): its failure row still lands — no next reviewer.
+  const observeFinal = (rc: number, results: readonly Record<string, unknown>[]) => {
+    const failure = failureOf(rc, results);
+    if (failure && reviewer) d.recordRetryFailure?.(failure.pr, failure.head, reviewer, failure.reason, `${callRun}#${reviewer}`);
   };
   const runLocal = async (brain: PlacedReviewBrain) => {
     const outcome = await i.runLocal!(brain);
     if (typeof outcome === 'number') return outcome;
+    feedBrain(i.localHost, outcome.results);
     const code = outcome.failed ? 1 : 0;
+    if (outcome.final) { observeFinal(code, outcome.results); return code; }
     if (retryAfter(code, outcome.results)) return null;
     i.takeResults?.(outcome.results);
     return code;
@@ -324,6 +388,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     const blockedWhy = reviewer && blocked(reviewer);
     const choices = reviewer && !blockedWhy ? d.brainChoices?.() : undefined;
     const verdicts = new Map<string, BrainChoice>();
+    verdictsNow = verdicts;
     if (reviewer && choices) {
       for (const host of new Set([i.localHost, ...facts.hosts.map(h => h.host)])) {
         verdicts.set(host, choices(host, reviewer));
@@ -368,6 +433,8 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     }
     const noBrainWhy = (host: string) => {
       if (!reviewer || accountOn(host)) return undefined;
+      // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ②: a blocked reviewer is not «no account» — name the block itself
+      if (blockedWhy) return `${reviewer} blocked: ${blockedWhy}`;
       const verdict = verdicts.get(host);
       const reason = blockedWhy ?? (verdict && !verdict.ok ? verdict.refused : undefined);
       const relay = relays.get(host);
@@ -437,9 +504,14 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           return EX_TEMPFAIL;
         }
         if (structured) {
+          feedBrain(host, results);
           if (retryAfter(rc, results)) continue review;
           i.takeResults?.(results);
         } else if (r.stdout) {
+          // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①③: an unstructured remote run (explicit reviewer · `--json` caller) is observed too
+          const seen = reviewResultsFromStdout(r.stdout);
+          feedBrain(host, seen);
+          observeFinal(rc, seen);
           if (i.takeStdout) i.takeStdout(r.stdout);
           else if (relayJson && !userJson) d.out?.(r.stdout); // the caller streamed no output of its own — hand back what the body said
         }
@@ -453,7 +525,10 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     if (decision) placementFailures.push(`${reviewer}: ${why}`);
     if (reviewer === 'claude-acp') {
       const host = placed.kind === 'remote' ? placed.hosts[0] : i.localHost;
+      // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ②: a reviewer out on its failure streak was reported «not signed-in» (12-12 07:15 —
+      //   read as a login fault). Blocked → the block's own line · no account on the host → «not signed-in» (the door saw no login).
       fallback = refusals.length ? `claude-acp remote dispatch refused: ${refusals.join(', ')}`
+        : blockedWhy ? `claude-acp blocked: ${blockedWhy}`
         : accountOn(host) ? `no claude-acp slot on ${host}` : `claude-acp not signed-in on ${host}`;
       const next = nextReviewer();
       if (next) {
@@ -588,14 +663,19 @@ export function livePlacementDeps(stateRoot: string): PlacementRunDeps & { local
       return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rows, reviewer === 'grok');
     },
     relayFor: () => liveRelayFor(policy),
-    reviewerBlocked: reviewer => Boolean(liveReviewFailureBlocks(stateRoot)[reviewer]),
-    recordRetryFailure: (pr, head, reviewer, failureReason) => {
+    reviewerBlocked: reviewer => liveReviewFailureBlocks(stateRoot)[reviewer] ?? null,
+    prHeadSpent: (pr, head) => { try { return livePrHeadRetrySpent(stateRoot, pr, head); } catch { return null; } },
+    reportBrain: (host, brain, result) => {
+      try { liveBrainDoor().report({ host, candidate: { id: brain.id, provider: brain.provider, account: brain.account }, result, consumer: 'review-placement' }); }
+      catch { /* the review result stands; the door learns at the next probe */ }
+    },
+    recordRetryFailure: (pr, head, reviewer, failureReason, runId) => {
       try {
         const { liveReviewIo } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
         const { recordReviewResult } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
         const io = liveReviewIo(stateRoot);
         const actor = (process.env.ELANOUS_TRACK ?? process.env.ELANOUS_ACTOR ?? 'SELF-REVIEW').trim().toUpperCase();
-        if (io) recordReviewResult(io, { pr, head, actor, via: 'self-review', reviewer, reviewed: false, verdict: null, failed: true, overload: OVERLOAD_RE.test(failureReason), failureReason });
+        if (io) recordReviewResult(io, { pr, head, actor, via: 'self-review', reviewer, reviewed: false, verdict: null, failed: true, overload: OVERLOAD_RE.test(failureReason), failureReason, ...(runId ? { runId } : {}) });
       } catch { /* The fallback can still run if the ledger is unavailable. */ }
     },
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(stateRoot, slots, reviewer),

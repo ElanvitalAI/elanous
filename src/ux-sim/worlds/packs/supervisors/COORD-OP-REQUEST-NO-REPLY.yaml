@@ -1,0 +1,10 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COORD-OP-REQUEST-NO-REPLY, module: src/ux-sim/sim-world/supervisors/COORD-OP-REQUEST-NO-REPLY.ts }
+fixtures:
+  sender: OP
+  recipients: [GATE-DESK, GUARDIAN, JUDGE-BUTLER]
+  body: '요청에 회신해 주세요'
+  reply: '못 함: 현재 처리 중'
+  model: simulation

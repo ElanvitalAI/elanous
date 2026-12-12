@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLAUDE-ACP-AUTH-REQUIRED
+    module: src/ux-sim/sim-world/ops/claude-acp-auth-required.ts

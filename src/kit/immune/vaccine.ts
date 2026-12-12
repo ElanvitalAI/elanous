@@ -14,7 +14,7 @@ import { parse } from 'yaml';
 import type { CaseTreatmentEvent } from './memory-ledger.js';
 import type { ImmuneZone } from './types.js';
 
-const ZONES: ReadonlySet<string> = new Set<ImmuneZone>(['queue', 'host', 'ledger', 'pr', 'loop', 'hand', 'spot', 'receipt']);
+const ZONES: ReadonlySet<string> = new Set<ImmuneZone>(['queue', 'host', 'ledger', 'pr', 'loop', 'hand', 'spot', 'receipt', 'desktop']);
 const SHA40 = /^[0-9a-f]{40}$/u;
 
 export interface Vaccine {

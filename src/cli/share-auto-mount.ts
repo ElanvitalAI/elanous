@@ -33,6 +33,7 @@ import { autoServe } from '../nexus/onboarding/pwa-share-prompt.js';
 import { probeTailscale, type TailscaleProbe } from '../nexus/onboarding/tailscale-probe.js';
 import { readSwitchValue, readUserConfig } from '../nexus/config/user-config.js';
 import { debug } from '../debug/log.js';
+import { shareUniverse, switchForUniverse, type ShareUniverse } from '../nexus/onboarding/test-universe-share.js';
 
 export type ShareTailnetValue = 'ask' | 'enabled' | 'disabled';
 
@@ -62,13 +63,19 @@ export interface MountShareOpts {
   shareServeFn?: (binary: string, port: number) => Promise<{ exitCode: number; ladderExhausted?: boolean }>;
 }
 
-/** Read `global.nexus.pwa.shareTailnet` switch (default 'ask' when unset). */
-export function readShareSwitch(): ShareTailnetValue {
+/** Read `global.nexus.pwa.shareTailnet` switch (default 'ask' when unset). Outside the operational universe it reads
+ *  `disabled` — a test/sim daemon on a copied config never re-mounts the share (TEST-UNIVERSE-NO-TAILNET-SHARE). */
+export function readShareSwitch(universe: ShareUniverse = shareUniverse()): ShareTailnetValue {
+  let raw: ShareTailnetValue = 'ask';
   try {
     const v = readSwitchValue(readUserConfig(), 'global.nexus.pwa.shareTailnet');
-    if (v === 'enabled' || v === 'disabled') return v;
+    if (v === 'enabled' || v === 'disabled') raw = v;
   } catch { /* swallow — config absent, treat as 'ask' */ }
-  return 'ask';
+  const effective = switchForUniverse(raw, universe);
+  if (effective !== raw) {
+    try { debug.log('share.auto-mount', 'test-universe-off', { universe, configured: raw }); } catch { /* never throw */ }
+  }
+  return effective;
 }
 
 /** Mount `tailscale serve` against the live HTTP port when switch=enabled

@@ -58,7 +58,12 @@ export function salvageCheckout(worktree: string, checkouts: readonly string[], 
     if (c === worktree) continue;
     try {
       if (git(c, ['status', '--porcelain']).trim()) return c;
-      if (Number(git(c, ['rev-list', '--count', 'HEAD', '--not', baseSha, `${remote}/HEAD`]).trim()) > 0) return c;
+      // SALVAGE-NO-REMOTE-HEAD: a clone without <remote>/HEAD made this rev-list throw and the checkout with the commits was
+      // skipped — count against the base alone then.
+      const ahead = (not: readonly string[]): number => Number(git(c, ['rev-list', '--count', 'HEAD', '--not', ...not]).trim());
+      let n: number;
+      try { n = ahead([baseSha, `${remote}/HEAD`]); } catch { n = ahead([baseSha]); }
+      if (n > 0) return c;
     } catch { /* not a checkout any more — the next one */ }
   }
   return worktree;
@@ -118,7 +123,11 @@ export function salvagePush(input: {
     if (!ahead || ahead === '0') return { pushed: false, branch: null, prUrl: null, line: 'nothing to salvage' };
     const branch = `${policy.branchPrefix}${input.id}`;
     ops.git(['push', '-q', policy.remote, `HEAD:refs/heads/${branch}`]);
-    const head = ops.git(['symbolic-ref', '--quiet', '--short', `refs/remotes/${policy.remote}/HEAD`]).trim();
+    // SALVAGE-NO-REMOTE-HEAD (12-12): a fleet clone without refs/remotes/<remote>/HEAD made symbolic-ref exit 1 AFTER the push —
+    // 11 of 15 salvage failures on the ledger (msb1 5/5 on fc-202612111908-51355): the branch sat on origin with no PR. The base
+    // falls back to main, as an unreadable head already did.
+    let head = '';
+    try { head = ops.git(['symbolic-ref', '--quiet', '--short', `refs/remotes/${policy.remote}/HEAD`]).trim(); } catch { head = ''; }
     const base = head.startsWith(`${policy.remote}/`) ? head.slice(policy.remote.length + 1) : 'main';
     const prUrl = ops.openDraftPr({
       head: branch, base, title: `${policy.titlePrefix} ${firstLine}`,

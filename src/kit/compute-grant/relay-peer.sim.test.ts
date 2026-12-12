@@ -65,14 +65,16 @@ describe('GRANT-RELAY-PROXY-PEER — the caller behind a TLS proxy', () => {
     const w = relayWorld(policy);
     const proxy = proxyTo(w.base);
     const via = `http://127.0.0.1:${proxy.port}`;
+    const wrong = w.code === 'ELN-2222-2222' ? 'ELN-3333-3333' : 'ELN-2222-2222';
     try {
       for (let i = 0; i < 2; i++) {
-        expect((await previewCode(w.code, { relay: via, fetch: as('203.0.113.10') })).ok).toBe(true);
+        expect((await previewCode(wrong, { relay: via, fetch: as('203.0.113.10') })).code).toBe('unknown-code');
         expect((await previewCode(w.code, { relay: via, fetch: as('203.0.113.20') })).ok).toBe(true);
       }
-      const third = await previewCode(w.code, { relay: via, fetch: as('203.0.113.10') });
+      const third = await previewCode(wrong, { relay: via, fetch: as('203.0.113.10') });
       expect(third.ok).toBe(false);
       expect((third as { code: string }).code).toBe('rate-limited');
+      expect((await previewCode(w.code, { relay: via, fetch: as('203.0.113.20') })).ok).toBe(true);
       const peers = new Set(w.audit.map((r) => r.peer));
       expect(peers.has('203.0.113.10')).toBe(true);
       expect(peers.has('203.0.113.20')).toBe(true);
@@ -88,8 +90,9 @@ describe('GRANT-RELAY-PROXY-PEER — the caller behind a TLS proxy', () => {
         const h = new Headers(init?.headers); h.set('x-forwarded-for', `203.0.113.${n}`); h.set('x-eln-peer', `198.51.100.${n}`);
         return fetch(url, { ...init, headers: h });
       };
-      expect((await previewCode(w.code, { relay: w.base, fetch: spoof(1) })).ok).toBe(true);
-      const second = await previewCode(w.code, { relay: w.base, fetch: spoof(2) }); // a fresh fake address each try does not help
+      const wrong = w.code === 'ELN-2222-2222' ? 'ELN-3333-3333' : 'ELN-2222-2222';
+      expect((await previewCode(wrong, { relay: w.base, fetch: spoof(1) })).code).toBe('unknown-code');
+      const second = await previewCode(wrong, { relay: w.base, fetch: spoof(2) }); // a fresh fake address each try does not help
       expect((second as { code: string }).code).toBe('rate-limited');
       expect(w.audit.every((r) => r.peer === '127.0.0.1')).toBe(true);
     } finally { w.server.stop(true); }

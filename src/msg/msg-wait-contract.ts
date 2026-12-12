@@ -27,6 +27,7 @@
 //   인지 = isAnswerExpectedMail (kind · intent · refs — never the body) · replyMatch (reply_to or sender) · wait-until ref
 //   수복과 인계 = reminder at the horizon · cancel with a result at horizon + 5m · coordinator once · question re-surfaced
 
+import { copyAddressFor } from '../kit/mail-door/readers.js';
 import { debug } from '../debug/log.js';
 import { canonicalMessageAddress, type Message, type MessageEnvelope, type MsgStore } from './msg-store.js';
 
@@ -56,7 +57,7 @@ export const MSG_WAIT_EVENTS = {
 export const WAIT_UNTIL_REF = 'wait-until:';
 /** The reminder's kind — not answer-expected itself, so threading keeps pointing at the original question. */
 export const WAIT_REMINDER_KIND = 'reminder';
-/** Where a coordinator-level notice goes when the asker is the HQ coordinator (same copy seat as the ✋ ladder). */
+/** The HQ copy rung's NAME (same as the ✋ ladder's) — the notice goes where the reader registry says (copyAddressFor · MAIL-READER-REGISTRY-ONE). */
 export const WAIT_HQ_COPY_TO = 'CLAUDE-OP';
 
 export type WaitLog = (event: string, data: Record<string, unknown>) => void;
@@ -240,7 +241,7 @@ export function postWaitCancel(store: MsgStore, pair: WaitPair, waitedMs: number
   let coordinatorMailId: number | null = null;
   try {
     const parent = deps.parentOf ? canon(deps.parentOf(p.asker)) : null;
-    coordinator = parent === null || parent === p.asker ? null : parent === 'CEO' ? WAIT_HQ_COPY_TO : parent;
+    coordinator = parent === null || parent === p.asker ? null : parent === 'CEO' ? copyAddressFor(WAIT_HQ_COPY_TO, p.asker) : parent;   // MAIL-READER-REGISTRY-ONE
     if (coordinator !== null && coordinator !== p.asker) {
       const to = coordinator;
       const told = appendOnce(store, `msg-wait-cancel-coord:${p.messageId}`, () => ({

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultStopDoors, requestStop } from '../agent/stop-request.js';
@@ -42,7 +43,7 @@ test('STALL-DOOR-CROSS-PROCESS-2: pending row then stopped ack from the process 
   }
 });
 
-test('STALL-DOOR-CROSS-PROCESS-2: defaultStopDoors keeps refused=not-owner with reason=pending and recovers from ledger read/write failures', async () => {
+test('STALL-DOOR-CROSS-PROCESS-2: defaultStopDoors keeps pending and retries queue/ACK faults despite ledger write failures', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'stall-door-cross-2-rw-'));
   const nexusDir = join(dir, 'nexus');
   const ledger = join(dir, 'stop.jsonl');
@@ -134,3 +135,196 @@ test('STALL-DOOR-CROSS-PROCESS-2: defaultStopDoors keeps refused=not-owner with 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('remote request is pending before a different owner process stops and acknowledges it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stall-door-real-process-'));
+  const ledger = join(dir, 'stop.jsonl');
+  mkdirSync(join(dir, 'nexus'), { recursive: true });
+  const ready = join(dir, 'ready');
+  const proceed = join(dir, 'proceed');
+  const result = join(dir, 'result');
+  const previousRoot = getTestStateRoot() ?? null;
+  const previousBridge = getActiveAgentWorkerBridge();
+  const script = `
+    import { existsSync, renameSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { setTestStateRoot } from './src/nexus/paths.js';
+    import { WorkerRegistryStore } from './src/nexus/worker-registry/store.js';
+    import { createUnifiedWorkerRegistry } from './src/els/worker-registry.js';
+    import { AgentWorkerBridge, registryHolder, bridgeHolder } from './src/nexus/worker-registry/agent-worker.js';
+    import { ackPendingRemoteStops } from './src/worker/stall-door.js';
+    const dir = process.env.SCENE_DIR;
+    const signal = (name, value) => { const path = join(dir, name); writeFileSync(path + '.tmp', value); renameSync(path + '.tmp', path); };
+    setTestStateRoot(dir);
+    const store = new WorkerRegistryStore(join(dir, 'nexus', 'worker-registry.sqlite'));
+    const registry = createUnifiedWorkerRegistry({ store });
+    const bridge = new AgentWorkerBridge({ store, tabs: registry });
+    let ticks = 0, stopCalls = 0;
+    const work = setInterval(() => { ticks++; }, 5);
+    bridge.spawnWorker({ workerId: 'w-cross', kind: 'inline-agent', goal: 'work', parent: 'p', fanout: 'sim' }, () => { stopCalls++; clearInterval(work); });
+    while (ticks < 2) await Bun.sleep(5);
+    signal('ready', JSON.stringify({ pid: process.pid, ticks, stopCalls }));
+    const deadline = Date.now() + 10000;
+    while (!existsSync(join(dir, 'proceed'))) {
+      if (Date.now() > deadline) throw new Error('timed out waiting for requester');
+      await Bun.sleep(10);
+    }
+    const before = { ticks, stopCalls };
+    const ack = await ackPendingRemoteStops({ holders: [registryHolder(registry), bridgeHolder(bridge)], store, ledgerPath: join(dir, 'stop.jsonl') });
+    const ticksAtAck = ticks;
+    await Bun.sleep(40);
+    signal('result', JSON.stringify({ pid: process.pid, ack, state: store.remoteStopState('w-cross'), before, ticksAtAck, ticksAfter: ticks, stopCalls }));
+    clearInterval(work);
+    registry.dispose(); store.close();
+  `;
+  const child = spawn(process.execPath, ['-e', script], { cwd: process.cwd(), env: { ...process.env, SCENE_DIR: dir }, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr!.on('data', (chunk) => { stderr += chunk.toString(); });
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
+  const waitFor = async (path: string) => {
+    const deadline = Date.now() + 10000;
+    while (!existsSync(path)) {
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`owner exited: ${stderr}`);
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${path}: ${stderr}`);
+      await Bun.sleep(10);
+    }
+  };
+  try {
+    await waitFor(ready);
+    const readyState = JSON.parse(readFileSync(ready, 'utf8'));
+    expect(readyState.pid).not.toBe(process.pid);
+    expect(readyState.ticks).toBeGreaterThanOrEqual(2);
+    expect(readyState.stopCalls).toBe(0);
+    setTestStateRoot(dir);
+    setActiveAgentWorkerBridge(null);
+    const pending = await requestStop({ who: 'test:requester', target: 'worker:w-cross', reason: 'cross-process stop' }, defaultStopDoors(), { ledgerPath: ledger });
+    expect(pending.outcome).toMatchObject({ stopped: false, refused: 'not-owner', reason: 'pending' });
+    const store = new WorkerRegistryStore(join(dir, 'nexus', 'worker-registry.sqlite'));
+    try { expect(store.remoteStopState('w-cross')).toBe('pending'); } finally { store.close(); }
+    expect(readFileSync(ledger, 'utf8').trim().split('\n').map((line) => JSON.parse(line).stopped)).toEqual([false]);
+    writeFileSync(proceed, 'go');
+    await waitFor(result);
+    const owner = JSON.parse(readFileSync(result, 'utf8'));
+    expect(owner.pid).not.toBe(process.pid);
+    expect(owner.before.ticks).toBeGreaterThanOrEqual(readyState.ticks);
+    expect(owner.before.stopCalls).toBe(0);
+    expect(owner.stopCalls).toBe(1);
+    expect(owner.ticksAfter).toBe(owner.ticksAtAck);
+    expect(owner.state).toBe('stopped');
+    expect(owner.ack).toHaveLength(1);
+    expect(owner.ack[0].outcome.stopped).toBe(true);
+    const rows = readFileSync(ledger, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(rows.map((row) => [row.who, row.target, row.reason, row.stopped])).toEqual([
+      ['test:requester', 'worker:w-cross', 'cross-process stop', false],
+      ['test:requester', 'worker:w-cross', 'cross-process stop', true],
+    ]);
+    expect(await exited).toEqual({ code: 0, signal: null });
+  } finally {
+    setActiveAgentWorkerBridge(previousBridge);
+    setTestStateRoot(previousRoot);
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited.catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20000);
+
+test('owner process retries queue and ack failures; ledger failure does not block later requests', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stall-door-owner-faults-'));
+  const db = join(dir, 'workers.sqlite');
+  const ledger = join(dir, 'stop.jsonl');
+  const badLedger = join(dir, 'ledger-is-directory');
+  mkdirSync(badLedger);
+  const script = `
+    import { existsSync, renameSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { WorkerRegistryStore } from './src/nexus/worker-registry/store.js';
+    import { ackPendingRemoteStops } from './src/worker/stall-door.js';
+    const dir = process.env.SCENE_DIR;
+    const signal = (name, value) => { const path = join(dir, name); writeFileSync(path + '.tmp', value); renameSync(path + '.tmp', path); };
+    const store = new WorkerRegistryStore(join(dir, 'workers.sqlite'));
+    for (const id of ['store-fault', 'batch-next', 'ledger-fault', 'ledger-recovered']) store.registerWorker({ id, kind: 'script' });
+    const stops = [];
+    const holder = { owns: id => !stops.includes(id), stop: id => { stops.push(id); store.setActualState(id, 'failed'); return true; } };
+    signal('ready', String(process.pid));
+    const deadline = Date.now() + 10000;
+    while (!existsSync(join(dir, 'proceed'))) { if (Date.now() > deadline) throw Error('requester timeout'); await Bun.sleep(10); }
+    const base = { getWorker: store.getWorker.bind(store), pendingRemoteStops: store.pendingRemoteStops.bind(store), ackRemoteStop: store.ackRemoteStop.bind(store) };
+    let readFaults = 0;
+    const readFault = { ...base, pendingRemoteStops: () => { readFaults++; throw Error('injected pendingRemoteStops read'); } };
+    const readResult = await ackPendingRemoteStops({ holders: [holder], store: readFault, ledgerPath: join(dir, 'stop.jsonl') });
+    const afterRead = { result: readResult, state: store.remoteStopState('store-fault'), stops: [...stops], readFaults };
+    // Process two requests in the same batch; only the first ACK write fails.
+    let ackFaults = 0;
+    const writeFault = { ...base, pendingRemoteStops: () => { const pending = base.pendingRemoteStops(); return ['store-fault', 'batch-next'].map(id => pending.find(r => r.workerId === id)).filter(Boolean); }, ackRemoteStop: (...args) => { if (args[0] === 'store-fault') { ackFaults++; throw Error('injected ackRemoteStop write'); } return base.ackRemoteStop(...args); } };
+    const writeResult = await ackPendingRemoteStops({ holders: [holder], store: writeFault, ledgerPath: join(dir, 'stop.jsonl') });
+    const afterWrite = { result: writeResult, state: store.remoteStopState('store-fault'), worker: store.getWorker('store-fault').actualState, nextState: store.remoteStopState('batch-next'), stops: [...stops], ackFaults };
+    const only = id => ({ ...base, pendingRemoteStops: () => base.pendingRemoteStops().filter(r => r.workerId === id) });
+    const recovered = await ackPendingRemoteStops({ holders: [holder], store: only('store-fault'), ledgerPath: join(dir, 'stop.jsonl') });
+    const ledgerFailure = await ackPendingRemoteStops({ holders: [holder], store: only('ledger-fault'), ledgerPath: join(dir, 'ledger-is-directory') });
+    const laterRequest = await ackPendingRemoteStops({ holders: [holder], store: only('ledger-recovered'), ledgerPath: join(dir, 'stop.jsonl') });
+    signal('result', JSON.stringify({ pid: process.pid, afterRead, afterWrite, recovered, ledgerFailure, laterRequest, states: ['store-fault', 'batch-next', 'ledger-fault', 'ledger-recovered'].map(id => store.remoteStopState(id)), stops }));
+    store.close();
+  `;
+  const child = spawn(process.execPath, ['-e', script], { cwd: process.cwd(), env: { ...process.env, SCENE_DIR: dir }, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr!.on('data', (chunk) => { stderr += chunk.toString(); });
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code, signal) => resolve({ code, signal }));
+  });
+  const waitFor = async (name: string) => {
+    const deadline = Date.now() + 10000;
+    while (!existsSync(join(dir, name))) {
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`owner exited: ${stderr}`);
+      if (Date.now() > deadline) throw new Error(`timeout waiting for ${name}: ${stderr}`);
+      await Bun.sleep(10);
+    }
+  };
+  try {
+    await waitFor('ready');
+    expect(Number(readFileSync(join(dir, 'ready'), 'utf8'))).not.toBe(process.pid);
+    const requester = new WorkerRegistryStore(db);
+    try {
+      for (const id of ['store-fault', 'batch-next', 'ledger-fault', 'ledger-recovered']) {
+        expect(requester.enqueueRemoteStop(id, 'test:requester', `stop ${id}`)?.state).toBe('pending');
+      }
+    } finally { requester.close(); }
+    writeFileSync(join(dir, 'proceed'), 'go');
+    await waitFor('result');
+    const r = JSON.parse(readFileSync(join(dir, 'result'), 'utf8'));
+    expect(r.pid).not.toBe(process.pid);
+    expect(r.afterRead).toEqual({ result: [], state: 'pending', stops: [], readFaults: 1 });
+    expect(r.afterWrite.state).toBe('pending');
+    expect(r.afterWrite.worker).toBe('failed');
+    expect(r.afterWrite.nextState).toBe('stopped');
+    expect(r.afterWrite.stops).toEqual(['store-fault', 'batch-next']);
+    expect(r.afterWrite.ackFaults).toBe(1);
+    expect(r.afterWrite.result).toHaveLength(1);
+    expect(r.afterWrite.result[0].row.target).toBe('worker:batch-next');
+    expect(r.afterWrite.result[0].outcome.stopped).toBe(true);
+    expect(r.recovered).toHaveLength(1);
+    expect(r.recovered[0].outcome.alreadyEnded).toBe(true);
+    expect(r.ledgerFailure).toHaveLength(1);
+    expect(r.ledgerFailure[0].outcome.stopped).toBe(true);
+    // A later request succeeds; the failed append itself is not replayed or recovered.
+    expect(r.laterRequest).toHaveLength(1);
+    expect(r.laterRequest[0].outcome.stopped).toBe(true);
+    expect(r.states).toEqual(['stopped', 'stopped', 'stopped', 'stopped']);
+    expect(r.stops).toEqual(['store-fault', 'batch-next', 'ledger-fault', 'ledger-recovered']);
+    const rows = readFileSync(ledger, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(rows.map((row) => [row.target, row.stopped, row.alreadyEnded])).toEqual([
+      ['worker:store-fault', true, false],
+      ['worker:batch-next', true, false],
+      ['worker:store-fault', false, true],
+      ['worker:ledger-recovered', true, false],
+    ]);
+    expect(await exited).toEqual({ code: 0, signal: null });
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited.catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20000);

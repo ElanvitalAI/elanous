@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { simSceneIndex } from '../kit/requirement-judge/sim-evidence.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PrCellBinding } from '../land-graph/cell-link.js';
 import { runTick, type ButlerPorts, type ButlerView } from './body.js';
 import type { CellIn, PrFacts } from './done-when.js';
-import { checkDoorBeforeFresh, resolveFactsWithDoorPrecheck } from '../kit/judge-door/index.js';
+import { checkDoorBeforeFresh, doorFingerprint, doorHolds, resolveFactsWithDoorPrecheck } from '../kit/judge-door/index.js';
 import { fileMemory } from './memory.js';
 
 const tempDirs: string[] = [];
@@ -34,6 +35,8 @@ const declares = (id: string): PrCellBinding => ({
 });
 
 describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity', () => {
+  // Loading the real, repository-wide scene registry is a one-time fixture cost, not the tick under test.
+  beforeAll(() => { simSceneIndex(); }, 60_000);
   test('pure resolver skips freshFacts (0 calls) for held door cell while invoking freshFacts on expired/changed/non-held inputs', () => {
     const t0 = Date.parse('2026-12-09T00:00:00.000Z');
     const holdMs = 3_600_000;
@@ -171,7 +174,35 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
     expect(expiredOut.doorHeld).toBeNull();
   });
 
+  test('non-target results and injected freshFacts failure match the old fetch-first algorithm', () => {
+    const nowMs = Date.parse('2026-12-09T00:00:00Z');
+    const cell: CellIn = { id: 'PARITY', title: 'parity', status: 'yellow', evidence: '#42 merged' };
+    const viewPrFacts = new Map([[42, { value: 'view' }]]);
+    const fresh = new Map([[42, { value: 'fresh' }]]);
+    const input = { cell, viewPrFacts, held: undefined, build: 'b1', nowMs, doorHoldMs: 60_000 };
+    // Independent baseline: the original order fetched first, then computed the door fingerprint.
+    const old = (fetch: () => typeof fresh) => {
+      const facts = fetch();
+      const doorFp = doorFingerprint({ ...cell, facts: facts.entries(), build: input.build });
+      return { facts, doorFp, doorHeld: doorHolds(input.held, doorFp, nowMs, input.doorHoldMs) ? input.held : null, freshCalled: true };
+    };
+    let oldCalls = 0;
+    let newCalls = 0;
+    expect(resolveFactsWithDoorPrecheck(input, () => { newCalls++; return fresh; }))
+      .toEqual(old(() => { oldCalls++; return fresh; }));
+    expect([oldCalls, newCalls]).toEqual([1, 1]);
+
+    const failure = new Error('injected freshFacts failure');
+    const capture = (fn: () => unknown) => { try { fn(); return null; } catch (error) { return error; } };
+    const oldFailure = capture(() => old(() => { oldCalls++; throw failure; }));
+    const newFailure = capture(() => resolveFactsWithDoorPrecheck(input, () => { newCalls++; throw failure; }));
+    expect(oldFailure).toBe(failure);
+    expect(newFailure).toBe(oldFailure);
+    expect([oldCalls, newCalls]).toEqual([2, 2]);
+  });
+
   test('runTick skips freshFacts (0 calls) for door-held cell while non-door signable cell signs as before', async () => {
+    expect(simSceneIndex().get('JUDGE-EVIDENCE-ACCEPT-SIM-RUN')).toBe('supervisors');
     const root = makeTempButlerRoot();
     const t0 = Date.parse('2026-12-09T01:00:00.000Z');
     const holdMs = 3_600_000;
@@ -189,7 +220,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
           status: 'yellow',
           owner: 'SIM-H',
           evidence: `#${prDoor} merged`,
-          doneCriterion: '장면 SM-GH-MIRROR-STALE-FALLBACK seed 1~5 × legacy/graph',
+          doneCriterion: 'Run the JUDGE-EVIDENCE-ACCEPT-SIM-RUN simulation with seeds 1–5 on legacy and graph.',
           updatedAt: new Date(t0).toISOString(),
           updatedBy: 'SIM-H',
         },
@@ -297,6 +328,86 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
       blocks: [],
       hands: [],
     });
+
+    // An unheld signable cell must preserve the old action-level failure and audit result.
+    const failMemory = fileMemory(makeTempButlerRoot());
+    const calls: string[] = [];
+    const failingPorts: ButlerPorts = { ...ports, memory: failMemory, freshFacts: c => { calls.push(c.id); throw new Error('injected freshFacts failure'); } };
+    const failView: ButlerView = { ...view(t0), cells: [cells.get('READY-CELL-1')!] };
+    const failed = await runTick(failView, failingPorts);
+    const failedCases = failMemory.cases().filter(c => c.kind === 'verify-failed');
+    expect(calls).toEqual(['READY-CELL-1']);
+    expect(failedCases.map(c => [c.kind, c.subject, c.why])).toEqual([['verify-failed', 'sign', 'injected freshFacts failure']]);
+    // Captured from runTick before 9c17fea3e9; elapsed seconds alone are nondeterministic.
+    const { usedSec: _elapsed, ...budget } = failed.budget!;
+    expect({ ...failed, budget }).toEqual({
+  "level": "live",
+  "at": "2026-12-09T01:00:00.000Z",
+  "signed": [],
+  "signRefused": [],
+  "notSigned": [],
+  "expired": [],
+  "proposed": [],
+  "escalated": [],
+  "answered": [],
+  "freed": [],
+  "frozenHands": 0,
+  "planned": 2,
+  "digest": null,
+  "e4": {
+    "tried": 0,
+    "ok": 0,
+    "fail": 0,
+    "waiting": 0,
+    "noCommand": 0,
+    "cooldown": 0,
+    "cap": 0
+  },
+  "doorBlocked": [],
+  "doorHeld": [],
+  "gone": [],
+  "queue": [
+    {
+      "cell": "READY-CELL-1",
+      "lane": "butler",
+      "reason": "signable",
+      "why": "#45003@030303030303 45003-030303030303-sim focused 2/0 · E4 없음 → E4 대기",
+      "since": "2026-12-09T01:00:00.000Z"
+    }
+  ],
+  "scaleQueue": [
+    {
+      "cell": "READY-CELL-1",
+      "lane": "butler",
+      "reason": "signable",
+      "why": "#45003@030303030303 45003-030303030303-sim focused 2/0 · E4 없음 → E4 대기",
+      "since": "2026-12-09T01:00:00.000Z",
+      "pr": 45003,
+      "head": "0303030303030303030303030303030303030303"
+    }
+  ],
+  "queueKpi": {
+    "size": 1,
+    "butler": 1,
+    "jud": 0,
+    "evidence": 0,
+    "judgeQueueMedianWaitMin": 0,
+    "humanWaitMaxMin": 0,
+    "woken": 0,
+    "started": 0
+  },
+  "capsuleEvidence": {
+    "candidates": 0,
+    "withCommand": 0,
+    "blocked": 0
+  },
+  "woke": [],
+  "budget": {
+    "limitSec": 240,
+    "deferredRuns": 0,
+    "deferredSigns": 0
+  }
+});
 
     // Tick 1: DOOR-HELD-1 is refused & enters door; READY-CELL-1 signs cleanly.
     const r1 = await runTick(view(t0), ports);

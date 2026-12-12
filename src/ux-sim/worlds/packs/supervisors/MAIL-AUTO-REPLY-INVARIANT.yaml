@@ -1,0 +1,23 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIL-AUTO-REPLY-INVARIANT
+    module: src/ux-sim/sim-world/supervisors/MAIL-AUTO-REPLY-INVARIANT.ts
+# 합성 원장 24h 재생 — 12-11→12 실측 꼴(TC·UX·MK 기관이 받은 우편마다 접수 답 · GATE-DESK 가 요청 아닌 우편에 반려 · TC 자기 우편 592/일).
+# 생산자는 옛 버릇 그대로(답에도 답한다) — 불변식은 store 하나에서만 건다. 정답(expect)은 주입 계획에서 계산한다.
+fixture:
+  start: "2026-12-11T06:45:00Z"
+  tick_min: 10
+  hours: 24
+  baseline_hours: 6          # 불변식 없는 대조 런(핑퐁이 실제로 자라는지 · 장면이 문제를 잡는지)
+  organs:                    # 받은 우편마다 접수 답(reply · replyTo) — door = graph:<x>-super-agent
+    TC: graph:tc-super-agent
+    UX: graph:ux-super-agent
+    MK: graph:mk-super-agent
+  per_tick:                  # 주입(요청 = 진짜 일)
+    - { from: UX, to: MK, kind: request, door: graph:ux-super-agent, every: 1 }   # 디자인 협업 요청
+    - { from: MK, to: UX, kind: request, door: graph:mk-super-agent, every: 1 }
+    - { from: DSP, to: TC, kind: request, door: graph:dsp-agent, every: 1 }
+    - { from: TC, to: GATE-DESK, kind: info, door: graph:tc-super-agent, every: 1 }  # 요청 아닌 우편 → GATE-DESK 반려(E2)
+    - { from: HAND-04, to: TC, kind: request, door: null, every: 2 }               # 손 요청(C3 · 유실 0 · 접수 답은 우편으로)
+  self_per_tick: { from: TC, door: graph:tc-super-agent, n: 4 }                     # TC → TC 592/일 ≈ 4/틱

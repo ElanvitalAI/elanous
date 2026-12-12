@@ -22,15 +22,9 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
   }
   const hasRootInstanceFlag = args.some(arg => ['--test', '--config-dir', '--test-state-dir', '--state-dir']
     .some(flag => arg === flag || arg.startsWith(`${flag}=`)));
-  if (hasRootInstanceFlag) {
-    const [{ applyTestStateDirFlagFromArgv }, { applyTestFlagFromArgv }, { applyConfigDirFlagFromArgv }] = await Promise.all([
-      import('./cli/test-state-dir-flag.js'),
-      import('./cli/test-flag.js'),
-      import('./cli/config-dir-flag.js'),
-    ]);
-    applyTestStateDirFlagFromArgv();
-    applyTestFlagFromArgv();
-    applyConfigDirFlagFromArgv();
+  if (hasRootInstanceFlag || process.env.ELANOUS_STATE_DIR || process.env.ELANOUS_TEST_FAKE_LLM === '1') {
+    const { applyCliUniverseFlags } = await import('./cli/universe-flags.js');
+    applyCliUniverseFlags();
   }
 
   const program = new Command().name('elanous').enablePositionalOptions();

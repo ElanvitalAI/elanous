@@ -4,7 +4,7 @@
 // ⛔ 보안: 버튼은 대표 id 만 받는다(그 밖은 무시 ⊕ 관측). 되돌릴 수 없는 범주(결제·외부 게시·보안·비가역)는 «되돌릴 수 없음» ⊕ 두 번 확인.
 // 플랫폼(텔레그램·디스코드)은 `CardTransport` 하나만 구현한다 — 판단은 전부 여기 있다.
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readCardStatus } from './card-status.js';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -12,6 +12,8 @@ import { debug } from '../debug/log.js';
 import { readPendingQuestions } from '../ask-user-question/pending-questions.js';
 import { DecisionLedger, type ApprovalProofBinding, type DecisionEntry, type HumanProof } from './decision-ledger.js';
 import { proofWanted, signApprovalProof, type SignOutcome } from './approval-signer.js';
+import { applyCliConfirm, CLI_CONFIRM_APPLIED_PREFIX, cliConfirmAppliedLine, cliConfirmExpired, isCliConfirmCard, type CliConfirmApply } from './cli-oob-confirm.js';
+import { appendCardStatus } from './card-status.js';
 
 export type CardPlatform = 'telegram' | 'discord' | 'slack' | 'webpush';
 export interface CardButton { label: string; data: string }
@@ -376,7 +378,15 @@ export class DecisionCardService {
         }
       }
     } else debug.log('hitl.card-bridge', 'skipped', { reason: 'pending-unreadable' });
+    // CROWN-DECISION-CLI-OOB-CONFIRM — a CLI confirm card past its deadline is withdrawn (its card closes below · a late YES records nothing).
+    for (const [i, e] of all.entries()) {
+      if (e.status !== 'open' || !isCliConfirmCard(e) || !cliConfirmExpired(e, this.now())) continue;
+      try { all[i] = this.ledger.withdraw(e.id, '만료 — CLI 확인 시간이 지났다'); debug.log('decisions.cli-confirm', 'expired', { platform, id: e.id }); }
+      catch (error) { debug.log('decisions.cli-confirm', 'expire-failed', { platform, id: e.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' }); }
+    }
+    if (this.resumeCliConfirms(all)) all = this.ledger.list({ status: 'all' });
     const chats = await this.opts.transport.ownerChats().catch(() => [] as string[]);
+    if (await this.resendRequested(all, state, chats)) dirty = true;
     for (const e of all) {
       const card = state.cards[e.id];
       if (e.status === 'open' && (!card || (platform === 'webpush' && !card.refs.length && (card.attempts ?? 0) < WEBPUSH_MAX_SEND_ATTEMPTS))
@@ -613,6 +623,11 @@ export class DecisionCardService {
   private async record(entry: DecisionEntry, key: string, userId: string, note: string | undefined, confirmed: boolean, state: CardState): Promise<TapOutcome> {
     const platform = this.opts.transport.platform;
     const card = state.cards[entry.id];
+    // A CLI confirm card is signed only on Telegram (the owner's private chat · via cli+telegram) — never another platform.
+    if (isCliConfirmCard(entry) && platform !== 'telegram') {
+      debug.log('decisions.cli-confirm', 'tap-refused', { platform, id: entry.id, reason: 'telegram-only' }, { level: 'warn' });
+      return { kind: 'refused', reason: 'private-chat-only' };
+    }
     let decided: DecisionEntry;
     let answerDelivery: ReturnType<DecisionLedger['decideWithDelivery']>['delivery'] = null;
     // RELEASE-HUMAN-PROOF-TRUST-ROOT ③-3: owner ✓ (above) · open ✓ · irreversible two-step confirmed · critpath ref ⊕ approve.
@@ -627,6 +642,15 @@ export class DecisionCardService {
       }
     }
     const memo = card?.note && note !== card.note ? `${note ?? ''}${note ? ' · ' : ''}메모: ${card.note}` : note;
+    if (isCliConfirmCard(entry) && cliConfirmExpired(entry, this.now())) {
+      // A YES after the deadline never records (the tick withdraws the card; done here too so the owner sees it closed now).
+      debug.log('decisions.cli-confirm', 'tap-expired', { platform, id: entry.id }, { level: 'warn' });
+      let closedEntry = entry;
+      try { closedEntry = this.ledger.withdraw(entry.id, '만료 — CLI 확인 시간이 지났다'); } catch { /* the tick retries */ }
+      const view = this.viewOf(closedEntry, card);
+      if (card) { for (const r of card.refs) await this.opts.transport.edit(r, view).catch(() => undefined); card.closed = true; this.save(state); }
+      return { kind: 'closed', view, toast: '만료된 확인 카드입니다 — 터미널에서 다시 시작해 주세요' };
+    }
     try {
       // Same ledger method the CLI `decide` uses — one record path.
       const recorded = this.ledger.decideWithDelivery(entry.id, key, { kind: 'human', via: platform, platformUserId: userId }, memo, undefined, proof);
@@ -650,6 +674,9 @@ export class DecisionCardService {
         debug.log('decisions.telegram', 'crown-publish-failed', { id: decided.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
       }
     }
+    // CROWN-DECISION-CLI-OOB-CONFIRM — the owner's YES on a CLI confirm card records the listed decisions (via cli+telegram).
+    let cliApplied: CliConfirmApply | null = null;
+    if (isCliConfirmCard(decided)) cliApplied = this.applyCli(decided, userId);
     const view = this.viewOf(decided, card);
     if (card) {
       for (const r of card.refs) await this.opts.transport.edit(r, view).catch(() => undefined);
@@ -661,6 +688,10 @@ export class DecisionCardService {
     await this.opts.replyToRaiser?.(decided, platform).catch((error: unknown) => {
       debug.log('decisions.telegram', 'reply-failed', { platform, id: decided.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
     });
+    if (cliApplied) {
+      const ok = cliApplied.results.filter(r => r.ok).length;
+      return { kind: 'decided', view, toast: cliApplied.reason ? `기록하지 않았습니다 — ${cliApplied.reason}` : `CLI 결정 ${ok}/${cliApplied.results.length}건 기록했습니다` };
+    }
     return { kind: 'decided', view, toast: crownPublishFailed
       ? `결정은 기록됐지만 CEO 소화 게시 실패 — ${decided.id} 확인 필요`
       : answerDelivery && !answerDelivery.ok
@@ -761,6 +792,67 @@ export class DecisionCardService {
     return view;
   }
 
+  /** Apply a decided confirm card once and leave the completion marker (the waiting CLI reads it). NO = marker only. */
+  private applyCli(confirm: DecisionEntry, userId: string): CliConfirmApply {
+    const result: CliConfirmApply = confirm.choice === 'a' ? applyCliConfirm(this.ledger, confirm, userId) : { ok: false, reason: 'NO', results: [] };
+    // Detail lines FIRST, the completion marker LAST — a CLI that sees the marker has already seen every failure line.
+    try {
+      const root = dirname(dirname(this.ledger.path));
+      for (const r of result.results) if (!r.ok || r.warn) appendCardStatus(root, confirm.id, `✗ ${r.id} ${r.choice.toUpperCase()} · ${r.ok ? `기록됨 · ${r.warn}` : r.reason}`, this.now());
+      appendCardStatus(root, confirm.id, cliConfirmAppliedLine(result), this.now());
+    } catch (error) { debug.log('decisions.cli-confirm', 'marker-failed', { id: confirm.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' }); }
+    return result;
+  }
+  /** A confirm card decided (owner YES/NO on Telegram) but never marked applied — the bot stopped mid-apply: finish it now. */
+  private resumeCliConfirms(all: DecisionEntry[]): boolean {
+    if (this.opts.transport.platform !== 'telegram') return false;
+    const status = readCardStatus(dirname(dirname(this.ledger.path)));
+    let any = false;
+    for (const e of all) {
+      if (e.status !== 'decided' || !isCliConfirmCard(e) || e.decidedBy?.kind !== 'human' || e.decidedBy.via !== 'telegram' || !e.decidedBy.platformUserId) continue;
+      if ((status.get(e.id) ?? []).some(l => l.startsWith(CLI_CONFIRM_APPLIED_PREFIX))) continue;
+      debug.log('decisions.cli-confirm', 'resumed', { id: e.id });
+      this.applyCli(e, e.decidedBy.platformUserId);
+      any = true;
+    }
+    return any;
+  }
+
+  /** CROWN-DECISION-CLI-OOB-CONFIRM — `decisions resend <id…>` asks (a request file next to the card state) for open cards to be sent
+   *  again: a fresh nonce (the old buttons stop working), the new message added to the card's refs. Consumed once by this platform. */
+  private async resendRequested(all: DecisionEntry[], state: CardState, chats: string[]): Promise<boolean> {
+    const platform = this.opts.transport.platform;
+    const path = resendRequestPath(dirname(this.statePath), platform);
+    const ids = takeResendRequests(path);
+    if (!ids.length) return false;
+    let dirty = false;
+    for (const id of ids) {
+      const e = all.find(x => x.id === id);
+      if (!e || e.status !== 'open' || e.options.length < 2) { debug.log('decisions.telegram', 'resend-skipped', { platform, id, reason: e ? e.status : 'unknown' }); continue; }
+      const card: CardSlot = state.cards[id] ?? { refs: [] };
+      // Always a fresh nonce — also for a plain card (its old buttons carried none and must stop working too).
+      const fresh = this.newNonce();
+      const view = this.viewOf(e, { ...card, nonce: fresh, snoozeUntil: undefined });
+      const refs: CardRef[] = [];
+      for (const chat of chats) { const ref = await this.opts.transport.send(chat, view).catch(() => null); if (ref) refs.push(ref); }
+      if (!refs.length) {
+        // Not lost: back in the request for the next tick (observed each time).
+        requestResend(dirname(this.statePath), platform, [id]);
+        debug.log('decisions.telegram', 'resend-failed', { platform, id, requeued: true }, { level: 'warn' });
+        continue;
+      }
+      // Older messages of this card get the new buttons too (or lose them when the edit fails — their nonce is stale either way).
+      for (const ref of card.refs) await this.opts.transport.edit(ref, view).catch(() => undefined);
+      card.refs.push(...refs);
+      card.nonce = fresh; card.sentAt ??= this.now().toISOString();
+      delete card.snoozeUntil; delete card.closed;
+      card.lastPingAt = this.now().toISOString();
+      state.cards[id] = card; dirty = true;
+      debug.log('decisions.telegram', 'resent', { platform, id, messages: refs.map(r => r.message) });
+    }
+    return dirty;
+  }
+
   /** `/decisions` — open decisions as one list; each card is sent again so the buttons are at hand. */
   listOpen(chat: string): Promise<string> { return this.serial(() => this.listOpenNow(chat)); }
   private async listOpenNow(chat: string): Promise<string> {
@@ -812,4 +904,28 @@ export async function runGh(args: string[], stdin: string): Promise<number> {
   } catch { /* falls back to the machine login */ }
   const proc = Bun.spawn(['gh', ...args], { stdin: new Blob([stdin]), stdout: 'ignore', stderr: 'ignore', env });
   return proc.exited;
+}
+
+/** CROWN-DECISION-CLI-OOB-CONFIRM — the resend request file of one platform (next to its card state). */
+export function resendRequestPath(decisionsDir: string, platform: CardPlatform): string { return join(decisionsDir, `resend-${platform}.json`); }
+/** Add ids to the request (the running bot sends them on its next tick). Only ids — a request can send a card again, never decide. */
+export function requestResend(decisionsDir: string, platform: CardPlatform, ids: readonly string[]): string[] {
+  const path = resendRequestPath(decisionsDir, platform);
+  let prev: string[] = [];
+  try { const raw = JSON.parse(readFileSync(path, 'utf8')) as { ids?: unknown }; if (Array.isArray(raw.ids)) prev = raw.ids.filter((x): x is string => typeof x === 'string'); } catch { /* none yet */ }
+  const next = [...new Set([...prev, ...ids.filter(id => /^D-\d{8}-\d{2,}$/.test(id))])];
+  mkdirSync(decisionsDir, { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ ids: next }), { mode: 0o600 });
+  renameSync(tmp, path);
+  return next;
+}
+function takeResendRequests(path: string): string[] {
+  const claimed = `${path}.${process.pid}.claim`;
+  try { renameSync(path, claimed); } catch { return []; }
+  try {
+    const raw = JSON.parse(readFileSync(claimed, 'utf8')) as { ids?: unknown };
+    return Array.isArray(raw.ids) ? raw.ids.filter((x): x is string => typeof x === 'string' && /^D-\d{8}-\d{2,}$/.test(x)) : [];
+  } catch { return []; }
+  finally { try { unlinkSync(claimed); } catch { /* gone */ } }
 }

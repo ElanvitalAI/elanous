@@ -39,9 +39,10 @@ export function relayPinFacts(
   urlWhy = 'no relay serving on HQ (eln brain relay serve not running)',
   body = { kind: 'spot-capsule', onHq: false },
   hasToken?: () => boolean,
+  paceFactor?: (payer: string) => number | null,
 ): RelayPinFacts {
   if (!policy.enabled) return { url: null, backend: null, why: 'mix.yaml hq_relay is off or absent' };
-  const pick = relayBrainFor(policy, body.kind, body.onHq);
+  const pick = relayBrainFor(policy, body.kind, body.onHq, paceFactor);
   const backend = parseHqRelayRef(pick.model ?? undefined)?.backend ?? null;
   if (!backend) return { url: null, backend: null, why: pick.why };
   if (!url) return { url: null, backend, why: urlWhy };
@@ -71,5 +72,7 @@ export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: st
   try { text = readFileSync(relayUrlFile(), 'utf8'); } catch { text = null; }
   const r = readRelayUrl(text, pidAlive);
   const hasToken = body ? () => capsuleHasRelayToken(body.host, body.onHq) : undefined;
-  return relayPinFacts(r.url, liveRelayPolicy().policy, r.why, body, hasToken);
+  const { livePacing } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+  const factors = livePacing()?.factors;
+  return relayPinFacts(r.url, liveRelayPolicy().policy, r.why, body, hasToken, payer => factors?.[payer] ?? null);
 }

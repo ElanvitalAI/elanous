@@ -1,6 +1,8 @@
 'use client';
 
 import { OrganRunCard } from './OrganRunCard';
+import { chatCardKind, chatCardLabel, validateChatCard, type PrStatusData } from '../../../../../src/domains/chat-card';
+import { CanvasAgentWidget } from '@/components/workflows/CanvasAgentCatalog';
 import { useState, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { MARKDOWN_REMARK_PLUGINS } from '@/lib/markdown-render';
@@ -26,6 +28,7 @@ import { McpAppBlock } from './blocks/McpAppBlock';
 import { CreativeWidgetCard } from './blocks/CreativeWidgetCard';
 import { AppCardWidget } from './blocks/AppCardWidget';
 import { ScheduleCard } from './blocks/ScheduleCard';
+import { WeaveDraftCard } from './blocks/WeaveDraftCard';
 import { ImageGallery, type GalleryImage } from './blocks/ImageGallery';
 import { SheetWidget } from './blocks/SheetWidget';
 import { FoundValuesCard } from './blocks/FoundValues';
@@ -53,9 +56,32 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
     ? <a href={chatLinkHref(href, desktop, origin)} target="_blank" rel="noopener noreferrer">{children}</a>
     : <a href={href}>{children}</a>;
 }
+function ChatCardFence({ children }: { children?: ReactNode }) {
+  const raw = extractText(children);
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch {
+    return <><p data-elanous-chat-card-reason="invalid JSON">Invalid chat-card: invalid JSON</p><CollapsibleCodeBlock>{children}</CollapsibleCodeBlock></>;
+  }
+  if (value && typeof value === 'object' && 'kind' in value && typeof value.kind === 'string' && !chatCardKind(value.kind)) return <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>;
+  const result = validateChatCard(value);
+  if (!result.ok) {
+    return <><p data-elanous-chat-card-reason={result.errors.join(', ')}>Invalid chat-card: {result.errors.join(', ')}</p><CollapsibleCodeBlock>{children}</CollapsibleCodeBlock></>;
+  }
+  if (result.card.kind !== 'pr-status') return <CollapsibleCodeBlock>{children}</CollapsibleCodeBlock>;
+  // validateChatCard verifies the pr-status data shape before returning ok.
+  const data = result.card.data as unknown as PrStatusData;
+  return <article data-elanous-chat-card="pr-status" className="my-2 rounded-lg border p-3">
+    <div><a href={data.url} target="_blank" rel="noopener noreferrer" className="font-semibold">#{data.number} {data.title}</a> <span className="rounded-full border px-2 text-xs">{data.state}</span></div>
+    <div className="mt-2 flex flex-wrap gap-2">{data.stages.map(stage => <span key={stage.id} data-elanous-pr-stage={stage.id} className="rounded-full border px-2 text-xs">{stage.id}: {stage.state}{stage.detail ? ` — ${stage.detail}` : ''}</span>)}</div>
+    {data.links.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{data.links.map((link, i) => <a key={i} href={link.href} target="_blank" rel="noopener noreferrer">{chatCardLabel(link.label)}</a>)}</div>}
+    {data.note && <p>{data.note}</p>}
+  </article>;
+}
+
 /** DESKTOP-CHAT-RICH-WIDGETS — a ```csv / ```tsv block in an answer is a sheet, not code. */
 function RichPre({ children }: { children?: ReactNode }) {
   const language = extractLanguage(children);
+  if (language === 'chat-card') return <ChatCardFence>{children}</ChatCardFence>;
   if (language === 'decision') {
     const cards = parseDecisionBlock(extractText(children));
     if (cards.length === 1) return <InlineDecisionCard card={cards[0]!} />;
@@ -98,6 +124,26 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
   return <div data-elanous-table className="elanous-md-table"><table>{children}</table></div>;
 }
 const MARKDOWN_COMPONENTS = { pre: RichPre, a: MarkdownLink, img: MarkdownImage, p: RichParagraph, table: MarkdownTable };
+// User-supplied card fences are source, not trusted assistant card output.
+function UserPre({ children }: { children?: ReactNode }) {
+  return extractLanguage(children) === 'chat-card' ? <pre>{children}</pre> : <RichPre>{children}</RichPre>;
+}
+const USER_MARKDOWN_COMPONENTS = { ...MARKDOWN_COMPONENTS, pre: UserPre };
+function CanvasWidgetPre({ children }: { children?: ReactNode }) {
+  if (extractLanguage(children) === 'canvas-widget') {
+    try {
+      const value: unknown = JSON.parse(extractText(children));
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const widget = value as Record<string, unknown>;
+        if (widget.contract === 'widget@1' && typeof widget.agent === 'string' && widget.agent.trim()) {
+          return <CanvasAgentWidget agentId={widget.agent} />;
+        }
+      }
+    } catch { /* Invalid widgets remain ordinary code. */ }
+  }
+  return <RichPre>{children}</RichPre>;
+}
+const WIDGET_MARKDOWN_COMPONENTS = { ...MARKDOWN_COMPONENTS, pre: CanvasWidgetPre };
 
 interface Props {
   message: ChatMessageT;
@@ -113,11 +159,11 @@ function SourcesUsedLine({ usage }: { usage: SourceUsage }) {
 
 /** REL9p — cards only in daemon-side messages; a user's own text is shown exactly as typed. */
 function CardTextBody({ text, showCards }: { text: string; showCards: boolean }) {
-  if (!showCards) return <MarkdownBody text={text} />;
+  if (!showCards) return <MarkdownBody text={text} userMessage />;
   const extracted = extractElanousCards(text);
   return (
     <>
-      {extracted.text.trim() && <MarkdownBody text={extracted.text} />}
+      {extracted.text.trim() && <MarkdownBody text={extracted.text} canvasWidgets />}
       {extracted.cards.map((card, index) => <ElanousCard key={index} card={card} />)}
     </>
   );
@@ -129,12 +175,12 @@ function chatUrlTransform(url: string): string {
   return projectFileSrc(url) ? url : defaultUrlTransform(url);
 }
 
-function MarkdownBody({ text }: { text: string }) {
+function MarkdownBody({ text, canvasWidgets = false, userMessage = false }: { text: string; canvasWidgets?: boolean; userMessage?: boolean }) {
   return (
     <div className="prose prose-sm max-w-none break-words [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:rounded [&_code]:font-mono [&_code]:text-xs [&_p]:my-1 [&_table]:text-xs">
       <ReactMarkdown
         remarkPlugins={MARKDOWN_REMARK_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
+        components={userMessage ? USER_MARKDOWN_COMPONENTS : canvasWidgets ? WIDGET_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
         urlTransform={chatUrlTransform}
       >
         {text}
@@ -324,6 +370,8 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
         if (block.kind === 'found_values') return <FoundValuesCard key={`found-${block.toolId}`} found={block.found} />;
         if (block.kind === 'app_card') return <AppCardWidget key={`app-${block.app.id}`} app={block.app} />;
         if (block.kind === 'schedule') return <ScheduleCard key={`schedule-${block.proposal.id}`} initial={block.proposal} />;
+        if (block.kind === 'weave_draft') return <WeaveDraftCard key={`weave-${block.draft.draftId}`} initial={block.draft} />;
+        if (block.kind === 'weave_draft_error') return <p key={`weave-error-${idx}`} data-elanous-weave-draft-card role="alert" className="my-2 rounded-lg border border-destructive p-3 text-sm text-destructive">{block.reason}</p>;
         if (block.kind === 'schedule_error') return <p key={`schedule-error-${idx}`} data-elanous-schedule-card role="alert" className="my-2 rounded-lg border border-destructive p-3 text-sm text-destructive">Schedule not proposed: {block.reason}</p>;
         if (block.kind === 'sheet') {
           return <SheetWidget key={`sheet-${idx}`} text={block.text} source={block.source} name={block.name} />;
@@ -434,7 +482,7 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   // answer, never folded (it used to fall in neither list and vanish from the chat).
   const visible = blocks.filter((block) =>
     block.kind === 'html' || block.kind === 'pdf' || block.kind === 'organ_run' || block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
-    || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error',
+    || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error' || block.kind === 'weave_draft' || block.kind === 'weave_draft_error',
   );
   const hidden = blocks.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'

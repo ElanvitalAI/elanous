@@ -1,0 +1,24 @@
+# UX-MAIL-RECEIPT-NO-LOOP (TC-ELAN-ACTS-ON-MAIL · AUDIT 12-12 §4) — 24 h live: UX ⇄ MK traded 540 «기관 접수» receipts each (a receipt
+# came back as new mail → a new row → a new receipt). The scene: MK's receipt (posted as a request) and UX's own receipt are read
+# (ack ⊕ seen) with no row and no receipt back · a hand's question → one COS card, one receipt.
+schema: elan-sim-scene@1
+id: UX-MAIL-RECEIPT-NO-LOOP
+title: MK 접수 답·자기 접수 답 재접수 0 · 손 질문 → COS 카드 1
+agent: ux-super-agent
+assumptions: { seed: 1, clock: "2026-12-12T15:10:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - mail:
+      - { id: 11, from: MK, kind: request, body: "[MK 기관 접수] #10 → 처방 원장 행 mk:mail#10 · 기한 …" }
+      - { id: 12, from: UX, kind: reply, body: "[UX 기관 접수] #9 → 처방 원장 행 ux:mail#9" }
+      - { id: 13, from: HAND-08, kind: question, body: "DESKTOP-CHAT-CARD-RENDER 시안 둘 중 어느 쪽으로 갈까요?" }
+  - mail:
+      - { id: 14, from: MK, kind: reply, body: "[MK 기관 접수] #11 → …" }
+expect:
+  - { kind: acted, row: prescribe, to: MK, none: true }
+  - { kind: acted, row: prescribe, to: UX, none: true }
+  - { kind: mail, to: MK, none: true }
+  - { kind: mail, to: UX, none: true }
+  - { tick: 1, kind: card, to: COS, count: 1 }
+  - { tick: 1, kind: mail, to: HAND-08, count: 1 }
+  - { tick: 2, kind: acted, row: seen, to: MK, count: 1 }

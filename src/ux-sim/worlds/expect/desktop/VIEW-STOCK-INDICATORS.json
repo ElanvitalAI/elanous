@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VIEW-STOCK-INDICATORS": {
+      "expect": "green",
+      "greenSince": "2026-12-11 VIEW-STOCK-INDICATORS",
+      "reason": "Raw bars produce reference indicators, weekly aggregation and safe invalid-input results."
+    }
+  }
+}

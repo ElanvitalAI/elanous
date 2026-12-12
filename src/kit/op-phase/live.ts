@@ -18,8 +18,10 @@ import {
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
+import { HOUR_MS } from '../kpi/index.js';
 import type { VerdictRow } from './calibrate.js';
 import { baselineKpi, cardAnswered, diffSig, kpiIn, predictFloor, routeCalibration, unverifiedDelegations, verifyVerdict, type EscalationRow, type Kpi, type OpCardRow, type Route, type VerifyRow } from './delegate.js';
+import { revertEvidence } from './revert-evidence.js';
 
 const MIN = 60_000; // not-policy: one minute in ms (unit conversion)
 export const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -550,7 +552,7 @@ export function adoptDelegated(stateRoot: string, rec: CalibrationRow, route: Ro
     phase: active.phase, targets: active.targets, budgets: active.budgets, until: active.until, expiresAt: active.until, knobs: knobsAfter(rec, active), decision: 'approved', calibration: rec.id,
     delegated: true, of: rec.id, revert, priorKnobs: active.knobs, predict: { baseline, floor, verifyAt, bestLands: best?.lands.mean ?? null, bestGreens: best?.greens.mean ?? null } };
   appendRow(stateRoot, row);
-  const body = `ℹ [COS 보정 자동 적용 · 정보 · 회신 불필요] ${rec.id} → ${row.id}\n무엇: ${fmtDiff(rec)}\n왜: ${route.why} · ${rec.why.slice(0, 240)}\n시뮬 예측: ${predLine(rec)} · 실측 기준 착지 ${baseline.lands ?? '?'} 초록 ${baseline.greens ?? '?'} → 하한 착지 ${floor.lands ?? '-'} 초록 ${floor.greens ?? '-'}(${verifyAt.slice(11, 16)}Z 검증 · 밑돌면 자동 되돌림)\n되돌리기: ${revert}`;
+  const body = `ℹ [COS 보정 자동 적용 · 정보 · 회신 불필요] ${rec.id} → ${row.id}\n무엇: ${fmtDiff(rec)}\n왜: ${route.why} · ${rec.why.slice(0, 240)}\n시뮬 예측: ${predLine(rec)} · 실측 기준 착지 ${baseline.lands ?? '?'} 초록 ${baseline.greens ?? '?'} → 하한 착지 ${floor.lands ?? '-'} 초록 ${floor.greens ?? '-'}(${verifyAt.slice(11, 16)}Z 검증 · 하한 미달 시 교란 요인 확인 후 되돌림 또는 재측정)\n되돌리기: ${revert}`;
   opCard(stateRoot, { kind: 'info', of: rec.id, key: `op-phase-adopted:${rec.id}`, sig: diffSig(rec), body, refs: [`op-phase:${rec.id}`, `op-phase:${row.id}`] }, now, deps);
   return row;
 }
@@ -587,23 +589,40 @@ export function delegationStep(stateRoot: string, now: Date, deps: CosTickDeps =
         else lines.push(`위임 보류 ${newest.id} — ${route.kind}: ${route.why}`);
       } else lines.push(`위임 대기 ${newest.id} — ${new Date(adoptAt).toISOString().slice(11, 16)}Z(기각 창)`);
     }
-    // ③b verify: delegated adoptions past verifyAt → ok · revert (+ incident + OP decision card) · unknown
+    // ③b verify: delegated adoptions past verifyAt → ok · defer · revert (+ incident + OP decision card) · unknown
     for (const d of unverifiedDelegations(readRows(stateRoot))) {
       const p = d.predict;
-      if (!p || t < Date.parse(p.verifyAt)) continue;
+      if (!p) continue;
       const cur = liveActive(stateRoot, t, { write: false });
+      const deferred = cur.rows.filter(r => r.type === 'verify' && r.of === d.id && r.verdict === 'deferred').at(-1);
+      const remeasure = deferred?.type === 'verify' && deferred.verdict === 'deferred' ? deferred.remeasure : null;
+      const from = Date.parse(remeasure?.from ?? d.at);
+      if (t < Date.parse(remeasure?.verifyAt ?? p.verifyAt)) continue;
       const at = now.toISOString();
       const rec = readRows(stateRoot).find((r): r is CalibrationRow => r.type === 'calibration' && r.id === d.of);
       const sig = rec ? diffSig(rec) : '';
       if (cur.active.desiredId !== d.id) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'sup'), type: 'verify', at, by: policy.calibrator, why: `검증 전 다른 결정(${cur.active.desiredId ?? '기본 국면'})이 덮음`, of: d.id, calibration: d.of ?? '', sig, verdict: 'unknown', after: { lands: null, greens: null }, floor: p.floor }); continue; }
-      const after = kpiIn(verdicts, Date.parse(d.at), t + 1);
+      const to = t + 1;
+      // Throughput verdicts contain trailing-hour counts. A fresh verdict must
+      // also have a fresh lookback before it can justify automatic rollback.
+      const after = kpiIn(verdicts, remeasure ? from + HOUR_MS : from, to);
       const v = verifyVerdict(after, p.floor);
       if (v === null) {
-        if (t - Date.parse(d.at) >= policy.delegation.verifyWaitMaxMin * MIN) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'unk'), type: 'verify', at, by: policy.calibrator, why: `적용 뒤 실측 ${policy.delegation.verifyWaitMaxMin}분 없음 — 유지`, of: d.id, calibration: d.of ?? '', sig, verdict: 'unknown', after, floor: p.floor }); lines.push(`검증 모름 ${d.id}`); }
-        else lines.push(`검증 대기 ${d.id} — 적용 뒤 실측 없음`);
+        const measurementStart = remeasure ? from + HOUR_MS : from;
+        if (to - measurementStart >= policy.delegation.verifyWaitMaxMin * MIN) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'unk'), type: 'verify', at, by: policy.calibrator, why: `측정 창 실측 ${policy.delegation.verifyWaitMaxMin}분 없음 — 유지`, of: d.id, calibration: d.of ?? '', sig, verdict: 'unknown', after, floor: p.floor }); lines.push(`검증 모름 ${d.id}`); }
+        else lines.push(`검증 대기 ${d.id} — 측정 창 실측 없음`);
         continue;
       }
       if (!v.worse) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'ok'), type: 'verify', at, by: policy.calibrator, why: v.why, of: d.id, calibration: d.of ?? '', sig, verdict: 'ok', after, floor: p.floor }); lines.push(`검증 통과 ${d.id} — ${v.why}`); continue; }
+      const confounders = revertEvidence(stateRoot, verdicts, policy, from, to);
+      if (confounders.length) {
+        const next = { from: new Date(to).toISOString(), verifyAt: new Date(to + Math.max(HOUR_MS, policy.delegation.verifyAfterMin * MIN)).toISOString() };
+        appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'defer'), type: 'verify', at, by: policy.calibrator, why: v.why,
+          of: d.id, calibration: d.of ?? '', sig, verdict: 'deferred', after, floor: p.floor,
+          window: { from: new Date(from).toISOString(), to: next.from }, remeasure: next, confounders });
+        lines.push(`되돌림 보류 ${d.id} — ${confounders.join(' · ')} · 재측정 ${next.from} → ${next.verifyAt}`);
+        continue;
+      }
       const r = revertDelegated(stateRoot, d, policy.calibrator, `KPI 하한 밑 — ${v.why}`, after, now);
       lines.push(`자동 되돌림 ${d.id} → ${r.id} — ${v.why}`);
       lines.push(raiseCard(stateRoot, `op-phase-revert:${d.of}`, policy.decider, policy.calibrator, `[COS 자동 되돌림] 보정 ${d.of} 적용(${d.id}) 뒤 ${v.why} → 직전 손잡이로 되돌림(${r.id})`, now));

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-DATA-EL-IDS": {
+      "expect": "green",
+      "greenSince": "2026-12-12 DESKTOP-DATA-EL-IDS-1",
+      "reason": "lintDataElBoard reports exactly the seeded missing and duplicate data-el paths on 8 desktop boards per seed (expected paths derived from construction), passes 4 clean boards, and counts a blank desktop region id as missing."
+    },
+    "supervisors/DESKTOP-DATA-EL-IDS-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-12 DESKTOP-DATA-EL-IDS-2",
+      "reason": "Outside the desktop rule (web/mobile regions without ids, text captions, empty board) the lint reports nothing — same result as main."
+    },
+    "supervisors/DESKTOP-DATA-EL-IDS-UNIVERSE": {
+      "expect": "green",
+      "greenSince": "2026-12-12 DESKTOP-DATA-EL-IDS-3",
+      "reason": "A synthetic design.board.flow.requested event into handleDesignBoardEvent refuses a seeded desktop board with missing/duplicate ids naming every lint path and writes nothing; the named board saves and reloads with its ids."
+    }
+  }
+}

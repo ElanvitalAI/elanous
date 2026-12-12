@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLASS-RELAY-PEER-LIMIT-FAILED-ONLY
+    module: src/ux-sim/sim-world/ops/class-relay-peer-limit-failed-only.ts

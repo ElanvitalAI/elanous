@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/ELAN-ORGAN-RETRY-NOT-SILENCE": {
+      "expect": "green",
+      "reason": "The real organ tick explains retry waiting with its retry time instead of counting silence.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLAUDE-ACP-AUTH-REQUIRED": {
+      "expect": "green",
+      "reason": "Three consecutive placed HQ Claude ACP reviews complete using the native login with zero authentication errors.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SPACE-AS-CANVAS-SCOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "The publish entry point rejects a graph that loosens both stored policy locks."
+    }
+  }
+}

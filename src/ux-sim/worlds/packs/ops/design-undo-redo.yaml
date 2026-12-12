@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DESIGN-UNDO-REDO
+    module: src/ux-sim/sim-world/ops/design-undo-redo.ts

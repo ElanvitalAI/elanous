@@ -1,0 +1,14 @@
+# LLM accounts — concurrency each payer serves at once (provider rate limits, not a session quota). The live pace factor of the
+# payer (graphs/policies/llm/mix.yaml adjust: at_cap 0 · hot 0.5 · warm 0.75 · even 1 · cold 1.5) multiplies it. A payer not
+# listed has no concurrency fact → only its pace factor binds (factor 0 = no new task on it; other payers continue).
+accounts:
+  concurrency:
+    openai-codex: 24
+    claude: 16
+    grok: 12
+    openrouter: 48
+    zai: 16
+    # AGY-CONCURRENCY-MEASURED (대표 12-10 08:4x «agy 는 필요시 울트라 구독을 더 구매할 예정 · 잘 써주세요»): 12-10 08:33 KST XS5 실측 =
+    # agy acp 세션 52 동시(minim5 27 · aws2 18 · msb1 7 · spot 1 · 캡슐 ~17) · 429/RESOURCE_EXHAUSTED 0 → 8 은 실측보다 낮은 추정값이었다.
+    # 48 = 실측 52 아래 · 거절이 나면 mix pace factor(at_cap 0 · hot 0.5)가 곱해져 절반으로 내려간다.
+    agy: 48

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-ONBOARD-SPOT-HOSTS": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The CLI publishes a managed spot only after its task succeeds and retains the regular path for an unmanaged host."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-MODEL-CORE-5": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Real design events persist linked boards across device switches and reject invalid mutations without changing board state."
+    }
+  }
+}

@@ -1469,6 +1469,19 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       });
     })());
 
+  // MAIL-READER-REGISTRY-ONE — the owner's held-ledger rows: machine mail to an address no body reads (graphs/policies/mail-readers.yaml).
+  msg.command('held').description('Show machine mail held for its owner (an address no body reads · the owner digest folds it)')
+    .option('--owner <seat>').option('--limit <n>', 'rows', '50').option('--json')
+    .action((opts: CommonOptions & { owner?: string; limit?: string }) => run(() => {
+      const owner = opts.owner === undefined ? undefined : messageRecipient(opts.owner, '--owner');
+      const limit = integer(opts.limit, '--limit', 50, 1, 1000);
+      const rows = withStore(store => store.listReaderHeld({ ...(owner ? { owner } : {}), limit }));
+      emit(rows, opts.json, () => {
+        if (!rows.length) out.log('No held mail.');
+        for (const r of rows) out.log(`#${r.id} ${r.createdAt.slice(0, 16)} ${r.from} → ${r.to} (owner ${r.owner}${r.door ? ` · ${r.door}` : ''}${r.digestId ? ` · digest #${r.digestId}` : ''}) ${r.body.replace(/\s+/gu, ' ').slice(0, 160)}`);
+      });
+    })());
+
   // MSG-LEDGER-RETENTION-INDEX ①③ — 7일 지난 배달·ack 끝난 직통 행을 보관 원장으로(원장 보존·커서 정리).
   msg.command('archive', { hidden: true }).description('Move delivered-and-acked direct rows older than --days into the archive ledger')
     .option('--archive <path>', 'archive ledger path (default: messages-archive.db beside the ledger)')

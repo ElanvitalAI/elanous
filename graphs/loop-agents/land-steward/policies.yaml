@@ -48,8 +48,9 @@ incident:
   clock_min: 120
   per_tick_max: 8
   kpi_window_h: 24
-  # OP-ELAN T3 (12-09 09:2x · ELAN-DETOUR-BY-ROLE minimum): the last step is the Director channel (Claude OP), not the retiring eln OP tab.
-  eln_op: CLAUDE-OP
+  # OP-ELAN T3 (12-09 09:2x) named the Director channel (CLAUDE-OP) here — MAIL-READER-REGISTRY-ONE (CEO 12-12 15:4x): no body reads the
+  # CLAUDE-OP box (2,449 unread · liaison answerable false), so the rung is OP (수신 = COS 한 문 · the Director reads OP's door).
+  eln_op: OP   # MAIL-READER-REGISTRY-ONE: was CLAUDE-OP (no reader · 106 unread/day) — the incident kit resolves any reader-less eln_op through the registry too
   coordinator_default: TC
   # AUTHOR-RESOLVE (12-01): the refusal owner chain = PR body «작성:» → branch_owners → the PR's cell writer → its owner → this seat.
   # Was coordinator_default (TC): 150 of 222 cases on 11-30/12-01 fell there — every hand branch matched no rule.

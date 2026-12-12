@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { scanHardcodeCandidates } from '../../scripts/ci-isolation-hardcode-gate.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,6 +16,52 @@ const mk = (n: number, o: Partial<PrInfo> = {}): PrInfo => ({ number: n, head: h
 const rc = (pr: number, head: string): Receipt => ({ dir: `/r/${pr}-${head.slice(0, 12)}-minim5`, head, host: 'minim5', focused: [`src/f${pr}.test.ts`], rawDir: '', focusedExit: 0 });
 
 describe('TA-LAND-LAND-ISOLATION-GATE upstream fixes', () => {
+  test('block comment examples do not block land while real code still does', () => {
+    const source = [
+      '/*',
+      "join(homedir(), '.elanous');",
+      '*/',
+      "const real = join(homedir(), '.elanous');",
+    ].join('\n');
+    expect(scanHardcodeCandidates(source)).toEqual([
+      { lineNumber: 4, line: "const real = join(homedir(), '.elanous');" },
+    ]);
+  });
+  test('code after a block comment closing marker is checked', () => {
+    expect(scanHardcodeCandidates("/* example\n*/ const real = join(homedir(), '.elanous');")).toEqual([
+      { lineNumber: 2, line: "*/ const real = join(homedir(), '.elanous');" },
+    ]);
+  });
+
+  test('a multiline block comment beginning after code is ignored', () => {
+    expect(scanHardcodeCandidates("const x = 1; /*\njoin(homedir(), '.elanous');\n*/")).toEqual([]);
+  });
+
+  test('a block-comment marker in a template does not hide later code', () => {
+    const source = [
+      'const text = `',
+      '/*',
+      '`;',
+      "const real = join(homedir(), '.elanous');",
+    ].join('\n');
+    expect(scanHardcodeCandidates(source)).toEqual([
+      { lineNumber: 4, line: "const real = join(homedir(), '.elanous');" },
+    ]);
+  });
+
+  test('comments do not create aliases and code following a block still counts', () => {
+    const source = [
+      '/*',
+      'const home = homedir();',
+      '*/',
+      "const safe = join(home, '.elanous');",
+      "const real = join(homedir(), '.elanous');",
+    ].join('\n');
+    expect(scanHardcodeCandidates(source)).toEqual([
+      { lineNumber: 5, line: "const real = join(homedir(), '.elanous');" },
+    ]);
+  });
+
   test('always-ratchets shifts ci-isolation-hardcode-gate.test.ts left into pregate --light rules-and-ratchets', () => {
     const tests = resolveAlwaysRatchetTests(REPO);
     expect(tests).toContain('scripts/ci-isolation-hardcode-gate.test.ts');

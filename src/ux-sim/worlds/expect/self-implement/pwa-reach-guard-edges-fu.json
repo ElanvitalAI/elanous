@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/PWA-REACH-GUARD-EDGES-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "C1: side-effect and transitive device edges; E1: unreachable device excluded; U1: isolated synthetic filesystem."
+    }
+  },
+  "observedOffenders": [
+    "src/device.ts → ./bad-device.js",
+    "src/side.ts → ./bad-side.js"
+  ]
+}

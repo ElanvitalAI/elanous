@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RE-RESOLVE-MEMORY": {
+      "expect": "green",
+      "greenSince": "2026-12-11 RE-RESOLVE-MEMORY",
+      "reason": "Re-resolution memories are proposed on matching paths by the real authoring and sizing functions"
+    }
+  }
+}

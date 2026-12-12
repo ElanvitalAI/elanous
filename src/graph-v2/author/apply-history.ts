@@ -7,7 +7,7 @@
 // The version hash is the lowered template's `graphVersionHash` (lowerGraphV2 → ledgerExtensions.graphHash) — layout
 // coordinates live in the side layout file (§5 ②) and never reach it, so a coordinates-only edit makes no new version.
 // The history ledger carries no execution meaning; runs keep reading the snapshot they pinned (E1 · §8 «판 고정»).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
@@ -21,6 +21,7 @@ import {
 } from '../../graph-runner/graph-publish.js';
 import { lowerGraphV2 } from '../lower.js';
 import { validateGraphV2AgainstSchema } from '../schema.js';
+import { readSpacePolicyLock, spaceLockIssuesForSource, spacePolicyLockPath } from '../space-scope-lock.js';
 
 // ─── v2 diff ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -360,6 +361,16 @@ export type CanvasApplyResult =
   | { readonly ok: false; readonly error: 'checks_failed'; readonly issues: readonly ApplyIssue[] }
   | { readonly ok: false; readonly error: 'stale_base' | 'graph_id_mismatch' | 'store_failed' | 'policy_invalid'; readonly detail: string };
 
+/** SPACE-AS-CANVAS-SCOPE: the space lock beside the publication store is part of every apply — a member edit that
+ *  loosens a locked HITL or allow list is refused here (and again by publish). No lock = no issue. */
+function spaceLockIssues(nextYaml: string, graphId: string, opts: ApplyHistoryOptions, policy: GraphPublishPolicy): ApplyIssue[] {
+  let lock;
+  try { lock = readSpacePolicyLock(spacePolicyLockPath(join(opts.root ?? effectiveInstanceRoot(), policy.ledgerSubdir))); }
+  catch (error) { return [{ check: 'space-lock', path: '<space>', message: error instanceof Error ? error.message : String(error) }]; }
+  if (!lock) return [];
+  return spaceLockIssuesForSource(nextYaml, graphId, lock).map((e) => ({ check: 'space-lock', path: e.path, message: e.message }));
+}
+
 /**
  * Apply one canvas edit: diff → checks → new version (snapshot ⊕ active pointer) → one ledger row.
  * A run in flight is untouched — it holds the snapshot it pinned (`pinActiveGraph`).
@@ -377,7 +388,7 @@ export function applyCanvasEdit(edit: CanvasEdit, opts: ApplyHistoryOptions & { 
   catch (error) { return { ok: false, error: 'checks_failed', issues: [{ check: 'yaml', path: '<root>', message: error instanceof Error ? error.message : String(error) }] }; }
   const diff = diffGraphV2(baseDoc, nextDoc);
   const ctx: ApplyCheckContext = { graphId, baseYaml: edit.baseYaml, nextYaml: edit.nextYaml, diff };
-  const issues = (opts.checks ?? DEFAULT_APPLY_CHECKS).flatMap((check) => check.run(ctx));
+  const issues = [...(opts.checks ?? DEFAULT_APPLY_CHECKS).flatMap((check) => check.run(ctx)), ...spaceLockIssues(edit.nextYaml, graphId, opts, policy)];
   if (issues.length > 0) return { ok: false, error: 'checks_failed', issues };
 
   const base = graphV2VersionHash(edit.baseYaml, graphId);
@@ -391,24 +402,51 @@ export function applyCanvasEdit(edit: CanvasEdit, opts: ApplyHistoryOptions & { 
     const active = getActiveGraphVersion(graphId, opts.root, policy);
     // Stale first: a no-op edit on an old base is still an old base.
     if (active && active.activeVersion !== base.hash) {
-      return { ok: false, error: 'stale_base', detail: `active ${active.activeVersion} ≠ base ${base.hash} — reload the canvas` };
+      // A version published by name (`eln graph publish --version 1.0.0`) is compared by its meaning, not its label.
+      const activeText = readSnapshot(graphId, active.activeVersion, opts, policy);
+      const activeHash = activeText === null ? null : graphV2VersionHash(activeText, graphId);
+      if (!activeHash?.ok || activeHash.hash !== base.hash) {
+        return { ok: false, error: 'stale_base', detail: `active ${active.activeVersion} ≠ base ${base.hash} — reload the canvas` };
+      }
     }
     if (next.hash === base.hash) return { ok: true, changed: false, hash: base.hash, reason: 'same-version' };
     // Preflight: the history must be writable before any version moves.
     try { appendFileSync(historyPath(opts, policy), '', 'utf8'); }
     catch (error) { return { ok: false, error: 'store_failed', detail: `history not writable: ${error instanceof Error ? error.message : String(error)}` }; }
-    // First apply of a graph not yet published: store the base so its row can be rolled back to.
-    if (!active) {
+    // First apply of a graph not yet published (or published under a name): store the base under its hash so the row
+    // can be rolled back to it — unless the base itself breaks the space lock (an edit that repairs it must still apply;
+    // going back into a violation is refused, so that base is never stored and its row says so).
+    const baseUnstored = !active || !active.versions[base.hash];
+    const baseBreaksLock = baseUnstored && spaceLockIssues(edit.baseYaml, graphId, opts, policy).length > 0;
+    if (baseUnstored && !baseBreaksLock) {
       const seeded = activate(graphId, base.hash, edit.baseYaml, edit.by, `base of canvas edit: ${edit.why}`, opts, policy);
       if (!seeded.ok) return { ok: false, error: 'store_failed', detail: `${seeded.error}: ${seeded.detail}` };
+    }
+    const rowInput = {
+      action: 'apply' as const, graphId, fromHash: base.hash, toHash: next.hash, by: edit.by, what: summarizeV2Diff(diff), diff, why: edit.why,
+      rollback: { toHash: base.hash, command: baseBreaksLock ? `none — base ${base.hash} breaks the space lock and was not stored` : rollbackCommand(graphId, base.hash) },
+      at: (opts.now ?? (() => new Date().toISOString()))(),
+    };
+    if (baseBreaksLock) {
+      // No stored base to fall back to: write the row first, then activate; a failed activation takes the row back.
+      const path = historyPath(opts, policy);
+      const sizeBefore = existsSync(path) ? statSync(path).size : 0;
+      let row: CanvasApplyRow;
+      try { row = appendRow(opts, policy, rowInput); }
+      catch (error) { return { ok: false, error: 'store_failed', detail: `history write failed (nothing activated): ${error instanceof Error ? error.message : String(error)}` }; }
+      let stored: ReturnType<typeof activate>;
+      try { stored = activate(graphId, next.hash, edit.nextYaml, edit.by, edit.why, opts, policy); }
+      catch (error) { stored = { ok: false, error: 'store_failed', detail: error instanceof Error ? error.message : String(error) }; }
+      if (!stored.ok) {
+        truncateSync(path, sizeBefore);
+        return { ok: false, error: 'store_failed', detail: `${stored.error}: ${stored.detail} (history row taken back)` };
+      }
+      return { ok: true, changed: true, hash: next.hash, row };
     }
     const stored = activate(graphId, next.hash, edit.nextYaml, edit.by, edit.why, opts, policy);
     if (!stored.ok) return { ok: false, error: 'store_failed', detail: `${stored.error}: ${stored.detail}` };
     try {
-      const row = appendRow(opts, policy, {
-        action: 'apply', graphId, fromHash: base.hash, toHash: next.hash, by: edit.by, what: summarizeV2Diff(diff), diff, why: edit.why,
-        rollback: { toHash: base.hash, command: rollbackCommand(graphId, base.hash) }, at: (opts.now ?? (() => new Date().toISOString()))(),
-      });
+      const row = appendRow(opts, policy, rowInput);
       return { ok: true, changed: true, hash: next.hash, row };
     } catch (error) {
       // No row → no version change: put the active pointer back on the base, and say if even that failed.

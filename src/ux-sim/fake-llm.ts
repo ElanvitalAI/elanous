@@ -60,8 +60,8 @@ export function testFakeLlmFencesInjectedProvider(env: NodeJS.ProcessEnv = proce
     || env.ELANOUS_SIM_UNIVERSE === '1';
 }
 
-/** Test and simulated code default to the fake provider. A live `--test` CLI
- *  run is pinned to real by the global flag adapter unless explicitly faked. */
+/** Test and simulated code default to the fake provider. The CLI adapter pins
+ *  isolated launches to fake. */
 export function testFakeLlmDefaultSelected(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.ELANOUS_LLM_MODE === 'real') return false;
   if (env.ELANOUS_LLM_MODE === 'fake') return true;

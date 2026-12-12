@@ -1,0 +1,31 @@
+# TC-MAIL-TO-GOAL (TC-ELAN-ACTS-ON-MAIL · OP 12-12 15:1x) — live: TC 10-min ticks ran, «행동 0», 58 unanswered, wake-seen 22 failed ·
+# 401 rows a day from TC's own receipts · TC ⇄ GATE-DESK «기관 접수» ⇄ «PR 번호와 head SHA 필요» without end · rows climbed to DIRECTOR.
+# The scene: a request → one fleet goal (cell door) · the OP bulletin (the wake) → one ack ⊕ seen · TC's own receipt → no row ·
+# GATE-DESK answering every receipt with a new request → 2 receipts, then silence.
+schema: elan-sim-scene@1
+id: TC-MAIL-TO-GOAL
+title: TC 앞 요청 → 함대 골 1 · 공보(wake) 받음 확인 1 · 자기 우편 처방 0 · GATE-DESK 핑퐁 2왕복 뒤 멈춤
+agent: tc-super-agent
+assumptions: { seed: 1, clock: "2026-12-12T15:10:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - mail:
+      - { id: 1, from: OP, kind: bulletin, body: "[연방 공보] KPI 착지 10/50h · 초록 2/10h" }
+      - { id: 2, from: BRD, kind: request, body: "ready→claim 경로의 기술적 차단 요인을 확인해 칸으로 고쳐 주세요" }
+      - { id: 3, from: TC, kind: reply, body: "[TC 기관 접수] #0 → 처방 원장 행 tc:mail#0" }
+  - mail:
+      - { id: 4, from: GATE-DESK, kind: request, body: "pregate 접수에는 PR 번호와 전체 head SHA가 필요합니다." }
+  - mail:
+      - { id: 5, from: GATE-DESK, kind: request, body: "게이트 요청 유형을 확인할 수 없습니다. PR 번호와 head SHA를 넣어 주세요." }
+  - mail:
+      - { id: 6, from: GATE-DESK, kind: request, body: "게이트 요청 유형을 확인할 수 없습니다. PR 번호와 head SHA를 넣어 주세요." }
+  - mail:
+      - { id: 7, from: GATE-DESK, kind: reply, body: "pregate 접수에는 PR 번호와 전체 head SHA가 필요합니다." }
+expect:
+  - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 1 }
+  - { tick: 1, kind: acted, row: seen, to: OP, count: 1 }
+  - { tick: 1, kind: mail, to: BRD, count: 1 }
+  - { kind: acted, row: prescribe, to: TC, none: true }
+  - { kind: mail, to: TC, none: true }
+  - { kind: mail, to: GATE-DESK, count: 2 }
+  - { tick: 5, kind: acted, row: prescribe, to: GATE-DESK, none: true }

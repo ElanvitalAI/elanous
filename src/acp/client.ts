@@ -394,6 +394,8 @@ export interface AcpAgentOpts {
   backendId: string;
   /** Review-owned ACP executable override; never changes the shared backend registry. */
   backendSpec?: AcpBackendSpec;
+  /** Resolve Claude review executables afresh for each review. */
+  claudeReviewLaunch?: boolean;
   /** Working directory the agent runs in (cwd argument to spawn).
    *  Affects file-tool resolution. Default: getSessionCwd() so a
    *  Ctrl+W / /wd in the dashboard retargets new ACP agents. */
@@ -478,6 +480,7 @@ export class AcpAgent {
   private readonly spawnChild: typeof spawn;
   private readonly hasCustomSpawnChild: boolean;
   private readonly billingEnvScrub: AcpBillingEnvScrubObservation;
+  private readonly claudeReviewLaunch: boolean;
   private readonly log: (msg: string) => void;
   private readonly onCapabilities: ((capabilities: ElanousCapabilities) => void) | undefined;
   private proc: ChildProcessByStdio<Writable, Readable, Readable> | null = null;
@@ -506,6 +509,7 @@ export class AcpAgent {
 
   constructor(opts: AcpAgentOpts) {
     this.spec = opts.backendSpec ?? getAcpBackend(opts.backendId);
+    this.claudeReviewLaunch = opts.claudeReviewLaunch === true && this.spec.id === 'claude';
     // WD7 — default to the session working directory; ACP agents
     // inherit the "active project" concept.
     this.cwd = opts.cwd ?? getSessionCwd();
@@ -599,6 +603,17 @@ export class AcpAgent {
       if (remaining.length > 0 && process.env.NODE_ENV !== 'test' && !process.env.ELANOUS_TEST_HOME) {
         throw new Error('ACP Claude refused: billing authentication environment remains after scrub');
       }
+    }
+
+    if (this.claudeReviewLaunch) {
+      const { vendorBinary } = require('../onboarding/subscription-sign-in.js') as typeof import('../onboarding/subscription-sign-in.js');
+      const userHome = this.env.HOME ?? osHomedir();
+      const cli = vendorBinary('claude', {
+        ...this.env,
+        PATH: [join(userHome, '.local', 'bin'), this.env.PATH].filter(Boolean).join(delimiter),
+      });
+      if (!cli) throw new Error('reviewer-bin-missing: Claude CLI not found');
+      this.env.CLAUDE_CODE_EXECUTABLE = cli;
     }
 
     const launch = hostRuntimeLaunch(this.spec, resolvedBin.path);
@@ -1290,7 +1305,13 @@ export class AcpAgent {
   }
 
   private resolveBinPath(): AcpBinResolution {
-    return resolveAcpBinPath(this.spec, { cwd: this.cwd, env: this.env });
+    const opts = { cwd: this.cwd, env: this.env };
+    if (!this.claudeReviewLaunch) return resolveAcpBinPath(this.spec, opts);
+    // A review uses the adapter shipped with this eln, even if a legacy override is still on disk.
+    const discovered = resolveAcpBinPath(this.spec, { ...opts, configuredPath: null, homedir: this.env.HOME });
+    if (discovered.status === 'installed-node-modules') return discovered;
+    const bin = resolveAcpBinPath(this.spec, opts);
+    return bin.status === 'configured-missing' ? discovered : bin;
   }
 }
 

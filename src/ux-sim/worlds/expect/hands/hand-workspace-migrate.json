@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-WORKSPACE-MIGRATE": {
+      "expect": "green",
+      "greenSince": "2026-12-07 HAND-WORKSPACE-MIGRATE",
+      "reason": "Active legacy entries defer, drained entries retain their contents, and both hosts finish with zero outside-root entries, unregistered seats, and legacy path exceptions."
+    }
+  }
+}

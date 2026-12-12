@@ -1,0 +1,30 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIL-READER-REGISTRY-ONE
+    module: src/ux-sim/sim-world/supervisors/MAIL-READER-REGISTRY-ONE.ts
+# 합성 원장 24h — 블랙홀 13곳 앞 실측 분포(seat-state/OP/msg-topology-1212/ANALYSIS.md · 12-11 15:45 ~ 12-12 15:50 KST · 1,019통).
+# sender/door = 그 주소 앞 상위 생산자(data/tables.md). 기대: 그 주소 앞 우편 행 0 · 보관 행 = 기계 우편 수(유실 0) · 주인 다이제스트 ≤ (주인·주소)×창 수.
+fixture:
+  start: "2026-12-11T06:45:00Z"
+  hours: 24
+  blackholes:
+    - { to: LAND-GRAPH,         n: 304, from: TC,           door: "graph:tc-super-agent", kind: reply }
+    - { to: CEO,                n: 145, from: ORCHESTRATOR, door: null,                   kind: steward-exception }
+    - { to: CLAUDE-OP,          n: 131, from: LAND-GRAPH,   door: "graph:land-graph",     kind: request }
+    - { to: ORCHESTRATOR,       n: 119, from: TC,           door: "graph:tc-super-agent", kind: reply }
+    - { to: GRAPH-TRIGGER,      n: 103, from: TC,           door: "graph:tc-super-agent", kind: reply }
+    - { to: TC-ADV,             n: 42,  from: GUARDIAN,     door: "graph:guardian",       kind: request }
+    - { to: JUD,                n: 34,  from: JUDGE-BUTLER, door: "graph:judge-butler",   kind: request }
+    - { to: WORK-STIMULUS-PULL, n: 30,  from: DSP,          door: "graph:dsp-agent",      kind: reply }
+    - { to: HOMEOSTASIS,        n: 29,  from: FED-AUDITOR,  door: "graph:fed-auditor-agent", kind: reply }
+    - { to: RLA,                n: 26,  from: TC,           door: "graph:tc-super-agent", kind: reply }
+    - { to: BOTTLENECK-DOCTOR,  n: 26,  from: TRAIN-MANAGER, door: "graph:train-manager-agent", kind: reply }
+    - { to: TRIGGER-ABSENT,     n: 15,  from: GUARDIAN,     door: "graph:guardian",       kind: reply }
+    - { to: OPC,                n: 15,  from: COS,          door: "graph:steward-mail",   kind: alert }
+  # 진짜 신호 — 접히지 않고 주인에게 우편으로(유실 0)
+  signals:
+    - { from: HAND-04, to: LAND-GRAPH, kind: reply, body: "fixed the pregate red · re-run please", owner: TRAIN-MANAGER }
+    - { from: GUARDIAN, to: CEO, kind: alert, priority: 1, door: "graph:guardian", body: "🚨 spend over the monthly cap", owner: COS }
+    - { from: HAND-06, to: CLAUDE-OP, kind: question, body: "which cell next?", owner: OP }
+  liveTab: OPC

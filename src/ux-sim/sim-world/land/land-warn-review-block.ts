@@ -35,6 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       pregateSecurity: { status: 'REVIEW_REQUIRED', scanned: false, candidates: 0 },
       reviews: readReviews(pr.number), waivers: [],
       carries: () => ({ same: false, unmeasured: false, reason: 'different synthetic head' }),
+      now: now.getTime(), // the scene's own day (12-08) · inside the 11-03 absence delegation
     });
     const deps: LandDeps = {
       stateRoot: root, mode: 'shadow', slots: prs.length, now: () => now,

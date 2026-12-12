@@ -1,5 +1,5 @@
 // Immune kit contract (ELAN-HEMATO-IMMUNE §4 · T0). Pure types — no I/O.
-export type ImmuneZone = 'queue' | 'host' | 'ledger' | 'pr' | 'loop' | 'hand' | 'spot' | 'receipt';
+export type ImmuneZone = 'queue' | 'host' | 'ledger' | 'pr' | 'loop' | 'hand' | 'spot' | 'receipt' | 'desktop';
 export interface AntigenSignature { zone: ImmuneZone; antigen: string; cause: string; target: string; }
 export const signatureKey = (s: AntigenSignature): string => `${s.zone}:${s.antigen}:${s.cause}`;
 export interface Evidence { observedAt: string; door: string; line: string; }

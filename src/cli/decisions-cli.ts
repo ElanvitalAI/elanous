@@ -306,9 +306,94 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
     }));
   root.command('show <id>').description('SCQA · 선택지 · 권고 · 이력 · 판').option('--json')
     .action((id: string, o: { json?: boolean }) => fail(() => { const entry = new DecisionLedger(config).show(id); return emit(entry, o.json, formatDecisionDetail(entry)); }));
-  root.command('decide <id> <option>').description('AUTO 위임 결정 기록 · 사람 결정은 대역 밖 신원 확인 필요')
+  /** CROWN-DECISION-CLI-OOB-CONFIRM — CLI start ⊕ out-of-band confirmation. The CLI never records a human decision by itself:
+   *  it raises one confirm card (Telegram · owner's private chat · one-time nonce · expiry) and waits, re-reading the ledger. */
+  const humanDecide = async (id: string, choice: string, o: { agent?: string; json?: boolean; hqOverride?: boolean; also: string[]; batch?: string; touchId?: boolean; wait?: boolean; note?: string }): Promise<void> => {
+    const cc = await import('../decisions/cli-oob-confirm.js');
+    const policy = cc.loadCliConfirmPolicy();
+    const items: import('../decisions/cli-oob-confirm.js').CliConfirmItem[] = [
+      ...cc.parseCliConfirmItems(`${id}=${choice}`),
+      ...o.also.flatMap(raw => cc.parseCliConfirmItems(raw)),
+      ...(o.batch ? cc.parseCliConfirmItems(readFileSync(o.batch, 'utf8')) : []),
+    ];
+    const ledger = new DecisionLedger(config);
+    const entries = cc.checkCliConfirmItems(items, (x) => ledger.show(x), policy);
+    const ssh = Boolean(process.env.SSH_CONNECTION || process.env.SSH_CLIENT || process.env.SSH_TTY);
+    const host = (await import('node:os')).hostname().replace(/\.local$/, '');
+    if (o.touchId) {
+      const t = await import('../decisions/cli-touch-id.js');
+      const refusal = t.touchIdRefusal({ env: process.env, stdinTty: Boolean(process.stdin.isTTY), stdoutTty: Boolean(process.stdout.isTTY), platform: process.platform, enabled: policy.touchId.enabled });
+      if (refusal) throw new Error(`touch-id refused — ${refusal}`);
+      if (!mayWrite('decide', o.hqOverride)) return;
+      if (!t.runTouchId(`Elanous 대표 결정 ${items.length}건 기록`)) throw new Error('touch-id 확인 실패 — 기록하지 않았다');
+      const results = items.map(item => {
+        try {
+          const { delivery, notice } = ledger.decideWithDelivery(item.id, item.choice, { kind: 'human', via: t.TOUCH_ID_VIA }, o.note);
+          const warn = [...(delivery && !delivery.ok ? [`답 전달 실패 — elanous decisions retry-answer ${item.id}`] : []),
+            ...(notice.status === 'failed' ? [`자리 우편 실패 — elanous decisions retry-notify ${item.id}`] : [])].join(' · ');
+          return { ...item, ok: true, ...(warn ? { warn } : {}) };
+        }
+        catch (error) { return { ...item, ok: false, reason: error instanceof Error ? error.message : String(error) }; }
+      });
+      debug.log('decisions.cli-confirm', 'touch-id-recorded', { items: results.length, ok: results.filter(r => r.ok).length, digest: cc.cliConfirmDigest(items) });
+      if (results.some(r => !r.ok || ('warn' in r && r.warn))) process.exitCode = 3;
+      const detail = (r: (typeof results)[number]): string => ['reason' in r && r.reason ? r.reason : '', 'warn' in r && r.warn ? `기록됨 · ${r.warn}` : ''].filter(Boolean).join(' · ');
+      return emit({ via: t.TOUCH_ID_VIA, results }, o.json, results.map(r => `${r.ok && !('warn' in r && r.warn) ? '✓' : '✗'} ${r.id} → ${r.choice.toUpperCase()}${detail(r) ? ` · ${detail(r)}` : ''}`).join('\n'));
+    }
+    if (!mayWrite('decide', o.hqOverride)) return;
+    const { input, req } = cc.buildCliConfirmRaise(items, entries, { agent: o.agent?.trim() || process.env.AI_AGENT?.trim() || 'cli', host, ssh, tty: Boolean(process.stdin.isTTY), now: new Date() }, policy);
+    const card = ledger.raise(input);
+    debug.log('decisions.cli-confirm', 'raised', { card: card.id, req, items: items.length, ssh, digest: cc.cliConfirmDigest(items) });
+    const head = `확인 카드 ${card.id} 를 대표 텔레그램 개인 대화로 보냈다 — YES(두 번 확인) 뒤에 기록된다 · 만료 ${card.dueAt}`;
+    if (o.wait === false) return emit({ card: card.id, req, dueAt: card.dueAt, items }, o.json, head);
+    if (!o.json) out.log(head);
+    // Done = withdrawn (expired) · or decided AND the bot's completion marker is on the card (YES applied / NO noted).
+    const { readCardStatus } = await import('../decisions/card-status.js');
+    const stateRoot = dirname(dirname(ledger.path));
+    const marker = (): string[] => readCardStatus(stateRoot).get(card.id) ?? [];
+    const deadline = Date.parse(card.dueAt!) + 60_000;
+    let now = card;
+    while (Date.now() < deadline) {
+      await Bun.sleep(policy.pollSec * 1000);
+      now = ledger.show(card.id);
+      if (now.status === 'withdrawn' || (now.status === 'decided' && marker().some(l => l.startsWith(cc.CLI_CONFIRM_APPLIED_PREFIX)))) break;
+    }
+    const lines = marker();
+    const results = items.map(item => { const e = ledger.show(item.id); return { ...item, status: e.status, choice: e.choice ?? null, via: e.decidedBy?.kind === 'human' ? e.decidedBy.via ?? null : null }; });
+    const problems = lines.filter(l => !l.startsWith(cc.CLI_CONFIRM_APPLIED_PREFIX));
+    // An item with a failure line (not recorded · or recorded but its answer/seat notice failed) is ✗, never ✓.
+    const flagged = (id: string): boolean => problems.some(l => l.startsWith(`✗ ${id} `));
+    const recorded = results.filter(r => r.status === 'decided' && r.via === 'cli+telegram').length;
+    if (now.status !== 'decided' || now.choice !== 'a' || recorded !== items.length || problems.length) process.exitCode = 3;
+    const verdict = now.status === 'open' ? '응답 없음(만료 대기)' : now.status === 'withdrawn' ? `철회 — ${now.withdrawReason ?? ''}` : now.choice === 'a' ? 'YES' : 'NO — 기록하지 않았다';
+    return emit({ card: card.id, req, confirm: now.status === 'decided' ? now.choice : now.status, results, status: lines }, o.json,
+      [`확인 카드 ${card.id}: ${verdict}`, ...results.map(r => `${r.status === 'decided' && r.via === 'cli+telegram' && !flagged(r.id) ? '✓' : '✗'} ${r.id} → ${r.status}${r.choice ? ` ${r.choice.toUpperCase()}` : ''}${r.via ? ` (${r.via})` : ''}`), ...problems].join('\n'));
+  };
+  root.command('resend <ids...>').description('열린 결정 카드를 텔레그램에 다시 보낸다 — 새 nonce(옛 버튼 무효) · 돌고 있는 봇이 다음 틱에 보낸다 · 결정은 하지 않는다')
+    .option('--platform <p>', 'telegram | discord', 'telegram').option('--json').option('--hq-override')
+    .action((ids: string[], o: { platform: string; json?: boolean; hqOverride?: boolean }) => fail(async () => {
+      if (o.platform !== 'telegram' && o.platform !== 'discord') throw new Error('--platform must be telegram or discord');
+      const ledger = new DecisionLedger(config);
+      for (const x of ids) { const e = ledger.show(x); if (e.status !== 'open') throw new Error(`decision not open: ${x} (${e.status})`); }
+      if (!mayWrite('resend', o.hqOverride)) return;
+      const { requestResend } = await import('../decisions/decision-cards.js');
+      const queued = requestResend(dirname(ledger.path), o.platform, ids);
+      debug.log('decisions.telegram', 'resend-requested', { platform: o.platform, ids: ids.length });
+      return emit({ platform: o.platform, queued }, o.json, `다시 보내기 요청 ${ids.length}건(대기 ${queued.length}) — ${o.platform} 봇이 다음 틱(약 20초)에 보낸다 · 결과: elanous logs decisions.telegram resent`);
+    }));
+  root.command('decide <id> <option>').description('AUTO 위임 결정 기록 · 사람 결정은 --human(대역 밖 확인: 대표 텔레그램 카드 YES 뒤에만 기록)')
     .option('--note <text>').option('--auto').option('--delegation <reason>').option('--track <track>').option('--agent <agent>').option('--json').option('--hq-override')
-    .action((id: string, choice: string, o: { note?: string; auto?: boolean; delegation?: string; track?: DecisionTrack; agent?: string; json?: boolean; hqOverride?: boolean }) => fail(() => {
+    .option('--human', '사람 결정 개시 — 대표 텔레그램 개인 대화에 확인 카드를 올리고, YES 뒤에 봇이 via=cli+telegram 으로 기록한다')
+    .option('--also <id=opt>', '--human 과 함께 더 정할 결정 (반복)', repeat, [] as string[])
+    .option('--batch <file>', '--human 일괄: 한 줄에 D-YYYYMMDD-NN=a')
+    .option('--touch-id', '--human 대안: 이 Mac 의 Touch ID 로 확인(정책이 켤 때만 · ssh·비TTY 거부)')
+    .option('--no-wait', '--human: 카드만 올리고 기다리지 않는다')
+    .action((id: string, choice: string, o: { note?: string; auto?: boolean; delegation?: string; track?: DecisionTrack; agent?: string; json?: boolean; hqOverride?: boolean; human?: boolean; also: string[]; batch?: string; touchId?: boolean; wait?: boolean }) => fail(() => {
+      if (o.human) {
+        if (o.auto || o.delegation) throw new Error('--human and --auto cannot be combined');
+        return humanDecide(id, choice, o);
+      }
+      if (o.also.length || o.batch || o.touchId) throw new Error('--also/--batch/--touch-id require --human');
       if (o.auto && !o.delegation?.trim()) throw new Error('--auto requires --delegation');
       if (!o.auto && (o.delegation || o.track || o.agent)) throw new Error('delegation/track/agent require --auto');
       if (!o.auto) throw new Error(HUMAN_DECIDE_REFUSED);

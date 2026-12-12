@@ -1,10 +1,12 @@
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { getGraphTriggerDispatchBinding, listGraphTriggerDispatchBindings } from '../../loops/graph-trigger-dispatch-lease.js';
 import { applyRegistryPragmas } from '../../loops/trigger-tick-guard.js';
+import { loadRailPolicy } from './rail.js';
 
 const SCHEMA = 'rail-park@1';
+const PARK_DIRECTORY = 'rail-park';
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
 interface RailParkIdentity {
@@ -88,7 +90,7 @@ function safeSegment(value: string, field: string): string {
 
 /** Deterministic durable JSON row location for one (service, workId) pair. */
 export function railParkWorkPath(storeRoot: string, service: string, workId: string): string {
-  return join(resolve(storeRoot), 'rail-park', safeSegment(service, 'service'), `${safeSegment(workId, 'workId')}.json`);
+  return join(resolve(storeRoot), PARK_DIRECTORY, safeSegment(service, 'service'), `${safeSegment(workId, 'workId')}.json`);
 }
 
 /** Read a stored rail-park@1 work row if present; throws on malformed JSON. */
@@ -103,6 +105,45 @@ export function writeRailParkWork(file: string, work: RailParkWork): void {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
   writeFileSync(tmp, `${JSON.stringify(work)}\n`);
   renameSync(tmp, file);
+}
+
+/** Serialize snapshot reads and work mutations across CLI and trigger processes.
+ * JSON remains the durable record. SQLite releases the write lock if a process exits. */
+export function withRailParkLedger<T>(storeRoot: string, work: () => T): T {
+  const { policy, errors } = loadRailPolicy();
+  if (!policy?.parkLedgerLockFile) throw new Error(`rail-park lock policy: ${errors.join(' · ') || 'missing park_ledger_lock_file'}`);
+  const directory = join(resolve(storeRoot), PARK_DIRECTORY);
+  mkdirSync(directory, { recursive: true });
+  const db = new Database(join(directory, policy.parkLedgerLockFile));
+  try {
+    applyRegistryPragmas(db);
+    return db.transaction(work).immediate();
+  } finally {
+    db.close();
+  }
+}
+
+/** Read pre-existing JSON rows as well as new ones. Call under the ledger lock. */
+export function readRailParkSnapshot(storeRoot: string, workId?: string): Map<string, RailParkWork> {
+  if (workId !== undefined) safeSegment(workId, 'workId');
+  const directory = join(resolve(storeRoot), PARK_DIRECTORY);
+  const snapshot = new Map<string, RailParkWork>();
+  for (const service of readdirSync(directory, { withFileTypes: true })) {
+    if (!service.isDirectory()) continue;
+    const files = workId === undefined ? readdirSync(join(directory, service.name)) : [`${workId}.json`];
+    for (const file of files) {
+      if (!file.endsWith('.json')) continue;
+      const id = file.slice(0, -'.json'.length);
+      const row = readRailParkWork(railParkWorkPath(storeRoot, service.name, id));
+      if (!row) continue;
+      if (row.schema !== SCHEMA || row.service !== service.name || row.workId !== id) {
+        throw new Error(`rail-park identity mismatch in stored work row for ${id}`);
+      }
+      if (snapshot.has(id)) throw new Error(`rail-park conflicting stored owners for ${id}`);
+      snapshot.set(id, row);
+    }
+  }
+  return snapshot;
 }
 
 /** Pure reconciliation; callers persist the replacement only on `applied`. */
@@ -185,26 +226,29 @@ export function readTriggerConsumptionEntry(
 export function bindInFlightTriggerToLedger(input: TriggerRailParkInput): TriggerRailParkBinding {
   const ledger = readTriggerConsumptionEntry(input);
   const service = input.service ?? 'agent-trigger';
-  const file = railParkWorkPath(input.railStoreRoot ?? input.stateRoot, service, ledger.workId);
-  const existing = readRailParkWork(file);
-  if (existing) {
-    if (existing.schema !== SCHEMA || existing.service !== service || existing.workId !== ledger.workId) {
-      throw new Error(`rail-park identity mismatch in stored work row for ${ledger.workId}`);
+  const storeRoot = input.railStoreRoot ?? input.stateRoot;
+  return withRailParkLedger(storeRoot, () => {
+    const file = railParkWorkPath(storeRoot, service, ledger.workId);
+    const existing = readRailParkSnapshot(storeRoot, ledger.workId).get(ledger.workId);
+    if (existing) {
+      if (existing.service !== service) {
+        throw new Error(`rail-park identity mismatch in stored work row for ${ledger.workId}`);
+      }
+      return { work: existing, created: false, ledger };
     }
-    return { work: existing, created: false, ledger };
-  }
-  const work: RailParkWork = {
-    schema: SCHEMA,
-    service,
-    workId: ledger.workId,
-    startedVersion: input.startedVersion,
-    epoch: input.epoch ?? 0,
-    checkpointRef: ledger.checkpointRef,
-    state: 'parked',
-    receipt: null,
-  };
-  writeRailParkWork(file, work);
-  return { work, created: true, ledger };
+    const work: RailParkWork = {
+      schema: SCHEMA,
+      service,
+      workId: ledger.workId,
+      startedVersion: input.startedVersion,
+      epoch: input.epoch ?? 0,
+      checkpointRef: ledger.checkpointRef,
+      state: 'parked',
+      receipt: null,
+    };
+    writeRailParkWork(file, work);
+    return { work, created: true, ledger };
+  });
 }
 
 /**
@@ -217,10 +261,13 @@ export function reconcileInFlightTriggerReceipt(
 ): TriggerRailParkReconciliation {
   const ledger = readTriggerConsumptionEntry(input);
   const service = input.service ?? 'agent-trigger';
-  const file = railParkWorkPath(input.railStoreRoot ?? input.stateRoot, service, ledger.workId);
-  const stored = readRailParkWork(file);
-  if (!stored) throw new Error(`no stored rail-park work row for ${service}/${ledger.workId}`);
-  const result = reconcileRailParkReceipt(stored, receipt);
-  if (result.effect === 'applied') writeRailParkWork(file, result.work);
-  return { ...result, ledger };
+  const storeRoot = input.railStoreRoot ?? input.stateRoot;
+  return withRailParkLedger(storeRoot, () => {
+    const file = railParkWorkPath(storeRoot, service, ledger.workId);
+    const stored = readRailParkSnapshot(storeRoot, ledger.workId).get(ledger.workId);
+    if (!stored || stored.service !== service) throw new Error(`no stored rail-park work row for ${service}/${ledger.workId}`);
+    const result = reconcileRailParkReceipt(stored, receipt);
+    if (result.effect === 'applied') writeRailParkWork(file, result.work);
+    return { ...result, ledger };
+  });
 }

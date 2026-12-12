@@ -47,3 +47,37 @@ observations:
   down_from: [ready, degraded, onboarding, sanitizing]
   probe_timeout_sec: 10
   self_probe_max_per_tick: 4        # the pulse budget (GUARDIAN-PULSE-BUDGET): down hosts first, then the longest-silent · ≤ 40 s of ssh
+# GUARDIAN-FLEET-HEALTH-SANITIZE: live policy SSOT (no shadow mode) for fleet heartbeat, sanitize-to-ready, and self-heal ladder.
+fleet_health_sanitize:
+  actor: GUARDIAN
+  heartbeat_source: guardian-fleet-heartbeat
+  health_states: [ready, degraded, down]
+  heartbeat_stale_min: 30
+  degraded_on_partial_fail: true
+  sanitize_to_ready:
+    steps: [sanitize, verify-real-job, mark-ready]
+    verify_job_probe: 'echo elanous-real-job-pass'
+    verify_job_expect: 'elanous-real-job-pass'
+    ready_health: ready
+    sanitizing_health: sanitizing
+    verdict_pass: pass
+    verdict_fail: fail
+  self_heal_ladder:
+    crown_tg_channel: crown-tg
+    require_crown_yes_for_destructive: true
+    rungs:
+      - id: restart
+        destructive: false
+        probe: 'echo restart-ok'
+      - id: clean
+        destructive: false
+        probe: 'echo clean-ok'
+      - id: re-sanitize
+        destructive: false
+        probe: 'echo re-sanitize-ok'
+      - id: drain
+        destructive: true
+        probe: 'echo drain-ok'
+      - id: recreate-from-golden
+        destructive: true
+        probe: 'echo recreate-from-golden-ok'

@@ -1,0 +1,11 @@
+# ELS-UI effect verbs — the closed list of `emit:` verbs a YAML screen may fire (내부 문서 `ELS-UI-YAML` §11e).
+# Read by src/els/ui-effects.ts (the one reader). The base four (decide · open · close · save) are built in; a verb not listed
+# here is refused (`unknown-verb`). `decide` stays act-human (human key only) whatever this file says.
+# grade: act-view = the person's own space / the test universe only · act-human = a human key only.
+# door: the module that runs the verb after authorization (one door per verb family).
+version: 1
+verbs:
+  sim.select: { grade: act-view, door: elan-sim }   # pick an Elan / a scene in the Elan Sim screen
+  sim.run:    { grade: act-view, door: elan-sim }   # run the scene in the TEST universe (--test=<dir> --config-dir <dir>)
+  sim.pause:  { grade: act-view, door: elan-sim }   # step mode on/off (tick reveal)
+  sim.step:   { grade: act-view, door: elan-sim }   # reveal one more tick

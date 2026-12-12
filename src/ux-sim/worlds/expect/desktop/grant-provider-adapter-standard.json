@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GRANT-PROVIDER-ADAPTER-STANDARD": {
+      "expect": "green",
+      "reason": "OpenRouter and RunPod load from the packaged policy as four-verb YAML adapters while their existing key and job entries stay as they were. One YAML entry per kind (llm, media, gpu, saas) is enough for a new provider. An adapter missing a verb is refused at load with that verb named.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

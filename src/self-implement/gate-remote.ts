@@ -385,9 +385,11 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     // Shared clones can retain refs to objects pruned from their alternate mirror. Remove only
     // missing-object refs, in one transaction, while the slot lock excludes other gate runs.
     ...(input.stableCheckout ? [
-      'git for-each-ref --format="%(objectname) %(refname)" refs/elanous/gate refs/remotes > "$W/slot-refs" || infra slot-refs',
-      'cut -d " " -f 1 "$W/slot-refs" | git cat-file --batch-check="%(objectname) %(objecttype)" > "$W/slot-objects" || infra slot-objects',
-      `paste "$W/slot-refs" "$W/slot-objects" | awk '$4 == "missing" { print "delete " $2 " " $1 }' > "$W/slot-deletes" || infra slot-refs`,
+      'git for-each-ref --format="%(objectname) %(refname)" > "$W/slot-refs" || infra slot-refs',
+      'cut -d " " -f 1 "$W/slot-refs" > "$W/slot-oids" || infra slot-refs',
+      'git cat-file --batch-check="%(objectname) %(objecttype)" < "$W/slot-oids" > "$W/slot-objects" || infra slot-objects',
+      `paste "$W/slot-refs" "$W/slot-objects" > "$W/slot-pairs" || infra slot-refs`,
+      `awk '$4 == "missing" { print "delete " $2 " " $1 }' "$W/slot-pairs" > "$W/slot-deletes" || infra slot-refs`,
       'git update-ref --stdin < "$W/slot-deletes" >>"$W/setup.log" 2>&1 || infra slot-prune',
     ] : []),
     `git fetch -q origin ${fetches} >>"$W/setup.log" 2>&1 || infra fetch`,

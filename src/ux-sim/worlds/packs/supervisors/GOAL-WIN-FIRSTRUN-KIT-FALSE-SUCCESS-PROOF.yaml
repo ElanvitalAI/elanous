@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-WIN-FIRSTRUN-KIT-FALSE-SUCCESS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-WIN-FIRSTRUN-KIT-FALSE-SUCCESS-PROOF.ts }

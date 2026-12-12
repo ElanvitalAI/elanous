@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-CAPSULE-WALLCLOCK-NO-TERMINAL
+    module: src/ux-sim/sim-world/fleet/capsule-wallclock-terminal.ts
+seeds: [1, 2, 3, 4, 5]

@@ -146,6 +146,8 @@ export type Predicate =
       minImpact: number;
       windowMin: number;
       confirmTarget: boolean;
+      /** Smallest target move (same sign as the impact) that confirms the shock reached the target; noise below it does not. */
+      targetMinDelta?: number;
     }
   /** D — idle-capacity: load <= maxLoad AND queue >= minQueue for `forEvals` consecutive evaluations. */
   | { kind: 'idle-capacity'; name?: string; load: Quantity; maxLoad: number; queue: Quantity; minQueue: number; forEvals: number }
@@ -516,6 +518,7 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
       const direction = rawEdge.direction === undefined ? 'same' : rawEdge.direction;
       if (direction !== 'same' && direction !== 'inverse') throw new Error(`${at}.edge.direction must be same|inverse`);
       if (p.confirm_target !== undefined && typeof p.confirm_target !== 'boolean') throw new Error(`${at}.confirm_target must be a boolean`);
+      if (p.target_min_delta !== undefined && p.confirm_target !== true) throw new Error(`${at}.target_min_delta requires confirm_target: true`);
       return {
         kind: 'relate',
         ...(p.name === undefined ? {} : { name: str('name') }),
@@ -526,6 +529,7 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
         minImpact: posNum('min_impact'),
         windowMin: posNum('window_min'),
         confirmTarget: p.confirm_target === true,
+        ...(p.target_min_delta === undefined ? {} : { targetMinDelta: posNum('target_min_delta') }),
       };
     }
     case 'relate-changed': {
@@ -1029,14 +1033,15 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const targetDelta = targetVal - anchor.target;
       const sign = pred.edge.direction === 'inverse' ? -1 : 1;
       const propagatedImpact = sourceDelta * pred.edge.weight * sign;
-      const targetConfirmed = !pred.confirmTarget || (propagatedImpact !== 0 && Math.sign(targetDelta) === Math.sign(propagatedImpact));
+      const targetConfirmed = !pred.confirmTarget || (propagatedImpact !== 0 && Math.sign(targetDelta) === Math.sign(propagatedImpact)
+        && (pred.targetMinDelta === undefined || Math.abs(targetDelta) >= pred.targetMinDelta));
       const met = Math.abs(sourceDelta) >= pred.sourceMinDelta && Math.abs(propagatedImpact) >= pred.minImpact && targetConfirmed;
       const episode = met ? prev.episode ?? now.toISOString() : undefined;
       memo[slot] = { samples, ...(episode ? { episode } : {}) };
       return {
         met,
         key: `${slot}@${episode ?? 'clear'}`,
-        evidence: `relate ${id} (${pred.edge.from}->${pred.edge.to} w=${pred.edge.weight} ${pred.edge.direction}): sourceDelta=${sourceDelta.toFixed(4)} impact=${propagatedImpact.toFixed(4)} targetDelta=${targetDelta.toFixed(4)}`,
+        evidence: `relate ${id} (${pred.edge.from}->${pred.edge.to} w=${pred.edge.weight} ${pred.edge.direction}): sourceDelta=${sourceDelta.toFixed(4)} impact=${propagatedImpact.toFixed(4)} targetDelta=${targetDelta.toFixed(4)}${pred.targetMinDelta === undefined ? '' : ` targetMin=${pred.targetMinDelta} confirmed=${targetConfirmed}`}`,
       };
     }
     case 'relate-changed': {

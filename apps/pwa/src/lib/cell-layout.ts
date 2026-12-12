@@ -4,6 +4,7 @@
 // Pure — no React, no window: CellShell.tsx renders it.
 
 import { parse } from 'yaml';
+import { workflowText } from '../../../../src/ui/workflow-brand';
 import layoutPack from '../../../../graphs/policies/desktop-layout.yaml';
 import {
   cellStateStorageKey,
@@ -35,6 +36,8 @@ export function cellLayoutPolicy(): DesktopCellLayoutPolicy {
 
 /** The one chat cell of the chat page (its conversation follows the page; closing the cell keeps it). */
 export const CHAT_CELL_ID = 'chat-main';
+/** The one Weave canvas cell of a project (CANVAS-VIEW-ADAPTER): Elan cards drawn by the shared canvas view adapter. */
+export const CANVAS_CELL_ID = 'canvas-main';
 
 export function mintCellId(kind: CellKind, now: number, random: number): string {
   return kind === 'chat' ? CHAT_CELL_ID : `${kind}-${now.toString(36)}-${Math.floor(random * 1e9).toString(36)}`;
@@ -165,6 +168,7 @@ export function cellLabel(cell: CellSpec, launcherLabel: (id: string | null) => 
   if (cell.kind === 'chat') return 'Chat';
   if (cell.kind === 'terminal') return launcherLabel(cell.launcher ?? null);
   if (cell.kind === 'app') return cell.app?.name ?? 'App';
+  if (cell.kind === 'canvas') return workflowText('workflow.brand');
   return cell.kind === 'browser' ? 'Browser' : 'Files';
 }
 

@@ -16,7 +16,7 @@
 import { copyWorkflowDraft, newWorkflowNameProblem, withWorkflowName, workflowIsReadonly, workflowSaveErrorText } from './workflow-save';
 import { exportFileName, readonlyExportFileName, readonlyExportYaml } from './workflow-file';
 import { phonePaneFor, type PhonePane } from './phone-pane';
-import { applyV2Draft, canSaveDraft, importDroppedFile, listV2, openV2, v2GraphIdOf, type V2Session } from './graph-v2-session';
+import { afterFreezeApplied, applyV2Draft, canSaveDraft, checkV2Draft, createLayoutSaver, importDroppedFile, listV2, openChatDraft, openV2, saveV2Layout, v2GraphIdOf, type V2Session } from './graph-v2-session';
 import { workflowBrand, workflowText } from '../../../../../src/ui/workflow-brand';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -61,10 +61,12 @@ import type {
 import { WorkflowGraph } from './WorkflowGraph';
 import { WorkflowCreateModal } from './WorkflowCreateModal';
 import { WorkflowHistoryPanel } from './WorkflowHistoryPanel';
+import { WeaveFreezeStrip } from './WeaveFreezeStrip';
 import { GraphV2HistoryPanel } from './GraphV2HistoryPanel';
 import { WorkflowPublishPanel } from './WorkflowPublishPanel';
 import { WorkflowNLPrompt } from './WorkflowNLPrompt';
 import { WorkflowNodeEditor } from './WorkflowNodeEditor';
+import { resolveWorkflowAutomationRunsPerMonth, workflowHasEnabledSchedule } from './cost-badges';
 import { NodeRunPanel } from './NodeRunPanel';
 import { ChatPreviewPanel } from './ChatPreviewPanel';
 import {
@@ -101,7 +103,11 @@ const SOURCE_LABEL: Record<WorkflowSummary['source'], string> = {
   builtin: 'Built-in',
 };
 
-export function WorkflowsPanel({ palette }: { palette?: GraphKindEntry[] } = {}) {
+export function WorkflowsPanel({ palette, GraphComponent, weaveDraftId }: {
+  palette?: GraphKindEntry[];
+  GraphComponent?: typeof WorkflowGraph;
+  weaveDraftId?: string | null;
+} = {}) {
   // SSG safety (Archon-port follow-up · 2026-05-08): the static export
   // prerenders this page without a NexusProvider in scope, so any
   // `useNexusClient`-bound hook would throw and abort `next build`.
@@ -111,7 +117,7 @@ export function WorkflowsPanel({ palette }: { palette?: GraphKindEntry[] } = {})
   // configured baseUrl see on first paint.
   const optionalClient = useOptionalNexusClient();
   if (!optionalClient) return <WorkflowsUnconfigured />;
-  return <WorkflowsPanelInner palette={palette} />;
+  return <WorkflowsPanelInner palette={palette} GraphComponent={GraphComponent} weaveDraftId={weaveDraftId ?? null} />;
 }
 
 function WorkflowsUnconfigured() {
@@ -132,7 +138,12 @@ function WorkflowsUnconfigured() {
   );
 }
 
-function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
+function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
+  palette?: GraphKindEntry[];
+  GraphComponent?: typeof WorkflowGraph;
+  weaveDraftId: string | null;
+}) {
+  const GraphCanvas = GraphComponent ?? WorkflowGraph;
   const nexusClientForCredentials = useNexusClient();
   const list = useWorkflows();
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -151,7 +162,13 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
   // CANVAS-EDIT-DIFF ⊕ CANVAS-IMPORT-DROP — a graph.yaml v2 draft goes to the daemon's v2 door, not /v1/workflows.
   const [v2Session, setV2Session] = useState<V2Session | null>(null);
   const [importBadges, setImportBadges] = useState<Array<{ nodeId: string | null; text: string }>>([]);
+  // WEAVE-FREEZE-APPEND — the run whose end strip the editor shows (typed or pasted run id · cleared on another graph).
+  const [freezeRunInput, setFreezeRunInput] = useState('');
+  const [freezeRunId, setFreezeRunId] = useState<string | null>(null);
   const [storedV2, setStoredV2] = useState<Array<{ id: string; hash: string }>>([]);
+  /** The latest draft text, readable from async continuations (a reply must not overwrite an edit made meanwhile). */
+  const draftRef = useRef('');
+  draftRef.current = draftYaml;
   const refreshStoredV2 = useCallback(() => {
     listV2(nexusClientForCredentials).then(setStoredV2, () => setStoredV2([]));
   }, [nexusClientForCredentials]);
@@ -260,8 +277,25 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
   // when the user keeps typing so a stale "Validating…" badge doesn't
   // outlive the typing burst that triggered it.
   const validateAbortRef = useRef<AbortController | null>(null);
+  // CANVAS-WF-TO-V2 — a graph.yaml v2 draft is checked by the daemon's v2 checks, never the wf DAG validator (422).
+  const [v2Check, setV2Check] = useState<{ yaml: string; ok: boolean; pending: boolean; issues: Array<{ check: string; path: string; message: string }> } | null>(null);
+  // The draft is «v2» when its text says so OR it was opened/imported from the v2 door (an edit that breaks the text
+  // — a syntax error, graph.id deleted for a moment — stays on the v2 checks, never falls back to the wf validator).
+  const v2Mode = Boolean(v2GraphIdOf(draftYaml)) || (v2Session !== null && !selectedName && !creatingNew);
   useEffect(() => {
-    if (!draftYaml.trim()) return;
+    if (!draftYaml.trim() || !v2Mode) return;
+    let live = true;
+    const t = setTimeout(() => {
+      setV2Check({ yaml: draftYaml, ok: false, pending: true, issues: [] });
+      checkV2Draft(nexusClientForCredentials, v2Session, draftYaml)
+        .then((r) => { if (live) setV2Check({ yaml: draftYaml, ok: r.ok, pending: false, issues: r.issues }); })
+        .catch((error: unknown) => { if (live) setV2Check({ yaml: draftYaml, ok: false, pending: false, issues: [{ check: 'request', path: '<root>', message: error instanceof Error ? error.message : String(error) }] }); });
+    }, 600);
+    return () => { live = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftYaml, v2Session?.id, v2Mode]);
+  useEffect(() => {
+    if (!draftYaml.trim() || v2Mode) return;
     const t = setTimeout(() => {
       validateAbortRef.current?.abort();
       const ctrl = new AbortController();
@@ -278,7 +312,7 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
     // stable and including it triggers a re-fire loop with TanStack
     // Query's referential equality.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftYaml]);
+  }, [draftYaml, v2Mode]);
 
   const lists = useMemo(() => {
     const buckets: Record<WorkflowSummary['source'], WorkflowSummary[]> = {
@@ -433,11 +467,17 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
     }
   };
 
-  const handleOpenStoredV2 = async (id: string) => {
+  /** `onlyIfDraft`: reopen only if the draft is still exactly this text when the version arrives (no edit is lost). */
+  const handleOpenStoredV2 = async (id: string, onlyIfDraft?: string) => {
     setSaveError(null);
+    if (v2Session?.id !== id) setFreezeRunId(null);
     try {
       const session = await openV2(nexusClientForCredentials, id);
       if (!session) { refreshStoredV2(); return; }
+      if (onlyIfDraft !== undefined && draftRef.current !== onlyIfDraft) {
+        setSaveError('정본이 새 판으로 바뀌었습니다 — 그사이 편집한 초안은 그대로 두었습니다. 목록에서 다시 열면 새 판입니다.');
+        return;
+      }
       setSelectedName(null);
       setCreatingNew(false);
       setDraftForName(null);
@@ -449,6 +489,48 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  // CANVAS-CHAT-TO-CANVAS — `?weaveDraft=<id>` (the chat card's «Open in Weave»): the chat's draft opens on this canvas as an
+  // unapplied session. Its base is the stored version when the graph already exists (so [적용] is a diff), else the draft
+  // itself (first version) — the same session rule as an imported file. Nothing is applied here.
+  const [chatDraftNote, setChatDraftNote] = useState<{ yaml: string; request: string } | null>(null);
+  const openedChatDraft = useRef<string | null>(null);
+  useEffect(() => {
+    if (!weaveDraftId || openedChatDraft.current === weaveDraftId) return;
+    let live = true;
+    void (async () => {
+      try {
+        const opened = await openChatDraft(nexusClientForCredentials, weaveDraftId);
+        if (!live || !opened) return;
+        openedChatDraft.current = weaveDraftId;
+        setSelectedName(null);
+        setCreatingNew(false);
+        setDraftForName(null);
+        setImportBadges([]);
+        setSelectedNodeId(null);
+        setDraftYaml(opened.draftYaml);
+        setV2Session(opened.session);
+        setChatDraftNote({ yaml: opened.draftYaml, request: opened.request });
+        setRequestedPhonePane('canvas');
+      } catch (err) {
+        if (live) setSaveError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+    return () => { live = false; };
+  }, [weaveDraftId, nexusClientForCredentials]);
+
+  // CANVAS-WF-TO-V2 ⊕ CANVAS-LAYOUT-FILE — a node drag on a stored v2 graph saves the coordinate sidecar only.
+  const layoutSaver = useMemo(() => createLayoutSaver(
+    (session, layoutYaml) => saveV2Layout(nexusClientForCredentials, session, layoutYaml),
+    // A late answer lands only on the session (graph · version) it was drawn on — never over a newer one.
+    (drawnOn, saved) => setV2Session((current) => current && current.id === drawnOn.id && current.hash === drawnOn.hash
+      ? { ...current, ...(saved.layoutYaml ? { layoutYaml: saved.layoutYaml } : {}) } : current),
+    (err) => setSaveError(err instanceof Error ? err.message : String(err)),
+  ), [nexusClientForCredentials]);
+  const handleV2Layout = (layoutYaml: string) => {
+    if (!v2Session) return;
+    void layoutSaver.push(v2Session, layoutYaml);
   };
 
   const handleImportFile = async (file: { name: string; text: string }) => {
@@ -492,7 +574,9 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
     }
   };
 
-  const validationStatus: 'ok' | 'error' | 'pending' | 'idle' =
+  const v2Draft = v2Mode;
+  const v2Status = v2Check && v2Check.yaml === draftYaml ? (v2Check.pending ? 'pending' : v2Check.ok ? 'ok' : 'error') : 'idle';
+  const validationStatus: 'ok' | 'error' | 'pending' | 'idle' = v2Draft ? v2Status :
     validateMut.isPending
       ? 'pending'
       : validation
@@ -691,6 +775,21 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
               </button>
             ) : (
               <>
+                {storedV2.length > 0 && (
+                  <div aria-label="graph.yaml v2" className="border-b border-border">
+                    <h2 className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">{workflowText('workflow.v2Group')}</h2>
+                    <ul>{storedV2.map((graph) => (
+                      <li key={graph.id}>
+                        <button type="button" title={`${graph.id}@${graph.hash.slice(0, 12)}`} onClick={() => { void handleOpenStoredV2(graph.id); }}
+                          className={['block w-full px-3 py-1.5 text-left text-xs transition-colors',
+                            v2Session?.id === graph.id ? 'bg-accent/15 text-text-primary' : 'text-text-secondary hover:bg-surface-elevated'].join(' ')}>
+                          <div className="font-medium">{graph.id}</div>
+                          <div className="truncate text-[10px] text-text-tertiary">v2 · {graph.hash.slice(0, 12)}</div>
+                        </button>
+                      </li>
+                    ))}</ul>
+                  </div>
+                )}
                 {(['project', 'global', 'builtin'] as const).map(scope => (
                   <WorkflowGroup
                     key={scope}
@@ -700,19 +799,6 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
                     onSelect={handleSelect}
                   />
                 ))}
-                {storedV2.length > 0 && (
-                  <div aria-label="graph.yaml v2" className="border-t border-border px-3 py-2">
-                    <p className="text-[10px] uppercase tracking-wide text-text-tertiary">graph.yaml v2</p>
-                    <ul>{storedV2.map((graph) => (
-                      <li key={graph.id}>
-                        <button type="button" title={`${graph.id}@${graph.hash.slice(0, 12)}`} onClick={() => { void handleOpenStoredV2(graph.id); }}
-                          className={`w-full truncate rounded px-1 py-0.5 text-left text-xs hover:bg-surface-elevated ${v2Session?.id === graph.id ? 'bg-surface-elevated' : ''}`}>
-                          {graph.id}
-                        </button>
-                      </li>
-                    ))}</ul>
-                  </div>
-                )}
               </>
             )}
           </aside>
@@ -818,8 +904,32 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
               <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
                 {v2Session?.hash ? `v2 · ${v2Session.hash.slice(0, 12)}` : 'v2 · 아직 적용 전'}
               </span>
+              {chatDraftNote?.yaml === draftYaml && !(v2Session?.hash && v2Session.baseYaml === draftYaml) && (
+                <span data-weave-chat-draft title={chatDraftNote.request} className="max-w-[40%] truncate rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
+                  {workflowText('workflow.chatCard.loaded')} · {chatDraftNote.request}
+                </span>
+              )}
               <EditorModeToggle mode={editorMode} onChange={setEditorMode} />
+              {v2Session?.hash && (
+                <form className="ml-auto flex items-center gap-1" onSubmit={(event) => { event.preventDefault(); setFreezeRunId(freezeRunInput.trim() || null); }}>
+                  <input aria-label="런 ID" value={freezeRunInput} onChange={(event) => setFreezeRunInput(event.target.value)} placeholder="런 ID"
+                    className="w-40 rounded border border-border bg-surface px-1 py-0.5 text-[11px]" />
+                  <button type="submit" className="rounded-md border border-border px-2 py-0.5 text-[11px]">런 끝 변경</button>
+                </form>
+              )}
             </div>
+          )}
+          {!creatingNew && !selectedName && v2Session?.hash && freezeRunId && v2Session.id === v2GraphIdOf(draftYaml) && (
+            <WeaveFreezeStrip
+              key={`${v2Session.id}:${freezeRunId}`}
+              graphId={v2Session.id}
+              runId={freezeRunId}
+              client={nexusClientForCredentials}
+              onApplied={(hash) => {
+                if (afterFreezeApplied({ draftYaml, session: v2Session }) === 'reopen') { void handleOpenStoredV2(v2Session.id, draftYaml); return; }
+                setSaveError(`정본이 판 ${hash.slice(0, 12)} 로 굳혀졌습니다 — 적용하지 않은 초안은 그대로 두었습니다. 목록에서 다시 열면 새 판입니다.`);
+              }}
+            />
           )}
           {!creatingNew && selectedName && (
             <div className="flex items-center justify-between border-b border-border px-3 py-2">
@@ -855,7 +965,7 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
           {editorMode === 'graph' && draftYaml.trim() ? (
             <div className="flex flex-1 flex-col overflow-hidden bg-surface">
               <div className={selectedNodeId ? 'flex-1 min-h-[180px] overflow-hidden' : 'flex-1 overflow-hidden'}>
-                <WorkflowGraph
+                <GraphCanvas
                   palette={palette}
                   yaml={draftYaml}
                   editable={!isReadonly}
@@ -869,6 +979,8 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
                   onRun={selectedName && !creatingNew ? handleRun : undefined}
                   onImportFile={isReadonly ? undefined : handleImportFile}
                   onImportError={setSaveError}
+                  layoutYaml={v2Session && v2Session.id === v2GraphIdOf(draftYaml) ? v2Session.layoutYaml ?? null : null}
+                  onChangeLayout={v2Session?.hash && v2Session.id === v2GraphIdOf(draftYaml) ? handleV2Layout : undefined}
                 />
               </div>
               {selectedNodeId && parsedForGraph?.nodes.some((node) => node.id === selectedNodeId) && (
@@ -894,6 +1006,8 @@ function WorkflowsPanelInner({ palette }: { palette?: GraphKindEntry[] }) {
                       nodeId={selectedNodeId}
                       events={runDetail.data?.events ?? []}
                       readOnly={isReadonly}
+                      automationRunsPerMonth={resolveWorkflowAutomationRunsPerMonth(parsedForGraph)}
+                      automationScheduled={workflowHasEnabledSchedule(parsedForGraph)}
                     />
                   )}
                 </div>

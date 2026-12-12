@@ -3,9 +3,16 @@
 // (graphs/policies/burst-actuators.yaml hand_pool ⊕ lanes.hands) · the lane cost (graphs/triggers/op-pulse.rhythm.yaml).
 // Doors (live stage only): the burst seat door (loops/op-pulse-live liveBurstActuators · up.hands) · its closer · its
 // first-turn readback (liveFirstTurn) · one incident mail per anomaly window (msg store). Every write is a fed-state row.
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { debug } from '../../debug/log.js';
+import { registryHostFor } from '../../resource-ledger/host-registry.js';
+import type { CloudHostSnapshot } from '../../fleet/cloud-host-inventory.js';
+import { activeReservations, liveReservations } from '../resource-facts/availability.js';
+import { readWorldActors, resourceFacts } from '../resource-facts/facts.js';
+import { loadHostTagSchema } from '../resource-facts/host-tags.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { readFacts, recordFact, type Fact } from '../../fed-state/ledger.js';
 import { handUsageEvents } from '../../fed-state/work-event.js';
@@ -94,6 +101,72 @@ export async function liveHandPoolDoors(opts: { ledger?: string } = {}): Promise
     },
     record: (f) => recordFact(f, opts.ledger),
   };
+}
+
+
+// Guardian's planner is synchronous. The census subprocess runs both existing bounded
+// provider queries in parallel and uses the same inventory parser as reconciliation.
+function handScaleCloudInventory(): CloudHostSnapshot | null {
+  const modulePath = resolve(import.meta.dir, '../../fleet/cloud-host-inventory.ts');
+  const code = `import { cloudHostInventory } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(await cloudHostInventory()));`;
+  const result = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  return result.status === 0 ? JSON.parse(result.stdout) as CloudHostSnapshot : null;
+}
+
+/** Scale proposals require a ledger hand role, ready health and, for cloud hosts, a running instance. */
+export function liveHandScaleHosts(now: Date, opts: { ledgerPath?: string; inventory?: () => CloudHostSnapshot | null } = {}): ReadonlySet<string> {
+  const eligible = new Set<string>();
+  try {
+    const schema = loadHostTagSchema();
+    const { actors } = readWorldActors(opts.ledgerPath, now);
+    const ledgerHosts = new Map<string, NonNullable<typeof actors>[number]>();
+    for (const actor of actors ?? []) {
+      if (actor.kind !== 'host' && actor.kind !== 'vm') continue;
+      const host = actor.host ?? actor.id.replace(/^(host|vm):/u, '');
+      // Use the registry's host row when both a host and a VM actor exist.
+      if (!ledgerHosts.has(host) || actor.kind === 'host') ledgerHosts.set(host, actor);
+    }
+    const reservations = new Set(activeReservations(liveReservations(), now).map(r => r.host));
+    const { hosts, retiredHosts } = resourceFacts({ now, fresh: true, tagSchema: schema, ...(opts.ledgerPath ? { ledgerPath: opts.ledgerPath } : {}) });
+    const cloudCandidates = new Map<string, string | undefined>();
+    for (const h of hosts) {
+      const row = ledgerHosts.get(h.host)?.meta;
+      const ledgerHand = (Array.isArray(row?.tags) && row.tags.includes('role:hand'))
+        || (Array.isArray(row?.roles) && row.roles.includes('hand'));
+      if (!ledgerHand || !h.tags?.includes('role:hand') || h.registryHealth !== 'ready'
+        || h.hq || h.health === 'reserved' || h.health === 'unhealthy' || reservations.has(h.host.toLowerCase())) continue;
+      const tagged = h.tags.find(t => t.startsWith('cloud:'))?.slice('cloud:'.length);
+      const inferred = Object.entries(schema.reconcile.providerHostPrefixes).find(([prefix]) => h.host.startsWith(prefix))?.[1];
+      const provider = tagged === 'local' ? inferred : tagged ?? inferred;
+      if (provider || h.paid || h.preemptible || h.tags.some(t => t.startsWith('cloud-name:') || t === 'billing:spot')) {
+        cloudCandidates.set(h.host, provider);
+      } else eligible.add(h.host);
+    }
+    if (!cloudCandidates.size) return eligible;
+    const snapshot = (opts.inventory ?? handScaleCloudInventory)();
+    const measured = new Set<string>(snapshot?.providers.filter(p => p.status === 'measured').map(p => p.provider));
+    const registry = [...hosts, ...(retiredHosts ?? [])];
+    const matches = new Map<string, CloudHostSnapshot['hosts']>();
+    for (const instance of snapshot?.hosts ?? []) {
+      if (!measured.has(instance.provider) || !schema.reconcile.presentStates.includes(instance.state)) continue;
+      const host = registryHostFor(instance, registry, schema);
+      if (!host || !cloudCandidates.has(host)) continue;
+      const provider = cloudCandidates.get(host);
+      if (provider ? provider !== instance.provider : !schema.reconcile.providers.every(p => measured.has(p))) continue;
+      const seen = matches.get(host) ?? [];
+      seen.push(instance);
+      matches.set(host, seen);
+    }
+    for (const [host, instances] of matches) {
+      const [instance] = instances;
+      if (instances.length === 1 && instance?.state === 'running' && !instance.protected
+        && !schema.reconcile.ignoreNames.includes(instance.name)) eligible.add(host);
+    }
+    debug.log('hand-pool', 'hand-pool.scale-hosts', { eligible: [...eligible], cloudCandidates: [...cloudCandidates.keys()], measured: [...measured] });
+  } catch (error) {
+    debug.log('hand-pool', 'hand-pool.scale-hosts-unavailable', { error: String(error) });
+  }
+  return eligible;
 }
 
 /** The guardian's KPI source (agent.yaml kpis from: hand-pool.json). Atomic write; never throws. */

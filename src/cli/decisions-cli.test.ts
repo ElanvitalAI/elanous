@@ -135,7 +135,9 @@ test('CLI cross-check, shadow warning, strict config and alternative validation'
     expect(JSON.parse(run(...flags, '--no-xcheck', '근거 부족')!).crossCheckSkipped).toBe('근거 부족');
     expect(readFileSync(join(stateDir, 'decisions', 'decisions.jsonl'), 'utf8').trim().split('\n')).toHaveLength(5);
   } finally { console.error = oldError; resetElanousConfigDir(); resetUserConfig(); rmSync(stateDir, { recursive: true, force: true }); }
-});
+  // 출처: #45542 pregate aws2·msb1 — simCli 자식 spawn 이 부하에서 5초 기본을 넘어 시간초과 → finally 미실행으로 strict 설정이
+  // 뒤 시험 7건에 번졌다(TEST-DECISIONS-CLI-HOST-FLAKY). 자식 spawn 한 번을 감당하는 한도.
+}, 30_000);
 
 test('isolated decisions CLI skips adjudication and records the write target', () => {
   const stateDir = root();

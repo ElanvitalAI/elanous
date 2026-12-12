@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: STEWARD-ORG-TABLE-MISSING-OWNERS
+    module: src/ux-sim/sim-world/supervisors/steward-org-table-missing-owners.ts

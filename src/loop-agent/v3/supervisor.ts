@@ -1,13 +1,13 @@
 // LOOP-AGENT v3 — run a v2-shell supervisor from its agent.yaml (YAML-SUPERVISORS-DEF · 대표 11-27 12:0x).
 // The agent.yaml is the definition: its policies override every number of the v2 card and are in force for the tick
 // (`pv()` in the body), its body graph is the order of the tick steps, its supervisor is an org duty. No agent.yaml → the
-// v2 card as before. A refused agent.yaml posts one deduped L0 card; unsupported subgraph calls also stop the tick.
+// v2 card as before. A refused agent.yaml posts one deduped L0 card; DSP refusals and unsupported subgraph calls also stop the tick.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { goalYamlParity } from './card-gen.js';
 import type { AgentCard } from '../card.js';
-import { cardsRoot } from '../card.js';
-import { tickAgent, type AgentBody, type AgentPorts, type ShellSmart, type TickGraph, type TickReport, type TickStep, type V2TickHookOption } from '../runtime.js';
+import { cardsRoot, kpiLine } from '../card.js';
+import { levelOf, tickAgent, type AgentBody, type AgentPorts, type ShellSmart, type TickGraph, type TickReport, type TickStep, type V2TickHookOption } from '../runtime.js';
 import { lintAgentDir, refusalReport, supervisorSeat, type AgentMemoryConfig, type AgentSoul, type CompiledAgent, type LintResult } from './agent-yaml.js';
 import { smartConfig } from './smart.js';
 import { nodeKind } from './node-kinds.js';
@@ -94,14 +94,21 @@ export function phaseCard(card: AgentCard, policies: Readonly<Record<string, num
   };
 }
 
-/** Resolve agent.yaml when clean; otherwise post a refusal and use the v2 card unless subgraph execution is unsupported. */
+const DSP_LINT_STOP = 'agent.yaml lint REFUSED: tick stopped';
+
+/** Resolve the declared definition or prepare a refusal for the tick entry point. */
 export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: string): SupervisorDef {
   const r = lintSupervisor(card.id, root);
   if (!r.present) return { card };
   if (!r.ok || !r.compiled) {
     const unsafeFallback = r.errors.some(error => error.includes('subgraph calls are not supported by the supervisor tick executor'));
     const refused = refusalReport(card.id, r.errors, card.supervisor);
-    return { card, refused: { ...(unsafeFallback ? { ...refused, body: refused.body.replace('정의 전 기본 몸으로만 돈다', '기본 몸으로도 돌지 않는다') } : refused), errors: r.errors }, unsafeFallback };
+    if (card.id === 'dsp') {
+      refused.body = `[DSP → L0 ${refused.to}] ${DSP_LINT_STOP} · ${r.errors.slice(0, 4).join(' · ').slice(0, 600)} · Check: eln loop agent lint dsp`;
+    } else if (unsafeFallback) {
+      refused.body = refused.body.replace('정의 전 기본 몸으로만 돈다', '기본 몸으로도 돌지 않는다');
+    }
+    return { card, refused: { ...refused, errors: r.errors }, unsafeFallback };
   }
   const cfg = smartConfig(r.compiled);
   return {
@@ -120,7 +127,7 @@ export function supervisorDef(card: AgentCard, root = cardsRoot(), orgPath?: str
 }
 
 /** The tick entry the trigger runs (`eln loop agent <id> tick`): resolve the definition → a refused agent.yaml posts its one
- *  deduped L0 card through the runtime's post port → tick (v3 graph ⊕ policies when clean, otherwise the v2 card unless unsafe). The CLI and
+ *  deduped L0 card through the runtime's post port. DSP stops on refusal; other agents retain the v2 fallback unless unsafe. The CLI and
  *  the sims call this one function, so «one L0 card on refusal» is proven on the real path (Terra #40447 r2). */
 export async function supervisorTick(card: AgentCard, body: AgentBody, ports: AgentPorts, now: Date, root = cardsRoot(), orgPath?: string, nodeRunners?: Readonly<Record<string, import('../runtime.js').TickNodeRunner>>, workerWatch?: WorkerWatchDeps): Promise<{ def: SupervisorDef; report: TickReport }> {
   const def = supervisorDef(card, root, orgPath);
@@ -135,6 +142,14 @@ export async function supervisorTick(card: AgentCard, body: AgentBody, ports: Ag
     // An unsupported subgraph must not fall back to a different executable v2 body.
     if (def.unsafeFallback) {
       throw new Error('supervisor tick refused: subgraph execution is not supported');
+    }
+    if (card.id === 'dsp') {
+      const error = DSP_LINT_STOP;
+      return { def, report: {
+        id: card.id, at: now.toISOString(), level: levelOf(card, ports.memory).level,
+        subjects: 0, planned: 0, acted: [], refused: [error], failed: [], kpi: null, kpiOk: null,
+        kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false, candidates: [], promoted: [], error,
+      } };
     }
   }
   // OP-PHASE-LEDGER: a subscriber (agent.yaml `phase:`) ticks with its phase knobs overlaid and leaves one observed ⊕ capacity row

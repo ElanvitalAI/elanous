@@ -74,7 +74,7 @@ test('POST /v1/graphs/wizard: 200 valid · 422 invalid · edit keeps id · 400 b
   expect((await request({ prompt: 'x', history: [{ role: 'bot', text: 1 }] }, async () => ''))?.status).toBe(400);
   expect((await request({ prompt: 'x', packId: 42 }, async () => ''))?.status).toBe(400);
   expect((await request({ prompt: 'x' }, async () => reply(HARNESS_EXAMPLE), false))?.status).toBe(401);
-});
+}, 30_000); // 출처: 내부 문서 `WORKFLOW-CANVAS` §7a — 다섯 번의 마법사 왕복이 각자 graph run --dry-run 을 돈다(부하 걸린 Pod 6 s 관측 · PR #45368 pregate)
 
 test('POST wizard variant mode consumes one fake LLM plan under owner auth and falls back to server template on rejection', async () => {
   const prompts: string[] = [];

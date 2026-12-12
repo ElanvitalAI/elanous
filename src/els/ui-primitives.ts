@@ -121,12 +121,29 @@ export function lintUiPrimitives(
   return { ok: issues.length === 0, issues };
 }
 
+// ELAN-SIM-ELS-SURFACE: widths are terminal CELLS (Hangul · CJK · emoji = 2), not UTF-16 units — a Korean label used to overflow
+// its box by one cell per syllable. Grapheme-safe cut, then pad to exactly `width` cells.
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+export function cellWidth(text: string): number {
+  return Bun.stringWidth(text);
+}
+
 function fitPlain(text: string, width: number): string {
   if (width <= 0) return '';
-  if (text.length === width) return text;
-  if (text.length < width) return text + ' '.repeat(width - text.length);
-  if (width === 1) return text.slice(0, 1);
-  return `${text.slice(0, width - 1)}…`;
+  const total = cellWidth(text);
+  if (total === width) return text;
+  if (total < width) return text + ' '.repeat(width - total);
+  const room = width === 1 ? 1 : width - 1;
+  let out = '';
+  let used = 0;
+  for (const { segment } of GRAPHEMES.segment(text)) {
+    const cells = cellWidth(segment);
+    if (used + cells > room) break;
+    out += segment;
+    used += cells;
+  }
+  if (width === 1) return out + ' '.repeat(Math.max(0, 1 - used));
+  return `${out}…${' '.repeat(Math.max(0, width - 1 - used))}`;
 }
 
 function normalizeRows(rows: readonly string[], w: number, h: number): string[] {
@@ -328,7 +345,7 @@ export function renderPrimitiveNode(
       const innerW = w - 2;
       const innerH = h - 2;
       const topTitle = title ? ` ${title} ` : '';
-      const top = `┌${topTitle}${'─'.repeat(Math.max(0, innerW - topTitle.length))}┐`;
+      const top = `┌${fitPlain(topTitle, Math.min(innerW, cellWidth(topTitle)))}${'─'.repeat(Math.max(0, innerW - cellWidth(topTitle)))}┐`;
       const bottom = `└${'─'.repeat(innerW)}┘`;
       const children = node.children ?? [];
       const body = children.length === 0

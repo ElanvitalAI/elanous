@@ -60,6 +60,15 @@ export interface ReviewHoldPolicy {
   /** RECEIPT-REPAIR-PARK: identical receipt-security repairs of one (PR · head · why · receipt source) before the head is parked
    *  (no more verification · rehome · ledger rows until the head or the receipt source changes) · 0 / absent = never park. */
   readonly securityRepairParkAfter?: number;
+  /** OP-AUTO-WAIVER-EXPIRE (대표 12-12 06:2x «(가) 즉시 만료»): the 11-03 absence delegation (require_review.absence_delegation) under
+   *  which a PR no rule above asked a review for landed without one (the direct-land waiver node stamped «OP waiver · 대표 11-03 부재
+   *  위임» on it). Inside [granted_at, expires_at) that path stays · from expires_at on every PR needs a clearing review of its
+   *  PR-own diff (or a CROWN / OP / DELEGATION waiver row) · null / absent = no such delegation on file (the rules above alone). */
+  readonly absenceDelegation?: DelegationWindow | null;
+  /** DOCS-ONLY-EXEMPT (대표 12-12 07:3x «문서만 바꾼 PR 은 리뷰 예외» · require_review.docs_only_exempt): after the absence delegation's
+   *  expiry, a PR whose EVERY changed file sits under one of `prefixes` AND ends with one of `suffixes` still needs no review
+   *  (a goal contract yaml under docs/goals/ is not a doc — it needs the review) · null / absent = no exemption. */
+  readonly docsOnlyExempt?: { readonly prefixes: readonly string[]; readonly suffixes: readonly string[] } | null;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -120,6 +129,23 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
     headExactVia: waiver.head_exact_via === undefined ? [] : strs(waiver, 'head_exact_via', 'waiver.'),
     heldLabels: strs(held, 'labels', 'held.'),
     heldTitleMarkers: strs(held, 'title_markers', 'held.').map(s => s.toLowerCase()),
+    absenceDelegation: (() => {
+      const d = req.absence_delegation;
+      if (d === undefined || d === null) return null;
+      const ok = isObj(d) && typeof d.id === 'string' && d.id.trim() !== '' && typeof d.granted_at === 'string' && typeof d.expires_at === 'string'
+        && Number.isFinite(Date.parse(d.granted_at)) && Number.isFinite(Date.parse(d.expires_at));
+      if (ok) return { id: (d.id as string).toLowerCase(), grantedAt: d.granted_at as string, expiresAt: d.expires_at as string };
+      throw new Error('land-review-hold policy: require_review.absence_delegation needs id · granted_at · expires_at (ISO times)');
+    })(),
+    docsOnlyExempt: (() => {
+      const d = req.docs_only_exempt;
+      if (d === undefined || d === null) return null;
+      if (!isObj(d)) throw new Error('land-review-hold policy: require_review.docs_only_exempt must be a mapping {prefixes, suffixes}');
+      const prefixes = strs(d, 'prefixes', 'require_review.docs_only_exempt.').filter(x => x.trim() !== '');
+      const suffixes = strs(d, 'suffixes', 'require_review.docs_only_exempt.').filter(x => x.trim() !== '');
+      if (!prefixes.length || !suffixes.length) throw new Error('land-review-hold policy: require_review.docs_only_exempt needs prefixes and suffixes');
+      return { prefixes, suffixes };
+    })(),
     securityRepairParkAfter: (() => {
       const r = p.receipt_security_repair;
       if (r === undefined) return 0;
@@ -153,6 +179,9 @@ export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD
   const delegationKey = delegationPath ? (() => { const ds = statSync(delegationPath); return `${ds.size}:${ds.mtimeMs}`; })() : '-';
   const delegationsText = delegationPath ? readFileSync(delegationPath, 'utf8') : undefined;
   const policy = parseReviewHoldPolicy(text, delegationsText ? { delegationsText } : {});
+  // OP-AUTO-WAIVER-EXPIRE (review #45511 r1): the live policy must carry the absence delegation row — a dropped row must never
+  // reopen «review not required» (callers fail closed on this throw → review-required · the waiver node → STOP).
+  if (!policy.absenceDelegation) throw new Error('land-review-hold policy: require_review.absence_delegation missing (fail closed)');
   policyCache = { path, statKey, delegationPath, delegationKey, policy };
   return policy;
 }
@@ -204,6 +233,8 @@ export interface ReviewHoldFacts {
   /** Every completed review of this PR, any head, oldest first. */
   readonly reviews: readonly ReviewRecord[];
   readonly waivers: readonly ReviewWaiver[];
+  /** The decision instant (ms) — absent = now (OP-AUTO-WAIVER-EXPIRE: is the absence delegation still in force?). */
+  readonly now?: number;
   /** LAND-SMART-RECEIPT-PATCHID: does a receipt of `kind` measured on `oldHead` stand for the current head? (kit/receipt-identity:
    *  same PR-own diff identity ⊕ the policy's carry switch · unreadable = not the same). */
   carries(kind: ReceiptKind, oldHead: string): IdentityMatch;
@@ -233,7 +264,24 @@ export function securityNotApplicable(files: readonly string[], policy: Pick<Rev
 }
 
 /** Does this PR need a clearing review before it lands? */
-export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand'>, policy: ReviewHoldPolicy): string | null {
+export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand' | 'now'>, policy: ReviewHoldPolicy): string | null {
+  return securityReviewRequired(f, policy) ?? (docsOnly(f.files, policy) ? null : absenceExpiredNeed(f.now ?? Date.now(), policy));
+}
+
+/** DOCS-ONLY-EXEMPT: every changed file is a doc by the policy (prefix ∧ suffix) · an empty list is never docs-only (fail closed). */
+export function docsOnly(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'docsOnlyExempt'>): boolean {
+  const d = policy.docsOnlyExempt;
+  return !!d && files.length > 0 && files.every(f => d.prefixes.some(p => f.startsWith(p)) && d.suffixes.some(x => f.endsWith(x)));
+}
+
+/** OP-AUTO-WAIVER-EXPIRE: the need once the absence delegation has expired (null while it is in force or none is on file). */
+export function absenceExpiredNeed(nowMs: number, policy: Pick<ReviewHoldPolicy, 'absenceDelegation'>): string | null {
+  const d = policy.absenceDelegation;
+  if (!d || nowMs < Date.parse(d.expiresAt)) return null;
+  return `review (absence delegation ${d.id} expired ${d.expiresAt} — every PR needs a clearing review)`;
+}
+
+function securityReviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand'>, policy: ReviewHoldPolicy): string | null {
   if (!f.postLand && policy.security4PathContact) {
     const hit = security4Hits([...f.files]);
     if (hit.length) return `security-4 ${hit.slice(0, 3).join(', ')}`;
@@ -695,8 +743,10 @@ export function receiptSourceFp(dirs: readonly string[]): string {
 }
 
 /** A short fingerprint of everything the admission reads besides the receipt (incremental decide cache key). */
-export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers'>, policy: ReviewHoldPolicy): string {
-  return `rh:${JSON.stringify([heldMark(f, policy),
+export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers' | 'now'>, policy: ReviewHoldPolicy): string {
+  // OP-AUTO-WAIVER-EXPIRE: a cached «review not required» decision must not outlive the absence delegation's expiry.
+  const absence = policy.absenceDelegation ? [absenceExpiredNeed(f.now ?? Date.now(), policy) !== null] : [];
+  return `rh:${JSON.stringify([heldMark(f, policy), ...absence,
     f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null,
       ...(r.proof ? [proofAdvisory(r, policy)] : [])]),
     f.waivers.map(w => [w.head, w.by, w.via, w.at])])}`;
@@ -791,13 +841,15 @@ export function createLiveReviewHold(o: {
         postLand: (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))(),
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
+        ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
       }, policy);
       if (a.carried) try { o.onCarried?.(pr.number, pr.head, a.carried); } catch { /* observation only */ }
       return a;
     },
     fp(pr) {
       const policy = pol();
-      return reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number) }, policy);
+      return reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+        ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },
   };
 }

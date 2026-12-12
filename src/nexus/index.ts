@@ -168,7 +168,7 @@ import { createAppStorageRoute } from './apps/app-storage-route.js';
 import { createAppJobLedger, createAppJobs, createAppJobsGenerateAction, handleAppJobRequest, type AppGenerationRuntime } from './apps/app-jobs.js';
 import { createHiggsfieldAppBackend, downloadHiggsfieldResult } from './apps/higgsfield-backend.js';
 import { createObjectStore, resolveStorageConfig } from '../storage/object-store.js';
-import { APP_DB_BACKUP_HISTORY_KEY_REF, APP_DB_BACKUP_KEY_REF } from './apps/app-db-backup.js';
+import { APP_DB_BACKUP_HISTORY_KEY_REF, APP_DB_BACKUP_KEY_REF, APP_DB_BACKUP_SNAPSHOT_MS, runMemberDbOffsiteBackup } from './apps/app-db-backup.js';
 import { bearerCredential, checkAuth, getAuthPeerAddress } from './api/meta-auth.js';
 import { startControlServer } from '../control-plane/server.js';
 import { startResidentMsgSseServer } from '../msg/msg-sse-server.js';
@@ -303,7 +303,7 @@ import {
 } from '../voice/channel-adapters/pwa-voice-adapter.js';
 import { getIntakeStore } from '../intake-plane/runtime.js';
 import { join as joinPath, resolve as resolvePath } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { ensureAuthToken } from '../auth/acp-token.js';
 import type { SupervisorSpawnBackend } from './supervisor/spawn.js';
 import type { HealthProbeBackend } from './supervisor/health.js';
@@ -2310,6 +2310,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // `~/.elanous/nexus/apps/<slug>/{app.yaml,out/}`. Invalid apps stay
     // unmounted without preventing the owner's Nexus API from starting.
     let appHostLoad: ReturnType<typeof loadNexusAppHost>;
+    let memberBackupTick: (() => void) | undefined;
+    let nextMemberBackupAt = 0;
     appFunnelRuntime = tryCreateNexusFunnelRuntime(
       getOrCreateElanousId,
       opts.funnelObserverForTesting,
@@ -2353,6 +2355,24 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         key: backupKey,
         historicalKeys: historicalBackupKeys,
       };
+      // The member ledger is separate from app databases. A successful receipt requires
+      // a remote encrypted snapshot AND an isolated restore from that remote object.
+      memberBackupTick = () => {
+        try {
+          const memberDir = joinPath(nexusRootDir(), 'members');
+          const result = runMemberDbOffsiteBackup({ databasePath: joinPath(memberDir, 'members.sqlite'), ...databaseBackup });
+          mkdirSync(memberDir, { recursive: true, mode: 0o700 });
+          writeFileSync(joinPath(memberDir, 'offsite-backup-status.json'), JSON.stringify(result), { mode: 0o600 });
+          debug.log('nexus.members-db-backup', result.state, { reason: result.reason,
+            latestBackupAt: result.latestBackupAt, rowsVerified: result.rowsVerified },
+            { level: result.state === 'healthy' ? 'info' : 'error' });
+          if (result.state === 'healthy') nextMemberBackupAt = Date.now() + APP_DB_BACKUP_SNAPSHOT_MS - 5 * 60_000;
+        } catch (error) {
+          debug.log('nexus.members-db-backup', 'unhealthy', {
+            reason: error instanceof Error ? error.name : 'unknown' }, { level: 'error' });
+        }
+      };
+      queueMicrotask(memberBackupTick);
       appHostLoad = loadNexusAppHost(joinPath(nexusRootDir(), 'apps'), undefined, {
         dir: joinPath(nexusRootDir(), 'app-session-tokens'), key, funnel: appFunnelRuntime, eventBus, databaseBackup,
       }, appPublicUserSlug);
@@ -2810,7 +2830,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
             }
           }
           // 주기 sweep(데몬 wake-from-sleep 복구) — 5분마다.
-          const cuTimer = setInterval(() => { void runCatchUp(); if (process.env.NODE_ENV !== 'test') { void runTriggerClock(); void runOpRevival(); } }, 5 * 60_000);
+          const cuTimer = setInterval(() => { void runCatchUp(); if (process.env.NODE_ENV !== 'test') { void runTriggerClock(); void runOpRevival(); }
+            if (Date.now() >= nextMemberBackupAt) memberBackupTick?.(); }, 5 * 60_000);
           if (typeof (cuTimer as { unref?: () => void }).unref === 'function') {
             (cuTimer as { unref: () => void }).unref();
           }

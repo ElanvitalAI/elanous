@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   emptyViewTabState,
   formatViewOpenError,
@@ -8,6 +8,7 @@ import {
   isGraphRunLedgerFixture,
   isGraphRunView,
   openViewTab,
+  stockView,
   viewOpenErrors,
   viewTabKey,
   type GraphNodeState,
@@ -79,6 +80,7 @@ function normalizeRun(run: unknown): GraphRunViewModel | null {
 }
 
 function tabLabelFor(open: ViewOpen): string {
+  if (open.view === 'stock') return `Stock · ${String(open.params.tickers)}`;
   const runId = open.params.runId ?? open.params.run ?? '';
   const graph = open.params.graph ?? '';
   const suffix = [graph, runId].filter(Boolean).join(' · ');
@@ -251,6 +253,8 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
 }
 
 export interface GraphRunTabPanelProps {
+  /** Raw chronological OHLCV supplied by the selected market adapter. */
+  resolveStock?: (open: ViewOpen) => unknown;
   /** Sequence of card `open` payloads applied to the center tab strip (same viewTabKey focuses the existing tab). */
   requests: readonly unknown[];
   resolveRun: (open: ViewOpen) => GraphRunInput;
@@ -270,7 +274,7 @@ function reduceRequests(requests: readonly unknown[]): { tabState: ViewTabState;
 }
 
 /** Center tab host for `view@1` graph-run tabs: deduplicates by `viewTabKey` and renders the active tab. */
-export function GraphRunTabPanel({ requests, resolveRun, onOpenLog, onSelectNode }: GraphRunTabPanelProps): ReactElement {
+export function GraphRunTabPanel({ requests, resolveRun, resolveStock, onOpenLog, onSelectNode }: GraphRunTabPanelProps): ReactElement {
   const { tabState, lastError } = reduceRequests(requests);
   const [selectedKey, setSelectedKey] = useState<string | null>(tabState.activeKey);
 
@@ -310,14 +314,52 @@ export function GraphRunTabPanel({ requests, resolveRun, onOpenLog, onSelectNode
 
       {lastError && <ErrorLine message={lastError} />}
 
-      {activeTab && (
+      {activeTab && (activeTab.open.view === 'stock' ? (() => {
+        const result = stockView(resolveStock?.(activeTab.open));
+        if (!result.ok) return <ErrorLine message={result.error} />;
+        const { ma20, ma60, ma120, bb, rsi14, macd } = result.indicators;
+        const values = { ma20, ma60, ma120, bbMiddle: bb.middle, bbUpper: bb.upper, bbLower: bb.lower, rsi14, macd: macd.line, macdSignal: macd.signal, macdHistogram: macd.histogram };
+        return <section data-view-kind="stock" aria-label={`Stock ${String(activeTab.open.params.tickers)}`}>
+          {Object.entries(values).map(([name, value]) => <div key={name} data-stock-indicator={name}>{name}: {value.value === null ? value.reason : value.value.toFixed(4)}</div>)}
+        </section>;
+      })() : (
         <GraphRunView
           open={activeTab.open}
           run={resolveRun(activeTab.open)}
           onOpenLog={onOpenLog}
           onSelectNode={onSelectNode}
         />
-      )}
+      ))}
     </div>
   );
+}
+
+/** Open a stock view with provider-neutral daily OHLCV supplied as a JSON file. */
+export function StockViewLauncher(): ReactElement {
+  const [open, setOpen] = useState(false);
+  const [ticker, setTicker] = useState('');
+  const [bars, setBars] = useState<unknown>(null);
+  const [error, setError] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const generation = useRef(0);
+  return <div>
+    <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Stock indicators</button>
+    {open && <section aria-label="Stock indicators">
+      <label>Symbol <input value={ticker} onChange={e => { generation.current++; setTicker(e.target.value); setBars(null); setLoaded(false); setError(''); }} /></label>
+      <label>OHLCV JSON <input type="file" accept="application/json,.json" onChange={async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const current = ++generation.current;
+        setBars(null); setLoaded(false); setError('');
+        try {
+          const data: unknown = JSON.parse(await file.text());
+          if (current !== generation.current) return;
+          setBars(Array.isArray(data) ? data : (data && typeof data === 'object' && 'bars' in data ? data.bars : data));
+          setLoaded(true); setError('');
+        } catch { if (current === generation.current) { setBars(null); setLoaded(false); setError('Invalid OHLCV: expected JSON'); } }
+      }} /></label>
+      {error && <ErrorLine message={error} />}
+      {loaded && ticker.trim() && <GraphRunTabPanel requests={[{ view: 'stock', params: { tickers: [ticker.trim()] } }]} resolveRun={() => null} resolveStock={() => bars} />}
+    </section>}
+  </div>;
 }

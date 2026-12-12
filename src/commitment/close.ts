@@ -156,3 +156,8 @@ export async function dispatchCommitmentClose(args: Record<string, unknown>, dep
     return { output: `CommitmentClose failed: ${error instanceof Error ? error.message : String(error)}`, ok: false, isError: true };
   }
 }
+
+/** The close adapter posts this evidence as part of the PR close operation. */
+export function supersededPrEvidence(landed: readonly { cell: string; pr: number }[]): string {
+  return normalizeEvidence(`Repair attempts exhausted. Closing because the landing ledger records ${landed.map(row => `${row.cell} landed in #${row.pr}`).join(', ')}.`);
+}

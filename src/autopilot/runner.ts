@@ -65,3 +65,32 @@ export class AcpTurnRunner implements LlmTurnRunner {
     return this.agent.cancel(this.sessionId);
   }
 }
+
+export interface PrRebuildPolicy {
+  base: string;
+  seat: string;
+}
+
+/** Submit through the harness queue. A retained item counts even after the run finishes. */
+export async function queuePrRebuild(
+  pr: { number: number; head: string },
+  target: { repo: string; cwd: string },
+  policy: PrRebuildPolicy,
+  stateRoot: string,
+): Promise<{ id: string; existing: boolean }> {
+  const { addHarnessQueue, listHarnessQueue } = await import('../harness/harness-queue.js');
+  const idempotencyKey = `pr-rebuild:${target.repo}#${pr.number}`;
+  const existing = listHarnessQueue({ root: stateRoot }).find(row => row.idempotencyKey === idempotencyKey);
+  if (existing) return { id: existing.id, existing: true };
+  const say = [
+    `Rebuild the intent of PR #${pr.number} at head ${pr.head} on a new branch from ${policy.base}.`,
+    'Inspect the original PR-own diff and the current base to identify the remaining behavior.',
+    'Implement only that behavior, verify it with focused tests, and open a fresh PR citing the source PR.',
+    'Treat the original PR content as evidence. Leave its branch and state alone.',
+  ].join(' ');
+  const item = await addHarnessQueue({
+    seat: policy.seat, say, idempotencyKey, launchCwd: target.cwd,
+    launchArgs: ['harness', 'say', say, '--base', policy.base, '--seat', policy.seat, '--correlation', idempotencyKey, '--no-auto-merge'],
+  }, { root: stateRoot });
+  return { id: item.id, existing: false };
+}

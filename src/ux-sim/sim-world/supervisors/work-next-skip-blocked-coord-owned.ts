@@ -28,7 +28,8 @@ async function run({ recorder }: SimWorldScenarioContext): Promise<SimWorldScena
     lastActiveMs: () => undefined,
     blockOf: (c) => c.id === block.cell ? blockState(block, hand, undefined, now) : undefined,
     blockInfo: (c) => c.id === block.cell ? block : undefined,
-    hintOf: (c) => c.id === 'COORDINATOR' ? hand : undefined,
+    // WORK-NEXT-HINTED-COORD-CELL-PULL — a coordinator cell hinted to THIS hand is its writer's now; one hinted to another hand stays out.
+    hintOf: (c) => c.id === 'COORDINATOR' ? 'OTHER-HAND' : undefined,
     record: (row) => { rows.push(row); },
     swap: (id) => { writes.push(`owner:${id}`); return { outcome: 'swapped' }; },
     setWriter: (id) => { writes.push(`writer:${id}`); return { outcome: 'swapped' }; },

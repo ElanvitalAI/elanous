@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REAUTHOR-INHERITS-GOAL-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-12 REAUTHOR-INHERITS-GOAL-CONTRACT (this PR)",
+      "reason": "The real conductor nodes re-author a recarded supply-refill goal and a launch-refused LAND-REPAIR goal with the contract their stored text carried, give an old contractless LAND-REPAIR row the repair template, keep refusing a goal with no contract anywhere, and stop at autopsy.reauthor_max."
+    }
+  }
+}

@@ -53,6 +53,9 @@ jobs_dir: _jobs
 # The marker file that makes a seat folder «registered» (written only by the kit).
 marker: .hand-workspace.json
 
-# Pre-root scattered hand folders, relative to the HQ folder — counted by `status` as «outside the root»
-# (migration = its own cell · in-progress trees there are never touched by this kit).
+# HQ roots whose entries are counted by status and can be migrated after the seat drains.
 legacy_roots: [work, tmp, worktrees]
+
+# Status also discovers linked Git worktrees directly under ~/source. List known standalone
+# hand checkouts by host here so status counts them without classifying reference clones as hands.
+legacy_home_entries: {}

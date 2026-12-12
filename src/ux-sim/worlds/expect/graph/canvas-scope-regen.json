@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CANVAS-SCOPE-REGEN": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Scoped changes preserve named boundary exits and reject outside edits."
+    }
+  }
+}

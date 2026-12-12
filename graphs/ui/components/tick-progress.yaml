@@ -1,0 +1,14 @@
+# Tick progress — box ⊕ table ×2 (ELS-UI-YAML §11c): per tick KPI · actions · refusals · alarms, then the expect table.
+component: tick-progress@1
+props:
+  ticks: { type: bind, required: true }
+  expect: { type: bind, required: true }
+body:
+  - box:
+      chrome: { title: "틱 진행" }
+      children:
+        - column:
+            flex: [3, 2]
+            children:
+              - table: { bind: "{ticks}", columns: [틱, KPI, 행동, 거절] }
+              - table: { bind: "{expect}", columns: [판정, 기대] }

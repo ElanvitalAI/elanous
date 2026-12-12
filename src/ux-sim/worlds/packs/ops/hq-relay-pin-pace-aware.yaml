@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-RELAY-PIN-PACE-AWARE
+    module: src/ux-sim/sim-world/ops/hq-relay-pin-pace-aware.ts

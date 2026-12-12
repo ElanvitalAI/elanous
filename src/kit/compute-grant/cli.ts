@@ -746,6 +746,9 @@ export function registerGrantCommands(program: Command): void {
   g.command('release [grant]').description('Give your class seat back (e.g. you have a paid ChatGPT account): key switched off · Codex setup undone')
     .action(async (grant?: string) => {
       const r = await releaseClassSeat({ seatsPath: seatsPath(), codexDeps: localCodexDeps(), grant, out });
+      // a named code that is not (or no longer) on this device is already released — idempotent, exit 0 (the desktop's Remove
+      // asks this side for the same grant after a chat turn may already have cleared it · 12-12 run)
+      if (!r.ok && grant && r.message === 'No class credit on this device.') { out(r.message); return; }
       if (!r.ok) fail(r.message);
     });
 

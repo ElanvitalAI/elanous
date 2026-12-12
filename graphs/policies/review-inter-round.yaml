@@ -27,6 +27,23 @@ from_round: 2
 #    false = the old behaviour (the revert switch). Reader: src/agent-substrate/self-review-cli.ts (the review door) only.
 delta_from_r2: true
 
+# REVIEW-MUSTFIX-INFLATION (0.4.13 P0 · owner REVIEW-LOOP · OP 12-12): the prior-must list a delta round assesses.
+# S: a delta round asks the reviewer to judge every prior must (`DELTA-FINDING <n>: FIXED|OPEN`).
+# C: the same finding was carried again each round (an OPEN carry re-wrapped «앞 지적(…): 앞 지적(…): …» ⊕ the reviewer re-raising it
+#    as [NEW-…]) — 12-11 #45340 mustFix 6 → 12 → 18 · 12-12 #45534 the same 3 grew to 13. Reviewers (terra · claude-acp) could not
+#    judge them all → `delta-assessment-incomplete` = the 1st review refusal of the night and morning.
+# A: before the prompt the list is consolidated (one row per claim — findingClaim ⊕ sameFinding above · a claim FIXED in any earlier
+#    round of the PR is dropped · security-4 rows first · at most `max_findings` rows shown, the rest carried unassessed) and the
+#    verdict takes what the reviewer judged: a prior left unjudged is carried to the next round unchanged, not a failed review —
+#    except a security-4 prior, which must be judged (unjudged → `delta-assessment-incomplete`). A [NEW-…] must equal to a prior is
+#    that prior, not a new row. Absent section = the old behaviour (every prior shown · all-or-fail · the revert switch).
+# Reader: src/kit/review-loop/delta-prior.ts (consolidation) ⊕ src/agent-substrate/self-review-cli.ts assessDeltaReview (verdict).
+delta_prior:
+  # Rows shown to the reviewer per delta round (security-4 rows are always shown, even above this).
+  max_findings: 8
+  # true = a partly judged round is a verdict (unjudged non-security priors carry); false = all-or-fail.
+  partial_assessment: true
+
 facts:
   # Two findings are the same finding when this share of the smaller one's tokens (length >= token_min) appear in the other.
   same_overlap: 0.5

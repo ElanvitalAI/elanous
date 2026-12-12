@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE
+    module: src/ux-sim/sim-world/supervisors/judge-c0-build-sim-device-unsettleable.ts

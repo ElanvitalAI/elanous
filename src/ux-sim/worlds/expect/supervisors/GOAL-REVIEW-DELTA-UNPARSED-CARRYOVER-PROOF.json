@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-DELTA-UNPARSED-CARRYOVER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12 REVIEW-DELTA-UNPARSED-CARRYOVER (this PR)",
+      "reason": "A saved «구체 지적 미파싱» placeholder FAIL is not carried as a delta prior and a delta round's own placeholder is not a new must, so r1 unparsed FAIL → r2 zero concrete findings → PASS; concrete priors (OPEN with evidence) and security-4 priors still FAIL / must be judged"
+    }
+  }
+}

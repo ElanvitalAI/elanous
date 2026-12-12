@@ -12,7 +12,7 @@ import {
 } from './sidebar-nav-items';
 
 const app = resolve(dirname(import.meta.path), '../../app');
-const retainedRoutes = ['/', '/404', '/agents', '/apps', '/automations', '/apps/report', '/board', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design-check', '/editor', '/home', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/term', '/utility', '/vault', '/voice-notes', '/work'];
+const retainedRoutes = ['/', '/404', '/agents', '/apps', '/automations', '/apps/report', '/board', '/chat', '/copilot', '/credentials', '/credentials/register', '/credentials/register/claim', '/design', '/design-check', '/design/board', '/design/canvas', '/editor', '/home', '/intake', '/live-run', '/live-run/adaptive', '/member/invite', '/note-view', '/ops/release', '/overview', '/project', '/rooms', '/scraps', '/settings', '/setup', '/setup/done', '/share/received', '/signup', '/signup/complete', '/space', '/space/market/publish', '/space/market', '/space/admin', '/space/bucket', '/term', '/utility', '/vault', '/voice-notes', '/work'];
 
 function builtRoutes(directory = app): string[] {
   const pages: string[] = [];
@@ -33,7 +33,7 @@ function builtRoutes(directory = app): string[] {
 describe('PWA screens-out navigation', () => {
   test('keeps the public screens, member board and App Studio destinations', () => {
     expect(SIDEBAR_NAV_ITEMS.map((item) => item.href)).toEqual([
-      '/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials',
+      '/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design', '/vault', '/voice-notes', '/settings', '/credentials',
     ]);
     expect(new Set(SIDEBAR_NAV_ITEMS.map((item) => item.href)).size).toBe(12);
     expect(NAV_GROUPS.map((group) => group.id)).toEqual(['talk', 'rooms', 'work', 'make', 'files', 'settings']);
@@ -61,7 +61,7 @@ describe('PWA screens-out navigation', () => {
       const groups = visibleNavGroups(SIDEBAR_NAV_ITEMS, prefs, role, { showBeta });
       return [...groups.main, ...groups.labs, ...groups.hidden].map((item) => item.href);
     };
-    expect(hrefs('owner')).toEqual(['/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design-check', '/vault', '/voice-notes', '/settings', '/credentials']);
+    expect(hrefs('owner')).toEqual(['/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design', '/vault', '/voice-notes', '/settings', '/credentials']);
     expect(hrefs('general')).toEqual(['/chat', '/rooms', '/board', '/term', '/editor', '/settings']);
     expect(hrefs('general', true)).toEqual(['/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/vault', '/voice-notes', '/settings']);
     expect(hrefs('contributor')).toEqual(hrefs('owner').filter((href) => href !== '/credentials'));

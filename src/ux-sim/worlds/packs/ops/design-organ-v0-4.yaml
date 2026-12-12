@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DESIGN-ORGAN-V0-4
+    module: src/ux-sim/sim-world/ops/design-organ-v0-4.ts

@@ -72,6 +72,20 @@ function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>;
 }
 
 describe('HQ-ACP-RELAY scenes', () => {
+  test('all capped backends are named in the refusal before fallback', async () => {
+    _resetRelayClientForTest();
+    const w = world({ max: { agy: 1, codex: 1, claude: 1 }, providers: {}, payerFactor: () => 0 });
+    const response = await w.relay.handle(new Request('http://hq/v1/brain/relay', {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+      body: JSON.stringify({ capsule: 'spot-all', backend: 'agy', messages: [{ role: 'user', content: 'go' }] }),
+    }));
+    expect(response.status).toBe(503);
+    const body = await response.json() as { error: { detail: string } };
+    expect(body.error.detail).toContain('tried agy:payer-at-cap codex:payer-at-cap claude:payer-at-cap');
+    const r = await relayTryLoop(w.capsule('agy') as never, 'x', '/a', w.runOnSpot);
+    expect(r.answer).toStartWith('fallback saw:');
+    expect(w.fallbackCalls.length).toBe(2);
+  });
   test('① relay up → the capsule thinks with HQ claude · the tool runs on the spot checkout · audit rows · no credential byte back', async () => {
     _resetRelayClientForTest();
     const claude = scripted('acp:claude', toolThenAnswer('claude'));

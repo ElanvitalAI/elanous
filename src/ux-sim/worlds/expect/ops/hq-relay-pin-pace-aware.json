@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-RELAY-PIN-PACE-AWARE": {
+      "expect": "green",
+      "reason": "Real relay fills codex and claude without pinning a capped payer.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

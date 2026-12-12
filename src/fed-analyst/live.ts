@@ -105,6 +105,16 @@ export async function gatherInputs(o: GatherOpts = {}): Promise<{ inputs: Inputs
     const t = req<typeof import('../kit/mail-route/hand-routes.js')>('../kit/mail-route/hand-routes.js').readHandRoutes().dormant;
     dormantTable = [...new Set([...Object.keys(t.routes), ...t.resourceAddresses])];
   } catch (e) { unread.push(`dormant-table(${why(e)})`); }
+  // MAIL-READER-REGISTRY-ONE — every address the reader registry says no body reads is dormant (CEO · CLAUDE-OP · LAND-GRAPH …),
+  // whatever not_dormant / agent_senders say: the registry is the one canon of «who reads this address».
+  try {
+    const rr = req<typeof import('../kit/mail-door/readers.js')>('../kit/mail-door/readers.js');
+    const reg = rr.readReaderRegistry();
+    // the same live probe the store uses (a revived OPC tab reads its mail → not dormant)
+    const live = req<typeof import('../msg/dormant-reroute.js')>('../msg/dormant-reroute.js').liveByWake();
+    const revived = new Set([...reg.rows.values()].filter((r) => r.probe && live(r.address)).map((r) => r.address));
+    dormantTable = [...new Set([...dormantTable.filter((a) => !revived.has(a)), ...[...reg.rows.keys()].filter((a) => !rr.readsMail(reg, a, live))])];
+  } catch (e) { unread.push(`reader-registry(${why(e)})`); }
 
   // fed kpi at the window end (1 h · and the window)
   let kpi1h: Inputs['kpi1h'] = null; let kpiWin: Inputs['kpiWin'] = null;

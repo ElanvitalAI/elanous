@@ -9,13 +9,15 @@ import { readPipedStdin } from './piped-stdin.js';
 export interface PopupTerminalCliDeps {
   readonly emit: (result: ElsResult) => void;
   readonly hitlTimeoutMs: number;
+  readonly federation?: typeof federation;
 }
 
 export function registerPopupTerminalCommands(side: Command, deps: PopupTerminalCliDeps): void {
   const { emit } = deps;
+  const getFederation = deps.federation ?? federation;
   const openTerminal = async (command: string[], opts: { host?: string; cwd?: string }) => {
     const { POPUP_WS } = await import('../els/popup-workspace.js');
-    const fed = federation();
+    const fed = getFederation();
     const target = opts.host && opts.host !== elsHostName() ? fed.newTarget(opts.host) : undefined;
     if (opts.host && opts.host !== elsHostName() && (!target || target.ws)) {
       emit({ exitCode: 2, message: `Unknown popup terminal host: ${opts.host}` });
@@ -41,17 +43,17 @@ export function registerPopupTerminalCommands(side: Command, deps: PopupTerminal
       const open = { op: 'popup-terminal', action: 'send', pane, text, enter: opts.enter } as const;
       const { loadSideShellPolicy } = await import('../els/side-shell-policy.js');
       const timeout = opts.enter ? loadSideShellPolicy().cardTtlMs + deps.hitlTimeoutMs : undefined;
-      emit(await federation().popup(open, request => requestEls(elsSocketPath(), request, timeout)));
+      emit(await getFederation().popup(open, request => requestEls(elsSocketPath(), request, timeout)));
     });
   term.command('keys <id> <keys...>').description('Send editing keys to a popup terminal')
     .action(async (pane: string, keys: string[]) =>
-      emit(await federation().popup({ op: 'popup-terminal', action: 'keys', pane, keys })));
+      emit(await getFederation().popup({ op: 'popup-terminal', action: 'keys', pane, keys })));
   term.command('read <id>').description('Read popup terminal output')
     .option('--lines <count>', 'Return the last lines of the screen')
     .action(async (pane: string, opts: { lines?: string }) =>
-      emit(await federation().popup({ op: 'popup-terminal', action: 'read', pane, ...(opts.lines === undefined ? {} : { lines: Number(opts.lines) }) })));
+      emit(await getFederation().popup({ op: 'popup-terminal', action: 'read', pane, ...(opts.lines === undefined ? {} : { lines: Number(opts.lines) }) })));
   term.command('close <id>').description('Close a popup terminal')
-    .action(async (pane: string) => emit(await federation().popup({ op: 'popup-terminal', action: 'close', pane })));
+    .action(async (pane: string) => emit(await getFederation().popup({ op: 'popup-terminal', action: 'close', pane })));
   // One request over the registered, host-key-pinned SSH connection from the owner surface.
   term.command('owner-stdio', { hidden: true }).action(async () => {
     const { isPopupOwnerSshSession, popupBrowserInput, popupOwnerRequest } = await import('../els/popup-owner-client.js');

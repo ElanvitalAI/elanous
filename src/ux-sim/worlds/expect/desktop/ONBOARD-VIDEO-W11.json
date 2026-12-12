@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ONBOARD-VIDEO-W11": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Guardian request and release, simulated Windows desktop capture, and real rendering produce a verified MP4 and JSONL. Live footage requires a separate Guardian run."
+    }
+  }
+}

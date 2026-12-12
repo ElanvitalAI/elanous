@@ -157,7 +157,9 @@ afterEach(() => { resetElanousConfigDir(); if (dir) rmSync(dir, { recursive: tru
 const refusal = (fn: () => unknown): string => { try { fn(); return 'passed'; } catch (e) { return e instanceof PrinciplesRefusedError ? `refused ${e.findings.map((f) => f.rule).join(',')}` : `error ${String(e)}`; } };
 
 test('cell door: a hand\'s new cell without doneProof is refused at add; a done-when set on an existing cell without proof only warns', () => {
-  expect(refusal(() => addItem('9.9.9', { id: 'PL-NP', title: 'no proof', origin: { by: 'hand', via: 'cli' } }))).toBe('refused done-proof-required');
+  expect(refusal(() => addItem('9.9.9', { id: 'PL-NP', title: 'no proof', dispatchKind: 'ops', origin: { by: 'hand', via: 'cli' } }))).toBe('refused done-proof-required');
+  // CELL-DOOR-NO-KIND-MEANS-CODE: no dispatchKind = a code cell — its missing contract is refused at add too, in the same refusal
+  expect(refusal(() => addItem('9.9.9', { id: 'PL-NK', title: 'no kind', origin: { by: 'hand', via: 'cli' } }))).toBe('refused core-edge-proof,done-proof-required');
   addItem('9.9.9', { id: 'PL-OLD', title: 'written before the door' });
   const warned: string[] = [];
   const err = console.error; console.error = (...a: unknown[]) => { warned.push(a.map(String).join(' ')); };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-DOOR-NO-KIND-MEANS-CODE": {
+      "expect": "green",
+      "greenSince": "2026-12-12 CELL-DOOR-NO-KIND-MEANS-CODE (this PR)",
+      "reason": "The real store door refuses a declared writer's kind-less cell without a contract at add (core-edge-proof), stores it with a contract or as an ops cell, leaves existing contractless cells settable, and the conductor still refuses such a legacy cell at verify."
+    }
+  }
+}

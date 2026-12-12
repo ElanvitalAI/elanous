@@ -20,6 +20,7 @@ export type AllocEnv = Readonly<Record<string, string | undefined>>;
 export const UNATTRIBUTED: AllocIdentity = { kind: 'unattributed', id: 'unattributed', source: 'none', chain: [] };
 
 function seatLink(env: AllocEnv, cwd: string): AllocIdentityLink | null {
+  if (env.ELANOUS_LLM_MODE === 'fake') return null;
   const pick = (id: string, source: AllocIdentityLink['source']): AllocIdentityLink | null => {
     const up = id.toUpperCase();
     return SEAT_ID.test(up) ? { kind: 'seat', id: up, source } : null;

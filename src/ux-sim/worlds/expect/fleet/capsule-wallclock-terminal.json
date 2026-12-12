@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CAPSULE-WALLCLOCK-NO-TERMINAL": {
+      "expect": "green",
+      "reason": "At the batch wallclock cap, the real fleet and child-harness driver stop a synthetic capsule, write one terminal ledger row, preserve its dirty diff on a remote reference, and emit live progress; an ordinary end has no wallclock terminal.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

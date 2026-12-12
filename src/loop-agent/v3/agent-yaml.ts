@@ -38,7 +38,7 @@ import { parseStateConverge, type ConvergeSpec } from './state-converge.js';
 import { fleetDriverIds, parseAgentMode, parseTaskBlock, type AgentMode, type TaskSpec } from '../v5/task-spec.js';
 import { parseWorkersTarget, type WorkersTarget } from './worker-watch-kind.js';
 import { parseAgentScale, type AgentScalePolicy } from './agent-yaml-scale.js';
-import { isObj, str, strs } from './agent-yaml-values.js';
+import { isObj, resolveWakePolicies, str, strs } from './agent-yaml-values.js';
 import { parseAgentAllow, parseAgentPorts } from './agent-ports.js';
 
 export { SCALE_SHARD_KEYS, type AgentScalePolicy, type ScaleShardBy } from './agent-yaml-scale.js';
@@ -495,7 +495,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   } else if (cond) {
     try {
       if ((cond.predicate === undefined) === (cond.when === undefined)) throw new Error('condition needs exactly one of predicate | when');
-      const predicate = cond.when !== undefined ? parseWhen(cond.when, 'wake.trigger.condition.when') : parsePredicate(cond.predicate, 'wake.trigger.condition.predicate');
+      const predicate = cond.when !== undefined ? parseWhen(cond.when, 'wake.trigger.condition.when') : parsePredicate(resolveWakePolicies(cond.predicate, policies), 'wake.trigger.condition.predicate');
       wake = { registeredAs: str(w.registered_as) || null, predicate, cron: null, cooldownMin: typeof cond.cooldown_min === 'number' ? cond.cooldown_min : 0,
         maxWaitMin: typeof cond.max_wait_min === 'number' ? cond.max_wait_min : null, onMaxWait: cond.on_max_wait === 'card' ? 'card' : 'fire', failure };
     } catch (e) { errors.push(`wake: ${e instanceof Error ? e.message : String(e)}`); }

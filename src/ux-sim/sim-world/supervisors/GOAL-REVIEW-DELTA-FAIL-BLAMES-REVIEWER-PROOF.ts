@@ -1,13 +1,14 @@
 // SIM-WORLD supervisors · REVIEW-DELTA-FAIL-BLAMES-REVIEWER (0.4.12 P0):
 // Proves that 3 consecutive delta-assessment-incomplete/invalid failures on one PR never blame the reviewer
 // (reviewer block = 0, other PRs keep the reviewer, only that PR is held), while genuine reviewer failures still block.
-import { mkdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { countsReviewRetry, emptyReviewLoopState, pickReviewer, planReviewTick, runKey } from '../../../kit/review-loop/index.js';
 import { decideReviewer, loadReviewMixPolicy, type ReviewSignals, type Reviewer } from '../../../kit/review-mix/index.js';
 import { liveReviewDecision, liveReviewFailureBlocks } from '../../../kit/review-mix/live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../../../kit/stage-ledger/review.js';
+import { stageLedgerPath } from '../../../kit/stage-ledger/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
@@ -156,24 +157,15 @@ async function runProof(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   // S4: reason-only delta-assessment rows and mixed-case reasons never blame reviewers, while non-boundary collisions still block.
   const rootBoundary = join(baseRoot, 'boundary');
   mkdirSync(rootBoundary, { recursive: true });
-  const boundaryStore = fileReviewLedgerStore(rootBoundary);
-  const boundaryIo = { store: boundaryStore, policy: loadReviewStagePolicy().policy! };
+  // Rows written before #45336 (REVIEW-NO-RUN-REASON-REQUIRED) carried only the top-level reason — the writer now refuses such a
+  // row, so the legacy rows are laid down as they sit in the ledger.
+  const boundaryLedger = stageLedgerPath(rootBoundary, 'review');
+  mkdirSync(dirname(boundaryLedger), { recursive: true });
   for (let i = 0; i < 3; i++) {
-    const at = new Date(START + i * ONE_MIN);
-    const req = requestReview(boundaryIo, { pr: prHeld, head: HEAD, actor: 'REVIEW-LOOP', via: 'review-loop' }, at);
-    if (!req.ok) throw new Error(`requestReview failed: ${req.reason}`);
-    const res = recordReviewResult(boundaryIo, {
-      pr: prHeld,
-      head: HEAD,
-      actor: 'REVIEW-LOOP',
-      via: 'review-loop',
-      reviewer: 'terra',
-      reviewed: false,
-      verdict: null,
-      failed: true,
-      reason: 'failed=delta-assessment-incomplete',
-    }, at);
-    if (!res.ok) throw new Error(`recordReviewResult failed: ${res.reason}`);
+    const at = new Date(START + i * ONE_MIN).toISOString();
+    appendFileSync(boundaryLedger, JSON.stringify({ schema: 'stage-ledger/1', stage: 'review', id: `legacy-${i}`, phase: 'result', at, actor: 'REVIEW-LOOP',
+      reason: 'failed=delta-assessment-incomplete', path: 'review-loop', subject: `${prHeld}@${HEAD}`, outcome: 'lost',
+      meta: { state: 'result', via: 'review-loop', pr: prHeld, head: HEAD, reviewer: 'terra', reviewed: false, failed: true } }) + '\n');
   }
   recordThreeFailures(rootBoundary, 45343, 'claude-acp', 'failed: delta-assessment-incomplete-backend-crash', START + 5 * ONE_MIN);
   const boundaryBlocks = liveReviewFailureBlocks(rootBoundary, policy, START + 10 * ONE_MIN);

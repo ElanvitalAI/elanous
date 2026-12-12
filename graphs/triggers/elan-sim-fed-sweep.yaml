@@ -1,0 +1,54 @@
+# ELAN-SIM-FED-SWEEP (대표 12-12 16:0x «엘란 시뮬 통해서 적극 연방 전체 문제를 잘 캐치하고 · 엘란 시뮬도 더 고도화» · 16:1x «위브도 사용 ·
+# TUI 수준(els)으로도») — 정본 내부 문서 `ELAN-SIM` §12. A Weave (graph v2): one node per patrol layer, so the canvas shows it
+# and ▶ Play can run any node alone on an assumption set. The trigger registry calls this Weave hourly — no shell schedule, no launchd.
+#   scenes  — every registered elan-sim-scene@1 on the installed policy + code (the policy-change gate's engine)
+#   live    — each Elan's real ticks (its own ledger) vs the expected shape (the 12-12 audit's yardsticks as detectors)
+#   tui     — every seat / Elan pane as a person sees it (els ls --json ⊕ els pane read · READ ONLY: no key, no restart)
+#   replay  — recent real judgements on the replay brain (ELAN-SIM-BRAIN-REPLAY) — «same input, other decision»
+#   record  — one ledger row per (elan · shape) · repeats fold · a new shape seen twice = one board cell (owner = liaison up) ·
+#             one folded mail to COS · never a card to a person
+# A layer that fails or skips does not stop the others (record reports it as «건너뜀», never as all clear).
+# Ordinary share on purpose (not the supervisor reserve, not the reflex lane): a patrol that waits a window is fine.
+# No shadow mode: live from registration — the sweep's own scenes (sweep.sim.test.ts) are the evidence before landing.
+graph_id: elan-sim-fed-sweep
+version: 1
+supervisors:
+  - { ref: 'loop:fed-auditor@1', role: primary, scope: run, authority: [repair] }
+loop:
+  title: 엘란 시뮬 연방 순찰 — 장면 팩 · 라이브 대조 · TUI · 리플레이 → 원장 · 칸 · COS 접은 우편
+  root: 조율자   # the coordinators' patrol (OP organ) · LOOP_ROOTS
+  managed_by: trigger-registry
+  description: >-
+    Hourly, LLM 0: run every registered elan sim scene on the installed code, compare every Elan's last 24 h of real ticks
+    with the audit yardsticks (ticks with no action · breach with no action · prescriptions to bodiless addresses · two-cycle
+    echo · self loop · zombie · stopped N days · ledger bloat), read every els pane (stall suspect · error · approval prompt ·
+    unsent input · same screen N min · screen says ok while the ledger says 0), replay recent judgements, then write one
+    finding row per (elan · shape), fold repeats, turn a new shape into one board cell and send one folded mail to COS.
+    Numbers: graphs/policies/elan-sim-sweep.yaml.
+  owner: OP
+  trigger:
+    cron: '23 * * * *'
+    events: [manual]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/elan-sim/sweep/state.json'
+  failure:
+    goal_deadline_min: 30
+    max_attempts: 1
+    backoff_sec: [120]
+entry_node: scenes
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: scenes, kind: agent, recipe: 'cmd:elan-sim-sweep-scenes', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
+  - { node_id: live, kind: observe, recipe: 'cmd:elan-sim-sweep-live', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
+  - { node_id: tui, kind: observe, recipe: 'cmd:elan-sim-sweep-tui', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
+  - { node_id: replay, kind: agent, recipe: 'cmd:elan-sim-sweep-replay', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, layer, findings, seen] } }
+  - { node_id: record, kind: agent, recipe: 'cmd:elan-sim-sweep-record', max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, rows, fresh, cells, mailed] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: scenes, on: outcome, map: { ok: live, skipped: live, fail: live, error: live } }
+  - { from: live, on: outcome, map: { ok: tui, skipped: tui, fail: tui, error: tui } }
+  - { from: tui, on: outcome, map: { ok: replay, skipped: replay, fail: replay, error: replay } }
+  - { from: replay, on: outcome, map: { ok: record, skipped: record, fail: record, error: record } }
+  - { from: record, on: outcome, map: { ok: done, fail: failed, error: failed } }

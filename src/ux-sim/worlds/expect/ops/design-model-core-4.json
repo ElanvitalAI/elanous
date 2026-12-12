@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-MODEL-CORE-4": {
+      "expect": "green",
+      "greenSince": "2026-12-12 DESIGN-MODEL-CORE-4",
+      "reason": "Retrying an injected board write failure preserves unique frame IDs and valid links on reload."
+    }
+  }
+}

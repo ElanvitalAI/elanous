@@ -225,12 +225,12 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
   return ghResult(effectiveArgs, last.stdout, last.stderr, last.status, last.refused);
 }
 
-function spawnGh(args: string[]): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {
+function spawnGh(args: string[], cwd?: string): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {
   return new Promise((resolve) => {
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let child: ReturnType<typeof spawn>;
-    try { child = spawn('gh', args, { stdio: ['ignore', 'pipe', 'pipe'], env: doorEnv(undefined) }); }
+    try { child = spawn('gh', args, { stdio: ['ignore', 'pipe', 'pipe'], env: doorEnv(undefined), ...(cwd ? { cwd } : {}) }); }
     catch (e) { resolve({ stdout: Buffer.alloc(0), stderr: Buffer.from(String(e)), status: null }); return; }
     child.stdout?.on('data', (chunk: Buffer) => out.push(chunk));
     child.stderr?.on('data', (chunk: Buffer) => err.push(chunk));
@@ -250,11 +250,12 @@ export function readIssueCommentRows(slug: string, pr: number, opts: GhRunOption
 }
 
 /** Same gateway without blocking the event loop — for daemon request handlers. */
-export async function runGhCliWithResultAsync(args: string[]): Promise<GhCliResult> {
+/** `opts.cwd` = the repo gh resolves `{owner}/{repo}` in (TRAIN-SERVE-LOOP-STARVE: the serve reads LAND_TRAIN_REPO, not its own cwd). */
+export async function runGhCliWithResultAsync(args: string[], opts: Pick<GhRunOptions, 'cwd'> = {}): Promise<GhCliResult> {
   const governor = liveGhGovernor();
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
   for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
-    last = await governGhRunAsync(governor, args, () => spawnGh(args));
+    last = await governGhRunAsync(governor, args, () => spawnGh(args, opts.cwd));
     if (!shouldRetry(args, attempt, last)) break;
   }
   return ghResult(args, last.stdout, last.stderr, last.status, last.refused);

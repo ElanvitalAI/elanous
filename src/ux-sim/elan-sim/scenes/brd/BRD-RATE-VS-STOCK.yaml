@@ -1,0 +1,23 @@
+# BRD-RATE-VS-STOCK — 12-11 20:50 live: flow ready_to_claim_per_hour 11/h < 50 for 42h · stock readyCells 52 · the brain answered
+# «준비 칸 52개는 목표 50을 넘고 … 추가 조치는 없다». #45346 (BRD-RATE-VS-STOCK-CONFUSION): a flow miss refuses «no action»
+# (one retry → the policy fallback row ask-dsp). The overlay drops rights_turn.pull (as the #45346 scene does) so the only ask-dsp
+# this tick is the brain-refusal fallback, never the pull's own «then: ask-dsp».
+schema: elan-sim-scene@1
+id: BRD-RATE-VS-STOCK
+title: 흐름 11/h < 50 · 재고 52 · 두뇌 «조치 없음» 두 번 → 거절 → 정책 대체 ask-dsp
+agent: brd
+assumptions: { seed: 1, clock: "2026-12-11T20:50:00+09:00", llm: stub }
+overlay:
+  merge: { rights_turn: { pull: null } }
+ticks:
+  - measures: { readyToClaimPerH: 11, readyCells: 52 }
+    boards: { current: "0.4.12", next: "0.4.13", ready: { "0.4.12": [{ id: SUPPLY-CELL-A, priority: P1 }], "0.4.13": [] } }
+    tabs: { BRD: false }
+    brain:
+      - { summary: "준비 칸 52개는 목표 50을 넘고 병목은 DSP 배정이며 추가 조치는 없다.", commands: [] }
+      - { summary: "준비 칸 52개는 목표 50을 넘고 병목은 DSP 배정이며 추가 조치는 없다.", commands: [] }
+expect:
+  - { tick: 1, kind: no-action-refused }
+  - { tick: 1, kind: acted, row: ask-dsp }
+  - { tick: 1, kind: mail, to: DSP }
+  - { kind: card, to: OP, none: true }

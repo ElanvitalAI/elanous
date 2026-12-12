@@ -4,8 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
-import { addItem, listChecklist, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
+import { addItem, listChecklist, setItem, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
 import { workNext, readyCells, poolCandidates, type BoardCell, type WorkNextDeps } from './work-next.js';
+import { setSeatAliasReader } from '../../msg/msg-store.js';
+import { freshPullHint, legacyPullPolicy } from '../../kit/work-pull/index.js';
 
 const V = '9.9.9';
 const NOW = Date.parse('2026-11-25T08:00:00.000Z');
@@ -59,6 +61,20 @@ describe('predecessor safety in both selectors', () => {
 });
 
 describe('eln work next', () => {
+  test('checklist block disposition excludes held and pool cells, but a changed disposition allows selection', () => {
+    ledger();
+    addItem(V, { id: 'PARKED', title: 'blocked owned cell', priority: 'P0', owner: 'TC-1' });
+    addItem(V, { id: 'POOL-BLOCKED', title: 'blocked pool cell', priority: 'P0' });
+    addItem(V, { id: 'FREE', title: 'free cell', priority: 'P1' });
+    setItem(V, 'PARKED', { disposition: 'block' }, 'OP');
+    setItem(V, 'POOL-BLOCKED', { disposition: 'block' }, 'OP');
+    const r = workNext('TC-1', deps());
+    expect([r.code, r.code === 0 ? r.cell.id : null]).toEqual([0, 'FREE']);
+    setItem(V, 'PARKED', { disposition: 'move' }, 'OP');
+    const again = workNext('TC-1', deps());
+    expect(again.code).toBe(4);
+    expect(again.code === 4 && again.cell.id).toBe('PARKED');
+  });
   test('two seats claim concurrently → one wins, the other gets the next cell or exit 3', () => {
     ledger();
     addItem(V, { id: 'ONLY-1', title: 'the one ready cell', priority: 'P1' });
@@ -418,5 +434,99 @@ describe('SEAT-WORK-PULL-SKIP-COORDINATOR — mine/held WIP-1 exclusions', () =>
     const afterTransition = workNext('TC-1', dynamicDeps);
     expect(afterTransition.code).toBe(4);
     expect(afterTransition.code === 4 && afterTransition.cell.id).toBe('MINE-1');
+  });
+});
+
+describe('WORK-NEXT-HINTED-COORD-CELL-PULL — a coordinator cell hinted to this hand is its to write', () => {
+  const at = '2026-11-25T07:00:00.000Z';
+  const coordCell = (id: string, extra: Partial<BoardCell> = {}): BoardCell =>
+    ({ id, title: id, status: 'yellow', priority: 'P0', owner: 'OP', updatedAt: at, updatedBy: 'DSP', ...extra } as BoardCell);
+  const hand = (cells: BoardCell[], hints: Record<string, { seat: string; until: string; by?: string }>, over: Partial<WorkNextDeps> = {}) => {
+    const writes: string[] = [];
+    const rows: Record<string, unknown>[] = [];
+    const d: WorkNextDeps = {
+      now: () => NOW, version: V, cells: () => cells,
+      scopeOf: () => 'OP', isCoordinator: (s) => ['OP', 'TC', 'UX'].includes(s), isJudge: () => false,
+      lastActiveMs: () => undefined,
+      hintOf: (c) => freshPullHint(hints[c.id], NOW),
+      swap: (id) => { writes.push(`owner:${id}`); return { outcome: 'swapped' }; },
+      setWriter: (id) => { writes.push(`writer:${id}`); return { outcome: 'swapped' }; },
+      record: (row) => { rows.push(row); },
+      ...over,
+    };
+    return { d, writes, rows };
+  };
+  const fresh = '2026-11-25T09:00:00.000Z';
+  afterEach(() => { setSeatAliasReader(null); });
+
+  test('C1: the hinted hand takes the coordinator cell as WRITER (owner stays OP) on a hand pull', () => {
+    const { d, writes, rows } = hand([coordCell('HINTED')], { HINTED: { seat: 'HAND-1', until: fresh, by: 'DSP' } });
+    const r = workNext('HAND-1', d, { handPull: true });
+    expect(r.code).toBe(0);
+    expect(r.code === 0 && [r.cell.id, r.from]).toEqual(['HINTED', 'OP']);
+    expect(writes).toEqual(['writer:HINTED']);
+    expect(rows.find((x) => x.outcome === 'claimed')).toMatchObject({ cell: 'HINTED', writer: 'HAND-1', assignmentHint: 'DSP' });
+  });
+
+  test('C2: an unhinted coordinator cell and one hinted to another hand stay out of the hand pull (#43484)', () => {
+    const { d, writes, rows } = hand([coordCell('PLAIN'), coordCell('OTHERS', { owner: 'TC' })], { OTHERS: { seat: 'HAND-2', until: fresh } });
+    const r = workNext('HAND-1', d, { handPull: true });
+    expect(r.code).toBe(3);
+    expect(writes).toEqual([]);
+    expect((rows.at(-1)?.skipped as Record<string, unknown> | undefined)?.['coordinator-owned']).toEqual(expect.arrayContaining(['PLAIN', 'OTHERS']));
+    // The other hand's hint is its own: HAND-2 takes OTHERS.
+    const two = hand([coordCell('OTHERS', { owner: 'TC' })], { OTHERS: { seat: 'HAND-2', until: fresh } });
+    expect(workNext('HAND-2', two.d, { handPull: true })).toMatchObject({ code: 0, from: 'TC' });
+  });
+
+  test('E1: an expired hint is no hint — the coordinator cell stays out', () => {
+    const { d, writes } = hand([coordCell('STALE')], { STALE: { seat: 'HAND-1', until: '2026-11-25T07:59:59.000Z', by: 'DSP' } });
+    expect(workNext('HAND-1', d, { handPull: true }).code).toBe(3);
+    expect(writes).toEqual([]);
+  });
+
+  test('E2: a hint in another case or under the seat\'s old name is the same hand', () => {
+    setSeatAliasReader(() => new Map([['HAND-OLD', 'HAND-1']]));
+    const lower = hand([coordCell('LOWER')], { LOWER: { seat: 'hand-1', until: fresh } });
+    expect(workNext('HAND-1', lower.d, { handPull: true })).toMatchObject({ code: 0, from: 'OP' });
+    const old = hand([coordCell('OLD-NAME')], { 'OLD-NAME': { seat: 'HAND-OLD', until: fresh } });
+    expect(workNext('HAND-1', old.d, { handPull: true })).toMatchObject({ code: 0, from: 'OP' });
+  });
+
+  test('C1 on the real ledger: the claim writes the writer and keeps the coordinator as owner', () => {
+    ledger();
+    addItem(V, { id: 'LEDGER-HINTED', title: 'coordinator cell', priority: 'P0', owner: 'OP' });
+    const { d } = hand([], { 'LEDGER-HINTED': { seat: 'HAND-1', until: fresh, by: 'DSP' } }, {
+      cells: () => listChecklist(V).items as readonly BoardCell[],
+      swap: (id, input) => swapOwnerIf(V, id, input),
+      setWriter: (id, input) => setWriterIf(V, id, input),
+    });
+    expect(workNext('HAND-1', d, { handPull: true })).toMatchObject({ code: 0, from: 'OP', cell: { id: 'LEDGER-HINTED' } });
+    const row = listChecklist(V).items.find((i) => i.id === 'LEDGER-HINTED');
+    expect([row?.owner, row?.writer?.seat]).toEqual(['OP', 'HAND-1']);
+  });
+
+  test('E1: a hint whose until is exactly now, or unparsable, is expired', () => {
+    expect(freshPullHint({ seat: 'HAND-1', until: new Date(NOW).toISOString() }, NOW)).toBeUndefined();
+    expect(freshPullHint({ seat: 'HAND-1', until: 'soon' }, NOW)).toBeUndefined();
+    expect(freshPullHint({ seat: 'HAND-1', until: fresh }, NOW)).toMatchObject({ seat: 'HAND-1' });
+  });
+
+  test('E3 on every pull path: an old-name hint does not cut the coordinator hold short without handPull either', () => {
+    setSeatAliasReader(() => new Map([['HAND-OLD', 'HAND-1']]));
+    const { d, writes } = hand([coordCell('HELD-ANY', { updatedBy: 'OP', updatedAt: '2026-11-25T07:50:00.000Z' })], { 'HELD-ANY': { seat: 'HAND-OLD', until: fresh } }, {
+      policy: () => ({ ...legacyPullPolicy(), coordinatorHoldMin: 30 }),
+    });
+    expect(workNext('HAND-1', d).code).toBe(3);
+    expect(writes).toEqual([]);
+  });
+
+  test('E3: inside the coordinator\'s own hold (coordinator_hold_min) the hinted cell still waits', () => {
+    const { d, writes, rows } = hand([coordCell('HELD', { updatedBy: 'OP', updatedAt: '2026-11-25T07:50:00.000Z' })], { HELD: { seat: 'HAND-1', until: fresh } }, {
+      policy: () => ({ ...legacyPullPolicy(), coordinatorHoldMin: 30 }),
+    });
+    expect(workNext('HAND-1', d, { handPull: true }).code).toBe(3);
+    expect(writes).toEqual([]);
+    expect((rows.at(-1)?.skipped as Record<string, unknown> | undefined)?.['coordinator-hold']).toEqual(['HELD']);
   });
 });

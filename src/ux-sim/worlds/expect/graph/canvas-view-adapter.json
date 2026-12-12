@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CANVAS-VIEW-ADAPTER": {
+      "expect": "green",
+      "reason": "Agent card projection includes ports and expands supervised graphs and units.",
+      "greenSince": "CANVAS-VIEW-ADAPTER"
+    }
+  }
+}

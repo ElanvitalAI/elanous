@@ -20,7 +20,7 @@ export interface TryResult { ok: boolean; turns: number; toolRuns: { command: st
 
 /** One tool loop through a provider: every RunShell call executes here, in `cwd`. Pure over the provider and the runner. */
 export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?: Record<string, unknown>) => AsyncGenerator<LLMStreamEvent> }, prompt: string, cwd: string,
-  run: (command: string, cwd: string) => { exit: number | null; out: string } | Promise<{ exit: number | null; out: string }> = runHere, maxTurns = 6, sessionId = `relay-try-${process.pid}`): Promise<TryResult> {
+  run: (command: string, cwd: string) => { exit: number | null; out: string } | Promise<{ exit: number | null; out: string }> = runHere, maxTurns = 6, sessionId = `relay-try-${process.pid}`, requireFirstTool = false): Promise<TryResult> {
   const started = Date.now();
   const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
   const toolRuns: TryResult['toolRuns'] = [];
@@ -31,7 +31,7 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
     resolved = null;
     const calls: { id: string; name: string; args: Record<string, unknown> }[] = [];
     let text = '';
-    for await (const e of provider.streamChat!(messages, { tools: [RUN_SHELL], sessionId, onResolvedProvider: (p: string, m: string) => { resolved = `${p} ${m}`; } })) {
+    for await (const e of provider.streamChat!(messages, { tools: [RUN_SHELL], ...(requireFirstTool && turn === 1 ? { toolChoice: 'required' } : {}), sessionId, onResolvedProvider: (p: string, m: string) => { resolved = `${p} ${m}`; } })) {
       if (e.type === 'text') text += e.delta;
       if (e.type === 'tool_call') calls.push({ id: e.id, name: e.name, args: e.args });
     }

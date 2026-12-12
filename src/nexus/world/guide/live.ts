@@ -15,7 +15,7 @@
 // (guardian KPI world_guide_age_min) → on a new version one bus line «[세계 안내 vN]» (wake only).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { signDesiredWrite } from '../guard.js';
+import { signDesiredWrite, WorldWriteRejected } from '../guard.js';
 import { buildFederationModel, readFederationSources, type FederationTexts } from './adapters/federation.js';
 import { buildSinglePcModel } from './adapters/single-pc.js';
 import { minimalWorld, resolveAll, SIGNAL_KINDS, type Receptor, type SignalKind, type WorldModel } from './model.js';
@@ -110,7 +110,9 @@ export function refreshWorldGuide(stateRoot: string, o: { adapter?: GuideAdapter
     try { lastAge = store.latest()?.ageMin ?? null; } catch { lastAge = null; }
     store.close();
     writeGuideSnapshot(stateRoot, { version: null, changed: false, ageMin: lastAge, gaps, adapter, error: e instanceof Error ? e.message : String(e), at: now().toISOString() });
-    return { ok: false, version: null, changed: false, errors: [e instanceof Error ? e.message : String(e)], gaps, reposted: [], line: `world guide: write refused — ${e instanceof Error ? e.message : String(e)}` };
+    const recovery = e instanceof WorldWriteRejected && e.code === 'no-key' && e.subject === GUIDE_WRITER
+      ? ' · requires 👑 approval before issuing the key once in this universe' : '';
+    return { ok: false, version: null, changed: false, errors: [e instanceof Error ? e.message : String(e)], gaps, reposted: [], line: `world guide: write refused — ${e instanceof Error ? e.message : String(e)}${recovery}` };
   }
   store.close();
   const io = o.io !== undefined ? o.io : liveSignalBoardIo(stateRoot, GUIDE_WRITER);

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { checkSpacePolicyLock, type SpacePolicyLock } from './space-scope-lock.js';
 
 export interface GraphV2PolicyLowerConfig {
   readonly version: number;
@@ -165,6 +166,7 @@ export function lowerV2PolicyKeysToManifest(input: {
   readonly hitlNodeIds: readonly string[];
   readonly errors: GraphV2PolicyIssue[];
   readonly config?: GraphV2PolicyLowerConfig;
+  readonly spaceLock?: SpacePolicyLock;
 }): LoweredGraphManifest | undefined {
   const { label, graphId, purpose, doc, hitlNodeIds, errors } = input;
   const cfg = input.config ?? loadGraphV2PolicyLowerConfig();
@@ -350,6 +352,10 @@ export function lowerV2PolicyKeysToManifest(input: {
     } else {
       observe = { categories: cats };
     }
+  }
+
+  if (input.spaceLock) {
+    errors.push(...checkSpacePolicyLock(label, input.spaceLock, declaredHitl ?? hitlNodeIds, allow));
   }
 
   if (!hasAllow && !hasForbid && !hasPolicy && !observe) {

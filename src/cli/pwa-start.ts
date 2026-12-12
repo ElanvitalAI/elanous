@@ -1,3 +1,4 @@
+import { readShareSwitch } from './share-auto-mount.js';
 import { readLocalNexusToken } from '../nexus/local-endpoint.js';
 import { runBgLaunch, type BgLaunchResult } from './bg-launch.js';
 import {
@@ -260,11 +261,8 @@ function defaultSleep(ms: number): Promise<void> {
 }
 
 function defaultReadShareSwitch(): ShareTailnetValue {
-  try {
-    const v = readSwitchValue(readUserConfig(), 'global.nexus.pwa.shareTailnet');
-    if (v === 'enabled' || v === 'disabled') return v;
-  } catch { /* swallow — config not present yet, treat as 'ask' */ }
-  return 'ask';
+  // TEST-UNIVERSE-NO-TAILNET-SHARE — the same universe-aware read as the headless daemon (share-auto-mount.ts).
+  return readShareSwitch();
 }
 
 interface ShareTailResult {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DELTA-NESTED-PRIOR-FINDINGS": {
+      "expect": "green",
+      "greenSince": "2026-12-11 REVIEW-DELTA-NESTED-PRIOR-FINDINGS (this PR)",
+      "reason": "Delta re-review normalizes nested «앞 지적(앞 지적(…))» prior findings to one id per claim, so the model marks every DELTA-FINDING and the round is assessed and saved instead of refused as delta-assessment-incomplete; un-nested priors keep main's result"
+    }
+  }
+}

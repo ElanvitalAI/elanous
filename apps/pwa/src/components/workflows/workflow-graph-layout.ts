@@ -489,6 +489,50 @@ function extractLayoutOverrides(
   return out;
 }
 
+/** Project graph-runner nodes and outcome edges through the workflow canvas. */
+export function projectSupervisedGraph(name: string, source: { nodes: ReadonlyArray<Record<string, unknown>>; edges?: ReadonlyArray<Record<string, unknown>>; apiVersion?: unknown; terminal?: unknown }): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  const v2 = source.apiVersion === 'elanous.dev/graph/v2';
+  const nodes: Array<Record<string, unknown> & { id: string }> = source.nodes.flatMap(raw => {
+    const id = typeof raw.node_id === 'string' ? raw.node_id : raw.id;
+    return typeof id === 'string' ? [{ ...raw, id }] : [];
+  });
+  if (v2 && Array.isArray(source.terminal)) for (const id of source.terminal) {
+    if (typeof id === 'string' && !nodes.some(node => node.id === id)) nodes.push({ id, kind: 'gate' });
+  }
+  const graph = buildGraphFromDefinition({ name, nodes });
+  const kinds = new Map<string, string>();
+  for (const raw of nodes) {
+    const kind = typeof raw.kind === 'string' ? raw.kind : v2 && typeof raw.type === 'string' ? raw.type : undefined;
+    if ((typeof raw.node_id === 'string' || v2) && kind?.trim() && !kinds.has(raw.id)) kinds.set(raw.id, kind);
+  }
+  for (const node of graph.nodes) {
+    const kind = kinds.get(node.id);
+    if (node.badge === 'unknown' && kind) node.badge = kind;
+  }
+  const ids = new Set(graph.nodes.map(node => node.id));
+  const seen = new Set(graph.edges.map(edge => edge.id));
+  for (const edge of source.edges ?? []) {
+    if (typeof edge.from !== 'string' || !ids.has(edge.from)) continue;
+    const map = edge.map && typeof edge.map === 'object' && !Array.isArray(edge.map) ? edge.map as Record<string, unknown> : {};
+    const add = (source: string, target: unknown) => {
+      if (typeof target !== 'string' || !ids.has(target)) return;
+      const id = `${source}->${target}`;
+      if (!seen.has(id)) { seen.add(id); graph.edges.push({ id, source, target }); }
+    };
+    for (const target of [edge.to, ...Object.values(map)]) add(edge.from, target);
+    const branches = edge.branches && typeof edge.branches === 'object' && !Array.isArray(edge.branches) ? edge.branches as Record<string, unknown> : {};
+    for (const group of Object.values(branches)) {
+      if (!Array.isArray(group)) continue;
+      for (const target of group) {
+        if (typeof target !== 'string' || !ids.has(target)) continue;
+        add(edge.from, target);
+        add(target, edge.join);
+      }
+    }
+  }
+  return graph;
+}
+
 /** Convenience for the common case: definition → laid-out graph.
  *  Honors `_meta.layout.{nodeId}: {x, y}` overrides per W3 — nodes
  *  with stored positions skip dagre placement, missing nodes fall

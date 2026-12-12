@@ -30,7 +30,7 @@ test('the policy carries the streak rule (runs 3 · 60 min)', () => {
 
 test('three failed gemini-acp runs in a row → out 60 min after the last · overloads never count · a success breaks the streak', () => {
   const s = { runs: 3, blockMin: 60 };
-  expect(reviewFailureStreaks(rows, s, T + 5 * oneMinute)).toEqual({ 'gemini-acp': '3 failed runs in a row (last 2026-12-02T06:28:26.724Z) — out 60 min' });
+  expect(reviewFailureStreaks(rows, s, T + 5 * oneMinute)).toEqual({ 'gemini-acp': 'failure-streak blocked until 07:28Z · last reasons: unrecorded · 3 failed runs in a row (last 2026-12-02T06:28:26.724Z) — out 60 min' });
   expect(reviewFailureStreaks(rows, s, T + 61 * oneMinute)).toEqual({});
   expect(reviewFailureStreaks([...rows, { reviewer: 'gemini-acp', at: T + oneMinute, failed: false, overload: false }], s, T + 5 * oneMinute)).toEqual({});
   expect(reviewFailureStreaks(rows.slice(0, 3), s, T)).toEqual({});
@@ -51,7 +51,7 @@ test('refused rows never enter the streak — neither a failure nor a success', 
   expect(reviewFailureStreaks(refused, s, T + 5 * oneMinute)).toEqual({});
   const mixed = [{ reviewer: 'terra', at: T - 3 * oneMinute, failed: true, overload: false }, { reviewer: 'terra', at: T - 2 * oneMinute, failed: true, overload: false },
     ...refused, { reviewer: 'terra', at: T + 3 * oneMinute, failed: true, overload: false }];
-  expect(reviewFailureStreaks(mixed, s, T + 5 * oneMinute)).toEqual({ terra: '3 failed runs in a row (last 2026-12-02T06:31:26.724Z) — out 60 min' });
+  expect(reviewFailureStreaks(mixed, s, T + 5 * oneMinute)).toEqual({ terra: 'failure-streak blocked until 07:31Z · last reasons: unrecorded · 3 failed runs in a row (last 2026-12-02T06:31:26.724Z) — out 60 min' });
 });
 
 test('three refusal ledger rows followed by gpt-6.1-terra success leave zero terra blocking', () => {
@@ -79,21 +79,28 @@ test('three refusal ledger rows followed by gpt-6.1-terra success leave zero ter
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('subscription phase: both mix halves out → agy (gemini-acp) before grok (roles.yaml review fallback)', () => {
+test('subscription phase (REVIEW-POOL-TERRA-WHILE-ACP-DOWN 12-12): terra carries the mix · terra out → grok · grok out → none', () => {
   const roles = parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/llm/roles.yaml'), 'utf8')) as { tiers: { review: { subscription: { mix: Record<string, number>; fallback: string[] } } } };
-  // REVIEW-ROOM-ALL-REVIEWERS: agy (gemini-acp) is a weighted half now — still ahead of grok (grok = the only fallback)
-  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 40, 'claude-acp': 30, 'gemini-acp': 30 });
+  // claude-acp (login expired) and gemini-acp (agy at cap) are out of the mix until each is back — revert = terra 40 : claude-acp 30 : gemini-acp 30
+  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 100 });
   expect(roles.tiers.review.subscription.fallback).toEqual(['grok']);
-  // the shipped subscription row itself (mix ⊕ fallback) — not a hand-built older policy
   const shipped = roles.tiers.review.subscription;
   const sub: typeof policy = { ...policy, mix: shipped.mix as typeof policy.mix, whenBlocked: shipped.fallback as unknown as typeof policy.whenBlocked };
-  const failing = { terra: 'x', 'claude-acp': 'y' };
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing } }).reviewer).toBe('gemini-acp');
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing, geminiBlocked: 'z' } }).reviewer).toBe('grok');
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing, geminiBlocked: 'z', grokUsable: false } }).reviewer).toBeNull();
-  // sticky: a PR whose own half can run keeps it while the other halves are out, and never goes to the fallback (grok)
-  const own = decideReviewer({ pr: 46007, policy: sub, signals: ok }).reviewer!;
-  expect(Object.keys(shipped.mix)).toContain(own);
-  const others = Object.fromEntries(Object.keys(shipped.mix).filter(r => r !== own && r !== 'gemini-acp').map(r => [r, 'x']));
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing: others } }).reviewer).toBe(own);
+  expect(decideReviewer({ pr: 46007, policy: sub, signals: ok }).reviewer).toBe('terra');
+  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing: { terra: 'x' } } }).reviewer).toBe('grok');
+  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing: { terra: 'x' }, grokUsable: false } }).reviewer).toBeNull();
+});
+
+test('a single missing Claude review executable blocks its lane by name until the next probe', () => {
+  const mix = { ...policy, mix: { terra: 0, 'claude-acp': 1, 'gemini-acp': 1 } };
+  const rows = [{ reviewer: 'claude-acp', at: T, failed: true, overload: false,
+    reason: 'failed: reviewer-bin-missing: ACP binary not found' }];
+  const failing = reviewFailureStreaks(rows, { runs: 3, blockMin: 60 }, T);
+  expect(failing).toEqual({ 'claude-acp': 'reviewer-bin-missing' });
+  const decision = decideReviewer({ pr: 46006, policy: mix, signals: { ...ok, failing } });
+  expect([decision.primary, decision.reviewer, decision.blocked['claude-acp']])
+    .toEqual(['claude-acp', 'gemini-acp', 'reviewer-bin-missing']);
+  expect(reviewFailureStreaks(rows, { runs: 3, blockMin: 60 }, T + 61 * oneMinute)).toEqual({});
+  const recovered = [...rows, { reviewer: 'claude-acp', at: T + oneMinute, failed: false, overload: false, reason: 'pass' }];
+  expect(reviewFailureStreaks(recovered, { runs: 3, blockMin: 60 }, T + oneMinute)).toEqual({});
 });

@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { buildUserConfig, configuredWorktreeRoot, setUserConfigOverlay } from '../src/user-config.js';
+import { effectiveStateRoot } from '../src/instance/resolve.js';
 import { createWorktree, worktreeDirName, worktreeParentDir } from '../src/git-fs/worktree.js';
 
 function configWith(worktreeRoot: unknown) {
@@ -131,14 +132,14 @@ describe('configuredWorktreeRoot() — runtime', () => {
     }
   });
 
-  test('reflects the configured value and falls back to an absolute default', () => {
+  test('keeps the isolated runtime pool under its state root despite a config overlay', () => {
     const injected = mkdtempSync(join(tmpdir(), 'elanous-wtroot-runtime-'));
     try {
       setUserConfigOverlay((c) => ({
         ...c,
         tools: { ...c.tools, selfImplement: { ...c.tools.selfImplement, worktreeRoot: injected } },
       }));
-      expect(configuredWorktreeRoot()).toBe(injected);
+      expect(configuredWorktreeRoot()).toBe(join(effectiveStateRoot(), 'worktrees'));
     } finally {
       setUserConfigOverlay(null);
       rmSync(injected, { recursive: true, force: true });

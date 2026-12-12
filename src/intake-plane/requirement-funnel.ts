@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PrinciplesRefusedError } from '../kit/principles-lint/live.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
@@ -17,6 +18,12 @@ import { alreadyBuiltHints, type AlreadyBuiltFeature, type AlreadyBuiltRefusedPa
 import { RequirementLedger } from '../requirements/requirement-ledger.js';
 import { parseRubric, rubricGrade, rubricScore } from '../release-loop/rubric.js';
 
+
+/** CELL-DOOR-NO-KIND-MEANS-CODE: the cell door refused the candidate's NEW cell (placeCell) — the one adopt failure the funnel turns
+ *  into the candidate's reason row. Any other failure (a later refusal on a cell already written) propagates. */
+export class AdoptCellRefusedError extends Error {
+  constructor(readonly refusal: PrinciplesRefusedError) { super(refusal.message); this.name = 'AdoptCellRefusedError'; }
+}
 export type RequirementSource = 'directive' | 'intake' | 'grounding' | 'coordination' | 'linear';
 export interface RequirementCandidate {
   id: string;
@@ -194,7 +201,17 @@ export function runRequirementFunnel(options: FunnelOptions): RequirementFunnelR
     const rubric = `RUBRIC-PLACE ${priority} · ${placement.version}: ${placement.reason}`;
     if (options.mode === 'live') {
       if (!options.adopt) throw new Error('편입 기록자가 설정되지 않았다');
-      options.adopt(candidate, placement.version, cellId, evidence);
+      // CELL-DOOR-NO-KIND-MEANS-CODE: the cell door may refuse the new cell (a code cell with no contract) — the refusal is this
+      // candidate's decision row (the reason comes back to the funnel's reader), never a crash of the whole run
+      try { options.adopt(candidate, placement.version, cellId, evidence); }
+      catch (error) {
+        // only the door's refusal of the NEW cell is this row's answer (terra r1·r3) — a refusal later in adopt (the evidence set on a
+        // cell already written) propagates
+        if (!(error instanceof AdoptCellRefusedError)) throw error;
+        const reason = error.message;
+        decisions.push({ candidate, sources: members, status: isDirective ? 'would-adopt' : 'proposal', reason, rubric: `${rubric} · 칸 문 거부: ${reason}` });
+        continue;
+      }
     }
     decisions.push({ candidate, sources: members, status: options.mode === 'live' ? 'adopted' : 'would-adopt',
       cellId, version: placement.version, rubric });
@@ -358,8 +375,10 @@ export function readRequirementFunnel(options: { stateDir?: string; now?: Date; 
     ledger: new RequirementLedger({ stateDir }),
     features: options.features, refusedFeatures: options.refusedFeatures,
     adopt: (candidate, version, cellId, evidence) => {
-      placeCell({ id: cellId, title: candidate.text, owner: candidate.owner ?? 'OP', priority: candidate.priority ?? 'P1',
-        predecessors: [], ...(candidate.deadlineVersion ? { deadlineVersion: candidate.deadlineVersion } : {}) }, { ...options.placement, now, schedules });
+      try {
+        placeCell({ id: cellId, title: candidate.text, owner: candidate.owner ?? 'OP', priority: candidate.priority ?? 'P1',
+          predecessors: [], ...(candidate.deadlineVersion ? { deadlineVersion: candidate.deadlineVersion } : {}) }, { ...options.placement, now, schedules });
+      } catch (error) { throw error instanceof PrinciplesRefusedError ? new AdoptCellRefusedError(error) : error; }
       setItem(version, cellId, { evidence: `${evidence} · ABSORB-ADOPT@${now.toISOString()}` }, 'OP');
     } });
 }

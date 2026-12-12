@@ -94,6 +94,7 @@ items:
     sense:
       dirs:
         root: '~'
+        allow_from: host_layout # root · current migration paths · tool dotdirs from elan-workdir policy
         window_h: 24        # 이 창 안에 손을 댄 것만 «새» 위반(생성·수정 mtime) — 낡은 얼룩은 카드 없다(사람이 한 번 정리)
         allow:              # 허용 뿌리 = 정책. 새 뿌리가 필요하면 이 목록에 한 줄(사람의 결정)
           - Applications    # macOS 기본 사용자 뿌리

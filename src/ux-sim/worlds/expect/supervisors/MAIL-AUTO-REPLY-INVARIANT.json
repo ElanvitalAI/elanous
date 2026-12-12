@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIL-AUTO-REPLY-INVARIANT": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "24h replay with producers that answer every mail: with the store invariant the automatic ping-pong and self loops are 0, every real request (door and hand) arrives, hands get their receipt as mail, and the mail · receipt counts equal the plan answer (answers become receipt rows on the original · self mail rings the bell); the 6h control run without it grows ping-pong."
+    }
+  }
+}

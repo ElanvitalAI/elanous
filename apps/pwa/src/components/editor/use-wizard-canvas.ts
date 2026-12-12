@@ -18,6 +18,7 @@ export function useWizardCanvas(highlightMs = 2600) {
   /** The wizard's latest node → step map (whole map per turn — it describes the graph that turn returned). */
   const [steps, setSteps] = useState<GraphWizardSteps | undefined>(undefined);
   const now = useRef<GraphCanvasContext | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<readonly string[]>([]);
   const rev = useRef(0);
   /** The graph as the canvas holds it right after a wizard turn or undo — «has the user moved nodes since?». */
   const laidRef = useRef<CanvasGraph | null>(null);
@@ -25,10 +26,11 @@ export function useWizardCanvas(highlightMs = 2600) {
 
   const onChange = useCallback((context: GraphCanvasContext) => {
     now.current = context;
+    setSelectedNodeIds(previous => JSON.stringify(previous) === JSON.stringify(context.selectedNodeIds ?? []) ? previous : context.selectedNodeIds ?? []);
     if (awaitingLaid.current) { laidRef.current = context.graph; awaitingLaid.current = false; }
   }, []);
   const laid = useCallback(() => laidRef.current, []);
-  const current = useCallback((): CanvasSnapshot | null => now.current ? { graph: now.current.graph, yaml: now.current.yaml } : null, []);
+  const current = useCallback((): CanvasSnapshot | null => now.current ? { graph: now.current.graph, yaml: now.current.yaml, selectedNodeIds, ...(now.current.steps ? { steps: now.current.steps } : {}) } : null, [selectedNodeIds]);
   const apply = useCallback((graph: CanvasGraph, added: WizardDiff, autoLayout = false, names?: Record<string, string>, nodeSteps?: GraphWizardSteps) => {
     // The steps describe the graph this turn returned — a reply without them leaves none (never the previous turn's).
     setSteps(nodeSteps && Object.keys(nodeSteps).length ? nodeSteps : undefined);
@@ -48,6 +50,7 @@ export function useWizardCanvas(highlightMs = 2600) {
   /** A new canvas session (another graph opened) — nothing pending from the old one may land on it. */
   const reset = useCallback(() => {
     now.current = null;
+    setSelectedNodeIds([]);
     laidRef.current = null;
     awaitingLaid.current = false;
     setReplace(undefined);

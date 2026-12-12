@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HOSTNAME-LITERALS-GHOST-HOSTS
+    module: src/ux-sim/sim-world/guardian/hostname-literals-ghost-hosts.ts

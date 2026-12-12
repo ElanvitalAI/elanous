@@ -39,11 +39,13 @@ export async function reconcileStep(root: string, deps: ReconcileDeps): Promise<
   writeFileSync(join(dir(root), 'last.json'), `${JSON.stringify(rep)}\n`);
   appendFileSync(join(dir(root), 'reconcile.jsonl'), `${JSON.stringify({ at: rep.at, measured: rep.measured, drift: rep.drift.map(d => `${d.kind}:${d.host}`), applied: rep.applied, proposed: rep.proposed.length, escalations: rep.escalations.length,
     power: rep.power ? { drift: rep.power.drift.map(d => `${d.origin}:${d.host}:${d.observed}`), recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failed: rep.power.reactions.filter(x => x.result === 'failed').map(x => `${x.host}:${x.change}`) } : null })}\n`);
-  writeOrgans(root, rep);
+  // Providers with no census door are blind too, even if the legacy report omitted them.
+  const blind = inventory.incidents.filter(i => i.kind === 'census-blind').map(i => i.provider);
+  writeOrgans(root, { ...rep, unavailable: [...new Set([...rep.unavailable, ...blind])] });
   const failedHeal = rep.applied.some(a => a.result === 'refused' || a.result === 'proposed');
   // HOST-CHANGE-RECORD: a reaction GUARDIAN could not apply (registry write refused · meter append failed) fails the run like a heal.
   const failedReactions = (rep.power?.reactions ?? []).filter(x => x.result === 'failed');
-  const ok = rep.measured.length > 0 && rep.unavailable.length === 0 && !failedHeal && rep.escalationFailures.length === 0 && failedReactions.length === 0;
+  const ok = rep.measured.length > 0 && rep.unavailable.length === 0 && blind.length === 0 && !failedHeal && rep.escalationFailures.length === 0 && failedReactions.length === 0;
   return { outcome: ok ? 'ok' : 'fail', measured: rep.measured, drift: rep.drift.length, applied: rep.applied.length, proposed: rep.proposed.length,
     failedHeals: rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed').map(a => `${a.kind}:${a.host}`), escalationFailures: rep.escalationFailures.length,
     power: rep.power ? { drift: rep.power.drift.length, recorded: rep.power.recorded.filter(x => x.result === 'recorded').length, failedReactions: failedReactions.map(x => `${x.host}:${x.change}`) } : null };
@@ -73,7 +75,11 @@ export function writeOrgans(root: string, rep: ReconcileReport): void {
 export function verifyStep(root: string, sinceMs: number): Record<string, unknown> {
   try {
     const rep = JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8')) as ReconcileReport;
-    if (Date.parse(rep.at) < sinceMs) return { outcome: 'fail', why: `last.json is from ${rep.at}` };
+    if (!Number.isFinite(Date.parse(rep.at)) || Date.parse(rep.at) < sinceMs) return { outcome: 'fail', why: `last.json is from ${rep.at}` };
+    const inventory = JSON.parse(readFileSync(join(dir(root), 'inventory.json'), 'utf8')) as CloudInventoryResult;
+    if (inventory.at !== rep.at || !Array.isArray(inventory.incidents)) return { outcome: 'fail', why: 'inventory report missing or mismatched' };
+    const blind = inventory.incidents.filter(i => i.kind === 'census-blind').map(i => i.provider);
+    if (blind.length) return { outcome: 'fail', why: `cloud census blind: ${blind.join(',')}` };
     if (!rep.measured.length || rep.unavailable.length) return { outcome: 'fail', why: `cloud census incomplete (measured: ${rep.measured.join(',') || '-'} · unavailable: ${rep.unavailable.join(',')})` };
     // The judge keeps the reconcile's failures: a self-heal that did not apply, or an escalation that was not delivered.
     const failedHeals = rep.applied.filter(a => a.result === 'refused' || a.result === 'proposed');
@@ -90,6 +96,12 @@ export function autopsyCause(root: string): { cls: string; detail: string } {
   try {
     const rep = JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8')) as ReconcileReport;
     if (!rep.measured.length || rep.unavailable.length) return { cls: `census-unavailable:${rep.unavailable.join('+') || 'all'}`, detail: `measured ${rep.measured.join(',') || '-'} · unavailable ${rep.unavailable.join(',')}` };
+    try {
+      const inventory = JSON.parse(readFileSync(join(dir(root), 'inventory.json'), 'utf8')) as CloudInventoryResult;
+      if (inventory.at !== rep.at || !Array.isArray(inventory.incidents)) return { cls: 'inventory-report-invalid', detail: 'inventory report missing or mismatched' };
+      const blind = inventory.incidents.filter(i => i.kind === 'census-blind').map(i => i.provider);
+      if (blind.length) return { cls: `census-unavailable:${blind.join('+')}`, detail: `cloud census blind: ${blind.join(',')}` };
+    } catch { return { cls: 'inventory-report-invalid', detail: 'inventory report missing or invalid' }; }
     const f = rep.applied.find(a => a.result === 'refused' || a.result === 'proposed');
     if (f) return { cls: `heal-${f.result}:${f.kind}`, detail: `${f.host}: ${f.why}` };
     if (rep.escalationFailures?.length) return { cls: 'escalation-undelivered', detail: rep.escalationFailures[0]!.slice(0, 200) };

@@ -7,6 +7,7 @@ import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import type { AsyncLockHandle } from '../storage/file-lock.js';
+import { applyMissionWorkerPin, MISSION_PINNED_ELN_BIN, resolvePinnedMissionWorker } from './cli-worker-session.js';
 import { loadElanWorkdirPolicy } from '../worker/workdir-contract.js';
 import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
 import { MissionLeaseMissingError, resolveMissionCliAuth } from './mission-cli-auth.js';
@@ -31,7 +32,7 @@ const MISSION_RUNTIME_ENV_KEYS = [
   'PATH', 'TMPDIR', 'ELANOUS_ELN_BIN_DIR', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID',
 ] as const;
 const MISSION_GENERATED_ENV_KEYS = [
-  MISSION_CONTEXT_ENV, 'ELANOUS_TRACK', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID',
+  MISSION_CONTEXT_ENV, 'ELANOUS_TRACK', 'ELANOUS_NEXUS_URL', 'ELANOUS_RUN_ID', MISSION_PINNED_ELN_BIN,
 ] as const;
 interface MissionContext { missionId: string; storeRoot: string }
 
@@ -56,7 +57,7 @@ export interface MissionHandLine {
   ptyId?: string;
 }
 
-export function missionChildEnv(root: string, missionId: string, base: Readonly<Record<string, string | undefined>> = process.env, line?: MissionHandLine): NodeJS.ProcessEnv {
+export function missionChildEnv(root: string, missionId: string, base: Readonly<Record<string, string | undefined>> = process.env, line?: MissionHandLine, agent?: MissionAgent): NodeJS.ProcessEnv {
   const storeRoot = resolve(root);
   const childBase: Record<string, string> = {};
   for (const key of [...loadElanWorkdirPolicy().envKeep, ...MISSION_RUNTIME_ENV_KEYS]) {
@@ -76,6 +77,7 @@ export function missionChildEnv(root: string, missionId: string, base: Readonly<
       ...(line.ptyId ? { ELANOUS_HAND_PTY_ID: line.ptyId } : {}), ...(line.nexusUrl ? { ELANOUS_NEXUS_URL: line.nexusUrl } : {}) } : {}),
     [MISSION_CONTEXT_ENV]: JSON.stringify({ missionId, storeRoot }),
   };
+  applyMissionWorkerPin(childEnv, base, agent);
   // Next's ambient NODE_ENV requirement does not apply to a filtered subprocess environment.
   return childEnv as NodeJS.ProcessEnv;
 }
@@ -735,12 +737,12 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
 export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env): MissionAgentRunner {
   return async (record, prompt, line) => {
     if (record.agent === 'acp-hq-relay') throw new Error('HQ relay requires the mission worker');
-    if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt);
+    if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt, { baseEnv });
     // --skip-git-repo-check: a mission folder may be a plain folder (대표 12-04 09:53) — codex refuses it otherwise
     const backend = record.agent === 'codex'
       ? { command: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'] }
       : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'] };
-    const env = missionChildEnv(root, record.missionId, baseEnv, line);
+    const env = missionChildEnv(root, record.missionId, baseEnv, line, record.agent);
     // MISSION-LEASE-NATIVE: the host's subscription login first (no key) · a static lease only where no native login exists.
     const auth = resolveMissionCliAuth(root, record.agent, env);
     if (auth.kind === 'lease') env[auth.envName] = auth.value;
@@ -1033,14 +1035,22 @@ export function registerMissionOutCommand(program: Command, deps: {
           // a universe/stamp mismatch refuses the mission before any worker starts.
           const wd = await import('../worker/workdir-contract.js');
           const wpolicy = wd.loadElanWorkdirPolicy();
-          const body = wd.elanWorkdirBody(wd.resolveCurrentElanWorkdir({ run: `mission-${record.missionId}`, repo: null }, wpolicy), record.missionId, { worktree: false });
-          const workerEnv = { ...handEnv, PATH: body.env.PATH, TMPDIR: body.env.TMPDIR, ELANOUS_ELN_BIN_DIR: body.eln.binDir };
+          const facts = wd.currentElanWorkdirFacts({ run: `mission-${record.missionId}`, repo: null });
+          const body = wd.elanWorkdirBody(wd.resolveElanWorkdirContract(facts, wpolicy), record.missionId, { worktree: false });
+          const pin = facts.installed && record.agent !== 'acp-hq-relay' ? resolvePinnedMissionWorker(facts, wpolicy) : null;
+          const workerEnv = { ...handEnv, PATH: body.env.PATH, TMPDIR: body.env.TMPDIR, ELANOUS_ELN_BIN_DIR: body.eln.binDir,
+            ...(pin ? { [MISSION_PINNED_ELN_BIN]: pin.eln.binDir } : {}),
+          };
           const verdict = wd.validateElanWorkdirContract({ ...body, env: workerEnv }, {
             scope: 'mission', policy: wpolicy, extraEnv: MISSION_GENERATED_ENV_KEYS,
           });
           if (!verdict.ok) throw new Error(wd.elanWorkdirRefusalLine(verdict));
           wd.materializeElanWorkdir(body);
-          const args = [entry, 'mission', '__worker', record.missionId];
+          if (pin) {
+            wd.materializeElanWorkdir(pin);
+            debug.log('agent-mission', 'worker-install-pinned', { missionId: record.missionId, runtimeRoot: pin.eln.runtimeRoot });
+          }
+          const args = [pin?.eln.argv[1] ?? entry, 'mission', '__worker', record.missionId];
           const options = { cwd: record.cwd, detached: true };
           const child = record.agent === 'acp-hq-relay'
             ? Bun.spawn([process.execPath, ...args], {

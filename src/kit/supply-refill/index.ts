@@ -48,6 +48,13 @@ export interface RefillPolicy {
   readonly conductor_lock_stale_min: number;
   readonly goal_status_queued: readonly string[];
   readonly goal_status_live: readonly string[];
+  /** SUPPLY-LIVE-FILES-DONE-HOLD: conductor rows whose `files` hold a file group (authoring `live-files` ⊕ the inject-lock clash) —
+   *  in-flight rows only. A `done` row holds its files only while its PR is in the open-PR snapshot (files_held_done_while_pr_open) ·
+   *  missing keys = the old rule (goal_status_live · done held forever — 12-12: 284 of 309 held files were done rows) */
+  readonly files_held_statuses?: readonly string[];
+  readonly files_held_done_while_pr_open?: boolean;
+  /** … and only for this many hours from the row's `at` (a fleet PR stuck open longer no longer blocks supply · absent = no bound) */
+  readonly files_held_done_max_h?: number;
   readonly pin: {
     readonly max_files: number; readonly expand_files: number; readonly accept: readonly PinConfidence[];
     readonly path_roots: readonly string[]; readonly path_exts: readonly string[];
@@ -100,7 +107,34 @@ export function loadRefillPolicy(raw?: string): RefillPolicy {
   }
   // authoring never rides GLM (대표 rule: review · authoring GLM 금지) — a GLM route in the ladder is a policy error, not a fallback
   if (l.promote.brain_routes.some(r => /glm|z-?ai/iu.test(r))) throw new Error('supply-refill ladder.promote.brain_routes: GLM is not an authoring brain');
+  if ((p.files_held_statuses !== undefined && (!Array.isArray(p.files_held_statuses) || !p.files_held_statuses.every(x => typeof x === 'string')))
+    || (p.files_held_done_while_pr_open !== undefined && typeof p.files_held_done_while_pr_open !== 'boolean')
+    || (p.files_held_done_max_h !== undefined && !(Number.isFinite(p.files_held_done_max_h) && p.files_held_done_max_h > 0))) {
+    throw new Error('invalid supply-refill policy files_held_* (graphs/policies/supply-refill.yaml)');
+  }
   return p;
+}
+
+/** A conductor ledger row as the file hold reads it. */
+export interface HoldRow { readonly status?: string; readonly files?: unknown; readonly pr?: unknown; readonly at?: unknown }
+
+/** Pure (SUPPLY-LIVE-FILES-DONE-HOLD): the files conductor rows hold right now — rows in files_held_statuses (default goal_status_live)
+ *  ⊕ (files_held_done_while_pr_open) `done` rows whose PR is still open, younger than files_held_done_max_h (row `at` · unreadable
+ *  `at` = held). `openPrs` null = snapshot unreadable → open-PR test passes for every done row (never «nothing is open»).
+ *  12-12: done rows of merged/closed/stuck PRs held their files forever → 228 promoted pins dropped as live-files. */
+export function heldFiles(goals: Readonly<Record<string, HoldRow>> | null,
+  policy: Pick<RefillPolicy, 'goal_status_live' | 'files_held_statuses' | 'files_held_done_while_pr_open' | 'files_held_done_max_h'>,
+  openPrs: ReadonlySet<number> | null, nowMs: number = Date.now()): string[] {
+  const statuses = policy.files_held_statuses ?? policy.goal_status_live;
+  const holds = (g: HoldRow): boolean => {
+    const st = g.status ?? '';
+    if (statuses.includes(st)) return true;
+    if (st !== 'done' || !policy.files_held_done_while_pr_open) return false;
+    if (openPrs !== null && !(typeof g.pr === 'number' && openPrs.has(g.pr))) return false;
+    const at = typeof g.at === 'string' ? Date.parse(g.at) : NaN;
+    return policy.files_held_done_max_h === undefined || !Number.isFinite(at) || nowMs - at < policy.files_held_done_max_h * 3_600_000;
+  };
+  return Object.values(goals ?? {}).filter(holds).flatMap(g => Array.isArray(g.files) ? g.files : []).filter((f): f is string => typeof f === 'string');
 }
 
 // ── the pin node (deterministic · origin/main is the only ground) ─────────────────────────────────────────────────────────────
@@ -279,7 +313,7 @@ export interface RefillExclusions {
   readonly conductorLive: ReadonlySet<string>;
   /** cell ids this organ injected inside refire_after_h */
   readonly recentlyInjected: ReadonlySet<string>;
-  /** files pinned by live conductor rows (goal_status_live) — the same set the inject lock refuses on. Known at authoring, a clash
+  /** files held by conductor rows (heldFiles · SUPPLY-LIVE-FILES-DONE-HOLD) — the same set the inject lock refuses on. Known at authoring, a clash
    *  is skipped as `live-files` and the tick moves on (to the next cell · the next tier) instead of losing the goal at the lock
    *  (12-11 23:51: high 3 · medium 2 → 1 injected; TRAIN-CLASSIFY-RED-SAME-SIG-CULPRIT promoted and refused at the lock every tick) */
   readonly liveFiles?: readonly string[];

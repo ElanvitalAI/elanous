@@ -170,6 +170,7 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
     let capabilitiesObserved = false;
     const agentOpts: Omit<AcpAgentOpts, 'backendId'> = {
       cwd: opts.cwd,
+      claudeReviewLaunch: backend === 'claude',
       ...(backendSpec ? { backendSpec, env: childEnv } : {}),
       log: (message) => debug.log('acp-review', 'agent-log', { backend, message }),
       onCapabilities: (capabilities) => {
@@ -325,7 +326,10 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
       const message = (e as Error).message;
       const handshakeTimeout = message.startsWith('ACP handshake timeout (');
       const failure = backend === 'grok' && handshakeTimeout
-        ? new Error(`${GROK_ACP_REVIEW_TIMEOUT} ${message}`) : e;
+        ? new Error(`${GROK_ACP_REVIEW_TIMEOUT} ${message}`)
+        : backend === 'claude' && /^(?:ACP_BIN_BLOCKED\((?:configured-|binary-)(?:missing|not-executable)\)|acp spawn failed:.*\b(?:ENOENT|EACCES)\b)/u.test(message)
+          ? new Error(`reviewer-bin-missing: ${message}`, { cause: e })
+          : e;
       const timeout = message.startsWith(GROK_ACP_REVIEW_TIMEOUT) || message.startsWith('ACP 리뷰 타임아웃(') || handshakeTimeout;
       debug.log('acp-review', 'error', {
         backend, provider: backend, model: opts.model ?? '(default)', message: (failure as Error).message,

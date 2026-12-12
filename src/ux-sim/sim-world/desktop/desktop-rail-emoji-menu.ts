@@ -45,15 +45,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const rows = desktopRailRows(tree, { advanced: false });
     const all = [...rows.top, ...rows.bottom];
     check('older destinations inside their item', Object.fromEntries(all.filter((r) => r.inside.length).map((r) => [r.entry.label, r.inside.map((c) => c.label)])),
-      { Home: ['Overview', 'Work', 'Copilot'], Chat: ['Project'], Apps: ['Agents'], Settings: ['Space'] });
-    check('an inside route lights its owner', ['/overview', '/work', '/copilot', '/project', '/agents', '/space'].map((r) => desktopRailOwner(tree, r)?.label),
-      ['Home', 'Home', 'Home', 'Chat', 'Apps', 'Settings']);
+      { Home: ['Overview', 'Work', 'Copilot'], Chat: ['Project'], Design: ['Check'], Apps: ['Agents'], Settings: ['Space'] });
+    check('an inside route lights its owner', ['/overview', '/work', '/copilot', '/project', '/design-check', '/agents', '/space'].map((r) => desktopRailOwner(tree, r)?.label),
+      ['Home', 'Home', 'Home', 'Chat', 'Design', 'Apps', 'Settings']);
 
     // 3 · synthetic click walk over every row (in project p1) and every inside link — the real utilities registry.
     const utilities = shownUtilities(parseDesktopUtilities(parse(readFileSync(join(REPO_ROOT, 'graphs/policies/desktop-utilities.yaml'), 'utf8'))), { advanced: false });
     const firstUtility = utilities[0] ? utilityHref(utilities[0]) : null;
     const walk = all.map((r) => `${r.entry.label} → ${clickWith(firstUtility)(r.entry)}`);
-    check('click walk', walk, ['Home → go:/home', 'Chat → go:/chat/?mode=chat', 'Terminal → go:/term', 'Browser → action:open-browser@/chat', 'Design → go:/design-check',
+    check('click walk', walk, ['Home → go:/home', 'Chat → go:/chat/?mode=chat', 'Terminal → go:/term', 'Browser → action:open-browser@/chat', 'Design → go:/design',
       'Rooms → nothing', 'Apps → go:/apps?project=p1', `Utilities → go:${firstUtility}`, 'Automations → go:/automations', 'Settings → go:/settings']);
     const missing = [...all.filter((r) => !r.entry.disabled && !r.entry.action).map((r) => r.entry.route), ...all.flatMap((r) => r.inside.map((c) => c.route))].filter((route) => !pageExists(route));
     check('every enabled row and inside link lands on a page that exists', missing, []);

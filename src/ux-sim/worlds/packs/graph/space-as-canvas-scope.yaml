@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: SPACE-AS-CANVAS-SCOPE
+    module: src/ux-sim/sim-world/graph/space-as-canvas-scope.ts

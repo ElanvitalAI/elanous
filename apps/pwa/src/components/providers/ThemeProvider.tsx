@@ -101,9 +101,9 @@ export function ThemeProvider({ children, scope }: { children: React.ReactNode; 
     daemonThemeGeneration.current += 1;
     const saved = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
     const fallback = storageKey !== STORAGE_KEY && typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
-    // A saved legacy default was the daemon's default, not a choice — the brand theme replaces it.
-    const choice = isThemeName(saved) && saved !== LEGACY_DEFAULT ? saved : fallback;
-    const next = isThemeName(choice) && choice !== LEGACY_DEFAULT ? choice : DEFAULT_THEME;
+    // Only the unscoped legacy default can have come from the daemon rather than an explicit choice.
+    const choice = isThemeName(saved) && (storageKey !== STORAGE_KEY || saved !== LEGACY_DEFAULT) ? saved : fallback;
+    const next = isThemeName(choice) && (choice !== LEGACY_DEFAULT || choice === saved && storageKey !== STORAGE_KEY) ? choice : DEFAULT_THEME;
     applyTheme(next);
     debugLog('webterm.provider.theme.init', { theme: next });
   }, [applyTheme, storageKey]);

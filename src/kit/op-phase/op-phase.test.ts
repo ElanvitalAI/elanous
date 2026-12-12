@@ -33,6 +33,18 @@ test('failed subscriber capacity overrides on-target; zero denominator, age-only
   expect(capacityBottleneck([cap(7, 7, 397)], [sub], { ...policy, calibration: { ...policy.calibration, capacityFailRatio: undefined, queueAgeXTarget: undefined } }, { 'REVIEW-LOOP': { scale_queue_age_target_min: 10 } })).toBeNull();
 });
 
+test('shortfall landing must not be traded away for a simulated green gain', () => {
+  const original = livePhasePolicy();
+  const policy = { ...original, simKnobs: original.simKnobs.filter(k => k.owner === 'BRD' && k.knob === 'evidence_cmd_share') };
+  const { active } = liveActive(root, T0);
+  const defs = liveAgentDefs(policy);
+  const base = defs.bases.BRD!.evidence_cmd_share!;
+  const out = calibrate({ policy, active: { ...active, targets: { landsPerHour: 20, greensPerHour: 10 } }, rows: [], subs: defs.subs, bases: defs.bases,
+    verdicts: [{ at: iso(0), verdict: 'on-target', lands: 5, greens: 10 }], now: new Date(T0), sources: { verdicts: 'v', ledger: 'l' },
+    sim: patch => ({ lands: (patch.evidenceShare ?? 0) > base ? 9 : 10, greens: (patch.evidenceShare ?? 0) > base ? 10 : 1, util: {}, readyEmpty: 0 }) });
+  expect(out.row.diff).toEqual({});
+});
+
 test('same diff rejected two hours ago stays suppressed at +3%, but +30% reopens it', () => {
   const policy = livePhasePolicy();
   const sig = 'NORMAL|BRD.evidence_cmd_share=0.8';

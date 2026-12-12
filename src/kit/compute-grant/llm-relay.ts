@@ -170,6 +170,8 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
         // an error text is read whole and masked (a provider may echo what it was given) — never streamed raw
         const text = maskKey(await res.text().catch(() => ''), k.key, 4000);
         audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', status: res.status, ms: now() - started, detail: text.slice(0, 200) });
+        if ((res.status === 402 || res.status === 403) && /key limit exceeded/i.test(text)) return refuse(surfaceId, 'seat-cap-reached');
+        if (res.status === 401 && /user not found/i.test(text)) return refuse(surfaceId, 'seat-revoked');
         return new Response(text, { status: res.status, headers: back });
       }
       audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'ok', status: res.status, ms: now() - started });

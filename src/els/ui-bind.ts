@@ -83,17 +83,22 @@ export interface UiLayerPushPayload {
 export type UiEffectActor = 'human-key' | 'mcp' | 'llm' | 'graph-node';
 
 export interface UiEmitEffectInput {
-  readonly verb: 'decide' | 'open' | 'close' | 'save';
+  /** The base four, or a verb registered in graphs/policies/els-ui-effects.yaml (passed as `registered`). */
+  readonly verb: string;
   readonly args?: Readonly<Record<string, unknown>>;
   readonly actor: UiEffectActor;
 }
 
 export type UiEmitEffectResult =
-  | { readonly ok: true; readonly verb: UiEmitEffectInput['verb']; readonly acceptedBy: UiEffectActor }
+  | { readonly ok: true; readonly verb: string; readonly acceptedBy: UiEffectActor }
   | { readonly ok: false; readonly code: 'act-human-required' | 'unknown-verb'; readonly reason: string };
 
 /** Enforce ELS-UI-YAML §5/§6: `decide` is strictly `act-human` (human key input only; MCP/LLM/graph-node refused). */
-export function authorizeUiEmitEffect(input: UiEmitEffectInput): UiEmitEffectResult {
+export function authorizeUiEmitEffect(
+  input: UiEmitEffectInput,
+  /** ELAN-SIM-ELS-SURFACE: verbs registered by graphs/policies/els-ui-effects.yaml (verb → grade). act-human = human key only. */
+  registered?: ReadonlyMap<string, { readonly grade: 'act-view' | 'act-human' }>,
+): UiEmitEffectResult {
   if (input.verb === 'decide') {
     if (input.actor !== 'human-key') {
       return {
@@ -105,6 +110,13 @@ export function authorizeUiEmitEffect(input: UiEmitEffectInput): UiEmitEffectRes
     return { ok: true, verb: 'decide', acceptedBy: 'human-key' };
   }
   if (input.verb === 'open' || input.verb === 'close' || input.verb === 'save') {
+    return { ok: true, verb: input.verb, acceptedBy: input.actor };
+  }
+  const row = registered?.get(input.verb);
+  if (row) {
+    if (row.grade === 'act-human' && input.actor !== 'human-key') {
+      return { ok: false, code: 'act-human-required', reason: `emit verb "${input.verb}" requires human-key input (refused actor "${input.actor}")` };
+    }
     return { ok: true, verb: input.verb, acceptedBy: input.actor };
   }
   return { ok: false, code: 'unknown-verb', reason: `unknown emit verb "${String(input.verb)}"` };

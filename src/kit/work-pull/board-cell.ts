@@ -7,6 +7,8 @@ export interface BoardCell {
   readonly predecessors?: readonly string[];
   readonly deadlineVersion?: string;
   readonly dispatchKind?: string;
+  /** Checklist disposition; blocked cells must not be pulled until changed. */
+  readonly disposition?: string;
   readonly doneCriterion?: string;
   readonly body?: string;
   readonly refs?: readonly string[];

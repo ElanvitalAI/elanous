@@ -16,6 +16,7 @@ import { conveneTurn } from './daemon-tools/convene-organ.js';
 // The module is headless-guard-compliant (no dashboard / chat / pty
 // imports). The `headless-core-guard` test enforces this.
 
+import { withClassCreditNotice } from '../acp/class-credit-turn.js';
 import {
   appendFileSync,
   existsSync,
@@ -741,7 +742,8 @@ export function createDaemonRunTurn(
       void notifyAgentTurnEnd({ sessionId, finalText });
     },
   };
-  const inner = bridgeCoreTurnToAcp(deps);
+  // CLASS-RELAY-REVOKE-FEEDBACK — a refused class key that ended answers with the plain notice (acp/class-credit-turn.ts)
+  const inner = withClassCreditNotice(bridgeCoreTurnToAcp(deps));
   // PLAN-ios-rich-dev-feedback-hydrate M5 (ACP-path portion · 2026-05-14) —
   // Wire the M6-PR-1 debug-bridge into the ACP turn lifecycle so iOS
   // (and other ACP peers) receive `debug.line` envelopes the same way

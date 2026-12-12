@@ -1,6 +1,10 @@
 // HQ-STANDBY-READINESS-GRAPH — the pure readiness judgement · lag alert · drill parse (literal expectations · no ssh).
 import { describe, expect, test } from 'bun:test';
-import { judgeReadiness, lagAlertDecision, lastMirrorFragment, lastOkDrillMs, ledgerStamp, parseDrillOutput, parseLedgerStamp } from './standby-readiness.js';
+import { judgeReadiness, runReadinessTick, lagAlertDecision, lastMirrorFragment, lastOkDrillMs, ledgerStamp, parseDrillOutput, parseLedgerStamp } from './standby-readiness.js';
+import { liveReadinessIo, liveStandbyPeer, pickStandbyPeer, readHqReady } from './standby-readiness-live.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { loadHqReadinessPolicy, parseHqStandbyPolicy } from './standby-policy.js';
 
 const POLICY = { lagWarnMin: 30, lagRealertMin: 60, drillFreshDays: 7 };
@@ -84,5 +88,61 @@ describe('ledger parsing', () => {
     const out = 'universe=/tmp/hqsim-Ab12\nlease holder standby-host\n3 msg post+readback  rc=0 found=1\n4 checklist status 0.4.2 items=162\nmirror_age=3m\n';
     expect(parseDrillOutput(out, 'standby-host')).toEqual({ universe: '/tmp/hqsim-Ab12', write: '0 1', leaseLines: 1, checklist: '0.4.2 items=162', mirrorAge: '3' });
     expect(parseDrillOutput('nothing', 'standby-host')).toEqual({ universe: null, write: null, leaseLines: 0, checklist: null, mirrorAge: null });
+  });
+});
+
+describe('HQ-STANDBY-MIRROR-STALE', () => {
+  test('the standby peer falls back to the federation.yaml declaration (12-12: user config had none → peer null · lag «?» for 8 days)', () => {
+    expect(pickStandbyPeer(undefined, undefined, 'warm-host')).toBe('warm-host');
+    expect(pickStandbyPeer(' ', '', 'warm-host')).toBe('warm-host');
+    expect(pickStandbyPeer('env-host', 'cfg-host', 'warm-host')).toBe('env-host');
+    expect(pickStandbyPeer(undefined, 'cfg-host', 'warm-host')).toBe('cfg-host');
+    expect(pickStandbyPeer(undefined, undefined, null)).toBeNull();
+  });
+  test('the mirror gate\'s information-only lint fragment reads green; a refused mirror stays red', () => {
+    const ok = judgeReadiness({ ...GREEN, mirror: 'mirror=applied dbs=13/13 lint=ok(info:15-error)' }, POLICY);
+    expect(ok.red).toEqual([]);
+    const refused = judgeReadiness({ ...GREEN, mirror: 'mirror=REFUSED dbs=13/13 lint=declaration-fail' }, POLICY);
+    expect(refused.red).toContain('lint');
+  });
+});
+
+describe('HQ-STANDBY-MIRROR-STALE · live entry (isolated config · ssh mocked)', () => {
+  const fed = 'hq:\n  authorityLocation: hq-host\n  standby:\n    warm: warm-host\n';
+  test('no env · no user config → liveStandbyPeer reads the federation.yaml declaration', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-peer-'));
+    try {
+      writeFileSync(join(dir, 'federation.yaml'), fed);
+      expect(liveStandbyPeer({ env: {}, configDir: dir, userConfigStandby: () => undefined })).toBe('warm-host');
+      // an override short-circuits: the user config loader is never called
+      let loaded = false;
+      expect(liveStandbyPeer({ env: { HQ_BACKUP_PEER: 'env-host' }, configDir: dir, userConfigStandby: () => { loaded = true; return 'cfg'; } })).toBe('env-host');
+      expect(loaded).toBe(false);
+      expect(liveStandbyPeer({ env: {}, configDir: join(dir, 'none'), userConfigStandby: () => undefined })).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  test('the readiness tick probes the declared peer and writes a numeric stale lag, red, into ready.json', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-ready-'));
+    try {
+      writeFileSync(join(dir, 'federation.yaml'), fed);
+      const now = new Date(2026, 11, 12, 6, 30, 0);
+      const appliedSec = Math.floor(now.getTime() / 1000) - 11807 * 60;
+      const probed: string[] = [];
+      const ssh = (peer: string, script: string, _o: { input?: string; timeoutMs: number }): { status: number | null; stdout: string } => {
+        probed.push(peer);
+        return script.includes('.mirror-applied') ? { status: 0, stdout: `${appliedSec} 20261202-215024\n` } : { status: 0, stdout: 'agy✓ claude✓ codex✓|✓|promote --partial\n' };
+      };
+      const policy = loadHqReadinessPolicy();
+      const io = liveReadinessIo({ stateRoot: dir, ledgerDir: dir }, policy, now,
+        { dryRun: true, peerSources: { env: {}, configDir: dir, userConfigStandby: () => undefined }, ssh });
+      runReadinessTick(io, policy, now);
+      const rec = readHqReady(dir);
+      expect(probed.length).toBeGreaterThan(0);
+      expect(new Set(probed)).toEqual(new Set(['warm-host']));
+      expect(rec?.peer).toBe('warm-host');
+      expect(rec?.lagMin).toBe(11807);
+      expect(rec?.red).toContain('지연');
+      expect(rec?.verdict).toBe('not-ready');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

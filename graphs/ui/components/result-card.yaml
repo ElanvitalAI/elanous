@@ -1,0 +1,14 @@
+# Result card — box ⊕ row(badge, text) ⊕ text (ELS-UI-YAML §11c): PASS / RED / known_defect / 미지원 · receipt path.
+component: result-card@1
+props:
+  result: { type: bind, required: true }
+body:
+  - box:
+      chrome: { title: "결과" }
+      children:
+        - row:
+            flex: [1, 3]
+            children:
+              - badge: { bind: "{result}/verdict" }
+              - text: { bind: "{result}/summary" }
+        - text: { bind: "{result}/receipt" }

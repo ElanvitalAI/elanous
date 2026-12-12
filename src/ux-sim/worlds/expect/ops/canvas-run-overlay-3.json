@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CANVAS-RUN-OVERLAY-3": {
+      "expect": "green",
+      "reason": "Three synthetic ledgers and an unmatched event exercise the exported overlay.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

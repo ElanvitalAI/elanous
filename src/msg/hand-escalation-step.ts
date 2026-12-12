@@ -18,6 +18,7 @@
 // 세 얼굴: 관측 = the escalation mails / cards (provenance keys) ⊕ the board digest row (unacked · holds) ⊕ the OP plan
 // block · 판단 근거 = ✋ age at its receiver ⊕ the broadcast's refs ⊕ the msg store counts · 수복과 인계 = the hop's
 // escalation goes to the next rung; an unscoped hold becomes OP's decision.
+import { copyAddressFor } from '../kit/mail-door/readers.js';
 import type { MsgStore } from './msg-store.js';
 import { appendOnce, dedupeHands, escalateOwnerHand, isOwnerRoutedHand, HAND_AUTO_ESCALATE_AFTER_MS, HAND_CEO, HAND_CEO_COPY_TO, handClosedOn, openHands, readHandMail, readHandMailsSince,
   type CeoCard, type FederationLadder } from './hand-raise-ladder.js';
@@ -67,7 +68,7 @@ export function escalationStep(store: MsgStore, deps: EscalationDeps): Escalatio
       // OP silent > 10 min → the CEO lane: a copy mail to the CEO's proxy (CLAUDE-OP) and ONE decision card.
       const key = `hand-escalate:${hand.id}`;
       if (!deps.live) { if (!store.findByProvenanceKey(key)) out.push({ msgId: hand.id, from: receiver, to: HAND_CEO, hop: 'OP→CEO', waitedMin: mins(hand.waitedMs), members: g.members.length, mailId: null, fresh: true }); continue; }
-      const w = appendOnce(store, key, () => ({ from: hand.receiver, to: HAND_CEO_COPY_TO, kind: 'request', intent: 'alert',
+      const w = appendOnce(store, key, () => ({ from: hand.receiver, to: copyAddressFor(HAND_CEO_COPY_TO, hand.receiver), kind: 'request', intent: 'alert',
         refs: [`needhuman:${hand.id}`, `hand-of:${root.id}`, `hand-escalated-from:${hand.id}`, ...members, 'hand-ceo', 'op-silent', `block:${hand.blockId}`, `seat:${root.sender}`],
         body: `[✋ → CEO decision card · OP silent ${mins(hand.waitedMs)}m · ✋ #${hand.id}] ${root.sender}'s ✋ #${root.id} has no outcome at OP · ${oneLine(root.body)}` }));
       if (w.fresh) {

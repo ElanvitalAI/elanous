@@ -1,7 +1,7 @@
 // CANVAS-EDIT-DIFF ⊕ CANVAS-IMPORT-DROP (page side) — the session picks the daemon's active version as base when the
 // editor has none for that graph, and a dropped file that cannot be read reaches the editor as an error.
 import { expect, test } from 'bun:test';
-import { applyV2Draft, v2GraphIdOf, type GraphV2Client } from './graph-v2-session';
+import { afterFreezeApplied, applyV2Draft, canSaveDraft, createLayoutSaver, v2GraphIdOf, type GraphV2Client } from './graph-v2-session';
 import { takeFileDrop } from './WorkflowGraph';
 
 const v2 = (purpose: string) => `apiVersion: elanous.dev/graph/v2\ngraph: { id: g, version: 1.0.0, layer: flow, purpose: ${purpose} }\nentry: a\nnodes: [{ id: a, type: gate }]\nedges: [{ from: a, on: outcome, map: { ok: done } }]\nterminal: [done]\n`;
@@ -15,6 +15,8 @@ function fakeClient(active: string | null) {
     applyGraphV2: async (_id: string, body: { baseYaml: string; nextYaml: string }) => { sent.push(body); return { ok: true as const, changed: true as const, hash: 'h1', row: {} as never }; },
     rollbackGraphV2: async () => ({ ok: true as const, changed: true, hash: 'h0', yaml: '' }),
     importGraphDrop: async () => ({ format: 'unknown', graphYaml: null, nodes: [], report: { format: 'unknown', mapped: [], manual: [], dropped: [], rejected: null }, badges: [] }),
+    checkGraphV2: async () => ({ ok: true, issues: [] }),
+    putGraphV2Layout: async (id: string, layout: string | null) => ({ ok: true, id, hash: 'h0', layout }),
   } satisfies GraphV2Client;
   return { client, sent };
 }
@@ -50,11 +52,43 @@ test('a dropped file that cannot be read reaches the editor as an error; a non-f
 });
 
 test('[Save] is open for a v2 draft reopened from the stored list (no selected wf name) and still closed when read-only', async () => {
-  const { canSaveDraft } = await import('./graph-v2-session');
   const base = { selectedName: null, creatingNew: false, isReadonly: false, pending: false };
   expect(canSaveDraft({ ...base, draftYaml: v2('reopened') })).toBe(true);
   expect(canSaveDraft({ ...base, draftYaml: 'name: wf\nnodes: []\n' })).toBe(false);
   expect(canSaveDraft({ ...base, isReadonly: true, draftYaml: v2('reopened') })).toBe(false);
   expect(canSaveDraft({ ...base, pending: true, draftYaml: v2('reopened') })).toBe(false);
   expect(canSaveDraft({ ...base, selectedName: 'wf', draftYaml: 'name: wf\nnodes: []\n' })).toBe(true);
+});
+
+test('layout saves are one at a time and latest-wins: a slow first save never lands over a newer drag', async () => {
+  const session = { id: 'g', baseYaml: v2('stored'), hash: 'h0' };
+  const sent: string[] = [];
+  const landed: string[] = [];
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const saver = createLayoutSaver(async (s, layoutYaml) => {
+    sent.push(layoutYaml);
+    if (layoutYaml === 'A') await firstGate;
+    return { ...s, layoutYaml };
+  }, (_drawnOn, saved) => { landed.push(saved.layoutYaml!); }, () => { throw new Error('unexpected'); });
+  const first = saver.push(session, 'A');
+  void saver.push(session, 'B'); // superseded before it is sent
+  void saver.push(session, 'C');
+  releaseFirst();
+  await first;
+  expect(sent).toEqual(['A', 'C']);
+  expect(landed).toEqual(['C']); // A's answer arrived while C was queued — never shown
+});
+
+test('an apply keeps the canvas coordinates of the session it came from', async () => {
+  const { client } = fakeClient(v2('stored'));
+  const applied = await applyV2Draft(client, { id: 'g', baseYaml: v2('stored'), hash: 'h0', layoutYaml: 'L' }, v2('edited'));
+  expect(applied.session).toEqual({ id: 'g', baseYaml: v2('edited'), hash: 'h1', layoutYaml: 'L' });
+});
+
+test('after a freeze is applied the editor reopens only a clean draft; unapplied edits are kept', async () => {
+  const session = { id: 'g', baseYaml: v2('stored'), hash: 'h0' };
+  expect(afterFreezeApplied({ draftYaml: v2('stored'), session })).toBe('reopen');
+  expect(afterFreezeApplied({ draftYaml: v2('edited'), session })).toBe('keep-draft');
+  expect(afterFreezeApplied({ draftYaml: v2('x'), session: null })).toBe('reopen');
 });

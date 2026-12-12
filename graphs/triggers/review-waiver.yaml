@@ -28,7 +28,7 @@ loop:
     kind: file-mtime
     path: '{stateRoot}/land-graph/review-waiver-tick.json'
   failure:
-    goal_deadline_min: 20
+    goal_deadline_min: 25
     max_attempts: 2
     backoff_sec: [60]
 entry_node: tick

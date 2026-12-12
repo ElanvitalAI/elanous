@@ -1512,18 +1512,18 @@ describe('reviewPullRequest — 조각별 reviewer context', () => {
     });
   });
 
+  // REVIEW-CONTEXT-MISSING-FILES (#45147) made context for a changed file (label = diff path) protected — it is never budgeted.
+  // These two cases were written before it (main red since 12-11): the budget is now proven with items that are not diff paths,
+  // and a changed file's context is proven whole.
   it('공유 항목이 한 조각에서라도 잘리면 전체 결과에 절단을 표시하고 조각 상한을 지킨다', async () => {
     await withSmallDiffLimit(async () => {
       const shared = { label: 'provided text', body: 'S'.repeat(8_000) };
-      const a = { label: 'a.ts', body: 'A'.repeat(8_000) };
-      const { prompts, result } = await review(twoFileDiff, [shared, a]);
+      const notes = { label: 'notes/ref.md', body: 'N'.repeat(8_000) };
+      const { prompts, result } = await review(twoFileDiff, [shared, notes]);
       expect(prompts).toHaveLength(2);
-      expect(prompts[0]).toContain('## Reviewer-provided context (budget-truncated:');
-      expect(prompts[0]).toContain('### a.ts');
-      expect(prompts[1]).toContain(`### provided text\n${shared.body}`);
-      expect(prompts[1]).not.toContain('budget-truncated:');
-      expect(result.contextBudget).toMatchObject({ itemCount: 2, truncated: true, fullyIncludedItems: 0, truncatedItems: 2, omittedItems: 0 });
-      expect(result.contextBudget!.shownChars).toBeLessThanOrEqual(result.contextBudget!.totalChars);
+      for (const prompt of prompts) expect(prompt).toContain('## Reviewer-provided context (budget-truncated:');
+      expect(result.contextBudget).toMatchObject({ itemCount: 2, truncated: true, omittedItems: 0 });
+      expect(result.contextBudget!.shownChars).toBeLessThan(result.contextBudget!.totalChars);
       for (const prompt of prompts) {
         const section = prompt.split('## Reviewer-provided context')[1]!.split('## PR diff')[0]!;
         const rendered = section.slice(section.indexOf('\n') + 1).trim();
@@ -1532,16 +1532,16 @@ describe('reviewPullRequest — 조각별 reviewer context', () => {
     });
   });
 
-  it('공유 항목이 한 조각에서만 잘리고 다른 조각에선 온전해도 shownChars 가 그 손실을 드러낸다', async () => {
+  it('바뀐 파일의 context 는 예산과 무관하게 그 조각에 온전히 실리고 공유 항목은 예산 안에서 온전하다 (#45147)', async () => {
     await withSmallDiffLimit(async () => {
       const shared = { label: 'provided text', body: 'S'.repeat(9_000) };
       const a = { label: 'a.ts', body: 'A'.repeat(4_000) };
       const { prompts, result } = await review(twoFileDiff, [shared, a]);
       expect(prompts).toHaveLength(2);
       expect(prompts[0]).toContain(`### a.ts\n${a.body}`);
+      expect(prompts[0]).toContain(`### provided text\n${shared.body}`);
       expect(prompts[1]).toContain(`### provided text\n${shared.body}`);
-      expect(result.contextBudget).toMatchObject({ itemCount: 2, truncated: true, fullyIncludedItems: 1, truncatedItems: 1, omittedItems: 0 });
-      expect(result.contextBudget!.shownChars).toBeLessThan(result.contextBudget!.totalChars);
+      expect(result.contextBudget).toMatchObject({ itemCount: 2, truncated: false, fullyIncludedItems: 2, truncatedItems: 0, omittedItems: 0 });
     });
   });
 

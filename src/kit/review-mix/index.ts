@@ -55,6 +55,8 @@ export interface ReviewMixPolicy {
   readonly failureStreak?: { readonly runs: number; readonly blockMin: number };
   /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER: failureReason substrings that indicate PR/delta issues, not reviewer health. */
   readonly nonReviewerReasons?: readonly string[];
+  /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER: the same PR head failing for a non-reviewer reason this many times → no more runs on it. */
+  readonly prHeadRetryMax?: number;
 }
 
 /** JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x): «구현 손과 다른 모델이 판정» — review-mix.yaml `independence`. */
@@ -131,13 +133,18 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     if (!Array.isArray(arr) || !arr.every((x) => typeof x === 'string' && x.trim())) bad('blocked.non_reviewer_reasons');
     return (arr as string[]).map((x) => x.trim());
   })();
+  const prHeadRetryMax = blocked.pr_head_retry_max === undefined ? undefined : (() => {
+    const n = blocked.pr_head_retry_max;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) bad('blocked.pr_head_retry_max');
+    return n as number;
+  })();
   const wb = v.when_blocked;
   if (!Array.isArray(wb) || !wb.every((r) => typeof r === 'string' && (REVIEWERS as readonly string[]).includes(r)) || new Set(wb).size !== wb.length) bad('when_blocked');
   return {
     mix, sticky: 'pr', reviewers, terraBlockedAt: lvl as CodexLevel, geminiUsageBlockMin: gmin as number,
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
     whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}), ...(failureStreak ? { failureStreak } : {}),
-    ...(nonReviewerReasons ? { nonReviewerReasons } : {}),
+    ...(nonReviewerReasons ? { nonReviewerReasons } : {}), ...(prHeadRetryMax !== undefined ? { prHeadRetryMax } : {}),
     channel: parseChannelPolicy(v.channel, bad),
   };
 }
@@ -322,7 +329,7 @@ export interface ReviewSignals {
  *  error, so it stayed half of the mix while the review stage waited 18 on 8 slots): per reviewer, its last `runs` results (the review
  *  stage ledger, oldest → newest) all failed and none was an overload → out until `blockMin` after the last. Then one run probes it
  *  again: a fourth failure keeps the streak and blocks it once more. Only the mix's own reviewer names count. */
-export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer: string; readonly at: number; readonly failed: boolean; readonly overload: boolean; readonly refused?: boolean }>,
+export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer: string; readonly at: number; readonly failed: boolean; readonly overload: boolean; readonly refused?: boolean; readonly reason?: string }>,
   streak: { readonly runs: number; readonly blockMin: number } | undefined, now: number): Partial<Record<Reviewer, string>> {
   const out: Partial<Record<Reviewer, string>> = {};
   if (!streak) return out;
@@ -330,12 +337,31 @@ export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer:
     // REVIEW-REFUSAL-NOT-REVIEWER: a refused PR (delta-base-invalid · waiver-needed) says nothing about the reviewer — neither a
     // failure nor a success; it never enters the streak (12-06 16:2x: terra ⊕ claude-acp out 60 min on refusals alone).
     const mine = results.filter((x) => (x.reviewer === r || (r === 'terra' && x.reviewer.startsWith('gpt-') && x.reviewer.endsWith('-terra'))) && x.refused !== true).sort((a, b) => a.at - b.at).slice(-streak.runs);
+    const latest = mine.at(-1);
+    if (r === 'claude-acp' && latest?.failed && /^(?:failed: )?reviewer-bin-missing\b/u.test(latest.reason ?? '')
+      && now < latest.at + streak.blockMin * 60_000) {
+      out[r] = 'reviewer-bin-missing';
+      continue;
+    }
     if (mine.length < streak.runs || !mine.every((x) => x.failed && !x.overload)) continue;
     const last = mine[mine.length - 1]!.at;
-    if (now - last < streak.blockMin * 60_000) out[r] = `${streak.runs} failed runs in a row (last ${new Date(last).toISOString()}) — out ${streak.blockMin} min`;
+    // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ②: the block names itself — «failure-streak blocked until HH:MM · last reasons …» — so a
+    // placement that skips this reviewer never reads as «not signed-in» (12-12 07:15: people took a streak for a login fault).
+    const until = last + streak.blockMin * 60_000;
+    if (now < until) out[r] = `failure-streak blocked until ${new Date(until).toISOString().slice(11, 16)}Z · last reasons: ${streakReasons(mine)} · ${streak.runs} failed runs in a row (last ${new Date(last).toISOString()}) — out ${streak.blockMin} min`;
   }
   return out;
 }
+/** The streak's failure reasons, newest first, deduped and cut (an unrecorded reason reads «unrecorded»). */
+function streakReasons(rows: ReadonlyArray<{ readonly reason?: string }>): string {
+  const seen: string[] = [];
+  for (const x of [...rows].reverse()) {
+    const r = (x.reason ?? '').replace(/\s+/gu, ' ').trim().slice(0, 80) || 'unrecorded'; // 출처: display cut only (one line per reviewer · not a policy value)
+    if (!seen.includes(r)) seen.push(r);
+  }
+  return seen.join(' | ');
+}
+
 export interface ReviewDecision {
   readonly pr: number;
   readonly primary: MixReviewer;

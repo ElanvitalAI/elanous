@@ -1,0 +1,73 @@
+{
+  "id": "app-publish-preview",
+  "name": "App publish preview preset",
+  "version": "1.0.0",
+  "description": "Preset for the app publish act: build, preview link, a person approves, promote to the public link, notify. Reject reworks at build; rollback restores the previous version.",
+  "whenToUse": "만든 앱을 미리보기 링크로 먼저 보여 주고 사람이 승인한 뒤에만 공개 링크로 배포할 때 사용한다. Preview first, publish only after a person approves, roll back to the previous version.",
+  "inputs": {
+    "appSlug": "App slot to publish (lowercase slug).",
+    "draft": "Built app draft handed to the build step."
+  },
+  "outputs": {
+    "resultUrl": "Public link after promote.",
+    "deploymentId": "Deployment id the rollback graph undoes."
+  },
+  "examples": [
+    "만든 앱을 미리보기로 보여 주고 승인하면 배포해줘",
+    "Preview the app, publish after I approve, roll back if needed"
+  ],
+  "requires": {
+    "memberConnection": true,
+    "confirmation": true
+  },
+  "extensions": {
+    "ai.elanous": {
+      "capabilities": [
+        "app-publish",
+        "notify"
+      ],
+      "graphs": [
+        "./graph/app-publish-preview.yaml",
+        "./graph/app-publish-rollback.yaml"
+      ],
+      "graphManifests": {
+        "app-publish-preview": {
+          "purpose": "preview link, a person approves, then promote and notify",
+          "allow": {
+            "recipes": [],
+            "capabilities": [
+              "app-publish",
+              "notify"
+            ]
+          },
+          "hitl": [
+            "approve"
+          ]
+        },
+        "app-publish-rollback": {
+          "purpose": "undo a promoted deployment so the previous version serves again",
+          "allow": {
+            "recipes": [],
+            "capabilities": [
+              "app-publish",
+              "notify"
+            ]
+          },
+          "hitl": []
+        }
+      },
+      "graphProviders": {
+        "graph/app-publish-preview.yaml": {
+          "module": "src/graph-runner/capability-providers/design-draft-app-source.ts",
+          "factory": "createAppPublishPreviewGraphRootRegistry",
+          "withGraphRoot": true
+        },
+        "graph/app-publish-rollback.yaml": {
+          "module": "src/graph-runner/capability-providers/design-draft-app-source.ts",
+          "factory": "createAppPublishPreviewGraphRootRegistry",
+          "withGraphRoot": true
+        }
+      }
+    }
+  }
+}

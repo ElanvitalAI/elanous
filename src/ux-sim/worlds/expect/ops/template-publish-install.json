@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TEMPLATE-PUBLISH-INSTALL": {
+      "expect": "green",
+      "reason": "publish→install roundtrip through the real template-bundle market: graph.yaml v2, graph.layout.yaml and agent.yaml all install into universe-b with the graph hash equal to the source.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

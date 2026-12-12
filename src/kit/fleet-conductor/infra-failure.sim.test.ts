@@ -48,7 +48,7 @@ describe('fleet infra failure — no attempt spent', () => {
     }
   });
   test('policy: the shipped patterns read the real ledger tails · a goal failure is not infra', () => {
-    expect(policy.infraFailure.hostCooldownMin).toBe(60);
+    expect(policy.infraFailure.hostCooldownMin).toBe(20);   // FLEET-HOST-HOLD-SHORT (12-12)
     expect(policy.infraFailure.requeueMax).toBe(6);
     expect(infraFailureOf("error: unable to write file src/x.ts: No space left on device", policy)).toBe('no space left on device');
     expect(infraFailureOf('write EPIPE ENOSPC', policy)).toBe('\\bENOSPC\\b');
@@ -58,7 +58,7 @@ describe('fleet infra failure — no attempt spent', () => {
     expect(infraFailureOf('salvage push failed after goal timeout', policy)).toBeNull();
   });
 
-  test('autopsy: ENOSPC on minih → attempts stay 1 · verified again · minih held 60 min · a goal failure still spends one', () => {
+  test('autopsy: ENOSPC on minih → attempts stay 1 · verified again · minih held host_cooldown_min · a goal failure still spends one', () => {
     const d = deps({ goals: {
       A: goal('A', { status: 'autopsy', attempts: 1, host: 'minih', summary: 'fatal: No space left on device' }),
       B: goal('B', { status: 'autopsy', attempts: 1, host: 'aws2', summary: 'tests failed: 3 expect() calls' }),
@@ -69,7 +69,7 @@ describe('fleet infra failure — no attempt spent', () => {
     expect(l.goals.A!.attempts).toBe(1);
     expect(l.goals.A!.infraRequeues).toBe(1);
     expect(l.goals.A!.triedHosts).toEqual(['minih']);
-    expect(l.hostHolds).toEqual({ 'minih': { until: '2026-12-05T01:00:00.000Z', why: 'infra: no space left on device', at: '2026-12-05T00:00:00.000Z' } });
+    expect(l.hostHolds).toEqual({ 'minih': { until: '2026-12-05T00:20:00.000Z', why: 'infra: no space left on device', at: '2026-12-05T00:00:00.000Z' } });
     expect(l.hostHoldCounts).toEqual({ 'infra: no space left on device': 1 });
     expect(l.goals.B!.cls).not.toBe('infra');
   });

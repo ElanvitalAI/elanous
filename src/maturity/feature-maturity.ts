@@ -55,7 +55,12 @@ export const FEATURE_MATURITY = {
     '/note-view': { pwa: 'stable' },
     // DESKTOP-OVERVIEW-GRID (0.4.5 P0): the desktop window opens here — every pane and chat across projects.
     '/overview': { pwa: 'stable' },
+    // DESIGN-RAIL-HOME (0.4.13 P0): the Design home — rail 🎨 Design · /design-check is its «Check» tab.
+    '/design': { pwa: 'tool' },
+    '/design/board': { pwa: 'tool' },
     '/design-check': { pwa: 'tool' },
+    // DESIGN-CANVAS-EDITOR-V0 (0.4.13 P0): ED2 canvas editor — /design/canvas?board=&frame= · layers · preview · properties.
+    '/design/canvas': { pwa: 'tool' },
     '/ops/release': { pwa: 'ops' },
   },
   cliRoot: CLI_ROOT_GRADES,

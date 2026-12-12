@@ -68,7 +68,7 @@ const signatureOf = (rows: readonly PhaseRow[], planId: string): SignatureRow | 
 
 /** Delegated adoptions not verified yet (the newest first). */
 export function unverifiedDelegations(rows: readonly PhaseRow[]): DesiredRow[] {
-  const verified = new Set(rows.filter(r => r.type === 'verify').map(r => (r as VerifyRow).of));
+  const verified = new Set(rows.flatMap(r => r.type === 'verify' && r.verdict !== 'deferred' ? [r.of] : []));
   return rows.filter((r): r is DesiredRow => r.type === 'desired' && r.delegated === true && !verified.has(r.id)).reverse();
 }
 
@@ -97,7 +97,7 @@ export function routeCalibration(rec: CalibrationRow, rows: readonly PhaseRow[],
   if (outside.length) return { kind: 'op', why: `서명 상한 밖 — ${outside.join(' · ')}` };
   const sig = diffSig(rec);
   const coolMs = policy.delegation.revertedCooldownH * 60 * MIN;
-  const reverted = rows.find(r => r.type === 'verify' && (r as VerifyRow).verdict === 'reverted' && (r as VerifyRow).sig === sig && now - Date.parse(r.at) < coolMs);
+  const reverted = rows.find(r => r.type === 'verify' && r.verdict === 'reverted' && r.sig === sig && now - Date.parse(r.at) < coolMs);
   if (reverted) return { kind: 'op', why: `같은 보정이 ${Math.round((now - Date.parse(reverted.at)) / 60 / MIN)}시간 전 되돌려짐` };
   if (baseline.lands === null) return { kind: 'op', why: '실측 없음 — 되돌림 기준(예측 하한)을 못 세움' };
   return { kind: 'delegate', why: `서명 계획 ${signed.id} 상한 안 · 국면 ${rec.phase} 그대로` };
@@ -121,5 +121,9 @@ export function cardAnswered(card: OpCardRow, rows: readonly PhaseRow[], decider
 export interface OpCardRow { readonly v: 1; readonly id: string; readonly type: 'op-card'; readonly at: string; readonly by: string; readonly why: string; readonly kind: 'decision' | 'info'; readonly of: string; readonly key: string; readonly sig: string | null; readonly mailId: number | null; readonly deadlineAt: string | null }
 /** An OP decision card unanswered past its deadline → one CEO card. */
 export interface EscalationRow { readonly v: 1; readonly id: string; readonly type: 'escalation'; readonly at: string; readonly by: string; readonly why: string; readonly of: string; readonly to: string; readonly receipt: string }
-/** The verify of one delegated adoption: ok · reverted · unknown (no measurement in verify_wait_max_min). */
-export interface VerifyRow { readonly v: 1; readonly id: string; readonly type: 'verify'; readonly at: string; readonly by: string; readonly why: string; readonly of: string; readonly calibration: string; readonly sig: string; readonly verdict: 'ok' | 'reverted' | 'unknown'; readonly after: Kpi; readonly floor: Kpi }
+/** Deferred rows keep verification pending and record the next measurement window. */
+interface VerifyResult { readonly v: 1; readonly id: string; readonly type: 'verify'; readonly at: string; readonly by: string; readonly why: string; readonly of: string; readonly calibration: string; readonly sig: string; readonly after: Kpi; readonly floor: Kpi }
+export type VerifyRow = VerifyResult & (
+  | { readonly verdict: 'ok' | 'reverted' | 'unknown' }
+  | { readonly verdict: 'deferred'; readonly window: { readonly from: string; readonly to: string }; readonly remeasure: { readonly from: string; readonly verifyAt: string }; readonly confounders: readonly string[] }
+);

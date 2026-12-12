@@ -13,7 +13,7 @@
 //        L-TIER a promotable P1 low cell goes in ahead of P2 pins (the ladder runs per tier) · D-DUP a cell on two boards is authored
 //        once and the tier's grep set has no duplicates · E2 also: an unset priority is recorded as unset on the real conductor row ·
 //        L-TIER-PENDING (real tick · brain) a P1 low cell with no recorded answer is asked first and placed before P2 widens.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChecklistItem } from '../../../release-loop/checklist.js';
 import { loadRefillPolicy, refillTick, type PinRepo, type PromoteAnswer, type RefillGoal, type RefillPolicy, type RefillResult } from '../../../kit/supply-refill/index.js';
@@ -161,13 +161,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const e5conductor = join(e5root, 'loop-agents', 'fleet-conductor');
     mkdirSync(e5conductor, { recursive: true });
     mkdirSync(join(e5root, pipeline.run.stateDir), { recursive: true });
-    writeFileSync(join(e5conductor, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(held.map((f, i) => [`HELD-${i}`, { id: `HELD-${i}`, status: i ? 'placed' : 'done', files: [f] }])) }));
+    writeFileSync(join(e5conductor, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(held.map((f, i) => [`HELD-${i}`, { id: `HELD-${i}`, status: i ? 'placed' : 'done', files: [f], ...(i ? {} : { pr: 9001 }) }])) }));
     writeFileSync(join(e5root, pipeline.run.stateDir, 'last.json'), JSON.stringify({ facts: { at: NOW.toISOString(), measures: { conductor_queue: 0 }, idleHosts: ['synthetic-idle-0'] } }));
-    const e5 = (await runSupplyRefill(e5root, { now: () => NOW, boards: () => boards, openPrs: () => [],
+    // the done row's PR 9001 is still open → it holds its file (SUPPLY-LIVE-FILES-DONE-HOLD)
+    const e5 = (await runSupplyRefill(e5root, { now: () => NOW, boards: () => boards, openPrs: () => [{ number: 9001, title: 'held', state: 'OPEN' }],
       git: args => args[0] === 'ls-tree' ? Object.keys(MAIN).join('\n') : args[0] === 'log' ? '' : args[0] === 'grep' ? '' : null,
       setCellBody: () => {}, hotFiles: () => [] })).result;
     if (e5.injected.length !== line || e5.injected.some(id => id.startsWith('TOP-')) || e5.skipped['live-files'] !== top.length)
       return { ok: false, diff: `E5-LIVE-FILES: ${JSON.stringify({ injected: e5.injected, skipped: e5.skipped })}` };
+
+    // E6-DONE-RELEASED (SUPPLY-LIVE-FILES-DONE-HOLD) — the same ledger, but the done row's PR is no longer open (merged · closed) →
+    // its file is free: that P0/P1 cell is injected, the placed rows still hold theirs (12-12: done rows held forever → 228 promoted
+    // pins dropped as live-files · P0/P1 0 goals)
+    ctx.recorder.step('E6-DONE-RELEASED');
+    rmSync(join(e5root, 'loop-agents', 'dsp'), { recursive: true, force: true });
+    writeFileSync(join(e5conductor, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(held.map((f, i) => [`HELD-${i}`, { id: `HELD-${i}`, status: i ? 'placed' : 'done', files: [f], ...(i ? {} : { pr: 9001 }) }])) }));
+    const e6 = (await runSupplyRefill(e5root, { now: () => NOW, boards: () => boards, openPrs: () => [],
+      git: args => args[0] === 'ls-tree' ? Object.keys(MAIN).join('\n') : args[0] === 'log' ? '' : args[0] === 'grep' ? '' : null,
+      setCellBody: () => {}, hotFiles: () => [] })).result;
+    if (!e6.injected.includes(top[0]!.id) || e6.skipped['live-files'] !== top.length - 1)
+      return { ok: false, diff: `E6-DONE-RELEASED: ${JSON.stringify({ injected: e6.injected, skipped: e6.skipped })}` };
 
     // L-TIER — a promotable P1 low cell (recorded brain answer) ⊕ plenty of high P2 pins → the P1 goes in first (its tier's ladder
     // runs before the next tier is authored)

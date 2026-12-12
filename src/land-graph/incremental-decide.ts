@@ -68,6 +68,9 @@ export interface DecideCacheEntry {
   readonly metaHash: string;
   readonly receiptFp: string;
   readonly holdFp: string;
+  /** LAND-DECIDE-BUDGET-STARVATION: `holdFp` without the review-hold component (rh:…) — lets a review-only change skip a re-measure
+   *  for a verdict a review cannot turn into a land (`decide_review_independent`). Absent on entries written before it = old rule. */
+  readonly holdFpNoReview?: string;
   readonly mainSha: string | null;
   readonly action: Action;
   readonly cls?: RefusalClass;
@@ -135,6 +138,13 @@ export interface IncrementalDecideStats {
   readonly mainSha: string | null;
   readonly reasons: Readonly<Partial<Record<DirtyReason, number>>>;
   readonly singlePrRedecided: number;
+}
+
+/** LAND-DECIDE-BUDGET-STARVATION observation (last-tick.json `remeasured`): the PRs a tick re-measured inline — why · previous verdict
+ *  class · whether the verdict came out the same (a same-verdict re-measure is budget spent for nothing — the next cache rule to write). */
+export interface DecideRemeasured {
+  readonly sameVerdict: number;
+  readonly rows: ReadonlyArray<{ readonly pr: number; readonly reason: DirtyReason; readonly prevCls: string | null; readonly cls: string | null; readonly same: boolean }>;
 }
 
 export interface SinglePrRedecideResult {
@@ -232,6 +242,13 @@ export function classifyPrDirtyReason(input: {
    *  pregate-red · review-must-fix). Such a PR is not re-measured just because main moved; a new head · receipt · review · hold still
    *  re-decides it. Absent / empty = every main move that touches its files re-decides (the old rule). */
   readonly mainIndependent?: ReadonlySet<string>;
+  /** LAND-DECIDE-BUDGET-STARVATION (12-12 10:40Z tick: 6 of 32 re-measures were pregate-red PRs re-decided on «hold-changed» — a new
+   *  review row of some head moved the review-hold fingerprint · 44504 alone 24.7 s): the previous verdict's classes a review / waiver
+   *  never turns into a land (train-manager agent.yaml `decide_review_independent` — e.g. no-receipt · pregate-red). Such a PR is not
+   *  re-measured when only the review-hold part of its hold fingerprint moved; an own hold · JUD hold · base · incident change still
+   *  re-decides it. Needs `holdFpNoReview` on both sides — an entry without it keeps the old rule. */
+  readonly reviewIndependent?: ReadonlySet<string>;
+  readonly holdFpNoReview?: string;
 }): DirtyReason | null {
   const { pr, prev } = input;
   if (!prev) return 'cache-miss';
@@ -241,7 +258,11 @@ export function classifyPrDirtyReason(input: {
     return 'meta-changed';
   }
   if (prev.receiptFp !== input.receiptFp) return 'receipt-changed';
-  if (prev.holdFp !== input.holdFp) return 'hold-changed';
+  if (prev.holdFp !== input.holdFp) {
+    const reviewOnly = prev.cls !== undefined && !!input.reviewIndependent?.has(prev.cls)
+      && prev.holdFpNoReview !== undefined && input.holdFpNoReview !== undefined && prev.holdFpNoReview === input.holdFpNoReview;
+    if (!reviewOnly) return 'hold-changed';
+  }
   if (input.finisherChanged) return 'finisher-changed';
   if (prev.mainSha !== input.mainSha) {
     if (prev.cls && input.mainIndependent?.has(prev.cls)) return null;
@@ -387,4 +408,47 @@ export function redecideSinglePr(
     trigger: opts.trigger,
     elapsedMs: Date.now() - started,
   };
+}
+
+/**
+ * LAND-DECIDE-BUDGET-STARVATION (12-12 10Z: 57 of 100 land-ledger decisions «decide budget 180 s spent» · 16 of 38 harvested fleet
+ * PRs last read that verdict · 2 landed · a docs-only p0 (#45653) parked for hours): under a decide budget the pass measures the
+ * cars that can land first, then the budget-parked tail (oldest park first · never starved), then the other re-measures, and the
+ * cache hits last — a cache hit is never parked (it costs no re-measure), so its fixed per-PR cost must not eat the budget ahead of a
+ * car that could land. Lower rank = decided earlier; the caller keeps the land order inside a rank.
+ *   0 · could land: same head last decided «land» · a same-head GREEN receipt not already refused on this very receipt · docs only
+ *   1 · budget-parked by an earlier tick
+ *   2 · any other re-measure
+ *   3 · cache hit (same head ⊕ receipt fingerprint · its verdict is reused unless a hold / main move re-decides it)
+ */
+export function decideBudgetRank(input: {
+  readonly pr: Pick<PrInfo, 'number' | 'head' | 'draft'>;
+  readonly prev: DecideCacheEntry | undefined;
+  readonly receiptFp: string;
+  readonly parked: boolean;
+  readonly docsOnly: boolean;
+  /** meta ⊕ main-dependence unchanged since the cached verdict (a hold-only move is still found by the pass · a car it parks is
+   *  rank 1 next tick). Absent = true. */
+  readonly unchanged?: boolean;
+}): 0 | 1 | 2 | 3 {
+  const { pr, prev, receiptFp } = input;
+  const sameHead = !!prev && prev.head === pr.head;
+  const green = receiptFp.includes(`g:${pr.number}-${pr.head.slice(0, 12)}`);
+  if (sameHead && prev!.action === 'land') return 0;
+  if (green && !(sameHead && prev!.action === 'refuse' && prev!.receiptFp === receiptFp)) return 0;
+  if (input.docsOnly && !pr.draft) return 0;
+  if (input.parked) return 1;
+  if (sameHead && prev!.receiptFp === receiptFp && input.unchanged !== false) return 3;
+  return 2;
+}
+
+/** LAND-DECIDE-BUDGET-STARVATION (#45701 review r1): the explicit held mark of a review-hold fingerprint (`rh:[heldMark, …]`) — decide
+ *  reads it before the receipt, so it stays in `holdFpNoReview`. Unparseable = the whole fingerprint (re-measure on any move). */
+export function reviewHeldPart(rhFp: string): string {
+  if (!rhFp) return '';
+  if (!rhFp.startsWith('rh:')) return rhFp;
+  try {
+    const v = JSON.parse(rhFp.slice(3)) as unknown;
+    return Array.isArray(v) ? `rhheld:${JSON.stringify(v[0] ?? null)}` : rhFp;
+  } catch { return rhFp; }
 }

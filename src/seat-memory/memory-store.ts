@@ -128,8 +128,9 @@ export function commonMemoryDir(base: string = memoryStoreBaseRoot()): string {
 export function resolveMemoryStore(cwd: string, deps: MemoryStoreDeps = {}): MemoryStore {
   const env = deps.env ?? process.env;
   const base = () => deps.baseRoot ?? memoryStoreBaseRoot();
-  const track = seatFromTrack(env);
-  const seat = track ?? seatFromCwd(cwd);
+  const isolated = env.ELANOUS_LLM_MODE === 'fake';
+  const track = isolated ? null : seatFromTrack(env);
+  const seat = isolated ? null : track ?? seatFromCwd(cwd);
   // Explicit opt-in: never silently write to a broader scope when context is missing.
   const scope = deps.scope ?? env.ELANOUS_MEMORY_STORE_SCOPE ?? 'seat';
   if (scope !== 'seat' && scope !== 'project-personal') throw new Error(`Unknown memory store scope: ${scope}`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-RAIL-HOME": {
+      "expect": "green",
+      "reason": "The rail's 🎨 Design opens /design — the Design home (data-el=design.home) with the start-in-words input, five start cards and recent projects; two synthetic boards created through /v1/design/boards show as the two recent cards newest first; a project without boards shows the one empty line, no project is an empty list with its reason; the Check tab (/design-check, inside Design) opens without a project. Three seeds per run.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

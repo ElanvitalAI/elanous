@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-HEADROOM-EXCLUDE-CROWN-DEVICES": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Scale-up mail includes ready ledger hands with measured headroom and a running cloud instance when applicable. Reservations, reclaimed or unverified VMs, roleless, onboarding and retired rows are excluded."
+    }
+  }
+}

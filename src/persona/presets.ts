@@ -4,6 +4,8 @@
 // Discord·PWA 가 이미 읽는 `<id>.yaml`)의 한 파일이다. 프리셋 원본은 고치지 않는다.
 import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { DesignBoard, DesignLayer } from '../../apps/desktop/src/design/design-model.js';
+import { contrastRatio } from '../ux-sim/simkit/design-metrics.js';
 import { parse, stringify } from 'yaml';
 import { resolveRepositoryPersonaDir, resolveStatePersonaDir } from './global-registry.js';
 import { parsePersonaYaml } from './loader.js';
@@ -268,4 +270,112 @@ const MANAGEMENT_STARTER_PRESET: PersonaPreset = {
 /** 첫 실행 «경영» 선택이 부르는 유일한 제작 입구 — 스타터 계약 한 장을 persona store 에 쓴다. */
 export function createManagementStarterContract(opts: PersonaWriteOptions = {}): PersonaWriteResult {
   return clonePreset(MANAGEMENT_STARTER_PRESET, MANAGEMENT_STARTER_PRESET.displayName, opts);
+}
+
+// Design simulation profiles describe the person using a prototype.
+type DesignSimulationProfile = {
+  readonly id: string;
+  readonly label: string;
+  readonly needs_label?: boolean;
+  readonly min_target_px?: number;
+  readonly input?: 'keyboard';
+  readonly min_contrast?: number;
+};
+
+const DESIGN_SIMULATION_PROFILES: readonly DesignSimulationProfile[] = [
+  { id: 'first-user', label: 'First user', needs_label: true },
+  { id: 'older-adult', label: 'Older adult', min_target_px: 44 },
+  { id: 'keyboard-only', label: 'Keyboard only', input: 'keyboard' },
+  { id: 'low-vision', label: 'Low vision', min_contrast: 4.5 },
+];
+
+type DesignSimulationOutcome = {
+  readonly personaId: string;
+  readonly visited: readonly string[];
+  readonly actions: readonly { stepId: string; layerId: string; input: 'keyboard' | 'pointer' }[];
+  readonly blocked?: { readonly stepId: string; readonly reason: string };
+};
+
+function flattenDesignLayers(layers: readonly DesignLayer[]): DesignLayer[] {
+  return layers.flatMap((layer) => [layer, ...flattenDesignLayers(layer.children ?? [])]);
+}
+
+function simulationBlocker(
+  profile: DesignSimulationProfile,
+  board: DesignBoard,
+  button: DesignLayer,
+): string | undefined {
+  if (profile.input === 'keyboard' && button.keyboardAccessible !== true) {
+    return button.keyboardAccessible === false ? 'Next button is inaccessible by keyboard' : 'Next button keyboard access is unverified';
+  }
+  if (profile.needs_label && !/[\p{L}\p{N}]/u.test(button.name)) return 'Next button has no recognizable label';
+  const bounds = button.bounds;
+  if (profile.min_target_px !== undefined) {
+    if (!bounds) return 'Next button target size cannot be measured';
+    if (Math.min(bounds.width, bounds.height) < profile.min_target_px) return 'Next button target is too small';
+  }
+  const { foreground, fill } = button.tokenRefs;
+  const fg = foreground && board.themeTokens[foreground];
+  const bg = button.style?.fill ?? (fill && board.themeTokens[fill]);
+  const fullHex = /^#[\da-f]{6}$/iu;
+  if (profile.min_contrast !== undefined) {
+    if (!fg || !bg || !fullHex.test(fg) || !fullHex.test(bg)) return 'Next button text contrast cannot be measured';
+    if (contrastRatio(fg, bg) < profile.min_contrast) return 'Next button text contrast is too low';
+  }
+}
+
+/** Walk a wireframe from its first step using its declared controls and flow edges. */
+export function simulateDesignPersonas(board: DesignBoard): {
+  readonly board: DesignBoard;
+  readonly outcomes: readonly DesignSimulationOutcome[];
+} {
+  if (!board.steps.length || !board.frames.length) throw new Error('empty-project');
+  const steps = new Map(board.steps.map((step) => [step.id, step]));
+  const framesById = new Map(board.frames.map((frame) => [frame.id, frame]));
+  const outcomes = DESIGN_SIMULATION_PROFILES.map((profile): DesignSimulationOutcome => {
+    const visited: string[] = [];
+    const seen = new Set<string>();
+    const actions: DesignSimulationOutcome['actions'][number][] = [];
+    let step = board.steps[0]!;
+    for (;;) {
+      visited.push(step.id);
+      seen.add(step.id);
+      const frame = step.frameId ? framesById.get(step.frameId) : undefined;
+      const layers = flattenDesignLayers(frame?.layers ?? []);
+      const nextId = step.nextStepIds[0];
+      const next = nextId === undefined ? undefined : steps.get(nextId);
+      const buttons = layers.filter((layer) => layer.kind === 'button' && layer.flowTarget === nextId);
+      const button = buttons[0];
+      let reason: string | undefined;
+      if (!frame) reason = 'No linked screen';
+      else if (step.completesFlow && nextId === undefined) return { personaId: profile.id, visited, actions };
+      else if (step.nextStepIds.length > 1) reason = 'Multiple next steps make the path ambiguous';
+      else if (!next || seen.has(next.id)) reason = 'No path to a completion step';
+      else if (!button) reason = 'No button links to the next step';
+      else if (buttons.length > 1) reason = 'Multiple buttons link to the next step';
+      else reason = simulationBlocker(profile, board, button);
+      if (reason) {
+        return { personaId: profile.id, visited, actions, blocked: { stepId: step.id, reason } };
+      }
+      actions.push({ stepId: step.id, layerId: button!.id,
+        input: profile.input ?? 'pointer' });
+      step = next!;
+    }
+  });
+  return {
+    outcomes,
+    board: { ...board, steps: board.steps.map((step) => {
+      const personaBlockers = DESIGN_SIMULATION_PROFILES.flatMap((profile, index) => {
+        const outcome = outcomes[index]!;
+        if (outcome.blocked?.stepId === step.id) {
+          return [{ personaId: profile.id, text: `SimKit · ${profile.label} · ${outcome.blocked.reason}` }];
+        }
+        if (outcome.visited.includes(step.id)) return [];
+        return (step.personaBlockers ?? []).filter((note) => note.personaId === profile.id);
+      });
+      if (personaBlockers.length) return { ...step, personaBlockers };
+      const { personaBlockers: _resolved, ...rest } = step;
+      return rest;
+    }) },
+  };
 }

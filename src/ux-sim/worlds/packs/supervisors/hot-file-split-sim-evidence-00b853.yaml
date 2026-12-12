@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-SIM-EVIDENCE-00B853
+    module: src/ux-sim/sim-world/supervisors/hot-file-split-sim-evidence-00b853.ts

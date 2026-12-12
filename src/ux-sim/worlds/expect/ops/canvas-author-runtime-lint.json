@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CANVAS-AUTHOR-RUNTIME-LINT": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Author fifth check rejects unbound context, ownerless write, and missing classify input by node while a bound draft passes."
+    }
+  }
+}

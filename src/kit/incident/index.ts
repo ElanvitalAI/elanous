@@ -253,10 +253,20 @@ export function coordinatorOf(p: IncidentPolicy, owner: string, named?: string |
   return [named, fam, p.coordinatorDefault].find((x): x is string => !!x && x !== owner) ?? p.elnOp;
 }
 
+/** MAIL-READER-REGISTRY-ONE — the eln_op rung names a body that reads mail: an `eln_op` a policy still writes as a reader-less
+ *  address (land-steward policies `eln_op: CLAUDE-OP` · 106 unread/day) climbs to the registry's owner instead (OP · its COS door). */
+function elnOpAddress(p: IncidentPolicy): string {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rr = require('../mail-door/readers.js') as typeof import('../mail-door/readers.js');
+    return rr.deliverableAddress(p.elnOp);
+  } catch { return p.elnOp; }
+}
+
 /** The address holding ladder step `i` of an incident. */
 function addressAt(p: IncidentPolicy, i: number, owner: string, coordinator: string): string {
   const role = p.ladder[i]!;
-  return role === 'owner' ? owner : role === 'coordinator' ? coordinator : role === 'eln_op' ? p.elnOp : p.crown;
+  return role === 'owner' ? owner : role === 'coordinator' ? coordinator : role === 'eln_op' ? elnOpAddress(p) : p.crown;
 }
 /** The next step above `step` whose address differs from the current holder (a step naming the same seat is skipped). */
 function nextStep(p: IncidentPolicy, step: number, owner: string, coordinator: string): number | null {

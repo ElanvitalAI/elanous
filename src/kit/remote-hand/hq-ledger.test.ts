@@ -237,7 +237,7 @@ describe('real processes (HQ test universe)', () => {
     expect(posted.message?.from).toBe('HAND-77');
     const listed = await remote('msg_list', wrapper).run({ to: 'TC' }, { surface: 'tui' }) as { count: number; messages: { from: string; body: string }[] };
     expect(listed.messages.map((m) => `${m.from}: ${m.body}`)).toEqual(['HAND-77: remote hand reached HQ (sim)']);
-    const added = await remote('checklist_add', wrapper).run({ id: 'REMOTE-HQ-CELL', title: 'a cell on HQ', version: '9.9.1', owner: 'HAND-77' }, { surface: 'tui' }) as { ok: boolean };
+    const added = await remote('checklist_add', wrapper).run({ id: 'REMOTE-HQ-CELL', title: 'a cell on HQ', version: '9.9.1', owner: 'HAND-77', dispatchKind: 'ops' }, { surface: 'tui' }) as { ok: boolean };
     expect(added.ok).toBe(true);
     const board = await remote('checklist_list', wrapper).run({ version: '9.9.1' }, { surface: 'tui' }) as { items: { id: string; owner?: string }[] };
     expect(board.items.map((i) => `${i.id}:${i.owner}`)).toEqual(['REMOTE-HQ-CELL:HAND-77']);

@@ -97,6 +97,27 @@ door:
 fallthrough:
   next_boards: 5
 
+# WORK-NEXT-NO-SIDE-LS-CHILD (0.4.12 P0 · OP 12-12 02:50 KST) — S: HQ load 54 · top-5 CPU = `eln side ls --json` children
+# (110~120% each) under hands' `eln work next --json --seat HAND-NN`. Every pull booted a SECOND bun to read owners'
+# activity; work-next.jsonl 11:30–12:28Z = 1,190 pulls in 58 min (31 hands · median ~55 s apart · 98% «일감 0»).
+# panes — owners' activity is the federation pane list read IN PROCESS (src/kit/work-pull/panes-cache.ts), shared by every
+#   pull on this instance through one file for ttl_s; a file up to max_stale_s old is used while one in-process refresh runs;
+#   older / none = «panes unreadable» (every owner counts as active · no lease taken — the old child-failure path).
+#   ttl 30 s ≪ the 45-min writer lease the activity feeds, so a 30 s-old list never changes a lease verdict.
+#   One refresher at a time across processes (a lock file next to the list); `work next` waits at most refresh_wait_s for
+#   a refresh, then walks on what it has (the stale list, else «unreadable») — a hung host never hangs a pull.
+panes:
+  ttl_s: 30
+  max_stale_s: 300
+  refresh_wait_s: 3
+# knock — the TUI idle knock (src/tui/work-pull-knock.ts · was a 60 s literal). interval_s = one pull per interval; after a
+#   «일감 0» the next pull waits interval × 2^(streak−1) up to empty_backoff_max_s (a claim resets). 98% of pulls were empty;
+#   new work still reaches an idle hand at once through the idle-with-work wake trigger, so the 4-min cap costs no supply
+#   latency that matters against the 45-min lease, and cuts the empty pulls ~3× (60 s → 240 s steady state).
+knock:
+  interval_s: 60
+  empty_backoff_max_s: 240
+
 # WORK-STIMULUS-PULL (0.4.1 P0 · 대표 11-29 10:3x · Bonabeau·Theraulaz 1998 stigmergy) —
 # Each unclaimed cell emits a stimulus = priority_weight × age_factor × board_position_factor × unclaimed_factor.
 # Each hand has per-area response thresholds (from its seat contract · lowered by skill_step per area completion, floor min).

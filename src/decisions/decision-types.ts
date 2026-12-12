@@ -15,7 +15,11 @@ export interface DecisionOption {
 }
 export type Recommendation = { option: string; why: string } | { skipped: true; reason: string };
 /** DECISION-LEDGER-HUMAN-AUTH PR-1 — where a human decision came in. A provenance tag, not a proof (see the design). */
-export const HUMAN_DECISION_VIA = ['telegram', 'discord', 'slack', 'webpush', 'slash', 'pwa', 'cli'] as const;
+export const HUMAN_DECISION_VIA = ['telegram', 'discord', 'slack', 'webpush', 'slash', 'pwa', 'cli',
+  /** CROWN-DECISION-CLI-OOB-CONFIRM — started in a terminal, confirmed by the owner's YES on the Telegram confirm card (out of band). */
+  'cli+telegram',
+  /** …or confirmed by the device owner's biometric check on the local terminal (policy-gated · never over ssh). */
+  'cli+touchid'] as const;
 export type HumanDecisionVia = (typeof HUMAN_DECISION_VIA)[number];
 export type DecisionActor =
   | { kind: 'human'; via?: HumanDecisionVia; /** platform user id that tapped (Telegram/Discord) — an id, never a token */ platformUserId?: string }

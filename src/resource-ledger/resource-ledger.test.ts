@@ -38,7 +38,7 @@ test('Guardian host leases persist policy, enforce admission, expire, and releas
   expect(guardianHostLeaseRecords(readResourceLedger(path)).find(row => row.leaseId === gcpLease.leaseId)?.state).toBe('active');
   expect(requestGuardianHostLease({ requestId: 'other-run', runId: 'run-2', requestedBy: 'coordinator', consumer: 'remote-test',
     purpose: 'test', host: 'gcp1', priority: 'P1', expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path))
-    .toMatchObject({ state: 'denied', reason: 'exclusive-lease-conflict', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+    .toMatchObject({ state: 'denied', reason: 'exclusive-lease-conflict', alternatives: ['mshq', 'minih', 'aws1'] });
   expect(guardianHostLeaseRecords(readResourceLedger(path)).some(row => row.request.requestId === 'other-run')).toBe(true);
   const conflict = requestGuardianHostLease({ requestId: 'tsc-run-1', runId: 'run-spoof', requestedBy: 'guardian', consumer: 'TSC-DIET',
     purpose: 'typecheck', host: 'gcp1', priority: 'P0', expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path);
@@ -48,10 +48,10 @@ test('Guardian host leases persist policy, enforce admission, expire, and releas
   expect(admitGuardianHostLease({ leaseId: gcpLease.leaseId, host: 'aws1', runId: 'run-1', consumer: 'TSC-DIET' }, now, path)).toBe(false);
   expect(guardianHostLeaseRecords(readResourceLedger(path)).find(row => row.request.requestId === 'tsc-run-1')?.state).toBe('active');
   expect(readResourceLedger(path).filter(event => event.event === 'guardian-host-lease-admission-denied').at(-1))
-    .toMatchObject({ host: 'aws1', runId: 'run-1', consumer: 'TSC-DIET', reason: 'lease-owner-mismatch', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+    .toMatchObject({ host: 'aws1', runId: 'run-1', consumer: 'TSC-DIET', reason: 'lease-owner-mismatch', alternatives: ['mshq', 'minih', 'aws1'] });
   expect(admitGuardianHostLease({ leaseId: 'guardian:missing', host: 'gcp1', runId: 'missing-run', consumer: 'other' }, now, path)).toBe(false);
   expect(readResourceLedger(path).filter(event => event.event === 'guardian-host-lease-admission-denied').at(-1))
-    .toMatchObject({ leaseId: 'guardian:missing', host: 'gcp1', runId: 'missing-run', consumer: 'other', reason: 'lease-not-found', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+    .toMatchObject({ leaseId: 'guardian:missing', host: 'gcp1', runId: 'missing-run', consumer: 'other', reason: 'lease-not-found', alternatives: ['mshq', 'minih', 'aws1'] });
 
   const next = new Date(now.getTime() + 2_000);
   const afterExpiry = requestGuardianHostLease({ requestId: 'tsc-run-2', runId: 'run-3', requestedBy: 'guardian', consumer: 'TSC-DIET',
@@ -68,7 +68,7 @@ test('Guardian host leases reject unrelated work on the cut-only host and fail c
   const now = new Date('2026-11-08T00:00:00.000Z');
   const unrelated = requestGuardianHostLease({ requestId: 'test-1', runId: 'run-1', requestedBy: 'coordinator', consumer: 'remote-test',
     purpose: 'test', host: 'msb1', priority: 'P1', expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path);
-  expect(unrelated).toMatchObject({ state: 'denied', reason: 'host-purpose-restricted', alternatives: ['mshq', 'minih', 'aws1', 'gcp2'] });
+  expect(unrelated).toMatchObject({ state: 'denied', reason: 'host-purpose-restricted', alternatives: ['mshq', 'minih', 'aws1'] });
   const cut = requestGuardianHostLease({ requestId: 'cut-1', runId: 'cut-run', requestedBy: 'release', consumer: 'release-gate',
     purpose: 'release-cut-gate', releaseVersion: '0.3.7', host: 'msb1', priority: 'P0',
     expiresAt: new Date(now.getTime() + 1_000).toISOString() }, now, path);

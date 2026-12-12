@@ -17,6 +17,11 @@ export interface MachineSetupApplyResult {
   readonly succeeded: number;
   readonly failures: readonly MachineSetupApplyFailure[];
   readonly manual: readonly string[];
+  readonly terminalKitBrew?: readonly { name: string; status: string }[];
+  readonly terminalKit?: {
+    readonly files: readonly { path: string; status: string }[];
+    readonly brew: readonly { name: string; status: string }[];
+  };
 }
 
 export interface MachineSetupApplyDeps {
@@ -137,10 +142,22 @@ export function applyMachineSetupPlan(input: {
       failures: [{ operation: 'inventory-check', target: 'capture', reason: 'inventory is incomplete; recapture before applying' }],
     };
   }
+  const kitOperations = plan.operations.filter(operation => operation.id.startsWith('terminal-kit-'));
+  const terminalKitBrew: { name: string; status: string }[] = [];
+  const observeKitPackage = (operation: MachineSetupOperation, brew: string | undefined) => {
+    const name = operation.packages![0]!;
+    const args = ['list', operation.packageKind === 'cask' ? '--cask' : '--formula', name];
+    const stat = brew ? run(brew, args).status : null;
+    const row = { name, status: stat === 0 ? 'matching' : stat === null ? 'unavailable' : 'missing' };
+    terminalKitBrew.push(row);
+    return row;
+  };
   if (!input.confirmed) {
-    if (plan.operations.some(operation => operation.id === 'brew-preflight') && !resolveBrewCommand(run)) {
+    const brew = plan.operations.some(operation => operation.id === 'brew-preflight') ? resolveBrewCommand(run) : undefined;
+    if (plan.operations.some(operation => operation.id === 'brew-preflight') && !brew) {
       recordManualHomebrew();
     }
+    for (const operation of kitOperations) observeKitPackage(operation, brew);
     return {
       kind: 'machine-setup-apply-result',
       profile: plan.profile,
@@ -150,6 +167,7 @@ export function applyMachineSetupPlan(input: {
       attempted: 0,
       succeeded: 0,
       failures: [],
+      ...(kitOperations.length ? { terminalKitBrew } : {}),
     };
   }
 
@@ -179,7 +197,13 @@ export function applyMachineSetupPlan(input: {
   let brewCommand = 'brew';
   for (const operation of plan.operations) {
     if (operation.kind === 'install' && (operation.phase === 'host' || operation.manager === 'manual')) continue;
-    if (brewUnavailable && operation.manager === 'brew') continue;
+    const kitOperation = kitOperations.includes(operation);
+    if (brewUnavailable && operation.manager === 'brew') {
+      if (kitOperation) observeKitPackage(operation, undefined);
+      continue;
+    }
+    const kitPackage = kitOperation ? observeKitPackage(operation, brewCommand) : undefined;
+    if (kitPackage?.status === 'matching') continue;
     if (operation.id === 'brew-preflight') {
       attempted += 1;
       // A brew already installed off PATH (/opt/homebrew · /usr/local) is used as-is — never reinstalled.
@@ -232,6 +256,7 @@ export function applyMachineSetupPlan(input: {
     }
     attempted += 1;
     const result = run(invocation.command, invocation.args);
+    if (kitPackage) kitPackage.status = result.status === 0 ? 'installed' : 'failed';
     if (result.status === 0) succeeded += 1;
     else failures.push({
       operation: operation.id,
@@ -248,6 +273,7 @@ export function applyMachineSetupPlan(input: {
     attempted,
     succeeded,
     failures,
+    ...(kitOperations.length ? { terminalKitBrew } : {}),
   };
 }
 

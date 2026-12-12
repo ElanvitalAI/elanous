@@ -13,6 +13,7 @@
 #   exits           = the seven verdicts ⊕ unmeasured (fewer rounds than from_round · unreadable policy · no rounds)
 # 세 얼굴: 관측 = the round history passed in / 판단 근거 = review-inter-round.yaml / 수복과 인계 = result.prescription
 #          (actor · door · due · verify) — the caller writes it where its body keeps rows (run ledger · train ledger · card).
+#   result.findings = each current finding with its class and repeated/proof flags (not just aggregate class counts).
 graph_id: review-inter-round
 version: 1
 entry_node: triage

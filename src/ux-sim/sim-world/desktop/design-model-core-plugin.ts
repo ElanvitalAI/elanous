@@ -36,8 +36,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         noticesExists: noticesFile.length > 0 && existsSync(resolvedNoticesPath),
       };
       const expected = {
-        manifestId: DESIGN_DIR_NAME,
-        commandNames: [`${DESIGN_DIR_NAME}.open`],
+        manifestId: 'elanous-design',
+        commandNames: ['elanous-design.open'],
         desktopModule: 'apps/desktop/src/design/',
         desktopModuleDirExists: true,
         desktopModelExists: true,

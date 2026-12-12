@@ -67,6 +67,11 @@ export function pullBoards(working: string, scheduled: readonly string[], nextBo
   return [working, ...(isBoardVersion(working) ? later.slice(0, Math.max(0, Math.floor(nextBoards))) : [])];
 }
 
+/** OP-PULL-HINT (WORK-NEXT-HINTED-COORD-CELL-PULL) — a planner / DSP hint counts only before its `until` (an unparsable `until` = expired). */
+export function freshPullHint<H extends { readonly until: string }>(hint: H | undefined, nowMs: number): H | undefined {
+  return hint && Date.parse(hint.until) > nowMs ? hint : undefined;
+}
+
 /**
  * WORK-NEXT-ALL-ACTIVE-VERSIONS ② (0.4.3 · OP quick-surgery 12-01 policy a «조율자 몫 칸은 손이 붙지 않은 채 N분이면 풀로 ·
  * 설계·정책 칸만 조율자가 쥔다») — is a coordinator-held cell still inside the coordinator's own hold? Only when the

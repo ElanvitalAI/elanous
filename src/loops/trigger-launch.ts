@@ -213,6 +213,29 @@ export interface StartRatePolicy {
    *  reserve-first pass order can no longer take the whole minute (12-10→11: 15,317 «max − supervisor_max reached» ordinary defers). */
   partition?: boolean;
   shed?: { load1PerCore: number; max: number };
+  /** TRIGGER-ORDINARY-SHARE-STARVATION (policy: start_rate.ordinary_aging · absent = the old order — inputs first, then oldest). */
+  aging?: OrdinaryAging;
+}
+
+/**
+ * TRIGGER-ORDINARY-SHARE-STARVATION (OP 12-12 05:0x KST · P0): the ordinary share (max − supervisor_max = 6 a minute) was taken every
+ * pass by the supervisors' KPI inputs (first in line · 55 graphs, many on a 1–2 min cadence) — a cap-deferred window spends no attempt
+ * and coalesces into the next, so nothing ever aged: ~55 ordinary triggers (survival backup t1/t2/daily/prune · rail-regular · pr-triage
+ * · op-hourly-retro · autopsy …) had no start from 12-11 02:38–17:44Z on. Aging puts the starved ahead of the inputs; a trigger still
+ * refused K windows in a row gets one start over the share (bounded per tick).
+ */
+export interface OrdinaryAging {
+  /** last start older than this × the trigger's own cadence → first in the ordinary line */
+  cadenceFactor: number;
+  /** a cap-deferred window waiting longer than this → first in the ordinary line (a daily window must not wait 3 days) */
+  waitMaxMin: number;
+  /** cadence of a condition trigger without a max_wait fire (its own clock is unknown) */
+  conditionCadenceMin: number;
+  /** consecutive cap-deferred windows since the last start → one start over the share */
+  starvedAfter: number;
+  /** such forced starts per start_rate window, counted on the shared ledger by every process that ticks the registry (the burst bound —
+   *  load1 52 / 30 starts in 60 s was the start_rate cause) */
+  forceMax: number;
 }
 
 /** One tick's view of the start rate. `recent()` = launch rows started inside the window now (the shared count). */
@@ -259,6 +282,63 @@ export function startRateGate(policy: StartRatePolicy, load: { load1: number | n
   };
 }
 
+/** TRIGGER-ORDINARY-SHARE-STARVATION: cap-deferred windows of one trigger after its last launched window (coalesced ⊕ waiting). */
+export function capDeferredSinceLastStart(db: Database, graphId: string): number {
+  ensureLaunchTable(db);
+  return (db.query(`SELECT COUNT(*) AS n FROM graph_trigger_fires WHERE graph_id = ?
+      AND window > COALESCE((SELECT MAX(window) FROM graph_trigger_launches WHERE graph_id = ?), '')
+      AND ((status = 'stale-skipped' AND error LIKE 'coalesced: cap-deferred%') OR (status = 'retry-wait' AND error LIKE 'deferred: run_concurrency%'))`)
+    .get(graphId, graphId) as { n: number }).n;
+}
+
+/**
+ * TRIGGER-ORDINARY-SHARE-STARVATION: per trigger, its first window refused by the cap since its last launched window — waiting or
+ * already coalesced into a newer one (a 2-min cron's wait must not reset each time its window coalesces).
+ */
+export function oldestCapDeferredWindows(db: Database): Map<string, string> {
+  ensureLaunchTable(db);
+  const rows = db.query(`SELECT f.graph_id, MIN(f.window) AS w FROM graph_trigger_fires f
+      LEFT JOIN (SELECT graph_id, MAX(window) AS lw FROM graph_trigger_launches GROUP BY graph_id) l ON l.graph_id = f.graph_id
+      WHERE f.window > COALESCE(l.lw, '')
+        AND ((f.status = 'retry-wait' AND f.error LIKE 'deferred: run_concurrency%') OR (f.status = 'stale-skipped' AND f.error LIKE 'coalesced: cap-deferred%'))
+      GROUP BY f.graph_id`).all() as { graph_id: string; w: string }[];
+  return new Map(rows.map(r => [r.graph_id, r.w]));
+}
+
+function ensureForcedTable(db: Database): void {
+  db.run(`CREATE TABLE IF NOT EXISTS graph_trigger_forced_starts (run_id TEXT PRIMARY KEY, graph_id TEXT NOT NULL, started_at TEXT NOT NULL)`);
+}
+
+/** TRIGGER-ORDINARY-SHARE-STARVATION C3: forced starts inside the window — the shared count every ticking process reads. */
+export function recentForcedStarts(db: Database, nowMs: number, windowSec: number): number {
+  ensureForcedTable(db);
+  return (db.query('SELECT COUNT(*) AS n FROM graph_trigger_forced_starts WHERE started_at > ?').get(new Date(nowMs - windowSec * 1000).toISOString()) as { n: number }).n;
+}
+
+/** A forced start whose spawn failed gives its place back (the bound counts real starts). */
+export function dropForcedStart(db: Database, runId: string): void {
+  ensureForcedTable(db);
+  db.query('DELETE FROM graph_trigger_forced_starts WHERE run_id = ?').run(runId);
+}
+
+/** One forced start, written in the same transaction as its launch claim (rows older than a day are pruned here). */
+export function recordForcedStart(db: Database, runId: string, graphId: string, at: string): void {
+  ensureForcedTable(db);
+  db.query('INSERT OR IGNORE INTO graph_trigger_forced_starts (run_id, graph_id, started_at) VALUES (?, ?, ?)').run(runId, graphId, at);
+  db.query('DELETE FROM graph_trigger_forced_starts WHERE started_at < ?').run(new Date(Date.parse(at) - 86_400_000).toISOString());
+}
+
+/**
+ * TRIGGER-ORDINARY-SHARE-STARVATION — pure: is this trigger starved (aged)? Its last start is older than cadence_factor × its cadence
+ * (never started = aged), or one of its windows has waited on the cap longer than wait_max_min. `cadenceMs` null = unknown cadence.
+ */
+export function ordinaryAged(aging: OrdinaryAging, nowMs: number, lastStart: string | undefined, cadenceMs: number | null, oldestDeferred: string | undefined): boolean {
+  if (oldestDeferred && nowMs - Date.parse(oldestDeferred) > aging.waitMaxMin * 60_000) return true;
+  if (cadenceMs === null) return false;
+  if (!lastStart) return true;
+  return nowMs - Date.parse(lastStart) > aging.cadenceFactor * cadenceMs;
+}
+
 /** Launch rows started inside the window ending at `nowMs` (the start-rate ledger · index on started_at not needed at this size). */
 export function recentLaunchStarts(db: Database, nowMs: number, windowSec: number): number {
   ensureLaunchTable(db);
@@ -289,13 +369,26 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
   const supervisorMax = r.supervisor_max === undefined ? undefined : int(r.supervisor_max, 'supervisor_max');
   if (supervisorMax !== undefined && supervisorMax >= max) fail('supervisor_max', `< start_rate.max (${max})`);
   const carve = supervisorMax !== undefined ? { supervisorMax } : {};
-  if (r.shed === undefined) return { windowSec, max, ...carve };
+  const aging = parseOrdinaryAging(r.ordinary_aging);
+  const withAging = aging ? { aging } : {};
+  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging };
   if (!r.shed || typeof r.shed !== 'object' || Array.isArray(r.shed)) fail('shed', 'a map');
   const sh = r.shed as Record<string, unknown>;
   const perCore = typeof sh.load1_per_core === 'number' && Number.isFinite(sh.load1_per_core) && sh.load1_per_core > 0 ? sh.load1_per_core : fail('shed.load1_per_core', 'a positive number');
   const shedPerMin = int(sh.max, 'shed.max');
   if (shedPerMin > max) fail('shed.max', `≤ start_rate.max (${max})`);
-  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin } };
+  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging };
+}
+
+function parseOrdinaryAging(raw: unknown): OrdinaryAging | undefined {
+  if (raw === undefined) return undefined;
+  const fail = (key: string, what: string): never => { throw new Error(`trigger-registry policy: run_concurrency.start_rate.ordinary_aging${key ? `.${key}` : ''} must be ${what}`); };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('', 'a map');
+  const r = raw as Record<string, unknown>;
+  const pos = (key: string): number => { const v = r[key]; return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fail(key, 'a positive number'); };
+  const int = (key: string): number => { const v = pos(key); return Number.isSafeInteger(v) ? v : fail(key, 'a positive integer'); };
+  return { cadenceFactor: pos('cadence_factor'), waitMaxMin: pos('wait_max_min'), conditionCadenceMin: pos('condition_cadence_min'),
+    starvedAfter: int('starved_after'), forceMax: int('force_max') };
 }
 
 

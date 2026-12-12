@@ -216,6 +216,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           reviews: [{ head: H1, verdict: 'FAIL', reviewer: REVIEWER_ID, at: FAIL_AT }],
           waivers: readReviewWaivers(policyDir, hold, p.number),
           carries: () => (carrySameDiff ? { same: true, via: 'patch-id', patchId: 'p'.repeat(40) } : { same: false, unmeasured: false, reason: 'PR-own diff changed' }),
+          now: now.getTime(), // the scene's own clock (12-05/06) · inside the 11-03 absence delegation
         }, hold),
         pregate: (p): PregateFact => ({ status: 'LIGHT_PASS_NOT_FULL_GATE', head: p.head, carried: false }),
         review: (n) => reviews.get(n) ?? null,

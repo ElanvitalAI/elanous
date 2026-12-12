@@ -1,0 +1,26 @@
+# TRIGGER-SHARE-CADENCE — 12-11~12: three start-share edits each starved somebody and no test saw «a supervisor missed its beat».
+#   #45212 ⊕ #45324 (start gate · partition): the supervisors' KPI inputs took the whole ordinary share every pass → 55 ordinary
+#   triggers 15–17 h without a start · #45493 (ordinary aging): the aged ordinaries went ahead of fleet-conductor (a KPI input) →
+#   13 of 17 windows coalesced, 1 start in 4.
+# World (scene facts · the shape of 12-12 mshq): 8 supervisor ticks (2 min) ⊕ fleet-conductor (10 min · DSP's input) ⊕ 20 KPI inputs
+# (2 min) ⊕ 55 hourly ordinaries last started 17 h ago ⊕ 6 batch runs (200 min) holding the ordinary share. The REAL tick under the
+# checkout's trigger-registry.yaml — pregate runs this scene when a PR changes that file (elan-sim.yaml gate.watch).
+schema: elan-sim-scene@1
+id: TRIGGER-SHARE-CADENCE
+title: 트리거 몫 정책 — 모든 감독 틱(함대 지휘자 포함)이 주기 안 · 보통 트리거 굶주림 0
+agent: trigger-registry
+assumptions: { seed: 1, clock: "2026-12-11T21:30:00Z", llm: stub }
+tick_min: 2
+world:
+  ticks: 40
+  late_factor: 2
+  graphs:
+    - { id: fleet-conductor, every_min: 10, role: input, watch: true }
+    - { id: sim-sup, count: 8, every_min: 2, role: member, watch: true }
+    - { id: sim-input, count: 20, every_min: 2, role: input }
+    - { id: sim-low, count: 55, every_min: 60, last_start_min: 1020, starve_check: true }
+    - { id: sim-batch, count: 6, every_min: 10, run_min: 200 }
+expect:
+  - { kind: acted, row: fleet-conductor }
+  - { kind: tick-stop, none: true }
+  - { kind: incident, none: true }

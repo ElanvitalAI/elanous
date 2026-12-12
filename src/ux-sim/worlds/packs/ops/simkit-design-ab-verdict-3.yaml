@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SIMKIT-DESIGN-AB-VERDICT-3
+    module: src/ux-sim/sim-world/ops/simkit-design-ab-verdict-3.ts

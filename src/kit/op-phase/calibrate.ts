@@ -251,7 +251,26 @@ export function calibrate(i: CalibrateInput): CalibrateOut {
   }
   const full = results.filter(r => !r.prefilterOnly);
   const nChanges = (k: Readonly<Knobs>): number => Object.entries(k).reduce((n, [a, kv]) => n + Object.entries(kv).filter(([kn, val]) => current[a]?.[kn] !== val).length, 0);
-  const best = [...full].sort((a, b) => score(b.lands.mean, b.greens.mean) - score(a.lands.mean, a.greens.mean) || nChanges(a.knobs) - nChanges(b.knobs))[0] ?? null;
+  const baseline = full.find(r => r.name === cut[0]?.name);
+  const shortLands = measuredLands !== null && measuredLands < target.landsPerHour;
+  const shortGreens = measuredGreens !== null && measuredGreens < target.greensPerHour;
+  const reverted = new Set<string>();
+  for (const row of i.rows) {
+    if (row.type !== 'verify' || row.verdict !== 'reverted') continue;
+    const age = i.now.getTime() - Date.parse(row.at);
+    if (!(age >= 0 && age < policy.delegation.revertedCooldownH * 60 * MIN)) continue;
+    const rec = i.rows.find(r => r.type === 'calibration' && r.id === row.calibration);
+    if (rec?.type === 'calibration') for (const [owner, knobs] of Object.entries(rec.diff ?? {})) for (const knob of Object.keys(knobs)) reverted.add(`${owner}.${knob}`);
+  }
+  const eligible = full.filter(plan => {
+    const changed = Object.entries(plan.knobs).flatMap(([owner, knobs]) => Object.entries(knobs).filter(([knob, val]) => current[owner]?.[knob] !== val).map(([knob]) => `${owner}.${knob}`));
+    const reasons = [];
+    if (baseline && ((shortLands && plan.lands.mean < baseline.lands.mean) || (shortGreens && plan.greens.mean < baseline.greens.mean))) reasons.push('simulated-shortfall-decrease');
+    if (changed.some(knob => reverted.has(knob))) reasons.push('recently-reverted');
+    if (reasons.length) facts.push({ name: 'filtered', value: `${plan.name}: ${reasons.join(', ')}`, source: `${i.sources.ledger} ⊕ sim-world` });
+    return reasons.length === 0;
+  });
+  const best = [...eligible].sort((a, b) => score(b.lands.mean, b.greens.mean) - score(a.lands.mean, a.greens.mean) || nChanges(a.knobs) - nChanges(b.knobs))[0] ?? null;
 
   // (7) diff and a realistic target
   const diff: Record<string, Record<string, { from: number; to: number }>> = {};

@@ -28,8 +28,32 @@ repair_lane_patrol:
   stall_after_min: 15   # repair-wake 대기>0 인데 repair-lane.jsonl 기록이 이 분 이상 비면 경보 → 트리거 수거 tick
   owner: TC             # landing-repair / landing-heal 주인 (경보 수신처)
   triggers: [landing-repair, landing-heal]
+desktop_layout_patrol:
+  case_sla_min: 60
+  treatment_window_min: 15
 # Antigen catalogue (ELAN-HEMATO-IMMUNE §4.1 · §7). One row = a «normal» sentence, the door that measures it, and the first aid.
 antigens:
+  - id: desktop.layout.mode-mixed
+    zone: desktop
+    normal: "browser-full hides the side panels and knowledge region"
+    door: "desktop renderer region measurements and native panel bounds"
+    first_aid: { action: restore-layout-defaults, undo: restore-previous-layout, grade: auto }
+    inject: "browser-full with an exposed side or knowledge region"
+    owner: GUARDIAN
+  - id: desktop.layout.panel-overflow
+    zone: desktop
+    normal: "native panels stay within the desktop content bounds"
+    door: "desktop native panel bounds"
+    first_aid: { action: restore-layout-defaults, undo: restore-previous-layout, grade: auto }
+    inject: "a native panel crosses a content edge"
+    owner: GUARDIAN
+  - id: desktop.layout.app-too-small
+    zone: desktop
+    normal: "the app keeps its documented minimum when the window can fit both panes"
+    door: "desktop native app bounds and desktop-panels-layout.yaml"
+    first_aid: { action: restore-layout-defaults, undo: restore-previous-layout, grade: auto }
+    inject: "the side panel squeezes the app below its minimum in a window that can fit both"
+    owner: GUARDIAN
   # TRIGGER-TICK-LOCK-SPIRAL (대표 12-08): 09:04→16:xx KST no full registry tick finished — every loop graph stopped for 5 h+.
   - id: loops.trigger-tick.stale
     zone: loop
@@ -119,3 +143,21 @@ vaccines:
     scene: ELAN-IMMUNE-T0-WIRE
     proof_sha: 8502b9c8116136e0029702908ceff9045b44452a
     proven_at: "2026-12-09T00:07:04Z"
+  - id: desktop-layout-mode-mixed
+    signature: { zone: desktop, antigen: layout.mode-mixed, cause: side-visible }
+    treatment: { action: restore-layout-defaults, undo: restore-previous-layout }
+    scene: DESKTOP-IMMUNE-LAYOUT-ANTIGENS
+    proof_sha: afb54498c4501444387120b3740db43f70453c03
+    proven_at: "2026-12-12T05:05:10Z"
+  - id: desktop-layout-panel-overflow
+    signature: { zone: desktop, antigen: layout.panel-overflow, cause: outside-content }
+    treatment: { action: restore-layout-defaults, undo: restore-previous-layout }
+    scene: DESKTOP-IMMUNE-LAYOUT-ANTIGENS
+    proof_sha: afb54498c4501444387120b3740db43f70453c03
+    proven_at: "2026-12-12T05:05:10Z"
+  - id: desktop-layout-app-too-small
+    signature: { zone: desktop, antigen: layout.app-too-small, cause: below-minimum }
+    treatment: { action: restore-layout-defaults, undo: restore-previous-layout }
+    scene: DESKTOP-IMMUNE-LAYOUT-ANTIGENS
+    proof_sha: afb54498c4501444387120b3740db43f70453c03
+    proven_at: "2026-12-12T05:05:10Z"

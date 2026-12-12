@@ -16,7 +16,7 @@
 //    exact collapse this whole axis exists to undo.
 
 import { AlertTriangle, BookOpen, CheckCircle2, CircleDashed, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import {
   describeBlocked,
@@ -34,11 +34,54 @@ import {
 import { DirectionCards } from './DirectionCards';
 import { MakeMySystem } from './MakeMySystem';
 
-const STATUS_LABEL: Record<RulebookRowStatus, string> = {
-  missing: 'Missing',
-  declared: 'Declared',
-  available: 'Not declared',
-};
+export type DesignCheckLang = 'ko' | 'en';
+
+/** Screen words — Korean first (the Design home's «Check» tab · DESIGN-RAIL-HOME), English second (same keys). */
+export const DESIGN_CHECK_WORDS = {
+  ko: {
+    title: '디자인 점검',
+    connect: 'NEXUS 데몬에 연결하면 이 저장소의 디자인 규칙집을 볼 수 있어요.',
+    subtitle: '이 저장소의 DESIGN.md 가 선언한 디자인 규칙집.',
+    refresh: '새로 고침', refreshLabel: '디자인 점검 새로 고침',
+    loading: '불러오는 중…',
+    unreachable: '데몬에 닿지 못했어요:',
+    blocked: '디자인 점검이 막혔어요',
+    missing: (n: number) => `선언한 규칙집 ${n}개를 찾지 못했어요.`,
+    allResolve: (n: number) => `선언한 규칙집 ${n}개가 모두 있어요.`,
+    repository: '저장소: ', document: '문서: ', rulebooks: '규칙집: ',
+    repoConfig: 'harness.defaultRepo', repoCwd: '데몬 폴더',
+    noRulebooks: 'elanous 에 들어 있는 규칙집이 없고 이 문서도 선언하지 않았어요.',
+    status: { missing: '없음', declared: '선언됨', available: '선언 안 함' } as Record<RulebookRowStatus, string>,
+    direction: '디자인 방향',
+    unregistered: (id: string) => [`선언한 방향 `, id, ` 은(는) 등록되지 않았어요.`] as const,
+    noneDeclared: '선언한 방향이 없어요 — 아래에서 하나 고르세요.',
+    preview: '미리보기', selected: '선택됨', select: '선택', selecting: '선택하는 중…', close: '닫기',
+    previewLoading: '미리보기를 불러오는 중…', previewFailed: '미리보기를 불러오지 못했어요:',
+  },
+  en: {
+    title: 'Design check',
+    connect: 'Connect to a NEXUS daemon to see this repository\'s craft rulebooks.',
+    subtitle: 'Craft rulebooks declared by this repository\'s DESIGN.md.',
+    refresh: 'Refresh', refreshLabel: 'Refresh design check',
+    loading: 'Loading…',
+    unreachable: 'Could not reach the daemon:',
+    blocked: 'Design check blocked',
+    missing: (n: number) => `${n} declared rulebook${n === 1 ? '' : 's'} could not be found.`,
+    allResolve: (n: number) => `All ${n} declared rulebook${n === 1 ? '' : 's'} resolve.`,
+    repository: 'Repository: ', document: 'Document: ', rulebooks: 'Rulebooks: ',
+    repoConfig: 'harness.defaultRepo', repoCwd: 'daemon folder',
+    noRulebooks: 'elanous ships no craft rulebooks and this document declares none.',
+    status: { missing: 'Missing', declared: 'Declared', available: 'Not declared' } as Record<RulebookRowStatus, string>,
+    direction: 'Design direction',
+    unregistered: (id: string) => ['Declared direction ', id, ' is not registered.'] as const,
+    noneDeclared: 'None declared — pick one below.',
+    preview: 'Preview', selected: 'Selected', select: 'Select', selecting: 'Selecting…', close: 'Close',
+    previewLoading: 'Loading preview…', previewFailed: 'Could not load the preview:',
+  },
+} as const;
+
+const CheckLangContext = createContext<DesignCheckLang>('ko');
+const useWords = () => DESIGN_CHECK_WORDS[useContext(CheckLangContext)];
 
 const STATUS_CLASS: Record<RulebookRowStatus, string> = {
   missing: 'bg-error/10 text-error',
@@ -52,23 +95,23 @@ const STATUS_ICON = {
   available: CircleDashed,
 } as const;
 
-export function DesignCheckPanel() {
+export function DesignCheckPanel({ lang = 'ko' }: { readonly lang?: DesignCheckLang } = {}) {
   const client = useOptionalNexusClient();
+  const w = DESIGN_CHECK_WORDS[lang];
   if (!client) {
     return (
       <div className="mx-auto max-w-2xl space-y-2 p-6">
-        <h1 className="text-xl font-semibold tracking-tight">Design check</h1>
-        <p className="text-sm text-muted-foreground">
-          Connect to a NEXUS daemon to see this repository&apos;s craft rulebooks.
-        </p>
+        <h1 className="text-xl font-semibold tracking-tight">{w.title}</h1>
+        <p className="text-sm text-muted-foreground">{w.connect}</p>
       </div>
     );
   }
-  return <DesignCheckPanelInner />;
+  return <CheckLangContext.Provider value={lang}><DesignCheckPanelInner /></CheckLangContext.Provider>;
 }
 
 function DesignCheckPanelInner() {
   const { data, isLoading, error, refetch, isFetching } = useDesignCheck();
+  const w = useWords();
 
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-6">
@@ -76,31 +119,29 @@ function DesignCheckPanelInner() {
         <div className="space-y-1">
           <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
             <BookOpen className="h-5 w-5" aria-hidden />
-            Design check
+            {w.title}
           </h1>
-          <p className="text-sm text-muted-foreground">
-            Craft rulebooks declared by this repository&apos;s <code>DESIGN.md</code>.
-          </p>
+          <p className="text-sm text-muted-foreground">{w.subtitle}</p>
         </div>
         <button
           type="button"
           onClick={() => void refetch()}
           className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm hover:bg-muted"
-          aria-label="Refresh design check"
+          aria-label={w.refreshLabel}
         >
           <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} aria-hidden />
-          Refresh
+          {w.refresh}
         </button>
       </header>
 
-      {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {isLoading && <p className="text-sm text-muted-foreground">{w.loading}</p>}
 
       {/* A transport failure is genuinely different from a blocked verdict:
           the daemon never answered. Say so plainly rather than reusing the
           blocked copy, which would misdirect the reader to their DESIGN.md. */}
       {error && (
         <p className="rounded-md bg-error/10 p-3 text-sm text-error">
-          Could not reach the daemon: {error instanceof Error ? error.message : String(error)}
+          {w.unreachable} {error instanceof Error ? error.message : String(error)}
         </p>
       )}
 
@@ -108,7 +149,7 @@ function DesignCheckPanelInner() {
         <div className="space-y-2 rounded-md border border-warning/40 bg-warning/5 p-4">
           <p className="flex items-center gap-2 text-sm font-medium">
             <AlertTriangle className="h-4 w-4 text-warning" aria-hidden />
-            Design check blocked
+            {w.blocked}
           </p>
           <p className="text-sm text-muted-foreground">
             {describeBlocked(data.blockedOn, data.path)}
@@ -124,33 +165,32 @@ function DesignCheckPanelInner() {
 function Verdict({ data }: { data: Extract<NonNullable<ReturnType<typeof useDesignCheck>['data']>, { ok: true }> }) {
   const rows = projectRulebookRows(data);
   const missingCount = data.unavailableRulebooks.length;
+  const w = useWords();
 
   return (
     <>
       <div
         className={`rounded-md p-3 text-sm ${missingCount ? 'bg-error/10 text-error' : 'bg-green-600/10 text-green-700'}`}
       >
-        {missingCount
-          ? `${missingCount} declared rulebook${missingCount === 1 ? '' : 's'} could not be found.`
-          : `All ${data.declaredRulebooks.length} declared rulebook${data.declaredRulebooks.length === 1 ? '' : 's'} resolve.`}
+        {missingCount ? w.missing(missingCount) : w.allResolve(data.declaredRulebooks.length)}
       </div>
 
       <dl className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
         <div className="truncate sm:col-span-2">
-          <dt className="inline font-medium">Repository: </dt>
+          <dt className="inline font-medium">{w.repository}</dt>
           <dd className="inline">
             <code>{data.repoRoot}</code>
             {data.repoSource && (
-              <span className="ml-1">({data.repoSource === 'config' ? 'harness.defaultRepo' : 'daemon folder'})</span>
+              <span className="ml-1">({data.repoSource === 'config' ? w.repoConfig : w.repoCwd})</span>
             )}
           </dd>
         </div>
         <div className="truncate">
-          <dt className="inline font-medium">Document: </dt>
+          <dt className="inline font-medium">{w.document}</dt>
           <dd className="inline"><code>{data.documentPath}</code></dd>
         </div>
         <div className="truncate">
-          <dt className="inline font-medium">Rulebooks: </dt>
+          <dt className="inline font-medium">{w.rulebooks}</dt>
           <dd className="inline"><code>{data.craftDirectory}</code></dd>
         </div>
       </dl>
@@ -158,9 +198,7 @@ function Verdict({ data }: { data: Extract<NonNullable<ReturnType<typeof useDesi
       <Directions data={data} />
 
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          elanous ships no craft rulebooks and this document declares none.
-        </p>
+        <p className="text-sm text-muted-foreground">{w.noRulebooks}</p>
       ) : (
         <ul className="divide-y rounded-md border">
           {rows.map((row) => {
@@ -172,7 +210,7 @@ function Verdict({ data }: { data: Extract<NonNullable<ReturnType<typeof useDesi
                   <code>{row.name}</code>
                 </span>
                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${STATUS_CLASS[row.status]}`}>
-                  {STATUS_LABEL[row.status]}
+                  {w.status[row.status]}
                 </span>
               </li>
             );
@@ -195,6 +233,7 @@ function Directions({ data }: { data: Extract<NonNullable<ReturnType<typeof useD
   const create = useCreateDesignSystem();
   const previews = useDesignPreviews();
   const [openId, setOpenId] = useState<string | null>(null);
+  const w = useWords();
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const dirs = data.directions;
   useEffect(() => {
@@ -206,7 +245,7 @@ function Directions({ data }: { data: Extract<NonNullable<ReturnType<typeof useD
   const pendingId = pick.isPending ? (pick.variables ?? null) : null;
   return (
     <section className="space-y-2">
-      <h2 className="text-sm font-medium">Design direction</h2>
+      <h2 className="text-sm font-medium">{w.direction}</h2>
       <MakeMySystem
         pending={create.isPending}
         result={create.data ?? null}
@@ -223,11 +262,11 @@ function Directions({ data }: { data: Extract<NonNullable<ReturnType<typeof useD
       />
       {dirs.unavailable && (
         <p className="rounded-md bg-error/10 p-2 text-sm text-error">
-          Declared direction <code>{dirs.unavailable}</code> is not registered.
+          {w.unregistered(dirs.unavailable)[0]}<code>{dirs.unavailable}</code>{w.unregistered(dirs.unavailable)[2]}
         </p>
       )}
       {dirs.declared === null && !dirs.unavailable && (
-        <p className="text-sm text-muted-foreground">None declared — pick one below.</p>
+        <p className="text-sm text-muted-foreground">{w.noneDeclared}</p>
       )}
       {pick.isError && (
         <p className="rounded-md bg-error/10 p-2 text-sm text-error">{describePickFailure(pick.error)}</p>
@@ -271,45 +310,46 @@ function PreviewFrame({
   alreadySelected: boolean;
 }) {
   const preview = useDesignPreview(system);
+  const w = useWords();
   return (
     <div className="space-y-2 rounded-md border p-3">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm font-medium">Preview · <code>{system}</code></p>
+        <p className="text-sm font-medium">{w.preview} · <code>{system}</code></p>
         <div className="flex items-center gap-2">
           {alreadySelected ? (
-            <span className="text-xs text-primary">Selected</span>
+            <span className="text-xs text-primary">{w.selected}</span>
           ) : (
             <button
               type="button"
               disabled={busy}
               onClick={onSelect}
               className="rounded-md border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50"
-              aria-label={`Select ${system}`}
+              aria-label={`${w.select} ${system}`}
             >
-              {selecting ? 'Selecting…' : 'Select'}
+              {selecting ? w.selecting : w.select}
             </button>
           )}
           <button
             type="button"
             onClick={onClose}
             className="rounded-md border px-2.5 py-1 text-xs hover:bg-muted"
-            aria-label="Close preview"
+            aria-label={`${w.close} · ${w.preview}`}
           >
-            Close
+            {w.close}
           </button>
         </div>
       </div>
-      {preview.isLoading && <p className="text-sm text-muted-foreground">Loading preview…</p>}
+      {preview.isLoading && <p className="text-sm text-muted-foreground">{w.previewLoading}</p>}
       {preview.isError && (
         <p className="text-sm text-error">
-          Could not load the preview: {preview.error instanceof Error ? preview.error.message : String(preview.error)}
+          {w.previewFailed} {preview.error instanceof Error ? preview.error.message : String(preview.error)}
         </p>
       )}
       {preview.data && (
         <iframe
           sandbox=""
           srcDoc={preview.data.html}
-          title={`Preview · ${system}`}
+          title={`${w.preview} · ${system}`}
           className="h-80 w-full rounded-md border bg-white"
         />
       )}

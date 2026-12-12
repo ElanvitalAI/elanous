@@ -73,6 +73,8 @@ import {
   type ChecklistItem,
   type ChecklistStatus,
   type ChecklistSummary,
+  type ChecklistDispatchKind,
+  requireChecklistContract,
 } from '../../release-loop/checklist.js';
 import * as checklistFeatures from '../../release-loop/feature-store.js';
 import { seatMove, type PlacementPriority } from '../../release-loop/placement.js';
@@ -659,7 +661,8 @@ export function buildChecklistAddTool(): LLMToolSpec {
     description:
       'Add one cell to a release checklist — the same ledger as `elanous release checklist add`, in-process. ' +
       'HQ lease fence and claim-history audit are identical to the CLI. Only id and title are needed; leave every other field out unless the user named it. ' +
-      'Kind (screen/postpub), dispatch kind, CEO load and the accelerator tier are set afterwards with ChecklistEdit. ' +
+      'Kind (screen/postpub), CEO load and the accelerator tier are set afterwards with ChecklistEdit. ' +
+      'A cell with no dispatchKind is a code cell and needs a complete goal-contract@1 (contract) — refused at add otherwise. ' +
       'The CLI’s target-path warnings (git/gh probes) are omitted: they would break the sub-300ms in-process budget and are advisory only.',
     parameters: {
       type: 'object',
@@ -674,6 +677,8 @@ export function buildChecklistAddTool(): LLMToolSpec {
         refs: { type: 'array', items: { type: 'string' }, description: 'Evidence doc refs — repo-relative path[#section].' },
         proofUniverse: { type: 'string', enum: ['test', 'ops-synthetic', 'sim'], description: 'Synthetic E4 universe verifying cell completion.' },
         proofCommand: { type: 'string', description: 'One-line command in proofUniverse that verifies completion.' },
+        dispatchKind: { type: 'string', enum: ['code', 'ops', 'measure', 'decision', 'umbrella'], description: 'Dispatch kind. Omitted = code: a code cell needs contract (CELL-DOOR-NO-KIND-MEANS-CODE).' },
+        contract: { type: 'string', description: 'goal-contract@1 YAML (`eln work cell new` writes one) — required for a code cell; the cell door refuses a code cell without it and says why.' },
         allowDuplicateId: { type: 'boolean', description: 'Allow the same id in another version (CLI --allow-duplicate-id).' },
       },
       required: ['id', 'title'],
@@ -716,6 +721,10 @@ export async function dispatchChecklistAdd(rawArgs: Record<string, unknown>, dep
   const doneProof = proofUniverse !== undefined || proofCommand !== undefined
     ? { universe: proofUniverse ?? '', command: proofCommand ?? '' }
     : { universe: 'ops-synthetic', command: `eln work who ${id}` };
+  // CELL-DOOR-NO-KIND-MEANS-CODE: no dispatchKind = a code cell — the door asks it for a contract (the tool can now carry one)
+  const dispatchKind = filledString(rawArgs.dispatchKind, 'dispatchKind') as ChecklistDispatchKind | undefined;
+  const contractText = filledString(rawArgs.contract, 'contract');
+  const contract = contractText !== undefined ? requireChecklistContract(contractText) : undefined;
   const ledgerRoot = releaseLedgerRoot();
   const denial = (deps.fence ?? ledgerWriteDenial)('release checklist add', ledgerRoot);
   if (denial) return { output: `ChecklistAdd ${id} 거부`, ok: false, error: denial, version };
@@ -724,6 +733,8 @@ export async function dispatchChecklistAdd(rawArgs: Record<string, unknown>, dep
     id,
     title,
     doneProof,
+    ...(dispatchKind !== undefined ? { dispatchKind } : {}),
+    ...(contract !== undefined ? { contract } : {}),
     ...(refs !== undefined ? { refs } : {}),
     ...(owner !== undefined ? { owner } : {}),
     ...(priority !== undefined ? { priority: priority as PlacementPriority } : {}),

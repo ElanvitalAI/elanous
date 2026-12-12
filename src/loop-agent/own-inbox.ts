@@ -21,6 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Message, MsgStore } from '../msg/msg-store.js';
+import { readPrescriptionMailPolicy } from '../kit/mail-door/prescription-mail.js';
 import type { VoiceMessage } from './runtime.js';
 
 /** Mail older than this is not answered by the door (a stale question is the L0's). */
@@ -98,14 +99,17 @@ const QUESTION_SQL = `(m.intent IN ('request','decision') OR m.kind IN ('request
  *  oldest-first and answered 0 of 131 questions inside 15 min); what falls out of the window is folded by `foldOwnBacklog`. */
 export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, max = loadOwnInboxPolicy().maxBundledRepliesPerTick,
   opts: { retryUnackedAnswers?: boolean } = {}): Message[] {
+  const senders = readPrescriptionMailPolicy()?.requestDuty.senders ?? [];
   const rows = store.db.query(`SELECT id FROM msg_messages m WHERE recipient = ? AND sender != ? AND created_at >= ?
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?))
     ${opts.retryUnackedAnswers ? '' : 'AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id)'}
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = ?) -- DSP-INBOX-BACKLOG-38: seen (= acked — answered inside a same-hand bundle) is not pending
-    ORDER BY CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, id DESC LIMIT ?`)
-    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, ...(opts.retryUnackedAnswers ? [] : [address]), address, max) as Array<{ id: number }>;
+    ORDER BY CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN 0 ELSE 1 END,
+      CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN m.deadline_at END ASC,
+      CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, id DESC LIMIT ?`)
+    .all(address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, ...(opts.retryUnackedAnswers ? [] : [address]), address, JSON.stringify(senders), JSON.stringify(senders), max) as Array<{ id: number }>;
   return rows.map(r => store.getMessage(r.id)).filter((m): m is Message => !!m && !isHand(m) && !isDoorRow(m)).slice(0, max);
 }
 
@@ -156,9 +160,12 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   try { mails = pendingOwnMail(d.store, d.address, d.now.getTime(), policy.pendingFetchMax); } catch { return out; }
   const cap = Math.max(1, d.max ?? policy.maxBundledRepliesPerTick);
   const bySender = new Map<string, Message[]>();
+  const prescription = readPrescriptionMailPolicy();
   for (const m of mails) {
-    const g = bySender.get(m.from);
-    if (g) g.push(m); else bySender.set(m.from, [m]);
+    const separate = prescription?.requestDuty.senders.includes(m.from.trim().toUpperCase()) && m.deadlineAt && (m.intent === 'request' || m.kind === 'request');
+    const key = separate ? `request:${m.id}` : `sender:${m.from}`;
+    const g = bySender.get(key);
+    if (g) g.push(m); else bySender.set(key, [m]);
   }
   let sent = 0;
   for (const g of bySender.values()) {

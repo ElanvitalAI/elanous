@@ -29,11 +29,14 @@ import { genericResumeApprovalRefusal, savedAppBuildApprovalResumeInput, savedAp
 import { graphTick, type GraphTickOptions, type GraphTickResult } from './graph-tick.js';
 import {
   getActiveGraphVersion,
+  loadGraphPublishPolicy,
   publishGraphVersion,
   readGraphPublishLedger,
   rollbackGraphVersion,
 } from './graph-publish.js';
+import { readSpacePolicyLock, readSpacePolicyLockHistory, setSpacePolicyLock, spacePolicyLockPath, type SpacePolicyLock } from '../graph-v2/space-scope-lock.js';
 import { applyCanvasEdit, hasCanvasHistory, pinActiveGraph, readCanvasApplyHistory, rollbackCanvas } from '../graph-v2/author/apply-history.js';
+import { freezeDoor, proposalDigest } from '../graph-v2/author/weave-freeze-door.js';
 import {
   emitGraphDesignEvent,
   emitGraphLoopEvent,
@@ -70,6 +73,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
   runBash?: NonNullable<GraphRunOptions['deps']>['runBash'];
   callLLM?: NonNullable<GraphRunOptions['deps']>['callLLM'];
   capabilityProviders?: NonNullable<GraphRunOptions['deps']>['capabilityProviders'];
+  wizard?: import('../graph-wizard/generate.js').GraphWizardDeps;
 } = {}): void {
   const graph = program.command('graph').description('Run a declared command graph or inspect its latest run');
   graph.command('lint <file>')
@@ -215,6 +219,94 @@ export function registerGraphCommands(program: Command, runsDeps: {
       else if (result.ok) console.log(result.changed ? `graph apply: #${result.row.seq} ${result.row.fromHash} -> ${result.hash} · ${result.row.what}` : `graph apply: no new version (${result.hash} · ${result.reason})`);
       else console.error(`graph apply: ${result.error} — ${'detail' in result ? result.detail : result.issues.map((i) => `${i.check} ${i.path}: ${i.message}`).join('; ')}`);
       if (!result.ok) process.exitCode = 1;
+    });
+  graph.command('freeze <graph_id> <run_id>')
+    .description('WEAVE-FREEZE-APPEND: the run-end strip of a finished run (changes it appended) and its choices — once · discard · freeze (prints the proposal and its digest) · apply (a person, --confirm <digest>)')
+    .option('--choice <choice>', 'strip | once | discard | freeze | apply', 'strip')
+    .option('--why <text>', 'Why — recorded with a discard tombstone or the apply row')
+    .option('--by <id>', 'Who — the person at this terminal', 'cli')
+    .option('--confirm <digest>', 'Confirm [적용]: the digest `--choice freeze` printed — refused if the proposal changed since')
+    .option('--json', 'Print the result as JSON')
+    .action(async (graphId: string, runId: string, opts: { choice: string; why?: string; by: string; confirm?: string; json?: boolean }) => {
+      const choice = opts.choice as 'strip' | 'once' | 'discard' | 'freeze' | 'apply';
+      if (!['strip', 'once', 'discard', 'freeze', 'apply'].includes(choice)) { console.error(`graph freeze: unknown --choice ${opts.choice}`); process.exitCode = 2; return; }
+      const deps = { root: runsDeps.root };
+      let confirm: string | undefined;
+      if (choice === 'apply') {
+        // The person confirms the proposal they READ: its digest from `--choice freeze`. If the ledger or the canon moved
+        // since, the door's fold has another digest and the apply is refused — never a text the person did not see.
+        if (!opts.confirm) { console.error('graph freeze: [적용] needs --confirm <digest> from `--choice freeze` (a person confirms the proposal)'); process.exitCode = 1; return; }
+        const proposed = freezeDoor({ graphId, runId, choice: 'freeze', by: opts.by }, deps);
+        if (!proposed.ok || proposed.choice !== 'freeze') { console.error(`graph freeze: ${proposed.ok ? 'no proposal' : `${proposed.error} — ${proposed.detail}`}`); process.exitCode = 1; return; }
+        if (proposalDigest(proposed.proposal.nextYaml) !== opts.confirm.trim()) { console.error(`graph freeze: the proposal changed since ${opts.confirm} — read \`--choice freeze\` again`); process.exitCode = 1; return; }
+        confirm = proposed.proposal.nextYaml;
+      }
+      const result = freezeDoor({ graphId, runId, choice, by: opts.by, ...(opts.why ? { why: opts.why } : {}), ...(confirm ? { confirm } : {}) }, deps);
+      if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+      else if (!result.ok) console.error(`graph freeze: ${result.error} — ${result.detail}`);
+      else if (result.choice === 'strip') {
+        if (!result.strip) console.log(`graph freeze: run ${runId} changed nothing in ${graphId}`);
+        else {
+          console.log(`graph freeze: ${result.strip.title} (${graphId}@${result.canonHash} · run ${runId})`);
+          for (const c of result.strip.changes) console.log(`  ${c.kind === 'node-added' ? `+ ${c.node} (${c.type})` : `${c.from}${c.outcome ? `:${c.outcome}` : ''} ${c.was || '∅'} -> ${c.to}`} · ${c.by} · ${c.reason}${c.discardedBefore ? ' · discarded before' : ''}`);
+          console.log('  choices: --choice once (default) | freeze | discard');
+        }
+      } else if (result.choice === 'freeze') {
+        console.log(`graph freeze: proposal ${result.proposal.applicable ? 'applicable' : 'refused'} · digest ${result.digest}${result.proposal.issues.map((i) => `\n  ${i.check} ${i.path}: ${i.message}`).join('')}`);
+        console.log(result.proposal.nextYaml.trimEnd());
+        if (result.proposal.applicable) console.log(`  apply with: eln graph freeze ${graphId} ${runId} --choice apply --confirm ${result.digest}`);
+      } else if (result.choice === 'apply') console.log(`graph freeze: applied #${result.seq} -> ${result.hash} · ${result.why}`);
+      else if (result.choice === 'discard') console.log(`graph freeze: discarded ${result.tombstones} change(s)`);
+      else console.log('graph freeze: kept for this run only');
+      if (!result.ok) process.exitCode = 1;
+    });
+  // SPACE-AS-CANVAS-SCOPE E1 — the operator's door to the space lock beside the publication store. This console is the
+  // instance owner's (the space admin's); members change graphs through the apply/publish doors, which the lock binds.
+  const spaceLockStore = () => join(runsDeps.root ?? effectiveInstanceRoot(), loadGraphPublishPolicy().ledgerSubdir);
+  const csv = (value?: string) => (value ?? '').split(',').map((v) => v.trim()).filter(Boolean);
+  graph.command('space-lock <action>')
+    .description('Space policy lock (admin): show | history | set --hitl a,b [--allow-skills x,y …] | clear — every change is a history row')
+    .option('--by <id>', 'Space admin recorded in the lock history')
+    .option('--why <text>', 'Why — recorded in the lock history')
+    .option('--hitl <ids>', 'Locked HITL node ids (a minimum), comma separated')
+    .option('--allow-skills <list>', 'Locked skills allow list (a maximum)')
+    .option('--allow-recipes <list>', 'Locked recipes allow list (a maximum)')
+    .option('--allow-domain-packs <list>', 'Locked domain packs allow list (a maximum)')
+    .option('--json', 'Print the result as JSON')
+    .action(async (action: string, opts: { by?: string; why?: string; hitl?: string; allowSkills?: string; allowRecipes?: string; allowDomainPacks?: string; json?: boolean }) => {
+      const store = spaceLockStore();
+      const out = async (result: Record<string, unknown>, text: string) => {
+        if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+        else if (result.ok) console.log(text);
+        else console.error(`graph space-lock: ${String(result.error)} — ${String(result.detail ?? '')}`);
+        if (!result.ok) process.exitCode = 1;
+      };
+      if (action === 'show') {
+        let lock: SpacePolicyLock | undefined;
+        try { lock = readSpacePolicyLock(spacePolicyLockPath(store)); }
+        catch (error) { await out({ ok: false, error: 'invalid_space_lock', detail: String(error) }, ''); return; }
+        await out({ ok: true, lock: lock ?? null }, lock ? `space lock: ${JSON.stringify(lock)}` : 'space lock: none');
+        return;
+      }
+      if (action === 'history') {
+        const rows = readSpacePolicyLockHistory(store);
+        await out({ ok: true, rows }, rows.length ? rows.map((r) => `${r.at} ${r.action} · ${r.by} · ${r.why}`).join('\n') : 'space lock history: none');
+        return;
+      }
+      if (action !== 'set' && action !== 'clear') { await out({ ok: false, error: 'unknown_action', detail: `${action} (show | history | set | clear)` }, ''); return; }
+      if (!opts.by?.trim() || !opts.why?.trim()) { await out({ ok: false, error: 'missing_by_or_why', detail: '--by <admin id> and --why <text> are required to change the lock' }, ''); return; }
+      let lock: SpacePolicyLock | null = null;
+      if (action === 'set') {
+        const allow: Record<string, string[]> = {};
+        if (opts.allowSkills !== undefined) allow.skills = csv(opts.allowSkills);
+        if (opts.allowRecipes !== undefined) allow.recipes = csv(opts.allowRecipes);
+        if (opts.allowDomainPacks !== undefined) allow.domainPacks = csv(opts.allowDomainPacks);
+        const hitl = csv(opts.hitl);
+        lock = { ...(hitl.length ? { hitl } : {}), ...(Object.keys(allow).length ? { allow } : {}) };
+        if (!lock.hitl && !lock.allow) { await out({ ok: false, error: 'empty_lock', detail: 'set needs --hitl or an --allow-* list (use clear to unlock)' }, ''); return; }
+      }
+      const result = setSpacePolicyLock({ store, actor: { id: opts.by.trim(), role: 'admin' }, lock, why: opts.why.trim() });
+      await out(result as unknown as Record<string, unknown>, result.ok ? `space lock: ${result.row.action} by ${result.row.by}` : '');
     });
   graph.command('history <graph_id>')
     .description('Show the canvas apply history (who · what · why · rollback) of a graph')
@@ -500,6 +592,28 @@ export function registerGraphCommands(program: Command, runsDeps: {
         process.exitCode = 1;
       }
     });
+  graph.command('author <request>')
+    .description('Author a validated graph v2 draft without saving it')
+    .option('--from <file>', 'Current graph YAML')
+    .option('--scope <ids>', 'Comma-separated node IDs')
+    .option('--attach <kind=file>', 'Attachment summary', (value: string, previous: string[]) => [...previous, value], [])
+    .option('--json', 'Print JSON')
+    .action(async (request: string, opts: { from?: string; scope?: string; attach: string[]; json?: boolean }) => {
+      try {
+        const { authorGraph } = await import('../graph-v2/author/author.js');
+        const attachments = opts.attach.map(item => {
+          const index = item.indexOf('=');
+          const kind = item.slice(0, index);
+          if (index < 1 || !['image-summary', 'file-summary', 'n8n-json', 'url-summary'].includes(kind)) throw new Error('invalid --attach kind=file');
+          return { kind: kind as 'image-summary' | 'file-summary' | 'n8n-json' | 'url-summary', text: readFileSync(resolve(item.slice(index + 1)), 'utf8') };
+        });
+        const result = await authorGraph({ request, ...(opts.from ? { currentYaml: readFileSync(resolve(opts.from), 'utf8') } : {}),
+          ...(opts.scope !== undefined ? { scope: { nodeIds: opts.scope.split(',').filter(Boolean) } } : {}), attachments }, runsDeps.wizard);
+        if (opts.json) await writeStdoutJson(JSON.stringify(result) + '\n');
+        else process.stdout.write(result.draftYaml + (result.applicable ? '' : `\n# ${result.reasons.join('; ')}\n`));
+        if (!result.applicable) process.exitCode = 1;
+      } catch (error) { console.error(`graph author: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+    });
   graph.command('wizard <prompt>')
     .description('말 한 줄로 그래프 YAML 을 짓고 같은 검증기 ⊕ graph run --dry-run 으로 확인한다(저장하지 않는다) — --from 이면 그 그래프를 고친다')
     .option('--kind <kind>', 'harness | workflow', 'harness')
@@ -514,10 +628,10 @@ export function registerGraphCommands(program: Command, runsDeps: {
         if (opts.run && !opts.dryRun) throw new Error('--run is only supported with --dry-run (run the saved graph with `elanous graph run <file>`)');
         if (opts.run && opts.kind !== 'harness') throw new Error('--run --dry-run walks harness graphs only');
         await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
-        const { generateGraphFromPrompt } = await import('../graph-wizard/generate.js');
+        const { authorGraph } = await import('../graph-v2/author/author.js');
         const currentYaml = opts.from ? readFileSync(opts.from, 'utf8') : undefined;
         const started = Date.now();
-        const result = await generateGraphFromPrompt({ prompt, kind: opts.kind, ...(currentYaml ? { currentYaml } : {}) });
+        const result = await authorGraph({ legacyWizard: true, prompt, kind: opts.kind, ...(currentYaml ? { currentYaml } : {}) }, runsDeps.wizard);
         const ms = Date.now() - started;
         let recipesNote: string | undefined;
         if (opts.out) {

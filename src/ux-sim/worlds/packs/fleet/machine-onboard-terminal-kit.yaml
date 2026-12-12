@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MACHINE-ONBOARD-TERMINAL-KIT
+    module: src/ux-sim/sim-world/fleet/machine-onboard-terminal-kit.ts

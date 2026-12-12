@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-EVIDENCE-ACCEPT-SIM-RUN
+    module: src/ux-sim/sim-world/supervisors/judge-evidence-accept-sim-run.ts

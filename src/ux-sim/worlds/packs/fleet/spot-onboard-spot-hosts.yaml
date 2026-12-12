@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SPOT-ONBOARD-SPOT-HOSTS
+    module: src/ux-sim/sim-world/fleet/spot-onboard-spot-hosts.ts

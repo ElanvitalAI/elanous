@@ -1,11 +1,12 @@
 import { Document, isMap, isSeq, parse as parseYaml } from 'yaml';
-import type { GraphValidationResponse } from '@/nexus/client';
+import { GRAPH_LAYOUT_API_VERSION, parseGraphLayoutYaml, stringifyGraphLayoutYaml, type GraphLayoutFile } from '../../../../../src/graph-v2/layout-file';
+import type { GraphValidationResponse } from '../../nexus/client';
 import {
   addRunGraphNode,
   readRunGraphYaml,
   writeRunGraphYaml,
-} from '@/lib/run-graph-yaml-edit';
-import { layeredPositions } from '@/lib/graph-edge-route';
+} from '../../lib/run-graph-yaml-edit';
+import { layeredPositions } from '../../lib/graph-edge-route';
 import { collapseGroups, GROUP_NODE_PREFIX, groupNames, groupOf, isGroupNodeId, type GroupedRunGraph } from './graph-groups';
 import type { RunStep } from '../../../../../src/self-implement/run-step-types';
 import { resolveNodeBodyBrain, setNodeBodyBrain, type BodyBrainChoice, type BodyBrainPolicy, type ElanPortsLike, type NodeBodyBrainView, type RoutedBrain } from '../workflows/node-body-brain';
@@ -91,8 +92,15 @@ export interface CanvasGraph {
   terminals: string[];
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  /** Branch-only edges cannot be edited by this canvas; retain their original position and fields. */
+  opaqueEdges?: Array<{ index: number; value: Record<string, unknown> }>;
   /** Top-level loader fields the canvas does not edit (version, loop, run_contract, state…) — kept as loaded. */
   extra?: Record<string, unknown>;
+  /** CANVAS-LAYOUT-FILE — the loaded YAML bytes and their semantic fingerprint (coordinates excluded).
+   *  While the fingerprint still matches, toYaml returns these bytes: a coordinate-only change never rewrites the graph. */
+  source?: { yaml: string; semantic: string; v2?: boolean };
+  /** CANVAS-LAYOUT-FILE — the loaded sidecar (w · collapsed · groups · notes · viewport kept for the next save). */
+  layout?: GraphLayoutFile;
 }
 
 /** Run-time facts live beside the editable YAML graph; replay never writes them into graph.extra. */
@@ -324,8 +332,18 @@ export function setFailTarget(graph: CanvasGraph, from: string, target: string |
   return { ...graph, edges: target === null ? edges : [...edges, { from, to: target, outcome: 'fail' }] };
 }
 
+/** Everything the YAML can express — coordinates, the loaded bytes and the sidecar excluded. */
+function semanticSnapshot(graph: CanvasGraph): string {
+  const { nodes, source: _source, layout: _layout, ...rest } = graph;
+  return JSON.stringify({ ...rest, nodes: nodes.map(({ x: _x, y: _y, ...node }) => node) });
+}
+
 /** Serialize through the shared yaml-edit helpers (same shapes the harness loader reads). */
 export function toYaml(graph: CanvasGraph): string {
+  if (graph.source && graph.source.semantic === semanticSnapshot(graph)) return graph.source.yaml;
+  // v2 is read (and re-laid out) here; writing a semantic v2 edit is the diff writer's job (CANVAS-EDIT-DIFF) —
+  // refuse instead of emitting a v1 skeleton over a v2 graph.
+  if (graph.source?.v2) throw new Error('graph/v2 의미 편집 저장은 아직 지원하지 않습니다 (CANVAS-EDIT-DIFF) — 좌표만 저장됩니다');
   const skeleton = new Document({
     graph_id: graph.graphId,
     version: typeof graph.extra?.version === 'number' ? graph.extra.version : 1,
@@ -362,6 +380,7 @@ export function toYaml(graph: CanvasGraph): string {
     }
     (group.map as Record<string, string>)[edge.outcome] = edge.to;
   });
+  for (const edge of graph.opaqueEdges ?? []) serializedEdges.splice(edge.index, 0, edge.value);
   doc.set('edges', doc.createNode(serializedEdges));
   // Fields the canvas does not edit go back on the same node/edge/root they were loaded from.
   for (const [key, value] of Object.entries(graph.extra ?? {})) if (!doc.has(key)) doc.set(key, doc.createNode(value));
@@ -421,22 +440,38 @@ export function mapServerIssues(yamlText: string, response: Pick<GraphValidation
   });
 }
 
-/** Load an existing graph (core or mine) onto the canvas. Positions follow the edge order from the entry. */
-export function fromYaml(text: string): CanvasGraph {
+/** CANVAS-LAYOUT-FILE — the `<graph>.layout.yaml` text for the current canvas. Node coordinates come from
+ *  the canvas; w/collapsed, groups, notes and viewport carry over from the loaded sidecar. The `graph:` binding
+ *  is kept as loaded — the server re-stamps it with the saved graph's irHash. */
+export function layoutToYaml(graph: CanvasGraph): string {
+  const loaded = graph.layout?.nodes ?? {};
+  const nodes = Object.fromEntries(graph.nodes.map(({ id, x, y }) => {
+    const { w, collapsed } = loaded[id] ?? {};
+    return [id, { x, y, ...(w === undefined ? {} : { w }), ...(collapsed === undefined ? {} : { collapsed }) }];
+  }));
+  return stringifyGraphLayoutYaml({ ...(graph.layout ?? { apiVersion: GRAPH_LAYOUT_API_VERSION }), nodes });
+}
+
+/** Load an existing graph (core or mine) onto the canvas. Positions follow the edge order from the entry;
+ *  a layout sidecar (graph-layout/v1) overrides them per node id — ids it does not know keep the auto position. */
+export function fromYaml(text: string, layoutSource?: string): CanvasGraph {
   const raw = parseYaml(text) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object') throw new Error('그래프 YAML 최상위가 맵이 아닙니다');
+  const v2 = raw.apiVersion === 'elanous.dev/graph/v2';
   const nodes = (Array.isArray(raw.nodes) ? raw.nodes : []).flatMap((entry): CanvasNode[] => {
     const n = entry as Record<string, unknown> | null;
-    if (!n || typeof n.node_id !== 'string') return [];
+    const id = v2 ? n?.id : n?.node_id;
+    if (!n || typeof id !== 'string') return [];
     return [{
-      id: n.node_id,
-      kind: typeof n.kind === 'string' ? n.kind : '',
+      id,
+      kind: typeof (v2 ? n.type : n.kind) === 'string' ? (v2 ? n.type : n.kind) as string : '',
       recipe: typeof n.recipe === 'string' ? n.recipe : '',
       maxVisits: typeof n.max_visits === 'number' ? n.max_visits : 1,
       x: 0, y: 0,
-      ...extrasOf(n, ['node_id', 'kind', 'recipe', 'max_visits']),
+      ...extrasOf(n, v2 ? ['id', 'type', 'recipe', 'max_visits'] : ['node_id', 'kind', 'recipe', 'max_visits']),
     }];
   });
+  const opaqueEdges: NonNullable<CanvasGraph['opaqueEdges']> = [];
   const edges = (Array.isArray(raw.edges) ? raw.edges : []).flatMap((entry, sourceMapIndex): CanvasEdge[] => {
     const e = entry as Record<string, unknown> | null;
     if (!e || typeof e.from !== 'string') return [];
@@ -446,17 +481,31 @@ export function fromYaml(text: string): CanvasGraph {
         .filter((pair): pair is [string, string] => typeof pair[1] === 'string')
         .map(([outcome, to]) => ({ from: e.from as string, to, outcome, sourceMapIndex, ...extrasOf(e, ['from', 'map', ...(e.on === OUTCOME_ON ? ['on'] : [])]) }));
     }
+    if (typeof e.on === 'string') opaqueEdges.push({ index: sourceMapIndex, value: e });
     return [];
   });
-  const entry = typeof raw.entry_node === 'string' ? raw.entry_node : nodes[0]?.id ?? null;
+  const declaredEntry = v2 ? raw.entry : raw.entry_node;
+  const entry = typeof declaredEntry === 'string' ? declaredEntry : nodes[0]?.id ?? null;
   // GRAPH-EDGE-TIDY — layered layout ranked by forward edges only (a skip branch gets its own lane).
   placeNodes(nodes, edges, entry, 'horizontal');
+  const layout = layoutSource === undefined ? undefined : parseGraphLayoutYaml(layoutSource);
+  if (layout) {
+    for (const node of nodes) {
+      const position = layout.nodes[node.id];
+      if (position) { node.x = position.x; node.y = position.y; }
+    }
+  }
   const known = new Set(nodes.map((node) => node.id));
   const terminals = (Array.isArray(raw.terminal_nodes) ? raw.terminal_nodes : []).filter((id): id is string => typeof id === 'string' && known.has(id));
-  return {
-    graphId: typeof raw.graph_id === 'string' ? raw.graph_id : 'my-graph', entry, terminals, nodes, edges,
+  const graph: CanvasGraph = {
+    graphId: typeof raw.graph_id === 'string' ? raw.graph_id
+      : v2 && typeof (raw.graph as { id?: unknown } | null)?.id === 'string' ? (raw.graph as { id: string }).id : 'my-graph',
+    entry, terminals, nodes, edges,
+    ...(opaqueEdges.length ? { opaqueEdges } : {}),
     ...extrasOf(raw, ['graph_id', 'entry_node', 'terminal_nodes', 'nodes', 'edges']),
+    ...(layout ? { layout } : {}),
   };
+  return { ...graph, source: { yaml: text, semantic: semanticSnapshot(graph), ...(v2 ? { v2 } : {}) } };
 }
 
 /** Card box the canvas lays out and routes with (GraphCanvasEditor fixes the card width to this). */

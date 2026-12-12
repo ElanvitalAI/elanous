@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-AUTHOR-TREE-DIRTY": {
+      "expect": "green",
+      "reason": "The real pregate.main() gates the PR head commit while another worktree holding the PR branch is dirty, and still refuses a dirty invoking PR worktree.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

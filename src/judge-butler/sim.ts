@@ -2,7 +2,7 @@
 // cells with same-head receipts unsigned), «TC HOLD freezes 16 hands», «OP HOLD freezes 5 hands» (unregistered broadcast).
 // The SAME planner/executor as live (wakeButler) runs against an in-memory world; the HOLD ledger and the butler memory are the
 // real file stores under a temp state root. LLM 0 (the voice port is absent → judgment ✋ go to JUD).
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addHold, expireDue, narrowHold, readHolds, unregisteredCards, type HoldBlock } from '../hold-ledger/hold-ledger.js';
@@ -42,6 +42,7 @@ export async function runSim(seed: number, opts: { ticks?: number; tickMin?: num
   const ticks = opts.ticks ?? 24; const tickMin = opts.tickMin ?? 10;
   const r = rng(seed);
   const root = mkdtempSync(join(tmpdir(), `butler-sim-${seed}-`));
+  try {
   const T0 = Date.parse('2026-11-27T00:44:00.000Z');
   let nowMs = T0;
   const iso = (ms: number) => new Date(ms).toISOString();
@@ -188,4 +189,7 @@ export async function runSim(seed: number, opts: { ticks?: number; tickMin?: num
     handsRaised, handsAnsweredWithinSla: [...answered.values()].filter(ms => ms <= 10 * 60_000).length, handsEscalated: escalatedHands.size,
     opCards, proposals: posts.filter(p => p.key.startsWith('propose:') && !p.key.endsWith(':jud')).length, holdEscalations: posts.filter(p => p.key.endsWith(':jud')).length,
   };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }

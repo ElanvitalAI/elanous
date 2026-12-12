@@ -11,6 +11,9 @@ const at = (minute: number): Date => new Date(Date.parse('2026-12-02T06:00:00.00
 function world(root: string) {
   mkdirSync(root, { recursive: true });
   setTestStateRoot(root);
+  for (const dir of ['cases', 'land-graph']) mkdirSync(join(root, dir), { recursive: true });
+  writeFileSync(join(root, 'cases', 'incident.jsonl'), '');
+  writeFileSync(join(root, 'land-graph', 'ledger.jsonl'), '');
   const mails: OpMail[] = [];
   const crowns: CrownCard[] = [];
   const deps: CosTickDeps = { spawnJob: () => {}, mail: m => { mails.push(m); return mails.length; }, escalate: c => { crowns.push(c); return `receipt ${c.key}`; } };
@@ -53,6 +56,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       inside.verdict(35, 5, 2); inside.tick(50); inside.tick(60);
       check('KPI regression reverts once', [inside.rows().filter(r => r.type === 'desired' && r.revertOf).length, inside.rows().filter(r => r.type === 'verify').map(r => r.verdict), liveActive(inside.root, at(61).getTime()).active.knobs], [1, ['reverted'], {}]);
       check('no duplicate adoption or revert decision', [inside.rows().filter(r => r.type === 'desired' && r.delegated).length, inside.mails.filter(m => m.decision).length], [1, 1]);
+
+      const confounded = world(join(ctx.universeRoot, 'confounded'));
+      confounded.job(-1, 6); confounded.tick(0); confounded.tick(20);
+      confounded.verdict(35, 5, 2);
+      appendFileSync(join(confounded.root, 'cases', 'incident.jsonl'), JSON.stringify({
+        schema: 'case-ledger/1', domain: 'incident', id: 'injected-tick-starvation', state: 'detected',
+        at: at(35).toISOString(), by: 'GUARDIAN', why: 'injected tick starvation',
+      }) + '\n');
+      confounded.tick(50);
+      check('confounded regression defers without rollback', [
+        confounded.rows().filter(r => r.type === 'desired' && r.revertOf).length,
+        confounded.rows().filter(r => r.type === 'verify').map(r => r.verdict),
+      ], [0, ['deferred']]);
 
       const outside = world(join(ctx.universeRoot, 'outside'));
       outside.job(-1, 10); outside.tick(0); outside.job(9, 10); outside.tick(10); outside.tick(20);

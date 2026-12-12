@@ -54,6 +54,8 @@ import { finishCandidateKey, type FinisherDesk } from './finisher-desk.js';
 import { autofixesPerHour, finishKindFor, readBook, runFinisher, settle, stalePrs, writeBook, type FinishCand, type FinishDeps, type FinishOutcome } from './finisher.js';
 import {
   classifyPrDirtyReason,
+  decideBudgetRank,
+  reviewHeldPart,
   prHoldFingerprint,
   prMetaHash,
   readDecideCache,
@@ -61,6 +63,7 @@ import {
   writeDecideCache,
   DECIDE_CACHE_SCHEMA,
   type DecideCacheEntry,
+  type DecideRemeasured,
   type DirtyReason,
   type IncrementalDecideDeps,
   type IncrementalDecideStats,
@@ -566,6 +569,7 @@ export interface LedgerRow {
     | 'post-land-review' | 'post-land-review-intent' | 'post-land-review-recovered'
     /** TEMP-HQ-SECURITY-ADVISORY: its readback closed — `why` = `security-fu score …` | `clear …` | `overdue …` (card · still read back). */
     | 'post-land-reviewed'
+    | 'post-land-core-fu-failed'
     /** LAND-SMART-RECEIPT-PATCHID: a receipt of `from_head` (review clear / fail · waiver · pregate GREEN) stands for `head` —
      *  same PR-own diff identity (kit/receipt-identity) · `receipt.unmeasured` = the identity could not be read (fail closed). */
     | 'receipt.carried' | 'receipt.unmeasured' | 'review-waiver-repair' | 'receipt.security-repair' | 'receipt.security-refetched'
@@ -734,6 +738,7 @@ export interface LandDeps {
   securityReview?(now: Date): SecurityReviewState;
   /** TEMP-HQ-SECURITY-ADVISORY: queue a security-only review of a landed head (the ONE review ledger · scope) → its id · null = the
    *  door failed or absent (the unqueued review remains pending). */
+  postLandReadback?(pr: number, head: string): TerraReview | null;
   postLandReview?(pr: number, head: string, scope: string): string | null;
   /** TEMP-HQ-SECURITY-ADVISORY: readback knobs of the post-land review (security-review.yaml post_land_review). */
   postLandPolicy?: { scope: string; readbackMaxH: number | null; cc: string | null; receiptLine: string };
@@ -851,6 +856,9 @@ export interface LandDeps {
   /** LAND-DECIDE-BUDGET-STARVE: verdict classes a main move never changes (train-manager agent.yaml `decide_main_independent`) —
    *  their PRs are not re-measured on a main move alone (src/land-graph/incremental-decide.ts). Absent = the old rule. */
   decideMainIndependent?: readonly string[];
+  /** LAND-DECIDE-BUDGET-STARVATION: verdict classes a review / waiver never turns into a land (train-manager agent.yaml
+   *  `decide_review_independent`) — their PRs are not re-measured when only the review-hold fingerprint moved. Absent = the old rule. */
+  decideReviewIndependent?: readonly string[];
   /** The clock the tick budget reads (tests drive it) · absent = Date.now. */
   clock?(): number;
   /** LAND-RECEIPT-REHOME (대표 12-03 «사무실 호스트 공백 … 로직 고쳐 주세요»): a focused-unreadable head whose same-head receipts all sit on
@@ -958,6 +966,8 @@ export interface TickResult {
   closeCandidates?: Array<{ pr: number; head: string; basePr: number; baseBranch: string; to: string[]; why: string }>;
   /** LAND-DECIDE-INCREMENTAL: per-tick cache reuse vs re-evaluation counters. */
   incremental?: IncrementalDecideStats;
+  /** LAND-DECIDE-BUDGET-STARVATION: the inline re-measures of this tick (why · same verdict or not) — last-tick.json `remeasured`. */
+  remeasured?: DecideRemeasured;
   /** TRAIN-MANAGER v4: the desk this tick — collected results · submitted lands · jobs still in flight (they hold slots). */
   desk?: { collected: number; submitted: number; reused: number; inFlight: number; settled: Array<{ pr: number; outcome: 'landed' | 'refused' | 'retry' | 'lost' }>;
     /** TRAIN-DESK-NO-FALLBACK: the desk outage this tick — failed tries in a row · ticks to the next try · reservations held without a
@@ -1061,9 +1071,15 @@ export interface PostLandPlan {
   queue: Array<{ pr: number; head: string; why?: string }>;
   pending: number;
   verdicts: Array<{ pr: number; head: string } & (
-    { kind: 'security-fu'; score: number } | { kind: 'clear' | 'overdue'; detail: string }
+    { kind: 'security-fu'; score: number } | { kind: 'core-fu'; findings: string[] } | { kind: 'clear' | 'overdue'; detail: string }
   )>;
 }
+function postLandCoreFindings(review: TerraReview | null): string[] {
+  return review && !review.securityFindings.some(Boolean)
+    ? [...new Set((review.mustFix ?? []).map(text => text.trim()).filter(Boolean))]
+    : [];
+}
+
 export function planPostLandReviews(rows: readonly LedgerRow[], o: {
   receiptLine: string;
   terra?: (pr: number, head: string) => TerraReview | null;
@@ -1096,7 +1112,9 @@ export function planPostLandReviews(rows: readonly LedgerRow[], o: {
     if (t) {
       const scoring = o.scoring ?? DEFAULT_SECURITY_FU_POLICY;
       const score = scorePostLandReview(t, scoring.weights);
-      plan.verdicts.push(score > 0 && score >= scoring.threshold
+      const findings = postLandCoreFindings(t);
+      plan.verdicts.push(findings.length ? { pr: q.pr, head: q.head, kind: 'core-fu', findings }
+        : score > 0 && score >= scoring.threshold
         ? { pr: q.pr, head: q.head, kind: 'security-fu', score }
         : { pr: q.pr, head: q.head, kind: 'clear', detail: `verdict ${t.verdict.toLowerCase()} · score ${score}` });
       continue;
@@ -1319,7 +1337,36 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       if (d.postLandPolicy?.receiptLine) {
         const pl = d.postLandPolicy;
         const scoring = loadSecurityFuPolicy();
-        const plan = planPostLandReviews(rows, { scoring, receiptLine: pl.receiptLine, ...(d.terra ? { terra: d.terra } : {}), nowMs: now.getTime(), readbackMaxH: pl.readbackMaxH });
+        const readback = d.postLandReadback ?? d.terra;
+        const plan = planPostLandReviews(rows, { scoring, receiptLine: pl.receiptLine, ...(readback ? { terra: readback } : {}), nowMs: now.getTime(), readbackMaxH: pl.readbackMaxH });
+        // Close only after the checklist write. A retry reuses the PR's stable cell ID.
+        const openCoreCell = (pr: number, head: string, author: string | null, findings: string[]): void => {
+          const id = `POST-LAND-CORE-${pr}`;
+          try {
+            if (!d.dry) {
+              const board = d.repairCell?.board();
+              if (!board || !d.repairCell || !author) throw new Error('current board or PR owner unavailable');
+              if (!board.ids.has(id)) {
+                const proof = { kind: 'sim', ref: `land/GOAL-${id}-PROOF`, status: 'new' } as const;
+                d.repairCell.add(board.version, {
+                  id, owner: author, source: `PR #${pr}`, dispatchKind: 'code',
+                  title: `Fix post-land core findings from PR #${pr}`,
+                  body: `Review #${pr} @${head}\n\n${findings.map(finding => `- ${finding}`).join('\n')}`,
+                  contract: {
+                    contract: 'goal-contract@1',
+                    sim: { device: 'land', status: 'exists' },
+                    core: [{ id: 'C1', claim: `The behaviours reported in the review of #${pr} are corrected`, security4: 'none', proof }],
+                    edges: [{ id: 'E1', case: 'Inputs outside the reported failures retain their current results', expect: 'fixed', proof }],
+                    universe: [{ id: 'U1', universe: 'test', event: `Reproduce the reported failures from #${pr} with synthetic inputs`, proof }],
+                  },
+                });
+              }
+            }
+            row({ pr, head, event: 'post-land-reviewed', why: `core-fu · ${id}` });
+          } catch (error) {
+            row({ pr, head, event: 'post-land-core-fu-failed', why: String(error) });
+          }
+        };
         // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «하루 두 번 돌릴 때 외에는 체크만»): outside the policy windows a land is
         // only checked (its row stays pending · 0 security review requests); inside a window each checked land is scored once —
         // score ≥ threshold → ONE security FU (owner fu_owner) ⊕ ONE security-only review request, highest first · below → closed.
@@ -1334,6 +1381,13 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         checked.sort((a, b) => b.score - a.score || a.pr - b.pr);
         for (const q of checked) {
           if (!(q.score > 0 && q.score >= scoring.threshold)) {
+            let review: TerraReview | null = null;
+            try { review = readback?.(q.pr, q.head) ?? null; } catch { continue; }
+            const findings = postLandCoreFindings(review);
+            if (findings.length) {
+              openCoreCell(q.pr, q.head, q.author, findings);
+              continue;
+            }
             row({ pr: q.pr, head: q.head, event: 'post-land-reviewed', why: `clear · check score ${q.score} < ${scoring.threshold} · no security review` });
             continue;
           }
@@ -1346,6 +1400,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           row({ pr: q.pr, head: q.head, event: 'post-land-review', why: id ? `queued ${id} · scope ${pl.scope} · check score ${q.score}` : d.postLandReview ? `queue failed${err ? ` (${err.slice(0, 120)})` : ''} — retried next tick` : 'queue failed (no review door) · scope ' + pl.scope });
         }
         for (const v of plan.verdicts) {
+          if (v.kind === 'core-fu') {
+            const pr = await d.prNow(v.pr).catch(() => null);
+            openCoreCell(v.pr, v.head, pr?.author ?? null, v.findings);
+            continue;
+          }
           if (v.kind === 'security-fu') {
             if (!d.dry) {
               const p = await d.prNow(v.pr).catch(() => null);
@@ -1472,6 +1531,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     let incReused = 0;
     let incSinglePrRedecided = 0;
     const incReasons: Partial<Record<DirtyReason, number>> = {};
+    const incRemeasured: Array<{ pr: number; reason: DirtyReason; prevCls: string | null; cls: string | null; same: boolean }> = [];
+    let incSameVerdict = 0;
     const touched = new Set<string>(); let used = 0;
     // LAND-SLOTS-LIVE-READ: the guardian's cap re-read during the (long) decide phase · one read per minute (not-policy: a read
     // cadence, the snapshot itself changes every 5 min) · unreadable/stale → the tick-start number.
@@ -1752,26 +1813,77 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         }
       : () => '';
     const ordered0 = (d.order ?? landOrder)(prs, rows, now.getTime());
-    // LAND-DECIDE-BUDGET-MEMO: under a decide budget the PRs that will cost a re-measure go last, the most ready of them first —
-    // ① a cache hit on the same head ⊕ receipt (O(1) reuse) · ② a same-head GREEN receipt on disk (it can land) · ③ the rest. Stable
-    // within a rank (the land order holds), so the budget parks no-receipt re-measures, never a PR whose receipt just arrived.
-    const budgetOrdered = decideBudgetMs === null || !inc || !prevCache ? ordered0 : (() => {
-      const rank = (pr: PrInfo): number => {
-        const fp = receiptFpOf(pr.number, pr.head);
-        const prev = prevCache.entries[String(pr.number)];
-        if (prev && prev.head === pr.head && prev.receiptFp === fp) return 0;
-        return fp.includes(`g:${pr.number}-${pr.head.slice(0, 12)}`) ? 1 : 2;
+    // LAND-DECIDE-BUDGET-MEMO → LAND-DECIDE-BUDGET-STARVATION (12-12 10Z: 57 of 100 decisions «decide budget 180 s spent» · the parked
+    // tail went first and was mostly no-receipt / RED re-measures, so a GREEN car behind it parked again): under a decide budget the
+    // cars that can land go first (decideBudgetRank 0), then the budget-parked tail, the longest parked first (LAND-DECIDE-HOLD-CHANGED-
+    // COST · #44677 — deferred = decided soon, never starved), then other re-measures, the cache hits last (never parked · their fixed
+    // cost must not eat the budget). Stable inside a rank (the land order holds).
+    // LAND-DECIDE-HOLD-CHANGED-COST: the incident state is one file for the whole tick — read once (it was read per PR · a corrupt read
+    // also recorded one incident.read-failed row per PR).
+    const incidentInspection = inspectActiveIncidentState(d.stateRoot);
+    const incidentFp = !incidentInspection.ok
+      ? `corrupt:${incidentInspection.error}`
+      : incidentInspection.state
+        ? `${incidentInspection.state.id}:${incidentInspection.state.frozen.land}:${incidentInspection.state.emergencyCells.join(',')}`
+        : '';
+    const reviewIndependent = d.decideReviewIndependent?.length ? new Set(d.decideReviewIndependent) : null;
+    // LAND-DECIDE-BUDGET-STARVATION (#45701 review r2): the hold-fingerprint inputs are read once per PR ⊕ head and shared by the budget
+    // order and the pass, so the order sees the pass's own dirty rule (a hold-only move is a re-measure, not a cache hit) at no extra read.
+    const extHoldMemo = new Map<string, string>();
+    const extHoldFpOf = (p: PrInfo): string => {
+      const k = `${p.number}:${p.head}`; let v = extHoldMemo.get(k);
+      if (v === undefined) { v = inc?.holdFingerprint ? (() => { try { return inc.holdFingerprint!(p.number, p.head); } catch { return ''; } })() : ''; extHoldMemo.set(k, v); }
+      return v;
+    };
+    const rhMemo = new Map<string, string>();
+    const rhFpOf = (p: PrInfo): string => {
+      const k = `${p.number}:${p.head}`; let v = rhMemo.get(k);
+      if (v === undefined) { v = inc && d.reviewHoldFp ? (() => { try { return d.reviewHoldFp!(p); } catch { return 'rh:error'; } })() : ''; rhMemo.set(k, v); }
+      return v;
+    };
+    const holdFpsOf = (p: PrInfo, baseFp: string): { holdFp: string; holdFpNoReview: string } => {
+      if (!inc) return { holdFp: '', holdFpNoReview: '' };
+      const ext = extHoldFpOf(p); const rh = rhFpOf(p);
+      // TEMP-HQ-SECURITY-ADVISORY: a security-4 PR re-decides when the switch flips (a cached review-required / land must not outlive it).
+      const secFp = secRev && security4Hits(p.files).length ? `secrev:${secRev.advisory ? 'advisory' : 'blocking'}` : '';
+      return {
+        holdFp: prHoldFingerprint(holds[String(p.number)], [ext, incidentFp, secFp, rh, baseFp].filter(Boolean).join('|')),
+        // without the review-hold part, but with its explicit held mark (decided before the receipt · #45701 review r1)
+        holdFpNoReview: prHoldFingerprint(holds[String(p.number)], [ext, incidentFp, secFp, reviewHeldPart(rh), baseFp].filter(Boolean).join('|')),
       };
-      // LAND-DECIDE-HOLD-CHANGED-COST (12-09 · #44677 @7cc6e69c: parked «decide budget spent» at 07:19Z, next decision 12:21Z — the same
-      // tail was parked every tick while the front of the land order ate the budget): a head whose latest decision row is a budget park
-      // goes first, the longest parked first (the row is deduped, so its `at` is when the park began). Deferred = decided next, never starved.
+    };
+    const forceDirtyOf = (p: PrInfo, prev: DecideCacheEntry | undefined): boolean =>
+      (prev?.cls === 'receipt-security-repair' && !isParkedRepairWhy(prev.why)) || prev?.cls === 'focused-unreadable' || (landedPrs.has(p.number) && d.mode === 'live' && prev?.action !== 'skip');
+    const mainIndependent = d.decideMainIndependent?.length ? new Set(d.decideMainIndependent) : null;
+    const budgetOrdered = decideBudgetMs === null || !inc || !prevCache ? ordered0 : (() => {
       const parkedSince = (pr: PrInfo): number | null => {
         const last = lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision');
         if (!last || !(last.why ?? '').startsWith('decide budget ')) return null;
         const t = Date.parse(last.at); return Number.isFinite(t) ? t : null;
       };
-      const ranked = ordered0.map((pr, i) => { const p = parkedSince(pr); return { pr, i, r: p === null ? rank(pr) : -1, p: p ?? 0 }; });
-      return ranked.sort((a, b) => a.r - b.r || (a.r === -1 ? a.p - b.p : 0) || a.i - b.i).map(x => x.pr);
+      const ranked = ordered0.map((pr, i) => {
+        const p = parkedSince(pr);
+        const prev = prevCache.entries[String(pr.number)];
+        // a cache hit only when the pass's own dirty rule says so (#45701 review r1·r2): meta · hold · finisher · main — main read from
+        // the one log read only (LAND-DECIDE-BUDGET-MEMO · an unread sha ranks as a re-measure · no new diff for the order). A stacked
+        // PR's base fingerprint is resolved in the pass (#45701 review r3): it ranks as a re-measure (its reuse, if any, costs nothing).
+        const unchanged = (() => {
+          if (!prev || prev.head !== pr.head) return false;
+          if (pr.base !== 'main') return false; // the base fingerprint is resolved in the pass — a stacked PR is never ranked as a hit
+          const fps = holdFpsOf(pr, '');
+          return classifyPrDirtyReason({
+            pr, prev, metaHash: prMetaHash(pr), receiptFp: receiptFpOf(pr.number, pr.head), holdFp: fps.holdFp, mainSha: curMainSha,
+            mainChangedFiles: () => (prev.mainSha ? (prev.mainSha === curMainSha ? new Set<string>() : mainDiffMemo.get(prev.mainSha) ?? null) : null),
+            finisherChanged: activeFinisherPrs.has(pr.number) || settledFinisherPrs.has(pr.number),
+            forceDirty: forceDirtyOf(pr, prev),
+            ...(mainIndependent ? { mainIndependent } : {}),
+            ...(reviewIndependent ? { reviewIndependent, holdFpNoReview: fps.holdFpNoReview } : {}),
+          }) === null;
+        })();
+        const r = decideBudgetRank({ pr, prev, receiptFp: receiptFpOf(pr.number, pr.head), parked: p !== null, docsOnly: isDocOnly(pr.files), unchanged });
+        return { pr, i, r, p: p ?? Number.POSITIVE_INFINITY };
+      });
+      return ranked.sort((a, b) => a.r - b.r || (a.r <= 1 && a.p !== b.p ? (a.p < b.p ? -1 : 1) : 0) || a.i - b.i).map(x => x.pr);
     })();
     const p0Pattern = decidePol?.p0Pattern ?? d.orderPriority ?? null;
     // LAND-DECIDE-P0-FIRST (12-10 21:3x KST P0 · #45113 the train-unblock fix decided «land» at 12:23Z, then «decide budget 180 s
@@ -1781,15 +1893,6 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
     if (useFactsFanout && p0Pattern) factsOut.p0First = ordered.filter(p => isPriority(p, p0Pattern)).length;
     out.orderBasis = orderBasis(ordered, rows, now.getTime(), d.orderPriority ?? null);
     const decideMsByPr: Array<{ pr: number; ms: number; why: string }> = [];
-    // LAND-DECIDE-HOLD-CHANGED-COST: the incident state is one file for the whole tick — read once (it was read per PR · a corrupt read
-    // also recorded one incident.read-failed row per PR).
-    const incidentInspection = inspectActiveIncidentState(d.stateRoot);
-    const incidentFp = !incidentInspection.ok
-      ? `corrupt:${incidentInspection.error}`
-      : incidentInspection.state
-        ? `${incidentInspection.state.id}:${incidentInspection.state.frozen.land}:${incidentInspection.state.emergencyCells.join(',')}`
-        : '';
-    const mainIndependent = d.decideMainIndependent?.length ? new Set(d.decideMainIndependent) : null;
     for (const pr0 of ordered) {
       beat();
       const prStartedAt = budgetClock();
@@ -1858,17 +1961,13 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       const prevEntry = prevCache?.entries[String(pr.number)];
       const metaHash = inc ? prMetaHash(pr) : '';
       const receiptFp = receiptFpOf(pr.number, pr.head);
-      const extHoldFp = inc?.holdFingerprint ? (() => { try { return inc.holdFingerprint!(pr.number, pr.head); } catch { return ''; } })() : '';
-      // TEMP-HQ-SECURITY-ADVISORY: a security-4 PR re-decides when the switch flips (a cached review-required / land must not outlive it).
-      const secFp = secRev && security4Hits(pr.files).length ? `secrev:${secRev.advisory ? 'advisory' : 'blocking'}` : '';
-      // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a new review / waiver / hold mark re-decides the PR (a cached land must not outlive a FAIL).
-      const rhFp = inc && d.reviewHoldFp ? (() => { try { return d.reviewHoldFp!(pr); } catch { return 'rh:error'; } })() : '';
       // LAND-DECIDE-BUDGET-STARVE (12-09 실측: 40 stacked PRs were «forced» every tick · 22 forced re-measures ate the 180 s budget
       // before 227 dirty PRs got a turn): a stacked PR re-decides when its base PR's state or head moves, not on every tick.
       const baseSha = pr.base === 'main' ? curMainSha : openByHeadRef.get(pr.base)?.head ?? null;
       const baseFp = basePr ? `base:${JSON.stringify(basePr)}:${baseSha ?? 'unknown'}` : '';
-      const combinedExtHoldFp = [extHoldFp, incidentFp, secFp, rhFp, baseFp].filter(Boolean).join('|');
-      const holdFp = inc ? prHoldFingerprint(holds[String(pr.number)], combinedExtHoldFp) : '';
+      // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a new review / waiver / hold mark re-decides the PR (a cached land must not outlive a FAIL) ·
+      // LAND-DECIDE-BUDGET-STARVATION: holdFpNoReview tells a review-only move apart (holdFpsOf · read once per PR ⊕ head).
+      const { holdFp, holdFpNoReview } = holdFpsOf(pr, baseFp);
       const dirtyReason = inc
         ? classifyPrDirtyReason({
           pr,
@@ -1879,8 +1978,9 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           mainSha: curMainSha,
           mainChangedFiles: () => mainChangedSince(prevEntry?.mainSha ?? null),
           finisherChanged: activeFinisherPrs.has(pr.number) || settledFinisherPrs.has(pr.number),
-          forceDirty: (prevEntry?.cls === 'receipt-security-repair' && !isParkedRepairWhy(prevEntry.why)) || prevEntry?.cls === 'focused-unreadable' || (landedPrs.has(pr.number) && d.mode === 'live' && prevEntry?.action !== 'skip'),
+          forceDirty: forceDirtyOf(pr, prevEntry),
           ...(mainIndependent ? { mainIndependent } : {}),
+          ...(reviewIndependent ? { reviewIndependent, holdFpNoReview } : {}),
         })
         : 'forced';
 
@@ -1942,7 +2042,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           if (ordering) dec = ordering;
         }
         decidedLand = dec.action === 'land';
-        nextCacheEntries[String(pr.number)] = { ...prevEntry, mainSha: curMainSha };
+        // the reused entry carries this tick's hold fingerprints (a review-only move on a review-independent verdict is absorbed here)
+        nextCacheEntries[String(pr.number)] = { ...prevEntry, mainSha: curMainSha, holdFp, holdFpNoReview };
       } else if (useFactsFanout && factsCache && (pr.base === 'main' || baseSha !== null) && !(landedPrs.has(pr.number) && d.mode === 'live') && pr.state === 'OPEN' && !pr.draft) {
         const fp = factsInputFingerprint({ pr, mainSha: curMainSha, baseSha, metaHash, receiptFp, holdFp });
         const fKey = factsCacheKey(pr.number, pr.head, fp);
@@ -2019,6 +2120,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
             metaHash,
             receiptFp,
             holdFp,
+            holdFpNoReview,
             mainSha: curMainSha,
             action: pureDec.action,
             ...(pureDec.cls ? { cls: pureDec.cls } : {}),
@@ -2059,6 +2161,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         const pureDec = decide(facts);
         dec = pureDec;
         refusalCtx = refusalContext(pr, receipt, baselineDiff);
+        if (inc && dirtyReason) {
+          const same = !!prevEntry && prevEntry.head === pr.head && prevEntry.action === pureDec.action && (prevEntry.cls ?? null) === (pureDec.cls ?? null);
+          if (same) incSameVerdict++;
+          incRemeasured.push({ pr: pr.number, reason: dirtyReason, prevCls: prevEntry?.cls ?? null, cls: pureDec.cls ?? null, same });
+        }
         if (inc) {
           nextCacheEntries[String(pr.number)] = {
             pr: pr.number,
@@ -2069,6 +2176,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
             metaHash,
             receiptFp,
             holdFp,
+            holdFpNoReview,
             mainSha: curMainSha,
             action: pureDec.action,
             ...(pureDec.cls ? { cls: pureDec.cls } : {}),
@@ -2595,6 +2703,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         reasons: incReasons,
         singlePrRedecided: incSinglePrRedecided,
       };
+      if (incRemeasured.length) out.remeasured = { sameVerdict: incSameVerdict, rows: incRemeasured };
       if (!d.dry && !d.synthetic) {
         try {
           // Preserve any newer entries written concurrently by single-PR re-decide events (smart-merge / repair push).
@@ -2620,6 +2729,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       try {
         writeFileSync(join(landHome(d.stateRoot), 'last-tick.json'), JSON.stringify({ at, mode: d.mode, decisions: out.decisions.length, landed: out.landed, slots: d.slots, phases: out.phases, decideSlow: out.decideSlow, orderBasis: out.orderBasis,
           ...(out.incremental ? { incremental: out.incremental } : {}),
+          ...(out.remeasured ? { remeasured: out.remeasured } : {}),
           ...(out.desk ? { desk: { collected: out.desk.collected, submitted: out.desk.submitted, reused: out.desk.reused, inFlight: out.desk.inFlight, ...(out.desk.outage ? { outage: out.desk.outage } : {}) } } : {}),
           ...(out.factsDesk ? { factsDesk: out.factsDesk } : {}),
           ...(out.finisherDesk ? { finisherDesk: out.finisherDesk } : {}),

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { addItem, checklistHistory, listChecklist, setItem } from './checklist.js';
-import { mergedPrsLast24h, placeCell, planPullForward, rebalance, rolloverPublishedYellow, seatMove } from './placement.js';
+import { mergedPrsLast24h, placeCell as placeCellAt, planPullForward, rebalance, rolloverPublishedYellow, seatMove } from './placement.js';
 import { move } from './feature-store.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { listSchedules, setSchedule } from './release-schedule.js';
@@ -25,6 +25,12 @@ function setup() {
     setSchedule(version, { cutAt: `2026-10-${deadline}:00Z`, landBy: `2026-10-${deadline}:00Z` }, 'OP');
 }
 afterEach(() => { resetElanousConfigDir(); if (ghRepo === undefined) delete process.env.GH_REPO; else process.env.GH_REPO = ghRepo; if (dir) rmSync(dir, { recursive: true, force: true }); dir = ''; });
+// a NEW cell placeCell writes is an ops cell here: placement is under test, not the contract — a kind-less new cell is a code cell
+// the door asks a contract of (CELL-DOOR-NO-KIND-MEANS-CODE)
+const placeCell: typeof placeCellAt = (input, deps) => placeCellAt({ dispatchKind: 'ops', ...input }, deps);
+// the move row a test asserts — a carried writer row (field `writer` · «carry writer from …») may follow it in the history (main red since
+// the writer carry landed: 6 placement tests read `.at(-1)` and met the writer row)
+const lastMoveRow = (id: string) => checklistHistory(id).filter((row) => row.field !== 'writer').at(-1);
 const cell = (id: string, priority: 'P0' | 'P1' | 'P2' = 'P2') => ({ id, title: id, owner: 'TC', priority, predecessors: [] });
 const deps = () => ({ now, merged24h: 2 });
 
@@ -202,7 +208,7 @@ test('P1 displaces P2 into next release, with persisted move reason; dry run lea
   expect(preview.displaced).toMatchObject([{ id: 'flex', from: '0.2.15', to: '0.2.16' }]);
   expect(listChecklist('0.2.15').items.map((item) => item.id)).toEqual(['flex', 'existing']);
   expect(placeCell(p1, deps()).displaced).toEqual(preview.displaced);
-  expect(checklistHistory('flex').at(-1)).toMatchObject({ field: 'move', from: '0.2.15', to: '0.2.16', reason: expect.stringContaining('P1 urgent') });
+  expect(lastMoveRow('flex')).toMatchObject({ field: 'move', from: '0.2.15', to: '0.2.16', reason: expect.stringContaining('P1 urgent') });
   expect(listChecklist('0.2.15').items.map((item) => item.id)).toEqual(['existing', 'urgent']);
 }, 60_000);
 
@@ -247,7 +253,7 @@ test('P1 displaces an independent P2, not a predecessor of a cell in a later rel
   expect(listChecklist('0.2.15').items.map((item) => item.id)).toEqual(['base', 'urgent']);
   expect(listChecklist('0.2.16').items.map((item) => item.id).sort()).toEqual(['dependent', 'flex']);
   expect(checklistHistory('base').filter((row) => row.field === 'move')).toHaveLength(0);
-  expect(checklistHistory('flex').at(-1)).toMatchObject({ field: 'move', reason: expect.stringContaining('P1 urgent') });
+  expect(lastMoveRow('flex')).toMatchObject({ field: 'move', reason: expect.stringContaining('P1 urgent') });
 }, 60_000);
 
 test('existing cell cannot move onto or past a dependent in a later release', () => {
@@ -305,13 +311,13 @@ test('a second forward rollover needs a 쪼개기/닫기/\u{1F451} reason; first
   // «쪼개기:» 접두 이유로는 통과한다.
   seatMove('carry', '0.2.15', '0.2.16', 'TC', '쪼개기: 둘로 나눈다', options);
   expect(listChecklist('0.2.16').items.map((item) => item.id)).toContain('carry');
-  expect(checklistHistory('carry').at(-1)).toMatchObject({ field: 'move', reason: '쪼개기: 둘로 나눈다' });
+  expect(lastMoveRow('carry')).toMatchObject({ field: 'move', reason: '쪼개기: 둘로 나눈다' });
 
   for (const [id, reason] of [['close', '닫기: 완료 범위 고정'], ['ordered', `${String.fromCodePoint(0x1F451)}: 이번 판 착지`]] as const) {
     addItem('0.2.14', { id, title: id, owner: 'TC' });
     seatMove(id, '0.2.14', '0.2.15', 'TC', 'first move', options);
     seatMove(id, '0.2.15', '0.2.16', 'TC', reason, options);
-    expect(checklistHistory(id).at(-1)).toMatchObject({ field: 'move', reason });
+    expect(lastMoveRow(id)).toMatchObject({ field: 'move', reason });
   }
 }, 60_000);
 
@@ -322,7 +328,7 @@ test('seat moves only its own cell one release with reason; other owner pull den
   expect(() => seatMove('mk', '0.2.14', '0.2.15', 'MK', ' ')).toThrow('이유');
   expect(() => seatMove('mk', '0.2.14', '0.2.16', 'MK', 'skip')).toThrow('COO 에 요청');
   seatMove('mk', '0.2.14', '0.2.15', 'MK/sub', 'capacity', { ...deps(), merged24h: 10 });
-  expect(checklistHistory('mk').at(-1)).toMatchObject({ reason: 'capacity', by: 'MK/sub' });
+  expect(lastMoveRow('mk')).toMatchObject({ reason: 'capacity', by: 'MK/sub' });
 }, 60_000);
 
 test('CLI place/rebalance dry runs preserve ledger; seat CLI denies foreign pull with COO request', async () => {
@@ -470,7 +476,7 @@ test('rebalance defers lower rubric score first and leaves the higher score in t
   expect(listChecklist('0.2.14').items.map((item) => item.id)).toEqual(['hi']);
   expect(listChecklist('0.2.15').items.map((item) => item.id)).toEqual(['lo']);
   expect(result.decisions[0]?.reason).toBe('0.2.14 착지 마감 2시간 전 미시작 칸 이월 · 루브릭 0');
-  expect(checklistHistory('lo').at(-1)?.reason).toBe(result.decisions[0]?.reason);
+  expect(lastMoveRow('lo')?.reason).toBe(result.decisions[0]?.reason);
 }, 60_000);
 
 test('rebalance sorts scored cells before unscored cells and preserves original order for ties', () => {
@@ -515,7 +521,7 @@ test('same priority places the accelerator cell first by displacing an unmarked 
   expect(decision.reason).toContain('가속 등급');
   expect(listChecklist('0.2.14').items.map((item) => item.id)).toEqual(['accel']);
   expect(listChecklist('0.2.14').items[0]?.accelerator).toBe(true);
-  expect(checklistHistory('ordinary').at(-1)).toMatchObject({ field: 'move', reason: expect.stringContaining('가속 등급 accel') });
+  expect(lastMoveRow('ordinary')).toMatchObject({ field: 'move', reason: expect.stringContaining('가속 등급 accel') });
 }, 60_000);
 
 test('an accelerator cell still takes the earliest version with room and displaces nobody', () => {
@@ -554,7 +560,7 @@ test('rebalance moves only unstarted yellow cells in two-hour pre-deadline windo
   expect(rebalance('0.2.14', { now: near, merged24h: 10, dryRun: true }).decisions.map((row) => row.id)).toEqual(['new']);
   expect(listChecklist('0.2.14').items).toHaveLength(2);
   rebalance('0.2.14', { now: near, merged24h: 10 });
-  expect(checklistHistory('new').at(-1)).toMatchObject({ field: 'move', reason: expect.stringContaining('2시간 전') });
+  expect(lastMoveRow('new')).toMatchObject({ field: 'move', reason: expect.stringContaining('2시간 전') });
   expect(listChecklist('0.2.14').items.map((item) => item.id)).toEqual(['started']);
   addItem('0.2.15', { id: 'late', title: 'late', owner: 'MK', deadlineVersion: '0.2.15' });
   const before = listChecklist('0.2.15').items.map((item) => item.id);
@@ -801,4 +807,16 @@ test('pull-forward CLI exposes a read-only production caller and requires readab
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
   }
+}, 60_000);
+
+test('CELL-DOOR-NO-KIND-MEANS-CODE: a kind-less new cell without a contract is refused before any displaced cell moves (terra r1)', () => {
+  setup();
+  addItem('0.2.15', { ...cell('flex') });
+  addItem('0.2.15', { ...cell('base') });
+  addItem('0.2.16', { ...cell('dependent'), owner: 'MK', predecessors: ['base'] });
+  // the same P1 that displaces «flex» above — but a code cell (no dispatchKind) with no goal-contract@1
+  expect(() => placeCellAt({ ...cell('urgent', 'P1'), deadlineVersion: '0.2.15' }, { ...deps(), merged24h: 3 })).toThrow('core-edge-proof');
+  expect(listChecklist('0.2.15').items.map((item) => item.id).sort()).toEqual(['base', 'flex']);
+  expect(listChecklist('0.2.16').items.map((item) => item.id)).toEqual(['dependent']);
+  expect(checklistHistory('flex').filter((row) => row.field === 'move')).toHaveLength(0);
 }, 60_000);

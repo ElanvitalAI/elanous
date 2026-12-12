@@ -82,7 +82,7 @@ export function createPopupTerm(deps: PopupTermDeps): PopupTerm {
       const inner = box ? { cols: Math.max(1, box.w - 2), rows: Math.max(1, box.h - 2) } : undefined;
       if (!layer || !pane || !inner) { if (attached) detach(); return; }
       // Only a pane of the reserved popup workspace is ever attached (a layer naming any other pane is refused).
-      const row = deps.popupRows().find((one) => one.pane === pane);
+      const row = deps.popupRows().find((one) => one.pane === pane && isPopupRow(one));
       if (!row) { if (attached) detach(); ended = undefined; return; }          // not listed yet (just made) — or not ours: never attached
       if (attachedPane !== pane) {
         detach();
@@ -131,7 +131,7 @@ export function createPopupTerm(deps: PopupTermDeps): PopupTerm {
     materialize(layer) {
       if ((layer.props as { pane?: string } | undefined)?.pane || materializing === layer.id) return;
       materializing = layer.id;
-      const live = deps.popupRows().find((row) => row.state !== 'exited');
+      const live = deps.popupRows().find((row) => isPopupRow(row) && row.state !== 'exited');
       void (live ? Promise.resolve(live.pane) : deps.create()).then(async (pane) => {
         if (!pane) { deps.note('Could not start the popup terminal'); return; }
         // Two viewers can start one at the same time: whoever names the layer first wins, the loser closes the pane it

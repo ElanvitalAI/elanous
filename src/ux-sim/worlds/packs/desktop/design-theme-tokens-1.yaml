@@ -1,0 +1,20 @@
+schema: 1
+world: desktop
+fixture:
+  test: apps/pwa/src/components/providers/ThemeProvider.test.tsx
+  cli: bin/elanous.mjs
+  origin: http://nexus.sim
+  owner: sim-owner
+  home: project-home
+  config: theme-config
+  sessions: sessions
+  project: Theme project
+  otherProject: Other project
+  missingProject: 00000000-0000-4000-8000-000000000000
+  event: theme.selection
+  theme: catppuccin-mocha
+  spec: theme-event.json
+  injectionState: injection-state
+scenarios:
+  - id: DESIGN-THEME-TOKENS-1
+    module: src/ux-sim/sim-world/desktop/design-theme-tokens-1.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CANVAS-AUTHOR-RUNTIME-LINT
+    module: src/ux-sim/sim-world/ops/canvas-author-runtime-lint.ts

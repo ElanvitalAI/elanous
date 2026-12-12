@@ -22,6 +22,10 @@ export const ORGAN_API = 'elanous/elan-organ@1';
 export type OrganLevel = 'shadow' | 'live' | 'off';
 export type OrganMemberKind = 'resident' | 'task' | 'hand';
 export type OrganIsolation = 'none' | 'worktree' | 'pod';
+/** Who the organ serves (DESIGN-DEBUG-ORGAN-SPLIT · 대표 12-12 ②): `product` = ships to users (market · 1-machine profile) · `hq` = the
+ *  HQ's own development/immune body, never shipped. Absent = not declared (no audience lint). */
+export type OrganAudience = 'product' | 'hq';
+const AUDIENCES: readonly OrganAudience[] = ['product', 'hq'];
 const ISOLATIONS: readonly OrganIsolation[] = ['none', 'worktree', 'pod'];
 
 export interface OrganMember {
@@ -56,6 +60,8 @@ export interface OrganSpec {
   readonly title: string;
   readonly goal: string;
   readonly level: OrganLevel;
+  /** product (ships to users) · hq (HQ-only body) — see OrganAudience · absent = undeclared. */
+  readonly audience?: OrganAudience;
   /** A contested hand goes to the lower number first. */
   readonly priority: number;
   readonly members: readonly OrganMember[];
@@ -157,6 +163,8 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
   if (id && !/^[a-z][a-z0-9-]*$/u.test(id)) errors.push('id: lower-case letters, digits, dashes');
   const level = doc.level as OrganLevel;
   if (!LEVELS.includes(level)) errors.push(`level: one of ${LEVELS.join(' · ')}`);
+  const audience = doc.audience as OrganAudience | undefined;
+  if (audience !== undefined && !AUDIENCES.includes(audience)) errors.push(`audience: one of ${AUDIENCES.join(' · ')}`);
   const members: OrganMember[] = [];
   if (!Array.isArray(doc.members) || !doc.members.length) errors.push('members: required list');
   for (const [i, raw] of (Array.isArray(doc.members) ? doc.members : []).entries()) {
@@ -230,7 +238,7 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
   const list = (v: unknown, at: string): string[] => { if (Array.isArray(v) && v.length && v.every(x => typeof x === 'string')) return v as string[]; errors.push(`${at}: non-empty list`); return []; };
   const supervisor = { ref: supRef, arg: { maxEdits: num(argRaw.max_edits, 'supervisor.arg.max_edits'), allowedKinds: list(argRaw.allowed_kinds, 'supervisor.arg.allowed_kinds'), authority: list(argRaw.authority, 'supervisor.arg.authority') } };
   const spec: OrganSpec = {
-    id, title: str(doc.title, 'title'), goal: str(doc.goal, 'goal'), level, priority: num(doc.priority, 'priority'), members,
+    id, title: str(doc.title, 'title'), goal: str(doc.goal, 'goal'), level, ...(audience ? { audience } : {}), priority: num(doc.priority, 'priority'), members,
     form: { source: str(form.source, 'form.source'), unitsAtLeast: num(form.units_at_least, 'form.units_at_least'), windowMin: num(form.window_min, 'form.window_min') },
     dissolve: { whenAllDone: bool(dis.when_all_done, 'dissolve.when_all_done'), onBudgetExhausted: bool(dis.on_budget_exhausted, 'dissolve.on_budget_exhausted'), idleMin: num(dis.idle_min, 'dissolve.idle_min') },
     budget: { elanRunsMax: num(bud.elan_runs_max, 'budget.elan_runs_max'), wallMin: num(bud.wall_min, 'budget.wall_min') },
@@ -330,5 +338,20 @@ export function loadOrgans(repo = REPO, catalog: VerbCatalog | null = shippedVer
     seen.add(o.id);
     return one(packOrgansDir(p.pkg), o.id, `plugin:${p.plugin}`, [packTemplatesDir(p.pkg)]);
   }));
-  return [...shipped, ...fromPacks];
+  return audienceRoleClashes([...shipped, ...fromPacks]);
+}
+
+/** DESIGN-DEBUG-ORGAN-SPLIT (대표 12-12 ② «사용자 기관에 본부 개발 도구를 싣지 않는다»): a task role an `audience: hq` organ declares
+ *  must not also be a task role of an `audience: product` organ — the product organ is refused (spec null · error names the HQ
+ *  organ), never silently merged. Organs without an audience are not compared. */
+export function audienceRoleClashes(organs: readonly LoadedOrgan[]): LoadedOrgan[] {
+  const hqRoles = new Map<string, string>();
+  for (const o of organs) if (o.spec?.audience === 'hq') for (const m of taskRolesOf(o.spec)) if (!hqRoles.has(m.role)) hqRoles.set(m.role, o.name);
+  return organs.map(o => {
+    if (o.spec?.audience !== 'product') return o;
+    const clash = taskRolesOf(o.spec).filter(m => hqRoles.has(m.role));
+    if (!clash.length) return o;
+    const errors = clash.map(m => `members: task role ${m.role} belongs to the HQ organ ${hqRoles.get(m.role)} (audience hq) — a product organ does not carry it`);
+    return { ...o, spec: null, errors: [...o.errors, ...errors], members: [], verbs: [] };
+  });
 }

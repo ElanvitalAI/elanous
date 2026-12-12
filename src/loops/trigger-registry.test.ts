@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { Database } from 'bun:sqlite';
-import { goalHolds, listFires, listTriggers, openTriggerRegistry, parseTriggerRegistryPolicy, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger,
+import { goalHolds, listFires, listTriggers, openTriggerRegistry, parseTriggerRegistryPolicy, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger, shippedTriggerFiles,
   tickTriggers, triggerDeclDefaults, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
 import { readMemoStreak } from './trigger-memo.js';
 import { exerciseMemoFires, type MemoBeforeTick } from '../ux-sim/sim-world/ops/loop-memo-skip-condition-fires.js';
@@ -37,6 +37,23 @@ describe('registration', () => {
     const updated = registerTrigger(db, decl({ cron: '20 * * * *' }), { update: true });
     expect(updated.updated).toBe(true);
     expect(updated.row.cron).toBe('20 * * * *');
+  });
+
+  test('install inventory finds nested triggers, dedicated shims, and broken registered files', () => {
+    const graphs = join(dir, 'graphs');
+    mkdirSync(join(graphs, 'triggers'), { recursive: true });
+    mkdirSync(join(graphs, 'release', 'rocket'), { recursive: true });
+    const broken = join(graphs, 'release', 'broken.yaml');
+    writeFileSync(join(graphs, 'triggers', 'shim.yaml'), 'loop: { from_agent: sim-owner }\n');
+    writeFileSync(join(graphs, 'triggers', 'recipes.yaml'), 'recipes: []\n');
+    writeFileSync(join(graphs, 'release', 'rocket', 'rocket.yml'), 'loop: { trigger: { cron: invalid } }\n');
+    writeFileSync(join(graphs, 'release', 'graph.yaml'), 'loop: { title: ordinary }\n');
+    writeFileSync(broken, 'unclosed: [\n');
+    expect(shippedTriggerFiles(dir, new Set([broken]))).toEqual([
+      'graphs/release/broken.yaml',
+      'graphs/release/rocket/rocket.yml',
+      'graphs/triggers/shim.yaml',
+    ]);
   });
 
   test('recording an existing trigger’s agent identity preserves its registration', () => {

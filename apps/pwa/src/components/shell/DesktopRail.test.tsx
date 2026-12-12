@@ -53,7 +53,7 @@ const row = (id: string) => host.querySelector<HTMLElement>(`[data-el="desktop.r
 
 test('the desktop rail is the ten emoji rows in order — Home · Chat · Terminal · Browser · Design · Rooms · Apps · Utilities · Automations · Settings', async () => {
   await mount('/home/');
-  expect(rows()).toEqual(['home', 'chats', 'terminal', 'browser', 'design-check', 'rooms', 'apps', 'utilities', 'automations', 'settings']);
+  expect(rows()).toEqual(['home', 'chats', 'terminal', 'browser', 'design', 'rooms', 'apps', 'utilities', 'automations', 'settings']);
   expect(rows().map((id) => row(id!).querySelector('[data-rail-emoji]')?.textContent)).toEqual(['🏠', '💬', '🖥️', '🌐', '🎨', '🏢', '🧩', '🗂️', '⏰', '🔧']);
   expect(rows().map((id) => row(id!).textContent?.replace(/[^A-Za-z]/g, '').replace(/B$/, ''))).toEqual(['Home', 'Chat', 'Terminal', 'Browser', 'Design', 'Rooms', 'Apps', 'Utilities', 'Automations', 'Settings']);
   // The old Overview/Work/Copilot rows are gone from the top level (kept inside Home).
@@ -118,7 +118,7 @@ test('a real click walk over the rendered rail: every enabled row navigates to i
     walk.push(`${id} → ${outcome}`);
   }
   expect(walk).toEqual([
-    'home → href:/home', 'chats → href:/chat?mode=chat', 'terminal → href:/term', 'browser → push:/chat', 'design-check → href:/design-check', 'rooms → nothing',
+    'home → href:/home', 'chats → href:/chat?mode=chat', 'terminal → href:/term', 'browser → push:/chat', 'design → href:/design', 'rooms → nothing',
     'apps → href:/apps', 'utilities → href:/utility?id=absorb', 'automations → href:/automations', 'settings → href:/settings',
   ]);
   // The Browser click left the one-shot request the cells page takes.
@@ -129,6 +129,6 @@ test('Labs and Hidden (web shell preferences) never add rows under the desktop r
   window.localStorage.setItem('elanous.nav.showLabs', '1');
   window.localStorage.setItem('elanous.nav.showHidden', '1');
   await mount('/home/');
-  expect(rows()).toEqual(['home', 'chats', 'terminal', 'browser', 'design-check', 'rooms', 'apps', 'utilities', 'automations', 'settings']);
+  expect(rows()).toEqual(['home', 'chats', 'terminal', 'browser', 'design', 'rooms', 'apps', 'utilities', 'automations', 'settings']);
   expect([...host.querySelectorAll('nav a')].every((a) => a.closest('[data-rail-row]'))).toBe(true);
 });

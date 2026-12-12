@@ -1,3 +1,4 @@
+import { elanWorkdirRefusalLine, loadElanWorkdirPolicy, validateElanWorkdirContract } from '../worker/workdir-contract.js';
 // els server — the one owner process of the journal (`els serve`). Clients (`els ls/new/read/send`) only send
 // requests over a Unix socket in the state dir; they never write the journal. Pane PTYs live in outside holder
 // processes (D1a) — this server owns the journal and adopts the holders back after a restart.
@@ -1002,9 +1003,19 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const childOf = toolDoor && request.uniqueSeat === undefined && callerPane ? core.paneExists(callerPane) : undefined;
       // A worker child opened from a seat's folder would read that folder as its own seat (boot card, seat loop, «from»
       // of its mail — mail to the parent then folds as self-mail). It works in its own folder under this els instead.
-      const cwd = childOf ? workerChildCwd(stateRoot, request.cwd) : request.cwd;
+      const workdir = request.workdir;
+      if (workdir !== undefined) {
+        if (!workdir?.body || workdir.stateRoot !== stateRoot || request.cwd !== (workdir.body.worktree ?? workdir.body.scratchDir)) {
+          return { exitCode: 2, message: 'els new: workdir contract refused: body, state root and cwd must match' };
+        }
+        const verdict = validateElanWorkdirContract(workdir, {
+          scope: workdir.body.worktree ? 'body' : 'plain', policy: loadElanWorkdirPolicy(),
+        });
+        if (!verdict.ok) return { exitCode: 2, message: elanWorkdirRefusalLine(verdict) };
+      }
+      const cwd = childOf && !workdir ? workerChildCwd(stateRoot, request.cwd) : request.cwd;
       if (request.showPopup === true && request.ws !== POPUP_WS) return { exitCode: 2, message: 'Invalid popup terminal workspace.' };
-      const made = core.newPane({ ws: request.ws, cwd, command: request.command, ...(request.title ? { title: request.title } : {}), ...(spawnParent ? { parent: spawnParent } : {}), ...(ownerSeat ? { ownerSeat } : {}), ...(request.uniqueSeat ? { seatIdentity: request.uniqueSeat } : {}), ...(childOf ? { parentPane: childOf } : {}) });
+      const made = core.newPane({ ws: request.ws, cwd, command: request.command, ...(workdir ? { contractEnv: workdir.env } : {}), ...(request.title ? { title: request.title } : {}), ...(spawnParent ? { parent: spawnParent } : {}), ...(ownerSeat ? { ownerSeat } : {}), ...(request.uniqueSeat ? { seatIdentity: request.uniqueSeat } : {}), ...(childOf ? { parentPane: childOf } : {}) });
       return request.showPopup === true ? showPopup(core, made) : made;
     }
     case 'read': {
@@ -2906,7 +2917,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     // JUD #39096/#39053: registerSpawn 발급 pane 토큰·부모 역할 기록을 홀더 스폰 위에 얹는다.
     // OP #104178 ① — the parent role comes in as a direct argument (JUD #39071), so the token is
     // minted before the PTY call: a spawn that throws must not leave the minted token behind.
-    spawn: (command, cwd, title, env, parent) => {
+    spawn: (command, cwd, title, env, parent, contractEnv) => {
       // Only the authenticated OP parent spawning its OP seat tab receives this tab's secret.
       // Load seat boot only for that spawn; CLI help must not pull in its classic dashboard dependency.
       const opTab = parent?.kind === 'op' &&
@@ -2928,13 +2939,13 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       if (adoptionPane !== undefined && adoptionSecret !== undefined) adoptionSecrets.set(adoptionPane, adoptionSecret);
       try {
         const pty = options.spawn !== undefined
-          ? options.spawn(command, cwd, title, spawnEnv)
+          ? options.spawn(command, cwd, title, { ...contractEnv, ...spawnEnv })
           : holderPty(stateRoot)(command, cwd, title, {
             ...spawnEnv,
             ...(adoptionSecret !== undefined && serverStartStamp !== undefined ? {
               ELANOUS_ELS_ADOPTION_SECRET: adoptionSecret,
               ELANOUS_ELS_SERVER_PID: String(process.pid),
-              ELANOUS_ELS_SERVER_START: serverStartStamp } : {}) });
+              ELANOUS_ELS_SERVER_START: serverStartStamp } : {}) }, contractEnv);
         paneRegistry.bindSpawn(spawnEnv[AUTH_PANE_TOKEN_ENV], () => pty.processBinding);
         return adoptionPane ? ptyBytes.wrapPty(adoptionPane, pty) : pty;
       } catch (error) {

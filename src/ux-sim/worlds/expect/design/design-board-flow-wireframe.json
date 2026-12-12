@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-BOARD-FLOW-WIREFRAME": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A synthetic 3-step ↔ 3-frame board saved through design-store reopens with steps and frames linked both ways, the second frame opens the canvas on that frame id, a frameless step gets the make-a-wireframe slot, a stepless frame is unassigned, and a failed save retried adds no duplicate."
+    }
+  }
+}

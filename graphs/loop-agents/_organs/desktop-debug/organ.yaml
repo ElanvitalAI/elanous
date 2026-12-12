@@ -1,0 +1,69 @@
+# Elan organ — Desktop debug (DESIGN-DEBUG-ORGAN-SPLIT · ELANOUS-DESIGN §12f · ELAN-HEMATO-IMMUNE). HQ only — never shipped to users.
+# 대표 12-12 ②: the design organ is split. The user's `elanous-design` keeps plan · draft · review; this HQ organ carries the desktop
+# debug Elans — probe (patrol · bundle) · repro (red SimKit scene) · repair (pick and fix → harness PR). It sits under the immune
+# system: its work is the open `desktop.layout.*` antigen cases (case domain immune-desktop · graphs/policies/immune.yaml) and the
+# guardian (immune patrol owner) convenes it. `audience: hq` — a product organ that declares one of these task roles is refused.
+# This file is the whole organ — the body is the shared kit src/kit/elan-organ (no per-organ TS). Every number is a $policies ref.
+apiVersion: elanous/elan-organ@1
+id: desktop-debug
+title: "Desktop debug organ (HQ) — probe · repro · repair Elans over open desktop.layout immune cases"
+goal: "Every open desktop.layout antigen case ends with a probe bundle, a red SimKit scene (the antibody), and a repair PR — or one needs-human card"
+level: live
+audience: hq
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: guardian, duty: "Immune patrol owner — convenes on open desktop.layout cases and judges dissolution" }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: "Supervises live debug runs and reaps stalled members" }
+  - { role: probe, kind: task, template: mission, isolation: none, max: $policies.one_per_lane, brain: brain-base, label: "Probe", duty: "Patrol the desktop screen modes against the layout contract and pack desktop-debug-bundle@1" }
+  - { role: repro, kind: task, template: mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Repro", duty: "Turn the bundle into a red SimKit scene in the desktop/design world (the antibody)" }
+  - { role: repair, kind: task, template: dev-mission, isolation: worktree, max: $policies.one_per_lane, brain: brain-base, label: "Repair", duty: "Pick and fix the layout fault until the red scene is green, as a harness PR" }
+  - { role: hand, kind: hand, per_slot: $policies.hands_per_slot, duty: "Task slot worker hand" }
+form:
+  source: "immune:desktop.layout."  # src/kit/elan-organ/sources.ts immuneCaseRows — open cases of the desktop.layout antigen family
+  units_at_least: $policies.units_min
+  window_min: $policies.window_min
+dissolve:
+  when_all_done: true
+  on_budget_exhausted: true
+  idle_min: $policies.idle_dissolve_min
+budget:
+  elan_runs_max: $policies.elan_runs_max
+  wall_min: $policies.wall_min
+members_fresh_min: $policies.members_fresh_min
+captain:
+  order: [convener, repair, probe, repro, doctor]
+verbs:
+  - { verb: collect }
+  - { verb: research }
+  - { verb: make, variant: make-code@1 }
+  - { verb: verify }
+  - { verb: remember }
+supervisor:
+  ref: run-doctor
+  arg:
+    max_edits: $policies.arg_max_edits
+    allowed_kinds: [agent]
+    authority: [repair, add-node]
+signals:
+  topics: [organ.formed, organ.captain, organ.split, organ.stage, organ.dissolved]
+  subscribers: [convener, doctor, probe, repro, repair]
+contract:
+  kpis:
+    - { name: organ_backlog, at_most: $policies.backlog_max }
+    - { name: organ_members_down, at_most: $policies.members_down_max }
+  organs:
+    organ_backlog: [split, resplit]
+    organ_members_down: [reap, rebind]
+policies:
+  priority: 2
+  one_per_lane: 1
+  hands_per_slot: 1
+  units_min: 1
+  window_min: 1440
+  idle_dissolve_min: 60
+  elan_runs_max: 6
+  wall_min: 180
+  members_fresh_min: 30
+  backlog_max: 0
+  members_down_max: 0
+  arg_max_edits: 2

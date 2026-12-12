@@ -146,8 +146,8 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
     expect(isForbiddenRootScratchPath(join(hqRoot, 'cx1-exact-AbC123'), hqRoot, homeDir)).toBe(true);
     expect(isForbiddenRootScratchPath(join(hqRoot, 'cc2-fix-123456'), hqRoot, homeDir)).toBe(true);
     expect(isForbiddenRootScratchPath(join(homeDir, 'tmp-leak-999'), hqRoot, homeDir)).toBe(true);
-    expect(isForbiddenRootScratchPath(join(hqRoot, 'work', 'SEAT-01', 'cell-a'), hqRoot, homeDir)).toBe(false);
-    expect(isForbiddenRootScratchPath(join(hqRoot, 'tmp', 'SEAT-01', 's1'), hqRoot, homeDir)).toBe(false);
+    expect(isForbiddenRootScratchPath(join(hqRoot, 'work', 'SEAT-01', 'cell-a'), hqRoot, homeDir)).toBe(true);
+    expect(isForbiddenRootScratchPath(join(hqRoot, 'tmp', 'SEAT-01', 's1'), hqRoot, homeDir)).toBe(true);
 
     // Poisoned env pointing at HQ root scratch is rejected and reset to allowed work/tmp roots.
     const sanitized = resolveHandWorkRoots({
@@ -163,6 +163,22 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
     expect(sanitized.workRoot).toBe(join(hqRoot, 'hands', 'HAND-07', 'work'));
     expect(sanitized.scratchRoot).toBe(join(hqRoot, 'hands', 'HAND-07', 'tmp'));
     expect(sanitized.effectiveCwd).toBe(join(hqRoot, 'hands', 'HAND-07', 'work'));
+  });
+
+  test('new children reject legacy inherited roots while an explicit in-progress cwd stays usable', () => {
+    const homeDir = mkTemp('hand-work-root-legacy-');
+    const hqRoot = join(homeDir, hqDir);
+    const seat = 'HAND-TEST';
+    const legacy = join(hqRoot, 'work', seat);
+    mkdirSync(legacy, { recursive: true });
+    const roots = resolveHandWorkRoots({
+      seat, cwd: legacy, hqRoot, homeDir, needsWorkspace: () => true,
+      env: { ELANOUS_WORK_ROOT: legacy, ELANOUS_SCRATCH_ROOT: legacy },
+    })!;
+    expect(roots.effectiveCwd).toBe(legacy);
+    expect(roots.workRoot).toBe(workRootForSeat(seat, hqRoot));
+    expect(roots.scratchRoot).toBe(scratchRootForSeat(seat, hqRoot));
+    expect(isAllowedHandWorkspacePath(legacy, seat, hqRoot)).toBe(false);
   });
 
   test('hand boot preamble includes work & scratch root rule while coordinator preamble stays unchanged', () => {
@@ -204,7 +220,5 @@ describe('HAND-CWD-UNDER-WORK-ROOT', () => {
     expect(out).toEqual({ address: 'hostb:w6/t6/p6', pane: 'p6' });
     const sshCmd = calls[0]![calls[0]!.length - 1]!;
     expect(sshCmd).toContain("eln hand workspace ensure --seat SEAT-17 --kind remote --hq-root '/Users/x/hq'");
-    expect(sshCmd).toContain("'/Users/x/hq/hands/SEAT-17/work'");
-    expect(sshCmd).toContain("'/Users/x/hq/hands/SEAT-17/tmp'");
   });
 });

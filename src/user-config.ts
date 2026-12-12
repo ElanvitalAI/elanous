@@ -109,6 +109,7 @@ import {
 } from './model-tier/types.js';
 import { lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
 import { BEDROCK_DEFAULT_MODEL } from './llm/bedrock.js';
+import { effectiveStateRoot, prodInstanceRoot } from './instance/resolve.js';
 import { type StreamingMode, isStreamingMode } from './session/streaming/stream-compositor.js';
 import type { DevRequestRoutingConfig } from './skills/dev-request-router.js';
 import type { UrlRoutingConfig } from './skills/url-router.js';
@@ -3659,6 +3660,12 @@ export function resolveAcpHopCapFromConfig(
  *  ⇒ 🩹 값을 «내는 자리»를 하나로 만들면 그 둘이 «구조적으로» 사라진다 — 넘길 잘못된 값이 없다.
  *  ⭐ 그리고 이 함수 하나만 런타임으로 검증하면 모든 소비처의 전달값이 같이 검증된다. */
 export function configuredWorktreeRoot(configPath?: string): string {
+  // Runtime worktrees are state. A copied config may point at a production checkout pool.
+  // An explicit config path is used to inspect that file's configured pool.
+  if (configPath === undefined) {
+    const stateRoot = effectiveStateRoot();
+    if (stateRoot !== prodInstanceRoot()) return join(stateRoot, 'worktrees');
+  }
   return getUserConfig(configPath).tools.selfImplement.worktreeRoot;
 }
 

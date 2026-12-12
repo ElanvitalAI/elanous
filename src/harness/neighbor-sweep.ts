@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
 
+import { debug } from '../debug/log.js';
 import { AST_GREP_MAX_BUFFER, AST_GREP_TIMEOUT_MS } from '../skills/tools/ast-grep.js';
 // SMART-ROUTER-TIER-FULL-WIRE(칸 43) — 등급 게이트 원천(실제 원천 스토어 → env → free fail-closed).
 import type { MembershipResolver } from '../plugins/smart-router/consumer.js';
@@ -211,24 +212,40 @@ export const runBounded: BoundedRunner = (command, args, opts) => {
   if (remaining <= 0) return Promise.resolve({ code: null, stdout: '', timedOut: true });
   return new Promise((resolveRun) => {
     let child: ReturnType<typeof spawn>;
+    const ownGroup = process.platform !== 'win32';
     try {
-      child = spawn(command, [...args], { cwd: opts.cwd, stdio: ['ignore', 'pipe', 'ignore'] });
+      child = spawn(command, [...args], { cwd: opts.cwd, detached: ownGroup, stdio: ['ignore', 'pipe', 'ignore'] });
     } catch (error) {
       resolveRun({ code: null, stdout: '', timedOut: false, error: error instanceof Error ? error.name : 'spawn-failed' });
       return;
     }
+    // The group remains addressable after its leader exits, even if a descendant
+    // keeps stdout open. Stop it on exit, before waiting on the close event.
+    let stopRequested = false;
+    const stop = (reason: 'exit' | 'deadline' | 'output-limit'): void => {
+      if (stopRequested) return;
+      stopRequested = true;
+      try {
+        if (ownGroup && child.pid) process.kill(-child.pid, 'SIGKILL');
+        else if (reason !== 'exit') child.kill('SIGKILL');
+      } catch (error) {
+        const errno = (error as NodeJS.ErrnoException).code;
+        if (errno !== 'ESRCH') debug.log('harness.neighbor-sweep', 'cleanup-failed', { pid: child.pid, reason, errno });
+      }
+    };
+    if (ownGroup) child.once('exit', () => stop('exit'));
     let collected = '';
     let pending = '';
     let bytes = 0;
     let settled = false;
-    const finish = (result: BoundedRunResult, kill: boolean): void => {
+    const finish = (result: BoundedRunResult, reason?: 'deadline' | 'output-limit'): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (kill) { try { child.kill('SIGKILL'); } catch { /* 이미 끝남 */ } }
+      if (reason) stop(reason);
       resolveRun(result);
     };
-    const timer = setTimeout(() => finish({ code: null, stdout: '', timedOut: true }, true), remaining);
+    const timer = setTimeout(() => finish({ code: null, stdout: '', timedOut: true }, 'deadline'), remaining);
     const emitLines = (chunk: string): void => {
       pending += chunk;
       let newline = pending.indexOf('\n');
@@ -243,13 +260,13 @@ export const runBounded: BoundedRunner = (command, args, opts) => {
     child.stdout!.on('data', (chunk: string) => {
       if (settled) return;
       bytes += Buffer.byteLength(chunk, 'utf8');
-      if (bytes > AST_GREP_MAX_BUFFER) { finish({ code: null, stdout: '', timedOut: false, error: 'output-over-buffer' }, true); return; }
+      if (bytes > AST_GREP_MAX_BUFFER) { finish({ code: null, stdout: '', timedOut: false, error: 'output-over-buffer' }, 'output-limit'); return; }
       if (opts.onLine) emitLines(chunk); else collected += chunk;
     });
-    child.on('error', (error) => finish({ code: null, stdout: '', timedOut: false, error: error.name === 'Error' ? (error as NodeJS.ErrnoException).code ?? 'Error' : error.name }, false));
+    child.on('error', (error) => finish({ code: null, stdout: '', timedOut: false, error: error.name === 'Error' ? (error as NodeJS.ErrnoException).code ?? 'Error' : error.name }));
     child.on('close', (code) => {
       if (opts.onLine && pending.trim()) opts.onLine(pending);
-      finish({ code, stdout: collected, timedOut: false }, false);
+      finish({ code, stdout: collected, timedOut: false });
     });
   });
 };

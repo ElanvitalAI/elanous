@@ -555,7 +555,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           try {
             const rio = liveReviewIo(env.stateRoot);
             // REVIEW-REFUSAL-NOT-REVIEWER: a refusal is the PR's state — the row carries `refused` and the failure streak skips it
-            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: routed?.reviewer ?? run.reviewer, reviewed: false, verdict: null, failed: !refused, ...(routed?.fallback ? { reason: `fallback: ${routed.fallback}` } : {}), failureReason: cause ? `${s.state}: ${cause}` : s.state, ...(refused ? { refused } : {}) }, ctx.now);
+            if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer: routed?.reviewer ?? run.reviewer, reviewed: false, verdict: null, failed: !refused, ...(routed?.fallback ? { reason: `fallback: ${routed.fallback}` } : {}), failureReason: cause ? `${s.state}: ${cause}` : s.state, ...(refused ? { refused } : {}),
+              // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: the run's identity — placement wrote the same run under the same id (slot token ⊕ reviewer)
+              ...(run.token ? { runId: `${run.token}#${routed?.reviewer ?? run.reviewer}` } : {}) }, ctx.now);
           } catch { /* fail-soft */ }
           const fullNext = (st.fullNext ?? []).filter(k => k !== target);
           st.fullNext = (refusalWantsFull(refused) && !run.full ? [...fullNext, target] : fullNext).slice(-200);

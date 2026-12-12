@@ -177,7 +177,8 @@ test('a failed placed review re-places the next eligible lane on the same head',
     expect(code).toBe(0);
     expect(attempts).toMatchObject([{ reviewer: 'claude-acp' }, { reviewer: 'terra', expectedHead: HEAD_NORMAL }]);
     expect(results).toMatchObject([{ reviewer: 'terra', reviewed: true, fallback: expect.stringContaining('Claude handshake failed') }]);
-    expect(failures).toEqual([[Number(pr), HEAD_NORMAL, 'claude-acp', expect.stringContaining('Claude handshake failed')]]);
+    // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: the row carries the run's id (this call ⊕ the reviewer)
+    expect(failures).toEqual([[Number(pr), HEAD_NORMAL, 'claude-acp', expect.stringContaining('Claude handshake failed'), 'review-retry#claude-acp']]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

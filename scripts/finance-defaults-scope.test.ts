@@ -48,3 +48,11 @@ test('Every targeted finance key has an evidence-backed scope decision', () => {
   expect(report).toContain('candidate *file list* was not supplied');
   expect(report).toContain('approximately ten **does not fit**');
 });
+
+test('OP retains all twelve settings and permits no retirement files', () => {
+  const report = readFileSync('scripts/finance-defaults-scope.md', 'utf8');
+  expect(report).toContain('Audit all 12 leaves');
+  expect(report).toContain('**Retire none**');
+  expect(report).toContain('permitted file list for retirement is empty');
+  expect(report).toContain('msg #369388');
+});

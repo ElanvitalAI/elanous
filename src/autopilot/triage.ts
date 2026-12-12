@@ -18,6 +18,8 @@
 // 설계(PLAN §A·categorize.ts 패턴): 결정론 휴리스틱 baseline(항상) + 주입 LLM refine
 // (선택·soft). ratchet-up only — 가벼움→무거움 방향만 조정(무한 확대 방지). 순수 모듈.
 
+import { bindsCell, cellRefs, prCellBinding } from '../land-graph/cell-link.js';
+import type { PrInfo } from '../land-graph/land-graph.js';
 import { detectDomain } from './domain/detect.js';
 import type { Domain } from './domain/types.js';
 import { budgetModel } from '../llm/model-defaults.js';
@@ -256,4 +258,26 @@ export async function defaultTriageClassify(prompt: string): Promise<string> {
     model: TRIAGE_JUDGE_MODEL(),
     reasoningEffort: 'low', // 경량 분류 — 무거운 추론 불필요(luna 속도 살림)
   });
+}
+
+/** A close requires landing evidence for every cell this PR claims. */
+export function exhaustedPrLanding(
+  pr: Pick<PrInfo, 'number' | 'title' | 'body' | 'headRef'>,
+  landed: readonly { pr: number; cells: readonly string[] }[],
+  knownCells: readonly string[],
+  verify: (cell: string, mergedPr: number) => boolean = () => true,
+): { cell: string; pr: number }[] {
+  const items = [...new Set([...knownCells, ...landed.flatMap(row => row.cells)])].map(id => ({ id }));
+  const binding = prCellBinding(pr, items);
+  const refs = cellRefs(pr, items);
+  if (refs.unknown.length) return [];
+  const cells = [...new Set([...binding.declared, ...binding.title, ...binding.branch])];
+  const evidence: { cell: string; pr: number }[] = [];
+  for (const cell of cells) {
+    if (!bindsCell(binding, cell).ok) return [];
+    const hit = landed.find(row => row.pr !== pr.number && row.cells.includes(cell) && verify(cell, row.pr));
+    if (!hit) return [];
+    evidence.push({ cell, pr: hit.pr });
+  }
+  return evidence;
 }

@@ -5,7 +5,7 @@
 // under its new name ⑤ wake: a remote eln seat is typed into (its TUI watches its own host's inbox) ⑥ the remote kit's
 // wrapper · command · registry target ⑦ the closer is `els pane close`. Expected values are literals (rule 11).
 import { expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,7 +88,7 @@ test('⑥ remote kit: wrapper routes the federation verbs to HQ · tab command �
   const timeoutSec = parseBurstActuatorPolicy(readFileSync(burstActuatorPolicyPath(), 'utf8')).lanes.hands.timeoutSec!;
   const w = remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats');
   expect(w.startsWith('#!/usr/bin/env bash\n')).toBe(true);
-  expect(w).toContain('  msg|work|release|checklist) ;;');
+  expect(w).toContain('  msg|work|release|checklist|fed|steward) ;;');
   expect(w).toContain('SEAT=HAND-17\n');
   expect(w).toContain('mkdir -p /Users/x/hq/seats/$SEAT && cd /Users/x/hq/seats/$SEAT && ELANOUS_TRACK=$SEAT');
   expect(w).toContain(`else printf '%s' hqhost; fi`);
@@ -138,7 +138,7 @@ test('⑥c HQ-FOLLOWS-LEASE: the wrapper follows the lease holder across an HQ m
     writeFileSync(join(seat, 'eln'), remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats')); chmodSync(join(seat, 'eln'), 0o755);
     const holder = (h: string | null) => writeFileSync(lease, h === 'down' ? '{"ok": false, "error": "arbiter unreachable"}'
       : h ? `{"ok": true, "record": {"holder": "${h}", "generation": 5}, "expired": false}` : '{"ok": true, "record": null, "expired": true}');
-    const call = (wait = '100') => spawnSync('/bin/sh', ['-c', `${join(seat, 'eln')} msg list --to HAND-17`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_WAIT_SECONDS: wait } });
+    const call = (wait = '100') => spawnSync('/bin/sh', ['-c', `${join(seat, 'eln')} msg list --to HAND-17`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_WAIT_SECONDS: wait, ELANOUS_HQ_HOLDER_TTL: '0' } });
     const hopLog = () => readFileSync(hops, 'utf8').trim().split('\n');
     // arbiter down and nothing seen yet → the HQ that made the hand
     holder('down'); expect(call().status).toBe(0); expect(hopLog()).toEqual(['hqhost']);
@@ -160,6 +160,36 @@ test('⑥c HQ-FOLLOWS-LEASE: the wrapper follows the lease holder across an HQ m
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('⑥d HQ-HOLDER-TTL-CACHE: a holder seen < TTL s ago skips the arbiter cold start · a failed hop re-asks the arbiter at once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'remote-hand-ttl-'));
+  try {
+    const bin = join(dir, 'bin'); const real = join(dir, '.local', 'share', 'elanous', 'bin'); const seat = join(dir, 'seats', 'HAND-17', '.hq-bin');
+    for (const d of [bin, real, seat]) mkdirSync(d, { recursive: true });
+    const lease = join(dir, 'lease.json'); const asks = join(dir, 'asks.log'); const hops = join(dir, 'hops.log'); const frozen = join(dir, 'frozen-hosts');
+    writeFileSync(join(real, 'eln'), `#!/bin/sh\n[ "$1 $2 $3" = "hq lease status" ] && { echo ask >> '${asks}'; cat '${lease}'; }\n`); chmodSync(join(real, 'eln'), 0o755);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nfor a in "$@"; do case "$a" in -o) skip=1;; *) if [ -n "$skip" ]; then skip=; elif [ -z "$h" ]; then h="$a"; fi;; esac; done\nif grep -qx "$h" '${frozen}' 2>/dev/null; then echo "$h freeze" >> '${hops}'; exit 75; fi\necho "$h" >> '${hops}'\n`);
+    chmodSync(join(bin, 'ssh'), 0o755);
+    writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, 'sleep'), 0o755);
+    writeFileSync(join(seat, 'eln'), remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats')); chmodSync(join(seat, 'eln'), 0o755);
+    const holder = (h: string) => writeFileSync(lease, `{"ok": true, "record": {"holder": "${h}", "generation": 5}, "expired": false}`);
+    const call = (ttl = '60') => spawnSync('/bin/sh', ['-c', `${join(seat, 'eln')} work hq-tool seat-mail-rest`], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_WAIT_SECONDS: '100', ELANOUS_HQ_HOLDER_TTL: ttl } });
+    const n = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : [];
+    // first call asks the arbiter once · the next four reuse the cached holder (0 more cold starts)
+    holder('gcp1');
+    for (let i = 0; i < 5; i++) expect(call().status).toBe(0);
+    expect(n(asks).length).toBe(1);
+    expect(n(hops)).toEqual(['gcp1', 'gcp1', 'gcp1', 'gcp1', 'gcp1']);
+    // HQ moved: the cached holder is frozen (75) → the very next try re-asks the arbiter and lands on the new HQ
+    writeFileSync(frozen, 'gcp1\n'); holder('mshq2');
+    expect(call().status).toBe(0);
+    expect(n(hops).slice(-2)).toEqual(['gcp1 freeze', 'mshq2']);
+    expect(n(asks).length).toBe(2);
+    // TTL 0 = old behaviour (ask every call)
+    expect(call('0').status).toBe(0);
+    expect(n(asks).length).toBe(3);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('②b a remote row holds its host place only while its pane lives and it is not quarantined', () => {
   const bindings = [row('HAND-01'), row('HAND-02'), { address: 'HAND-03', host: 'hostb', wake: 'els', target: 'els:w9/t9/p9' }];
   const live = [{ seat: 'HAND-01', address: 'w-hnd/t1/p1' }, { seat: 'HAND-02', address: 'w-hnd/t2/p2' }];
@@ -174,7 +204,7 @@ test('②b a remote row holds its host place only while its pane lives and it is
 
 test('⑦ the policy carries the placement · the closer is `els pane close`', () => {
   const p = parseBurstActuatorPolicy(readFileSync(burstActuatorPolicyPath(), 'utf8'));
-  expect(p.lanes.hands.placement).toEqual({ localMax: 16, remoteMax: 8 });
+  expect(p.lanes.hands.placement).toEqual({ localMax: 0, remoteMax: 8 }); // 대표 12-06 19:0x «손은 로컬 0»
   expect(() => parseBurstActuatorPolicy(readFileSync(burstActuatorPolicyPath(), 'utf8').replace('remote_max: 8', 'remote_max: -1'))).toThrow('burst-actuators policy: invalid lanes.hands.remote_max');
   const src = readFileSync(join(import.meta.dir, '../loops/op-pulse-live.ts'), 'utf8');
   expect(src).toContain("['pane', 'close', l.id]");

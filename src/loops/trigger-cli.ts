@@ -14,6 +14,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { availableParallelism, cpus, homedir, loadavg } from 'node:os';
 import { writeStdoutJson } from '../cli/stdout-json.js';
+import { readDefinitionYaml } from '../definitions/yaml.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendLoopLog } from './loop-log.js';
 import { beatSafe } from '../kit/heartbeat/index.js';
@@ -21,8 +22,8 @@ import { defaultConditionProbes, type ConditionProbes } from './trigger-conditio
 import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
 import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
-  memoCaps, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
-import { launchAlive, loadRunTimeoutPolicy, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
+  memoCaps, shippedTriggerFiles, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
+import { launchAlive, loadRunTimeoutPolicy, pinnedGraphPath, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { triggerTickSchedule } from './schedule-due.js';
 import { memoSkipCounts } from './trigger-ledger-read.js';
@@ -38,6 +39,7 @@ import { readIsolation, recordChild, rowIsolatePolicy } from './trigger-row-isol
 import type { RowIsolateDeps } from './trigger-registry.js';
 import type { CronPortBundle } from './cron-port.js';
 
+export const TRIGGER_DECLARATION_DRIFT_LOG = 'trigger-declaration-drift';
 /** Marker on the one crontab line that drives every registered trigger. */
 export const TRIGGER_TICK_LOOP_ID = 'graph-trigger-tick';
 export const TRIGGER_TICK_MARKER = `elanous-loop=${TRIGGER_TICK_LOOP_ID}`;
@@ -495,7 +497,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     // Do not use cronRepoRoot: it can substitute an unrelated checkout for the running package.
     return { root: currentTriggerRoot(resolve(deps.root ?? resolve(import.meta.dir, '../..'))), stateRoot: resolve(opts.stateRoot ?? deps.stateRoot ?? effectiveInstanceRoot()) };
   };
-  trigger.command('register [files...]').description('Register graph trigger declarations (default: every graphs/triggers/*.yaml ⊕ installed loop-agent plugins)')
+  trigger.command('register [files...]').description('Register graph trigger declarations (batch --update includes embedded graph declarations)')
     .option('--update', 'Replace a changed declaration').option('--state-root <dir>').option('--json')
     .action((files: string[], opts: { update?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
@@ -503,36 +505,50 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       try {
         // LOOP-AGENTS-AS-PLUGINS P3: with no files, installed plugins' loop-agent shims register too (a rail re-register keeps them)
         // (a shim the package itself ships under graphs/triggers/ is the package's — never registered twice)
-        const shipped = files.length ? [] : triggerGraphFiles(root);
-        const pluginShims = files.length ? [] : (require('../plugins/install/loop-agents.js') as typeof import('../plugins/install/loop-agents.js')).installedLoopAgentShims(stateRoot)
-          .filter(f => !shipped.some(s => basename(s) === basename(f)));
-        // KPI-OWNERS: a detector without an owner supervisor is refused — the rest still register (one bad file never blocks a rail)
-        const refused: Array<{ file: string; refused: string }> = [];
-        // RAIL-REGISTER-FIX (12-03): without --update, a changed declaration used to throw and abort the WHOLE batch — so no new
-        // trigger registered at all. Now it is skipped and named (stderr) and the new rows still register; --update replaces it.
+        const installPass = !files.length && !!opts.update;
         const known = new Map(listTriggers(db).map(row => [row.graphId, row]));
+        const knownByPath = new Map([...known.values()].map(row => [pinnedGraphPath(root, row.file), row]));
+        const shipped = files.length ? [] : installPass ? shippedTriggerFiles(root, new Set(knownByPath.keys())) : triggerGraphFiles(root);
+        const pluginShims = files.length ? [] : (require('../plugins/install/loop-agents.js') as typeof import('../plugins/install/loop-agents.js')).installedLoopAgentShims(stateRoot)
+          .filter(f => !shipped.some(s => dirname(s) === join('graphs', 'triggers') && basename(s) === basename(f)));
+        const refused: Array<{ file: string; graphId: string; declaredSha: string | null; registrySha: string | null; refused: string }> = [];
         const stale: Array<{ file: string; graphId: string; skipped: string }> = [];
         const results = (files.length ? files : [...shipped, ...pluginShims]).flatMap(file => {
-          let decl: ReturnType<typeof readTriggerDecl>;
+          const path = resolve(root, file);
+          let graphId: string | undefined;
+          let declaredSha: string | null = null;
           try {
-            decl = readTriggerDecl(file, root);
+            const source = readDefinitionYaml(path);
+            ({ graphId, declaredSha } = triggerSourceIdentity(source));
+            const decl = readTriggerDecl(file, root, source);
+            graphId = decl.graphId;
+            declaredSha = triggerDeclSha(decl);
+            const registered = known.get(graphId);
+            const unchanged = registered?.declSha === declaredSha;
+            const why = detectorOwnerRefusal(decl, ownerAgentsDir(root, file)) ?? opsHeaderRefusal(path, file);
+            if (why) throw new Error(why);
+            if (!opts.update && registered && !unchanged) {
+              stale.push({ file, graphId, skipped: 'registered declaration differs — re-register with --update' });
+              return [];
+            }
+            const { created, updated, row, retired } = installPass && unchanged && registered
+              ? { created: false, updated: false, row: registered, retired: [] }
+              : registerTrigger(db, decl, { update: !!opts.update, packageRoot: root });
+            known.set(graphId, row);
+            return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
           } catch (error) {
-            refused.push({ file, refused: error instanceof Error ? error.message : String(error) });
+            const prior = (graphId ? known.get(graphId) : undefined) ?? knownByPath.get(path);
+            refused.push({ file, graphId: graphId ?? prior?.graphId ?? basename(file, '.yaml'), declaredSha,
+              registrySha: prior?.declSha ?? null, refused: error instanceof Error ? error.message : String(error) });
             return [];
           }
-          const why = detectorOwnerRefusal(decl, ownerAgentsDir(root, file)) ?? opsHeaderRefusal(resolve(root, file), file);
-          if (why) { refused.push({ file, refused: why }); return []; }
-          const registered = known.get(decl.graphId);
-          const unchanged = registered?.declSha === triggerDeclSha(decl);
-          if (!opts.update && registered && !unchanged) {
-            stale.push({ file, graphId: decl.graphId, skipped: 'registered declaration differs — re-register with --update' }); return [];
-          }
-          const { created, updated, row, retired } = !files.length && opts.update && unchanged && registered
-            ? { created: false, updated: false, row: registered, retired: [] }
-            : registerTrigger(db, decl, { update: !!opts.update, packageRoot: root });
-          return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
         });
-        const issues = !files.length && opts.update ? (await import('./trigger-install-check.js')).verifyTriggerInstall(root, listTriggers(db)) : [];
+        if (installPass && refused.length) {
+          const at = (deps.now?.() ?? new Date()).toISOString();
+          appendLoopLog(TRIGGER_DECLARATION_DRIFT_LOG, refused.map(({ refused: why, ...drift }) =>
+            JSON.stringify({ at, ...drift, why }) + '\n').join(''), stateRoot);
+        }
+        const issues = installPass ? (await import('./trigger-install-check.js')).verifyTriggerInstall(root, listTriggers(db)) : [];
         if (issues.length) debug.log('loops.trigger-registry', 'install-path-drift', { issues }, { level: 'warn' });
         await output([...results, ...stale, ...refused, ...issues], !!opts.json);
         for (const issue of issues) console.error(`${issue.kind} ${issue.id}: ${issue.reason} (${issue.path})`);
@@ -553,8 +569,8 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const byGraph = memoSkipCounts(db, since);
         const rows = listTriggers(db).map(row => ({ ...row, memo: memoCaps(row, now).caps, skippedPerHour: byGraph.get(row.graphId) ?? 0 }));
         if (opts.json) { await output(rows, true); return; }
-        console.log('graph\tstage\ttrigger\towner\tshadow ok\tlast window\tlast status\tlegacy\tmemo policy max skip (ms)\tmemo effective max skip (ms)\tskipped/h');
-        for (const r of rows) console.log([r.graphId, r.stage, r.cron ?? `condition (cooldown ${r.condition?.cooldownMin}m)`, r.owner, `${r.shadowSuccesses}/${r.cutoverAfter}`, r.lastWindow ?? '—', r.lastStatus ?? '—', r.legacy ? `${r.legacy.kind}:${'id' in r.legacy ? r.legacy.id : r.legacy.path}` : '—', r.memo.policyMaxSkipMs ?? '—', r.memo.effectiveMaxSkipMs, r.skippedPerHour].join('\t'));
+        console.log('graph\tstage\ttrigger\towner\tshadow ok\tlast window\tlast status\tlegacy\tlane\tmemo policy max skip (ms)\tmemo effective max skip (ms)\tskipped/h');
+        for (const r of rows) console.log([r.graphId, r.stage, r.cron ?? `condition (cooldown ${r.condition?.cooldownMin}m)`, r.owner, `${r.shadowSuccesses}/${r.cutoverAfter}`, r.lastWindow ?? '—', r.lastStatus ?? '—', r.legacy ? `${r.legacy.kind}:${'id' in r.legacy ? r.legacy.id : r.legacy.path}` : '—', r.lane ?? 'think', r.memo.policyMaxSkipMs ?? '—', r.memo.effectiveMaxSkipMs, r.skippedPerHour].join('\t'));
       } finally { db.close(); }
     }));
   trigger.command('fires [id]').option('--limit <n>', 'Rows', '20').option('--state-root <dir>').option('--json')

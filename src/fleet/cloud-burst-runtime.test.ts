@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import { ResourceLedger } from '../control-plane/ledger.js';
 import { HostPoolLease } from '../pod-lease/host-lease.js';
 import { PodPoolScheduler } from '../task-orchestrator/surfaces/pod-pool.js';
@@ -27,7 +28,7 @@ test('cloud burst config requires explicit complete argv command settings', () =
 test('cloud burst config fails closed for unsafe command paths, hosts, and incomplete cost bounds', () => {
   const valid = burstConfigFixture();
   expect(cloudBurstRuntimeConfig(configWith({ fleet: { cloudBurst: { ...valid, joinCommand: 'cloud-join.sh' } } }))).toBeUndefined();
-  expect(cloudBurstRuntimeConfig(configWith({ fleet: { cloudBurst: { ...valid, host: 'aws1' } } }))).toBeUndefined();
+  expect(cloudBurstRuntimeConfig(configWith({ fleet: { cloudBurst: { ...valid, host: 'all' } } }))).toBeUndefined();
   expect(cloudBurstRuntimeConfig(configWith({ fleet: { cloudBurst: { ...valid, hourlyCostKrw: 0 } } }))).toBeUndefined();
   for (const key of ['joinCommand', 'host', 'context', 'capacity', 'threshold', 'hourlyCostKrw', 'ttlHours', 'imageDigest', 'owner', 'purpose']) {
     const incomplete = { ...valid } as unknown as Record<string, unknown>;
@@ -67,7 +68,14 @@ test('cloud burst install passes the planned image digest to join and keeps admi
       { context: config.context, sshHost: config.host, capacity: 0, k3dCluster: 'elanous-pool', federationRole: 'cloud' }, // Source: 내부 문서 `pod-federation-mapreduce` §2 — cloud candidate starts withdrawn.
     ], { hostLease: new HostPoolLease('cloud-burst-join-argv', { dir: root }),
       occupancy: () => ({ full: { occupied: 1 }, [config.context]: { occupied: 0 } }) });
+    const ledgerPath = join(root, 'world.jsonl');
+    recordWorldEvents([{
+      event: 'world-actor', at: '2026-11-10T00:00:00.000Z', by: 'sim-guardian',
+      actor: { id: `vm:${config.host}`, kind: 'vm', mode: 'owner', registered: true, host: config.host,
+        meta: { roles: ['burst'], health: 'healthy', paid: true, paidApproved: true } },
+    }], ledgerPath);
     dispose = installCloudBurstAuto({
+      worldFacts: { ledgerPath, policyFile: join(root, 'facts.json') },
       pool, config, ledger: new ResourceLedger(root),
       cloudVm: {
         async start() {}, async stop() {},

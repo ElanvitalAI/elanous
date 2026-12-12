@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/DSP-PUSH-ASSIGN-VS-WORK-PULL": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The hand pulls its fresh DSP assignment before ordinary pool work. Expired hints and hints for other hands preserve pool order."
+    }
+  }
+}

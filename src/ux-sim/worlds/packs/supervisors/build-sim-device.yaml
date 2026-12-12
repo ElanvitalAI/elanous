@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BUILD-SIM-DEVICE, module: src/ux-sim/sim-world/supervisors/build-sim-device.ts }

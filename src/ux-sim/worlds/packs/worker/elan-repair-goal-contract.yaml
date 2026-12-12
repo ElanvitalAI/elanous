@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: ELAN-REPAIR-GOAL-CONTRACT-MISSING
+    module: src/ux-sim/sim-world/worker/elan-repair-goal-contract.ts

@@ -40,9 +40,9 @@ function fakeStore(): { store: MsgStore; rows: Row[]; replies: Reply[]; receipts
     db: { query: (sql: string): { all: (...params: unknown[]) => Array<{ id: number }> } => ({
       all: (...params: unknown[]): Array<{ id: number }> => {
         if (sql.includes('ORDER BY m.id ASC')) return []; // ackInboundReplies: no inbound tab replies in the sim
-        const address = String(params[0]); // pendingOwnMail: (address, address, cutoffIso, address, address, address, max)
+        const address = String(params[0]); // pendingOwnMail: recipient is the first parameter
         const cutoff = String(params[2]);
-        const max = Number(params[6]); // the SQL LIMIT ? — bound to max (the door always passes a finite positive window)
+        const max = Number(params.at(-1)); // the final SQL parameter is the LIMIT, after any policy parameters
         return pendingOf(address, cutoff, max).map(r => ({ id: r.id }));
       },
     }) },

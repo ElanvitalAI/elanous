@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-POLICY-CHANGE-GATE": {
+      "expect": "green",
+      "reason": "BRD changes select its shipped scenes, one failed expectation makes the gate RED, and an unmapped policy warns with a suggested scene cell.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

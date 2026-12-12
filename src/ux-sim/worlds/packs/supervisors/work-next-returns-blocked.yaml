@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WORK-NEXT-RETURNS-BLOCKED, module: src/ux-sim/sim-world/supervisors/work-next-returns-blocked.ts }

@@ -241,6 +241,8 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
   const { startElan } = await import('./elan-life.js');
   const { createWorkerFleet } = await import('../../worker/fleet.js');
   const { createChildHarnessFleetDriver } = await import('../../worker/fleet-child-harness.js');
+  const { createHandFleetDriver, elsSocketRequester } = await import('../../worker/fleet-hand.js');
+  const { createTaFleetDriver } = await import('../../worker/fleet-ta.js');
   const { WorkerRegistryStore } = await import('../../nexus/worker-registry/store.js');
   const { nexusRootDir } = await import('../../nexus/paths.js');
   const { createSqliteGraphMemoryPort } = await import('../../graph-runner/memory-scopes.js');
@@ -308,7 +310,7 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
           async collect() { return {}; },
           async stop(ref) { return `stopped ${ref}`; },
         }))
-      : [createChildHarnessFleetDriver()];
+      : [createChildHarnessFleetDriver(), createHandFleetDriver(elsSocketRequester()), createTaFleetDriver()];
     const base = createWorkerFleet({ store, drivers: simDrivers, ...(door ? { door } : {}) });
     // the organ's brain choice rides every organ this Elan grows: params.model (the registry row · the door's lease row) ⊕ the run
     // contract's ELANOUS_LLM_MODEL (the body's `eln agent` model — child-harness argv has no --model; 12-04 gcp4: the `eln-model`
@@ -322,7 +324,18 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
         const { conductorOverflowFleet } = require('../../kit/fleet-conductor/external-goal.js') as typeof import('../../kit/fleet-conductor/external-goal.js');
         const { loadFleetConductorPolicy } = require('../../kit/fleet-conductor/graph-nodes.js') as typeof import('../../kit/fleet-conductor/graph-nodes.js');
         const fc = loadFleetConductorPolicy();
-        return conductorOverflowFleet({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor'), staleMin: fc.lock.staleMin, policy: base.policy, world: 'ops', version: 'elan' });
+        // ELAN-REPAIR-GOAL-CONTRACT-MISSING: a land repair unit rides as its PR's one repair goal — the conductor's repair kind ⊕ the
+        // repair cell's contract and done-when (policy values: fleet-conductor.yaml board.kinds · repair-cell.yaml contract_claims)
+        const { loadRepairCellPolicy, repairCellContract, repairClaimOf } = require('../../land-graph/repair-cell.js') as typeof import('../../land-graph/repair-cell.js');
+        const rk = fc.board.kinds.find(k => k.repairsPr);
+        // an unreadable repair-cell policy = no repair option (the unit stays an Elan goal with its own planned-scene contract) —
+        // never a repair goal that silently lost its class's claim
+        const rp = (() => { try { return loadRepairCellPolicy(); } catch { return null; } })();
+        const claim = (pr: number, cls: string): string | null => (rp ? repairClaimOf(rp, pr, cls) : null);
+        const repair = rk && rp ? { prefix: rk.prefix, kind: rk.kind,
+          contract: (id: string, pr: number, cls: string) => repairCellContract(id, pr, cls, claim(pr, cls)),
+          done: (pr: number, cls: string) => claim(pr, cls) ?? `#${pr} passes the light pregate at a new head, is no longer refused for ${cls} and leaves draft` } : undefined;
+        return conductorOverflowFleet({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor'), staleMin: fc.lock.staleMin, policy: base.policy, world: 'ops', version: 'elan', ...(repair ? { repair } : {}) });
       } catch { return undefined; }
     })();
     const { configuredElanRemote } = await import('./remote-client.js');
@@ -558,7 +571,25 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     const { pregateGreenDir, findPregateReceipt } = await import('../../commitment/pregate-receipt-dir.js');
     const { runGhCliWithResultAsync } = await import('../../git-fs/gh-cli.js');
     const green = pregateGreenDir();
+    const { loadRepairCellPolicy } = await import('../../land-graph/repair-cell.js');
+    const { readBoardPointer } = await import('../../ops-dashboard/current-version.js');
+    const { listChecklist } = await import('../../release-loop/checklist.js');
+    const { readLedger } = await import('../../kit/fleet-conductor/graph-nodes.js');
+    const { existingLandRepair } = await import('../../kit/fleet-conductor/external-goal.js');
+    let repairPolicy: ReturnType<typeof loadRepairCellPolicy>;
+    let boardIds: Set<string>;
+    try {
+      repairPolicy = loadRepairCellPolicy();
+      const version = readBoardPointer();
+      boardIds = new Set(version ? listChecklist(version).items.map(item => item.id) : []);
+    } catch (e) {
+      return fail(1, `repair ownership unreadable: ${String(e)}`);
+    }
+    const prefix = repairPolicy.cell.idPrefix;
+    const goals = readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).goals;
     const f = await formLandRepairUnits(organ.spec, new Date(), {
+      needsNewHead: (cls) => repairPolicy.reviewClasses?.includes(cls) ?? false,
+      existingRepair: (pr, head) => existingLandRepair(boardIds, goals, prefix, pr, head),
       rows: () => landLedgerRefusedRows(stateRoot),
       laneTouched: (since) => repairLaneTouched(stateRoot, since),
       tried: () => readTried(stateRoot, id),

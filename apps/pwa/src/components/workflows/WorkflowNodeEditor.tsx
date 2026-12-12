@@ -454,6 +454,7 @@ export function WorkflowNodeEditor({
         </Field>
         <NodeBodyBrainFold
           node={node as Record<string, unknown>}
+          {...(typeof node['kind'] === 'string' ? { kind: node['kind'] as string } : {})}
           context={bodyBrain}
           onPick={(choice) => onChange({
             ...definition,

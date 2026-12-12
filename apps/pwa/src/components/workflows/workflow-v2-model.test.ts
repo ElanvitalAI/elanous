@@ -13,8 +13,7 @@ import {
   parseV2Layout,
   saveV2Canvas,
   v2GraphLayout,
-  workflowGraphForm,
-} from './workflow-v2-model';
+  workflowGraphForm, v2Variant } from './workflow-v2-model';
 import { WorkflowGraph, workflowEntryRail, workflowFlowEdges } from './WorkflowGraph';
 
 const WorkflowWithEntryRail = parse(`apiVersion: elanous.dev/graph/v2
@@ -219,5 +218,34 @@ describe('CANVAS-WF-TO-V2 · E1 — a v1 graph opens read-only with a «convert�
     expect(v2Markup).toContain('*/15 * * * *');
     expect(v2Markup).not.toContain(V1_CONVERT_HINT);
     expect(v2Markup).not.toContain('+ bash'); // structure edits stay in YAML; the canvas moves nodes only
+  });
+});
+
+describe('v2 card polish (label · type badge colour)', () => {
+  test('cards carry the node label (id when absent) and the real type as badge; colour follows the type family', () => {
+    const text = `apiVersion: elanous.dev/graph/v2
+graph: { id: polish, version: 1.0.0, layer: flow, purpose: polish }
+entry: read
+nodes:
+  - { id: read, type: extract, label: 링크 읽기 }
+  - { id: think, type: prompt }
+  - { id: ask, type: hitl, label: 승인 }
+  - { id: run, type: code }
+  - { id: odd, type: something-new }
+edges:
+  - { from: read, to: think }
+  - { from: think, to: ask }
+  - { from: ask, to: run }
+  - { from: run, to: odd }
+  - { from: odd, to: done }
+terminal: [done, failed]
+`;
+    const layout = v2GraphLayout(openWorkflowGraph(text)!);
+    const byId = Object.fromEntries(layout.nodes.map((n) => [n.id, n]));
+    expect([byId.read!.label, byId.think!.label, byId.ask!.label]).toEqual(['링크 읽기', 'think', '승인']);
+    expect(Object.values(byId).map((n) => [n.badge, n.variant])).toEqual([
+      ['extract', 'extract'], ['prompt', 'prompt'], ['hitl', 'approval'], ['code', 'bash'], ['something-new', 'unknown'],
+    ]);
+    expect(v2Variant('gate')).toBe('if');
   });
 });

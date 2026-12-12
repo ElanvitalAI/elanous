@@ -1,10 +1,13 @@
 'use client';
 
 // CANVAS-NODE-BODY-BRAIN — the «몸·두뇌» fold shared by the workflow node editor and the v2 canvas node panel.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import {
   NODE_EFFORTS,
+  mergeBodyBrainChoices,
   resolveNodeBodyBrain,
+  type BrainChoicesFeed,
   setNodeBodyBrain,
   type BodyBrainChoice,
   type BodyBrainPolicy,
@@ -25,19 +28,37 @@ export interface NodeBodyBrainContext {
 
 /** CANVAS-NODE-BODY-BRAIN (WORKFLOW-CANVAS §6) — body · brain · effort with «노드 / 엘란에서 받음 / 정책 기본», the Auto
  *  brain's routed pick and its one «why» line. A pick lands in the node's `with:` at once (Auto = key removed). */
-export function NodeBodyBrainFold({ node, context, onPick }: {
+export function NodeBodyBrainFold({ node, kind, context, onPick }: {
   node: Record<string, unknown>;
+  /** The node's kind — asked as the brain-door role for Auto (a kind that is not a door role gets «정책 기본»). */
+  kind?: string;
   context?: NodeBodyBrainContext;
   onPick: (choice: BodyBrainChoice) => void;
 }) {
-  const view = resolveNodeBodyBrain({ node, elan: context?.elan, policy: context?.policy, routed: context?.routed });
+  // The daemon feed (GET /v1/brain/choices): host-registry roles · catalog routes · the brain door's Auto pick and why.
+  const client = useOptionalNexusClient();
+  // The answer is kept with the kind it was asked for: another node (another kind) or a failed ask never shows an older pick.
+  const [answered, setAnswered] = useState<{ kind: string | undefined; feed: BrainChoicesFeed | null } | null>(null);
+  useEffect(() => {
+    if (!client?.getBrainChoices) return;
+    let live = true;
+    // every switch drops the earlier answer — even one asked for the same kind — until this ask settles
+    setAnswered(null);
+    client.getBrainChoices(kind)
+      .then((answer) => { if (live) setAnswered({ kind, feed: answer as BrainChoicesFeed }); })
+      .catch(() => { if (live) setAnswered({ kind, feed: null }); });
+    return () => { live = false; };
+  }, [client, kind]);
+  const feed = answered && answered.kind === kind ? answered.feed : null;
+  const offered = mergeBodyBrainChoices(context, feed);
+  const view = resolveNodeBodyBrain({ node, elan: context?.elan, policy: context?.policy, routed: offered.routed, routerAbsentWhy: offered.routerAbsentWhy });
   const [pickError, setPickError] = useState<string | null>(null);
   const pick = (choice: BodyBrainChoice) => {
     try { setNodeBodyBrain(node, choice); setPickError(null); onPick(choice); } catch (error) { setPickError(error instanceof Error ? error.message : String(error)); }
   };
   const ownWith = (node.with && typeof node.with === 'object' ? node.with : {}) as { body?: { role?: string }; brain?: { model?: string; effort?: string } };
-  const roles = [...new Set([...(context?.roles ?? []), ...(ownWith.body?.role ? [ownWith.body.role] : [])])];
-  const models = [...new Set([...(context?.models ?? []), ...(ownWith.brain?.model ? [ownWith.brain.model] : [])])];
+  const roles = [...new Set([...offered.roles, ...(ownWith.body?.role ? [ownWith.body.role] : [])])];
+  const models = [...new Set([...offered.models, ...(ownWith.brain?.model ? [ownWith.brain.model] : [])])];
   const row = (name: string, label: string, inherited: string, control: React.ReactNode, testId: string) => (
     <div className="flex flex-wrap items-center gap-2 text-[11px]" data-testid={testId}>
       <span className="w-10 text-text-tertiary">{name}</span>

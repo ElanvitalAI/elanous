@@ -6,6 +6,7 @@ import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { WorkerOwnEvent } from './contract.js';
 import { createWorkerFleet, loadWorkerFleetPolicy, parseWorkerFleetPolicy, pickByCost, type FleetDriver } from './fleet.js';
 import { screenTail } from './fleet-hand.js';
+import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
 
 const dirs: string[] = [];
 const stores: WorkerRegistryStore[] = [];
@@ -20,6 +21,36 @@ function freshStore(): WorkerRegistryStore {
   stores.push(store);
   return store;
 }
+
+test('wallclock cap reserves cleanup time and emits capsule progress', async () => {
+  const policy = { ...loadFleetBatchPolicy(), goalTimeoutMin: 1, wallclockFinalizeReserveMs: 1_000 };
+  const stops: { at: number; reason: string }[] = [];
+  const progress: string[] = [];
+  let clock = 0;
+  let stopped = false;
+  const result = await runFleetBatch({
+    goals: [{ id: 'cap', goal: 'work' }], kind: 'child-harness',
+    host: { hostname: 'local', cpus: 8, load1: 0, totalRamMb: 32768, freeRamMb: 32768 },
+    policy, now: () => clock, sleep: async () => { clock += 59_000; },
+    onProgress: (line) => progress.push(line),
+    fleet: {
+      spawn: async () => ({ ok: true, workerId: 'capsule:cap', driver: 'child-harness', selection: null }),
+      collect: async (workerId) => ({
+        workerId, final: stopped, state: stopped ? 'failed' : 'working',
+        result: stopped ? { ok: false, summary: 'stopped' } : null, tail: null, cleanup: null,
+      }),
+      stop: async (_id, reason) => {
+        stops.push({ at: clock, reason });
+        stopped = true;
+        return { ok: true, detail: 'stopped' };
+      },
+    },
+  });
+  expect(stops).toEqual([{ at: 59_000, reason: 'goal timeout: wallclock-cap: 1 min' }]);
+  expect(progress.some((line) => line.includes('cap') && line.includes('started'))).toBe(true);
+  expect(progress.some((line) => line.includes('cap') && line.includes('timeout'))).toBe(true);
+  expect(result.envelopes[0]?.state).toBe('timeout');
+});
 
 test('the repo policy declares hand and TA with these operations, bindings and refusals', () => {
   const p = loadWorkerFleetPolicy();

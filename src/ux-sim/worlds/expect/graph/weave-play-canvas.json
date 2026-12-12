@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PLAY-CANVAS": {
+      "expect": "green",
+      "reason": "Canvas Play: done badges, partial Play request, paused live edit with one intervention, set switch exit, 12 edge rows at 11/12.",
+      "greenSince": "WEAVE-PLAY-CANVAS"
+    }
+  }
+}

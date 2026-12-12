@@ -14,7 +14,8 @@ version: 1
 cells:
   # What a cell can be. Every kind gets the same header · close · maximise · move · resize.
   # app = an app run from the Apps screen (one app, one cell · DESKTOP-APPS-FIND-RUN).
-  kinds: [chat, terminal, browser, files, app]
+  # canvas = the Weave canvas cell: Elan cards from agent.yaml through the one canvas view adapter (CANVAS-VIEW-ADAPTER).
+  kinds: [chat, terminal, browser, files, app, canvas]
   # The layout of a project that never had one: one chat cell (the picker offers the rest).
   default_cells: [chat]
   # At most this many cells per project (the picker greys out «New cell» at the limit).
@@ -61,7 +62,7 @@ grid:
   max_rows: 2
 # Who keeps a mini preview (and a grid slot) first when there is no room for every cell: the focus cell is always kept,
 # then these, in order. Folded cells stay in the strip as one line; a folded chat keeps a one-line input.
-collapse_priority: [attention, terminal, chat, app, browser, files]
+collapse_priority: [attention, terminal, chat, app, canvas, browser, files]
 
 modes:
   default: chat
@@ -93,3 +94,12 @@ ui_scale:
   narrow_window_px: 1024
   narrow_max: 1.15
   storage_key: elanous.desktop.uiScale.v1
+
+# ELANOUS-DESIGN §12f — these regions must be hidden while the browser fills the desktop.
+immune_patrol:
+  desktop_surface_selector: '[data-desktop-space]'
+  browser_full_selector: '[data-desktop-full="browser"]'
+  hidden_regions:
+    side.left: '[data-desktop-list]'
+    side.right: '[data-chat-placement]'
+    knowledge: '[data-el="knowledge-panel"]'

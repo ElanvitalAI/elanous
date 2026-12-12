@@ -1,8 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { gridSshBroker } from '../grid/ssh-broker.js';
 import { debug } from '../debug/log.js';
 import type { ResourceView } from '../control-plane/ledger.js';
 import type { MachineLedger, MachineFleetIntent } from '../machines/machine-ledger.js';
+import { writeHost, type HostWritePlan } from '../resource-ledger/host-registry.js';
 
 /**
  * 호스트 닥터 — 첫 조각(FLEET-DOCTOR-1 · 읽기 전용).

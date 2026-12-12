@@ -23,11 +23,12 @@ import { readGreenSmartMergeParent } from '../smart-merge/body.js';
 import { elanousCliArgv } from '../../instance/cli-bin.js';
 import { parseTrainSituations, type TrainSituations } from './adapt.js';
 import { seatStateRoot } from '../../loops/trigger-cli.js';
-import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
+import { runGhCliWithResult, runGhCliWithResultAsync } from '../../git-fs/gh-cli.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { memoizeGit } from '../../kit/hq-git-offload/index.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy, sharedIdentityStore } from '../../kit/receipt-identity/index.js';
 import type { Car, LandTrainPolicy, ShardKind, TrainBoardingEnvelope } from './plan.js';
+import { parseLandTrainPolicy as parseLandTrainPolicyText } from './plan.js';
 import { pretscHostFit, pretscWithRepick, readPretscAttempts } from './pretsc-fit.js';
 import { dispatchTrainReview, reviewSettledOn, trainReviewVerdict } from './review-dispatch.js';
 import { fileReviewLedgerStore, projectReviewLedger, REVIEW_STAGE, type ReviewLedgerProjection } from '../../kit/stage-ledger/review.js';
@@ -46,28 +47,32 @@ import { greenReceiptIn, type GreenCarries, type GreenPr } from './green-intake.
 import type { classifyTrainPregateCarry } from '../../../scripts/release-loop/gate-train-receipts.js';
 import { rehomeOne, type ReceiptRehome } from '../receipt-rehome.js';
 
-function greenGitHub(paths: LivePaths) {
+function greenGitHub(paths: LivePaths, gitTimeoutMs: number) {
   const d = defaultLandDeps();
   return {
     listPrs: () => d.listPrs(),
     prNow: (pr: number) => d.prNow(pr),
-    heads: (prs: readonly number[]) => fetchPrHeads(paths.repo, prs),
-    head: (pr: number) => fetchPrHead(paths.repo, pr),
-    view: (pr: number) => runGhCliWithResult(['api', `repos/{owner}/{repo}/pulls/${pr}`], { cwd: paths.repo }),
+    // TRAIN-SERVE-LOOP-STARVE: the intake's git fetch and GitHub read are awaited children (the serve's event loop stays free)
+    heads: (prs: readonly number[]) => fetchPrHeadsAsync(paths.repo, prs, gitTimeoutMs),
+    head: (pr: number) => fetchPrHeadAsync(paths.repo, pr, gitTimeoutMs),
+    view: (pr: number) => runGhCliWithResultAsync(['api', `repos/{owner}/{repo}/pulls/${pr}`], { cwd: paths.repo }),
   };
 }
 
 export interface GreenGitHub {
   listPrs(): Promise<readonly { number: number }[]>;
   prNow(pr: number): Promise<Omit<GreenPr, 'roundCap'> | null>;
-  heads(prs: readonly number[]): ReadonlyMap<number, string>;
-  head(pr: number): string | null;
-  view(pr: number): { ok: boolean; stdout: Buffer };
+  heads(prs: readonly number[]): ReadonlyMap<number, string> | Promise<ReadonlyMap<number, string>>;
+  head(pr: number): string | null | Promise<string | null>;
+  view(pr: number): { ok: boolean; stdout: Buffer } | Promise<{ ok: boolean; stdout: Buffer }>;
 }
 
-export function liveGreenSource(paths: LivePaths, github: GreenGitHub = greenGitHub(paths), env = process.env) {
-  const readCurrent = (pr: number) => {
-    const result = github.view(pr);
+/** `gitTimeoutMs` = the wall of one awaited git child (default: the shipped land-train.yaml check.timeout_sec). */
+export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = process.env,
+  gitTimeoutMs = (parseLandTrainPolicyText(loadLandTrainPolicyFile())).check.timeoutSec * 1000) {
+  const github = githubIn ?? greenGitHub(paths, gitTimeoutMs);
+  const readCurrent = async (pr: number) => {
+    const result = await github.view(pr);
     if (!result.ok) return;
     const row = JSON.parse(result.stdout.toString()) as { head?: { sha?: string }; state?: string; draft?: boolean; merged_at?: string | null };
     if (row.head?.sha && row.state && typeof row.draft === 'boolean') {
@@ -84,17 +89,17 @@ export function liveGreenSource(paths: LivePaths, github: GreenGitHub = greenGit
     readCurrent,
     carries,
     /** TRAIN-STALE-PR-EVICT: head ⊕ commit date (git fetch of refs/pull/N/head · only for PRs past min_refusals) */
-    headAge: (pr: number) => livePrHeadAge(paths.repo, pr),
+    headAge: (pr: number) => livePrHeadAgeAsync(paths.repo, pr, gitTimeoutMs),
     async facts(prs: readonly number[], checkRounds = true) {
       const open = new Set((await github.listPrs()).map(pr => pr.number));
-      const heads = github.heads(prs.filter(n => open.has(n)));
+      const heads = await github.heads(prs.filter(n => open.has(n)));
       const facts = new Map<number, GreenPr>();
       for (const n of prs) {
         const listed = open.has(n);
         // Snapshot pagination can omit an open PR. A direct GitHub read supplies its state and head.
-        const pr = (listed ? await github.prNow(n) : null) ?? readCurrent(n);
+        const pr = (listed ? await github.prNow(n) : null) ?? await readCurrent(n);
         if (!pr) continue;
-        const head = listed && pr.state === 'OPEN' ? heads.get(n) ?? github.head(n) : pr.head;
+        const head = listed && pr.state === 'OPEN' ? heads.get(n) ?? await github.head(n) : pr.head;
         if (!head) continue;
         const roundCap = checkRounds && pr.state === 'OPEN' && greenIntakeReviewOverCap(n, head, paths.stateRoot, roundCapFacts(paths, n));
         facts.set(n, { ...pr, head, roundCap, ...(roundCap ? { roundVerdict: roundCapVerdict(paths, n) } : {}) });
@@ -256,7 +261,7 @@ function boardingEnvelope(d: LandDeps, paths: LivePaths, pr: PrInfo, selection =
   const measured = { fingerprint, receipt: green, ownDiff: { mergeBase, changedLines } };
   if (!review) return { ...measured, lane: 'held', why: 'Receipt review information could not be verified' };
   if (review.admit) return { ...measured, lane: 'board', reviewCleared: review.via === 'clear' || review.via === 'carried' };
-  if (review.cls === 'review-required') return { ...measured, lane: 'review', reviewCleared: false };
+  if (review.cls === 'review-required') return { ...measured, lane: 'review', reviewCleared: false, reviewWhy: review.why };
   return { ...measured, lane: 'held', why: review.why };
 }
 
@@ -337,6 +342,34 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
       ...(verdict.reviewCleared ? { reviewCleared: true } : {}) });
   }
   return { cars, skipped };
+}
+
+type ResolveOut = { cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] };
+/**
+ * TRAIN-SERVE-LOOP-STARVE (0.4.12 P0 · 12-12 03:2x KST): resolveCars is ~all spawnSync git (merge-tree · diff · merge-base · rev-parse
+ * · show) ⊕ a full parse of the 16 MB land ledger — run inline in the serve it held the main thread for minutes per pick (`sample`
+ * of the serve worker: 68 % in spawnSync waits · 28 % sync file reads · finished shard children <defunct> 2–6 min · ledger silent
+ * 105–332 s between picks · #45405 merged 17:55:47Z, its `train.landed` row 18:06:32Z). The same resolve in a child process
+ * (`eln land train resolve --json`) is an await: shards, lands and their children are served while it runs. A child that fails
+ * or overruns = every PR a transient skip (it stays queued · ≥ verify.outage_min_prs of them = one outage, no strikes).
+ */
+export function childResolve(o: { timeoutMs: number; bin?: string; run?: typeof sh; env?: NodeJS.ProcessEnv }): (prs: readonly number[]) => Promise<ResolveOut> {
+  const bin = o.bin ?? resolve(import.meta.dir, '../../../bin/elanous.mjs');
+  const run = o.run ?? sh;
+  return async (prs) => {
+    if (!prs.length) return { cars: [], skipped: [] };
+    const r = await run(process.execPath, [bin, 'land', 'train', 'resolve', '--json', ...prs.map(String)], { timeoutMs: o.timeoutMs, ...(o.env ? { env: o.env } : {}) });
+    const line = r.out.split('\n').reverse().find((l) => l.startsWith('{"cars"')) ?? '';
+    if (r.rc === 0 && line) {
+      try {
+        const j = JSON.parse(line) as ResolveOut;
+        if (Array.isArray(j.cars) && Array.isArray(j.skipped)) return j;
+      } catch { /* the transient answer below */ }
+    }
+    const tail = r.out.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 160) ?? '';
+    const why = `resolve child ${r.rc === 124 ? 'timed out' : `rc=${r.rc}`}${tail ? `: ${tail}` : ''}`;
+    return { cars: [], skipped: prs.map((pr) => ({ pr, why, transient: true })) };
+  };
 }
 
 /** TRAIN-REBOARD-RECEIPT-MISS: the ONE receipt lookup of the train — the intake (resolveCars) and the pre-land check (verifyReceipt)
@@ -502,6 +535,39 @@ export function fetchPrHead(repo: string, n: number): string | null {
   if (!git(repo, ['fetch', '-q', 'origin', `+refs/pull/${n}/head:${ref}`]).ok) return null;
   const r = git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]);
   return r.ok && /^[0-9a-f]{40}$/.test(r.out) ? r.out : null;
+}
+
+/** TRAIN-SERVE-LOOP-STARVE: git as an awaited child (network fetches and their read-backs never hold the serve's event loop). */
+/** `timeoutMs` = the caller's policy wall (land-train.yaml check.timeout_sec) — the old spawnSync had none; a hung fetch = unreadable. */
+async function gitAsync(repo: string, args: string[], timeoutMs: number): Promise<{ ok: boolean; out: string }> {
+  const r = await sh('git', ['-C', repo, ...args], { env: gitEnv(), timeoutMs });
+  return { ok: r.rc === 0, out: r.out.trim() };
+}
+
+/** fetchPrHeads, awaited. */
+export async function fetchPrHeadsAsync(repo: string, prs: readonly number[], timeoutMs: number): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  if (!prs.length || !(await gitAsync(repo, ['fetch', '-q', 'origin', ...prs.map((n) => `+refs/pull/${n}/head:refs/land-train/pr-${n}`)], timeoutMs)).ok) return out;
+  const r = await gitAsync(repo, ['rev-parse', ...prs.map((n) => `refs/land-train/pr-${n}^{commit}`)], timeoutMs);
+  const lines = r.out.split('\n');
+  if (r.ok && lines.length === prs.length) prs.forEach((n, i) => { if (/^[0-9a-f]{40}$/.test(lines[i]!)) out.set(n, lines[i]!); });
+  return out;
+}
+
+/** fetchPrHead, awaited. */
+export async function fetchPrHeadAsync(repo: string, n: number, timeoutMs: number): Promise<string | null> {
+  const ref = `refs/land-train/pr-${n}`;
+  if (!(await gitAsync(repo, ['fetch', '-q', 'origin', `+refs/pull/${n}/head:${ref}`], timeoutMs)).ok) return null;
+  const r = await gitAsync(repo, ['rev-parse', '--verify', `${ref}^{commit}`], timeoutMs);
+  return r.ok && /^[0-9a-f]{40}$/.test(r.out) ? r.out : null;
+}
+
+/** livePrHeadAge, awaited (TRAIN-STALE-PR-EVICT's head age read). */
+export async function livePrHeadAgeAsync(repo: string, n: number, timeoutMs: number): Promise<{ head: string; committedMs: number } | null> {
+  const head = await fetchPrHeadAsync(repo, n, timeoutMs);
+  if (!head) return null;
+  const r = await gitAsync(repo, ['show', '-s', '--format=%ct', head], timeoutMs);
+  return r.ok && /^\d+$/.test(r.out) ? { head, committedMs: Number(r.out) * 1000 } : null;
 }
 
 /** TRAIN-STALE-PR-EVICT: the PR's head ⊕ its commit date (epoch ms) · null = unreadable (the PR is never evicted). */
@@ -1005,8 +1071,8 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         }
         skippedReviews.delete(car.pr);
       }
-      git(paths.repo, ['fetch', '-q', 'origin', 'main']);
-      const sha = git(paths.repo, ['log', 'origin/main', '-n', '1', '--format=%H', `--grep=(#${car.pr})`]);
+      await gitAsync(paths.repo, ['fetch', '-q', 'origin', 'main'], policy.check.timeoutSec * 1000);
+      const sha = await gitAsync(paths.repo, ['log', 'origin/main', '-n', '1', '--format=%H', `--grep=(#${car.pr})`], policy.check.timeoutSec * 1000);
       if (life) {
         try {
           appendReceiptRow(lifeLedger, { ...life, kind: 'land', head: car.head, at: new Date().toISOString(), ...(sha.ok && sha.out ? { merged: sha.out } : {}) });
@@ -1042,7 +1108,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     // LAND-TRAIN-HOLD-REVIEW-REQUIRED: the intake's admission says whether this head still needs a review (land-review-hold.yaml).
     async verifyReceipt(car) {
       const current = await d.prNow(car.pr).catch(() => null);
-      const head = fetchPrHead(paths.repo, car.pr);
+      const head = await fetchPrHeadAsync(paths.repo, car.pr, policy.check.timeoutSec * 1000);
       if (!current || !head) return { why: 'Pull request commit could not be verified', reboard: { to: head }, transient: true };
       const pr = { ...current, head };
       let patchId: string | undefined;

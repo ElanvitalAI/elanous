@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REAUTHOR-INHERITS-GOAL-CONTRACT
+    module: src/ux-sim/sim-world/supervisors/reauthor-inherits-goal-contract.ts

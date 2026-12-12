@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-LANE-REQUEST-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Synthetic hot-file churn produces four merge-main requests addressed to the resolved writer seats, including fallback."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-TSC-OVERLAY-JSON-IMPORT": {
+      "expect": "green",
+      "reason": "The changed-tsc overlay resolves a pulled-in importer's relative JSON import like a full tsc: a clean PR passes and a real importer type error stays RED.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

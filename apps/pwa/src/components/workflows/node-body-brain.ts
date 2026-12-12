@@ -118,6 +118,8 @@ export function resolveNodeBodyBrain(input: {
   readonly elan?: ElanPortsLike | null;
   readonly policy?: BodyBrainPolicy | null;
   readonly routed?: RoutedBrain | null;
+  /** Why no router answer came (the feed's `routedWhy`) — replaces the generic «no answer» line. */
+  readonly routerAbsentWhy?: string | null;
 }): NodeBodyBrainView {
   const { with: w, issues } = readNodeWith(input.node);
   const elan = input.elan ?? null;
@@ -140,7 +142,7 @@ export function resolveNodeBodyBrain(input: {
   else {
     const r = input.routed ?? null;
     if (r && r.ok) brain = { ...field<string>(null, 'policy', `Auto → ${r.id}`), routed: r.id, why: oneLine(r.why) };
-    else brain = { ...field<string>(null, 'policy', AUTO_POLICY_LABEL), routed: null, why: r ? oneLine(r.refused) : ROUTER_ABSENT_WHY };
+    else brain = { ...field<string>(null, 'policy', AUTO_POLICY_LABEL), routed: null, why: r ? oneLine(r.refused) : oneLine(input.routerAbsentWhy ?? ROUTER_ABSENT_WHY) };
   }
   return { body, brain, effort, issues };
 }
@@ -148,6 +150,30 @@ export function resolveNodeBodyBrain(input: {
 function oneLine(text: string): string {
   const line = text.replace(/\s+/gu, ' ').trim();
   return line.length > 140 ? `${line.slice(0, 139)}…` : line;
+}
+
+/** The daemon's answer (GET /v1/brain/choices · src/nexus/api/brain-choices-api.ts). */
+export interface BrainChoicesFeed {
+  readonly roles: readonly string[];
+  readonly models: readonly string[];
+  readonly brainRoles: readonly string[];
+  readonly role: string | null;
+  readonly routed: RoutedBrain | null;
+  readonly routedWhy: string | null;
+}
+
+/** Pure: what the fold offers — the caller's context wins field by field; the daemon feed fills the rest. Neither present =
+ *  Auto only (no list is invented). */
+export function mergeBodyBrainChoices(
+  context: { roles?: readonly string[]; models?: readonly string[]; routed?: RoutedBrain | null } | undefined,
+  feed: BrainChoicesFeed | null,
+): { roles: readonly string[]; models: readonly string[]; routed: RoutedBrain | null | undefined; routerAbsentWhy: string | null } {
+  return {
+    roles: context?.roles ?? feed?.roles ?? [],
+    models: context?.models ?? feed?.models ?? [],
+    routed: context?.routed !== undefined ? context.routed : feed ? feed.routed : undefined,
+    routerAbsentWhy: context?.routed !== undefined ? null : feed?.routedWhy ?? null,
+  };
 }
 
 /** The person's pick in the fold. 'auto' (or absent) = the key is removed from `with:`. */

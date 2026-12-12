@@ -159,6 +159,6 @@ test('parser: start_rate_exempt must be a boolean · absent = counted · the shi
   const shipped = parseRunTimeoutPolicy(readFileSync(join(import.meta.dir, '../..', 'graphs', 'policies', 'trigger-registry.yaml'), 'utf8'));
   expect(shipped.reflex?.startRateExempt).toBe(true);
   expect(shipped.startRate?.max).toBeGreaterThan(0); // 출처: #45212 — the start gate itself stays for the think lane
-  // fleet-conductor (think · LLM authoring) is a DSP KPI input — first in line in the ordinary share (SUPERVISOR-RESERVE-RESHAPE), not the reflex lane
-  expect(loadRunTimeoutPolicy().reserve?.inputs).toContain('fleet-conductor');
+  // fleet-conductor (think · LLM authoring) is a reserve member (FLEET-CONDUCTOR-TICK-STARVED 12-12 · first in line lost to aged ordinary triggers), not the reflex lane
+  expect(loadRunTimeoutPolicy().reserve?.graphs).toContain('fleet-conductor');
 });

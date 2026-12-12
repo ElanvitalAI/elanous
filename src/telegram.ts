@@ -3253,7 +3253,7 @@ export function botFromConfig(opts: BotFromConfigOpts): TelegramBot {
     if (opts.userConfig.raw?.decisions === undefined || (opts.userConfig.raw.decisions as { cards?: unknown }).cards !== false) {
       const bot = botRef;
       void import('./decisions/telegram-decision-cards.js')
-        .then(({ attachTelegramDecisionCards }) => { attachTelegramDecisionCards(bot, opts.userConfig); })
+        .then(({ attachTelegramDecisionCards }) => { attachTelegramDecisionCards(bot, opts.userConfig, { botToken }); })
         .catch((err: unknown) => log(`[telegram] decision cards not attached: ${err instanceof Error ? err.message : String(err)}`));
     }
   }

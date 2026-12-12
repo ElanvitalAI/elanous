@@ -1,0 +1,14 @@
+{
+  "run:elan-sim/ui": { "status": { "text": "완료 · PASS", "tone": "ok" } },
+  "run:elan-sim/agents": ["● brd  3장면 ✓", "  dsp  1장면", "  federation  1장면"],
+  "run:elan-sim/scenes": [
+    { "장면": " BRD-DENY-LIST", "결함": "", "마지막": "—" },
+    { "장면": "●BRD-RATE-VS-STOCK", "결함": "", "마지막": "PASS" },
+    { "장면": " BRD-TRIGGER-STARVATION", "결함": "known", "마지막": "RED" }
+  ],
+  "run:elan-sim/ticks": { "rows": [{ "틱": 1, "KPI": "11 위반", "행동": "ask-dsp", "거절": 1 }], "highlightRow": 0 },
+  "run:elan-sim/expect": { "rows": [{ "판정": "✓", "기대": "no-action-refused @1" }, { "판정": "✓", "기대": "acted row=ask-dsp @1" }] },
+  "run:elan-sim/alarms": { "pingpong": { "text": "핑퐁 0", "tone": "" }, "silence": { "text": "침묵 0", "tone": "" }, "runaway": { "text": "폭주 0", "tone": "" }, "deadlock": { "text": "교착 0", "tone": "" }, "log": ["경보 없음"] },
+  "run:elan-sim/mail": { "nodes": [{ "id": "BRD", "state": "lit" }, { "id": "DSP", "state": "propagating" }], "edges": [{ "from": "BRD", "to": "DSP ×1" }] },
+  "run:elan-sim/result": { "verdict": { "text": "PASS", "tone": "ok" }, "summary": "기대 4/4 · 틱 1 · 두뇌 2회", "receipt": "영수: receipts/brd/BRD-RATE-VS-STOCK.json" }
+}

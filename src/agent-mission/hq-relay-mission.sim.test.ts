@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Command } from 'commander';
+import { debug } from '../debug/log.js';
 import { mkdtempSync, readFileSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -157,6 +158,30 @@ test('a backend that already ran a tool here is never restarted under another br
     expect(r.shipped()).toBe(false);
   } finally { s.dispose(); }
 }, 60_000);
+
+test('no-tool response leaves useful allowlisted diagnostics without secrets', async () => {
+  const previous = debug.status();
+  debug.setFileEnabled(false);
+  debug.enable();
+  debug.clear();
+  const s = spot();
+  const r = relayScript(s, () => ({ type: 'text', delta: 'I cannot use tools. password=supersecret user@example.com' }));
+  try {
+    await r.run();
+    const events = debug.events().filter(event => event.category === 'brain.relay' && event.event === 'mission-backend-failover');
+    expect(events.length).toBeGreaterThan(0);
+    const data = events[0]!.data as Record<string, unknown>;
+    expect(data.responseDiagnostic).toContain('cannot use tools');
+    expect(JSON.stringify(data)).not.toContain('supersecret');
+    expect(JSON.stringify(data)).not.toContain('user@example.com');
+  } finally {
+    s.dispose();
+    debug.clear();
+    debug.setFileEnabled(previous.file);
+    debug.setVerboseEnabled(previous.verbose);
+    if (!previous.mirror) debug.disable();
+  }
+});
 
 test('every backend answering with no tool fails with the first-class reason and names the backends tried', async () => {
   const s = spot();

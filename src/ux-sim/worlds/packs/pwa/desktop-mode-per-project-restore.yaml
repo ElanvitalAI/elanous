@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: DESKTOP-MODE-PER-PROJECT-RESTORE
+    module: src/ux-sim/sim-world/pwa/desktop-mode-per-project-restore.ts

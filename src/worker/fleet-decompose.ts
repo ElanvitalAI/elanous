@@ -16,6 +16,7 @@
 //          수복과 인계 = a rejected plan is planned again with the reasons · exhausted → 대표 decision card · a sub-cell that fails
 //          twice blocks the parent with the autopsy (who failed · how often · last words), never a silent partial.
 import { contractFromGoal, type GoalContract } from '../kit/goal-contract/index.js';
+import { readMemory, suggestReResolveEdges } from '../kit/immune/memory-ledger.js';
 import { SIM_WORLD_IDS } from '../ux-sim/sim-world/types.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -231,6 +232,7 @@ export interface SizeVerdict {
   readonly reasons: readonly string[];
   readonly files: readonly string[];
   readonly questions: readonly string[];
+  readonly memory_suggestions?: readonly string[];
 }
 
 export function sizeGoal(input: {
@@ -259,8 +261,11 @@ export function sizeGoal(input: {
   const asIs = !isSub && !atomicInvariant && listed > 0 && listed <= policy.size.asIsMaxListedFiles
     && m.done_when_clauses < b.doneWhenClauses;
   const reasons = isSub || asIs ? [] : (Object.keys(m) as (keyof typeof m)[]).filter((k) => m[k] >= bound[k]).map((k) => `${k} ${m[k]} ≥ ${bound[k]}`);
+  const paths = [...input.files, ...input.parsed.namedFiles, ...(input.goal.files ?? [])];
+  const memorySuggestions = paths.length ? suggestReResolveEdges(paths, readMemory()) : [];
   return { kind: isSub ? 'subcell' : 'cell', size_class: reasons.length > 0 && !atomicInvariant ? 'big' : 'small', open_questions: isSub ? 0 : input.parsed.openQuestions.length,
-    ...m, listed_files: listed, as_is: asIs, ...(atomicInvariant ? { atomic_invariant: atomicInvariant } : {}), reasons, files: input.files, questions: isSub ? [] : input.parsed.openQuestions };
+    ...m, listed_files: listed, as_is: asIs, ...(atomicInvariant ? { atomic_invariant: atomicInvariant } : {}), reasons, files: input.files, questions: isSub ? [] : input.parsed.openQuestions,
+    ...(memorySuggestions.length ? { memory_suggestions: memorySuggestions } : {}) };
 }
 
 // ---------- outcomes ledger (past failures) ----------
@@ -675,6 +680,7 @@ export function decomposePrompt(goal: DecomposeGoal, size: SizeVerdict, policy: 
     ...('value' in contract ? ['Name one parent core_id and the parent edge_ids it carries on each subcell (at least one when the parent has edges).', JSON.stringify(contract.value)] : []),
     `Parent cell id: ${goal.cellId ?? goal.id}`,
     `Size: ${size.reasons.join(' · ') || 'small'} · files named: ${size.files.join(', ') || 'none'}`,
+    ...(size.memory_suggestions?.map(s => `Learned edge: ${s}`) ?? []),
     ...(candidates.length ? ['Repo files that match the cell (pick sub-cell files from these, or a NEW file inside one of their directories):', ...candidates.map((f) => `- ${f}`)] : []),
     ...(rejected.length ? ['The previous plan was rejected — fix every point:', ...rejected.map((r) => `- ${r}`)] : []),
     '',

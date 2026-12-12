@@ -1,0 +1,10 @@
+# Each command runs one selected body. The prompt is passed as the final argument.
+cli_commands:
+  codex: [codex, exec, --skip-git-repo-check, --]
+  claude: [claude, --print, --]
+  agy: [agy, -p]
+  grok: [grok, -p]
+
+cli_supervision:
+  consecutive_start_failures: 3 # 출처: HETERO-CLI-BODY-KIND provisional retry policy
+  cool_off_s: 120              # 출처: HETERO-CLI-BODY-KIND provisional recovery window

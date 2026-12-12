@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/ELAN-SIM-SCENE-HAND-TUI-REORDER": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Three healthy hands produce no orders across three overloaded ticks. SSH fallback is classified separately and held by its open cell. One stalled hand produces one order, and cooldown holds the repeat."
+    }
+  }
+}
