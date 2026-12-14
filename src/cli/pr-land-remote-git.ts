@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { realGateRemoteRunner, type GateRemoteRunner } from '../self-implement/gate-remote.js';
 import { sanitizeCredentialText, type CmdRunner } from '../autopilot/pr-manager.js';
-import { PR_LAND_GIT_REMOTE_HOSTS, validatePrLandRemoteGitReceipt,
+import { prLandGitRemoteHosts, validatePrLandRemoteGitReceipt,
   type PrLandRemoteGitRequest, type PrLandRemoteGitReceipt, type PrLandGitPhase } from './pr-land-heavy-remote.js';
 
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
@@ -68,7 +68,7 @@ export function runPrLandRemoteGit(input: PrLandRemoteGitInput, deps: PrLandRemo
     headRef: input.headRef, head: input.head, main: input.main,
     phase, host: input.host as PrLandRemoteGitRequest['host'] });
   const identity = validatePrLandRemoteGitReceipt(request('fetch'), null);
-  if (identity.ok || identity.reason !== 'receipt-unmeasured' || !PR_LAND_GIT_REMOTE_HOSTS.some((host) => host === input.host)) {
+  if (identity.ok || identity.reason !== 'receipt-unmeasured' || !prLandGitRemoteHosts().some((host) => host === input.host)) {
     return { ok: false, reason: 'invalid-request-identity' };
   }
   const ssh = deps.ssh ?? realGateRemoteRunner.ssh;

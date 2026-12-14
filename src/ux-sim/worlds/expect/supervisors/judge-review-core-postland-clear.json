@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-REVIEW-CORE-POSTLAND-CLEAR": {
+      "expect": "green",
+      "greenSince": "2026-12-13 JUDGE-REVIEW-CORE-POSTLAND-NEVER-CLEAR",
+      "reason": "A post-land general review with a clean core settles review_core (no securityClear needed) and a rotated review ledger generation is still read; open core or security findings still hold it"
+    }
+  }
+}

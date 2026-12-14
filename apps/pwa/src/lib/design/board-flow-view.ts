@@ -15,7 +15,8 @@ import {
   type DesignFlowStep,
   type DesignFrame,
   type DesignLayer,
-} from '../../../../desktop/src/design/design-model';
+} from '../../../../../src/design/design-model';
+import { withProject } from './design-project';
 
 /** One column of the board: a flow step on top, its wireframe (or the «make a wireframe» slot) below. */
 export interface BoardFlowColumn {
@@ -70,7 +71,7 @@ export function linkedPair(board: DesignBoard, selection: BoardSelection): { ste
 
 /** Where a frame click goes: the canvas editor (ED2) opened on that frame. Static export → query, not a segment. */
 export function canvasHref(boardId: string, frameId: string): string {
-  return `/design/canvas?board=${encodeURIComponent(boardId)}&frame=${encodeURIComponent(frameId)}`;
+  return withProject(`/design/canvas?board=${encodeURIComponent(boardId)}&frame=${encodeURIComponent(frameId)}`);
 }
 
 /**

@@ -1,0 +1,20 @@
+sites:
+  # LANE-TRIAGE §3.3 — border cases only (cost grey zone · repeated review failure · heavy carried n times), one batch per tick.
+  # threshold: cost = top choice p · retry = noul ≥ threshold transient / ≤ 1 − threshold structural · split = score confidence.
+  lane-triage:
+    usageSite: jev-lane-triage
+    audience: hq-seat
+    timeoutSeconds: 5
+    threshold: 0.8
+    questions:
+      cost:
+        type: choice
+        instructions: Estimate the judging cost of the specified card from the available facts.
+        criteria: [standard, heavy]
+      retry:
+        type: noul
+        instructions: Is the specified card's repeated review failure transient?
+      split:
+        type: score
+        instructions: How strongly should the specified repeatedly carried heavy card be split?
+        criteria: [Never, Weakly, Unclear, Strongly, Definitely]

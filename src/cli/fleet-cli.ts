@@ -219,7 +219,15 @@ export function registerFleetCommands(program: Command): void {
       const eligibleRemoteHosts = contract.universe === 'prod' && opts.kind === 'child-harness' && Object.keys(byHost).length > 0
         ? (await import('../kit/resource-facts/index.js')).hostsByTag('role:hand')
         : undefined;
-      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost,
+      // FLEET-BATCH-POOL-GATE: an agy:* brain burns the fleet-pool payer «agy» — its gate (concurrency × live pace) caps the capsules
+      const payer = goals.map((g) => batch.batchBrainPayer(g.brain ?? opts.brain)).find((p) => p !== null) ?? null;
+      let accountGate: import('../worker/fleet-batch.js').BatchAccountGate | null = null;
+      if (payer) {
+        const { loadFleetPoolPolicy } = await import('../worker/fleet-pool.js');
+        const { liveAccountGate } = await import('../worker/fleet-pool-live.js');
+        accountGate = { payer, ...liveAccountGate(loadFleetPoolPolicy())(payer) };
+      }
+      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, accountGate,
         ...(opts.kind === 'child-harness' ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
         params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
@@ -296,7 +304,7 @@ export function registerFleetCommands(program: Command): void {
           const envelopes = [...(handled?.handled ?? []), ...(launched?.envelopes ?? [])];
           const plan = launched?.plan ?? batch.planFleetBatch({ ...common, goals: [] });
           result = { plan, envelopes, maxConcurrent: launched?.maxConcurrent ?? 0, worktreesLeft: launched?.worktreesLeft ?? 0,
-            summary: (await import('../worker/fleet-decompose-batch.js')).fleetBatchCliSummary(goals.length, launched?.envelopes ?? [], launched?.summary ?? null, handled?.handled ?? [],
+            summary: (await import('../worker/fleet-batch-cli-summary.js')).fleetBatchCliSummary(goals.length, launched?.envelopes ?? [], launched?.summary ?? null, handled?.handled ?? [],
               (handled?.outcomes ?? []).filter((o) => o.terminal === 'indivisible').map((o) => o.goal)) };
           // the outcomes ledger the size node reads (past failures per cell)
           const { appendOutcomeRows } = await import('../worker/fleet-decompose-live.js');

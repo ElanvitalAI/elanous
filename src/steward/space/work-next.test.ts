@@ -493,10 +493,14 @@ describe('WORK-NEXT-HINTED-COORD-CELL-PULL — a coordinator cell hinted to this
     expect(workNext('HAND-1', old.d, { handPull: true })).toMatchObject({ code: 0, from: 'OP' });
   });
 
-  test('C1 on the real ledger: the claim writes the writer and keeps the coordinator as owner', () => {
+  test('C1 on the real ledger: the DSP assignment outranks a regular hint and keeps the coordinator as owner', () => {
     ledger();
-    addItem(V, { id: 'LEDGER-HINTED', title: 'coordinator cell', priority: 'P0', owner: 'OP' });
-    const { d } = hand([], { 'LEDGER-HINTED': { seat: 'HAND-1', until: fresh, by: 'DSP' } }, {
+    addItem(V, { id: 'LEDGER-REGULAR', title: 'Regular hint', priority: 'P0', owner: 'TC' });
+    addItem(V, { id: 'LEDGER-HINTED', title: 'DSP assignment', priority: 'P1', owner: 'OP' });
+    const { d } = hand([], {
+      'LEDGER-REGULAR': { seat: 'HAND-1', until: fresh },
+      'LEDGER-HINTED': { seat: 'HAND-1', until: fresh, by: 'DSP' },
+    }, {
       cells: () => listChecklist(V).items as readonly BoardCell[],
       swap: (id, input) => swapOwnerIf(V, id, input),
       setWriter: (id, input) => setWriterIf(V, id, input),
@@ -504,6 +508,7 @@ describe('WORK-NEXT-HINTED-COORD-CELL-PULL — a coordinator cell hinted to this
     expect(workNext('HAND-1', d, { handPull: true })).toMatchObject({ code: 0, from: 'OP', cell: { id: 'LEDGER-HINTED' } });
     const row = listChecklist(V).items.find((i) => i.id === 'LEDGER-HINTED');
     expect([row?.owner, row?.writer?.seat]).toEqual(['OP', 'HAND-1']);
+    expect(listChecklist(V).items.find((i) => i.id === 'LEDGER-REGULAR')?.writer).toBeUndefined();
   });
 
   test('E1: a hint whose until is exactly now, or unparsable, is expired', () => {

@@ -1,0 +1,68 @@
+kinds:
+  # ── LLM ──
+  - kind: prompt
+    source: core
+    group: llm
+    when: 'one LLM call that writes or summarizes text from known inputs'
+    avoid: 'choices (use decision) · counting, sorting, copying (use code)'
+    inputs: [prompt template, upstream outputs]
+    outputs: [text or JSON output]
+    example: "{ node_id: summarize, kind: prompt, recipe: 'prompt:summarize-news', max_visits: 1 }"
+  - kind: agent
+    source: core
+    group: llm
+    when: 'a multi-step tool-using LLM job (implement, investigate) with a contract'
+    avoid: 'a single answer (use prompt) · a fixed command (use code)'
+    inputs: [goal, context, feedback, budget]
+    outputs: [diff, evidence, result]
+    example: "{ node_id: implement, kind: agent, recipe: 'handler:implement', max_visits: 3 }"
+  # ── decision ──
+  - kind: decision
+    source: core
+    group: decision
+    when: 'pick one of named choices — mode: rule with when-expressions first, mode: llm only when rules cannot decide'
+    avoid: 'hiding the choice inside a cmd script'
+    inputs: [run state fields used by rules, or a prompt for mode llm]
+    outputs: [choice, rationale, confidence]
+    example: "{ node_id: pick-depth, kind: decision, recipe: none, max_visits: 1, decision: { mode: rule, choices: [fast, deep], rules: [{ when: 'diff_lines <= 50', choice: fast }], default_choice: deep } }"
+  - kind: classify
+    source: core
+    group: decision
+    when: 'label an input into one outcome key that the next edge maps'
+    avoid: 'free text output (use prompt)'
+    inputs: [input text or JSON]
+    outputs: [outcome label]
+    example: '{ node_id: triage, kind: classify, recipe: none, max_visits: 1 }'
+  - kind: judge
+    source: core
+    group: decision
+    when: 'judge a produced result against a rubric (review) and route pass / rework'
+    avoid: 'deterministic checks (use gate)'
+    inputs: [result, evidence, rubric]
+    outputs: [verdict, findings]
+    example: "{ node_id: review, kind: judge, recipe: 'handler:review', max_visits: 3 }"
+  # ── code ──
+  - kind: capability
+    source: core
+    group: code
+    when: 'call a registered deterministic capability by contract (store.write@1 …)'
+    avoid: 'ad-hoc shell when a capability exists'
+    inputs: [contract inputs]
+    outputs: [contract outputs]
+    example: "{ node_id: save, kind: capability, recipe: none, requires: store.write@1, max_visits: 1 }"
+  - kind: git
+    source: core
+    group: code
+    when: 'git operations (sync, commit, open PR, merge) as a step'
+    avoid: 'running git from an agent prompt'
+    inputs: [worktree, branch]
+    outputs: [sha, pr]
+    example: "{ node_id: cleanup, kind: git, recipe: post-merge-cleanup, max_visits: 1 }"
+  - kind: observe
+    source: core
+    group: code
+    when: 'read a fact (logs, ledger, status) into run state without side effects'
+    avoid: 'writing anything'
+    inputs: [query]
+    outputs: [facts]
+    example: "{ node_id: read-failure, kind: observe, recipe: pod-failure-reason, max_visits: 1 }"

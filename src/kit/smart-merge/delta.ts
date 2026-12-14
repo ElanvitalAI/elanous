@@ -12,6 +12,7 @@
  */
 import type { GitRun } from '../../git-fs/smart-run.js';
 import { gitAt, SMART_MERGE_IDENTITY } from '../../git-fs/smart-run.js';
+import { createReceiptIdentity, loadReceiptIdentityPolicy } from '../receipt-identity/index.js';
 
 export const SHA40 = /^[0-9a-f]{40}$/;
 
@@ -117,17 +118,19 @@ const ownByFile = (diff: string): Map<string, string> => {
 };
 
 /** RECEIPT-VALIDITY (judge-standards.yaml receipt_validity · 대표 12-01 06:3x): the git facts for «does the receipt of `oldHead`
- *  stand for `newHead`» — ① PR-own change lines equal · ② the delta is only main merges · the PR-own files whose own change
+ *  stand for `newHead`» — ① shared receipt identity matches · ② the delta is only main merges · the PR-own files whose own change
  *  differs (the delta gate re-runs only their focused tests). Null fields = not readable (the judge never guesses them). */
 export function receiptDeltaFacts(git: GitRun, oldHead: string, newHead: string, mainRef = 'origin/main'): { ownDiffEqual: boolean | null; mainMergesOnly: boolean | null; ownFilesChanged: string[] | null } {
   const o = rev(git, oldHead); const n = rev(git, newHead); const m = rev(git, mainRef);
   if (!o || !n || !m) return { ownDiffEqual: null, mainMergesOnly: null, ownFilesChanged: null };
+  const identity = createReceiptIdentity({ git, policy: () => ({ ...loadReceiptIdentityPolicy(), mainRef }) });
+  const match = identity.same(o, n);
+  const ownDiffEqual = !match.same && match.unmeasured ? null : match.same;
   const a = prDelta(git, o, mainRef); const b = prDelta(git, n, mainRef);
-  let ownDiffEqual: boolean | null = null; let ownFilesChanged: string[] | null = null;
+  let ownFilesChanged: string[] | null = null;
   if (!('error' in a) && !('error' in b)) {
     const fa = ownByFile(a.diff); const fb = ownByFile(b.diff);
     ownFilesChanged = [...new Set([...fa.keys(), ...fb.keys()])].filter(f => fa.get(f) !== fb.get(f)).sort();
-    ownDiffEqual = ownFilesChanged.length === 0;
   }
   let mainMergesOnly: boolean | null = null;
   if (git(['merge-base', '--is-ancestor', o, n]).status !== 0) mainMergesOnly = false;

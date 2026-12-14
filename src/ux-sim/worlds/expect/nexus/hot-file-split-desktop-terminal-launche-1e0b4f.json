@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/HOT-FILE-SPLIT-DESKTOP-TERMINAL-LAUNCHE-1E0B4F": {
+      "expect": "green",
+      "reason": "Launcher, Antigravity, policy and status suites are independent and the terminal status contract is preserved.",
+      "greenSince": "2026-12-13 HOT-FILE-SPLIT-DESKTOP-TERMINAL-LAUNCHE-1E0B4F"
+    }
+  }
+}

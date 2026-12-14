@@ -228,6 +228,26 @@ export function resolveMemberShareLink(
   return { objectKey: rec.objectKey, ownerMemberId: rec.ownerMemberId, generation: rec.generation, expiresAtMs: rec.expiresAtMs };
 }
 
+/** Earliest issuance in a reissue chain, including chains written by older versions. */
+export function memberShareOriginalCreatedAt(ledger: MemberShareLedger, token: string, now: number): number {
+  const state = readState(ledger.load());
+  const current = lookupActive(state, token, now);
+  let earliest = current.createdAtMs;
+  let hash = hashToken(token);
+  const seen = new Set<string>();
+  for (;;) {
+    if (seen.has(hash)) throw new Error('member share ledger corrupt');
+    seen.add(hash);
+    const parents = Object.values(state.records).filter((row) => row.supersededByHash === hash);
+    if (parents.length > 1) throw new Error('member share ledger corrupt');
+    const parent = parents[0];
+    if (!parent) return earliest;
+    if (parent.objectKey !== current.objectKey || parent.ownerMemberId !== current.ownerMemberId || parent.generation !== current.generation) throw new Error('member share ledger corrupt');
+    earliest = Math.min(earliest, parent.createdAtMs);
+    hash = parent.tokenHash;
+  }
+}
+
 /** 개별 폐기 — 이미 폐기된 토큰 재폐기도 오류(원장 무결성).
  * JUD 보안 수리(판정 jud-39544-ea7110a91a0e.json): 폐기는 인증된 소유자만 — 호출자가 상위 계층에서
  * 확립한 인증 결과(ownerMemberId)가 레코드의 소유자와 일치해야 한다. 토큰 소지만으로는 폐기 불가(fail-closed). */

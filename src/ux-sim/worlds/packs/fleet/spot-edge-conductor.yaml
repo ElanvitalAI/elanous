@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SPOT-EDGE-A
+    module: src/ux-sim/sim-world/fleet/spot-edge-conductor.ts
+  - id: SPOT-EDGE-B
+    module: src/ux-sim/sim-world/fleet/spot-edge-conductor.ts
+  - id: SPOT-EDGE-C
+    module: src/ux-sim/sim-world/fleet/spot-edge-conductor.ts
+  - id: SPOT-EDGE-M
+    module: src/ux-sim/sim-world/fleet/spot-edge-conductor.ts

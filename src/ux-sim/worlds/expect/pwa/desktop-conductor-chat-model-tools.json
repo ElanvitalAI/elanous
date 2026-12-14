@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/DESKTOP-CONDUCTOR-CHAT-MODEL-TOOLS": {
+      "expect": "green",
+      "reason": "The terminal-mode chat supplies its own open cells to a synthetic daemon turn, and the model calls cells_send after confirmation without exposing them to another conversation.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SPOT-PLACEMENT-MEM-TERM-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-PLACEMENT-MEM-TERM-PROOF.ts

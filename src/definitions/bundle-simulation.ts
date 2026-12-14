@@ -90,6 +90,8 @@ export function loadSimulationBundlePolicy(bundle: string): { root: string; load
   return loadInstalledSimulationBundlePolicy(root);
 }
 
+type SimulationJudgeResult<T> = { root: string; result: Awaited<ReturnType<typeof judge<T>>> };
+
 /** Run the real judge resolver with installed roles and a mandatory injected transport.
  * This is an isolated simulation entry point, not the production runtime.
  */
@@ -97,7 +99,7 @@ export async function judgeSimulationBundle<T = string>(
   bundle: string,
   call: NonNullable<Parameters<typeof judge>[0]['call']>,
   options: { prompt?: string; schema?: (value: unknown) => T | null; signal?: AbortSignal } = {},
-) {
+): Promise<SimulationJudgeResult<T>> {
   const { root } = installSimulationBundle(bundle);
   return judgeInstalledSimulationBundle(root, call, options);
 }
@@ -107,7 +109,7 @@ export async function judgeInstalledSimulationBundle<T = string>(
   root: string,
   call: NonNullable<Parameters<typeof judge>[0]['call']>,
   options: { prompt?: string; schema?: (value: unknown) => T | null; signal?: AbortSignal } = {},
-) {
+): Promise<SimulationJudgeResult<T>> {
   const { loaded } = loadInstalledSimulationBundlePolicy(root);
   const classify = loaded.policy.roles.classify;
   if (!classify?.provider || !classify.model) throw new Error('simulation requires an explicit classify provider and model');

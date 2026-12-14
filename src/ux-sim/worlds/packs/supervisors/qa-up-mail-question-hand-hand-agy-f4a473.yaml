@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: QA-UP-MAIL-QUESTION-HAND-HAND-AGY-F4A473
+    module: src/ux-sim/sim-world/supervisors/qa-up-mail-question-hand-hand-agy-f4a473.ts

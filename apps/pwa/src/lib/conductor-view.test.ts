@@ -52,3 +52,13 @@ describe('conductor view (DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT)', () => {
     expect(conductorNoteFor({ id: 'n', text: 't', sessionId: 'a' }, null)).toBeNull();
   });
 });
+
+test('turn keeps layout positions when attention changes the row order', () => {
+  const cells = [
+    { id: 'left', kind: 'terminal', terminalId: 'tl', launcher: 'shell' },
+    { id: 'right', kind: 'terminal', terminalId: 'tr', launcher: 'shell' },
+  ];
+  const context = conductorContext(cells, (id) => id === 'tr' ? 'needs-reply' : 'idle', () => []);
+  expect(conductorTurnMeta('conductor', context, cells)?.cells.map(({ id, position }) => ({ id, position })))
+    .toEqual([{ id: 'right', position: 1 }, { id: 'left', position: 0 }]);
+});

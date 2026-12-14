@@ -60,7 +60,9 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
     <div {...attrs} className={cn('w-full max-w-md overflow-hidden rounded-lg border bg-card text-xs', data.handoff ? 'border-[var(--status-need,#e2412f)]' : 'border-border')}>
       <button type="button" onClick={expand} data-elanous-action="browser-widget-open" title="Open the browser beside the chat"
         className="block w-full text-left">
-        {data.capture
+        {data.handoff
+          ? <div data-elanous-browser-private className="flex h-16 items-center justify-center bg-muted text-muted-foreground">Private step</div>
+          : data.capture
           ? <img src={data.capture} alt={data.title ? `Capture of ${data.title}` : 'Capture of the page'} data-elanous-browser-capture className="block max-h-56 w-full object-cover object-top" />
           : <div data-elanous-browser-capture-empty className="flex h-16 items-center justify-center bg-muted/40 text-muted-foreground">{data.url ? 'No capture yet' : 'Browser'}</div>}
         <div className="border-t border-border px-2.5 py-1.5">

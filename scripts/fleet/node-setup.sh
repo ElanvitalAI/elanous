@@ -56,7 +56,77 @@ NODE_OS="$(R 'uname -s' 2>/dev/null)"
 if [ "$NODE_OS" = Linux ]; then . "$ROOT/scripts/fleet/node-setup-linux.sh"; linux_base; else
 # 1c. 전용 서버 macOS 전원·재시작 기본값 — 이 스크립트는 gate·Pod 플릿 호스트 전용이다.
 #     --check 는 조회만 한다. sudo -n 이 안 되면 이 단계만 건너뛰고 경고하며, 나머지 셋업은 계속한다.
-if [ $CHECK = 1 ]; then
+POWER_POLICY="$ROOT/graphs/policies/fleet-machine-profiles.yaml"
+# The hosts mapping uses one plain host/profile pair per line.
+LAPTOP_PROFILE="$(awk -v host="$HOST" '
+  /^hosts:$/ { in_hosts = 1; next }
+  /^[^[:space:]#]/ { in_hosts = 0 }
+  in_hosts && $1 == host ":" { print $2; exit }
+' "$POWER_POLICY")" || {
+  bad "Could not read the macOS machine power policy"
+  exit 1
+}
+LAPTOP_PMSET=""
+if [ -n "$LAPTOP_PROFILE" ]; then
+  LAPTOP_PMSET="$(bun -e '
+    const [policy, profile] = Bun.argv.slice(1);
+    const { profiles } = Bun.YAML.parse(await Bun.file(policy).text());
+    if (!Object.hasOwn(profiles, profile)) throw new Error("unknown fleet machine power profile");
+    const settings = profiles[profile].pmset;
+    const pairs = Object.entries(settings);
+    if (!Object.hasOwn(settings, "disablesleep") ||
+        !pairs.every(([key, value]) => /^[a-z]+$/.test(key) && Number.isSafeInteger(value) && value >= 0)) {
+      throw new Error("invalid fleet machine power profile");
+    }
+    console.log(settings.disablesleep, ...pairs.flat());
+  ' "$POWER_POLICY" "$LAPTOP_PROFILE")" || {
+    bad "Could not read the macOS machine power profile"
+    exit 1
+  }
+fi
+if [ -n "$LAPTOP_PMSET" ]; then
+  LAPTOP_LABEL="macOS always-on laptop"
+  SLEEP_DISABLED_EXPECTED="${LAPTOP_PMSET%% *}"
+  LAPTOP_POWER_OK=1
+  if [ $CHECK = 1 ]; then
+    if POWER_REPORT="$(R 'pmset -g batt' 2>/dev/null)"; then
+      POWER_SOURCE="$(sed -n '1s/[[:space:]]*$//p' <<< "$POWER_REPORT")"
+    else
+      POWER_SOURCE=""
+    fi
+    case "$POWER_SOURCE" in
+      "Now drawing from 'AC Power'") ;;
+      "Now drawing from 'Battery Power'")
+        printf '  ⚠ Connect AC power for %s\n' "$LAPTOP_LABEL" >&2
+        todo "Connect AC power"
+        LAPTOP_POWER_OK=0 ;;
+      *)
+        printf '  ⚠ Could not determine power source for %s\n' "$LAPTOP_LABEL" >&2
+        todo "Verify the power source"
+        LAPTOP_POWER_OK=0 ;;
+    esac
+  fi
+  if ! R 'sudo -n true' >/dev/null 2>&1; then
+    printf '  ⚠ %s skipped because sudo -n is unavailable\n' "$LAPTOP_LABEL" >&2
+    todo "$LAPTOP_LABEL requires sudo"
+  elif [ $CHECK = 1 ]; then
+    SLEEP_DISABLED="$(R 'sudo -n pmset -g' 2>/dev/null | awk '$1 == "SleepDisabled" { print $2; exit }')"
+    if [ "$SLEEP_DISABLED" != "$SLEEP_DISABLED_EXPECTED" ]; then
+      todo "$LAPTOP_LABEL requires SleepDisabled=$SLEEP_DISABLED_EXPECTED (found ${SLEEP_DISABLED:-unavailable})"
+      LAPTOP_POWER_OK=0
+    fi
+    if [ "$(R 'sudo -n defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticInstallMacOSUpdates' 2>/dev/null)" != 0 ] ||
+       [ "$(R 'sudo -n defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload' 2>/dev/null)" != 0 ]; then
+      todo "$LAPTOP_LABEL requires software update defaults"
+      LAPTOP_POWER_OK=0
+    fi
+    [ "$LAPTOP_POWER_OK" = 0 ] || ok "$LAPTOP_LABEL"
+  elif R "sudo -n pmset -a ${LAPTOP_PMSET#* } && sudo -n defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticInstallMacOSUpdates -bool false && sudo -n defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false"; then
+    ok "Applied $LAPTOP_LABEL settings"
+  else
+    bad "Could not apply $LAPTOP_LABEL settings"
+  fi
+elif [ $CHECK = 1 ]; then
   if R 'sudo -n true' >/dev/null 2>&1; then
     POWER_SETTINGS="$(R 'sudo -n pmset -g custom' 2>/dev/null)"
     RESTART_SETTINGS="$(R 'sudo -n systemsetup -getrestartpowerfailure' 2>/dev/null)"

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-FENCE-COVERS-ALL-WRITES": {
+      "expect": "red",
+      "reason": "The old HQ CLI mail write still bypasses the lease fence.",
+      "redReason": "old HQ msg post writes locally after lease transfer"
+    }
+  }
+}

@@ -81,8 +81,11 @@ run_concurrency:
     # conductor started 1 window in 4 from 12-11 21:33Z on (13 of 17 windows «coalesced: cap-deferred», always exactly starved_after 3
     # then a forced start), fleet batches fell from 20–44/h (12-11 13–20Z) to 2–6/h with 3 of 4 launch hosts free and 24 goals waiting.
     # Its tick is a ~1 min think run (12-12 runs 56–72 s) on a 10 min cadence ≈ 0.1 of a reserve slot; it is the fleet's only placer.
+    # DR-ESSENTIAL-BACKUP (OP 12-13 12:0x KST · P0 · 대표 «해외 비상 가동»): the warm standby mirror (hq-survival-backup t1 · */5) started
+    # 8 of 40 windows (25 «coalesced: cap-deferred · start_rate.max=14 − supervisor_max 8 reached») → mirror 31–38 min behind against
+    # a 15 min RPO. It is the tier-1 copy a promotion stands on, ≤ 14 min a run (goal deadline 20 · not a batch) on a 5-min cadence.
     graphs: [op-landing-auditor, op-ceo-tick, op-pulse, cron-latest-refresh-e8f2, homeostasis-outer-guardian, homeostasis-outer-run-doctor,
-      homeostasis-outer-op, supervisor-auditor-agent, fleet-conductor]
+      homeostasis-outer-op, supervisor-auditor-agent, cron-hq-survival-backup-t1-d017, fleet-conductor]
     lag_min: 20
     shed_max: 2
     card_to: GUARDIAN
@@ -182,11 +185,14 @@ tick_guard:
   # The stale holder's stop: SIGTERM, wait this long, then SIGKILL of the same verified pid (12-08: a tick blocked inside
   # SQLite's busy loop never ran its SIGTERM handler).
   stop_grace_sec: 3
-  # Terminal fire rows, closed launches and their dispatch bindings older than this are pruned after a full pass
+  # Terminal fire rows, closed launches and their dispatch bindings older than this are archived after a full pass
   # (the newest row of every trigger is always kept). Readers: memo streak (last k launches) · KPI windows (≤ 24 h).
   retention_keep_days: 7
-  # Rows deleted per table per tick (each batch is one short transaction; the backlog drains over a few ticks).
+  # Rows archived per table per tick (the backlog drains over successive ticks).
   retention_batch_rows: 5000
+  # Above this active registry size (250 MB), archive eligible history oldest-first even within the keep window.
+  # Open and newest rows stay under pressure. The separate archive keeps the evidence.
+  retention_max_bytes: 250000000
 # TRIGGER-ROW-ISOLATE (대표 12-08 장치 ①): one slow trigger must not hold the whole tick. 12-08 HQ measured 164 rows in 41 s,
 # `idle-with-work-wake` alone 32.6 s (a synchronous fed-kpi probe — a timer cannot interrupt it, a process boundary can).
 row_isolate:

@@ -41,7 +41,16 @@ export interface ReceiptIdentityPolicy {
   readonly carry: Readonly<Record<ReceiptKind, boolean>>;
   /** LAND-DECIDE-IDENTITY-DISK-CACHE: rows kept by the cross-process identity cache (absent = no disk cache). */
   readonly diskCacheMax?: number;
+  /** REVIEW-ROUND-BY-DIFF (SMART-RECEIPT §4.4): what one review round is — `own-diff` = one PR-own diff identity (heads of an equal
+   *  identity are one round) · `head` = one head (absent = head · the old count). */
+  readonly roundKey?: IdentityKeyMode;
+  /** REVIEW-WAIVER-FRESH-HEAD: what a review-waiver disposition (auto rationale · triage · independent check · crown card · repair row)
+   *  is keyed on — `own-diff` = pr@ownDiffId (a main-merge-only head keeps it) · `head` = pr:head (absent = head). */
+  readonly dispositionKey?: IdentityKeyMode;
 }
+
+/** REVIEW-DISPOSITION-CARRY-FORWARD: the key a reader uses for «this change» — the head sha, or the PR-own diff identity. */
+export type IdentityKeyMode = 'head' | 'own-diff';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const KINDS: readonly ReceiptKind[] = ['review-clear', 'review-fail', 'waiver', 'pregate-green'];
@@ -65,8 +74,16 @@ export function parseReceiptIdentityPolicy(text: string): ReceiptIdentityPolicy 
   }
   const dc = p.disk_cache_max;
   if (dc !== undefined && (typeof dc !== 'number' || !Number.isInteger(dc) || dc < 1)) throw new Error('receipt identity policy: identity.disk_cache_max must be a positive integer');
+  const mode = (k: 'round_key' | 'disposition_key'): IdentityKeyMode | undefined => {
+    const v = p[k];
+    if (v === undefined) return undefined;
+    if (v !== 'head' && v !== 'own-diff') throw new Error(`receipt identity policy: identity.${k} must be head or own-diff`);
+    return v;
+  };
+  const roundKey = mode('round_key');
+  const dispositionKey = mode('disposition_key');
   return { key: 'patch-id', whitespaceCounts: p.whitespace_counts as boolean, ownChangeLinesEqual: p.own_change_lines_equal as boolean, mainRef: p.main_ref, shallowDeepenDays: p.shallow_deepen_days, carry,
-    ...(typeof dc === 'number' ? { diskCacheMax: dc } : {}) };
+    ...(typeof dc === 'number' ? { diskCacheMax: dc } : {}), ...(roundKey ? { roundKey } : {}), ...(dispositionKey ? { dispositionKey } : {}) };
 }
 
 let cache: { path: string; mtimeMs: number; policy: ReceiptIdentityPolicy } | null = null;
@@ -260,6 +277,16 @@ export interface ReceiptIdentity {
    *  decides when `oldHead` cannot be measured here (equal → carried · different → changed) — only when its mode is the policy's
    *  (a whitespace-blind record never stands for a whitespace-counting identity: fail closed). */
   carries(kind: ReceiptKind, oldHead: string, newHead: string, recorded?: RecordedPatchId): IdentityMatch;
+  /** REVIEW-WAIVER-FRESH-HEAD: the key `same` compares — two measured heads have equal keys iff `same` says so (own change lines when
+   *  the policy allows them, else the patch-id) · null = unmeasured / empty diff / policy unreadable (fail closed: keyed by head). */
+  key(head: string): string | null;
+}
+
+/** The identity key `compareIdentity` decides on: own change lines when `ownChangeLinesEqual` (patch-id equality implies equal own
+ *  change lines, so this one value covers both rules), else the patch-id · null for a failed or empty identity. */
+export function identityKey(id: OwnIdentity, policy: Pick<ReceiptIdentityPolicy, 'ownChangeLinesEqual'>): string | null {
+  if (!id.ok || id.patchId === EMPTY) return null;
+  return policy.ownChangeLinesEqual ? `lines:${id.lines}` : `patch:${id.patchId}`;
 }
 
 /**
@@ -363,6 +390,11 @@ export function createReceiptIdentity(o: {
   };
   return {
     of, same,
+    key(head) {
+      let policy: ReceiptIdentityPolicy;
+      try { policy = o.policy(); } catch { return null; }
+      return identityKey(of(head), policy);
+    },
     carries(kind, oldHead, newHead, recorded) {
       if (oldHead.toLowerCase() === newHead.toLowerCase()) return { same: true, via: 'same-head', patchId: '' };
       let policy: ReceiptIdentityPolicy;
@@ -394,4 +426,30 @@ export function carriedOnce(sink: (c: ReceiptCarried) => void): (c: ReceiptCarri
     seen.add(k);
     try { sink(c); } catch { /* observation only */ }
   };
+}
+
+/**
+ * REVIEW-ROUND-BY-DIFF (SMART-RECEIPT §4.4 · audit 12-11 §2 ⑦): heads grouped by the door's PR-own diff identity — one group per
+ * change, oldest head order kept. A head joins the first group holding a head of the same identity (`same` = the door's
+ * `same` · memoized there). An unmeasured comparison never merges (fail closed: an unreadable head is its own group).
+ */
+export function identityGroups(heads: readonly string[], same: (oldHead: string, newHead: string) => IdentityMatch): string[][] {
+  const groups: string[][] = [];
+  for (const raw of heads) {
+    const h = raw.toLowerCase();
+    if (groups.some(g => g.includes(h))) continue;
+    const g = groups.find(x => x.some(o => { try { return same(o, h).same; } catch { return false; } }));
+    if (g) g.push(h); else groups.push([h]);
+  }
+  return groups;
+}
+
+/**
+ * REVIEW-WAIVER-FRESH-HEAD (audit 12-11 §2 ⑧): the key a disposition of PR `pr` on `head` is filed under — `pr@<identity key>` when the
+ * door measured the head's PR-own diff (a main-merge-only head files under the same key), else the legacy `pr:head` (fail closed:
+ * an unmeasured head keeps its own key). `ownDiffId` = the door's `key(head)` (identityKey · equal iff the door's `same`), or null
+ * when unmeasured / the policy keys dispositions by head.
+ */
+export function dispositionKeyOf(pr: number, head: string, ownDiffId: string | null | undefined): string {
+  return ownDiffId && /^(?:lines|patch):\S+$/u.test(ownDiffId) ? `${pr}@${ownDiffId}` : `${pr}:${head.toLowerCase()}`;
 }

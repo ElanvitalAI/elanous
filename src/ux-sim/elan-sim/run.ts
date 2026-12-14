@@ -30,7 +30,14 @@ import { loadIncidentPolicy, readIncidents, type IncidentIo } from '../../kit/in
 import { detectAll, type Alarm, type AlarmKind, type OwnerTick, type TraceRow } from './detectors.js';
 import { loadElanSimPolicy, REPO_ROOT, type ElanSimPolicy } from './policy.js';
 import { parseElanSimScene, type ElanSimScene, type ExpectKind, type SceneCell, type SceneExpect, type SceneTick, type SceneMail } from './scene.js';
+import { behaviorConfig, lintBehavior, matchBehavior } from './behavior.js';
 import { worldRunner, WorldSpecError } from './worlds/index.js';
+import { createBody as createDspBody, isReady, type Cell, type Hand, type Hint, type DspDeps } from '../../loop-agent/bodies/hand-steward.js';
+import { runSupplyRefill } from '../../kit/supply-refill/live.js';
+import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
+import { loadPullPolicy } from '../../kit/work-pull/policy.js';
+import type { ChecklistItem } from '../../release-loop/checklist.js';
+import type { TickNodeRunner } from '../../loop-agent/runtime.js';
 
 export const ELAN_SIM_RECEIPT_SCHEMA = 'elan-sim-receipt@1';
 const MIN_MS = 60_000;
@@ -71,6 +78,8 @@ export interface ElanSimRunOptions {
   readonly ticks?: number;
   /** the repo whose graphs/ the agent package is copied from (default: this checkout) */
   readonly repoRoot?: string;
+  /** Parent directory for all temporary scene state. */
+  readonly universeRoot?: string;
 }
 
 // ── the binder: kind → the deps of that kind's body on the scene world. M0 = rights-turn.observe only. ──────────────
@@ -91,6 +100,98 @@ interface Binder {
   readonly body: AgentBody;
   /** the world's KPI value for the card's KPI (a tick the agent did not wake) */
   worldKpi(): number | null;
+  readonly nodeRunners?: Readonly<Record<string, TickNodeRunner>>;
+}
+
+function bindDsp(card: AgentCard, stateRoot: string, facts: Readonly<Record<string, unknown>>, rec: Recorder): Binder {
+  if (!Array.isArray(facts.hands) || !Array.isArray(facts.cells)) throw new Error('DSP world requires hands and cells arrays');
+  const hands = facts.hands as Hand[];
+  const cells = (facts.cells as Cell[]).map(c => ({ ...c }));
+  if (hands.some(h => !h || typeof h.seat !== 'string' || !['idle', 'working', 'no-pane'].includes(h.state)) ||
+      cells.some(c => !c || typeof c.id !== 'string' || typeof c.title !== 'string' || typeof c.status !== 'string' || !Array.isArray(c.paths))) {
+    throw new Error('DSP world has invalid hands or cells');
+  }
+  const mainPaths = facts.mainPaths ?? [];
+  if (!Array.isArray(mainPaths) || mainPaths.some(path => typeof path !== 'string')) {
+    throw new Error('DSP world requires mainPaths to be an array of paths');
+  }
+  const hints = new Map<string, Hint>();
+  const leaseMin = loadPullPolicy().writerLeaseMin;
+  const pipeline = loadPipelineCheckPolicy();
+  const conductorDir = pipeline.sources.paths.conductor_dir?.replace('{stateRoot}', stateRoot);
+  if (!conductorDir) throw new Error('Pipeline policy has no conductor directory');
+  mkdirSync(conductorDir, { recursive: true });
+  writeFileSync(join(conductorDir, 'ledger.json'), JSON.stringify({ goals: {} }));
+  let now = new Date(0);
+  const deps: DspDeps = {
+    readHands: at => { now = at; return hands; },
+    readCells: () => ({ version: 'simulation', cells }),
+    readHints: at => {
+      for (const [cell, hint] of hints) if (Date.parse(hint.until) <= at.getTime()) hints.delete(cell);
+      return Object.fromEntries(hints);
+    },
+    hint: (cell, seat, _by, at) => {
+      hints.set(cell, { seat, until: new Date(at.getTime() + leaseMin * MIN_MS).toISOString() });
+    },
+    unhint: cell => hints.delete(cell),
+    claimFor: seat => {
+      const hinted = [...hints].find(([, hint]) => hint.seat === seat);
+      const cell = cells.find(c => c.id === hinted?.[0] && !c.owner);
+      if (!cell) return { ok: false, line: 'No claimable cell' };
+      cell.owner = seat;
+      rec.events.push({ tick: rec.tick, kind: 'acted', row: 'claim-for', detail: `${cell.id}@${seat}` });
+      return { ok: true, cell: cell.id, line: 'Claimed' };
+    },
+    unclaim: (id, seat) => {
+      const cell = cells.find(c => c.id === id && c.owner === seat);
+      if (!cell) return false;
+      delete cell.owner;
+      rec.events.push({ tick: rec.tick, kind: 'acted', row: 'unclaim', detail: `${id}@${seat}` });
+      return true;
+    },
+    modelFor: () => ({ line: 'synthetic directive', tier: 'synthetic' }),
+    post: (_key, to, detail) => {
+      rec.events.push({ tick: rec.tick, kind: 'mail', to, detail });
+      return rec.events.length;
+    },
+    wake: (seat, cell) => {
+      rec.events.push({ tick: rec.tick, kind: 'acted', row: 'wake', detail: `${cell}@${seat}` });
+      return 'Synthetic wake';
+    },
+  };
+  return {
+    body: createDspBody({ stateRoot, card }, deps),
+    worldKpi: () => null,
+    nodeRunners: {
+      'dsp.supply-refill': async () => {
+        const closed = new Set(cells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
+        const ready = cells.filter(c => !hints.has(c.id) && isReady(c, closed));
+        const candidates = ready.filter(c => !c.dispatchKind || c.dispatchKind === 'code');
+        const items = [...candidates, ...cells.filter(c => closed.has(c.id))].map((c): ChecklistItem => ({
+          id: c.id, title: c.title, owner: c.owner,
+          status: c.status === 'green' || c.status === 'done' ? c.status : 'yellow',
+          predecessors: c.predecessors ? [...c.predecessors] : undefined,
+          priority: c.priority === 'P0' || c.priority === 'P1' || c.priority === 'P2' ? c.priority : undefined,
+          body: c.paths.length ? `Target paths: ${c.paths.join(' · ')}` : '',
+          doneCriterion: `Verify ${c.id}`, updatedAt: now.toISOString(), updatedBy: 'DSP',
+        }));
+        const { result } = await runSupplyRefill(stateRoot, {
+          now: () => now,
+          boards: () => [{ version: 'simulation', items }],
+          openPrs: () => [],
+          git: ([command]) => command === 'ls-tree' ? mainPaths.join('\n') : '',
+          setCellBody: (_version, id, body) => {
+            const item = items.find(c => c.id === id);
+            if (item) item.body = body;
+          },
+          hotFiles: () => [],
+        });
+        rec.events.push({ tick: rec.tick, kind: 'acted', row: 'supply-refill', detail: `ready=${ready.length}; ${result.status}` });
+        for (const id of result.injected) rec.events.push({ tick: rec.tick, kind: 'acted', row: 'refill-injected', detail: id });
+        return 'ok';
+      },
+    },
+  };
 }
 
 function bindRightsTurn(card: AgentCard, address: string, stateRoot: string, cardsRoot: string, repoRoot: string, world: World, rec: Recorder, warn: (w: string) => void): Binder {
@@ -324,7 +425,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
     }
   }
 
-  const tmp = mkdtempSync(join(tmpdir(), 'elan-sim-'));
+  const tmp = mkdtempSync(join(opts.universeRoot ?? tmpdir(), 'elan-sim-'));
   try {
     const cards = seedPackage(scene, repoRoot, tmp);
     const stateRoot = join(tmp, 'state');
@@ -363,6 +464,8 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
       const expect = scene.expect.map(e => matchExpect(e, events));
       return finish({ ...head, kind, verdict: threw ? 'error' : expect.every(r => r.pass) ? 'pass' : 'fail', reason: threw, lint: { ok: lint.ok, errors: [] }, ticks: tickRows, expect, alarms, warnings }, [tmp]);
     }
+    const config = behaviorConfig(join(cards, scene.agent));
+    const behavior = config && lintBehavior(readFileSync(config.behavior, 'utf8'), scene.agent);
     const card = loadCard(scene.agent, cards);
     const address = card.address || scene.agent.toUpperCase();
     const def = supervisorDef(card, cards);
@@ -374,8 +477,11 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
     let binder: Binder | null = null;
     if (!def.refused) {
       const bind = kind ? BINDERS[kind] : undefined;
-      if (!bind) return finish({ ...head, kind, verdict: 'unsupported', reason: `unsupported-kind ${kind ?? '—'} — M0 바인더: ${supportedKinds().join(', ')}`, lint: lintRow, ticks: [], expect: [], alarms: [], warnings }, [tmp]);
-      binder = bind(def.card, address, stateRoot, cards, repoRoot, world, rec, warn);
+      if (kind === 'dsp.observe' && scene.world) binder = bindDsp(def.card, stateRoot, scene.world, rec);
+      else {
+        if (!bind) return finish({ ...head, kind, verdict: 'unsupported', reason: `unsupported-kind ${kind ?? '—'} — M0 바인더: ${supportedKinds().join(', ')}`, lint: lintRow, ticks: [], expect: [], alarms: [], warnings }, [tmp]);
+        binder = bind(def.card, address, stateRoot, cards, repoRoot, world, rec, warn);
+      }
     }
     const policyIncident = loadIncidentPolicy().policy;
     if (!policyIncident) return finish({ ...head, kind, verdict: 'error', reason: 'kit/incident policy unreadable', lint: lintRow, ticks: [], expect: [], alarms: [], warnings }, [tmp]);
@@ -416,7 +522,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
       let report: TickReport | null = null;
       if (t.wake) {
         try {
-          report = (await supervisorTick(card, binder?.body ?? inertBody, ports, now, cards)).report;
+          report = (await supervisorTick(card, binder?.body ?? inertBody, ports, now, cards, undefined, binder?.nodeRunners)).report;
         } catch (e) {
           // an unexpected throw from the tick door is infra, never a behaviour the expect table may pass over
           threw = `tick ${rec.tick} threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`;
@@ -430,7 +536,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
       const done = doneRows(home, rowIds, turnsSeen);
       turnsSeen = done.count;
       for (const a of done.rows) rec.events.push({ tick: rec.tick, kind: 'acted', row: a.row, detail: a.line });
-      if (report && report.acted.length && !done.rows.length) for (const a of report.acted) rec.events.push({ tick: rec.tick, kind: 'acted', detail: a });
+      if (report && report.acted.length && !done.rows.length) for (const a of report.acted) rec.events.push({ tick: rec.tick, kind: 'acted', ...(kind === 'dsp.observe' && a.startsWith('assign:') ? { row: 'assign' } : {}), detail: a });
       const value = report ? report.kpi : t.wake ? null : binder?.worldKpi() ?? null;
       const ok = report ? report.kpiOk : value === null ? null : kpiOk(def.card.kpi, value);
       const tickEvents = rec.events.slice(evBefore);
@@ -448,7 +554,9 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
     }
     const alarms = detectAll([...rec.trace, ...trace], owner, policy.detectors);
     const events = [...rec.events, ...alarms.map(a => ({ tick: a.t, kind: 'alarm' as const, alarm: a.alarm, detail: a.detail }))];
-    const expect = scene.expect.map(e => matchExpect(e, events));
+    const expect = scene.expect.map(e => e.kind === 'behavior'
+      ? matchBehavior(e, behavior ?? undefined, tickRows[e.tick! - 1], all[e.tick! - 1])
+      : matchExpect(e, events));
     return finish({ ...head, kind, verdict: threw ? 'error' : expect.every(r => r.pass) ? 'pass' : 'fail', reason: threw, lint: lintRow, ticks: tickRows, expect, alarms, warnings }, [tmp], scene);
   } catch (e) {
     const unsupported = e instanceof UnsupportedError;
@@ -470,10 +578,16 @@ export function registeredScenes(agent: string, policy?: ElanSimPolicy, repoRoot
   return readdirSync(dir).filter(f => /\.ya?ml$/u.test(f)).sort().map(f => join(dir, f));
 }
 
+/** The card can declare a default suite independently of individually addressable regressions. */
+export function defaultScenes(agent: string, policy?: ElanSimPolicy, repoRoot = REPO_ROOT): string[] {
+  if (!/^[a-z][a-z0-9-]*$/u.test(agent)) return registeredScenes(agent, policy, repoRoot);
+  return behaviorConfig(join(repoRoot, 'graphs', 'loop-agents', agent))?.scenes ?? registeredScenes(agent, policy, repoRoot);
+}
+
 /** `--scene <file|id>` → a file: an existing path, else <ID>.yaml in the agent's registered dir. */
 export function resolveScene(agent: string, ref: string, policy?: ElanSimPolicy, repoRoot?: string): string | null {
   if (existsSync(ref)) return ref;
-  for (const f of registeredScenes(agent, policy, repoRoot)) {
+  for (const f of new Set([...defaultScenes(agent, policy, repoRoot), ...registeredScenes(agent, policy, repoRoot)])) {
     if (f.endsWith(`/${ref}.yaml`) || f.endsWith(`/${ref}.yml`)) return f;
   }
   return null;

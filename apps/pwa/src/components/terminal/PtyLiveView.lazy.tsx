@@ -1,14 +1,15 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import type { ComponentProps } from 'react';
-import type { PtyLiveView } from './PtyLiveView';
+import type { TerminalViewProps } from './TerminalView';
 
-type PtyLiveViewProps = ComponentProps<typeof PtyLiveView>;
+type PtyLiveViewProps = Omit<Extract<TerminalViewProps, { mode: 'attach' }>, 'mode'>;
 
 // TERM1: PtyLiveView imports xterm statically; keeping it behind the same lazy boundary as XtermView keeps xterm off /term's first HTML.
 const LazyPtyLiveView = dynamic<PtyLiveViewProps>(
-  () => import('./PtyLiveView').then((module) => module.PtyLiveView),
+  () => import('./TerminalView').then((module) => function AttachTerminal(props: PtyLiveViewProps) {
+    return <module.TerminalView {...props} mode="attach" />;
+  }),
   {
     ssr: false,
     loading: ({ error, retry }) => (

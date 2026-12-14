@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/PREGATE-RECEIPT-TSC-OUTPUT": {
+      "expect": "green",
+      "reason": "Remote changed-tsc diagnostics survive in stage raw and receipt; a passing run remains green.",
+      "greenSince": "PREGATE-RECEIPT-TSC-OUTPUT"
+    }
+  }
+}

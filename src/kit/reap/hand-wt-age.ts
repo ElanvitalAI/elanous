@@ -36,7 +36,7 @@ export interface HandWtAgePolicy {
   readonly salvageMaxMb: number;
   readonly hostTimeoutSec: number;
   readonly runStaleMin: number;
-  readonly pressure: { readonly freeMbBelow: number; readonly maxAgeHours: number; readonly fleetBatchRoot: string; readonly caches: readonly string[] };
+  readonly pressure: { readonly freeMbBelow: number; readonly maxAgeHours: number; readonly fleetBatchRoot: string; readonly fleetBatchMaxAgeHours: number; readonly caches: readonly string[] };
   readonly hold: { readonly freeMbBelow: number; readonly releaseFreeMbAtLeast: number };
 }
 
@@ -66,7 +66,7 @@ export function parseHandWtAgePolicy(yamlText: string): HandWtAgePolicy {
     salvageMaxMb: pos(raw.salvage_max_mb, 'salvage_max_mb'),
     hostTimeoutSec: pos(raw.host_timeout_sec, 'host_timeout_sec'),
     runStaleMin: pos(raw.run_stale_min, 'run_stale_min'),
-    pressure: { freeMbBelow: pos(pr.free_mb_below, 'pressure.free_mb_below'), maxAgeHours: pos(pr.max_age_hours, 'pressure.max_age_hours'), fleetBatchRoot, caches },
+    pressure: { freeMbBelow: pos(pr.free_mb_below, 'pressure.free_mb_below'), maxAgeHours: pos(pr.max_age_hours, 'pressure.max_age_hours'), fleetBatchRoot, fleetBatchMaxAgeHours: pos(pr.fleet_batch_max_age_hours, 'pressure.fleet_batch_max_age_hours'), caches },
     hold: { freeMbBelow: pos(hd.free_mb_below, 'hold.free_mb_below'), releaseFreeMbAtLeast: pos(hd.release_free_mb_at_least, 'hold.release_free_mb_at_least') },
   };
   if (policy.hold.releaseFreeMbAtLeast < policy.hold.freeMbBelow) fail('hold.release_free_mb_at_least must be ≥ hold.free_mb_below');
@@ -302,7 +302,8 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
         const rc = join(batch, 'batch.rc');
         if (!statSync(goals, { throwIfNoEntry: false })?.isFile() || !statSync(rc, { throwIfNoEntry: false })?.isFile()) continue;
         if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); continue; }
-        const recent = hasRecentChange(batch, cutoffMs, p.mtimeScanDepth, p.mtimeSkipDirs);
+        const fleetCutoffMs = now.getTime() - p.pressure.fleetBatchMaxAgeHours * MS_PER_HOUR;
+        const recent = hasRecentChange(batch, fleetCutoffMs, p.mtimeScanDepth, p.mtimeSkipDirs);
         if (recent !== false) { bump(recent === null ? 'mtime-unreadable' : 'recent'); continue; }
         const pidFile = join(batch, 'batch.pid');
         if (existsSync(pidFile) && pidAlive(Number(readFileSync(pidFile, 'utf8').trim()))) { bump('busy'); continue; }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPPLY-REFILL-ROWS-VIA-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-12 SUPPLY-REFILL-ROWS-VIA-VERIFY",
+      "reason": "A cell without its own contract pins its sibling test and enters the conductor with the verified contract."
+    }
+  }
+}

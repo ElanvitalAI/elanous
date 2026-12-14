@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIMKIT-SITE-FIXTURE-SAVE-2": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The fixture saves and loads through the real entry points. Invalid inputs leave no new fixture."
+    }
+  }
+}

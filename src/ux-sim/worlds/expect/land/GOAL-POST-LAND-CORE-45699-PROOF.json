@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45699-PROOF": {
+      "expect": "green",
+      "reason": "The live pin skips capped agy, the relay seats codex and claude, and overflow invokes client fallback.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PALETTE-NO-HQ-KITS-1213": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Node kinds and Elan cards declare who they are for (audience product | hq); the daemon lists every entry with it; a normal user's Weave palette and editor cards show no kit:* and no HQ organ card, Settings → Advanced brings every one back, a plugin node may declare audience: hq, and kits stay registered for graphs that use them."
+    }
+  }
+}

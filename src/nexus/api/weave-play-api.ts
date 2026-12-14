@@ -64,7 +64,7 @@ async function body(req: Request): Promise<Record<string, unknown> | Response> {
   } catch { return jsonResponse({ ok: false, error: 'invalid-json' }, 400); }
 }
 
-function graphIdOf(yaml: string): string | null {
+export function weavePlayGraphId(yaml: string): string | null {
   // A weave (v2 · graph.id) or a harness IR graph (graph_id) — the canvas may hold either.
   try { const doc = parseYaml(yaml) as { graph?: { id?: unknown }; graph_id?: unknown } | null;
     return typeof doc?.graph?.id === 'string' ? doc.graph.id : typeof doc?.graph_id === 'string' ? doc.graph_id : null; }
@@ -112,7 +112,7 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     const ask = parsed as PlayRequest;
     let yaml: string;
     if (typeof ask.yaml === 'string') {
-      if (graphIdOf(ask.yaml) !== id) return jsonResponse({ ok: false, error: 'graph_id_mismatch', lines: [`path ${id} ≠ graph.id ${graphIdOf(ask.yaml) ?? '?'}`] } satisfies PlayResponse, 400);
+      if (weavePlayGraphId(ask.yaml) !== id) return jsonResponse({ ok: false, error: 'graph_id_mismatch', lines: [`path ${id} ≠ graph.id ${weavePlayGraphId(ask.yaml) ?? '?'}`] } satisfies PlayResponse, 400);
       yaml = ask.yaml;
     } else {
       const pinned = pinActiveGraph(id, { root, ...(deps.publishPolicy ? { policy: deps.publishPolicy } : {}) });

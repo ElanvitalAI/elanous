@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { act } from 'react';
 import { parseHTML } from 'linkedom';
-import { createDesignBoard, type DesignBoard } from '../../../../desktop/src/design/design-model';
+import { createDesignBoard, type DesignBoard } from '../../../../../src/design/design-model';
 
 const saved = {
   window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
@@ -178,3 +178,6 @@ test('wireframe saves retain the loaded server revision', async () => {
   expect(current.revision).toBe('rev-2');
   expect(current.frames.some((frame) => frame.id === 'b-frame')).toBe(true);
 });
+
+import { testDesktopDeviceIds } from '../../../../../test/design-device-frames-regression';
+testDesktopDeviceIds();

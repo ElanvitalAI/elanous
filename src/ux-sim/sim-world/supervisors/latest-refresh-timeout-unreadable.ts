@@ -6,8 +6,7 @@ import { resolveCars } from '../../../land-graph/train/live.js';
 import type { LandDeps } from '../../../land-graph/land-graph.js';
 import type { SimWorldScenario } from '../types.js';
 
-export async function runLatestRefreshTimeout(root: string, retryOutcome: 'timeout' | 'partial' | 'success' = 'timeout') {
-  const ageMs = 4 * 60_000;
+export async function runLatestRefreshTimeout(root: string, retryOutcome: 'timeout' | 'partial' | 'success' = 'timeout', ageMs = 4 * 60_000) {
   const policy = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8'));
   const main = '1'.repeat(40);
   const head = '2'.repeat(40);
@@ -62,7 +61,7 @@ export async function runLatestRefreshTimeout(root: string, retryOutcome: 'timeo
   const heads = prNumbers.map(n => prNow(n)?.head ?? null);
   const expired = prNow(prNumbers[0]!, now - ageMs + policy.localGitLatest.staleMaxSec * 1000);
   const repeat = refreshLocalGitLatest(target, options);
-  return { intake, heads, head, updatedHead, main, diffRanges, attempts, refreshed, seeded, repeat, expired };
+  return { intake, heads, head, updatedHead, main, diffRanges, attempts, refreshed, seeded, repeat, expired, prNow, now };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

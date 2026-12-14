@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-FED-SWEEP": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GREEN-1213",
+      "reason": "A repeated sweep shape folds into one row (seen+1) and one cell; a binderless-kind scene counts unsupported, not a finding"
+    }
+  }
+}

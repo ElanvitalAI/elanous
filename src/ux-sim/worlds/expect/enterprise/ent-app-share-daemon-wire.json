@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-APP-SHARE-DAEMON-WIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-13 ENT-APP-SHARE-DAEMON-WIRE",
+      "reason": "Through the daemon's own members API: members who joined by org code see the org; only the app-slot owner can share (cross-site and non-owner writes refused); a colleague opens the shared app and lists it, an outsider and an anonymous caller get 401."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-QUARANTINE-AUTOSTOP": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The guardian removes all five quarantined spots after the grace period and keeps the eligible neighbor."
+    }
+  }
+}

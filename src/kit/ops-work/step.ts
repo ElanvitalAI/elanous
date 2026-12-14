@@ -7,7 +7,7 @@
 //      run: <셸 한 줄>          · timeout_ms · cwd · ok_rc(기본 [0]) · partial_rc(→ outcome partial)
 //                               · lock: <name>(이 노드의 run 만 잠금 안 · 바쁘면 정책 lock_wait_ms 대기 → rc 75 HOLD)
 //      env: OPS_RUN_DIR(이 런의 노드 사이 값 전달 폴더) · OPS_VISIT(이 노드의 이 런 안 몇 번째 실행인지 · 1부터)
-//      builtin: lock-acquire | lock-release | incident | done   (name · key · owner · severity · detail)
+//      builtin: lock-acquire | lock-release | incident | done | rail-park   (name · key · owner · severity · detail · policy)
 //    그래프 input 값은 셸 문자열에 넣지 않는다 — 머리 ops.inputs 의 꼴(ops-work.yaml step.input_patterns)로 검사한 뒤 OPS_IN_<KEY> 환경 변수로만.
 //    머리 ops.rights.nodes[<node>] 가 있으면 행위자(ELANOUS_ACTOR → ELANOUS_TRACK)가 그 목록에 없을 때 실행하지 않는다(outcome denied).
 //    결과 = 마지막 줄 {"outcome": ok|fail|partial|denied, rc, …} · 원장 = {stateRoot}/ops-graphs/<graph>.jsonl 한 행(stdout/stderr 꼬리 · rc · 시간).
@@ -252,6 +252,31 @@ export function failedNodes(outputs: Record<string, unknown>): string[] {
   return out;
 }
 
+/** RAIL-PARK-LEDGER-ADDITIVE — rail-park@1 only where an adapter is declared (node input `policy` = graphs/policies/rail-park.yaml
+ *  `adapters: { <host>: [service…] }`). Every rail host (policy hosts_env, else default_host) × every policy service gets one ledger
+ *  row: declared = park=enabled · undeclared = park=unsupported (legacy fallback). Never fails the rail — rc 0 always (#44109 hold). */
+function railPark(deps: StepDeps, ctx: StepContext, n: Record<string, unknown>): StepResult {
+  const path = typeof n.policy === 'string' ? expandVars(n.policy, deps.vars) : '';
+  let p: Record<string, unknown>;
+  try { p = rec(parse(readFileSync(path, 'utf8'))); } catch { return { outcome: 'ok', rc: 0, park: 'unsupported', why: `rail-park policy unreadable: ${path || '(none)'}` }; }
+  const contract = typeof p.contract === 'string' ? p.contract : '';
+  const services = Array.isArray(p.services) ? p.services.map(String) : [];
+  const adapters = rec(p.adapters);
+  const hostsEnv = typeof p.hosts_env === 'string' && p.hosts_env.trim() ? p.hosts_env.trim() : '';
+  const raw = hostsEnv ? (deps.env[hostsEnv] ?? '').trim() : '';
+  const hosts = (raw ? raw.split(/\s+/u) : typeof p.default_host === 'string' ? [p.default_host] : []).filter(h => SAFE_HOST_RE.test(h));
+  const enabled: string[] = []; const unsupported: string[] = [];
+  for (const host of hosts) {
+    const declared = Array.isArray(adapters[host]) ? (adapters[host] as unknown[]).map(String) : [];
+    for (const service of services) {
+      const park = declared.includes(service) ? 'enabled' : 'unsupported';
+      (park === 'enabled' ? enabled : unsupported).push(`${host}/${service}`);
+      ledgerRow(deps, ctx, { builtin: 'rail-park', contract, railId: ctx.runId, host, service, park });
+    }
+  }
+  return { outcome: 'ok', rc: 0, parkContract: contract, enabled, unsupported };
+}
+
 /** Run one node. Never throws for a step failure — the outcome word drives the graph edge. */
 export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>, deps: StepDeps): Promise<StepResult> {
   const n = ctx.nodeInput;
@@ -287,7 +312,8 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
       const detail = `${String(n.detail ?? `${ctx.graphId} failed`)} · run ${ctx.runId}${failed ? ` · ${failed}` : ''}`;
       const outcome = deps.raise ? deps.raise({ key, owner, severity: String(n.severity ?? 'P1'), detail, by: `graph:${ctx.graphId}` }) : 'unsent';
       r = { outcome: 'ok', rc: 0, event: 'incident', key, owner, raised: outcome };
-    } else r = { outcome: 'fail', rc: null, why: `unknown builtin ${builtin}` };
+    } else if (builtin === 'rail-park') r = railPark(deps, ctx, n);
+    else r = { outcome: 'fail', rc: null, why: `unknown builtin ${builtin}` };
     ledgerRow(deps, ctx, { builtin, ...r });
     return r;
   }

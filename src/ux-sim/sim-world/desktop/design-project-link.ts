@@ -34,9 +34,16 @@ const fullLink: SimWorldScenario = {
       const shared = send({ type: 'design.project.share.requested', from, to, scope: 'user', kinds: ['tokens', 'components'] }) as ShareResult;
       const copy = shared.status === 'shared' ? JSON.parse(readFileSync(join(to, shared.file!), 'utf8')) : null;
       const share = !!copy && copy.from === 'shop' && copy.tokens.some((t: { name: string }) => t.name === '--brand') && copy.components.some((c: { name: string }) => c.name === 'Card');
-      const ok = linked && mapped && remote.status === 'refused' && clean && badge && share;
-      ctx.recorder.event('design.project.link.observed', { kind: 'FULL', status: imported.status, ok });
-      return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ linked, mapped, remote: remote.status, clean, changed, shared }) };
+      // A directory at the package path makes the package unreadable.
+      const unreadable = join(root, 'unreadable');
+      mkdirSync(join(unreadable, 'package.json'), { recursive: true });
+      writeFileSync(join(unreadable, 'keep.txt'), 'project data');
+      const readFailure = send({ type: 'design.project.link.requested', folder: unreadable });
+      const readPreserved = readFailure.status === 'unsupported' && !!readFailure.reason
+        && readFileSync(join(unreadable, 'keep.txt'), 'utf8') === 'project data';
+      const ok = linked && mapped && remote.status === 'refused' && clean && badge && share && readPreserved;
+      ctx.recorder.event('design.project.link.observed', { kind: 'FULL', status: imported.status, readFailure: readFailure.reason, readPreserved, ok });
+      return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ linked, mapped, remote: remote.status, clean, changed, shared, readFailure, readPreserved }) };
     } finally { rmSync(root, { recursive: true, force: true }); }
   },
 };

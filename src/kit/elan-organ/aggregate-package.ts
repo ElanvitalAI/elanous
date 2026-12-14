@@ -189,8 +189,9 @@ export async function runAggregate(input: { spec: AggregateSpec; parts: Record<s
 }
 export function aggregateEvents(result: AggregateResult, ctx: { organ: string; gen: number; at: string; seq0: number }): Record<string, unknown>[] {
   let seq = ctx.seq0; const events: Record<string, unknown>[] = []; const emit = (type: string, fields: Record<string, unknown>) => events.push({ v: 1, seq: ++seq, at: ctx.at, organ: ctx.organ, gen: ctx.gen, type, ...fields });
-  emit('aggregate', { into: { id: result.package.id, title: result.package.title, sub: `${result.package.parts.length} parts` }, parts: result.package.parts });
-  for (const c of result.checks) emit('consistency-check', { checks: [c] });
+  emit('aggregate', { into: { id: result.package.id, title: result.package.title, sub: `${result.package.parts.length} parts` }, parts: result.package.parts,
+    say: `Collected ${result.package.parts.length} parts for ${result.package.title}.` });
+  for (const c of result.checks) emit('consistency-check', { checks: [c], say: `${c.label} check ${c.ok ? 'passed' : 'failed'}.` });
   if (result.reassign) emit('signal.sent', { from: 'captain', to: result.reassign.role, text: result.reassign.note, kind: 'fix' });
   for (const m of result.moves) if (m.kind === 'conflict-resolved') emit('conflict-resolved', { check: m.units?.[0], text: m.why });
   return events;

@@ -1,0 +1,9 @@
+# HOST-DEVICE-PROTECT-1 — device protection windows.
+# A row protects its host from starts_at inclusive until until exclusive.
+version: 1
+cell: HOST-DEVICE-PROTECT-1
+protections:
+  - host: minih
+    reason: device protection window
+    starts_at: '2026-12-08T00:00:00Z'
+    until: '2026-12-09T00:00:00Z'

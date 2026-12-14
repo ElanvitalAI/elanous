@@ -131,6 +131,8 @@ export interface ResourceFacts {
   readonly hosts: readonly HostFact[];
   /** Retired / removed hosts (kept for audit · cost · reconcile — never routed). */
   readonly retiredHosts?: readonly HostFact[];
+  /** Active policy reservations, including names awaiting registration. */
+  readonly activeReservations?: readonly import('./availability.js').HostReservation[];
   readonly warmPoolQuotas: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>>;
   readonly accounts: readonly LlmAccountFact[];
   /** Account names per provider (e.g. openai-codex → team · third · default). */

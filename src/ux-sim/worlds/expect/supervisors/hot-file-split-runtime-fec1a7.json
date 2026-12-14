@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-RUNTIME-FEC1A7": {
+      "expect": "green",
+      "reason": "The real tick handles loss and recovery after the runtime split.",
+      "greenSince": "HOT-FILE-SPLIT-RUNTIME-FEC1A7"
+    }
+  }
+}

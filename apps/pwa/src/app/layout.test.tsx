@@ -30,3 +30,24 @@ test('root layout places the route-selected banner before every page', async () 
   expect(routeMaturity('/morning')).toBeUndefined();
   expect(routeMaturity('/chat')).toBe('stable');
 });
+
+test('theme boot paints an explicit Mocha choice and migrates the bare legacy default', async () => {
+  const source = await Bun.file(new URL('./layout.tsx', import.meta.url)).text();
+  const script = source.match(/const THEME_BOOT_SCRIPT = `([^`]+)`/)?.[1];
+  expect(script).toBeDefined();
+  const paint = (saved: string | null, dark = false) => {
+    const document = { documentElement: { dataset: { theme: '' } } };
+    new Function('localStorage', 'document', 'matchMedia', script!)(
+      { getItem: (key: string) => key === 'elanous.pwa.theme' ? saved : null },
+      document,
+      () => ({ matches: dark }),
+    );
+    return document.documentElement.dataset.theme;
+  };
+
+  expect(paint(null)).toBe('elanous-light');
+  expect(paint('catppuccin-mocha')).toBe('elanous-light');
+  expect(paint('elanous', true)).toBe('elanous-dark');
+  expect(paint('nord-light')).toBe('nord-light');
+  expect(paint('selected:catppuccin-mocha')).toBe('catppuccin-mocha');
+});

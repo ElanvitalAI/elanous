@@ -30,7 +30,9 @@ for (const scenario of scenarios) test(scenario.name, async () => {
     const now = new Date('2026-12-07T00:25:00Z');
     const at = now.toISOString();
     const loaded = loadFleetConductorPolicy();
-    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, relayMissionsMax: 1, ...('relayOff' in scenario ? { missionRelay: false } : {}) } };
+    // forcedCapsule true = the capsule fallback these door scenes pin (FLEET-ROUTE-MISSION-FIRST turns it off in policy — the held
+    // goal is that cell's scene: src/ux-sim/sim-world/fleet/fleet-route-mission-first.ts)
+    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, relayMissionsMax: 1, forcedCapsule: true, ...('relayOff' in scenario ? { missionRelay: false } : {}) } };
     const repair = 'repair' in scenario;
     const goal: GoalRow = {
       id: repair ? 'LAND-REPAIR-38' : 'EDIT', title: 'Edit', version: 'sim',
@@ -57,7 +59,9 @@ for (const scenario of scenarios) test(scenario.name, async () => {
     const unexpected = () => { throw new Error('Unexpected conductor port in placement simulation'); };
     const ports: ConductorPorts = {
       boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
-      readBatch: unexpected, pregateStart: unexpected, pregatePoll: unexpected, prView: () => null,
+      readBatch: unexpected, pregateStart: unexpected, pregatePoll: unexpected,
+      // FLEET-NO-PUSH-FOREIGN-PR: the repaired PR is the fleet's own branch (a foreign PR is a proposal · foreign-pr.sim.test.ts)
+      prView: () => repair ? { state: 'OPEN', isDraft: false, head: 'a'.repeat(40), branch: 'fleet/land-repair-land-repair-38', title: 'fleet: Edit', labels: [] } : null,
       prReady: unexpected, mail: unexpected,
       hosts: () => [host],
       preemptible: () => spot,

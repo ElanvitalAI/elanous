@@ -1,3 +1,7 @@
+import { parseFailureAttempts } from '../review-pregate-parser.js';
+
+export { parseFailureAttempts };
+
 export interface FailureDiff {
   newFailures: string[];
   fixed: string[];
@@ -23,37 +27,10 @@ export function parseFailures(output: string): string[] {
   return [...new Set(parseFailureAttempts(output))].sort();
 }
 
-/** Raw reporter rows, retaining repeated identities so gate attribution can distinguish retries from missing names. */
-export function parseFailureAttempts(output: string): string[] {
-  const failures: string[] = [];
-  let file: string | undefined;
-  for (const raw of output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/)) {
-    const line = raw.trim();
-    const header = /^(?:\.\/)?((?:[\w.-]+\/)+[\w.-]+\.test\.tsx?):(?:\s|$)/.exec(line);
-    if (header) { file = header[1]; continue; }
-    // Line-start only: a title/body `(fail)` is not a reporter row. Trailing CR is still a real Bun fail row.
-    const failed = /^\(fail\)[ \t]+(.+?)(?:[ \t]+\[[\d.]+(?:ms|s)\])?[ \t]*\r?$/.exec(raw);
-    if (failed && file) failures.push(`${file} > ${failed[1]!.trim()}`);
-  }
-  return failures;
-}
-
 /** GATE-INTRO-RECHECK (0.2.19) — the failures that are bun's «timed out» shape: a `(fail) name` line whose next line is
  *  `^ this test timed out after <n>ms.` An assertion failure prints its error above the `(fail)` line, never this. */
 export function parseTimedOutFailures(output: string): string[] {
-  const timedOut = new Set<string>();
-  let file: string | undefined;
-  let pending: string | undefined;
-  for (const raw of output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (pending && /^\^ this test timed out after \d+(?:\.\d+)?ms\.?$/.test(line)) timedOut.add(pending);
-    pending = undefined;
-    const header = /^(?:\.\/)?((?:[\w.-]+\/)+[\w.-]+\.test\.tsx?):(?:\s|$)/.exec(line);
-    if (header) { file = header[1]; continue; }
-    const failed = /\(fail\)\s+(.+?)(?:\s+\[[\d.]+(?:ms|s)\])?$/.exec(line);
-    if (failed && file) pending = `${file} > ${failed[1]!.trim()}`;
-  }
-  return [...timedOut].sort();
+  return [...new Set(parseFailureAttempts(output, 'timeout'))].sort();
 }
 
 const xmlText = (value: string): string => value

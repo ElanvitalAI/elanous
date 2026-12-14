@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-RECONCILE-ALL-ZONES": {
+      "expect": "green",
+      "reason": "Three stopped GCP standbys stay registered; AWS terminated remains missing.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

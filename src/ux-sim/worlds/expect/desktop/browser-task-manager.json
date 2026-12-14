@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-TASK-MANAGER": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Real BrowserPane task rows, simulated shared renderer metrics, and person-tab End on fake Electron devices."
+    }
+  }
+}

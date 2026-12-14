@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-PACK-BRD": {
+      "expect": "green",
+      "reason": "BRD default behavior rows pass on the real stub-driven tick, with deterministic receipts and fail-closed expectation edges.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

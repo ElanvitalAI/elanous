@@ -68,6 +68,9 @@ test('growth over the baseline fails; a file at or under it passes; registry fil
   const fresh = countSource('src/new.ts', "const h = 'aws9';\n");
   expect(growth(fresh, emptyCounts())).toEqual(['src/new.ts: host 1 > 0']);
   expect(countSource('src/kit/resource-facts/defaults.ts', "{ host: 'msb1' }\n").host).toEqual({});
+  expect(countSource('graphs/policies/host-device-protect.yaml', "  - host: minih\n    until: '2026-12-09'\n")).toEqual(emptyCounts());
+  expect(countSource('graphs/policies/land-review-hold.yaml', "until: '2026-12-09'\n").expiry).toEqual({});
+  expect(countSource('graphs/policies/other.yaml', "until: '2026-12-09'\n").expiry).toEqual({ 'graphs/policies/other.yaml': 1 });
   expect(countSource('src/model-tier/llm-tier-map.ts', "model: '" + 'gpt-' + "6-sol',\n").model).toEqual({});
 });
 

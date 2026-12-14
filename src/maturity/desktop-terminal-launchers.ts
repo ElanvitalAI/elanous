@@ -1,6 +1,10 @@
 // DESKTOP-TERM-SPLIT — what a new terminal pane of the desktop window can run (codex · claude · agy · eln · a plain shell)
-// and the pane numbers. The lists live in graphs/policies/desktop-terminal-launchers.yaml; this file only checks their shape.
+// and the pane numbers. The catalog lives in graphs/policies/desktop-terminal-launchers.yaml.
 // No React, no Node: the daemon route (which commands are installed) and the PWA picker both call it.
+
+import { parse } from 'yaml';
+import panePolicy from '../../graphs/policies/desktop-terminal-panes.yaml';
+import signInPolicy from '../../graphs/policies/desktop-terminal-sign-in.yaml';
 
 export interface DesktopTerminalLauncher {
   readonly id: string;
@@ -44,6 +48,8 @@ const maybeText = (value: unknown, field: string): string =>
   value === undefined || value === null ? '' : typeof value === 'string' ? value : fail(field, 'must be a string');
 const positive = (value: unknown, field: string): number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fail(field, 'must be a positive whole number');
+// Bun hands over parsed objects while webpack hands over YAML text.
+const bundledPolicy = (raw: unknown): unknown => typeof raw === 'string' ? parse(raw) : raw;
 
 /** A command is one word (a program on PATH) — never a shell line: it is typed into the person's shell as is. */
 const COMMAND_RE = /^[A-Za-z0-9._-]+$/;
@@ -79,8 +85,11 @@ export function parseDesktopTerminalLaunchers(raw: unknown): DesktopTerminalLaun
     return { id, label: text(entry.label, `${field}.label`), command, key, install, ...(gatekeeperMessage ? { gatekeeperMessage } : {}), icon: icon as LauncherIconName };
   });
   if (!launchers.some((launcher) => launcher.command === '')) fail('launchers', 'must include a plain shell (command: \'\')');
-  const panes = record(doc.panes, 'panes');
-  const signIn = record(doc.sign_in, 'sign_in');
+  // Inline mappings remain supported for callers supplying their own v1 policy.
+  const panes = record(doc.panes === 'desktop-terminal-panes.yaml'
+    ? bundledPolicy(panePolicy) : doc.panes, 'panes');
+  const signIn = record(doc.sign_in === 'desktop-terminal-sign-in.yaml'
+    ? bundledPolicy(signInPolicy) : doc.sign_in, 'sign_in');
   return {
     launchers,
     panes: {

@@ -9,15 +9,27 @@ import { gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, run
 import { decideWarmReuse, type WarmReuseEvidenceByConsumer, type WarmReuseSwitchConfig } from '../task-orchestrator/surfaces/pod-warm-switch.js';
 import { buildLandWarmEvidence, type LandShadowSampleWindow } from './pr-land-pod-shadow-job.js';
 import { readWarmReuseEvidence, warmReuseEvidencePath, type WarmReuseEvidenceRow } from '../task-orchestrator/surfaces/warm-reuse-evidence.js';
-import { filterRoutable } from '../kit/resource-facts/index.js';
+import { hostsFor } from '../kit/resource-facts/index.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
-// This is the stable fallback order when settings.host is unavailable; an explicitly configured allowlisted host
-// always leads, and the remaining allowlisted hosts retain their relative order.
-export const PR_LAND_HEAVY_HOSTS = ['msb1', 'minih', 'elanainuc-wsl'] as const;
-export const PR_LAND_HEAVY_HOST = PR_LAND_HEAVY_HOSTS[0];
-export type PrLandHeavyHost = typeof PR_LAND_HEAVY_HOSTS[number];
-const allowedHost = (host: string): host is PrLandHeavyHost => PR_LAND_HEAVY_HOSTS.some((candidate) => candidate === host);
+/** A full-gate host name the world ledger may name. Not a host list — the ledger is the list. */
+const HOST_NAME = /^[\w.-]+$/;
+export type PrLandHeavyHost = string;
+/** Full-gate candidates, in ledger order. Empty = the ledger named none (honest unmeasured — no literal fallback). */
+export function fullGateHosts(): readonly PrLandHeavyHost[] {
+  return hostsFor('full-gate').filter((host) => HOST_NAME.test(host));
+}
+/** Ledger candidates under the names existing callers import. Each call reads the ledger again — not a literal list. */
+export function PR_LAND_HEAVY_HOSTS(): readonly PrLandHeavyHost[] {
+  return fullGateHosts();
+}
+export function PR_LAND_HEAVY_HOST(): PrLandHeavyHost | undefined {
+  return fullGateHosts()[0];
+}
+export function PR_LAND_GIT_REMOTE_HOSTS(): readonly string[] {
+  return fullGateHosts();
+}
+const allowedHost = (host: string): host is PrLandHeavyHost => fullGateHosts().some((candidate) => candidate === host);
 
 export interface HeavyRemoteEvidence {
   schema: 3;
@@ -298,11 +310,8 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
   }
   // Read failures leave config/evidence absent, but every valid landing still emits one fail-closed decision.
   decideWarmReuse('land', warmConfig, warmEvidence);
-  // A cached success is still a landing claim; accept only a measured host in the landing allowlist.
+  // A cached success is still a landing claim; accept only a host the ledger still names for full-gate.
   const settings = deps.settings ?? resolveGateRemoteSettings(getUserConfig().gateRemote);
-  if (!allowedHost(settings.host)) {
-    return { ok: false, source: 'unmeasured', reason: `gate-host-mismatch (${settings.host})`, elapsedMs: 0, evidencePath: path };
-  }
   const cached = matchingEvidence(path, input);
   if (cached) return { ok: true, host: cached.host, source: 'cached', elapsedMs: 0, evidencePath: path, rootPlan: cached.rootPlan, interferenceMeasured: cached.interferenceMeasured };
   const now = deps.now ?? Date.now;
@@ -310,11 +319,17 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
   const started = now();
   const deadline = started + settings.slotWaitSeconds * 1000;
   let outcome: RemoteRunOutcome = { kind: 'busy' };
-  let selectedHost: PrLandHeavyHost = PR_LAND_HEAVY_HOSTS[0];
-  const ordered: readonly PrLandHeavyHost[] = [settings.host, ...PR_LAND_HEAVY_HOSTS.filter((host) => host !== settings.host)];
-  // RESOURCE-FACTS-FROM-LEDGER: a host the world registry rules out (unhealthy · reserved · off) is skipped without a code change.
-  const routable = filterRoutable(ordered, 'full-gate') as PrLandHeavyHost[];
-  const hosts: readonly PrLandHeavyHost[] = routable.length ? routable : ordered;
+  // FULL-GATE-HOSTS-LEDGER: candidates are hostsFor('full-gate') — the world ledger, never a literal list.
+  // The configured host leads only when the ledger already names it; a retired or unknown host is not tried.
+  // An empty ledger list is honest unmeasured: there is no literal fallback.
+  const ledgerHosts = fullGateHosts();
+  if (!ledgerHosts.length) {
+    return { ok: false, source: 'unmeasured', reason: 'no-full-gate-host', elapsedMs: 0, evidencePath: path };
+  }
+  let selectedHost: PrLandHeavyHost = ledgerHosts[0]!;
+  const hosts: readonly PrLandHeavyHost[] = ledgerHosts.includes(settings.host)
+    ? [settings.host, ...ledgerHosts.filter((host) => host !== settings.host)]
+    : ledgerHosts;
   wait: for (;;) {
     for (const host of hosts) {
       selectedHost = host;
@@ -393,9 +408,11 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
   return { ok: true, host: selectedHost, source: 'remote', elapsedMs, evidencePath: path, rootPlan: evidence.rootPlan, interferenceMeasured: evidence.interferenceMeasured };
 }
 
-/** Identity contract for pinned pr land's remote Git phases. */
-export const PR_LAND_GIT_REMOTE_HOSTS = PR_LAND_HEAVY_HOSTS;
-export type PrLandGitRemoteHost = typeof PR_LAND_GIT_REMOTE_HOSTS[number];
+/** Identity contract for pinned pr land's remote Git phases. Same ledger list as the heavy gate. */
+export function prLandGitRemoteHosts(): readonly string[] {
+  return PR_LAND_GIT_REMOTE_HOSTS();
+}
+export type PrLandGitRemoteHost = string;
 export type PrLandGitPhase = 'fetch' | 'worktree' | 'rebase' | 'push';
 
 /** Immutable identity envelope: remote work is tied to the reviewed head and measured main tip. */
@@ -439,7 +456,7 @@ const ZERO_SHA40 = /^0{40}$/u;
 const isValidSha = (value: unknown): value is string => typeof value === 'string'
   && /^[a-f0-9]{40}$/iu.test(value) && !ZERO_SHA40.test(value);
 const isRemoteHost = (value: unknown): value is PrLandGitRemoteHost =>
-  typeof value === 'string' && PR_LAND_GIT_REMOTE_HOSTS.some((host) => host === value);
+  typeof value === 'string' && prLandGitRemoteHosts().some((host) => host === value);
 const isGitPhase = (value: unknown): value is PrLandGitPhase =>
   value === 'fetch' || value === 'worktree' || value === 'rebase' || value === 'push';
 const isRepository = (value: unknown): value is string =>

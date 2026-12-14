@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/HOST-DEVICE-PROTECT-ACTIVE": {
+      "expect": "green",
+      "greenSince": "HOST-DEVICE-PROTECT-1",
+      "reason": "Production parser and interval judgment protect minih inside its configured window and not outside or for an empty policy."
+    }
+  }
+}

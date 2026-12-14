@@ -19,7 +19,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { StatusDot } from '@/components/home/StatusDot';
 import { CheckList } from '@/components/work/CheckList';
 import { StageBadge } from '@/components/stage/StageShared';
@@ -45,11 +45,11 @@ interface StageFeed { state: StageState; policy: StagePolicy | null; animateFrom
  * DESKTOP-SIDE-PANEL-WORK: inside the desktop app (`organLink`) the list is read even with no project, and every organ start /
  * end on it goes out as a «live» / «dissolved» link — the side panel's Work tab follows real organs, not only this chat's bloom.
  */
-function useStageFeed(project: string | null, organLink: ((link: StageLink) => void) | null, selected: string | null): StageFeed {
-  const { client } = useDaemon();
+function useStageFeed(project: string | null, organLink: ((link: StageLink) => void) | null, selected: string | null, enabled: boolean): StageFeed {
+  const client = useOptionalDaemon()?.client;
   const [feed, setFeed] = useState<StageFeed>({ state: initialStage(), policy: null, animateFrom: 1, lastLineAt: 0, stale: false });
   useEffect(() => {
-    if (!project && !organLink && !selected) return;
+    if (!enabled || !client || (!project && !organLink && !selected)) return;
     const ac = new AbortController();
     (async () => {
       const policy = (await stageApi.policy(client)).policy;
@@ -141,7 +141,7 @@ function useStageFeed(project: string | null, organLink: ((link: StageLink) => v
       }
     })().catch((e) => { if (!ac.signal.aborted) { setFeed((f) => ({ ...f, stale: true })); debugLog('desktop.stage', { error: e instanceof Error ? e.message : String(e) }); } });
     return () => ac.abort();
-  }, [client, project, organLink, selected]);
+  }, [client, project, organLink, selected, enabled]);
   return feed;
 }
 
@@ -251,8 +251,8 @@ function TileAsk({ tile, organ, motion }: { tile: StageTile; organ: string | nul
   );
 }
 
-function Tile({ tile, state, lastLineAt, focused, linked = false, onPoint, motion, children, tileRef, grow = false }: {
-  tile: StageTile; state: StageState; lastLineAt: number; focused: boolean; linked?: boolean; onPoint?: () => void; motion: boolean; children?: ReactNode; tileRef: (el: HTMLElement | null) => void; grow?: boolean;
+function Tile({ tile, state, lastLineAt, focused, linked = false, onPoint, motion, children, tileRef, grow = false, readOnly = false }: {
+  tile: StageTile; state: StageState; lastLineAt: number; focused: boolean; linked?: boolean; onPoint?: () => void; motion: boolean; children?: ReactNode; tileRef: (el: HTMLElement | null) => void; grow?: boolean; readOnly?: boolean;
 }) {
   const word = tileStatusWord(tile.status);
   const kind = nodeKindWord(tile);
@@ -291,7 +291,7 @@ function Tile({ tile, state, lastLineAt, focused, linked = false, onPoint, motio
       </header>
       {tile.nodeLabel && <p className="truncate px-2.5 pt-1 text-xs" data-elanous-stage-node>▸ {tile.nodeLabel}</p>}
       <div className="mx-2.5 mt-1 h-1 overflow-hidden rounded bg-muted"><i className="block h-full transition-[width] duration-500" style={{ width: `${Math.round(tile.progress * 100)}%`, background: tile.color }} /></div>
-      {tile.ask && <TileAsk tile={tile} organ={state.organ} motion={motion} />}
+      {tile.ask && <TileAsk tile={tile} organ={readOnly ? null : state.organ} motion={motion} />}
       {children ?? <p className="mt-auto truncate px-2.5 pb-2 pt-1 font-mono text-[11px] text-muted-foreground" data-elanous-stage-last>{tile.lastLine ?? ''}</p>}
       {tile.doctor && <span data-elanous-stage-doctor className="absolute right-2 top-2 rounded-full border border-dashed border-[#6b4bd0] px-1.5 text-[10px] text-[#6b4bd0]">Run doctor</span>}
     </section>
@@ -365,17 +365,23 @@ export function WireLayer({ wires, rects, state, policy }: { wires: readonly Sta
 /**
  * The chat, bloomed when its project has a working organ. `children` = the conversation (it continues inside the captain tile).
  */
-export function ElanStage({ project, children }: { project: string | null; children: ReactNode }) {
+export function ElanStage({ project, children, replay }: {
+  project: string | null;
+  children?: ReactNode;
+  replay?: { state: StageState; policy: StagePolicy };
+}) {
   const desktop = useIsDesktopApp();
   const [selection, setSelection] = useState<{ project: string | null; stageRef: string } | null>(null);
   // BRILS 예행 4 — the «Organ dissolved» summary sat over the top of the conversation for every later answer; the owner closes
   // it (the run card in the conversation and the Work shelf keep the artifacts). Closed per organ — a new run shows its own.
   const [closedSummary, setClosedSummary] = useState<string | null>(null);
-  const feed = useStageFeed(project, desktop ? desktopOrganLink : null, selection?.project === project ? selection.stageRef : null);
-  const { state, policy, animateFrom, lastLineAt, stale } = feed;
+  const feed = useStageFeed(project, desktop ? desktopOrganLink : null, selection?.project === project ? selection.stageRef : null, !replay);
+  const { state, policy, animateFrom, lastLineAt, stale } = replay
+    ? { ...replay, animateFrom: replay.state.nextEffect, lastLineAt: 0, stale: false }
+    : feed;
   const reduceMotion = usePrefersReducedMotion();
   const effectsOn = useStageEffectsPref();
-  const motion = stageMotion(effectsOn, reduceMotion);
+  const motion = !replay && stageMotion(effectsOn, reduceMotion);
   const [folded, setFolded] = useState(false);
   const [focus, setFocus] = useState<number | null>(null);
   const [collapsing, setCollapsing] = useState(false);
@@ -396,7 +402,7 @@ export function ElanStage({ project, children }: { project: string | null; child
   const motionsOf = useRef<string | null>(null);
   const raf = useRef<number | null>(null);
 
-  const bloomed = state.phase === 'bloomed' || collapsing;
+  const bloomed = !!replay || state.phase === 'bloomed' || collapsing;
   // §8a: the standing interaction wires (and under reduce-motion the recent interactions as still lines). Effects off = none.
   const wires = useMemo(() => (policy && effectsOn ? stageWires(state, policy, { recent: reduceMotion }) : []), [state, policy, effectsOn, reduceMotion]);
   const [wireRects, setWireRects] = useState<Record<string, FxRect>>({});
@@ -405,19 +411,19 @@ export function ElanStage({ project, children }: { project: string | null; child
 
   // The fold back into one chat: the tiles stay for the collapse effect, then the conversation is alone again.
   useEffect(() => {
-    if (state.phase !== 'dissolved' || !policy) return;
+    if (replay || state.phase !== 'dissolved' || !policy) return;
     setCollapsing(true);
     const t = setTimeout(() => setCollapsing(false), motion ? policy.effects.durationsMs.collapse : 0);
     return () => clearTimeout(t);
-  }, [state.phase, policy, motion]);
+  }, [state.phase, policy, motion, replay]);
 
   // Elapsed ticks once a second only while some tile is running (no ticking when the organ is quiet or gone).
   const running = state.order.some((id) => state.tiles[id]?.status === 'running' || state.tiles[id]?.status === 'needs-you');
   useEffect(() => {
-    if (!running || state.phase !== 'bloomed') return;
+    if (replay || !running || state.phase !== 'bloomed') return;
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
-  }, [running, state.phase]);
+  }, [running, state.phase, replay]);
 
   const rectOf = useCallback((el: Element | null): FxRect | null => {
     const host = root.current;
@@ -496,7 +502,9 @@ export function ElanStage({ project, children }: { project: string | null; child
   useEffect(() => () => { for (const a of animations.current.splice(0)) a.cancel(); }, []);
   useEffect(() => () => { if (raf.current !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf.current); }, []);
 
-  const send = useCallback((link: StageLink) => postStageLink(link, { to: workFrame.current?.contentWindow ?? null, desktop }), [desktop]);
+  const send = useCallback((link: StageLink) => {
+    if (!replay) postStageLink(link, { to: workFrame.current?.contentWindow ?? null, desktop });
+  }, [desktop, replay]);
   // The Work pane beside the tiles: only in a browser window wide enough (the desktop has its own Work tab).
   useEffect(() => {
     if (!policy || desktop || typeof window === 'undefined') return;
@@ -609,7 +617,7 @@ export function ElanStage({ project, children }: { project: string | null; child
       ) : (
         <div className="flex min-h-0 flex-1 gap-2 p-2">
           <div className="flex min-h-0 w-[34%] min-w-[280px] flex-col">
-            <Tile grow tile={captain} state={state} lastLineAt={lastLineAt} focused={focus === 0} linked={linked === captain.id} motion={motion} tileRef={tileRef(captain.id)}>
+            <Tile grow readOnly={!!replay} tile={captain} state={state} lastLineAt={lastLineAt} focused={focus === 0} linked={linked === captain.id} motion={motion} tileRef={tileRef(captain.id)}>
               {/* COPILOT-ABSORB ③ — the captain's review = the organ's checks, lit as rounds pass them (the shared CheckList). */}
               <CheckList items={state.review} compact surface="stage" />
               <div className="mt-1 flex min-h-0 flex-1 flex-col border-t border-border" data-elanous-stage-chat>{children}</div>
@@ -617,7 +625,7 @@ export function ElanStage({ project, children }: { project: string | null; child
           </div>
           <div className={`grid min-h-0 flex-1 auto-rows-fr gap-2 ${cols}`}>
             {members.map((id, i) => (
-              <Tile key={id} tile={state.tiles[id]!} state={state} lastLineAt={lastLineAt} focused={focus === i + 1} linked={linked === id} onPoint={point(state.tiles[id]!)} motion={motion} tileRef={tileRef(id)} />
+              <Tile key={id} readOnly={!!replay} tile={state.tiles[id]!} state={state} lastLineAt={lastLineAt} focused={focus === i + 1} linked={linked === id} onPoint={point(state.tiles[id]!)} motion={motion} tileRef={tileRef(id)} />
             ))}
             {shown.folded.length > 0 && (
               <section data-elanous-stage-group className="flex items-center justify-center rounded-lg border border-dashed border-border text-sm text-muted-foreground">
@@ -625,7 +633,7 @@ export function ElanStage({ project, children }: { project: string | null; child
               </section>
             )}
           </div>
-          {wide && state.organ && (
+          {!replay && wide && state.organ && (
             <iframe
               ref={workFrame}
               title="Work"

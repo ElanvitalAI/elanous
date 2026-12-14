@@ -24,6 +24,12 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirS
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { classificationAudit, isUncategorizedSecurityHold } from './security-hold-policy.js';
+import { liveSecurityReviewState } from '../land-graph/security-review-policy.js';
+
+/** SECURITY-PRE-LAND-GATE-REMOVE: is the security review post-land now? (the one switch · unreadable → the standing post-land rule) */
+function securityReviewPostLandNow(): boolean {
+  try { return liveSecurityReviewState(new Date()).advisory; } catch { return true; }
+}
 import { requestSecurityClassification } from './security-classification-request.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -50,9 +56,9 @@ import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT, REVIEW_CAP_RELEASE_PATHS, r
 import { NEEDS_CLEAN_BRANCH_DELTA_REFUSALS } from './review-runner-guard.js';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js';
 import { deltaBetween, deltaSince, diffBody, ownChangeLines, prDelta, SHA40 } from '../kit/smart-merge/delta.js';
-import { createReceiptIdentity, loadReceiptIdentityPolicy, type ReceiptIdentity } from '../kit/receipt-identity/index.js';
+import { createReceiptIdentity, identityGroups, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptIdentity } from '../kit/receipt-identity/index.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
-import { findingClaim, loadInterRoundPolicy, type InterRoundPolicy } from '../kit/review-loop/inter-round.js';
+import { classifyFinding, findingClaim, loadInterRoundPolicy, type InterRoundPolicy } from '../kit/review-loop/inter-round.js';
 import { consolidateDeltaPrior, sameDeltaClaim, type DeltaPriorConsolidation } from '../kit/review-loop/delta-prior.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 import { judSeatForSavePrefix, signJudVerdict } from '../kit/verdict-sign/index.js';
@@ -898,6 +904,30 @@ const reviewIdentities = new Map<GitRun, ReceiptIdentity>();
  * merge clearing a FAIL). The reuse is not a model round (`liveModelCalls: 0`), so a main merge never pushes a PR over the r5 cap.
  * null = nothing to carry (no git seam · no saved review · head unread · identity changed) → the normal review path runs.
  */
+/** The review side of the one identity door (kit/receipt-identity) for this git seam — one per seam per process (memoized identities). */
+function reviewIdentityDoor(git: GitRun, onUnmeasured?: (head: string, reason: string) => void): ReceiptIdentity {
+  let id = reviewIdentities.get(git);
+  if (!id) {
+    id = createReceiptIdentity({
+      git, policy: () => loadReceiptIdentityPolicy(),
+      ensure: (h) => { if (git(['cat-file', '-e', `${h}^{commit}`]).status !== 0) git(['fetch', '-q', 'origin', h]); },
+      ...(onUnmeasured ? { onUnmeasured } : {}),
+    });
+    reviewIdentities.set(git, id);
+  }
+  return id;
+}
+
+/** REVIEW-ROUND-BY-DIFF: the door's `same` for the review door's round count — null when the policy counts by head or no git seam. */
+export function reviewRoundSame(deps: Pick<SelfReviewCliDeps, 'reviewGitRun' | 'reviewRepositoryPath'>,
+  onUnmeasured?: (head: string, reason: string) => void): ((oldHead: string, newHead: string) => IdentityMatch) | null {
+  if (!reviewRoundsByOwnDiff()) return null;
+  const git = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
+  if (!git) return null;
+  const door = reviewIdentityDoor(git, onUnmeasured);
+  return (a, b) => door.same(a, b);
+}
+
 export function identityCarriedReview(pr: string, currentHead: string, deps: Pick<SelfReviewCliDeps, 'reviewGitRun' | 'reviewRepositoryPath'>,
   root = effectiveInstanceRoot(), onUnmeasured?: (head: string, reason: string) => void):
   { row: Record<string, unknown>; file: string; fromHead: string; patchId: string; via: string; kind: 'review-clear' | 'review-fail' } | null {
@@ -925,15 +955,7 @@ export function identityCarriedReview(pr: string, currentHead: string, deps: Pic
   }
   // A review of this very head is the existing «no new head» path's business.
   if (!saved.length || saved.some(r => r.head === head)) return null;
-  let id = reviewIdentities.get(git);
-  if (!id) {
-    id = createReceiptIdentity({
-      git, policy: () => loadReceiptIdentityPolicy(),
-      ensure: (h) => { if (git(['cat-file', '-e', `${h}^{commit}`]).status !== 0) git(['fetch', '-q', 'origin', h]); },
-      ...(onUnmeasured ? { onUnmeasured } : {}),
-    });
-    reviewIdentities.set(git, id);
-  }
+  const id = reviewIdentityDoor(git, onUnmeasured);
   const newestFirst = saved.sort((a, b) => b.at - a.at);
   const matches: Array<(typeof saved)[number] & { patchId: string; via: string; kind: 'review-clear' | 'review-fail' }> = [];
   const verdictOf = new Map<string, boolean>();
@@ -1103,7 +1125,7 @@ export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNew
   ].join('\n\n');
 }
 
-export function assessDeltaReview(review: ReviewResult, previous: SavedReviewForDelta, preserveUnmarkedNewFindings = false):
+export function assessDeltaReview(review: ReviewResult, previous: SavedReviewForDelta, preserveUnmarkedNewFindings = false, securityPostLand = false):
   | { valid: true; mustFix: string[]; deltaFindings: Array<{ finding: string; status: 'fixed' | 'open' }>; excludedNewFindings: number; deltaAssessmentInvalid: Array<{ n: number; raw: string }>; unassessed: string[]; unparsedCurrent: number }
   | { valid: false; reason: string; unassessedSecurity?: number[] } {
   const priorFindings = deltaPriorFindings(previous);
@@ -1129,8 +1151,21 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
   // except a security-4 prior, which must be judged. Without it (policy absent/false) the round is all-or-fail as before.
   const missing = priorFindings.flatMap((_, index) => statuses.has(index + 1) ? [] : [index + 1]);
   if (missing.length) {
-    if (!previous.partialAssessment) return { valid: false, reason: 'delta-assessment-incomplete' };
-    const unassessedSecurity = missing.filter((n) => previous.security?.[n - 1] === true);
+    // SECURITY-PRE-LAND-GATE-REMOVE: without partial assessment a non-security unjudged prior still fails the round; post-land an
+    // unjudged security-4 prior alone carries (it is the post-land window's).
+    // A base saved without the consolidated security column (an explicit --since-review base) is classed by the same inter-round
+    // classifier the consolidation uses — never «non-security» by default.
+    const securityRow = (n: number): boolean => previous.security?.[n - 1] ?? (() => {
+      try { return classifyFinding(priorFindings[n - 1]!, loadInterRoundPolicy(process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY || undefined)).class === 'security4'; }
+      catch { return false; }
+    })();
+    if (!previous.partialAssessment && (!securityPostLand || missing.some((n) => !securityRow(n)))) {
+      return { valid: false, reason: 'delta-assessment-incomplete' };
+    }
+    // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-07 · 12-13): post-land (graphs/policies/security-review.yaml), an unjudged security-4 prior
+    // carries like any other — the land graph's twice-daily window scores it into a security FU; it never voids the round (a void
+    // round = no verdict = the PR waits before landing on a security row).
+    const unassessedSecurity = securityPostLand ? [] : missing.filter((n) => previous.security?.[n - 1] === true);
     if (unassessedSecurity.length) return { valid: false, reason: 'delta-assessment-incomplete', unassessedSecurity };
   }
   const unassessed = [...missing.map((n) => priorFindings[n - 1]!), ...(previous.carried ?? [])];
@@ -1227,6 +1262,28 @@ export interface RoundCapReleaseFacts {
   /** git in the PR's repository and the current main oid — needed only to recognise a main-merge-only head. */
   readonly git?: (args: string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
   readonly baseRefOid?: string;
+  /** REVIEW-ROUND-BY-DIFF: the identity door's `same` (kit/receipt-identity) — present only when the policy counts rounds by
+   *  PR-own diff (identity.round_key: own-diff). Heads of one identity are one round, and a delegation / clear on a head of the
+   *  same identity releases the cap (the door replaces the main-merge-only classifier). */
+  readonly same?: (oldHead: string, newHead: string) => IdentityMatch;
+}
+
+/** REVIEW-ROUND-BY-DIFF: does the live policy count review rounds by PR-own diff (identity.round_key: own-diff)? Unreadable = no. */
+export function reviewRoundsByOwnDiff(): boolean {
+  try { return loadReceiptIdentityPolicy().roundKey === 'own-diff'; } catch { return false; }
+}
+
+/**
+ * REVIEW-ROUND-BY-DIFF (SMART-RECEIPT §4.4 · audit 12-11 §2 ⑦ · 대표 11-28 «자기 diff 가 같으면 유효»): saved model rounds counted by
+ * PR-own diff — heads the door calls the same change are ONE round (a main merge never spends a round, whichever door reviewed it).
+ * No door → one round per head (the old count). `onReviewed` = the current head's change already has a saved round.
+ */
+export function reviewRoundCount(heads: readonly string[], unreadable: number, head: string | undefined,
+  same?: (oldHead: string, newHead: string) => IdentityMatch): { rounds: number; groups: string[][]; onReviewed: boolean } {
+  const h = head?.toLowerCase();
+  const groups = same ? identityGroups(heads, same) : heads.map(x => [x.toLowerCase()]);
+  const onReviewed = !!h && groups.some(g => g.includes(h) || (!!same && g.some(o => { try { return same(o, h).same; } catch { return false; } })));
+  return { rounds: groups.length + unreadable, groups, onReviewed };
 }
 
 /** A head the review loop cleared: a saved PASS/WARN model round on it, or the review loop's triage file says `clear`. */
@@ -1255,6 +1312,14 @@ export function greenIntakeRoundCapRelease(pr: number, head: string, root: strin
   const delegated = new Set([...(facts.delegatedHeads ?? [])].map(x => x.toLowerCase()));
   if (cleared.has(h)) return 'pass-on-head';
   if (delegated.has(h)) return 'delegated';
+  // REVIEW-ROUND-BY-DIFF: with the identity door, «a main merge on top of a cleared / delegated head» = a cleared / delegated head of
+  // the same PR-own diff (any order · any number of merges) — the door's answer replaces the main-merge-only classifier.
+  if (facts.same) {
+    const sameAs = (heads: ReadonlySet<string>) => [...heads].some(x => { try { return facts.same!(x, h).same; } catch { return false; } });
+    if (sameAs(cleared)) return 'main-merge-over-pass';
+    if (sameAs(delegated)) return 'main-merge-over-delegated';
+    return null;
+  }
   const base = classifyMainMergeOnlyCapExemptHead(savedReviewEvidence(String(pr), root).records, head, 'main', facts.baseRefOid, facts.git) === h
     ? latestReviewedHead(pr, root) : undefined;
   if (base && cleared.has(base)) return 'main-merge-over-pass';
@@ -1270,8 +1335,9 @@ function latestReviewedHead(pr: number, root: string): string | undefined {
 /** Read the same saved rounds counted by the review door. An existing verdict on the fifth head needs no sixth round. */
 export function greenIntakeReviewOverCap(pr: number, head: string, root: string, facts?: RoundCapReleaseFacts): boolean {
   const evidence = savedReviewEvidence(String(pr), root);
-  const previousReviewCount = evidence.heads.length + evidence.unreadableFiles.length;
-  const over = previousReviewCount > REVIEW_CAP_R5_LIMIT || (previousReviewCount === REVIEW_CAP_R5_LIMIT && !evidence.heads.includes(head));
+  // REVIEW-ROUND-BY-DIFF: rounds = distinct PR-own diffs (the door) · no door = distinct heads (the old count).
+  const { rounds: previousReviewCount, onReviewed } = reviewRoundCount(evidence.heads, evidence.unreadableFiles.length, head, facts?.same);
+  const over = previousReviewCount > REVIEW_CAP_R5_LIMIT || (previousReviewCount === REVIEW_CAP_R5_LIMIT && !onReviewed);
   return over && greenIntakeRoundCapRelease(pr, head, root, facts) === null;
 }
 
@@ -2986,6 +3052,7 @@ function recordSavedReviewStage(
           assignReview(rio, { pr: prNum, head, actor, via: 'self-review', reviewer, engine: reviewer, slotToken, ...(fallback ? { reason: `fallback: ${fallback}` } : {}) }, now);
           startReviewRun(rio, { pr: prNum, head, actor, via: 'self-review', reviewer, engine: reviewer, slotToken, pid: process.pid }, now);
         }
+        const reviewed = resultOutput.reviewed === true;
         const normRes = resultOutput as { securityFindings?: unknown[]; mustFix?: unknown[]; shouldFix?: unknown[] };
         const legacySec = legacyReviewSecurity(resultOutput);
         // reviewed-with-none (array) vs not reviewed (undefined) stays distinct for settlement (SETTLED-FORMULA-ONE)
@@ -2997,7 +3064,9 @@ function recordSavedReviewStage(
           pr: prNum, head, actor, via: existingToken ? 'review-loop' : 'self-review',
           reviewer, model: String(responded ?? resultOutput.model ?? reviewer),
           ...(fallback ? { reason: `fallback: ${fallback}` } : {}),
-          reviewed: true, verdict: typeof resultOutput.verdict === 'string' ? resultOutput.verdict : null,
+          reviewed, verdict: reviewed && typeof resultOutput.verdict === 'string' ? resultOutput.verdict : null,
+          ...(!reviewed ? { failed: true, failureReason: typeof resultOutput.failureReason === 'string' && resultOutput.failureReason.trim()
+            ? resultOutput.failureReason : 'reviewer did not complete' } : {}),
           ...readReviewProof(resultOutput),
           securityFindings: secList, must: mustList, edge: edgeList,
         }, now);
@@ -3120,7 +3189,9 @@ export async function runSelfReviewCliCommand(
         }
         const prSideFailures: string[] = [];
         const priorEvidence = savedReviewEvidence(pr);
-        const capWasActive = priorEvidence.heads.length + priorEvidence.unreadableFiles.length >= REVIEW_CAP_R5_LIMIT;
+        // REVIEW-ROUND-BY-DIFF: the reviewer-mix «same head spent» preflight counts rounds as the inner door does — one per PR-own diff.
+        const mixRoundSame = priorEvidence.heads.length > 1 ? reviewRoundSame(deps) : null;
+        const capWasActive = reviewRoundCount(priorEvidence.heads, priorEvidence.unreadableFiles.length, undefined, mixRoundSame ?? undefined).rounds >= REVIEW_CAP_R5_LIMIT;
         const canonicalResultPath = join(effectiveInstanceRoot(), 'review-results', `pr-${pr}-${pinnedHead.slice(0, 12)}.json`);
         if (capWasActive && existsSync(canonicalResultPath)
           && !isReplaceableErrorArtifact(canonicalResultPath, pr, pinnedHead)) {
@@ -3486,7 +3557,14 @@ async function runSelfReviewCliCommandPinned(
       deps.observeDoctorReview?.('saved-result-unreadable', { pr, file }, { level: 'warn' });
     });
     const previousHeads = savedEvidence.heads;
-    const previousRoundCount = previousHeads.length + savedEvidence.unreadableFiles.length;
+    // REVIEW-ROUND-BY-DIFF (SMART-RECEIPT §4.4): one round per PR-own diff (the identity door) — heads of an equal change are one round.
+    const roundSame = previousHeads.length > 1 ? reviewRoundSame(deps, (head, why) => deps.log('review.identity-unmeasured', { pr, head, reason: why }, { level: 'warn' })) : null;
+    const roundCount = reviewRoundCount(previousHeads, savedEvidence.unreadableFiles.length, undefined, roundSame ?? undefined);
+    const previousRoundCount = roundCount.rounds;
+    if (roundSame && roundCount.groups.length < previousHeads.length) {
+      deps.log('review.round-by-diff', { pr, heads: previousHeads.length, rounds: roundCount.groups.length,
+        groups: roundCount.groups.map(g => g.map(h => h.slice(0, 12))) }, { level: 'info' });
+    }
     const shouldPersistCapResult = previousRoundCount >= REVIEW_CAP_R5_LIMIT && !opts.reviewerMixPrimaryLane;
     const reason = opts.overCapReason?.trim();
     const authorization = previousRoundCount >= REVIEW_CAP_R5_LIMIT ? readCapOverride(pr) : undefined;
@@ -3502,8 +3580,15 @@ async function runSelfReviewCliCommandPinned(
       }
     }
     const capPreflightAnchors = savedEvidence.records.length > 0 ? prCompareAnchors(pr, deps) : {};
+    // REVIEW-ROUND-BY-DIFF (#45984 terra r2 core): a head whose PR-own change already holds a saved round (the identity door) is no new
+    // round — the same release as a main-merge-only head, for any number / order of merges the classifier below cannot see.
+    const sameChangeReviewed = (head: string | undefined): string | undefined => {
+      const h = head?.toLowerCase();
+      return h && COMMIT_OID.test(h) && roundSame && reviewRoundCount(previousHeads, 0, h, roundSame).onReviewed ? h : undefined;
+    };
     const capExemptHead = savedEvidence.records.length > 0 && !opts.reviewerMixPrimaryLane && !opts.reviewerMixCapClaimed
       ? mainMergeOnlyCapExemptHead(savedEvidence.records, capPreflightHead, capPreflightAnchors.baseRefName, capPreflightAnchors.baseOid, deps.git)
+        ?? sameChangeReviewed(capPreflightHead)
       : undefined;
     // LAND-SMART-RECEIPT-PATCHID: an equal PR-own diff identity reuses the saved verdict before the cap and before any model call.
     if (!opts.full && opts.sinceReview === undefined && !opts.reviewerMixPrimaryLane && savedEvidence.records.length > 0
@@ -3793,7 +3878,7 @@ async function runSelfReviewCliCommandPinned(
       const actualAnchors = prCompareAnchors(pr, deps);
       const rechecked = mainMergeOnlyCapExemptHead(
         savedEvidence.records, diffRead.headCommit.toLowerCase(), actualAnchors.baseRefName, actualAnchors.baseOid, deps.git,
-      );
+      ) ?? sameChangeReviewed(diffRead.headCommit);
       mainMergeCapExempt = !diffRead.stale
         && diffRead.currentHeadCommitState === 'known'
         && diffRead.currentHeadCommit.toLowerCase() === diffRead.headCommit.toLowerCase()
@@ -4449,7 +4534,7 @@ async function runSelfReviewCliCommandPinned(
     // An unreviewed failure has no loop-breaker assessment; do not report a false `clear` round.
     let loopBreakerOutput: Record<string, unknown> = {};
     if (deltaBase) {
-      const assessed = assessDeltaReview(review, deltaBase, opts.sinceReview === undefined);
+      const assessed = assessDeltaReview(review, deltaBase, opts.sinceReview === undefined, securityReviewPostLandNow());
       if (review.reviewed === true && !assessed.valid && assessed.reason === 'delta-assessment-incomplete'
         && diffRead.mainMergeObserved && !fullAfterMainMerge) {
         deps.log('review.delta-heal', { pr, headCommit: diffRead.headCommit, cause: assessed.reason,
@@ -4725,6 +4810,12 @@ async function runSelfReviewCliCommandPinned(
         ...respondedModelObservation,
       },
       { level: review.reviewed === false || reviewInvalid ? 'warn' : 'info' });
+    // ACP failures return early below, so record attempted failures before either output path.
+    if (review.reviewed !== true && landingGateAdmitted && !('refusal' in review && review.refusal) && review.failureReason !== 'waiver-needed'
+      && diffRead.headCommitState === 'known' && !diffRead.stale && COMMIT_OID.test(diffRead.headCommit)) {
+      recordSavedReviewStage(pr, diffRead.headCommit, opts.placedBrain?.reviewer ?? selectedModel,
+        { ...review, ...respondedOutput }, opts.placedBrain?.fallback);
+    }
     // --acp 는 대표가 명시 요청한 리뷰 — fail-soft(reviewed=false)면 조용히 pass 하지 말고 표면화(관측=acp-review).
     if (useAcp && review.reviewed === false) {
       const missingExecutable = review.failureReason?.startsWith('reviewer-bin-missing:') === true;

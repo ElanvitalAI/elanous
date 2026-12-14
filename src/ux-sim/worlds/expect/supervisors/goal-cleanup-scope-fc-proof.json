@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEANUP-SCOPE-FC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12 CLEANUP-SCOPE-FC-AND-UNREGISTERED",
+      "reason": "Cloud census drift reaches registry zero, a paid host joins the sanitize pass, and disk pressure reclaims a finished fc capsule while preserving a running one."
+    }
+  }
+}

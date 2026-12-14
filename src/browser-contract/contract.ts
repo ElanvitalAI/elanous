@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import policyPack from '../../graphs/policies/browser-contract.yaml';
 import type { RelayDriveRequest } from '../browser-companion/relay-drive.js';
 import { debug } from '../debug/log.js';
+import { hostOf, type BrowserProfile, type ProfileBook, type SignInCard } from './profiles.js';
 
 export type ContractAction = 'state' | 'tabs' | 'open' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'handoff' | 'takeover';
 export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'handoff', 'takeover'];
@@ -91,8 +92,10 @@ export interface ContractPorts {
   runTool(tool: string, args: Out): Promise<Out>;
   /** Is a tools body reachable at all (bridge file · hub discovery) — cheap, no network. */
   present(body: string): boolean;
-  /** Visit-body drivers (browser-workers.yaml providers), built lazily. */
-  visitDriver(provider: string): Promise<VisitDriverPort | null>;
+  /** Visit-body drivers (browser-workers.yaml providers), built lazily; `box` = the Aside sub-profile of a named profile. */
+  visitDriver(provider: string, box?: VisitBox): Promise<VisitDriverPort | null>;
+  /** ELANOUS-BROWSER-PROFILES: the profile book (null = profiles unavailable here). */
+  profiles?(): ProfileBook | null;
   /** Where visit screenshots go. */
   shotPath(body: string): string;
   /** <config dir> for the friction ledger (null = no ledger). */
@@ -105,7 +108,14 @@ export interface ActRequest {
   need?: string;
   body?: string;
   args?: Out;
+  /** ELANOUS-BROWSER-PROFILES: work in this named box (created on first use, reused after). */
+  profile?: string;
+  /** The Elan (or member) that owns the profile — another owner's box is refused. */
+  owner?: string;
 }
+
+/** Which Aside sub-profile/account a visit body uses for a named profile. */
+export interface VisitBox { profile: string; account: string | null }
 
 export interface Tried { body: string; code: string; detail: string }
 
@@ -113,7 +123,7 @@ export interface FrictionRow { at: string; body: string; action: string; code: s
 
 /** The one browser contract. One instance per process (sticky page body + recent failures live here). */
 export class BrowserContract {
-  private sticky: { body: string; at: number; signedIn?: true; tabId?: number } | null = null;
+  private sticky: { body: string; at: number; signedIn?: true; tabId?: number; profile?: string; host?: string } | null = null;
   private failures: Array<{ body: string; at: number }> = [];
 
   constructor(readonly policy: ContractPolicy, private readonly ports: ContractPorts) {}
@@ -136,11 +146,11 @@ export class BrowserContract {
   }
 
   /** Can this body take a step right now? Tools bodies: present + (companion) paired with a shared tab. Visit: probe. */
-  async ready(bodyId: string): Promise<{ ok: true } | { ok: false; code: string; detail: string }> {
+  async ready(bodyId: string, box?: VisitBox): Promise<{ ok: true } | { ok: false; code: string; detail: string }> {
     const b = this.policy.bodies[bodyId];
     if (!b) return { ok: false, code: 'no-body', detail: `no body called ${bodyId}` };
     if (b.kind === 'visit') {
-      const d = await this.ports.visitDriver(b.provider);
+      const d = await this.ports.visitDriver(b.provider, box);
       if (!d) return { ok: false, code: 'no-driver', detail: `${b.label} has no driver on this machine` };
       const p = await d.probe();
       return p.ok ? p : { ok: false, code: p.code, detail: p.reason };
@@ -175,9 +185,12 @@ export class BrowserContract {
     const lines = [
       ...Object.entries(ready).map(([id, r]) => `- ${id} (${this.policy.bodies[id]!.label}): ${r.ok ? 'ready' : `not ready — ${r.detail}`}`),
       ...Object.entries(picks).map(([n, p]) => `need ${n}: ${p.body ?? 'none'} — ${p.why}`),
-      ...(this.sticky ? [`current page body: ${this.sticky.body}`] : []),
+      ...(this.sticky ? [`current page body: ${this.sticky.body}${this.sticky.profile ? ` (profile ${this.sticky.profile})` : ''}`] : []),
     ];
-    return { ok: true, bodies: ready, picks, sticky: this.sticky?.body ?? null, output: lines.join('\n') };
+    const book = this.ports.profiles?.() ?? null;
+    const profiles = book ? book.list().map((p) => ({ name: p.name, owner: p.owner, asideProfile: p.aside.profile, partition: p.partition })) : [];
+    if (profiles.length) lines.push(`profiles: ${profiles.map((p) => `${p.name} (owner ${p.owner} · Aside ${p.asideProfile})`).join(', ')}`);
+    return { ok: true, bodies: ready, picks, sticky: this.sticky?.body ?? null, profiles, output: lines.join('\n') };
   }
 
   /** One action; the router picks the body. */
@@ -187,12 +200,13 @@ export class BrowserContract {
     const pageAction = this.policy.pageActions.includes(action);
     const now = this.ports.now();
     if (this.sticky && now - this.sticky.at > this.policy.stickyIdleMs) this.sticky = null;
-    const continuing = pageAction && this.sticky?.signedIn && !req.body && req.need === undefined;
+    const continuing = pageAction && req.profile === undefined && this.sticky?.signedIn && !req.body && req.need === undefined;
     const needId = req.need ?? (continuing ? 'signed-in' : this.policy.defaultNeed);
     if (!this.policy.needs[needId]) return fail('bad-request', `unknown need ${needId} — use one of ${Object.keys(this.policy.needs).join(', ')}`);
     const args = continuing && this.sticky?.tabId !== undefined
       ? { tabId: this.sticky.tabId, ...req.args }
       : req.args ?? {};
+    if (req.profile !== undefined) return this.actInProfile(req, action, needId, args);
 
     let candidates: string[];
     let why: string;
@@ -203,7 +217,7 @@ export class BrowserContract {
       if (!this.policy.bodies[req.body]) return fail('bad-request', `unknown body ${req.body} — use one of ${Object.keys(this.policy.bodies).join(', ')}`);
       candidates = [req.body];
       why = 'asked for by name';
-    } else if (pageAction && this.sticky && (needId !== 'signed-in' || this.sticky.body === 'companion')) {
+    } else if (pageAction && this.sticky && !this.sticky.profile && (needId !== 'signed-in' || this.sticky.body === 'companion')) {
       // The page the agent is working on lives in one body: stay there.
       candidates = [this.sticky.body];
       why = `the current page is in ${this.policy.bodies[this.sticky.body]!.label}`;
@@ -268,12 +282,87 @@ export class BrowserContract {
     return r.ok === true ? { ...r, moved: 'companion', output: `Moved to your browser: ${String(r.output)}` } : r;
   }
 
-  private async runOn(bodyId: string, action: string, args: Out, needId: string): Promise<Out> {
+  /** ELANOUS-BROWSER-PROFILES stage 0: one action in a named box, on the bodies of browser-profiles.yaml `order` (stage 0 =
+   *  the profile's Aside sub-profile only — the built-in browser has one agent jar until stage 1, so it is never used for a
+   *  named box). A sign-in wall raises one card per profile · site; a clean step marks the site signed in. */
+  private async actInProfile(req: ActRequest, action: ContractAction, needId: string, args: Out): Promise<Out> {
+    const book = this.ports.profiles?.() ?? null;
+    if (!book) return fail('missing-feature', 'browser profiles are not available here');
+    try {
+      return await this.actInBook(book, req, action, needId, args);
+    } catch (err) {
+      return fail('failed', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async actInBook(book: ProfileBook, req: ActRequest, action: ContractAction, needId: string, args: Out): Promise<Out> {
+    const order = book.policy.order.filter((b) => this.policy.bodies[b]);
+    // Refuse a bad request before the book is touched: a refused step never creates a box (or spends the machine limit).
+    if (req.body && !order.includes(req.body)) return fail('bad-request', `profile work runs on ${order.join(' or ')}, not ${req.body}`);
+    const got = book.ensure({ name: String(req.profile ?? ''), owner: req.owner ?? '', asideProfile: typeof args.asideProfile === 'string' ? args.asideProfile : undefined, asideAccount: typeof args.asideAccount === 'string' ? args.asideAccount : undefined });
+    if (!got.ok) return { ...fail(got.code === 'bad-name' ? 'bad-request' : 'refused', got.detail), reason: got.code };
+    const profile = got.profile;
+    const box: VisitBox = { profile: profile.aside.profile, account: profile.aside.account };
+    let candidates: string[];
+    let why: string;
+    if (req.body) {
+      candidates = [req.body];
+      why = 'asked for by name';
+    } else if (this.policy.pageActions.includes(action) && this.sticky?.profile === profile.name) {
+      candidates = [this.sticky.body];
+      why = `the current page of profile ${profile.name} is in ${this.policy.bodies[this.sticky.body]!.label}`;
+    } else {
+      candidates = order;
+      why = `profile ${profile.name}`;
+    }
+    const tried: Tried[] = [];
+    for (const bodyId of candidates) {
+      const label = this.policy.bodies[bodyId]!.label;
+      if (!this.supports(bodyId, action)) { tried.push({ body: bodyId, code: 'missing-feature', detail: `${label} cannot ${action}` }); continue; }
+      const ready = await this.ready(bodyId, box);
+      if (!ready.ok) { tried.push({ body: bodyId, code: ready.code, detail: ready.detail }); this.noteFailure(bodyId, ready.code); continue; }
+      const out = await this.runOn(bodyId, action, args, needId, box);
+      const host = hostOf(out.url) || hostOf(args.url) || (this.sticky?.profile === profile.name ? this.sticky.host ?? '' : '');
+      // Structured wall facts only: the desktop pane's handoff reason, or a visit body's password-field count. A visit that
+      // could not count fields says nothing about the sign-in: the recorded state stays as it is.
+      const fields = (out.session as { passwordFields?: unknown } | undefined)?.passwordFields;
+      const measured = this.policy.bodies[bodyId]!.kind === 'tools' || typeof fields === 'number';
+      const wall = (out.handoff as { reason?: unknown } | undefined)?.reason ?? (typeof fields === 'number' && fields > 0 ? 'login' : undefined);
+      let card: SignInCard | null = null;
+      if ((wall === 'login' || wall === '2fa') && host) card = book.signInNeeded(profile.name, bodyId, host, label);
+      else if (out.ok === true && host && measured) book.markSignedIn(profile.name, bodyId, host);
+      const state = book.siteState(profile.name, bodyId, host);
+      // Unmeasured and never seen → unknown (null), not «no sign-in needed».
+      const needs: boolean | null = state === 'needs-sign-in' ? true : state === 'signed-in' ? false : measured ? false : null;
+      const facts = profileFacts(profile, got.created, card, bodyId, host, needs, book);
+      if (out.ok === true) {
+        if (action === 'open' || action === 'visit' || this.sticky?.profile !== profile.name || this.sticky.body !== bodyId) this.sticky = { body: bodyId, at: this.ports.now(), profile: profile.name, host };
+        else { this.sticky.at = this.ports.now(); if (host) this.sticky.host = host; }
+        const skipped = tried.length ? ` (after ${tried.map((t) => `${t.body}: ${t.detail}`).join('; ')})` : '';
+        this.flush(tried, action);
+        debug.log('browser-contract', 'act', { action, body: bodyId, need: needId, profile: profile.name, tried: tried.length });
+        return { ...out, body: bodyId, why: `${why} → ${label}${skipped}`, tried, ...facts, output: `[${label} · ${profile.name}] ${String(out.output ?? 'ok')}${card ? `\n${card.text}` : ''}` };
+      }
+      const code = String(out.code ?? 'failed');
+      tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
+      this.noteFailure(bodyId, code);
+      if (code === 'refused' || code === 'handed-off' || code === 'bad-request') {
+        this.flush(tried, action);
+        return { ...out, body: bodyId, why, tried, ...facts };
+      }
+    }
+    this.flush(tried, action);
+    debug.log('browser-contract', 'no-body', { action, need: needId, profile: profile.name, tried: tried.map((t) => `${t.body}:${t.code}`).join(' ') });
+    const sentence = `${noBodySentence(this.policy, tried)} Profile ${profile.name} lives in Aside sub-profile «${profile.aside.profile}»: start Aside, then retry — the box is never moved into a shared browser.`;
+    return { ok: false, code: 'no-body', why, tried, profile: profile.name, created: got.created, error: sentence, output: sentence };
+  }
+
+  private async runOn(bodyId: string, action: string, args: Out, needId: string, box?: VisitBox): Promise<Out> {
     const b = this.policy.bodies[bodyId]!;
     if (b.kind === 'visit') {
       const url = typeof args.url === 'string' ? args.url : '';
       if (!/^https?:\/\//i.test(url)) return { ok: false, code: 'bad-request', output: `${action} needs an http(s) url` };
-      const d = await this.ports.visitDriver(b.provider);
+      const d = await this.ports.visitDriver(b.provider, box);
       if (!d) return { ok: false, code: 'no-driver', output: `${b.label} has no driver` };
       try {
         const v = await d.visit({ url, goal: typeof args.goal === 'string' ? args.goal : `read ${url}`, screenshotPath: this.ports.shotPath(bodyId), timeoutMs: this.policy.visit.timeoutMs, textMaxChars: this.policy.visit.textMaxChars });
@@ -332,6 +421,20 @@ export class BrowserContract {
 }
 
 function fail(code: string, output: string): Out { return { ok: false, code, error: output, output }; }
+
+/** What every profile result carries: the box, whether it was just made, and the sign-in state (names only, values 0). */
+function profileFacts(p: BrowserProfile, created: boolean, card: SignInCard | null, body: string, host: string, needsSignIn: boolean | null, book: ProfileBook): Out {
+  return {
+    profile: p.name,
+    created,
+    partition: p.partition,
+    ...(body === 'aside' ? { asideProfile: p.aside.profile } : {}),
+    ...(host ? { vaultRef: book.vaultRef(p.name, host) } : {}),
+    // The card is raised once; `needed` stays true for as long as the wall does. `false` only means no sign-in wall was
+    // seen on the last step (not proof of an account) · null = not measured.
+    signIn: card ? { needed: true, card } : host ? { needed: needsSignIn, ...(needsSignIn ? { cardAlreadyRaised: true } : needsSignIn === false ? { basis: 'no sign-in wall on the last step' } : {}) } : undefined,
+  };
+}
 
 function noBodySentence(policy: ContractPolicy, tried: Tried[]): string {
   const asks: string[] = [];

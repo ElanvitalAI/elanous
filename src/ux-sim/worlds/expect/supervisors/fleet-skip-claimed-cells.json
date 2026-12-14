@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-SKIP-CLAIMED-CELLS": {
+      "expect": "green",
+      "greenSince": "2026-12-13 FLEET-SKIP-CLAIMED-CELLS (this PR)",
+      "reason": "The real conductor nodes skip a cell OP claimed 8 min ago (claim ledger row) and cells an open PR names by title head, body 칸: line or evidence pr:N (skip row names why), take an already-verified goal off the queue once its cell is claimed, place the cell whose claim expired, and a hand's work next skips the same cells plus the fleet's in-flight goals."
+    }
+  }
+}

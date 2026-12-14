@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { act } from 'react';
 import { parseHTML } from 'linkedom';
-import { createDesignBoard, validateDesignBoard, type DesignBoard, type DesignFrame } from '../../../../desktop/src/design/design-model';
+import { createDesignBoard, validateDesignBoard, type DesignBoard, type DesignFrame } from '../../../../../src/design/design-model';
 
 const originalWindow = globalThis.window;
 const originalDocument = globalThis.document;
@@ -245,3 +245,6 @@ test('a thumbnail with seven text layers draws six lines and «+1»', async () =
   expect(qa('[data-frame-id="ft"] [data-shape="text"]')).toHaveLength(6);
   expect(q('[data-frame-id="ft"] [data-part="omitted"]')!.textContent).toBe('+1');
 });
+
+import { testDesktopDeviceIds } from '../../../../../test/design-device-frames-regression';
+testDesktopDeviceIds();

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45965-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-45965-PROOF",
+      "reason": "Train intake rejects the old receipt and boards the repaired head with its own receipt."
+    },
+    "supervisors/TC-MAIL-371955": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-371955",
+      "reason": "The TC intake files the complete ratchet repair request with the fleet conductor."
+    }
+  }
+}

@@ -140,7 +140,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         { terminalId: 't-claude', state: 'needs-reply', tail: ['Allow this edit? (y/n)'] },
         { terminalId: 't-shell', state: 'idle', tail: ['$ ', ''] },
       ]);
-      const sent = await turn('what is running?');
+      const sent = await turn('왼쪽 칸에 테스트 돌려줘');
+      ctx.recorder.event('desktop.conductor.turn-meta', { meta: sent.meta });
       const rows = sent.meta?.elanous?.conductor?.cells ?? [];
       check('a context claude first', sent.sessionId === 'conv-1' && rows.map((r) => r.body).join(',') === 'claude,codex,shell'
         && rows[0]?.state === 'needs-reply' && rows[0]?.lastLine === 'Allow this edit? (y/n)' && rows[1]?.lastLine === 'running 3/9'

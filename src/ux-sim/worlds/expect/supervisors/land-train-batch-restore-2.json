@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/LAND-TRAIN-BATCH-RESTORE-2":{"expect":"green","greenSince":"LAND-TRAIN-BATCH-RESTORE-2","reason":"A successful batch landing is recorded once with unknown review evidence preserved."}}}

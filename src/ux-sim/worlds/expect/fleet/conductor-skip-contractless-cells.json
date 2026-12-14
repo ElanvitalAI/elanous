@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONDUCTOR-SKIP-CONTRACTLESS-CELLS": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The real read node counts missing and incomplete code-cell contracts before allocating slots. A LAND-REPAIR cell still verifies with its repair template."
+    }
+  }
+}

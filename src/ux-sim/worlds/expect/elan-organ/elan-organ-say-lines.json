@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-ORGAN-SAY-LINES": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Every mapped event carries a single readable narration line."
+    }
+  }
+}

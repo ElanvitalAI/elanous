@@ -1,7 +1,9 @@
 // NEXUS · /v1/design/boards — the Design home's recent projects and the board/canvas screens' load + save
 // (DESIGN-RAIL-HOME · 내부 문서 `ELANOUS-DESIGN` §2 · §8).
 //
-//   GET  /v1/design/boards        → { ok, repoRoot, repoSource, reason, boards: summary[] } (newest first)
+//   GET  /v1/design/boards        → { ok, repoRoot, repoSource, reason, boards: summary[] (newest first),
+//                                     components: { id, name, layerCount }[] } — the browser element menu's «Save Component»
+//                                     rows (`.elanous/design/components` · project-components.ts · DESIGN-ELEMENT-MENU-COMPONENT)
 //   GET  /v1/design/boards/<id>   → { ok, board } · 404 { ok:false, reason }
 //   POST /v1/design/boards        → create from CreateDesignBoardInput (id/projectId optional) · 201 { ok, board }
 //   POST /v1/design/boards/<id>   → { systemId } apply a bundled design system's tokens · 200 { ok, board }
@@ -12,7 +14,10 @@
 // Storage is the desktop design store as-is (`apps/desktop/src/design/design-store.ts` →
 // `<project>/.elanous/design/boards/<id>.json` · not git). The model is NOT copied here: this route imports the
 // desktop model + store directly (both are node-only, no Electron), and package.json ships those three files.
-// The project root is the same one design-check reads (harness.defaultRepo, else the daemon checkout).
+// The project root is the same one design-check reads (the desktop's open folder project, else harness.defaultRepo, else
+// the daemon checkout · resolveDesignRepository · DESIGN-PROJECT-SOURCE-ONE-1213) — unless the request
+// names a project (`?project=<id>`, every method): then that project's folder, the same project the desktop shows and
+// saves browser picks into (DESIGN-ELEMENT-MENU-COMPONENT · apps/pwa/src/lib/design/design-project.ts).
 // An unresolved project is an empty list with a reason, not an error page. Writes are owner-authenticated at
 // http-server before these handlers run.
 
@@ -31,7 +36,12 @@ import {
   type DesignBoardSummary,
   type DesignStore,
 } from '../../../apps/desktop/src/design/design-store.js';
+import {
+  projectComponentRows,
+  type ProjectComponentRow,
+} from '../../../apps/desktop/src/design/project-components.js';
 import { simulateDesignPersonas } from '../../persona/presets.js';
+import { getProject } from '../../project/project-store.js';
 import { debug } from '../../debug/log.js';
 import { designCheckLiveDeps, resolveDesignRepository, type DesignRepository } from './design-check.js';
 import { jsonResponse } from './json-response.js';
@@ -52,20 +62,31 @@ export interface DesignBoardListRow {
 
 export type DesignBoardsListReason = 'no-repository' | 'no-directory' | 'unreadable' | null;
 
+/** Where the boards live: design-check's repository, or (`project`) the folder of the project the request names. */
+export type DesignBoardsRepository = { repoRoot: string | null; repoSource: DesignRepository['repoSource'] | 'project' };
+
 export interface DesignBoardsRouteDeps {
-  resolveRepository: () => DesignRepository;
+  resolveRepository: () => DesignBoardsRepository;
+  /** A registered project's folder (`?project=<id>`) · null = unknown project or no folder. */
+  projectFolder: (projectId: string) => string | null;
   isDirectory: (path: string) => boolean;
   store: (projectRoot: string) => DesignStore;
+  /** The project's saved components (the element menu's «Save Component») — the Design home's «Project components». */
+  components: (projectRoot: string) => readonly ProjectComponentRow[];
   now: () => string;
   newId: () => string;
 }
 
 const liveDeps: DesignBoardsRouteDeps = {
   resolveRepository: () => resolveDesignRepository(designCheckLiveDeps),
+  projectFolder: (projectId) => {
+    try { return getProject(projectId)?.primaryFolder ?? null; } catch { return null; }
+  },
   isDirectory: (path) => {
     try { return existsSync(path) && statSync(path).isDirectory(); } catch { return false; }
   },
   store: (projectRoot) => createDesignStore({ projectRoot }),
+  components: (projectRoot) => projectComponentRows(projectRoot),
   now: () => new Date().toISOString(),
   newId: () => `board-${randomUUID().slice(0, 8)}`,
 };
@@ -94,33 +115,43 @@ function errorText(error: unknown): string {
 }
 
 /** Resolve the project; `null` root carries the reason the list is empty. */
-function project(deps: DesignBoardsRouteDeps): DesignRepository & { reason: DesignBoardsListReason } {
+function project(deps: DesignBoardsRouteDeps): DesignBoardsRepository & { reason: DesignBoardsListReason } {
   const repo = deps.resolveRepository();
   if (!repo.repoRoot) return { ...repo, reason: 'no-repository' };
   if (!deps.isDirectory(repo.repoRoot)) return { ...repo, reason: 'no-directory' };
   return { ...repo, reason: null };
 }
 
+/** `?project=<id>` → the deps read that project's folder (unknown id → no-repository); no id → unchanged. */
+function forProject(deps: DesignBoardsRouteDeps, projectId: string | null): DesignBoardsRouteDeps {
+  if (!projectId) return deps;
+  return { ...deps, resolveRepository: () => ({ repoRoot: deps.projectFolder(projectId), repoSource: 'project' }) };
+}
+
 /** The list body (exported for tests and the sim scene without booting HTTP). */
-export function listDesignBoardRows(overrides: Partial<DesignBoardsRouteDeps> = {}): {
-  ok: true; repoRoot: string | null; repoSource: DesignRepository['repoSource']; reason: DesignBoardsListReason;
-  detail?: string; boards: DesignBoardListRow[];
+export function listDesignBoardRows(overrides: Partial<DesignBoardsRouteDeps> = {}, projectId: string | null = null): {
+  ok: true; repoRoot: string | null; repoSource: DesignBoardsRepository['repoSource']; reason: DesignBoardsListReason;
+  detail?: string; boards: DesignBoardListRow[]; components: ProjectComponentRow[];
 } {
-  const deps = { ...liveDeps, ...overrides };
+  const deps = forProject({ ...liveDeps, ...overrides }, projectId);
   const p = project(deps);
   if (p.reason) {
     debug.log('design.boards', 'listed', { repoRoot: p.repoRoot, reason: p.reason });
-    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: p.reason, boards: [] };
+    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: p.reason, boards: [], components: [] };
   }
+  // One unreadable component file must not hide the boards (and the other way round): each list fails on its own.
+  let components: ProjectComponentRow[] = [];
+  try { components = [...deps.components(p.repoRoot!)]; }
+  catch (error) { debug.log('design.boards', 'components-unreadable', { repoRoot: p.repoRoot, error: errorText(error) }); }
   try {
     const boards = deps.store(p.repoRoot!).listBoards().map(toRow)
       .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id.localeCompare(b.id)));
-    debug.log('design.boards', 'listed', { repoRoot: p.repoRoot, count: boards.length });
-    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: null, boards };
+    debug.log('design.boards', 'listed', { repoRoot: p.repoRoot, count: boards.length, components: components.length });
+    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: null, boards, components };
   } catch (error) {
     // One unreadable board file must not look like «the daemon is down»: the home shows the reason line.
     debug.log('design.boards', 'listed', { repoRoot: p.repoRoot, reason: 'unreadable', error: errorText(error) });
-    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: 'unreadable', detail: errorText(error), boards: [] };
+    return { ok: true, repoRoot: p.repoRoot, repoSource: p.repoSource, reason: 'unreadable', detail: errorText(error), boards: [], components };
   }
 }
 
@@ -138,7 +169,9 @@ export async function handleDesignBoards(
   pathname: string,
   overrides: Partial<DesignBoardsRouteDeps> = {},
 ): Promise<Response> {
-  const deps = { ...liveDeps, ...overrides };
+  let projectId: string | null = null;
+  try { projectId = new URL(req.url).searchParams.get('project') || null; } catch { projectId = null; }
+  const deps = forProject({ ...liveDeps, ...overrides }, projectId);
   const method = req.method.toUpperCase();
 
   if (pathname === DESIGN_BOARDS_PATH) {

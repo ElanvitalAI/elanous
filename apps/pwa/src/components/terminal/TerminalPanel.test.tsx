@@ -67,7 +67,6 @@ mock.module('@/voice/use-voice-controller', () => ({
 }));
 mock.module('@/voice/voice-phase-styles', () => ({ VOICE_DOT_COLOR: { idle: '' }, VOICE_PHASE_LABEL: { idle: '' } }));
 
-mock.module('@/components/terminal/XtermView', () => ({ XtermView: stub('xterm-view') }));
 // TerminalPanel renders the lazy boundary (TERM1); stand it in with the same stub so the SSR contract still counts panes.
 mock.module('@/components/terminal/XtermView.lazy', () => ({ XtermViewLazy: stub('xterm-view') }));
 mock.module('@/components/terminal/TuiMirrorView.lazy', () => ({ TuiMirrorViewLazy: stub('tui-mirror-view') }));
@@ -195,7 +194,7 @@ describe('TerminalPanel · source wiring only; not behavior validation', () => {
 
   test('pins minimized-storage and PTY summary, selection, and lineage names', () => {
     expect(SRC).toContain("const MINIMIZED_KEY = 'elanous.webterm.panelsMinimized'");
-    expect(SRC).toContain('window.localStorage.setItem(MINIMIZED_KEY');
+    expect(SRC).toContain('writePanelPreference(MINIMIZED_KEY');
     expect(SRC).toContain('ptyTerminalRowSummary(terminal)');
     // The row travels whole, not as an id — the id alone drops its source root.
     expect(SRC).toContain('handlePtySelection(terminal, true)');
@@ -215,7 +214,7 @@ describe('TerminalPanel · source wiring only; not behavior validation', () => {
     expect(SRC).toContain("from './TuiMirrorView.lazy'");
     expect(DOCK_LAZY_SRC).toContain("import('./TerminalChatDock')");
     expect(DOCK_LAZY_SRC).toContain('{ ssr: false, loading: () => null }');
-    expect(MIRROR_LAZY_SRC).toContain("import('./TuiMirrorView')");
+    expect(MIRROR_LAZY_SRC).toContain("import('./TerminalView')");
     expect(MIRROR_LAZY_SRC).toContain('{ ssr: false, loading: () => null }');
   });
 });

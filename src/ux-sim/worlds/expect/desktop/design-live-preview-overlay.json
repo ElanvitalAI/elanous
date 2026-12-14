@@ -10,6 +10,11 @@
       "expect": "green",
       "reason": "DESIGN-LIVE-PREVIEW-OVERLAY-1: applied patches change computed styles, toggle restores the original, revert removes the overlay.",
       "greenSince": "2026-12-09 DESIGN-LIVE-PREVIEW-OVERLAY-1"
+    },
+    "desktop/DESIGN-LIVE-PREVIEW-UNMATCHED": {
+      "expect": "green",
+      "reason": "DESIGN-LIVE-PREVIEW-OVERLAY-3: unmatched selector is reported and the page remains unchanged.",
+      "greenSince": "2026-12-13 DESIGN-LIVE-PREVIEW-OVERLAY-3"
     }
   }
 }

@@ -346,6 +346,31 @@ export function appendRepairRow(stateRoot: string, row: RepairRow): void {
   appendFileSync(repairLedgerPath(stateRoot), `${JSON.stringify(row)}\n`);
 }
 
+/** Count distinct repaired heads and their subsequent landing, excluding synthetic and future rows. */
+export function repairConversion(
+  repairs: readonly RepairRow[],
+  lands: readonly { at: string; doneAt?: string; pr: number; head: string; event: string; synthetic?: boolean }[],
+  nowMs: number,
+  windowMin: number,
+): { repaired: number; landed: number } {
+  const since = nowMs - windowMin * 60_000;
+  const cohort = new Map<string, number>();
+  for (const row of repairs) {
+    const t = Date.parse(row.at);
+    if (row.synthetic || row.result !== 'repaired' || !row.newHead || !Number.isFinite(t) || t < since || t > nowMs) continue;
+    const key = `${row.pr}@${row.newHead}`;
+    cohort.set(key, Math.min(cohort.get(key) ?? t, t));
+  }
+  const landed = new Set<string>();
+  for (const row of lands) {
+    const t = Date.parse(row.doneAt ?? row.at);
+    const key = `${row.pr}@${row.head}`;
+    const repairedAt = cohort.get(key);
+    if (!row.synthetic && row.event === 'landed' && repairedAt !== undefined && t >= repairedAt && t <= nowMs) landed.add(key);
+  }
+  return { repaired: cohort.size, landed: landed.size };
+}
+
 const FAILURES: readonly RepairResultKind[] = ['red', 'failed'];
 /** PR·head → why it is off the land line: a rework case (an author must decide) · max_failures failed repairs (unrepairable). */
 export type ExcludedState = 'rework' | 'unrepairable' | 'vanished' | 'needs-rebuild';

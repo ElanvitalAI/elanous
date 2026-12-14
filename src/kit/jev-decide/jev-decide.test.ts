@@ -1,6 +1,6 @@
 // KIT jev-decide — the one Jev call path. Fake transports / fake fetch only (no real HTTP · no key file · no live ledger).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JEV_ENDPOINT, JevHttpError, type JevRequest, type JevResponse } from '../../decide/jev.js';
@@ -65,6 +65,28 @@ describe('site table (graphs/policies/jev-sites.yaml)', () => {
     const t = readJevSites([BUILTIN_JEV_SITES_FILE, over]);
     expect(t.breaker).toMatchObject({ creditCooldownMs: 5 * 60_000, cardTo: 'GUARDIAN' });
     expect(t.sites['boundary-shadow']).toBeDefined();
+  });
+
+  test('relative policy files with identical timestamps keep separate cache entries', () => {
+    const originalCwd = process.cwd();
+    const root = mkdtempSync(join(tmpdir(), 'jev-sites-cwd-'));
+    const policy = 'jev-sites.yaml';
+    try {
+      for (const [directory, site] of [['first', 'alpha'], ['second', 'bravo']] as const) {
+        const folder = join(root, directory);
+        mkdirSync(folder);
+        const file = join(folder, policy);
+        writeFileSync(file, `version: 1\nsites: {${site}: {}}\n`);
+        utimesSync(file, 1_700_000_000, 1_700_000_000);
+      }
+      process.chdir(join(root, 'first'));
+      expect(Object.keys(readJevSites([policy]).sites)).toEqual(['alpha']);
+      process.chdir(join(root, 'second'));
+      expect(Object.keys(readJevSites([policy]).sites)).toEqual(['bravo']);
+    } finally {
+      process.chdir(originalCwd);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1,3 +1,4 @@
+import { fileBrowserProfileBooks } from '../graph-v2/browser-profile-port.js';
 import { RELEASE_CUT_NODE_IDS, RELEASE_RECEIPT_COMMIT_NODE_IDS } from '../../scripts/release-loop/release-node-ids.js';
 import { failedRunReason } from './failure-reason.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -105,6 +106,7 @@ import { s2CatalogSnapshotDigest, S2_GRAPH_IDENTITY } from './app-build/s2-decla
 import { lowerGraphV2, type LowerGraphV2Result } from '../graph-v2/lower.js';
 import { bindGraphV2NodeInput, bindGraphV2StoreWriteInput } from '../graph-v2/input-bindings.js';
 import { executeGraphV2DataObserve, graphV2DataObserveMode } from '../graph-v2/data-observe.js';
+import { enforceCiteInvariant } from './cite-invariant.js';
 import { emitReleaseStageTransition, postReleaseStageMail, type ReleaseStageState } from '../release-loop/stage-mail.js';
 import { applyReleaseOpCommand, emptyReleaseOpState, parseReleaseOpBufferedEvent, parseReleaseOpCommand, recordReleaseOpEvent, shadowReleaseOpDecision, type ReleaseOpEvent, type ReleaseOpState } from '../release-loop/op-channel.js';
 import { openMsgStore } from '../msg/msg-store.js';
@@ -3369,7 +3371,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
               ? [value as Record<string, unknown>] : [];
           });
           const progress = startNodeProgress();
-          const result = memoryResult ?? await (async () => { try { return toolNodeEntry
+          const result = memoryResult ?? enforceCiteInvariant((handlerContext as { nodeInput?: unknown }).nodeInput, await (async () => { try { return toolNodeEntry
             ? await executeGraphToolNode({
               entry: toolNodeEntry,
               nodeId: current,
@@ -3409,10 +3411,10 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
                   observe: observation => observePrecondition(observation.phase, observation.attempt,
                     observation.missingKeys, observation.source, observation.reason),
                   }),
-              } : undefined)
+              } : undefined, fileBrowserProfileBooks(root))
             : capabilityName
               ? await dispatchGraphCapability(capabilityName, handlerContext, options.deps?.capabilityProviders)
-              : await inProcessHandler!(handlerContext); } finally { progress.stop(); if (liveNodeProgress.get(progressNodeId) === progress) liveNodeProgress.delete(progressNodeId); } })();
+              : await inProcessHandler!(handlerContext); } finally { progress.stop(); if (liveNodeProgress.get(progressNodeId) === progress) liveNodeProgress.delete(progressNodeId); } })());
           if (!result || typeof result.ok !== 'boolean' || typeof result.outcome !== 'string' || !result.outcome.trim())
             throw new Error(`invalid in-process handler result: ${current}`);
           if ('hardBarrier' in result && result.hardBarrier) {

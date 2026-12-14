@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-SPLIT-ROUTE-BF6DCD, module: src/ux-sim/sim-world/supervisors/hot-file-split-route-bf6dcd.ts }

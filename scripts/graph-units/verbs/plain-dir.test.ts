@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createBodyHandler } from '../../../src/graph-runner/body-handler.js';
+import { parseHandoffReference } from '../../../src/kit/hetero-body/contract.js';
 import { changedDocs, folderSnapshot, parsePlainVerdict, plainDraft, plainGate, plainReview, plainWorkdir, type PlainContext } from './plain-dir.js';
 
 const dirs: string[] = [];
@@ -39,6 +41,47 @@ test('maker → handoff → gate ready → review pass · no document = failed',
   expect(r.outcome).toBe('pass');
   const none = await plainDraft(ctxFor(d), 'Write', { brain: async () => ({ ok: true, reply: 'nothing' }) });
   expect(none.outcome).toBe('failed');
+});
+
+test.each([
+  ['passes', true, '{"verdict":"pass","must-fix":[]}', 'pass', 'pass', true, [], undefined],
+  ['fails with a finding', true, '{"verdict":"fail","must-fix":["Cite source"]}', 'fail', 'fail', true, ['Cite source'], undefined],
+  ['blocks a pass with findings', true, '{"verdict":"pass","must-fix":["Cite source"]}', 'fail', 'pass', true, ['Cite source'], undefined],
+  ['has no verdict', true, 'Review started', 'needs-human', 'needs-human', false, [], 'no verdict line'],
+  ['is interrupted after writing a verdict', false, '{"verdict":"pass","must-fix":[]}', 'needs-human', 'needs-human', false, [], 'reviewer turn failed'],
+] as const)('review of a body handoff %s', async (_label, ok, reply, outcome, verdict, reviewed, fixes, reason) => {
+  const root = mkdtempSync(join(tmpdir(), 'review-body-'));
+  try {
+    const workdir = join(root, 'work');
+    const artifacts = join(root, 'artifacts');
+    mkdirSync(workdir);
+    const handler = createBodyHandler({
+      installed: () => true,
+      doors: { native: async (request) => {
+        expect(request.body).toBe('elanous');
+        writeFileSync(join(request.workdir, 'brief.md'), '# Published\n');
+        return { ended: 'ok', text: 'written' };
+      } },
+    });
+    const intent = 'Review brief';
+    const draft = await handler({ graphId: 'review-test', runId: 'run', nodeId: 'draft',
+      input: { body: 'elanous', ask: intent, context: { workdir, artifacts } }, outputs: {} });
+    expect(draft.outcome).toBe('done');
+    const ref = parseHandoffReference((draft.result as Record<string, unknown>)?.handoff_ref);
+    if (!ref) throw new Error('Body did not publish a handoff reference');
+    writeFileSync(join(workdir, 'brief.md'), 'unpublished');
+
+    const context = { input: { context: { workdir, artifacts, handoff_in: ref.manifestPath, handoff_ref: ref } }, outputs: {} };
+    const result = await plainReview(context, intent, { brain: async (prompt, cwd) => {
+      expect(prompt).toContain('brief.md');
+      expect(readFileSync(join(cwd, 'brief.md'), 'utf8')).toBe('# Published\n');
+      return { ok, reply };
+    } });
+    expect(result).toMatchObject({ outcome, verdict, reviewed, 'must-fix': fixes });
+    expect(result['failure-reason']).toBe(reason);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('rework publishes revisions without overwriting the earlier handoff', async () => {

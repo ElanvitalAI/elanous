@@ -1,0 +1,5 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: HETERO-M1-VERB-ON-HAND-TAB-5-2
+    module: src/ux-sim/sim-world/self-implement/fleet-hand-live-graph.ts

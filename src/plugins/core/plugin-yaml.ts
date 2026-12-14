@@ -94,7 +94,7 @@ export function compilePluginYaml(pluginDir: string): string {
   if (raw.apiVersion !== 'elanous.dev/plugin/v2') throw new Error('plugin.yaml apiVersion must be elanous.dev/plugin/v2');
   const allowedKeys = new Set(['apiVersion', 'id', 'name', 'version', 'description', 'loopAgent', 'organ', 'graphs', 'graphProviders', 'capabilities', 'ext',
     'trust', 'contributes', 'skills', 'packs', 'sims', 'scenes', 'handlers', 'dependencies', 'httpGet', 'ui',
-    'whenToUse', 'inputs', 'outputs', 'examples', 'requires']);
+    'whenToUse', 'inputs', 'outputs', 'examples', 'requires', 'nodes', 'extensions']);
   const unknownKeys = Object.keys(raw).filter(key => !allowedKeys.has(key));
   if (unknownKeys.length) throw new Error(`plugin.yaml has unsupported keys: ${unknownKeys.join(', ')}`);
   const loopAgent = raw.loopAgent === undefined ? null : readLoopAgentRef(root, raw.loopAgent);
@@ -117,7 +117,13 @@ export function compilePluginYaml(pluginDir: string): string {
   }
   const uiManifest = raw.ui === undefined ? undefined : compilePluginUiSection(root, raw.ui, id);
   const organ = raw.organ === undefined ? null : readOrganRef(root, raw.organ);
-  if (!graphAssets.length && !httpGet && !loopAgent && !uiManifest && !organ) throw new Error('plugin.yaml must declare at least one graph');
+  const extensions = raw.extensions === undefined ? {} : record(raw.extensions, 'plugin.yaml extensions');
+  const elanous = extensions['ai.elanous'] === undefined ? {} : record(extensions['ai.elanous'], 'plugin.yaml extensions.ai.elanous');
+  const nodes = raw.nodes === undefined ? elanous.nodes : raw.nodes;
+  const hasNodes = Array.isArray(nodes) && nodes.length > 0;
+  if (!graphAssets.length && !httpGet && !loopAgent && !uiManifest && !organ && !hasNodes) {
+    throw new Error('plugin.yaml must declare at least one graph or another supported contribution');
+  }
   const graphProviders = raw.graphProviders === undefined ? {} : record(raw.graphProviders, 'plugin.yaml graphProviders');
   for (const [graphAsset, value] of Object.entries(graphProviders)) {
     const normalizedGraphAsset = graphAsset.replace(/^\.\//, '');
@@ -221,6 +227,7 @@ export function compilePluginYaml(pluginDir: string): string {
     } } : {}),
     extensions: { 'ai.elanous': {
       graphs: graphAssets,
+      ...(nodes === undefined ? {} : { nodes }),
       ...(Object.keys(graphProviders).length ? { graphProviders } : {}),
       graphManifests,
       capabilities: strings(raw.capabilities, 'plugin.yaml capabilities'),

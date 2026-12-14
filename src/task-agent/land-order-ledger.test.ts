@@ -43,3 +43,24 @@ describe('TA-LAND-ORDER-LEDGER — 겹침 쌍·착지 순서 원장(첫 조각)'
     expect(JSON.parse(lines[0]!)).toEqual(row());
   });
 });
+
+test('successful batch landing is recorded in the land-order ledger', async () => {
+  const statePath = join(mkdtempSync(join(tmpdir(), 'ta-batch-ledger-')), 'task-agent-actions.json');
+  const { recordBatchLandOrder } = await import('./land-order-ledger.js');
+  recordBatchLandOrder(statePath, { pr: 30, head: HEAD, base: BASE, at: AT });
+  expect(JSON.parse(readFileSync(landOrderLedgerPath(statePath), 'utf8'))).toEqual({
+    pr: 30, head: HEAD, cardId: '', gateBase: BASE, reviewVerdict: 'missing', mustFix: null,
+    landOk: true, landClass: null, at: AT,
+  });
+});
+
+test('batch recording preserves first row for a duplicate and records a different head', async () => {
+  const statePath = join(mkdtempSync(join(tmpdir(), 'ta-batch-ledger-')), 'task-agent-actions.json');
+  const { recordBatchLandOrder } = await import('./land-order-ledger.js');
+  recordBatchLandOrder(statePath, { pr: 30, head: HEAD, base: BASE, at: AT });
+  recordBatchLandOrder(statePath, { pr: 30, head: HEAD.toUpperCase(), base: HEAD, at: 'later' });
+  recordBatchLandOrder(statePath, { pr: 30, head: BASE, base: HEAD, at: 'later' });
+  const rows = readFileSync(landOrderLedgerPath(statePath), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(rows).toHaveLength(2);
+  expect(rows.map(r => [r.head, r.gateBase, r.at])).toEqual([[HEAD, BASE, AT], [BASE, HEAD, 'later']]);
+});

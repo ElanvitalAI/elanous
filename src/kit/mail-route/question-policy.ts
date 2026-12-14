@@ -43,6 +43,8 @@ export interface QuestionPolicyRule {
 export interface PeerQuestionPolicy {
   /** The QA ledger role family eligible for structured peer self-service. */
   readonly role: string;
+  /** Recipient role families the peer rules cover (YAML `recipient_roles` · default = `role`). */
+  readonly recipientRoles?: readonly string[];
   readonly rules: readonly QuestionPolicyRule[];
 }
 
@@ -108,6 +110,7 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   const coordinatorRules = list(coordinator.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
   const peerRole = up(peer.role);
   const peerRules = list(peer.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
+  const peerRecipientRoles = list(peer.recipient_roles).map(up).filter((role) => SEAT.test(role));
   const gapO = obj(o.policy_gap);
   const kpiO = obj(o.kpi);
   const byO = obj(o.bypass);
@@ -118,7 +121,7 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   if (!SEAT.test(batchTo) || !/^[a-z][a-z0-9-]{0,40}$/u.test(batchTier)) return null;
   return {
     targets: new Set(targets),
-    ...(SEAT.test(peerRole) && peerRules.length ? { peerQuestions: { role: peerRole, rules: peerRules } } : {}),
+    ...(SEAT.test(peerRole) && peerRules.length ? { peerQuestions: { role: peerRole, recipientRoles: peerRecipientRoles.length ? peerRecipientRoles : [peerRole], rules: peerRules } } : {}),
     ...(SEAT.test(coordinatorRole) && coordinatorRecipients.length && coordinatorRules.length ? { handCoordinatorQuestions: { role: coordinatorRole, recipients: coordinatorRecipients, rules: coordinatorRules } } : {}),
     passSenders: new Set(list(o.pass_senders).map(up).filter(Boolean)),
     askerOwners: new Set(list(o.asker_owners).map(up).filter(Boolean)),
@@ -285,7 +288,7 @@ export function questionPolicyVerdict(p: QuestionPolicy, m: QuestionProbe): Ques
     const coordinator = p.handCoordinatorQuestions;
     const peer = coordinator && roleOf(m.from) === coordinator.role && isHandQuestionRecipient(to, coordinator.recipients)
       ? coordinator : p.peerQuestions;
-    if (!peer || roleOf(m.from) !== peer.role || (peer !== coordinator && roleOf(to) !== peer.role)) {
+    if (!peer || roleOf(m.from) !== peer.role || (peer !== coordinator && !(p.peerQuestions?.recipientRoles ?? [peer.role]).includes(roleOf(to)))) {
       return { action: 'pass', why: 'not a guarded target' };
     }
     const bypass = questionBypassReason(p, m);

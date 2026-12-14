@@ -947,34 +947,17 @@ describe('release checklist ledger', () => {
     expect(listChecklist('9.9.9').items.map((item) => item.id)).toEqual(['K1']);
   });
 
-  test('실물 로드맵 씨앗: K 전체·첫 이모지·K4 변경과 재씨앗 불변', () => {
-    const dir = root();
+  test('로드맵 씨앗은 완료 증명이 없는 새 칸을 거부하고 기존 칸의 판정을 보존한다', () => {
+    root();
+    const version = '0.2.5';
+    addItem(version, { id: 'K4', title: 'Existing card' });
+    setItem(version, 'K4', { status: 'green', evidence: '#99999' }, 'JUD-3');
+    const before = listChecklist(version);
+    expect(seedFromRoadmap(version, '| K4 | 변경된 제목 | 🔴 대기 |')).toEqual(before);
+
     const markdown = readFileSync(join(import.meta.dir, '..', '..', 'docs/ROADMAP-releases-0.2.5-and-0.2.6-2026-09-29.md'), 'utf8');
-    // Independent table-cell extraction: do not copy the seeder's K-id regex into the oracle.
-    const expected = markdown.split('\n').map((line) => line.split('|').map((cell) => cell.trim()))
-      .filter((cells) => cells.length >= 5 && cells[0] === '' && cells[1]?.startsWith('K') && /^K[0-9]/.test(cells[1]))
-      .map((cells) => cells[1]!);
-    const seeded = seedFromRoadmap('0.2.5', markdown);
-    expect(seeded.items.length).toBe(expected.length);
-    expect(seeded.items.map((i) => i.id)).toEqual(expected);
-    expect(expected).toEqual(expect.arrayContaining(['K1', 'K12', 'K8a', 'K8b', 'K8d′']));
-    expect(seeded.items.find((i) => i.id === 'K4')?.status).toBe('red');
-    expect(seeded.items.find((i) => i.id === 'K2')?.status).toBe('done');
-    expect(seeded.items.find((i) => i.id === 'K3')?.status).toBe('yellow');
-    const before = summarize('0.2.5');
-    setItem('0.2.5', 'K4', { status: 'green', evidence: '#99999' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
-    const after = summarize('0.2.5');
-    expect(after.green).toBe(before.green + 1);
-    expect(after.red).toBe(before.red - 1);
-    expect(listChecklist('0.2.5').history.slice(-2)).toMatchObject([
-      { by: 'JUD-3', id: 'K4', field: 'evidence', to: '#99999' },
-      { by: 'JUD-3', id: 'K4', field: 'status', from: 'red', to: 'green', dev: devVersion() },
-    ]);
-    seedFromRoadmap('0.2.5', markdown);
-    expect(listChecklist('0.2.5').items.find((i) => i.id === 'K4')).toMatchObject({ status: 'green', evidence: '#99999' });
-    expect(statSync(join(dir, 'release/features.sqlite')).mode & 0o777).toBe(0o600);
-    expect(seedFromRoadmap('0.2.5', '| K99 | 새 칸 | 🟡 대기 |').released).toBe('');
-    expect(seedFromRoadmap('0.2.5', '| K98 | 상태 미상 | 대기 |').items.find((i) => i.id === 'K98')?.status).toBe('yellow');
+    expect(() => seedFromRoadmap(version, markdown)).toThrow('완료 증명(doneProof');
+    expect(listChecklist(version)).toEqual(before);
   });
 
   test('동시 CLI 작성자가 각자 읽기·수정·쓰기를 원자화해 변경과 history를 모두 보존한다', async () => {

@@ -150,7 +150,8 @@ export async function runBrowserExtVaultBoundary(ctx: VaultBoundaryContext): Pro
         questions.push(state.consent.host);
         ctx.recorder.event('vault.consent-prompted', { host: state.consent.host, tabId: state.consent.tabId });
         const answer = answers[answerIdx++];
-        if (answer) setTimeout(() => ext?.answerConsent(answer), 5);
+        const requestId = state.consent.requestId;
+        if (answer) setTimeout(() => void ext?.answerConsent(requestId, answer), 5);
       }
     });
 

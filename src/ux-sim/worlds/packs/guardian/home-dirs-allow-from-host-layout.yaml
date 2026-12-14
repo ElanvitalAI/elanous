@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HOME-DIRS-ALLOW-FROM-HOST-LAYOUT
+    module: src/ux-sim/sim-world/guardian/home-dirs-allow-from-host-layout.ts

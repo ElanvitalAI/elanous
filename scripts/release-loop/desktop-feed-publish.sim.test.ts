@@ -39,6 +39,20 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+test('publishes the Windows installer and manifest alongside macOS assets', () => {
+  const { root } = fixture({ channel: 'stable', version: '1.0.0' });
+  const folder = (policy as typeof policy & { windows_stable_path: string }).windows_stable_path;
+  const installer = 'Elanous-1.0.0-windows-x64-setup.exe';
+  mkdirSync(join(root, folder), { recursive: true });
+  writeFileSync(join(root, folder, 'latest.yml'), `version: 1.0.0\npath: ${installer}\n`);
+  writeFileSync(join(root, folder, installer), 'installer');
+  writeFileSync(join(root, folder, installer + '.blockmap'), 'blockmap');
+  const plan = planFeedPublish(root, policy);
+  expect(plan.uploads.map(item => item.object)).toContain(policy.feed_prefix + folder + 'latest.yml');
+  expect(plan.uploads.map(item => item.object)).toContain(policy.feed_prefix + folder + installer);
+  expect(plan.manifests).toHaveLength(2);
+});
+
 test('uploads staged artifacts to both prefixes before metadata and the root pointer', async () => {
   const { root, folder, ymlPath } = fixture();
   writeFileSync(join(root, 'notices.json'), '{}');

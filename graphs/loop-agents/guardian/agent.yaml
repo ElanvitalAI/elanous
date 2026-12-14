@@ -408,6 +408,7 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 # for each; every graph names loop:guardian@1 back in its supervisors: (lint checks the pair). The KPI values are read by the
 # subs' kpi_rollup (patrol · post) from each graph's own goal file — one owner per outcome.
 supervises:
+  - { graph: spot-checkpoint, kpis: [] }
   - { graph: cos-capacity, file: ops/cos-capacity.yaml, kpis: [] } # Registers the COS inspector if absent.
   - { graph: receipt-ledger-rollup, kpis: [] } # daily receipt retention
   # OP-PHASE-LEDGER C안 (대표 12-01 21:5x): 자원 계획관 RES-PLANNER — capacity 이동평균 ⊕ 예산 → resource-plan 행 · 서명은 이 pulse (graphs/triggers/res-planner.yaml)
@@ -474,6 +475,7 @@ supervises:
   # ── HQ-STANDBY-READINESS-GRAPH (대표 12-01 08:4x «본부 이사 점검 태세») — 대기 본부 준비도 ⊕ 주간 전환 연습 (each graph names loop:guardian@1 back) ──
   - { graph: hq-standby, kpis: [subs_kpi_breached] }                 # 대기 본부 준비도 6칸 → 상황판 «대기 본부» ⊕ 사건 hq-standby-not-ready
   - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 05:30) → DRILL.tsv
+  - { graph: hq-golden-daily, kpis: [subs_kpi_breached] }            # 본부 골든 이미지 하루 1회(05:10) → golden-ledger.tsv (DR-GOLDEN-IMAGE)
   - { graph: hq-unhealthy, kpis: [unnormalized_cases] }   # HQ-MAINT-EVENT-TRIGGER (hq.unhealthy · scope host · 감독 GUARDIAN)
   - { graph: gate-desk, kpis: [unnormalized_cases] }      # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 게이트 접수처 · 감독 GUARDIAN · D18 쌍)
   - { graph: pregate-receipt-collect, kpis: [] }          # HAND-PREGATE-RECEIPT-HQ-SYNC — 손 호스트 PASS 영수 → 본부 정본(검증 후 · 주인 GATE-DESK)
@@ -830,10 +832,10 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
           why:
             normal: "{facts.why}"
             abnormal: "{facts.why}{?act.ran: · {act.line|slice:160}}{!act.ran:{?act.tried: · retry after remote_cred_retry_min}}"
-          act: { action: mirror-push, when: { facts: { mirror: [partial, stale] } }, retry_min: $policies.remote_cred_retry_min, mark: "mirror-push:{id}", normalizes: true }
+          act: { action: mirror-push, when: { facts: { mirror: [partial, refresh-leak, stale] } }, retry_min: $policies.remote_cred_retry_min, mark: "mirror-push:{id}", normalizes: true }   # refresh-leak: the push rewrites the copy access-only (12-13 owner-host seat-team copy)
           cards:
             - action: remote-cred-card
-              when: { facts: { mirror: [partial, stale] } }
+              when: { facts: { mirror: [partial, refresh-leak, stale] } }
               after_failed_act: true
               every_h: $policies.remote_cred_card_every_h
               mark: "remote-cred:{id}"
@@ -894,7 +896,7 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
         stale: { rows: credential, where: { status: [stale] } }
         exposures: { rows: exposure }
         remote: { rows: remote-credential }
-        remoteBroken: { rows: remote-credential, where: { status: [partial, stale, lease-dead] } }
+        remoteBroken: { rows: remote-credential, where: { status: [partial, refresh-leak, stale, lease-dead] } }
         ownerDup: { rows: owner-account, where: { status: [duplicate] } }
       line:
         value: "{rows.keys.facts.value} · 만료 {policies.key_refresh_before_h}h 이내 미갱신 {rows.keys.facts.soon|len}{?rows.keys.facts.soon: ({rows.keys.facts.soon})}{?count.remote: · 원격 미러 {count.remote} 중 고장 {count.remoteBroken}}{?count.ownerDup: · 주인 홈 계정 겹침 {count.ownerDup}}"

@@ -62,7 +62,9 @@ describe('review admission (12-05 incident scenes)', () => {
 
   // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «평소에는 체크만 · 일반 리뷰만»): replaces «post-land still blocks a known security
   // FAIL» and «post-land retains the receipt security checks» — post-land, security never waits or holds before landing.
-  test('post-land: path contact · no-candidate-scan receipt · counted security FAIL all admit · unknown-count FAIL and unreadable receipt still hold', () => {
+  // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-13 08:0x «사전 보안 결함 경로 없애라»): the last two «still hold» lines were pre-land security
+  // waits in all but name — an unknown-count FAIL and an unreadable receipt security block now admit post-land too (→ security FU).
+  test('post-land: path contact · no-candidate-scan receipt · counted / unknown-count security FAIL · unreadable receipt security block all admit', () => {
     // the security axis alone — the expired absence delegation (OP-AUTO-WAIVER-EXPIRE) has its own scene below
     const policy = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: null };
     const pathContact = base({ postLand: true });
@@ -76,8 +78,10 @@ describe('review admission (12-05 incident scenes)', () => {
     expect(reviewAdmission({ ...pathContact, reviews: [fail] }, policy)).toMatchObject({ admit: true });
     expect(reviewAdmission({ ...pathContact, postLand: false, reviews: [fail] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
     const { security: _unknown, ...unknownCount } = fail;
-    expect(reviewAdmission({ ...pathContact, reviews: [unknownCount] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
-    expect(reviewAdmission(base({ postLand: true, pregateSecurity: 'unreadable' }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
+    expect(reviewAdmission({ ...pathContact, reviews: [unknownCount] }, policy)).toMatchObject({ admit: true, nonBlockingFailure: true });
+    expect(reviewAdmission({ ...pathContact, postLand: false, reviews: [unknownCount] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+    expect(reviewAdmission(base({ postLand: true, pregateSecurity: 'unreadable' }), policy)).toMatchObject({ admit: true, via: 'not-required' });
+    expect(reviewAdmission(base({ postLand: false, pregateSecurity: 'unreadable' }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
   });
 
   test('REVIEW_REQUIRED receipt + no review → refused review-required', () => {
@@ -492,5 +496,114 @@ describe("TRAIN-LANES ① docs-only security-4 not-applicable", () => {
     expect(reviewAdmission(base({ files: ["docs/conductor/X.md"], pregateSecurity: "unreadable" }), POL)).toMatchObject({ admit: false, cls: "review-required" });
     expect(reviewAdmission(base({ files: [] }), POL)).toMatchObject({ admit: false, cls: "review-required" });
     expect(reviewAdmission(base({ files: ["docs/conductor/X.md"] }), POLICY)).toMatchObject({ admit: false, cls: "review-required" });
+  });
+});
+
+// REVIEW-DISPOSITION-CARRY-FORWARD 1차 (대표 12-13 15:5x · 11-28 «자기 diff 가 같으면 유효»): a Telegram signature carries to a head of the
+// same PR-own diff when waiver.head_exact_same_diff is on — never across an own-diff change, and never when the knob is off.
+describe('REVIEW-WAIVER-FRESH-HEAD · head-exact signature on the same PR-own diff', () => {
+  // The file's POLICY with the head-exact signature knobs (no new bound: the review section is POLICY's own).
+  const SAME_DIFF_ON = `
+version: 1
+require_review:
+  pregate_status: [REVIEW_REQUIRED]
+  min_candidates: ${POLICY.minCandidates}
+  security4_path_contact: true
+clear_verdicts: [pass, warn]
+fail_verdicts: [fail]
+fail_blocks_head: true
+waiver:
+  ledger: land-graph/review-waivers.jsonl
+  actors: [CROWN, OP]
+  head_exact_via: [telegram]
+  head_exact_same_diff: true
+held: { labels: ['hold:review'], title_markers: ['[hold:review]'] }
+`;
+  const policyWith = (sameDiff: boolean) => parseReviewHoldPolicy(sameDiff ? SAME_DIFF_ON : SAME_DIFF_ON.replace('head_exact_same_diff: true', 'head_exact_same_diff: false'));
+  const facts = (carries: ReviewHoldFacts['carries']) => base({
+    reviews: [{ head: H0, verdict: 'FAIL', reviewer: 'gpt-6.1-terra', at: '2026-12-13T04:00:00Z', security: 1 }],
+    waivers: [{ pr: 42831, head: H0, by: 'CROWN', via: 'telegram', reason: '대표 telegram 서명', at: '2026-12-13T04:10:00Z' }],
+    carries,
+  });
+  test('same PR-own diff (main merge only) → admitted by the carried signature', () => {
+    expect(reviewAdmission(facts(only(H0)), policyWith(true))).toMatchObject({ admit: true, via: 'waiver', carried: { kind: 'waiver', fromHead: H0 } });
+  });
+  test('knob off → exactly the signed head (the old rule)', () => {
+    expect(reviewAdmission(facts(only(H0)), policyWith(false))).toMatchObject({ admit: false, cls: 'review-fail' });
+  });
+  test('own-diff change → not covered', () => {
+    expect(reviewAdmission(facts(NONE), policyWith(true))).toMatchObject({ admit: false });
+  });
+  test('the shipped policy turns the knob on and reads the evidence of a carried signature back', () => {
+    expect(loadReviewHoldPolicy().headExactSameDiff).toBe(true);
+    const root = mkdtempSync(join(tmpdir(), 'rh-evidence-'));
+    try {
+      writeReviewWaiver(root, POLICY, { pr: 42831, head: H1, by: 'CROWN', via: 'telegram', reason: 'signed', evidence: { signedHead: H0, carriedVia: 'own-diff' } });
+      expect(readReviewWaivers(root, POLICY, 42831)).toMatchObject([{ head: H1, evidence: { signedHead: H0, carriedVia: 'own-diff' } }]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('REVIEW-RESULT-FIRST-AT · one review id = one review (12-13 16:10:33Z re-record voided 36 delegated waivers in 24h)', () => {
+  // the real 12-13 rows: the review loop graph agent writes the result (16:01:17), the delegation waives (16:07:38), REVIEW-LOOP writes
+  // the SAME review id's result again on its next tick (16:10:33) — before this fix that re-record read as a newer FAIL
+  const resultRow = (id: string | undefined, at: string, actor: string) => JSON.stringify({ schema: 'stage-ledger/1', stage: 'review', ...(id ? { id } : {}), phase: 'result', at, actor,
+    meta: { pr: 45750, head: H1, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['cycle-0 proof'],
+      securityFindings: [{ text: 'token printed', kind: 'security-only', securityClass: 'secret-leak' }], failed: false } });
+  const scene = (rows: string[]) => {
+    const root = mkdtempSync(join(tmpdir(), 'review-first-at-'));
+    mkdirSync(join(root, 'stage-ledger'), { recursive: true });
+    writeFileSync(join(root, 'stage-ledger', 'review.jsonl'), `${rows.join('\n')}\n`);
+    return root;
+  };
+  const policy = { ...loadReviewHoldPolicy(), requireStatuses: ['REVIEW_REQUIRED'] };
+  const waived = { pr: 45750, head: H1, by: 'DELEGATION:CROWN-1205-1143-OVER-STRICT', reason: 'over-strict', via: 'policy', at: '2026-12-13T16:07:38.319Z' };
+
+  test('the re-recorded result keeps the first result time — the delegated waiver signed in between still admits', () => {
+    const root = scene([resultRow('review-mxm0rr0c-yuf-j', '2026-12-13T16:01:17.816Z', 'GRAPH:REVIEW-LOOP-AGENT/e739'),
+      resultRow('review-mxm0rr0c-yuf-j', '2026-12-13T16:10:33.040Z', 'REVIEW-LOOP')]);
+    try {
+      const reviews = createReviewIndex(root, () => true)(45750);
+      expect(reviews.map(r => `${r.verdict}@${r.at}`)).toEqual(['fail@2026-12-13T16:01:17.816Z']);
+      expect(reviewAdmission(base({ pr: 45750, reviews, waivers: [] }), policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+      expect(reviewAdmission(base({ pr: 45750, reviews, waivers: [waived] }), policy)).toMatchObject({ admit: true, via: 'waiver' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('terra r1 (#46116): A → waiver → a NEW classified FAIL B → A re-recorded — B stands (A was superseded), the hold reopens', () => {
+    const classified = (id: string, at: string) => JSON.stringify({ schema: 'stage-ledger/1', stage: 'review', id, phase: 'result', at, actor: 'REVIEW-LOOP',
+      meta: { pr: 45750, head: H1, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['x'],
+        findings: [{ text: 'a core defect', class: 'core' }], securityFindings: [{ text: 'token printed', kind: 'security-only', securityClass: 'secret-leak' }], failed: false } });
+    const root = scene([classified('review-a', '2026-12-13T16:01:17.816Z'), classified('review-b', '2026-12-13T16:09:00.000Z'), classified('review-a', '2026-12-13T16:10:33.040Z')]);
+    try {
+      const reviews = createReviewIndex(root, () => true)(45750);
+      expect(reviews.map(r => r.at)).toEqual(['2026-12-13T16:09:00.000Z']);
+      expect(reviewAdmission(base({ pr: 45750, reviews, waivers: [waived] }), policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('terra r2 (#46116): unclassified A → classified B → A re-recorded classified — the id settles first, then B supersedes it', () => {
+    const plainA = JSON.stringify({ schema: 'stage-ledger/1', stage: 'review', id: 'review-a', phase: 'result', at: '2026-12-13T16:01:17.816Z', actor: 'GRAPH:REVIEW-LOOP-AGENT/e739',
+      meta: { pr: 45750, head: H1, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['x'],
+        securityFindings: [{ text: 'token printed', kind: 'security-only', securityClass: 'secret-leak' }], failed: false } });
+    const classified = (id: string, at: string) => JSON.stringify({ schema: 'stage-ledger/1', stage: 'review', id, phase: 'result', at, actor: 'REVIEW-LOOP',
+      meta: { pr: 45750, head: H1, reviewer: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reviewed: true, verdict: 'fail', disposition: 'author-card', must: ['x'],
+        findings: [{ text: 'a core defect', class: 'core' }], securityFindings: [{ text: 'token printed', kind: 'security-only', securityClass: 'secret-leak' }], failed: false } });
+    const root = scene([plainA, classified('review-b', '2026-12-13T16:09:00.000Z'), classified('review-a', '2026-12-13T16:10:33.040Z')]);
+    try {
+      const reviews = createReviewIndex(root, () => true)(45750);
+      expect(reviews.map(r => `${r.at}${r.proof ? ' proof' : ''}`)).toEqual(['2026-12-13T16:09:00.000Z proof']);
+      expect(reviewAdmission(base({ pr: 45750, reviews, waivers: [waived] }), policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a NEW review (another id) after the waiver still reopens the hold · rows without an id are kept as before', () => {
+    const root = scene([resultRow('review-a', '2026-12-13T16:01:17.816Z', 'REVIEW-LOOP'), resultRow('review-b', '2026-12-13T16:10:33.040Z', 'REVIEW-LOOP'),
+      resultRow(undefined, '2026-12-13T15:00:00.000Z', 'REVIEW-LOOP'), resultRow(undefined, '2026-12-13T15:30:00.000Z', 'REVIEW-LOOP')]);
+    try {
+      const reviews = createReviewIndex(root, () => true)(45750);
+      expect(reviews.map(r => r.at)).toEqual(['2026-12-13T16:01:17.816Z', '2026-12-13T16:10:33.040Z', '2026-12-13T15:00:00.000Z', '2026-12-13T15:30:00.000Z']);
+      expect(reviewAdmission(base({ pr: 45750, reviews, waivers: [waived] }), policy)).toMatchObject({ admit: false, cls: 'review-fail' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

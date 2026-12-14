@@ -303,6 +303,7 @@ export function registerResCommands(program: Command): void {
   const serviceDeps = async (log: (l: string) => void) => {
     const sh = await import('../res-graphs/service-host.js');
     const { gcpServiceCloud } = await import('../res-graphs/service-host-gcp.js');
+    const { resourceLedgerPath } = await import('../resource-ledger/resource-ledger.js');
     const policy = sh.loadServicePolicy();
     const cloud = process.env.ELANOUS_SERVICE_CLOUD_FAKE ? (await import('../res-graphs/service-host-fake.js')).fakeServiceCloudFromEnv() : gcpServiceCloud();
     const tailnetKey = () => {
@@ -311,7 +312,7 @@ export function registerResCommands(program: Command): void {
       const { getSecret } = require('../nexus/config/secrets/index.js') as typeof import('../nexus/config/secrets/index.js');
       return getSecret(id) ?? null;
     };
-    return { sh, deps: { cloud, policy, tailnetKey, log } };
+    return { sh, deps: { cloud, policy, tailnetKey, log, ledgerPath: resourceLedgerPath() } };
   };
   const serviceTick = async (root: string, json?: boolean) => {
     const { sh, deps } = await serviceDeps((l) => { if (!json) console.log(`  · ${l}`); });

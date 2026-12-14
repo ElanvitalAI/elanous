@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45905-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The browser keyboard shortcut reopens three person tabs in reverse close order, each with working Back navigation."
+    }
+  }
+}

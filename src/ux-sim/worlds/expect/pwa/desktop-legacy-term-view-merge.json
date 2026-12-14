@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/DESKTOP-LEGACY-TERM-VIEW-MERGE": {
+      "expect": "green",
+      "reason": "The real TerminalView renders own (ACP host), attach (stream/control with takeover) and read-only mirror from one component; XtermView, PtyLiveView and TuiMirrorView modules are gone with zero importers and each lazy entry binds its mode. The daemon client is a synthetic boundary and no network opens on render.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

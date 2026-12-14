@@ -1,6 +1,6 @@
 // SIM-WORLD supervisors · TC-SUPER-AGENT (0.4.2 P0 · OP #247606 · TC #247797 · WORKER-UNIFY §6):
 // Exercises the pure-YAML plugin `graphs/loop-agents/tc-super-agent/agent.yaml` (에이전트별 TS 0):
-//   1. Lints `graphs/loop-agents/tc-super-agent` via production `lintAgentDir` (levels.start='shadow',
+//   1. Lints `graphs/loop-agents/tc-super-agent` via production `lintAgentDir` (levels.start='live',
 //      shared `loop-scale-out.dispatch` & `loop-agent.*` node kinds only).
 //   2. Shadow agreement measurement board (`evaluateShadowAgreement`): compares 36 historical TC decisions
 //      (tech · landing · repair >= 30) plus 4 out-of-scope DSP assignment rows (excluded from TC numerator
@@ -43,7 +43,7 @@ function makeHex40(n: number): string {
 }
 
 async function runTcSuperAgent(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
-  // 1. Lint shipped pure-YAML plugin (zero agent-specific TS, shadow start level).
+  // 1. Lint shipped pure-YAML plugin (zero agent-specific TS, live start level).
   const lint = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'tc-super-agent'), {
     triggersDir: join(REPO, 'graphs', 'triggers'),
   });
@@ -51,8 +51,9 @@ async function runTcSuperAgent(ctx: SimWorldScenarioContext): Promise<SimWorldSc
     return fail('tc-super-agent agent.yaml lint failed', { ok: lint.ok, errors: lint.errors });
   }
   const agent = lint.compiled;
-  if (agent.levels.start !== 'shadow') {
-    return fail('tc-super-agent must start in shadow level', { start: agent.levels.start });
+  // TC-SUPER-ELAN-LIVE retired the shadow promotion gate: the shipped coordinator starts live.
+  if (agent.levels.start !== 'live') {
+    return fail('tc-super-agent must start live', { start: agent.levels.start });
   }
   const minSamples = Number(agent.policies.shadow_min_samples ?? 30);
   const minPct = Number(agent.policies.shadow_agreement_min_pct ?? 90);
@@ -262,7 +263,7 @@ async function runTcSuperAgent(ctx: SimWorldScenarioContext): Promise<SimWorldSc
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SUP-TC-SUPER-AGENT',
-    title: 'TC-SUPER-AGENT pure YAML plugin (shadow · 0 agent TS): >=30 TC shadow decisions agreement board (>=90%, DSP assigns excluded) + 5 cells -> 5 capsules + 1 death -> 1 reassignment + synthetic 1-seat Codex CLI worker lifecycle',
+    title: 'TC-SUPER-AGENT live YAML plugin: TC decision agreement, capsule reassignment, and synthetic CLI worker lifecycle',
     run: runTcSuperAgent,
   },
 ];

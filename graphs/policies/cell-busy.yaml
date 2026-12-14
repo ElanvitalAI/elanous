@@ -1,0 +1,20 @@
+# FLEET-SKIP-CLAIMED-CELLS (0.4.14 P0 · 12-13 duplicates: OP claimed a cell, a fleet capsule built it too — #45931 vs #45935 ·
+# ENT-APP-SHARE-DAEMON-WIRE / ENT-DAEMON-ENTERPRISE-DBPATH #45937·#45938 vs #45940 · audit SEG1: 49 cells with 2+ open PRs)
+# S: the fleet conductor and a hand's `eln work next` pick board cells. C: neither read a seat's own claim (`release checklist
+#    claim --by OP`) nor an open PR whose title starts with the cell id (`[OP] CELL-ID — …`) — only the `(CELL)` suffix form.
+# Q: when is a cell «already being built» so nobody else is placed on it?  A: a live claim (claim ledger row: who · when · until
+#    = at + claim_expire_min) or an open PR naming it (title head `[seat] CELL-ID` · `(CELL)` · body `칸:` line · cell evidence
+#    `pr:N`). Both callers ask the one reader src/kit/cell-busy and write a skip row naming why.
+version: 1
+owner: DSP
+# a self claim (`claim --by X` run as X) is live this long after its ledger row; after it, the cell is offered again.
+claim_expire_min: 180
+# claimants whose claim never holds a cell back (regex on the claiming seat · '' = none). The fleet's own goals are its ledger rows.
+ignore_claimant: ''
+# a cell evidence `pr:N` (or a line starting `#N`) whose PR is open = the cell has an open PR.
+evidence_pr: true
+# an open PR untouched this long no longer holds its cell (12-13: 575 open PRs, many stale drafts — a dead PR must not starve the
+# cell forever; its takeover is a normal pull) · null = an open PR always holds.
+open_pr_stale_min: 1440
+# cells never held back: a repair / main-red cell works ON an open PR by definition.
+exempt_cells: '^(LAND-REPAIR-|MAIN-RED-)'

@@ -44,11 +44,20 @@ export function graphProps(raw: unknown): GraphElementProps | undefined {
     selectedNode,
     nowMs: typeof r.nowMs === 'number' ? r.nowMs : undefined,
     loops: Array.isArray(r.loops) ? (r.loops as GraphLoopView[]) : undefined,
-    nodes: Array.isArray(r.nodes) ? (r.nodes as GraphScreenNode[]) : undefined,
+    nodes: Array.isArray(r.nodes) ? r.nodes.filter(isScreenNode) : undefined,
     openTerminal: r.openTerminal === true,
-    templates: Array.isArray(r.templates) ? (r.templates as GraphTemplateStart[]) : undefined,
+    templates: Array.isArray(r.templates) ? r.templates.filter(isTemplate) : undefined,
     startedTemplate: isTemplate(r.startedTemplate) ? r.startedTemplate : undefined,
   };
+}
+
+function isScreenNode(value: unknown): value is GraphScreenNode {
+  if (!value || typeof value !== 'object') return false;
+  const node = value as Record<string, unknown>;
+  return (node.id === 'implement' || node.id === 'review' || node.id === 'judgment' || node.id === 'landing')
+    && typeof node.label === 'string'
+    && (node.status === 'done' || node.status === 'running' || node.status === 'blocked' || node.status === 'queued')
+    && (node.workerTerminal === undefined || typeof node.workerTerminal === 'string');
 }
 
 function isTemplate(value: unknown): value is GraphTemplateStart {

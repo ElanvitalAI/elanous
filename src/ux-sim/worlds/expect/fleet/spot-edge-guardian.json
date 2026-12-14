@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-EDGE-D": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Two reclaims of one pool (type @ zone) inside 16 min write two preemption rows from the cloud's transition time, raise no global hold and rank the reclaimed zone last (zone_cooloff_h, equal placement scores); two different pools in one zone hold every spot offer (mass_preemption count 2).",
+      "redReason": "same-zone reclaims did not cool the zone (or two pools did not hold spot launches)"
+    },
+    "fleet/SPOT-EDGE-J": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A relaunch storm after reclaims is allowed up to want + step_max launches in the last hour and denied one past it (runaway); a budget pace over the month cap denies the launch too.",
+      "redReason": "the relaunch storm was not stopped by the runaway or budget-pace cap"
+    },
+    "fleet/SPOT-EDGE-K": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "ⓚ a busy working spot absent from the world registry with no lease is kept (SPOT-ZOMBIE-BUSY #45364 landed 38857e5011b3f — red on the prior main, green since).",
+      "redReason": "a busy spot absent from the world registry with no lease is retired as a zombie while it works"
+    },
+    "fleet/SPOT-EDGE-L": {
+      "expect": "red",
+      "reason": "Known gap (cell SPOT-RETIRE-PLACEMENT-RACE · GUARDIAN): the idle retire reads only load and leases — a conductor batch placed on the same spot in the same tick is ended with it; the conductor loses the batch after unreachable_ticks and places the goal again (no attempt spent).",
+      "redReason": "the guardian retires an idle spot in the same tick the conductor places a batch on it — the batch is lost and placed again"
+    },
+    "fleet/SPOT-EDGE-N": {
+      "expect": "red",
+      "reason": "Known gap (cell SPOT-DRILL-RETIRE-UNKNOWN-HOST · GUARDIAN): drill-retire of a host the fleet ledger does not hold returns outcome ok with done [] and terminates nothing; a retired row is correctly never watched or retired again.",
+      "redReason": "drill-retire of a host absent from the fleet ledger reports ok with nothing terminated"
+    },
+    "fleet/SPOT-EDGE-G": {
+      "expect": "red",
+      "reason": "Known gap (cell SPOT-HAND-SESSION-TAKEOVER · FLEET-CONDUCTOR ⊕ HAND): a mission-path batch ignores the going-away fact and the silent ticks — it waits for lost_after_min after the host leaves placement, then the goal is placed again with no session or worktree carried over.",
+      "redReason": "a hand mission on a reclaimed spot is never taken over — held until lost_after_min, then placed again from scratch"
+    }
+  }
+}

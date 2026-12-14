@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CAP-LOAD-LINE-UNIFY
+    module: src/ux-sim/sim-world/ops/cap-load-line-unify.ts

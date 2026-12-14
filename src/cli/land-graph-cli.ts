@@ -165,6 +165,15 @@ function toPr(p: GhPr, authors: Record<string, string>): PrInfo {
     ...(typeof p.body === 'string' ? { body: p.body } : {}), labels: (p.labels ?? []).map(l => l.name) };
 }
 
+/** SECURITY-PRE-LAND-GATE-REMOVE: a MERGED PR's facts (files ⊕ writer seat) for the post-land window · not merged / unreadable = null. */
+export function landedPrFromGh(n: number, json: (args: string[]) => unknown, authors: Record<string, string> = {}): PrInfo | null {
+  let raw: unknown;
+  try { raw = json(['pr', 'view', String(n), '--json', 'number,headRefOid,baseRefName,isDraft,state,title,author,files,headRefName,body,labels,mergedAt']); } catch { return null; }
+  const p = raw as GhPr & { mergedAt?: string };
+  if (!p || p.state !== 'MERGED' || p.number !== n) return null;
+  return { ...toPr(p, authors), ...(p.mergedAt ? { mergedAt: p.mergedAt } : {}) };
+}
+
 export interface ResolveLandPrNowOpts {
   readonly repo: LandRepo;
   readonly stateRoot: string;
@@ -279,6 +288,9 @@ const landIdentities = new Map<string, LandReceiptIdentity>();
 export interface LandReceiptIdentity {
   carries(pr: number, kind: ReceiptKind, oldHead: string, head: string, recorded?: RecordedPatchId): IdentityMatch;
   carried(c: ReceiptCarried): void;
+  /** REVIEW-WAIVER-FRESH-HEAD: the door's identity key of `head` (equal iff the door's `same` · kit/receipt-identity identityKey) ·
+   *  null = unmeasured (fail closed: keyed by head). */
+  ownDiffId(head: string): string | null;
 }
 /** LAND-SMART-RECEIPT-PATCHID: the land side of the one receipt identity kit — git in the land repo (a missing head is fetched),
  *  `receipt.carried` / `receipt.unmeasured` rows in the land ledger (once per pr ⊕ kind ⊕ heads per process). */
@@ -308,6 +320,7 @@ export function landReceiptIdentity(stateRoot: string, repo: string): LandReceip
       return m;
     },
     carried,
+    ownDiffId(head) { return id.key(head); },
   };
   landIdentities.set(key, li);
   return li;
@@ -674,6 +687,10 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     async prNow(n) {
       // LATEST-LOCAL-GIT-SOURCE: local git refs + shared open-PR snapshot (0 `gh pr view` calls).
       return resolveLandPrNow(n, { repo: target, stateRoot: this.stateRoot, authors });
+    },
+    async landedPr(n) {
+      // SECURITY-PRE-LAND-GATE-REMOVE: post-land check / FU / cell read a MERGED PR (absent from the open snapshot) — one governed gh call.
+      return landedPrFromGh(n, (args) => ghJson(args, target), authors);
     },
     receipt(pr, head) {
       // Several hosts may hold a same-head receipt (…-minim5 · …-msb1): prefer one whose focused raw is still readable locally.
@@ -1396,15 +1413,16 @@ export function smartMergeDeps(target: LandRepo): NonNullable<LandDeps['smartMer
  * the bundle copy fails · no lane host = the script's own default. Pure.
  */
 /** REPAIR-THROUGHPUT ②: the hosts that run the repair lane's focused tests this tick — the route purpose's routable hosts (the HQ host
- *  never: kit/resource-facts eligibility) probed once (load ÷ ncpu) and kept only under the guardian's scale_headroom, least busy
+ *  never: kit/resource-facts eligibility) probed once (load ÷ ncpu) and kept while at or under the guardian's overload line
+ *  (host_load_per_cpu_max — the line the desk and gate-remote read too; a host over it is routed away), least busy
  *  first. Empty → every repair that needs focused tests is transient this tick (never a local run). */
-export function repairFocusedHosts(purpose: string): string[] {
+export function repairFocusedHosts(purpose: string, pick?: (purpose: import('../kit/resource-facts/index.js').RoutePurpose) => { ranked: ReadonlyArray<{ host: string; ratio: number }> }): string[] {
   try {
     const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
     if (!rf.isRoutePurpose(purpose)) return [];
     const { gp } = require('../guardian-agent/def.js') as typeof import('../guardian-agent/def.js');
-    const headroom = gp('scale_headroom');
-    return rf.pickHost(purpose).ranked.filter(h => h.ratio < headroom).map(h => h.host);
+    const overloadLine = gp('host_load_per_cpu_max');
+    return (pick ?? rf.pickHost)(purpose).ranked.filter(h => h.ratio <= overloadLine).map(h => h.host);
   } catch { return []; }
 }
 /** REPAIR-THROUGHPUT ③ order: the PRs named by open P0 cells of every release whose cut is still ahead (the release checklist). */
@@ -1438,9 +1456,9 @@ export function landTscFirstHost(rEnv: { LAND_RATCHET_HOST?: string }, tscHosts:
 export function landTscHostsByCapacity(cfg: { retryHosts?: unknown }, rEnv: { LAND_RATCHET_HOST?: string }, nowMs = Date.now()): string[] {
   const base = retryHosts(cfg, landTscFirstHost(rEnv, hostsFor('tsc')));
   try {
-    const hosts = resourceFacts().hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, health: h.health, hq: h.hq }));
+    const hosts = resourceFacts().hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq }));
     const ordered = capacityOrder(base, rEnv.LAND_RATCHET_HOST, hosts, loadCapacityPolicy(), nowMs);
-    return ordered.length ? ordered : base;
+    return ordered;
   } catch { return base; }
 }
 
@@ -2120,14 +2138,21 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       if (!policy) throw new Error('repair-lane policy unreadable (src/kit/smart-merge/policy.yaml repair_lane:)');
       const { repairRun, cachedBehindByMain, readRebuildLandings } = require('../land-graph/repair-run.js') as typeof import('../land-graph/repair-run.js');
       const { parse } = require('yaml') as typeof import('yaml');
-      const { queuePrRebuild } = await import('../autopilot/runner.js');
+      const { prFilesOnBase, queuePrRebuild } = await import('../autopilot/runner.js');
       const { bindsCell, prCellBinding } = await import('../land-graph/cell-link.js');
       const { readBoardPointer } = await import('../ops-dashboard/current-version.js');
       const { listChecklist } = await import('../release-loop/checklist.js');
-      const rebuildPolicy = parse(readFileSync(rl.POLICY_PATH, 'utf8'))?.repair_lane?.rebuild;
-      if (typeof rebuildPolicy?.base !== 'string' || !rebuildPolicy.base || typeof rebuildPolicy.seat !== 'string' || !rebuildPolicy.seat) {
+      const rawRebuild = parse(readFileSync(rl.POLICY_PATH, 'utf8'))?.repair_lane?.rebuild;
+      if (typeof rawRebuild?.base !== 'string' || !rawRebuild.base || typeof rawRebuild.seat !== 'string' || !rawRebuild.seat) {
         throw new Error('repair_lane.rebuild requires base and seat');
       }
+      // PR-REBUILD-SAY-TARGET-PATHS: the say's path cap and the failed-goal retry ladder (policy.yaml · no literal here) —
+      // a missing or malformed value refuses the run (a silently uncapped say or a silently disabled retry is the defect class)
+      const { rebuildRetryPolicy } = await import('../autopilot/runner.js');
+      const rebuildKnobs = rebuildRetryPolicy(rawRebuild);
+      const rebuildPolicy = { base: rawRebuild.base as string, seat: rawRebuild.seat as string, maxTargetPaths: rebuildKnobs.maxTargetPaths };
+      const rebuildRetry = rebuildKnobs.retry;
+      const { harnessQueueOutcome } = await import('../harness/harness-queue.js');
       const d = deps(); const now = d.now();
       const cfg = readConfig(); const target = landTarget(cfg); const repo = target.root ?? process.cwd();
       const release = acquireLock(d.stateRoot, now.getTime(), undefined, 'repair-lane.lock');
@@ -2218,8 +2243,12 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
                 if (fetch.status !== 0 || !main) throw new Error(`${baseRef} refresh failed`);
                 const current = await d.prNow?.(pr.number);
                 if (current?.state !== 'OPEN' || current.head !== pr.head || current.base !== pr.base) throw new Error('PR head changed or unavailable');
-                return queuePrRebuild(pr, { repo: target.slug ?? repo, cwd: repo }, rebuildPolicy, d.stateRoot);
+                // the PR-own file list (open-PR snapshot) split by the base: one `git ls-tree` names the files the base still has
+                const onBase = (paths: readonly string[]) => prFilesOnBase(g, baseRef, paths);
+                return queuePrRebuild(pr, { repo: target.slug ?? repo, cwd: repo }, rebuildPolicy, d.stateRoot, { onBase });
               },
+              outcome: id => harnessQueueOutcome(id, { root: d.stateRoot }),
+              retry: rebuildRetry,
             },
             // REPAIR-LANE-STOP-AFTER-N: one comment per PR·head the lane gave up on (the repair row marks it posted)
             comment: (n, body) => ghRun(['pr', 'comment', String(n), '--body', body], target).ok,
@@ -2596,6 +2625,24 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
       return { securityFindings: [...new Set([...t.securityFindings, ...legacy])], mustFix: [...(t.mustFix ?? [])], reviewer: fail?.reviewer ?? '?', failAt: fail?.at || null };
     },
     securityPathContact: (pr) => security4Hits([...pr.files]).length > 0,
+    // SECURITY-PRE-LAND-GATE-REMOVE: the one switch (graphs/policies/security-review.yaml) — post-land = no pre-land security card.
+    securityPostLand: () => (require('../land-graph/security-review-policy.js') as typeof import('../land-graph/security-review-policy.js')).liveSecurityReviewState(new Date()).advisory,
+    // REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE: the residual terra findings are classified by policy (core blocks · the rest is delegated).
+    reviewTriagePolicy: () => (require('../land-graph/review-finding-triage.js') as typeof import('../land-graph/review-finding-triage.js')).tryLoadReviewTriagePolicy(),
+    // 대표 12-13 «코어 C 줄의 정합성을 깨면 must · 엣지는 거절»: the C / E / U lines of the PR's cell on the board in play.
+    contractOf: (() => {
+      let cache: { at: number; items: import('../release-loop/checklist.js').ChecklistItem[] } | null = null;
+      return (pr: PrInfo) => {
+        /* eslint-disable @typescript-eslint/no-require-imports */
+        const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
+        const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+        const { matchCell } = require('../land-graph/cell-link.js') as typeof import('../land-graph/cell-link.js');
+        /* eslint-enable @typescript-eslint/no-require-imports */
+        if (!cache || Date.now() - cache.at > 60_000) { const v = readBoardPointer(); cache = { at: Date.now(), items: v ? listChecklist(v).items : [] }; }
+        const m = matchCell(pr, cache.items); const k = m ? cache.items.find(i => i.id === m.id)?.contract : undefined;
+        return k ? { core: k.core.map(x => x.claim), edges: [...k.edges.map(x => x.case), ...(k.universe ?? []).map(x => x.event)] } : null;
+      };
+    })(),
     async comments(pr) {
       if (!target.slug) throw new Error('land repo slug unknown');
       // Every page (a rationale written after the 100th comment still counts).
@@ -2610,6 +2657,8 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
     },
     async prState(pr) { return (await d.prNow(pr).catch(() => null))?.state ?? null; },
     async prNow(pr) { return (await d.prNow(pr).catch(() => null)) ?? null; },
+    // REVIEW-WAIVER-FRESH-HEAD: dispositions keyed by the PR-own diff (the one identity door) when identity.disposition_key = own-diff.
+    ownDiffId: (_pr, head) => { try { return loadReceiptIdentityPolicy().dispositionKey === 'own-diff' ? landReceiptIdentity(d.stateRoot, repoCwd).ownDiffId(head) : null; } catch { return null; } },
     prUrl: (pr) => (target.slug ? `https://github.com/${target.slug}/pull/${pr}` : null),
     diffStats(pr) {
       const r = git(repoCwd, ['diff', '--shortstat', `origin/main...${pr.head}`], 30_000);

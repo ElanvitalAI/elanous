@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PLAY-CLI": {
+      "expect": "green",
+      "reason": "The installed CLI entry and daemon Play handler produce the same receipt output hash and refuse invalid requests before starting a Play.",
+      "greenSince": "WEAVE-PLAY-CLI"
+    }
+  }
+}

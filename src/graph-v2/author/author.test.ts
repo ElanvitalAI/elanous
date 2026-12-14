@@ -241,14 +241,19 @@ test('an outside edge without a target is counted and cannot be applied', async 
 
 import { decisionWithDefaultEdge, readFixture } from './scenarios.js';
 import { scopeChip } from './scope-lock.js';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
-test('U1: «텔레그램 링크를 요약해서 슬랙에» → telegram event trigger row ⊕ decision with a default edge ⊕ notify, all five checks', async () => {
+test('U1: Telegram-to-Slack authoring asks for a human door on retry', async () => {
   const fixture = readFixture('telegram-link-to-slack.yaml');
+  const unguarded = parseYaml(fixture);
+  unguarded.nodes = unguarded.nodes.filter((node: { id: string }) => node.id !== 'approve-post');
+  unguarded.edges = unguarded.edges.filter((edge: { from: string }) => edge.from !== 'approve-post');
+  unguarded.edges.find((edge: { from: string }) => edge.from === 'worth-posting').map.ok = 'notify';
   const prompts: string[] = [];
   const result = await authorGraph({ request: '텔레그램 링크를 요약해서 슬랙에' },
-    { ...deps, callLLM: async prompt => { prompts.push(prompt); return `\`\`\`yaml\n${fixture}\`\`\``; } });
-  expect(prompts).toHaveLength(1);
+    { ...deps, callLLM: async prompt => { prompts.push(prompt); return prompts.length === 1 ? stringifyYaml(unguarded) : fixture; } });
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toContain('node notify: notify requires human approval');
   expect(prompts[0]).toContain('텔레그램 링크를 요약해서 슬랙에');
   expect(result.applicable).toBe(true);
   expect(Object.values(result.checks).every(check => check.pass)).toBe(true);
@@ -299,7 +304,7 @@ import { tmpdir as tmpdirU1 } from 'node:os';
 import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } from '../../graph-runner/capabilities.js';
 import { createNotifyCapabilityProvider, NOTIFY_CHANNEL_CONTRACT } from '../../graph-runner/capability-providers/notify.js';
 import { defaultProductionInProcessHandlers } from '../../graph-runner/in-process-registry.js';
-import { runGraph } from '../../graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../../graph-runner/runner.js';
 import { createTaMakeHandler } from '../../graph-runner/ta-decide-make-handlers.js';
 
 test('U1 runs: the authored «텔레그램 링크를 요약해서 슬랙에» draft, run for real with only web · LLM · Slack faked, posts the LLM summary to Slack', async () => {
@@ -323,11 +328,16 @@ test('U1 runs: the authored «텔레그램 링크를 요약해서 슬랙에» dr
     const ref = await fakeLlm(`${String(req.params.instruction)}\nrequest: ${req.ask}\npage: ${String(req.prior)}`);
     return { ok: true, ref, checks: Object.fromEntries(req.doneWhen.map(check => [check, true])) };
   };
-  const state = await runGraph(graphPath, { runId: 'u1-run', quiet: true,
+  const options = { quiet: true,
     input: { text: '이 링크 요약해서 슬랙에 https://example.test/post', url: 'https://example.test/post' },
-    deps: { root, capabilityProviders: registry, inProcessHandlers: { ...defaultProductionInProcessHandlers(), 'ta-make': createTaMakeHandler({ makers: { summary: summaryMaker } }) } } } as never);
+    deps: { root, capabilityProviders: registry, inProcessHandlers: { ...defaultProductionInProcessHandlers(), 'ta-make': createTaMakeHandler({ makers: { summary: summaryMaker } }) } } };
+  const pending = await runGraph(graphPath, { ...options, runId: 'u1-run' });
+  expect(pending.status).toBe('awaiting-approval');
+  expect(slack).toHaveLength(0);
+  decideGraphApproval(pending.graphId, pending.runId, 'approved', 'test', root);
+  const state = await runGraph(graphPath, { ...options, resumeRunId: pending.runId });
   expect(state.status).toBe('done');
-  expect(state.path).toEqual(['fetch', 'summarize', 'worth-posting', 'notify', 'done']);
+  expect(state.path).toEqual(['fetch', 'summarize', 'worth-posting', 'approve-post', 'notify', 'done']);
   expect(llmPrompts).toHaveLength(1);
   expect(llmPrompts[0]).toContain('Summarize the linked page in three lines for Slack');
   expect(llmPrompts[0]).toContain('PAGE(https://example.test/post)');

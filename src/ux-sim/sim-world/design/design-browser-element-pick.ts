@@ -51,12 +51,12 @@ function siteHtml(v: (typeof VARIANTS)[number]): string {
   </main></body></html>`;
 }
 
-class CountingLoader extends ResourceLoader {
+export class CountingLoader extends ResourceLoader {
   requests = 0;
   override fetch(): null { this.requests++; return null; }
 }
 
-function seedRect(el: Element, rect: readonly number[]): void {
+export function seedRect(el: Element, rect: readonly number[]): void {
   const [x = 0, y = 0, width = 0, height = 0] = rect;
   (el as Element & { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => ({
     x, y, left: x, top: y, width, height, right: x + width, bottom: y + height, toJSON: () => ({}),
@@ -67,7 +67,7 @@ function seedRect(el: Element, rect: readonly number[]): void {
 type Listener = (...args: unknown[]) => void;
 
 /** A tab's webContents whose CDP is the JSDOM page: DOM.resolveNode / Runtime.callFunctionOn run the pane's page functions. */
-class PageWc {
+export class PageWc {
   url = 'about:blank';
   attached = false;
   private readonly listeners = new Map<string, Listener[]>();
@@ -119,7 +119,7 @@ class PageWc {
   emit(event: string, ...args: unknown[]) { for (const l of this.listeners.get(event) ?? []) l(...args); }
 }
 
-function paneRig(home: string): { pane: BrowserPane; views: PageWc[]; clipboard: string[] } {
+export function paneRig(home: string): { pane: BrowserPane; views: PageWc[]; clipboard: string[] } {
   const views: PageWc[] = [];
   const clipboard: string[] = [];
   const electron = {
@@ -142,9 +142,9 @@ function paneRig(home: string): { pane: BrowserPane; views: PageWc[]; clipboard:
   return { pane, views, clipboard };
 }
 
-const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
+export const flush = async (): Promise<void> => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-function pickedElementAction(pane: BrowserPane, label: string): MenuItem | undefined {
+export function pickedElementAction(pane: BrowserPane, label: string): MenuItem | undefined {
   return pane.menuTemplate().find((row) => row.label?.startsWith('Picked Element'))?.submenu?.find((row) => row.label === label);
 }
 

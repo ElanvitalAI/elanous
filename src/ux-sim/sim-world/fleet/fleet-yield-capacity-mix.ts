@@ -1,3 +1,4 @@
+import { simCellContract } from './cell-contract.js';
 // Done-when: The conductor's capacity numbers are real — lands come from the land reading (git first-parent), so the deficit and the wanted goals follow the hourly target instead of «unmeasured».
 // Done-when: «room 0» says why — the hand hosts the resource facts route to, the busy ones with their batch and age, the goals waiting.
 // Done-when: No free hand host under the target → one capacity ask on the spot path (never lowering a bigger fresh ask).
@@ -15,7 +16,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const NOW = new Date('2026-12-04T13:00:00.000Z');
 const ago = (min: number): string => new Date(NOW.getTime() - min * 60_000).toISOString();
-const cell = (id: string, priority = 'P0'): BoardItem => ({ id, title: `${id} title`, status: 'yellow', priority, doneCriterion: `${id} works`, owner: 'TC', dispatchKind: 'code' });
+const cell = (id: string, priority = 'P0'): BoardItem => ({ id, title: `${id} title`, status: 'yellow', priority, doneCriterion: `${id} works`, owner: 'TC', dispatchKind: 'code', contract: simCellContract(id) });
 const goal = (id: string, kind: string, at: string): GoalRow => ({ id, version: '0.4.5', kind, world: kind === 'land-repair' ? 'land' : 'ops', priority: 'P0', title: 't', done: 'd',
   route: 'goal', why: 'small cell', status: 'verified', attempts: 0, at, triedHosts: [], goal: `${id} goal`, brain: 'template' });
 
@@ -28,7 +29,8 @@ function ports(o: { boards?: Record<string, BoardItem[]>; hosts: string[]; lands
     brain: async () => null, hosts: (purpose) => (purpose === 'ta-launch' ? o.hosts : purpose === 'pregate' ? ['gate-a'] : []), accountPin: () => ({ account: null, why: 'sim' }),
     launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => { seen.launches.push({ host, ids: goals.map(g => g.id) }); return { ok: true, detail: 'launched' }; },
     readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: (pr) => o.poll?.[pr] ?? null,
-    prView: (pr) => o.view?.[pr] ?? null, prReady: (pr) => { seen.readied.push(pr); return true; }, mail: () => false,
+    // FLEET-NO-PUSH-FOREIGN-PR: a repair PR with no view in this scene is the fleet's own branch (pushed as before)
+    prView: (pr) => o.view?.[pr] ?? { state: 'OPEN', isDraft: true, head: 'a'.repeat(40), branch: `fleet/land-repair-${pr}`, title: `fleet: repair ${pr}`, labels: [] }, prReady: (pr) => { seen.readied.push(pr); return true; }, mail: () => false,
     capacityAskRead: () => o.ask ?? null, capacityAskWrite: (a) => { seen.asks.push({ extra: a.extra }); return true; },
   };
 }

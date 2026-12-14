@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PR-REBUILD-RETRY-TARGET-PATHS": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A rebuild say names the PR-own files (preflight target paths ≥ 1). A refused goal is submitted again on the policy backoff up to the cap, never doubled."
+    }
+  }
+}

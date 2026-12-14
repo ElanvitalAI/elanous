@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BRAIN-OWNER-MIRROR-MISSING-FILE": {
+      "expect": "green",
+      "reason": "Synthetic explicit access-only mirror fallback and precedence",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

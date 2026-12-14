@@ -4,7 +4,7 @@
 schema: 1
 duty: daily-golden-no-remnants
 owner: guardian
-schedule: { cron: "10 5 * * *", tz: Asia/Seoul }   # once a day, after the 04:30–05:00 cut window; not inside the release window
+schedule: { cron: "10 5 * * *", tz: Asia/Seoul }   # once a day, after the 04:40 full backup; before the 06:00 release (hq role: graphs/triggers/hq-golden-daily.yaml)
 
 # The three windows (대표 14:11)
 retention:
@@ -24,10 +24,17 @@ clouds:
 golden_roles:
   - role: hq
     family: elanous-hq-golden
-    source: { cloud: gcp, project: pearlplaygroud, vm_from: federation.yaml#hq }   # resolved from the world registry, not a fixed name
-    method: gcp-disk-image-guest-flush   # images create --source-disk --force + guest-flush snapshot; machine-image when guest agent absent
-    storage_location: asia
-    precheck: [secrets-zero-scan]        # image must not carry git creds (golden-daily.sh 12-01 hold)
+    # DR-GOLDEN-IMAGE (대표 12-13): bake from the newest family image (no source VM has to stay alive) — reader scripts/dr/hq-golden-bake.sh
+    # via graphs/triggers/hq-golden-daily.yaml (05:10 · after the 04:40 full backup · before the 06:00 release).
+    source: { cloud: gcp, project: pearlplaygroud, from: family-latest }   # → elanous-ops once its credential is restored
+    method: builder-vm-from-family   # builder VM → rail-installed sha (git bundle) → live sanitize → stop → images create → builder deleted
+    storage_location: asia-northeast3
+    precheck: [secrets-zero-scan]
+    # DR-GOLDEN-PERSIST-REHEARSAL-FIXES (대표 12-13 23:1x «노드는 26 버전으로 · 최신 LTS»): the HQ image carries the system node the
+    # codex app-server needs (12-13: /usr/bin/node v18 → app-server exit 1 · reviews «no-verdict-line»). Official tarball, pinned by
+    # checksum (SHASUMS256 of the release) — the guest refuses a download whose sha256 differs. libatomic1 = node 26 runtime dependency
+    # absent from the Ubuntu 24.04 image (12-13 w1: «libatomic.so.1: cannot open shared object file»).
+    node: { version: v26.15.0, lts: Lithium, platform: linux-x64, sha256: 8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6, apt: [libatomic1] }
   - role: hand
     family: golden-aws
     source: { cloud: aws, region: ap-northeast-2, vm_from: federation.yaml#hand-image }

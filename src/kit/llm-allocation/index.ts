@@ -21,11 +21,13 @@ import {
   mixSlot,
   nextWeekday,
   pickClaudeAccount,
+  weightOf,
   REVIEWERS,
   reviewerFingerprint,
   type ClaudeAccountState,
   type CodexLevel,
   type MixReviewer,
+  type MixWeights,
   type ReviewDecision,
   type Reviewer,
   type ReviewMixPolicy,
@@ -75,7 +77,7 @@ export interface HandTierAllocation {
 }
 
 export interface ReviewRoutingAllocation {
-  readonly mix: Readonly<Record<MixReviewer, number>>;
+  readonly mix: MixWeights;
   readonly sticky: 'pr';
   readonly blocked: Readonly<Partial<Record<Reviewer, string>>>;
   readonly activeClaudeAccount: string | null;
@@ -554,7 +556,7 @@ export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: 
 
   const { reviewer: primary, slot, total } = mixSlot(pr, rr.mix);
   const blocked: Partial<Record<Reviewer, string>> = { ...rr.blocked };
-  const weighted: MixReviewer[] = [primary, ...MIX_REVIEWERS.filter((r) => r !== primary && rr.mix[r] > 0)];
+  const weighted: MixReviewer[] = [primary, ...MIX_REVIEWERS.filter((r) => r !== primary && weightOf(rr.mix, r) > 0)];
   const order: Reviewer[] = weighted.filter((r) => !blocked[r]);
   if (order.length === 0) {
     order.push(...rr.whenBlocked.filter((r) => !blocked[r]));

@@ -45,3 +45,9 @@ brain_choice_hands_max: 6   # the brain's table: stalled hands considered (oldes
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
 block_resolve_p50_max_min: 60   # Source: graphs/policies/block-heal.yaml escalate.after_min 60 — 한 단계 오르기 전에 풀린다
 deputy_takeover_max_min: 15   # Source: incident P0 사다리 한 단 15분(throughput-targets drop · severity P0)
+# LOOP-V4-WAVE2-RUN-DOCTOR — repair work leaves the main tick (COS-LOOP-V4 #42029 shape). The main tick only decides.
+tick_budget_sec: 90
+repair_budget_sec: 60
+repair_lag_target_min: 15
+thread_backlog_ticks: 3
+self_stall_after_min: 15

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RESERVED-R3-POOL-SPOT-2, module: src/ux-sim/sim-world/supervisors/reserved-r3-pool-spot-2.ts }

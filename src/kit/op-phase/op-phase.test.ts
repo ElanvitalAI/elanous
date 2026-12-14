@@ -269,8 +269,9 @@ describe('C안 — RES-PLANNER plan · GUARDIAN signature · COS bound', () => {
     phaseTickBegin('GUARDIAN', { scale_headroom: 0.6, scale_ratio: 2, proposal_every_min: 60 }, { stateRoot: root, now: new Date(T0 + 1 * MIN) }).finish(); // 출처: 내부 문서 `OP-PHASE` §6
     const plan = resourcePlanRow(root, new Date(T0 + 2 * MIN)); // 출처: 내부 문서 `OP-PHASE` §6
     expect(plan.by).toBe('RES-PLANNER');
-    expect(plan.plans.ACCEL).toEqual({ GUARDIAN: { scale_headroom: 0.75, scale_ratio: 1.5, proposal_every_min: 30 }, 'GATE-DESK': { scale_slots_max: 12, prio_shift_e4_evidence: -1, prio_shift_sim_scene: 0, prio_shift_phase_dryrun: 0 } }); // 출처: 내부 문서 `OP-PHASE` §6 · GATE-INTAKE §6 (2b) · kind 우선순위(구독 확장)
+    expect(plan.plans.ACCEL).toEqual({ GUARDIAN: { scale_headroom: 0.75, scale_ratio: 1.5, proposal_every_min: 30 }, 'GATE-DESK': { scale_slots_max: 27, prio_shift_e4_evidence: -1, prio_shift_sim_scene: 0, prio_shift_phase_dryrun: 0 } }); // 출처: 내부 문서 `OP-PHASE` §6 · GATE-INTAKE §6 (2b) · kind 우선순위(구독 확장) · ACCEL 27 = OP 일급 결정 COS #381654 (12-13)
     expect(plan.capacity['GUARDIAN.room']).toBe(5); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(plan.plans.SURGE?.['GATE-DESK']?.scale_slots_max).toBe(27); // OP decision COS #381654
     appendRow(root, plan);
     const sig = signResourcePlans(root, new Date(T0 + 3 * MIN)); // 출처: 내부 문서 `OP-PHASE` §6
     expect(sig.map(s => [s.by, s.of, s.decision])).toEqual([['GUARDIAN', plan.id, 'approved']]);

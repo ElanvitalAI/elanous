@@ -257,6 +257,7 @@ test('renders node usage badges with seconds, tokens, and subscription/API/grant
   const panel = await mount(qualifyingEvents, false, false, false, { health: { workflowRunModes: true } });
   const badges = panel.renderer.root.findAllByProps({ 'data-testid': 'node-usage-badges' });
   expect(badges).toHaveLength(1);
+  expect(badges[0]?.props.role).toBe('group');
   expect(panel.text()).toContain('시간 3.00초');
   expect(panel.text()).toContain('토큰 3,000');
   expect(panel.text()).toContain('비용 $1.00');
@@ -322,6 +323,7 @@ test('renders Automation monthly estimate for scheduled workflows and «—» wh
   const scheduled = await mount(multiNodeRun, false, false, false, { automationRunsPerMonth: 22 });
   const card = scheduled.renderer.root.findAllByProps({ 'data-testid': 'automation-monthly-estimate' });
   expect(card).toHaveLength(1);
+  expect(card[0]?.props.role).toBe('group');
   expect(scheduled.text()).toContain('Automation 월간 추정 · 월 22회');
   expect(scheduled.text()).toContain('예상 비용 $22.00/월');
   expect(scheduled.text()).toContain('77.00초');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-371967": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-371967",
+      "reason": "TC delegates the complete changed-tsc repair request exactly once, including when the instruction wraps onto a new line."
+    }
+  }
+}

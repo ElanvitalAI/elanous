@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PREGATE-LIGHT-TSC-PWA-DEPS
+    module: src/ux-sim/sim-world/ops/pregate-light-tsc-pwa-deps.ts

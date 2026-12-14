@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/NODE-DECL-V1": {
+      "expect": "green",
+      "reason": "A real local plugin install contributes both declarations to the canvas palette. Installation rejects a credential value and leaves the palette unchanged.",
+      "greenSince": "NODE-DECL-V1"
+    }
+  }
+}

@@ -136,7 +136,9 @@ claude:
     default: '~/.claude'
     named: '~/.claude-{account}'
   accounts:
-    default: { hands: false, review: true }
+    # REVIEW-CLAUDE-THIRD-1213 (대표 12-13 third 재로그인): default(~/.claude) 주간 ~90% · 12-12 «unusable» → 리뷰 풀에서 뺀다 ·
+    # claude-acp 리뷰는 third(~/.claude-third) 로. default 가 리셋되면 review: true 로 되돌린다.
+    default: { hands: false, review: false }
     third: { hands: true, review: true }
 
 # agy (Antigravity CLI · personal Google login · 대표 11-30 «개인 로그인») quota groups. One login carries two model groups, each with

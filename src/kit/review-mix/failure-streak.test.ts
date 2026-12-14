@@ -10,7 +10,9 @@ import { decideReviewer, loadReviewMixPolicy, reviewFailureStreaks, type ReviewS
 import { liveReviewFailureBlocks } from './live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../stage-ledger/review.js';
 
-const policy = loadReviewMixPolicy();
+// CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): the shipped no-subscription column is agy alone now (claude-acp 0) — this file tests the
+// decision logic over the two-ACP pair, so it pins that pair here instead of reading it from the shipped pack.
+const policy = { ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 50, 'gemini-acp': 50 } };
 const ok: ReviewSignals = { codexLevel: 'L0', grokUsable: true, geminiBlocked: null, claude: { account: 'a', home: '/h/a', looked: [], unmeasured: false } };
 const T = Date.parse('2026-12-02T06:28:26.724Z');
 const oneMinute = 60_000; // 출처: 내부 문서 `OP-PHASE` §5 (one minute in ms · unit)
@@ -79,16 +81,32 @@ test('three refusal ledger rows followed by gpt-6.1-terra success leave zero ter
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('subscription phase (REVIEW-POOL-TERRA-WHILE-ACP-DOWN 12-12): terra carries the mix · terra out → grok · grok out → none', () => {
+test('subscription phase (CLAUDE-OFF-PAID-CREDITS 12-13 · CEO 14:0x): terra 50 : agy 50 by PR number · claude-acp 0 · one out → the other · both out → grok', () => {
   const roles = parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/llm/roles.yaml'), 'utf8')) as { tiers: { review: { subscription: { mix: Record<string, number>; fallback: string[] } } } };
-  // claude-acp (login expired) and gemini-acp (agy at cap) are out of the mix until each is back — revert = terra 40 : claude-acp 30 : gemini-acp 30
-  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 100 });
+  // CEO 12-13 14:0x «ACP claude 리뷰는 쓰지 않도록 · agy · codex 로» → agy (gemini-acp · neon) is terra's pair · grok last (70 % cap)
+  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 50, 'gemini-acp': 50 });
   expect(roles.tiers.review.subscription.fallback).toEqual(['grok']);
   const shipped = roles.tiers.review.subscription;
   const sub: typeof policy = { ...policy, mix: shipped.mix as typeof policy.mix, whenBlocked: shipped.fallback as unknown as typeof policy.whenBlocked };
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: ok }).reviewer).toBe('terra');
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing: { terra: 'x' } } }).reviewer).toBe('grok');
-  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, failing: { terra: 'x' }, grokUsable: false } }).reviewer).toBeNull();
+  // even PR → terra · odd PR → gemini-acp (sticky: the head is never an input) · the fingerprint names the pair's weights · never claude-acp
+  expect(decideReviewer({ pr: 46006, policy: sub, signals: ok }).reviewer).toBe('terra');
+  const odd = decideReviewer({ pr: 46007, policy: sub, signals: ok });
+  expect([odd.primary, odd.reviewer]).toEqual(['gemini-acp', 'gemini-acp']);
+  expect(odd.fingerprint).toContain('mix=terra:50/claude-acp:0/gemini-acp:50');
+  // one out → the other (agy out → terra · codex at its block level → gemini-acp)
+  expect(decideReviewer({ pr: 46007, policy: sub, signals: { ...ok, geminiBlocked: 'agy weekly 100 %' } }).reviewer).toBe('terra');
+  expect(decideReviewer({ pr: 46006, policy: sub, signals: { ...ok, failing: { terra: 'x' } } }).reviewer).toBe('gemini-acp');
+  // both out → grok under its cap · grok over it → none (waiver path) · claude-acp is never reached
+  for (const pr of [46006, 46007]) {
+    expect(decideReviewer({ pr, policy: sub, signals: { ...ok, failing: { terra: 'x' }, geminiBlocked: 'agy weekly 100 %' } }).reviewer).toBe('grok');
+    expect(decideReviewer({ pr, policy: sub, signals: { ...ok, failing: { terra: 'x' }, geminiBlocked: 'agy weekly 100 %', grokUsable: false } }).reviewer).toBeNull();
+  }
+});
+
+test('REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: grok weight is optional · the review cap parses · a three-reviewer fingerprint is unchanged', () => {
+  expect(policy.grokCapPercent).toBe(70);
+  const three = { ...policy, mix: { terra: 40, 'claude-acp': 30, 'gemini-acp': 30 } };
+  expect(decideReviewer({ pr: 46006, policy: three, signals: ok }).fingerprint).toContain('mix=terra:40/claude-acp:30/gemini-acp:30 · slot=');
 });
 
 test('a single missing Claude review executable blocks its lane by name until the next probe', () => {

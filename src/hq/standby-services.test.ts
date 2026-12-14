@@ -26,7 +26,13 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
       expect(xml).toContain('<key>ELANOUS_STATE_DIR</key>\n    <string>/Users/standby/.elanous-hqstate</string>');
     }
     const nexusSpec = specs.find(s => s.label === 'com.elanous.nexus')!;
-    expect(nexusSpec.programArguments).toContain(String(defaultHqNexusPort));
+    // DR-1213: the standby nexus service binds the production port from graphs/policies/nexus-ports.yaml (31415), not the
+    // promote run's temporary port — and every service carries an explicit tool cwd; the post office runs `msg serve --sse`.
+    expect(nexusSpec.programArguments).toContain('31415');
+    expect(nexusSpec.programArguments).not.toContain(String(defaultHqNexusPort));
+    for (const spec of specs) expect(spec.environment.ELANOUS_TOOL_CWD).toBe('/Users/standby/.elanous-hqstate');
+    const post = specs.find(s => s.label === 'com.elanous.postoffice')!;
+    expect(post.programArguments.slice(-5)).toEqual(['msg', 'serve', '--sse', '--port', '17890']);
   });
 
   test('ensureStandbyServicePlists installs missing plists inactive and checkStandbyServicePlists verifies 4/4', () => {

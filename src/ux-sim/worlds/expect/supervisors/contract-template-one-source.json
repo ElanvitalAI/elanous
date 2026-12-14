@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONTRACT-TEMPLATE-ONE-SOURCE": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The repair planner retains the original goal contract and every proof scene."
+    }
+  }
+}

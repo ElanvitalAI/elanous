@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-ROSTER-NEXT-AUTO-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 RELEASE-ROSTER-NEXT-AUTO",
+      "reason": "The roster ledger keeps one row per version; right after the release graph's publish node completes, the next board's pre-written rank becomes the work next order, an off-board rank id is reported while the rest applies, and no rank falls back to priority."
+    }
+  }
+}

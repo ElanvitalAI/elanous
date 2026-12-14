@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { debug } from '../../src/debug/log.js';
 import type { GraphContext } from './node-verdict.js';
 import type { ReleaseLoopConfig } from './unattended-release.js';
+import { resolvePortablePathLive } from '../../src/kit/host-paths/live.js';
 
 export type ReleaseTrafficEvent = 'cut-start' | 'gate-passed' | 'npm-published' | 'verify-complete' | 'failed';
 
@@ -195,5 +196,6 @@ export function trafficOptionsFromConfig(env: NodeJS.ProcessEnv = process.env, r
   const envTrafficFile = env.ELANOUS_RELEASE_TRAFFIC_FILE?.trim();
   const configTrafficFile = typeof config.trafficFile === 'string' ? config.trafficFile.trim() : undefined;
   const trafficFile = envTrafficFile || configTrafficFile;
-  return trafficFile ? { trafficFile } : {};
+  // HOST-PATH-LITERALS-TO-CFG: config may hold `${hq.root}/seat-state/OP/traffic.json` (or a restored other-host literal).
+  return trafficFile ? { trafficFile: resolvePortablePathLive(trafficFile, env) } : {};
 }

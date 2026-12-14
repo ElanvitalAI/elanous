@@ -17,7 +17,7 @@ import { UiScaleBoot } from '@/components/providers/UiScaleBoot';
 
 // Paint the saved theme before React hydrates (DESKTOP-THEME-BRAND-POLISH) — unset (or the legacy daemon default) is the
 // light theme; `elanous` («Match system») follows the OS. Mirrors resolveThemeAttribute in ThemeProvider.
-const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem('elanous.pwa.theme');if(!t||t==='catppuccin-mocha'){t='elanous-light'}else if(t==='elanous'){t=matchMedia('(prefers-color-scheme: dark)').matches?'elanous-dark':'elanous-light'}document.documentElement.dataset.theme=t}catch(e){}`;
+const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem('elanous.pwa.theme');if(!t||(t==='catppuccin-mocha'&&localStorage.getItem('elanous.pwa.theme.explicit')!==t)){t='elanous-light'}else if(t==='selected:catppuccin-mocha'){t='catppuccin-mocha'}else if(t==='elanous'){t=matchMedia('(prefers-color-scheme: dark)').matches?'elanous-dark':'elanous-light'}document.documentElement.dataset.theme=t}catch(e){}`;
 
 const geist = Geist({ subsets: ['latin'], variable: '--font-geist' });
 

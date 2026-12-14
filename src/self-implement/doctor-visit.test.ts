@@ -647,3 +647,25 @@ describe('desktop doctor checks', () => {
     ]);
   });
 });
+
+// HETERO-M1-VERB-ON-HAND-TAB-5-2 — doctor-visit owns the dispatch of a pregate handoff.
+describe('doctor pregate handoff ownership', () => {
+  test('only a handoff naming a pregate graph goes to the fleet', () => {
+    expect(doctorVisitModule.doctorHandoffPregateGraph({ pregateGraph: ' /x/pregate.yaml ' })).toBe('/x/pregate.yaml');
+    expect(doctorVisitModule.doctorHandoffPregateGraph({ pregateGraph: ' ' })).toBeNull();
+    expect(doctorVisitModule.doctorHandoffPregateGraph({ waitCount: 3 })).toBeNull();
+  });
+
+  test('a fleet run without collected graph output is a needs-human dispatch, not a legacy fallback', async () => {
+    const fleet = {
+      spawn: async () => ({ ok: false as const, refused: 'no hand driver', selection: null }),
+      collect: async () => ({ refused: 'no hand driver' }),
+      stop: async () => ({ ok: false as const, refused: 'no hand driver' }),
+    };
+    const result = await doctorVisitModule.dispatchDoctorFleetGraph({ runId: 'run-x', stopKey: 'run-x:pregate:1', graph: '/x/pregate.yaml',
+      fleet: { fleet: fleet as never, runtime: 'synthetic-hand', sleep: async () => {},
+        host: { hostname: 'h', totalRamMb: 32768, freeRamMb: 32768, cpus: 8, load1: 0 } } });
+    expect(result.outcome).toBe('needs-human');
+    expect(result.graph).toBeUndefined();
+  });
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45626-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 POST-LAND-CORE-45626",
+      "reason": "The market template publish/install CLI validates with the real graph v2 and agent validators, keeps config dirs isolated, and never overwrites an installed template."
+    }
+  }
+}

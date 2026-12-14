@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-DAEMON-ENTERPRISE-DBPATH": {
+      "expect": "green",
+      "greenSince": "2026-12-13 ENT-DAEMON-ENTERPRISE-DBPATH",
+      "reason": "The daemon's default members API passes the member store's SQLite path as enterpriseDbPath: /v1/space/home reports org storage, bucket PUT returns 201 and GET 200; an injected test store keeps enterprise routes off."
+    }
+  }
+}

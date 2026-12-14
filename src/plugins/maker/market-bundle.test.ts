@@ -197,3 +197,23 @@ test('wizard bundles only after successful installation, without any publish dep
   expect(validateMarketplaceIndex(JSON.parse(readFileSync(join(output, 'marketplace.json'), 'utf8')))).toBeNull();
   expect(listInstalledPlugins(root).map(plugin => plugin.name)).toContain('test-plugin');
 });
+
+test.each(['bookforge', 'firecrawl'])('repository plugin %s can produce a signed market bundle', (slug) => {
+  const { root } = fixture();
+  const key = generateIndexKeyPair();
+  const config = join(root, 'config.json');
+  writeFileSync(config, JSON.stringify({ market: { signing: { keyId: key.keyId, privateKey: key.privateKeyPem } } }));
+  const output = join(root, slug);
+  const result = bundleInstalledWizardPlugin(join(process.cwd(), 'plugins', slug), output, config);
+  expect(result.signature).toBe('signed');
+  const bytes = readFileSync(join(output, 'marketplace.json'));
+  expect(JSON.parse(bytes.toString()).plugins[0].name).toBe(slug);
+  expect(verifyIndex({ marketplaceBytes: bytes, signatureText: readFileSync(join(output, 'index.sig'), 'utf8'), trustedKeys: [key] }).ok).toBe(true);
+});
+
+test('explicit invalid plugin id is rejected even with a valid name', () => {
+  const { root, plugin, output } = fixture();
+  writeFileSync(join(plugin, 'plugin.json'), JSON.stringify({ id: '../escape', name: 'valid-name', version: '0.1.0' }));
+  expect(() => bundleInstalledWizardPlugin(plugin, output, join(root, 'no-config.json'))).toThrow('invalid market plugin manifest id');
+  expect(existsSync(output)).toBe(false);
+});

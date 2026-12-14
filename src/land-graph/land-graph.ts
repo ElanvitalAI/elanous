@@ -39,9 +39,9 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
-import { appendSecurityFu, checkHitsFromWhy, DEFAULT_SECURITY_FU_POLICY, inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue, scorePostLandReview } from './post-land-security-fu.js';
+import { appendSecurityFu, checkHitsFromWhy, DEFAULT_SECURITY_FU_POLICY, inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue, scorePostLandReview, securityClassesOf } from './post-land-security-fu.js';
 import { reviewSubject } from '../kit/stage-ledger/review.js';
-import { skippedReview, type SecurityReviewState } from './security-review-policy.js';
+import { DEFAULT_SECURITY_RECEIPT_LINE, skippedReview, type SecurityReviewState } from './security-review-policy.js';
 import { isParkedRepairWhy, type ReviewAdmission } from './review-hold.js';
 import { loadNoSpinPolicy, type NoSpinPolicy } from './no-spin/policy.js';
 import { isDocOnly, noFocusedStage as noFocusedStageOf, preexistingOnly as preexistingOnlyOf } from './receipt-rules.js';
@@ -290,11 +290,11 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     case 'test-interference': {
       const drift = /attribution: drift\b/.test(extra);
       if (drift) return { to: 'OP', fix: `test-interference ratchet failed on the merge result, but NO named violation file is in this PR's diff (allowlist drift / interleaved main) — the steward tightens the allowlist: \`bun scripts/ratchets/test-interference-patterns.ts --update-allowlist\` on fresh main${extra ? ` (${extra})` : ''}; this PR re-runs pregate after that, the author has nothing to fix` };
-      return { to: 'author', fix: `test-interference ratchet failed on the merge result${extra ? ` (${extra})` : ''} — run \`bun scripts/ratchets/test-interference-patterns.ts\` on changed test files, fix the named pattern, merge origin/main, push, re-run pregate` };
+      return { to: 'author', fix: `test-interference ratchet failed on the merge result${extra ? ` (${extra})` : ''} — run \`bun scripts/ratchets/test-interference-patterns.ts\` on changed test files, fix the named pattern, push the fix and re-run pregate` };
     }
-    case 'ratchet-preflight': return { to: 'author', fix: `ratchet preflight failed on the merge result${extra ? ` (${extra})` : ''} — fix the named ratchet rows (move hardcoded host / seat / model / expiry / path / threshold literals to the policy or resource-facts kit; gh spawns to gh-cli), merge origin/main, push, re-run pregate` };
+    case 'ratchet-preflight': return { to: 'author', fix: `ratchet preflight failed on the merge result${extra ? ` (${extra})` : ''} — fix the named ratchet rows (move hardcoded host / seat / model / expiry / path / threshold literals to the policy or resource-facts kit; gh spawns to gh-cli), push the fix and re-run pregate` };
     case 'tsc': return { to: 'author', fix: `tsc preflight failed on the merge result${extra ? ` (${extra})` : ''} — \`git merge origin/main\`, fix type errors, push, re-run pregate` };
-    case 'merge-conflict': return { to: 'author', fix: 'merge conflict / base moved — `git fetch && git merge origin/main`, resolve, push, re-run pregate' };
+    case 'merge-conflict': return { to: 'author', fix: 'merge conflict / base moved — the land train can request a resolution patch' };
     case 'base-not-main': return { to: 'author', fix: `base is ${extra} (stacked PR) — land the base PR first or retarget to main` };
     case 'waits-on-base': return { to: 'author', fix: `waiting on base ${extra} — auto-retargets to main when base lands` };
     case 'review-disposition': return { to: 'author', fix: 'Terra same-head findings lack dispositions — answer each finding (fixed-in-this-head / out-of-scope-followup …) in the waiver' };
@@ -311,7 +311,7 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     case 'tsc-timeout': return { to: 'GUARDIAN', fix: `tsc did not finish (timeout / unmeasured${extra ? ` · ${extra}` : ''}) — the land graph re-ran it on another host and it still did not finish; free a host or raise LAND_TSC_TIMEOUT` };
     case 'ratchet-unmeasured': return { to: 'GUARDIAN', fix: `the ratchet preflight could not run on the lane host (unmeasured${extra ? ` · ${extra}` : ''}) — not a ratchet failure; the land graph retries on the lane, then waits ${ratchetUnmeasuredPolicy().backoffMin} min between tries. Free a gate host or fix the lane host (bundle copy / host allow list / ssh)` };
     case 'pregate-red': return { to: 'author', fix: `pregate RED at ${extra} — fix it, push, the graph re-pregates the new head` };
-    case 'needs-finisher': return { to: 'author', fix: `the land graph could not finish this PR itself (${extra}) — resolve it by hand (merge origin/main, fix, push); the graph re-pregates the new head` };
+    case 'needs-finisher': return { to: 'author', fix: `the land graph could not finish this PR itself (${extra}) — revise the PR change and push the fix so the graph can re-pregate the new head` };
     case 'tsc-preflight': return { to: 'author', fix: `standalone typecheck failed${extra ? ` (${extra})` : ''} — fix the type errors, push, re-run pregate (repair lane case · LAND-REPAIR cell)` };
     case 'content-vanished': return { to: 'author', fix: `the PR's own diff is empty after merging main${extra ? ` (${extra})` : ''} — close the PR (the repair lane does not close it)` };
   }
@@ -501,6 +501,11 @@ export function decide(f: Facts): Decision {
     return { action: 'wait', cls: 'review-required', why: rh.why, card: c('review-required', rh.why) };
   }
   if (rh?.admit && (rh.via !== 'not-required' || rh.nonBlockingFailure)) terraTxt += ` · ${rh.why}`;
+  // SECURITY-PRE-LAND-GATE-REMOVE: a FAIL the admission cleared as a post-land security FU (counted or unknown) is handed to the
+  // post-land window whatever the paths — the landed row carries the receipt line ⊕ a `security-4` check hit the window scores.
+  if (postLandSec && rh?.admit && rh.nonBlockingFailure && rh.why.includes('· post-land ·') && !terraTxt.includes(postLandSec.receiptLine)) {
+    terraTxt += ` · security-4 ${UNKNOWN_REVIEW_FAIL_HIT} · ${postLandSec.receiptLine} (${postLandSec.why})`;
+  }
   const reuse = f.receipt.reusedFrom ? ` · receipt reused via ${f.receipt.reusedVia ?? 'patch-id'} from ${f.receipt.reusedFrom.slice(0, 12)}` : '';
   const debt: Decision['debt'] = focusedTxt === ndTxt && nd ? { via: 'name-diff', mine: nd.headFail, onMain: null }
     : focusedTxt === fbTxt && fb ? { via: 'focused-baseline', mine: fb.mine, onMain: fb.onMain } : undefined;
@@ -564,12 +569,16 @@ export function classifyLandExit(rc: number, rawText: string): RefusalClass | nu
 
 export interface LedgerRow {
   at: string; pr: number; head: string; mode: Mode;
-  event: 'decision' | 'landing' | 'landed' | 'noticed' | 'refused' | 'card' | 'stall' | 'aging' | 'aging-draft-intent' | 'aging-draft-failed' | 'smart-merge'
+  event: 'decision' | 'landing' | 'landing-claim-released' | 'landed' | 'noticed' | 'refused' | 'card' | 'stall' | 'aging' | 'aging-draft-intent' | 'aging-draft-failed' | 'smart-merge'
     /** TEMP-HQ-SECURITY-ADVISORY: a landed head whose security review was skipped — `why` = `queued <id>` | `queue failed …`. */
     | 'post-land-review' | 'post-land-review-intent' | 'post-land-review-recovered'
     /** TEMP-HQ-SECURITY-ADVISORY: its readback closed — `why` = `security-fu score …` | `clear …` | `overdue …` (card · still read back). */
     | 'post-land-reviewed'
     | 'post-land-core-fu-failed'
+    /** SECURITY-PRE-LAND-GATE-REMOVE: the security FU cell of a landed head (score ≥ threshold) · `why` = the cell id or the failure. */
+    | 'post-land-security-fu-cell' | 'post-land-security-fu-cell-failed'
+    /** SECURITY-PRE-LAND-GATE-REMOVE: the FU's security-4 class is unknown — no cell with a guessed class · `why` = what is needed. */
+    | 'post-land-security-fu-cell-unclassified'
     /** LAND-SMART-RECEIPT-PATCHID: a receipt of `from_head` (review clear / fail · waiver · pregate GREEN) stands for `head` —
      *  same PR-own diff identity (kit/receipt-identity) · `receipt.unmeasured` = the identity could not be read (fail closed). */
     | 'receipt.carried' | 'receipt.unmeasured' | 'review-waiver-repair' | 'receipt.security-repair' | 'receipt.security-refetched'
@@ -594,6 +603,8 @@ export interface LedgerRow {
   /** `aging` rows (PR-ZOMBIE-AGING): which stage acted on this head (one row per PR · head · stage). */
   stage?: AgingStage;
   action?: Action; cls?: RefusalClass; why?: string; to?: string[]; body?: string; synthetic?: boolean;
+  /** The same-head landing ordinal released by a `landing-claim-released` row. */
+  reservation?: number;
   /** `landed` rows: the real merge time (`at` is the tick start · a tick with live lands runs tens of minutes). */
   doneAt?: string;
   /** NEXT-ACTION: who acts next on a non-land decision / refusal (the graph itself or a seat). */
@@ -620,17 +631,29 @@ export function readLedger(stateRoot: string): LedgerRow[] {
  * GREEN 6-car bundle went back whole (3 cars merged under it by the graph). One PR = one lane at a time, read from the two
  * ledgers the lanes already write (no new lock file): the graph's `landing` row (no `landed` · `refused` after it, same head) is
  * its claim · the train's `train.take` / `train.intake` rows (no `train.serve-done` · `train.serve-crash` after it) are its claim.
- * No clock: the graph's own in-flight rule (its resume pass closes a crashed `landing`) · the train side reads its ledger tail
+ * Train intake also reconciles open graph claims with the desk. The train side reads its ledger tail
  * (the same last-4000-rows window its history port uses), so a take a dead worker never served back ages out with the tail.
  */
-export function graphLandingClaims(rows: readonly LedgerRow[]): Map<number, string> {
-  const open = new Map<number, string>();
+export function graphLandingClaims(rows: readonly LedgerRow[], reconcile?: (row: LedgerRow, n: number) => boolean): Map<number, string> {
+  const open = new Map<number, { row: LedgerRow; n: number }>();
+  const counts = new Map<string, number>();
   for (const r of rows) {
+    if (r.event === 'landing') {
+      // The desk launch key counts all same-head landing rows, including historical rows from other modes.
+      const key = `${r.pr}:${r.head}`;
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      if (!r.synthetic && r.mode === 'live') open.set(r.pr, { row: r, n });
+      continue;
+    }
     if (r.synthetic || r.mode !== 'live') continue;
-    if (r.event === 'landing') open.set(r.pr, r.head);
-    else if ((r.event === 'landed' || r.event === 'refused') && open.get(r.pr) === r.head) open.delete(r.pr);
+    const claim = open.get(r.pr);
+    if (claim?.row.head !== r.head) continue;
+    if (r.event === 'landed' || r.event === 'refused' || (r.event === 'landing-claim-released' && r.reservation === claim.n)) open.delete(r.pr);
   }
-  return open;
+  const held = new Map<number, string>();
+  for (const [pr, { row, n }] of open) if (!reconcile?.(row, n)) held.set(pr, row.head);
+  return held;
 }
 /** The PRs a land train holds now (taken · not yet served back), from the train ledger rows — see graphLandingClaims. */
 export function trainBoardedClaims(rows: readonly Record<string, unknown>[]): Set<number> {
@@ -687,7 +710,7 @@ export function lockHolderAlive(raw: string, isAlive: (pid: number) => boolean =
   const pid = Number(raw.trim());
   return Number.isInteger(pid) && pid > 0 ? isAlive(pid) : null;
 }
-const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+export const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
 
 /** `file` = the lock's name under <stateRoot>/land-graph (the land tick's tick.lock · the PR triage run's pr-triage.lock). */
 export function acquireLock(stateRoot: string, nowMs = Date.now(), isAlive: (pid: number) => boolean = pidAlive, file = 'tick.lock'): (() => void) | null {
@@ -740,6 +763,9 @@ export interface LandDeps {
    *  door failed or absent (the unqueued review remains pending). */
   postLandReadback?(pr: number, head: string): TerraReview | null;
   postLandReview?(pr: number, head: string, scope: string): string | null;
+  /** SECURITY-PRE-LAND-GATE-REMOVE: a landed (MERGED) PR's files ⊕ writer — `prNow` reads the open-PR snapshot only, so a merged PR
+   *  is null there and its post-land check / FU / cell would wait forever · null = unreadable (retried next tick). */
+  landedPr?(pr: number): Promise<PrInfo | null>;
   /** TEMP-HQ-SECURITY-ADVISORY: readback knobs of the post-land review (security-review.yaml post_land_review). */
   postLandPolicy?: { scope: string; readbackMaxH: number | null; cc: string | null; receiptLine: string };
   /** SECURITY-REVIEW-POST-LAND-ALIGN: is the twice-daily security pass window open? (absent = security-review.yaml windows_kst) */
@@ -1066,12 +1092,20 @@ export function stickyRefusal(rows: readonly LedgerRow[], pr: number, head: stri
   return { ...(refusals.length ? { rejudged: refusals[refusals.length - 1] } : {}), ...(gateFix ? { gateFix } : {}) };
 }
 
+/** SECURITY-PRE-LAND-GATE-REMOVE: the check hit a land row carries when its review FAIL counted no security findings (unknown). */
+export const UNKNOWN_REVIEW_FAIL_HIT = 'unknown:review-fail';
+
+/** SECURITY-PRE-LAND-GATE-REMOVE: security-4 path class (security4-paths.yaml `cls`) → the goal contract's security4 field. */
+const SECURITY4_CONTRACT_CLASS: Readonly<Record<string, 'secret' | 'authz' | 'exec-approval' | 'data-loss'>> = {
+  auth: 'authz', secret: 'secret', 'remote-exec': 'exec-approval', destroy: 'data-loss',
+};
+
 /** Plan review requests and readbacks for the live heads that landed with a skip receipt. */
 export interface PostLandPlan {
   queue: Array<{ pr: number; head: string; why?: string }>;
   pending: number;
   verdicts: Array<{ pr: number; head: string } & (
-    { kind: 'security-fu'; score: number } | { kind: 'core-fu'; findings: string[] } | { kind: 'clear' | 'overdue'; detail: string }
+    { kind: 'security-fu'; score: number; classes: string[] } | { kind: 'core-fu'; findings: string[] } | { kind: 'clear' | 'overdue'; detail: string }
   )>;
 }
 function postLandCoreFindings(review: TerraReview | null): string[] {
@@ -1115,7 +1149,7 @@ export function planPostLandReviews(rows: readonly LedgerRow[], o: {
       const findings = postLandCoreFindings(t);
       plan.verdicts.push(findings.length ? { pr: q.pr, head: q.head, kind: 'core-fu', findings }
         : score > 0 && score >= scoring.threshold
-        ? { pr: q.pr, head: q.head, kind: 'security-fu', score }
+        ? { pr: q.pr, head: q.head, kind: 'security-fu', score, classes: securityClassesOf(t.securityFindings) }
         : { pr: q.pr, head: q.head, kind: 'clear', detail: `verdict ${t.verdict.toLowerCase()} · score ${score}` });
       continue;
     }
@@ -1197,8 +1231,13 @@ function writeFiredStamp(stateRoot: string, payload: Record<string, unknown>): s
 
 export async function tickLand(d: LandDeps): Promise<TickResult> {
   const now = d.now(); const at = now.toISOString();
-  // TEMP-HQ-SECURITY-ADVISORY: one read of the switch per tick · a throwing reader = blocking (the standing rule).
-  const secRev: SecurityReviewState | null = d.securityReview ? (() => { try { return d.securityReview!(now); } catch { return null; } })() : null;
+  // TEMP-HQ-SECURITY-ADVISORY: one read of the switch per tick. SECURITY-PRE-LAND-GATE-REMOVE (대표 12-07 · 12-13): a throwing reader is
+  // the standing post-land rule (it was «blocking» — a reader fault put every security-4 PR back before a pre-land review).
+  const secRev: SecurityReviewState | null = d.securityReview ? (() => {
+    try { return d.securityReview!(now); } catch (e) {
+      return { advisory: true, why: `security-review post-land (standing · reader failed: ${String(e).slice(0, 80)})`, receiptLine: DEFAULT_SECURITY_RECEIPT_LINE };
+    }
+  })() : null;
   const wallClock = d.clock ?? Date.now;
   const startedAt = wallClock(); // LAND-TICK-CEILING phase clock (wall time, or injectable test clock)
   const release = d.dry ? () => {} : acquireLock(d.stateRoot);
@@ -1323,7 +1362,11 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         if (p?.state === 'MERGED' && (!reviewIntent || p.head === r.head)) {
           const doneAt = p.mergedAt && Number.isFinite(Date.parse(p.mergedAt)) ? p.mergedAt : d.now().toISOString();
           const event = reviewIntent && landed ? 'post-land-review-recovered' : 'landed';
-          row({ pr: r.pr, head: r.head, event, why: reviewIntent ? r.why : 'resumed: merged before crash', doneAt });
+          // A retired submit leaves a landing reservation and the train merges it. The resume row must keep the
+          // land decision's why (security receipt line included), not the later «submit retired» wait, or the
+          // post-land security queue never opens.
+          const reserved = [...rowsOf(r.pr)].reverse().find((x) => x.pr === r.pr && x.head === r.head && x.event === 'decision' && x.action === 'land');
+          row({ pr: r.pr, head: r.head, event, why: reviewIntent ? r.why : (reserved?.why ?? 'resumed: merged before crash'), doneAt });
           if (event === 'landed') out.landed.push(r.pr);
         }
       }
@@ -1339,6 +1382,9 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         const scoring = loadSecurityFuPolicy();
         const readback = d.postLandReadback ?? d.terra;
         const plan = planPostLandReviews(rows, { scoring, receiptLine: pl.receiptLine, ...(readback ? { terra: readback } : {}), nowMs: now.getTime(), readbackMaxH: pl.readbackMaxH });
+        // SECURITY-PRE-LAND-GATE-REMOVE: post-land work is about MERGED PRs — the open snapshot first, then the landed-PR door.
+        const landedNow = async (n: number): Promise<PrInfo | null> =>
+          (await d.prNow(n).catch(() => null)) ?? (d.landedPr ? await d.landedPr(n).catch(() => null) : null);
         // Close only after the checklist write. A retry reuses the PR's stable cell ID.
         const openCoreCell = (pr: number, head: string, author: string | null, findings: string[]): void => {
           const id = `POST-LAND-CORE-${pr}`;
@@ -1367,19 +1413,67 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
             row({ pr, head, event: 'post-land-core-fu-failed', why: String(error) });
           }
         };
+        // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-07 22:0x «임계 이상 = 보안 FU (revert 아님)» · 12-13 08:0x): a security FU row is also ONE
+        // board cell (SECURITY-FU-<pr> · owner fu_owner · cc OP) — the FU ledger alone had no owner who pulls work (12-12: rows, no cell).
+        // Stable id per PR (a retry or a second head never adds a second cell) · never a revert.
+        const openSecurityCell = (pr: number, head: string, score: number, author: string | null, source: 'check' | 'review', classes: readonly string[]): void => {
+          const id = `SECURITY-FU-${pr}`;
+          // The contract class is the score's own basis (the FU row's classes) — the highest-weighted one. An unknown class is never
+          // written as a guessed one (the goal contract has no unknown class): the FU row stays open with its owner and the cell waits
+          // for a classification (one `…-unclassified` row · re-tried only when a class becomes readable).
+          const cls = [...classes].filter(c => c in SECURITY4_CONTRACT_CLASS).sort((a, b) => (scoring.weights[b as keyof typeof scoring.weights] ?? 0) - (scoring.weights[a as keyof typeof scoring.weights] ?? 0))[0];
+          if (!cls) {
+            row({ pr, head, event: 'post-land-security-fu-cell-unclassified', why: `${id} · security-4 class unknown (score ${score} · ${source}) — classification needed before the cell · FU owner ${scoring.fuOwner} · cc OP` });
+            return;
+          }
+          const security4 = SECURITY4_CONTRACT_CLASS[cls]!;
+          try {
+            if (!d.dry) {
+              const board = d.repairCell?.board();
+              if (!board || !d.repairCell) throw new Error('current board unavailable');
+              if (!board.ids.has(id)) {
+                const proof = { kind: 'sim', ref: `land/GOAL-${id}-PROOF`, status: 'new' } as const;
+                d.repairCell.add(board.version, {
+                  id, owner: scoring.fuOwner, source: `PR #${pr}`, dispatchKind: 'code',
+                  title: `Post-land security follow-up for PR #${pr} (score ${score})`,
+                  body: `Landed #${pr} @${head} · post-land security ${source} score ${score} ≥ ${scoring.threshold} · class ${cls ?? 'unknown'} · author ${author ?? '?'} · cc OP\n`
+                    + `Review: ${reviewSubject(pr, head)} · fix forward on a new PR (no revert).`,
+                  contract: {
+                    contract: 'goal-contract@1',
+                    sim: { device: 'land', status: 'exists' },
+                    core: [{ id: 'C1', claim: `The security-4 risk scored on #${pr} is reviewed and fixed forward (or closed with a reason)`, security4, proof }],
+                    edges: [{ id: 'E1', case: 'Behaviour outside the scored security-4 paths keeps its current results', expect: 'fixed', proof }],
+                    universe: [{ id: 'U1', universe: 'test', event: `Replay the scored path of #${pr} with synthetic inputs`, proof }],
+                  },
+                });
+              }
+            }
+            row({ pr, head, event: 'post-land-security-fu-cell', why: id });
+          } catch (error) {
+            row({ pr, head, event: 'post-land-security-fu-cell-failed', why: String(error).slice(0, 200) });
+          }
+        };
         // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x «하루 두 번 돌릴 때 외에는 체크만»): outside the policy windows a land is
         // only checked (its row stays pending · 0 security review requests); inside a window each checked land is scored once —
         // score ≥ threshold → ONE security FU (owner fu_owner) ⊕ ONE security-only review request, highest first · below → closed.
         const inWindow = d.postLandWindow ? d.postLandWindow(now) : inSecurityWindow(now, scoring.windowsKst, scoring.windowMin);
-        const checked: Array<{ pr: number; head: string; score: number; author: string | null }> = [];
+        const checked: Array<{ pr: number; head: string; score: number; author: string | null; hits: string[] }> = [];
         if (inWindow) for (const q of plan.queue) {
-          const p = await d.prNow(q.pr).catch(() => null);
+          const p = await landedNow(q.pr);
           if (!p) continue; // facts unreadable → still pending (next tick of the window)
           const hits = [...new Set([...checkHitsFromWhy(q.why), ...security4Hits(p.files ?? [])])];
-          checked.push({ pr: q.pr, head: q.head, score: scorePostLandReview({ securityFindings: hits }, scoring.weights), author: p.author || null });
+          checked.push({ pr: q.pr, head: q.head, score: scorePostLandReview({ securityFindings: hits }, scoring.weights), author: p.author || null, hits });
         }
         checked.sort((a, b) => b.score - a.score || a.pr - b.pr);
         for (const q of checked) {
+          // SECURITY-PRE-LAND-GATE-REMOVE: a FAIL whose security count was unknown landed on the post-land rule — below the threshold it
+          // is not closed blind: it gets the one security-only review, whose scored readback then opens the FU (or closes clear).
+          if (!(q.score > 0 && q.score >= scoring.threshold) && q.hits.includes(UNKNOWN_REVIEW_FAIL_HIT)) {
+            let id: string | null = null; let err = '';
+            if (d.postLandReview && !d.dry) { try { id = d.postLandReview(q.pr, q.head, pl.scope); } catch (e) { err = e instanceof Error ? e.message : String(e); } }
+            row({ pr: q.pr, head: q.head, event: 'post-land-review', why: id ? `queued ${id} · scope ${pl.scope} · unknown security count (check score ${q.score})` : d.postLandReview ? `queue failed${err ? ` (${err.slice(0, 120)})` : ''} — retried next tick` : 'queue failed (no review door) · scope ' + pl.scope });
+            continue;
+          }
           if (!(q.score > 0 && q.score >= scoring.threshold)) {
             let review: TerraReview | null = null;
             try { review = readback?.(q.pr, q.head) ?? null; } catch { continue; }
@@ -1393,7 +1487,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           }
           if (!d.dry) appendSecurityFu(d.stateRoot, {
             at, pr: q.pr, head: q.head, score: q.score, findingsRef: reviewSubject(q.pr, q.head),
-            owner: scoring.fuOwner, cc: 'OP', state: 'open', source: 'check', ...(q.author ? { author: q.author } : {}),
+            owner: scoring.fuOwner, cc: 'OP', state: 'open', source: 'check', classes: securityClassesOf(q.hits), ...(q.author ? { author: q.author } : {}),
           }, scoring.ledger);
           let id: string | null = null; let err = '';
           if (d.postLandReview && !d.dry) { try { id = d.postLandReview(q.pr, q.head, pl.scope); } catch (e) { err = e instanceof Error ? e.message : String(e); } }
@@ -1401,17 +1495,17 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         }
         for (const v of plan.verdicts) {
           if (v.kind === 'core-fu') {
-            const pr = await d.prNow(v.pr).catch(() => null);
+            const pr = await landedNow(v.pr);
             openCoreCell(v.pr, v.head, pr?.author ?? null, v.findings);
             continue;
           }
           if (v.kind === 'security-fu') {
             if (!d.dry) {
-              const p = await d.prNow(v.pr).catch(() => null);
+              const p = await landedNow(v.pr);
               if (!p?.author) continue; // Keep the readback pending until its owner can be resolved.
               appendSecurityFu(d.stateRoot, {
                 at, pr: v.pr, head: v.head, score: v.score, findingsRef: reviewSubject(v.pr, v.head),
-                owner: scoring.fuOwner, cc: 'OP', state: 'open', source: 'review', author: p.author,
+                owner: scoring.fuOwner, cc: 'OP', state: 'open', source: 'review', classes: v.classes, author: p.author,
               }, scoring.ledger);
             }
             row({ pr: v.pr, head: v.head, event: 'post-land-reviewed', why: `security-fu score ${v.score}` });
@@ -1424,6 +1518,20 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
             row({ pr: v.pr, head: v.head, event: 'card', to, body });
           }
           row({ pr: v.pr, head: v.head, event: 'post-land-reviewed', why: `${v.kind} · ${v.detail}` });
+        }
+        // SECURITY-PRE-LAND-GATE-REMOVE: the FU cell is reconciled from the FU ledger itself, independent of the review / window rows —
+        // every open FU row without a `post-land-security-fu-cell` row gets its cell (a failed board write is retried next tick).
+        if (!d.dry) {
+          const celled = new Set(rows.filter(r => r.event === 'post-land-security-fu-cell').map(r => r.pr));
+          const unclassified = new Set(rows.filter(r => r.event === 'post-land-security-fu-cell-unclassified').map(r => r.pr));
+          for (const fuRow of readSecurityFuQueue(d.stateRoot, scoring.ledger)) {
+            if (celled.has(fuRow.pr) || !(fuRow.score > 0 && fuRow.score >= scoring.threshold)) continue;
+            celled.add(fuRow.pr);
+            const p = await landedNow(fuRow.pr);
+            const classes = fuRow.classes?.length ? fuRow.classes : securityClassesOf(security4Hits(p?.files ?? []));
+            if (unclassified.has(fuRow.pr) && !classes.some(c => c in SECURITY4_CONTRACT_CLASS)) continue; // still unknown — no spin
+            openSecurityCell(fuRow.pr, fuRow.head, fuRow.score, fuRow.author ?? p?.author ?? null, fuRow.source ?? 'check', classes);
+          }
         }
       }
     }
@@ -1912,7 +2020,7 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         const why = `${off} · ${route.why}`.slice(0, 600);
         const next: NextAction = route.kind === 'close-proposal' ? { owner, action: CLOSE_PROPOSAL_ACTION }
           : { owner: 'author', action: offRow.state === 'needs-rebuild' ? 'rebuild on a new branch from main or close (the repair lane gave up on this head · REPAIR-LANE-STOP-AFTER-N)'
-            : offRow.state === 'unrepairable' ? 'merge main by hand (the repair lane failed 3× on this head)' : 'rework the semantic conflict (repair lane case · LAND-REPAIR cell)' };
+            : offRow.state === 'unrepairable' ? 'revise the PR change (the repair lane could not resolve this head)' : 'rework the semantic conflict (repair lane case · LAND-REPAIR cell)' };
         out.decisions.push({ pr: pr.number, head: pr.head, action: 'skip', cls: 'merge-conflict', why, next });
         const prevOff = lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision');
         if (!prevOff || prevOff.action !== 'skip' || prevOff.cls !== 'merge-conflict' || prevOff.next?.action !== next.action) {

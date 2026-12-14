@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRIGGER-FOLDER-CHANGED": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The live registry dispatches once for a burst of matching writes, ignores unrelated files, and rearms for a later deletion."
+    }
+  }
+}

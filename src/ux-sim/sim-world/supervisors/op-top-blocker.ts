@@ -43,7 +43,7 @@ function sources(now: Date, w: World, blocks: boolean): FedSources {
     land: { lastAt: ago(5), landedToday: 3, pending: 1, mode: 'live' }, judge: { queue: w.judge, medianWaitMin: w.judge ? 390 : 0 },
     loops: { windowMin: 60, ok: 10, goalNotMet: 0, failed: 0, stale: 0, running: 0, failing: [] },
     release: { version: '0.3.40', green: 44, yellow: 98, total: 229 }, kpi: { landedPerHour: 0, opInboundPerHour: 60, idleWithWork: hands },
-    ...(blocks ? { openBlocks: { total: w.blocks, byOn: { TC: w.blocks - 20, OP: 15, JUD: 5 }, pastAnswerMin: w.blocks - 30, answerMin: 45 } } : { openBlocks: null }),
+    ...(blocks ? { openBlocks: { total: w.blocks, answeredAwaitingClose: 0, byOn: { TC: w.blocks - 20, OP: 15, JUD: 5 }, pastAnswerMin: w.blocks - 30, answerMin: 45 } } : { openBlocks: null }),
     unmeasured: [],
   };
 }

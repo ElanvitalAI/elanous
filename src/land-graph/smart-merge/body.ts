@@ -9,7 +9,9 @@
 //          known patterns by code → intent context from the supervisors who know the work (req/v1 · bounded) → LLM hunk resolver
 //          with both sides' intent (brain fallback) → the owning supervisor's «main · pr · combine» when the LLM still drops main
 //          lines → one follow-up edit on a red tsc/test → one LLM retry with the error → autopsy@1 → lesson → 대표 card (last).
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, appendFileSync, statSync, mkdtempSync, renameSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { resolutionPatch, type ResolutionPatch } from '../../kit/smart-merge/api.js';
 import { join, resolve } from 'node:path';
 import { defaultProductionInProcessHandlers, type InProcessHandler, type InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
@@ -63,6 +65,8 @@ export interface SmartMergeEnv {
   landDir: string;
   known: KnownPatterns;
   generators: Generator[];
+  /** Explicit opt-in for callers that need a refreshed PR branch. */
+  pushToPr?: boolean;
 }
 
 export interface SmartMergeRunResult {
@@ -85,6 +89,8 @@ export interface SmartMergeRunResult {
   owner?: { from: string; verdict: string } | 'silent';
   fixup?: boolean;
 }
+
+type BoardReceipt = SmartMergeReceipt & Partial<ResolutionPatch>;
 
 const ledgerPath = (env: SmartMergeEnv) => join(env.landDir, 'smart-merge.jsonl');
 const receiptDir = (env: SmartMergeEnv) => join(env.landDir, 'smart-merge');
@@ -120,13 +126,13 @@ export function readLedger(env: SmartMergeEnv): LedgerRow[] {
 }
 
 /** The receipt the train reads for one PR·head (null = none). */
-export function readSmartMergeReceipt(landDir: string, pr: number, head: string): SmartMergeReceipt | null {
-  try { return JSON.parse(readFileSync(join(landDir, 'smart-merge', receiptName(pr, head)), 'utf8')) as SmartMergeReceipt; } catch { return null; }
+export function readSmartMergeReceipt(landDir: string, pr: number, head: string): BoardReceipt | null {
+  try { return JSON.parse(readFileSync(join(landDir, 'smart-merge', receiptName(pr, head)), 'utf8')) as BoardReceipt; } catch { return null; }
 }
 
 export function readGreenSmartMergeParent(landDir: string, pr: number, head: string): string | null {
   const sm = readSmartMergeReceipt(landDir, pr, head);
-  return sm?.pr === pr && sm.headAfter === head && sm.verify?.checks === 'green' && /^[a-f0-9]{40}$/.test(sm.headBefore)
+  return sm?.pr === pr && sm.headBefore !== head && sm.headAfter === head && sm.verify?.checks === 'green' && /^[a-f0-9]{40}$/.test(sm.headBefore)
     ? sm.headBefore : null;
 }
 
@@ -214,7 +220,8 @@ function addedMarkerFiles(git: GitRun, a: string, b: string): string[] {
 }
 
 /** The handlers bound to one run (exported for the runner registry and sims). */
-export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMergeBoundaries, policy: SmartMergeGraphPolicy, st: RunState): Record<string, InProcessHandler> {
+export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMergeBoundaries, policy: SmartMergeGraphPolicy, st: RunState, graphPath = SMART_MERGE_GRAPH): Record<string, InProcessHandler> {
+  const pushToPr = env.pushToPr ?? (parseYaml(readFileSync(graphPath, 'utf8'))?.push_to_pr === true);
   const git = () => st.git!;
   const fail = (cls: string, detail: string): InProcessHandlerResult => {
     const full = st.verifyError ? `${detail}\nverify (before): ${st.verifyError.slice(0, 1500)}` : detail;
@@ -538,9 +545,9 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       const t = st.target!;
       const now = git()(['ls-remote', env.remote, `refs/heads/${env.mainBranch}`]).stdout.split('\t')[0]?.trim() ?? '';
       // main moved while we verified: when the newer main still merges cleanly onto our result and touches none of the files
-      // this PR changes, the verified merge is pushed as it is (the train re-checks on its own main) — at 20 lands/h a run
-      // never catches a still main (live #42405 12-04: «main moved 3 times») · otherwise merge again
-      const fresh = now && now !== st.main ? (() => {
+      // this PR changes, an opt-in branch refresh can still push the verified merge. A board receipt is pinned
+      // to the exact main it was verified on and retries from the original PR head.
+      const fresh = pushToPr && now && now !== st.main ? (() => {
         if (git()(['fetch', '-q', env.remote, now], { timeoutMs: 300_000 }).status !== 0) return false;
         if (git()(['merge-tree', '--write-tree', 'HEAD', now]).status !== 0) return false;
         const moved = new Set(git()(['diff', '--name-only', st.main!, now]).stdout.split('\n').filter(Boolean));
@@ -551,26 +558,45 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
       if (now && now !== st.main && !fresh) {
         if (st.mainMoves >= policy.merge.maxMainMoves) return fail('main-moving', `main moved ${st.mainMoves + 1} times during the merge (last ${now.slice(0, 12)})`);
         st.mainMoves += 1; st.verifyError = undefined;
+        if (!pushToPr) {
+          if (git()(['reset', '-q', '--hard', t.head]).status !== 0) return fail('reset-failed', 'could not restart from the original PR head');
+          st.ownBase = undefined;
+          st.resolutions = [];
+        }
         debug.log('smart-merge-graph', 'main-moved', { pr, from: st.main, to: now });
         return ok({ main: now }, 'main-moved');
       }
       const head = rev('HEAD');
-      if (head !== t.head) {
+      const reviewRequired = st.resolutions.some(({ type, ok }) =>
+        ok !== false && (type === 'llm' || type === 'fixup' || type === 'known:rerere' || type.startsWith('owner:')));
+      const patch = pushToPr ? null : resolutionPatch(git(), st.main!, t.head, head, reviewRequired);
+      if (!pushToPr && !patch) return fail('receipt-failed', 'could not measure the verified resolution patch');
+      if (pushToPr && head !== t.head) {
         // plain push (no force): a branch that moved under us refuses — the author's new head wins, the train retries it
         const p = git()(['push', '-q', env.remote, `HEAD:refs/heads/${t.branch}`], { timeoutMs: 300_000 });
         if (p.status !== 0) return fail('push-rejected', `${p.stderr}`.trim().slice(0, 300));
       }
-      const receipt: SmartMergeReceipt = {
-        schema: 'smart-merge-receipt/1', pr, branch: t.branch, headBefore: t.head, headAfter: head, main: st.main!,
+      const receipt: BoardReceipt = {
+        ...patch,
+        schema: 'smart-merge-receipt/1', pr, branch: t.branch, headBefore: t.head, headAfter: pushToPr ? head : t.head, main: st.main!,
         status: head === t.head ? 'up-to-date' : 'merged', state: st.state!, resolutions: st.resolutions.filter((r) => r.ok !== false).map(({ path, type, brain }) => ({ path, type, ...(brain ? { brain } : {}) })),
         verify: { markers: policy.verify.conflictMarkers ? 'ok' : 'skipped', revertGuard: 'ok', staleBase: policy.verify.staleBase ? 'ok' : 'skipped', moved: st.moved, checks: st.checks, detail: st.checksDetail.slice(0, 300) },
         at: new Date(b.now()).toISOString(),
       };
       mkdirSync(receiptDir(env), { recursive: true });
-      st.receiptPath = join(receiptDir(env), receiptName(pr, head));
-      writeFileSync(st.receiptPath, `${JSON.stringify(receipt, null, 1)}\n`);
+      st.receiptPath = join(receiptDir(env), receiptName(pr, receipt.headAfter));
+      const staging = mkdtempSync(join(receiptDir(env), '.receipt-'));
+      try {
+        const file = join(staging, 'receipt.json');
+        writeFileSync(file, `${JSON.stringify(receipt, null, 1)}\n`);
+        renameSync(file, st.receiptPath);
+      } finally { rmSync(staging, { recursive: true, force: true }); }
+      if (patch) {
+        debug.log('smart-merge-graph', 'resolution-receipt', { pr, main: receipt.main, ownDiffId: patch.ownDiffId, patchSha256: patch.patchSha256, reviewRequired });
+        if (reviewRequired) return fail('resolution-review-required', `Resolution ${patch.patchSha256} needs a delta review before boarding`);
+      }
       st.receipt = receipt; st.outcome = receipt.status === 'merged' ? 'merged' : 'up-to-date';
-      return ok({ head, receipt: st.receiptPath });
+      return ok({ head: receipt.headAfter, receipt: st.receiptPath, ...(patch ? { ownDiffId: patch.ownDiffId, patchSha256: patch.patchSha256 } : {}) });
     },
 
     'smart-merge-failure': async () => {
@@ -623,7 +649,7 @@ export interface RunSmartMergeOptions {
 export async function runSmartMergeGraph(pr: number, env: SmartMergeEnv, b: SmartMergeBoundaries, policy: SmartMergeGraphPolicy, opts: RunSmartMergeOptions = {}): Promise<SmartMergeRunResult> {
   const st: RunState = { conflicted: [], headMarkers: [], shared: [], resolutions: [], llmTries: 0, mainMoves: 0, moved: 0, checks: 'skipped', checksDetail: '', outcome: 'unstarted',
     intent: '', intentFrom: [], unresolved: [], ownerAsked: false, fixupTried: false };
-  const handlers = smartMergeHandlers(pr, env, b, policy, st);
+  const handlers = smartMergeHandlers(pr, env, b, policy, st, opts.graphPath);
   const run = opts.runGraph ?? (await import('../../graph-runner/runner.js')).runGraph;
   let state: { status: string; path: string[]; runId?: string } = { status: 'unstarted', path: [] };
   try {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-IDENTITY-ONE-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Judge and train agree for both whitespace modes and for a main merge that changes nearby context."
+    }
+  }
+}

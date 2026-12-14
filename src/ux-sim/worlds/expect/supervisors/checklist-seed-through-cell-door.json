@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHECKLIST-SEED-THROUGH-CELL-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "A roadmap row with no done criterion is refused by the real checklist seed CLI with no cell or history write."
+    }
+  }
+}

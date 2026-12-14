@@ -1,0 +1,125 @@
+# DR-FAILOVER-ARG (P0 · GUARDIAN · 대표 12-13 22:5x) — 무인 비상 이전(B_CLOUD)의 감독 힐링 레시피 · 결정적 트리아지 표.
+# «만약 본부가 실제로 멈춘다면 어떻게든 클라우드 본부가 살아남아야 한다 · 그래프 러너가 ARG 로 감독에 의해 트리아지·힐링도 가능하게» — 대표 12-13
+# Reader: src/hq/dr-failover.ts (loadDrFailoverHealPolicy · one reader). Graph: graphs/hq/dr-failover.yaml. Design: 내부 문서 `HQ-MOVE` §11.
+# 감독(GUARDIAN · 두뇌 codex → openrouter)이 노드 실패마다 원인을 일곱 갈래로 나누고, 아래 «허용 레시피»에서만 고른다.
+# 두뇌가 없거나 감독이 죽으면 signatures 표(결정적 폴백)로 같은 일을 한다 — 두뇌 없는 생존 경로(12-13 «리뷰 0» 사고).
+# 호스트 이름 · 경로 리터럴 없음: 대상·대체 대상은 세계 원장(federation hq.standby.cloud · cloud_alternates), 경로는 host-paths 토큰.
+# ⛔ 그림자 모드 없음 · Claude 두뇌 금지(brain.forbidden) · 비가역 노드(frozen)는 감독이 대체·우회하지 못한다.
+version: 1
+
+policy:
+  # 같은 실패 서명(노드 · 원인 · 서명 id)이 이만큼 되풀이되면 레시피 대신 대표 카드(비상 봇)로 간다.
+  same_failure_human_after: 3
+  # 한 런의 힐링 상한 — 넘으면 사람 카드(폭주 방지 · 감독 내장 원칙).
+  max_heals_per_run: 40
+  # retry 레시피의 대기(초) — 시뮬은 0 으로 덮어쓴다.
+  retry_backoff_sec: [5, 30, 120]
+
+brain:
+  # 감독 두뇌 사슬. 앞에서 막히면 다음 · 다 막히면 결정적 표(deterministic). 순서는 정책, 코드는 순서를 모른다.
+  chain: [codex, openrouter]
+  # 이 이름이 들어간 공급자는 사슬에 넣을 수 없다(로더가 거절 · 대표 12-13 «Claude 구독 사용 중지(OP 세션 외)»).
+  forbidden: [claude, anthropic]
+  # 두뇌 한 번의 상한(초). 넘으면 그 두뇌는 «없음»으로 친다.
+  timeout_sec: 60
+
+# 되돌림(복귀 그래프 연결) — 임대가 이미 넘어간 뒤 런이 보류(held)·소진(failed)으로 끝나면 이 정식 문으로 옛 본부에 돌려준다.
+# 문 = 복귀 그래프 hq-move-handback(graphs/hq/move-handback.yaml · 12-13 밤 live 검증) — 명령은 호스트 CFG 명령표(door:handback).
+rollback:
+  door: handback
+  when: [held, failed]
+
+# 감독이 손대지 못하는 노드 — 대체(substitute)·우회(bypass) 금지, retry 와 사람 카드만.
+frozen: [r0-rail-freeze, f0-decision, f7-lease]
+
+# 레일 동결 해제 문(끝 노드 rail-release) — r0 가 멈춘 트리거만 되살린다.
+rail:
+  release_door: rail-release
+
+# 되감기(rewind) 가 돌아갈 수 있는 체크포인트 — 그 뒤의 노드를 다시 돈다.
+checkpoints: [f2-restore, f7-lease, f8-units]
+
+# 생존(V)의 정의 — 마지막 확인이 전부 참이어야 survived. 하나라도 빠지면 V 가 실패하고 감독이 다시 본다.
+survival:
+  - lease-cloud          # 임대 = 클라우드 대상 하나(울타리 세대 ↑)
+  - nexus                # 넥서스 health 200
+  - mail                 # 우편 왕복 1
+  - telegram-single      # 텔레그램 폴러 ≤ 1 (도달 불가면 outbox 무장 = degraded 로 표시)
+  - flow                 # 일의 흐름: 리뷰 1 · pregate 1 · 착지 1
+  - backup-tail          # 백업 tail 신선(≤ 30분)
+  - hands                # 원격 손 연결 ≥ 1
+  - train-single         # 열차 = 임대 보유자 한 곳
+  - supervisor           # 감독 생존(하트비트)
+  - build-pinned         # 대상·옛 본부 설치본 = 시작 시점 sha(드릴 중 레일 0)
+
+# 결정적 트리아지 표 — 위에서부터 첫 일치. node 는 생략하면 모든 노드. match 는 실패 측정 문장의 정규식(대소문자 무시).
+# class = env · credential · path · service · brain · network · data (일곱 갈래 · 대표 브리프).
+signatures:
+  # ── 12-13 실전 사고 ──
+  - { id: fake-llm-universe, class: env, recipe: universe-repoint, match: 'instance=test|test-fake-llm|no-verdict-line' }
+  - { id: node-version, class: env, recipe: runtime-pin, match: 'node v1[0-9]\.|app-server .*code=1' }
+  - { id: foreign-home-literal, class: path, recipe: path-resolve, match: 'foreign home|literal path|graph file missing' }
+  - { id: home-items-missing, class: data, recipe: home-items-copy, match: 'missing in state root|home item' }
+  - { id: build-drift, class: env, recipe: build-pin, match: 'build drift|installed sha .* pinned' }
+  - { id: unit-generator, class: service, recipe: unit-regen, match: 'unit .*--port|TOOL_CWD|unit file .*(missing|differs)' }
+  - { id: telegram-config-redacted, class: credential, recipe: telegram-config-restore, match: 'telegram\.enabled=false|redacted' }
+  - { id: train-split, class: data, recipe: train-follow-lease, match: 'train .*(while|not on) .*lease|ledger divergence|two trains' }
+  - { id: retired-unit-lookup, class: service, recipe: retired-unit-mask, match: 'legacy unit .*not-found|retired' }
+  - { id: review-zero, class: brain, recipe: brain-failover, match: '0 verdicts|codex auth missing|reviewer brain' }
+  # ── 무인 비상 특유 ──
+  - { id: incr-damaged, class: data, recipe: chain-skip-damaged-incr, match: 'incr .*(checksum|corrupt|damaged)' }
+  - { id: gcs-auth, class: credential, recipe: gcs-sa-reauth, match: 'gcs .*(401|invalid_grant|expired)' }
+  - { id: lease-held-ttl, class: network, recipe: wait-lease-ttl, match: 'held by .*\(generation' }
+  - { id: arbiter-down, class: network, recipe: retry, match: 'arbiter (unreachable|timeout)' }
+  - { id: host-unreachable, class: network, recipe: retry, match: 'connect to host .*(timed out|refused)|Operation timed out|No route to host' }
+  - { id: split-brain, class: data, recipe: stand-down, match: 'generation changed|old hq renewed' }
+  - { id: vm-quota, class: env, recipe: start-alt-target, match: 'QUOTA_EXCEEDED|ZONE_RESOURCE_POOL_EXHAUSTED|boot failed' }
+  - { id: spot-zero, class: env, recipe: start-fixed-worker, match: 'spot capacity 0|no spot' }
+  - { id: telegram-unreachable, class: network, recipe: notify-fallback, match: 'api\.telegram\.org|ETIMEDOUT .*telegram' }
+  - { id: supervisor-dead, class: service, recipe: supervisor-restart, match: 'supervisor heartbeat' }
+  - { id: state-corrupt, class: data, recipe: rewind-restore, match: 'malformed|quick_check failed' }
+  - { id: chain-orphan-lock, class: data, recipe: chain-lock-reclaim, match: 'another chain run holds|chain lock .*no live owner' }
+  - { id: chain-timeout, class: service, recipe: chain-run-long, match: 'chain (tail|incr) timed out' }
+  - { id: chain-triggers-both, class: service, recipe: backup-trigger-one-side, match: 'backup chain triggers (both sides|none) live' }
+  - { id: chain-rpo, class: data, recipe: backup-tail-now, match: 'chain rpo violation' }
+  - { id: desk-intake-left, class: service, recipe: desk-follow-lease, match: 'gate desk intake left on' }
+  - { id: cred-missing, class: credential, recipe: cred-restore-again, match: 'credentials missing|cred restore' }
+  - { id: tail-stale, class: data, recipe: backup-tail-now, match: 'tail age' }
+  # 마지막 줄 = 모르는 실패. 두뇌가 있으면 두뇌가 고르고, 없으면 retry → 3회째 사람 카드.
+  - { id: unknown, class: env, recipe: retry, match: '.' }
+
+# 허용 레시피 — 감독이 고를 수 있는 것은 이 목록뿐. action 여섯(+ escalate):
+#   retry            같은 노드 다시(백오프)
+#   substitute       대체 노드를 런 안에 삽입해 실행(port) → then: retry(실패 노드 다시) | continue(실패 노드를 대체로 갈음하고 다음 노드)
+#   bypass           실패 노드를 건너뛰는 우회 간선(to) — frozen 노드는 금지 · degraded 표시
+#   ledger-fix       원장 값 수정(정식 문 door) → retry
+#   service-restart  서비스 재기동(정식 문 door) → retry
+#   rewind           체크포인트로 되감기(to)
+#   stand-down       이전 중단(옛 본부가 살아 있음 · 울타리 세대가 바뀜) → 끝(declined) · 클라우드 VM 은 정지 대기로
+recipes:
+  retry: { action: retry }
+  wait-lease-ttl: { action: retry, backoff_sec: [300, 300, 300, 300, 300, 300], human_after: 8, note: '죽은 본부의 임대는 TTL(25분 · lease.ts DEFAULT_TTL_SECONDS)이 지나야 풀린다 — 300초 × 6 = 30분 ≥ TTL 동안은 카드 없이 기다림 · 세대가 바뀌면 stand-down' }
+  universe-repoint: { action: ledger-fix, door: state-root-config, then: retry, note: '유닛·크론의 --config-dir 를 운영 상태 루트로(인스턴스 = ops) · 링크 장난 금지' }
+  build-pin: { action: substitute, port: build-pin, then: retry, note: '대상 설치본을 시작 시점 sha 로(판 맞추기 · 12-13 C0a 꼴) · 옛 본부가 어긋났으면 레일이 동결을 뚫은 것 → 카드' }
+  runtime-pin: { action: substitute, port: runtime-pin, then: retry, note: '선언 runtime(node ≥ 22 · bun) 설치·고정 · PATH 앞' }
+  path-resolve: { action: ledger-fix, door: host-paths-config, then: retry, note: 'host-paths 토큰(${hq.root} · ${state.root}) 으로 다시 씀 · 심볼릭 금지' }
+  home-items-copy: { action: substitute, port: home-items-copy, then: retry, note: '두 집 항목 대조 → 없는 것만 복사(권한 보존 · 값 미출력)' }
+  unit-regen: { action: substitute, port: unit-regen, then: retry, note: '선언에서 유닛 재생성(포트 31415 · TOOL_CWD · 명령) → 정식 문 재기동' }
+  telegram-config-restore: { action: ledger-fix, door: vault-config, then: retry, note: '금고에서 텔레그램 설정 복원(가림 없는 판) · 폴러 하나' }
+  train-follow-lease: { action: substitute, port: train-follow-lease, then: retry, note: '열차 = 임대 보유자 한 곳 · 옛 위치 울타리 · 큐·parked 이관' }
+  retired-unit-mask: { action: ledger-fix, door: declaration-retired, then: retry, note: '은퇴 유닛을 없음으로 친다(mask) · 조회 실패로 멈추지 않음' }
+  brain-failover: { action: ledger-fix, door: brain-route, then: retry, note: '두뇌 문 경로 재보고 · 금고 거울 codex 집 · 다음 공급자' }
+  chain-skip-damaged-incr: { action: substitute, port: chain-restore-last-good, then: continue, note: '전체 + 마지막 성한 증분까지 · RPO 영수 · 손상 증분은 격리' }
+  gcs-sa-reauth: { action: ledger-fix, door: gcs-metadata-sa, then: retry, note: 'VM 메타데이터 SA 로 토큰 재발급(사람 로그인 없음)' }
+  stand-down: { action: stand-down, note: '옛 본부가 임대를 갱신 = 살아 있음 · 이전 중단 · 클라우드는 정지 대기' }
+  start-alt-target: { action: substitute, port: start-alt-target, then: continue, note: '원장 cloud_alternates 순서로 다음 대상 기동 · 판단 파일 target 갱신(울타리 세대 같음)' }
+  start-fixed-worker: { action: substitute, port: start-fixed-worker, then: retry, note: '스팟 0 → 고정 워커(정지 대기) 기동' }
+  notify-fallback: { action: substitute, port: notify-fallback, then: continue, note: '텔레그램 도달 불가 → outbox 무장 · 다음 틱 재발송 · degraded' }
+  supervisor-restart: { action: service-restart, door: supervisor-loop, then: retry, note: '감독 루프 정식 문 재기동' }
+  backup-tail-now: { action: service-restart, door: backup-tail, then: retry, note: 'tail 회차 즉시 1회' }
+  chain-lock-reclaim: { action: ledger-fix, door: chain-lock-reclaim, then: retry, note: '체인 잠금(chain/lock)에 살아 있는 체인 프로세스가 없을 때만 회수 · 산 주인이면 건드리지 않음' }
+  chain-run-long: { action: substitute, port: chain-run-long, then: retry, note: '시간초과 = 쌓인 분량이 상한보다 큼 → 잔여 잠금 회수 뒤 tail·incr 를 긴 상한(1시간)으로 한 번' }
+  backup-trigger-one-side: { action: ledger-fix, door: backup-trigger-one-side, then: retry, note: '제품 hq-backup-chain-* 만 live · 옛 cron-hq-backup-chain-* retire(정식 문)' }
+  desk-follow-lease: { action: substitute, port: desk-follow-lease, then: retry, note: '옛 본부 접수처 queued 를 새 본부 접수처에 같은 kind·by·params 로 재접수 뒤 옛 쪽 취소(주인만 재접수 가능한 줄은 건너뜀 · 12-13 19:46 손 절차)' }
+  cred-restore-again: { action: ledger-fix, door: cred-restore, then: retry, note: '금고 hq-core 묶음을 대상 HOME 에 다시 펼침(값 출력 0 · ssh 줄 덧붙여 합침)' }
+  rewind-restore: { action: rewind, to: f2-restore, note: '복원된 상태가 손상 → 복원부터 다시' }

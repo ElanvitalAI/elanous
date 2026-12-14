@@ -38,6 +38,8 @@ nodes:
       reap-exact-pid: graphs/loop-agents/guardian/homeostasis/leaked-process.yaml
       prune: graphs/loop-agents/guardian/homeostasis/git-prune.yaml
       restart-via-product-door: graphs/loop-agents/guardian/homeostasis/service-restart.yaml
+      # GUARDIAN-CAPACITY-RUBRIC (12-13): a land check with no host — rows from src/res-graphs/capacity-rubric.ts
+      land-host-reroute: graphs/loop-agents/guardian/homeostasis/land-host-reroute.yaml
   - { node_id: done, kind: gate }
 edges:
   - { from: recipe, on: outcome, map: { '*': consume } }

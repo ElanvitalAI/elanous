@@ -3,15 +3,28 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { lintAgentDir } from './agent-yaml.js';
+import type { AgentShadowAgreementSpec } from './agent-yaml.js';
 import { loadActualDecisions, parseShadowActionsForTest, shadowAgreementObserve, type ShadowDecisionLlm } from './shadow-agreement-observe.js';
 
 const roots: string[] = [];
 const temp = () => { const d = mkdtempSync(join(tmpdir(), 'shadow-agreement-')); roots.push(d); return d; };
 afterEach(() => { for (const d of roots.splice(0)) rmSync(d, { recursive: true, force: true }); });
-const config = lintAgentDir(join(process.cwd(), 'graphs/loop-agents/tc-super-agent'), { triggersDir: join(process.cwd(), 'graphs/triggers') }).compiled;
-if (!config?.shadowAgreement) throw new Error('TC-SUPER-AGENT shadow config must compile for observer tests');
-const spec = config.shadowAgreement;
+// The observer is shared. Its fixture survives the TC coordinator's move to live.
+const spec: AgentShadowAgreementSpec = {
+  targetSeat: 'TC',
+  inScopeCategories: ['tech', 'landing', 'repair'],
+  outOfScopeOwners: { assign: 'DSP' },
+  sources: [
+    { kind: 'seat-mail', category: 'tech' },
+    { kind: 'land-ledger', category: 'landing' },
+    { kind: 'repair-lane', category: 'repair' },
+  ],
+  minSamples: 30, // Source: #44698, pre-live observer settings used as test input
+  agreementMinPct: 90,
+  windowH: 24,
+  maxPerTick: 10, // Source: #44698, pre-live observer settings used as test input
+  minModelIntervalMin: 15, // Source: #44698, pre-live observer settings used as test input
+};
 function database(): Database {
   const db = new Database(':memory:');
   db.run('CREATE TABLE msg_messages (id INTEGER, created_at TEXT, body TEXT, kind TEXT, intent TEXT, sender TEXT, refs_json TEXT)');

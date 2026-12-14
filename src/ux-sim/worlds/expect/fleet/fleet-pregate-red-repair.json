@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-PREGATE-RED-REPAIR": {
+      "expect": "green",
+      "reason": "Timeout-only RED retries on another host within budget. A fast assertion mixed with timeouts registers a repair cell.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

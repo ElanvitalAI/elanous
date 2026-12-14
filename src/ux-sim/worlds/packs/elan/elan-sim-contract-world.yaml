@@ -1,0 +1,13 @@
+schema: 1
+world: elan
+# GREEN-1213 (OP 판정 손): the ELAN-SIM cells' contracts name elan/<CELL> — the scenes were written into elan-organ. The same modules
+# are registered in the contract's world so the judge's sim proof resolves (the elan-organ rows stay).
+scenarios:
+  - id: ELAN-SIM-SCENE-DSP-LINT-REFUSED
+    module: src/ux-sim/sim-world/elan-organ/elan-sim-scene-dsp-lint-refused.ts
+  - id: ELAN-SIM-SCENE-HOLD-PINGPONG
+    module: src/ux-sim/sim-world/elan-organ/elan-sim-scene-hold-pingpong.ts
+  - id: ELAN-SIM-POLICY-CHANGE-GATE
+    module: src/ux-sim/sim-world/elan-organ/elan-sim-policy-change-gate.ts
+  - id: ELAN-SIM-M0
+    module: src/ux-sim/sim-world/elan-organ/elan-sim-m0.ts

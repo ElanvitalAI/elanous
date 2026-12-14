@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "llm-route/LLM-STATE-FROM-HQ": {
+      "expect": "green",
+      "greenSince": "0.4.14 LLM-STATE-FROM-HQ",
+      "reason": "Remote policy explain matches HQ guardian time, phase and subscription level, and ignores the local state during an HQ outage."
+    }
+  }
+}

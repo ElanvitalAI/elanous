@@ -32,6 +32,9 @@ review:
   # missing or its gemini group out (accounts.yaml agy · block_min when the error states no reset).
   blocked:
     terra: { codex_level_at_or_above: L3 }
+    # REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: grok reviews only under this weekly used % (대표 11-11 «grok 사용률 70% 이상이면 쓰지 않음») —
+    # the lower of this and the account cap (resource-facts grokWeeklyExhaustedPercent 80) · unmeasured = not usable.
+    grok: { weekly_cap_percent: 70 }
     # LAND-CAPACITY-AUTOSCALE ⑤ (12-02 실측: gemini-acp 1 done of 22 since 04:00 · «failed=failed» = neither quota nor login, so it
     # stayed half of the mix): the last `runs` results of a reviewer (stage-ledger/review.jsonl) all failed, none an overload → out
     # for block_min after the last → its PRs go to the other half · then one run probes it again (kit/review-mix reviewFailureStreaks).

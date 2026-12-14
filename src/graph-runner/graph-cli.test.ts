@@ -11,6 +11,7 @@ import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, register
 import { writeReleaseGraphFixture } from '../../test/helpers/release-graph-fixture.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { lowerGraphV2 } from '../graph-v2/lower.js';
+import { runSimWorldPackInProcess, SIM_WORLD_PACK_ROOT } from '../ux-sim/sim-world/kernel.js';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -18,6 +19,19 @@ setDefaultTimeout(60_000);
 const root = resolve(import.meta.dir, '../..');
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+for (const seed of [1, 2, 3]) {
+  test(`graph play CLI and daemon receipt parity (seed ${seed})`, async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'weave-play-cli-test-'));
+    dirs.push(runDir);
+    const output = await runSimWorldPackInProcess({
+      world: 'graph', packRoot: SIM_WORLD_PACK_ROOT, only: 'WEAVE-PLAY-CLI', seed, engine: 'both',
+      expectFile: join(SIM_WORLD_PACK_ROOT, 'expect/graph/weave-play-cli.json'), expectBaseFile: null, runDir,
+    });
+    expect(output.rows.map(({ engine, actual, verdict }) => [engine, actual, verdict]), JSON.stringify(output.rows))
+      .toEqual([['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass']]);
+  });
+}
 
 async function spawnGraphAt(stateRoot: string, cwd: string, ...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const result = await simCli(['graph', ...args], {

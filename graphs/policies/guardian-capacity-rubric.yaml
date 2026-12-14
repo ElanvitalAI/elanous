@@ -1,0 +1,53 @@
+# GUARDIAN-CAPACITY-RUBRIC (0.4.14 P0 · 대표 12-13 16:5x «이걸 왜 수호자가 못 보고 있나 · 루브릭이 없어서인가»)
+#
+# S: 12-13 the land tsc host pool went empty for hours — train.jsonl `train.pretsc-host-mem` 318 rows since 12-07, land ledger
+#    `tsc-timeout reason=no-reachable-host` with next.owner=GUARDIAN — while msb1 (512 GB · 325 GB free) sat outside the pool on a
+#    load-average rule and two 16 GB spot workers (tsc cap 0) held the gate role. Nobody read those rows: the writer had no reader,
+#    the GUARDIAN refusal card had no consumer, and spot sizing never met the tsc floor.
+# C: the guardian's KPI graph (kpi-capacity-autoscale) reads land refusals only as «supply, not capacity»; coord-homeostasis grades
+#    the pulse rows only (reach · load · disk · keys); spot-workers never reads land-checks-remote.yaml.
+# Q: which rows make the guardian see a land check with no host — and act on it?
+# A: these four rubric rows, read by src/res-graphs/capacity-rubric.ts (a node of the hourly kpi-capacity-autoscale graph, after
+#    measure). A failing row → (1) one prescription row (hygiene class `land-host-reroute`) in GUARDIAN's desired-state ledger,
+#    consumed by graphs/loop-agents/guardian/homeostasis/land-host-reroute.yaml · (2) for the tsc pool rows, a spot ask
+#    (kpi-capacity spot-ask.json · guardian-spot-workers keeps every budget guard) carrying the tsc floor as min_mem_gb.
+#    Change numbers here, not in TS. A malformed table is refused (named field).
+# 세 얼굴: 관측 = train.jsonl · land ledger.jsonl · resource facts · spot fleet.json → {RES}/capacity-rubric/ledger.jsonl ·
+#          판단 근거 = the thresholds below ⊕ land-checks-remote.yaml slots (tsc floor) ⊕ capacity: (the routing rule) ·
+#          수복과 인계 = prescription → GUARDIAN playbook (card with evidence) ⊕ spot ask → guardian-spot-workers; still failing next
+#          hour = the same finding id stays open (no duplicate row).
+schema: 1
+
+window_min: 60                       # every row reads the last hour of its ledger
+tail_bytes: 8000000                  # ledger tail read per run (train.jsonl is ~80k rows)
+
+rows:
+  # train.jsonl `train.pretsc-host-mem` — the pre-tsc pool lost hosts to RAM (reason «tsc memory short») or had none («no host with
+  # tsc memory»). 12-13: 12 rows in a day · 1 «no host» → #45932 refused.
+  tsc_pool_memory_short:
+    means: 착지 사전 tsc 풀에 tsc RAM 있는 호스트가 모자람
+    rows_warn: 3                     # «tsc memory short» rows in the window at or above this = warn
+    no_host_fail: 1                  # «no host with tsc memory» rows in the window at or above this = fail
+    spot_ask: 1                      # fail → ask this many tsc-capable spot workers (min_mem_gb = tsc floor)
+    deadline_min: 60
+  # land ledger.jsonl refused rows the land graph handed to GUARDIAN for host reasons (train-situations.yaml host codes).
+  land_host_refusal_intake:
+    means: 착지 거절 중 호스트 사유(next.owner=GUARDIAN) 반복
+    reasons: [no-reachable-host, no-free-slot, slots-unmeasured]
+    fail_at: 2                       # refusals in the window at or above this = fail
+    spot_ask: 1
+    deadline_min: 60
+  # A host the land routing rule drops for CPU while it has RAM to spare (resource facts · capacity.ts busyWhy).
+  stranded_capacity:
+    means: 로컬 RAM 여유가 큰데 load 규칙으로 land 라우팅에서 빠짐
+    mem_avail_gb_min: 64             # RAM available at or above this while routed out for CPU = warn
+    deadline_min: 60
+  # A ready spot worker holding the gate role whose RAM can never take a tsc slot (below land-checks-remote.yaml tsc floor).
+  spot_tsc_floor:
+    means: gate 역할 스팟 RAM < tsc floor(slots.mem_gb.tsc ⊕ 호스트 종류별 reserve — gate 전용 스팟 mem_reserve_gate_spot_gb · hand 역할 스팟 mem_reserve_gb) — tsc 슬롯 0
+    deadline_min: 120
+
+prescribe:
+  hygiene_class: land-host-reroute   # graphs/loop-agents/guardian/homeostasis/consume-prescriptions.yaml map
+  ledger: coord-homeostasis/prescriptions.jsonl
+  spot_ask_ttl_min: 60

@@ -11886,6 +11886,23 @@ nexusCmd
     await runNexus({ status: true });
   });
 
+// NEXUS-TRIGGERS-ONE-VIEW — `eln nexus triggers list`: the one Nexus Triggers
+// (넥서스 트리거) list over every source. User triggers first · system folded.
+const nexusTriggersCmd = nexusCmd
+  .command('triggers')
+  .description('Nexus Triggers (넥서스 트리거) — one list of every scheduled trigger (graph · schedule · chat schedule · watch)');
+nexusTriggersCmd
+  .command('list')
+  .description('List Nexus Triggers: name · owner · when (rule · next) · last result · skipped (memo) · on/off · run-now')
+  .option('--all', 'Unfold system loops')
+  .option('--state-root <dir>', 'Read every source under this one root (test universe)')
+  .option('--json', 'JSON output')
+  .action(async (opts: { all?: boolean; stateRoot?: string; json?: boolean }) => {
+    const { collectNexusTriggers, liveNexusTriggerRoots, nexusTriggerView, renderNexusTriggerLines } = await import('./nexus/api/triggers.js');
+    const view = nexusTriggerView(collectNexusTriggers(opts.stateRoot ?? liveNexusTriggerRoots()), { showSystem: !!opts.all });
+    console.log(opts.json ? JSON.stringify(view, null, 2) : renderNexusTriggerLines(view).join('\n'));
+  });
+
 nexusCmd
   .command('stop')
   .description('Send SIGINT to the local NEXUS lock holder. Same as `elanous nexus --stop`.')

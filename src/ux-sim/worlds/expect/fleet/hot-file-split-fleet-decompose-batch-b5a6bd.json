@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOT-FILE-SPLIT-FLEET-DECOMPOSE-BATCH-B5A6BD": {
+      "expect": "green",
+      "greenSince": "0.4.13 HOT-FILE-SPLIT-FLEET-DECOMPOSE-BATCH-B5A6BD",
+      "reason": "The extracted formatter preserves capsule counts and failure summaries from the real batch router, including the empty batch."
+    }
+  }
+}

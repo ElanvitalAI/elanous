@@ -9,7 +9,8 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { Command } from 'commander';
 import { parse, stringify } from 'yaml';
-import { parseGoalContract, type GoalContract, type GoalProof } from '../goal-contract/index.js';
+import { missingContractBlocks, parseGoalContract, type GoalContract, type GoalProof } from '../goal-contract/index.js';
+import { authorOrgGoalContract } from '../../org/org-contract.js';
 import type { SimWorldPackId } from '../../ux-sim/sim-world/types.js';
 
 const ROOT = resolve(import.meta.dir, '../../..');
@@ -67,10 +68,31 @@ export function sceneRegistry(root: string, policy: CellDoorPolicy): ReadonlyMap
   for (const world of discoverSimWorldIds(packRoot)) {
     let rows: readonly { id: string }[] = [];
     try { rows = kernel.loadSimWorldPack(world, packRoot).scenarios; } catch { continue; }
-    for (const row of rows) out.set(row.id, { world, expect: expects.get(`${world}/${row.id}`) ?? null });
+    // A pack with no scene row is still a device world, as read by settledDeviceRow.
+    out.set(`${world}/`, { world, expect: null });
+    for (const row of rows) {
+      const scene = { world, expect: expects.get(`${world}/${row.id}`) ?? null };
+      out.set(`${world}/${row.id}`, scene);
+      // A bare id is only a fallback; qualified keys preserve every world's registration.
+      if (!out.has(row.id)) out.set(row.id, scene);
+    }
   }
   return out;
 }
+/** The registry row of `world/scene` — by the pair (every world of a shared id), then a bare-keyed registry whose row is that world. */
+export function sceneAt(registry: ReadonlyMap<string, SceneRow>, world: string, scene: string): SceneRow | undefined {
+  const pair = registry.get(`${world}/${scene}`);
+  if (pair) return pair;
+  const bare = registry.get(scene);
+  return bare?.world === world ? bare : undefined;
+}
+/** A world with at least one registered scene in `registry`. */
+const worldIn = (registry: ReadonlyMap<string, SceneRow>, world: string): boolean => registry.has(`${world}/`) || [...registry.values()].some(row => row.world === world);
+/** JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE: the reserved C0 «build sim device <d>» row is settled when <d> already has a world. */
+const settledDeviceRow = (row: { id: string; proof: GoalProof }, registry: ReadonlyMap<string, SceneRow>): boolean => {
+  const m = row.id === 'C0' && row.proof.kind === 'sim' ? /^([a-z][a-z0-9-]*)\/BUILD-SIM-DEVICE$/u.exec(row.proof.ref) : null;
+  return !!m && worldIn(registry, m[1]!);
+};
 function expectRows(packRoot: string): Map<string, 'green' | 'red'> {
   const out = new Map<string, 'green' | 'red'>();
   const dir = join(packRoot, 'expect');
@@ -101,10 +123,11 @@ const proofRows = (c: GoalContract): { id: string; proof: GoalProof }[] => [...c
 /** Every sim proof of the contract that is not a registered scene of `registry` (or is still red there) — named, deduplicated. */
 export function contractSceneGaps(contract: GoalContract, registry: ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>): SceneGap[] {
   const seen = new Map<string, SceneGap>();
-  for (const { proof } of proofRows(contract)) {
-    if (proof.kind !== 'sim' || seen.has(proof.ref)) continue;
+  for (const r of proofRows(contract)) {
+    const { proof } = r;
+    if (proof.kind !== 'sim' || seen.has(proof.ref) || settledDeviceRow(r, registry)) continue;
     const m = SCENE_REF.exec(proof.ref);
-    const row = m ? registry.get(m[2]!) : undefined;
+    const row = m ? sceneAt(registry, m[1]!, m[2]!) ?? registry.get(m[2]!) : undefined;
     if (!m || !row) seen.set(proof.ref, { ref: proof.ref, why: 'unregistered' });
     else if (row.world !== m[1]) seen.set(proof.ref, { ref: proof.ref, why: 'wrong-world' });
     else if (policy.sceneExpectGreen && row.expect !== 'green') seen.set(proof.ref, { ref: proof.ref, why: 'red' });
@@ -190,6 +213,11 @@ export interface CellNewInput {
   readonly world?: string;
   readonly dispatchKind?: string;
   readonly universeEvent?: string;
+  readonly sceneId?: string;
+  readonly original?: GoalContract;
+  readonly bindGoal?: boolean;
+  readonly universeUsesScene?: boolean;
+  readonly proofBudget?: GoalContract['proof_budget'];
 }
 export interface CellNewPlan {
   readonly contract: GoalContract;
@@ -197,15 +225,30 @@ export interface CellNewPlan {
   readonly e4: { readonly universe: 'sim' | 'test'; readonly command: string };
   readonly doneCriterion: string;
 }
-export function planCellNew(input: CellNewInput, policy: CellDoorPolicy, registry: ReadonlyMap<string, SceneRow>): CellNewPlan {
+export function planCellNew(input: CellNewInput, policy: CellDoorPolicy, registry: ReadonlyMap<string, SceneRow> = new Map()): CellNewPlan {
   if (!CELL_ID.test(input.id)) throw new Error(`cell new: id must be UPPER-KEBAB (A-Z0-9-): ${input.id}`);
   if (!input.claims.length) throw new Error('cell new: at least one --claim (what must be true when the cell is done)');
   // settlement (kit/goal-contract/settled.ts) never passes the edges slot on edges_none_reason outside docs-only — a cell without an
   // edge could never go green, so the door asks for one boundary instead of writing a contract that cannot settle
   if (!input.edges?.length) throw new Error('cell new: at least one --edge (an input boundary · proved by a scene) — a contract without edges never settles');
+  if (input.original && !missingContractBlocks(input.original).length) {
+    const original = input.original;
+    const proofs = original.core.map(row => row.proof);
+    const scene = proofs.find(proof => proof.kind === 'sim');
+    const proof = proofs.find(row => row.kind === 'test') ?? proofs[0]!;
+    const e4 = scene
+      ? { universe: 'sim' as const, command: `${policy.e4.cli} ${fill(policy.e4.scene, scene.ref, input.id)}` }
+      : { universe: 'test' as const, command: proof.command ?? (proof.kind === 'test' ? policy.e4.test.replaceAll('{ref}', proof.ref) : proof.ref) };
+    return {
+      contract: authorOrgGoalContract(original),
+      newScenes: [],
+      e4,
+      doneCriterion: `${original.core.map(row => row.claim).join(' · ')} · 완료 경계 증거 명령: ${e4.command}`,
+    };
+  }
   const world = input.world ?? policy.defaultWorld;
   const allowed = policy.proofKinds[input.dispatchKind ?? 'default'] ?? policy.proofKinds.default!;
-  const fallbackScene = `${world}/${input.id}`;
+  const fallbackScene = `${world}/${input.sceneId ?? input.id}`;
   const newScenes = new Set<string>();
   const toProof = (spec: string | undefined): GoalProof => {
     const raw = spec?.trim() || 'new-scene';
@@ -218,7 +261,7 @@ export function planCellNew(input: CellNewInput, policy: CellDoorPolicy, registr
       const target = ref || fallbackScene;
       const m = SCENE_REF.exec(target);
       if (!m) throw new Error(`cell new: scene must be <world>/<SCENE-ID>: ${target}`);
-      const row = registry.get(m[2]!);
+      const row = sceneAt(registry, m[1]!, m[2]!);
       if (kind === 'scene' && (!row || row.world !== m[1])) throw new Error(`cell new: scene ${target} is not registered — use new-scene:${target} (the PR writes it)`);
       if (kind === 'new-scene' && row) throw new Error(`cell new: scene ${target} already exists — use scene:${target}`);
       if (kind === 'new-scene') newScenes.add(target);
@@ -231,20 +274,23 @@ export function planCellNew(input: CellNewInput, policy: CellDoorPolicy, registr
   const core = input.claims.map((claim, i) => ({ id: `C${i + 1}`, claim, security4: 'none' as const, proof: toProof(input.proofs?.[i]) }));
   const firstScene = core.find(r => r.proof.kind === 'sim')?.proof.ref;
   const edgeScene = firstScene ?? fallbackScene;
-  if (!firstScene && !registry.get(edgeScene.split('/')[1]!)) newScenes.add(edgeScene);
+  const edgeRow = sceneAt(registry, edgeScene.split('/')[0]!, edgeScene.split('/')[1]!);
+  if (!firstScene && !edgeRow) newScenes.add(edgeScene);
   const edges = (input.edges ?? []).map((c, i) => ({ id: `E${i + 1}`, case: c, expect: 'pinned' as const,
-    proof: { kind: 'sim' as const, ref: edgeScene, status: (registry.get(edgeScene.split('/')[1]!) ? 'exists' : 'new') as GoalProof['status'] } }));
+    proof: { kind: 'sim' as const, ref: edgeScene, status: (edgeRow ? 'exists' : 'new') as GoalProof['status'] } }));
   const e4 = firstScene
     ? { universe: 'sim' as const, command: `${policy.e4.cli} ${fill(policy.e4.scene, firstScene, input.id)}` }
     : (() => { const t = core.find(r => r.proof.kind === 'test') ?? core.find(r => r.proof.kind === 'synthetic');
       return { universe: 'test' as const, command: t!.proof.kind === 'test' ? policy.e4.test.replaceAll('{ref}', t!.proof.ref) : t!.proof.ref }; })();
   const universe = [{ id: 'U1', universe: 'test' as const, event: input.universeEvent ?? `synthetic event at the real entry point — ${e4.command}`,
-    proof: { kind: 'synthetic' as const, ref: e4.command, status: 'exists' as const } }];
-  const contract: GoalContract = {
-    contract: 'goal-contract@1', goal: input.id, core,
+    proof: input.universeUsesScene ? edges[0]!.proof : { kind: 'synthetic' as const, ref: e4.command, status: 'exists' as const } }];
+  const contract = authorOrgGoalContract({
+    ...(input.bindGoal === false ? {} : { goal: input.id }),
+    core,
     sim: { device: (firstScene?.split('/')[0] ?? world) as SimWorldPackId, status: 'exists' },
     edges, universe,
-  };
+    ...(input.proofBudget ? { proof_budget: input.proofBudget } : {}),
+  });
   const doneCriterion = `${input.claims.join(' · ')} · 완료 경계 증거 명령: ${e4.command}`;
   return { contract, newScenes: [...newScenes], e4, doneCriterion };
 }

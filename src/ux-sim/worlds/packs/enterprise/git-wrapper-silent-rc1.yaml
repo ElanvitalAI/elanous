@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: GIT-WRAPPER-SILENT-RC1
+    module: src/ux-sim/sim-world/enterprise/git-wrapper-silent-rc1.ts

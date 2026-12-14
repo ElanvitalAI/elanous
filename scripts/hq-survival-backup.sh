@@ -26,8 +26,14 @@ GRAPH_FILE="${HQ_BACKUP_GRAPH_FILE:-}"
 SRC="${HQ_BACKUP_SRC:-$HOME/.elanous}"
 HQ="${HQ_BACKUP_HQ:-$HOME/elanous-hq}"
 LOCAL_MODE="${HQ_BACKUP_LOCAL_MODE:-0}"
-RROOT="${HQ_BACKUP_STANDBY_ROOT:-$HOME/elanous-hq-standby}"
-MIRROR="${HQ_BACKUP_MIRROR:-$HOME/.elanous-hqstate-mirror}"
+# Remote commands and rsync start in the standby user's home, not HQ's home.
+if [ "$LOCAL_MODE" = "1" ]; then
+  RROOT="${HQ_BACKUP_STANDBY_ROOT:-$HOME/elanous-hq-standby}"
+  MIRROR="${HQ_BACKUP_MIRROR:-$HOME/.elanous-hqstate-mirror}"
+else
+  RROOT="${HQ_BACKUP_STANDBY_ROOT:-elanous-hq-standby}"
+  MIRROR="${HQ_BACKUP_MIRROR:-.elanous-hqstate-mirror}"
+fi
 WORK="${HQ_BACKUP_WORK:-$HOME/.elanous-hq-survival-stage}"
 STATE="$WORK/state"
 LEDGER="${HQ_BACKUP_LEDGER:-$WORK/LEDGER.tsv}"
@@ -134,13 +140,21 @@ push_tier_local() {
   (cd "$RROOT/$tier" && ln -sfn "$TS" latest && ln -sfn "$tier/$TS" "../latest-$tier")
 }
 
+remote_quote() {
+  local escaped_quote="'\\''"
+  printf "'%s'" "${1//\'/$escaped_quote}"
+}
+
 push_tier_remote() {
-  local tier="$1" stage="$2" prev ld=""
+  local tier="$1" stage="$2" prev ld="" remote_tier remote_dest
   [ -n "$PEER" ] || { echo "HQ_BACKUP_PEER is required when HQ_BACKUP_LOCAL_MODE=0" >&2; return 1; }
-  prev=$($SSH "$PEER" "mkdir -p '$RROOT/$tier' && readlink '$RROOT/$tier/latest' 2>/dev/null")
+  remote_tier=$(remote_quote "$RROOT/$tier")
+  remote_dest=$(remote_quote "$RROOT/$tier/$TS/")
+  prev=$($SSH "$PEER" "mkdir -p -- $remote_tier && (readlink $remote_tier/latest 2>/dev/null || :)") || return 1
   [ -n "$prev" ] && ld="--link-dest=../$prev"
-  rsync -a $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$RROOT/$tier/$TS/" 2>>"$stage/.err" || return 1
-  $SSH "$PEER" "cd '$RROOT/$tier' && ln -sfn '$TS' latest && ln -sfn '$tier/$TS' '../latest-$tier'"
+  # Quote for the peer's shell and disable newer rsync's additional escaping.
+  RSYNC_OLD_ARGS=1 rsync -a -e "$SSH" $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$remote_dest" 2>>"$stage/.err" || return 1
+  $SSH "$PEER" "cd -- $remote_tier && ln -sfn -- $(remote_quote "$TS") latest && ln -sfn -- $(remote_quote "$tier/$TS") '../latest-$tier'"
 }
 
 apply_mirror_body() {
@@ -186,8 +200,8 @@ apply_mirror() {
     apply_mirror_body "$TS" "$RROOT" "$MIRROR" "${HQ_BACKUP_STANDBY_SEAT_STATE:-}"
   else
     [ -n "$PEER" ] || { echo "mirror=REFUSED(no-peer)"; return 1; }
-    $SSH "$PEER" "bash -s" -- "$TS" "$RROOT" "$MIRROR" "${HQ_BACKUP_STANDBY_SEAT_STATE:-}" <<'AM'
-set -u
+    $SSH "$PEER" "bash -s -- $(remote_quote "$TS") $(remote_quote "$RROOT") $(remote_quote "$MIRROR") $(remote_quote "${HQ_BACKUP_STANDBY_SEAT_STATE:-}")" <<'AM'
+set -eu
 tag="$1"; base_root="$2"; mirror_dir="$3"; standby_seat_state="${4:-}"
 next_dir="${mirror_dir}.new-${tag}"
 rm -rf "$next_dir"; mkdir -p "$next_dir"
@@ -243,10 +257,14 @@ run_t1() {
   lasth=$(getst t1.hash "")
   if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ]; then
     if [ "$FORCE_APPLY_MIRROR" = "1" ]; then
-      mir=$(apply_mirror) || fail=$((fail + 1))
-      ledger t1 SAME-CONTENT-APPLIED "-" "event=${EVENT:--} hash=$h $mir"
+      local same_result=SAME-CONTENT-APPLIED
+      if ! mir=$(apply_mirror); then
+        fail=1
+        same_result=FAIL
+      fi
+      ledger t1 "$same_result" "-" "event=${EVENT:--} hash=$h $mir"
       rm -rf "$st"
-      echo "t1 SAME-CONTENT-APPLIED · $mir"
+      echo "t1 $same_result · $mir"
       return "$fail"
     fi
     ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h"

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UNIVERSE-OPS-SYNTHETIC-TEST-RECEIPT": {
+      "expect": "green",
+      "greenSince": "JUDGE-UNIVERSE-OPS-SYNTHETIC-TEST-RECEIPT",
+      "reason": "Judge signs for an isolated matching test receipt, but not for a different command or a failed run"
+    }
+  }
+}

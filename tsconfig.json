@@ -3,6 +3,10 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": ["./apps/pwa/src/*"]
+    },
     "esModuleInterop": true,
     "strict": true,
     "outDir": "dist",

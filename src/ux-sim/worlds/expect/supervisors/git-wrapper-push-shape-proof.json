@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GIT-WRAPPER-PUSH-SHAPE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Test-universe CLI verifies plain, quiet and HEAD pushes against a bare remote, leaves dry-run refs absent, and names case mismatches"
+    }
+  }
+}

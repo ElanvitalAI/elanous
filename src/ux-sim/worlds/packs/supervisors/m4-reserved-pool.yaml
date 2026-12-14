@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: M4-RESERVED-POOL-PLACEMENT-SKIP
+    module: src/ux-sim/sim-world/supervisors/m4-reserved-pool.ts
+  - id: M4-RESERVED-POOL-SAME-TICK-SCALE-UP
+    module: src/ux-sim/sim-world/supervisors/m4-reserved-pool.ts

@@ -24,10 +24,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
-import { missingContractBlocks, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
+import { contractDocumentBlock, missingContractBlocks, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
+import { loadCellDoorPolicy, planCellNew } from '../cell-door/index.js';
 import { testFileGap } from '../goal-contract/test-file-gap.js';
 import { isHumanNeededCell } from '../supply-watermark/index.js';
-import type { SimWorldPackId } from '../../ux-sim/sim-world/types.js';
 
 export type PinConfidence = 'high' | 'medium' | 'low';
 
@@ -358,22 +358,21 @@ export function worldOf(c: ChecklistItem, files: readonly string[], policy: Refi
   return policy.goal.default_world;
 }
 
-/** The cell's own contract when it is complete · else the refill template (core C1 = done criterion · E1 · U1 on one scene). */
-export function goalContractOf(c: ChecklistItem, world: string): GoalContract {
+/** Keep a complete board contract, or pin its fallback proof to the selected existing or proposed test. */
+export function goalContractOf(c: ChecklistItem, world: string, testFile?: string): GoalContract {
   if (c.contract) {
     const r = parseGoalContract(c.contract);
     if ('value' in r && !r.legacy && !missingContractBlocks(r.value).length) return r.value;
   }
-  const ref = `${world}/${c.id}`;
-  const proof = { kind: 'sim' as const, ref, status: 'new' as const };
-  return {
-    contract: 'goal-contract@1',
-    sim: { device: world as SimWorldPackId, status: 'exists' },
-    core: [{ id: 'C1', claim: oneLine(c.doneCriterion || c.title, 400), security4: 'none', proof }],
-    edges: [{ id: 'E1', case: '완료 조건 밖의 입력은 지금 main 과 같은 결과를 낸다', expect: 'fixed', proof }],
-    universe: [{ id: 'U1', universe: 'test', event: `${c.id} 의 완료 조건을 일으키는 합성 이벤트를 시험 우주(임시 --config-dir)의 실제 처리 함수에 넣는다`, proof }],
-    proof_budget: { scenes_max: 4, seeds: 3 },
-  };
+  return planCellNew({
+    id: c.id, world,
+    claims: [oneLine(c.doneCriterion || c.title, 400)],
+    edges: ['완료 조건 밖의 입력은 지금 main 과 같은 결과를 낸다'],
+    proofs: testFile ? [`test:${testFile}`] : undefined,
+    universeUsesScene: !testFile,
+    universeEvent: `${c.id} 의 완료 조건을 일으키는 합성 이벤트를 시험 우주(임시 --config-dir)의 실제 처리 함수에 넣는다`,
+    proofBudget: { scenes_max: 4, seeds: 3 },
+  }, loadCellDoorPolicy()).contract;
 }
 
 /** The test files a goal declares next to its pin: none needed · existing siblings on origin/main · else one new candidate. */
@@ -420,7 +419,8 @@ export interface RefillGoal {
 export function buildRefillGoal(c: ChecklistItem, version: string, pin: Pin, policy: RefillPolicy, tests?: PinTests, world0?: string | null): RefillGoal {
   const world = (!(c.contract as GoalContract | undefined)?.sim?.device && world0) || worldOf(c, pin.files, policy);
   const brief = pin.ladder === 'low-brief' ? policy.ladder.low_brief.map(l => l.replace('{expand}', String(policy.pin.expand_files))) : [];
-  const contract = goalContractOf(c, world);
+  const testFile = pin.files.find(f => TEST_FILE.test(f)) ?? tests?.existing[0] ?? tests?.newFile ?? undefined;
+  const contract = goalContractOf(c, world, testFile);
   const done = oneLine(c.doneCriterion || c.title, 1200);
   // lesson 2: a path the cell names that is not on origin/main is never quoted as existing — it moves to the newFiles line
   let body = c.body ?? '';
@@ -443,8 +443,8 @@ export function buildRefillGoal(c: ChecklistItem, version: string, pin: Pin, pol
     `바꿀 파일은 출발점이다(고정 목록 아님) — 배선에 필요하면 기존 파일을 최대 ${policy.pin.expand_files}개 더 고친다(PR 본문 «범위 확장: <경로> · 이유»). ⛔ «범위 밖» 을 이유로 변경 0 으로 끝내지 않는다.`,
     ...(brief.length ? ['', '## 낮은 확신 pin — 확장 브리프', '', ...brief.map(b => `- ${b}`)] : []), '',
     '## 완료 조건', '', done, '',
-    '## 규칙', '', ...policy.goal.rules.map(r => `- ${r}`), '',
-    '## CONTRACT', '', '```yaml', JSON.stringify(contract, null, 2), '```', '',
+    '## 규칙', '', ...policy.goal.rules.map(r => `- ${r.replaceAll('{cell}', c.id)}`), '',
+    contractDocumentBlock(contract), '',
   ].join('\n');
   return { id: c.id, cell: c.id, version, priority, title: title.slice(0, 200), done, world, files: pin.files, confidence: pin.confidence, goal, contract, ladder: pin.ladder ?? 'node' };
 }
@@ -471,7 +471,8 @@ export interface RefillPorts {
   hot(): ReadonlySet<string>;
   /** monotonic ms (the authoring budget) */
   clock(): number;
-  /** write the goals as conductor `verified` rows · busy lock → ok false */
+  /** The conductor verifies the authored document before the candidate can count toward a tier or enter the ledger. */
+  verify?(goal: RefillGoal): readonly string[];
   /** write the goals as conductor `verified` rows · re-counts the queue under the lock and stops at `need` (a second writer) */
   inject(goals: readonly RefillGoal[], need: number): { ok: true; injected: readonly string[] } | { ok: false; busy: string };
   /** record pins (all confidences) ⊕ which ones were injected ⊕ which ones the authoring lint refused (cell → finding) */
@@ -553,12 +554,18 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
   // the ladder (per tier, after that tier's pin pass) — high/medium short of the line: (a) a recorded LLM promotion (checked on origin/main) → medium · (b) the promotion
   // failed (or rung (a) is off) and allow_low_when_exhausted → the low pin's top candidates with the expansion brief (≤ low cap)
   const ladder = { promoted: [] as string[], lowBrief: [] as string[], pending: [] as PromoteAsk[], out: {} as Record<string, string> };
+  const goalGap = (goal: RefillGoal): string | null => {
+    const testGap = testFileGap(goal.goal, goal.files);
+    if (testGap) return testGap;
+    const errors = ports.verify?.(goal);
+    return errors?.length ? errors.join(' · ') : null;
+  };
   const promoteOn = policy.ladder.promote.enabled && !!ports.promotion;
   const tryGoal = (c: ChecklistItem, version: string, pin: Pin, tests: PinTests, world: string | null): string | null => {
     if (onLive(pin.files)) return 'live-files';
     if (pin.files.some(f => busy.some(b => overlaps(b, f)))) return 'same-files';
     const goal = buildRefillGoal(c, version, pin, policy, tests, world);
-    const gap = testFileGap(goal.goal, goal.files);
+    const gap = goalGap(goal);
     if (gap) { base.lintRefused[c.id] = gap; base.skipped['goal-lint'] = (base.skipped['goal-lint'] ?? 0) + 1; return `goal-lint: ${gap}`; }
     busy.push(...pin.files);
     goals.push({ goal, cell: c });
@@ -627,7 +634,7 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
       if (pin.files.some(f => busy.some(b => overlaps(b, f)))) { base.skipped['same-files'] = (base.skipped['same-files'] ?? 0) + 1; continue; }
       const goal = buildRefillGoal(c, version, pin, policy, pinTests(c.id, pin.files, repo.tree, policy, pin.missing));
       // the launch door's own rule (fleet batch «goal lint (test-file)») run here — a goal it would refuse never enters the queue
-      const gap = testFileGap(goal.goal, goal.files);
+      const gap = goalGap(goal);
       if (gap) { base.skipped['goal-lint'] = (base.skipped['goal-lint'] ?? 0) + 1; base.lintRefused[c.id] = gap; continue; }
       busy.push(...pin.files);
       goals.push({ goal, cell: c });

@@ -27,7 +27,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { memReserveGb: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
+  slots?: { memReserveGb: number; memReserveGateSpotGb?: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -38,6 +38,8 @@ export interface RemoteIo {
   /** One read-only ssh round trip: MemTotal kB · MemAvailable kB · running tsc processes · running isolation gates (one per line).
    *  Absent = no slot gate (tests of the bare runner). */
   probe?(host: string, timeoutMs: number): { status: number | null; stdout: string };
+  /** HOST-KIND-MEM-RESERVE: which reserve a host keeps (resource facts · permanent seat host / gate-only spot / hand-role spot) · absent = the full reserve. */
+  hostKind?(host: string): ReserveKind;
   /** Block for `ms` between slot re-probes when every host is full · absent = no wait (one pass, then no-free-slot). */
   sleep?(ms: number): void;
 }
@@ -57,6 +59,33 @@ export const SLOT_PROBE = [
   "{ pgrep -f '[c]i-isolation-hardcode-gate'; [ $? -le 1 ] || echo ERR; } | awk '/ERR/{b=1} /^[0-9]+$/{n++} END{if (b) print \"x\"; else print n+0}'",
 ].join(' ');
 
+/** HOST-KIND-MEM-RESERVE: the reserve a host keeps follows what it carries — a permanent seat host and a spot carrying the `hand` role keep
+ *  slots.mem_reserve_gb (OS ⊕ seats/hands) · a gate-only spot has no seats or hands, so it keeps slots.mem_reserve_gate_spot_gb. */
+export type ReserveKind = 'permanent' | 'gate-spot' | 'hand-spot';
+/** Pure. The kind of one resource-facts host row · no row = permanent (the full reserve, fail closed). */
+export function reserveKindOf(fact: { preemptible?: boolean; roles?: readonly string[] } | null | undefined): ReserveKind {
+  if (!fact?.preemptible) return 'permanent';
+  return (fact.roles ?? []).includes('hand') ? 'hand-spot' : 'gate-spot';
+}
+/** Live: the kind of each host from the guardian's resource facts (cached read) · an unreadable ledger = every host permanent. */
+export function liveReserveKind(): (host: string) => ReserveKind {
+  let byHost: Map<string, ReserveKind> | null = null;
+  return (host) => {
+    if (!byHost) {
+      byHost = new Map();
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
+        for (const h of rf.resourceFacts({ fresh: false }).hosts) byHost.set(h.host, reserveKindOf(h));
+      } catch { /* unreadable → full reserve everywhere */ }
+    }
+    return byHost.get(host) ?? 'permanent';
+  };
+}
+/** The reserve one host kind keeps (GB). */
+export const reserveGbFor = (slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): number =>
+  hostKind === 'gate-spot' ? Math.min(slots.memReserveGb, slots.memReserveGateSpotGb ?? slots.memReserveGb) : slots.memReserveGb;
+
 export interface SlotVerdict { readonly ok: boolean; readonly why: string; readonly cap: number | null; readonly running: number | null }
 
 /**
@@ -65,16 +94,17 @@ export interface SlotVerdict { readonly ok: boolean; readonly why: string; reado
  * 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
  * Unparseable or invalid probe → fail closed: capacity is not established (including hosts without /proc/meminfo).
  */
-export function slotVerdict(kind: LandCheckKind, probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>): SlotVerdict {
+export function slotVerdict(kind: LandCheckKind, probeOut: string, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): SlotVerdict {
   const p = parseSlotProbe(probeOut);
   if (!p) return { ok: false, why: 'slots unmeasured', cap: null, running: null };
   const { totalGb, availGb, tscN, isoN } = p;
   const usedGb = tscN * slots.memGb.tsc + isoN * slots.memGb.isolation;
-  const capGb = totalGb - slots.memReserveGb;
+  const reserveGb = reserveGbFor(slots, hostKind);
+  const capGb = totalGb - reserveGb;
   const cap = Math.max(0, Math.floor(capGb / slots.memGb[kind]));
   const running = tscN + isoN;
   if (usedGb + slots.memGb[kind] > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
-  if (availGb < memFloorGb(kind, slots)) return { ok: false, why: `mem available ${Math.round(availGb)} GB < ${slots.memGb[kind]} + ${slots.memReserveGb} reserve`, cap, running };
+  if (availGb < memFloorGb(kind, slots, hostKind)) return { ok: false, why: `mem available ${Math.round(availGb)} GB < ${slots.memGb[kind]} + ${reserveGb} reserve`, cap, running };
   return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
 }
 
@@ -87,8 +117,8 @@ export function parseSlotProbe(probeOut: string): { totalGb: number; availGb: nu
   return { totalGb: gb(total!), availGb: gb(avail!), tscN: tscN!, isoN: isoN! };
 }
 
-/** The free RAM one more `kind` check needs on a host: slots.mem_gb[kind] ⊕ slots.mem_reserve_gb (the same YAML numbers slotVerdict uses). */
-export const memFloorGb = (kind: LandCheckKind, slots: NonNullable<LandChecksPolicy['slots']>): number => slots.memGb[kind] + slots.memReserveGb;
+/** The free RAM one more `kind` check needs on a host: slots.mem_gb[kind] ⊕ the host kind's reserve (the same YAML numbers slotVerdict uses). */
+export const memFloorGb = (kind: LandCheckKind, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): number => slots.memGb[kind] + reserveGbFor(slots, hostKind);
 
 export interface TscMemoryOrder {
   /** `hosts` in their order, minus every host MEASURED short of the tsc floor (an unmeasured host keeps its place). */
@@ -104,7 +134,7 @@ export interface TscMemoryOrder {
  * the floor. A failed or unreadable probe keeps the host where it was — the slot gate still decides there (no new refusal from a probe).
  */
 export async function orderByTscMemory(hosts: readonly string[], probe: (host: string) => Promise<{ status: number | null; stdout: string }>,
-  slots: NonNullable<LandChecksPolicy['slots']>): Promise<TscMemoryOrder> {
+  slots: NonNullable<LandChecksPolicy['slots']>, kindOf: (host: string) => ReserveKind = () => 'permanent'): Promise<TscMemoryOrder> {
   const floorGb = memFloorGb('tsc', slots);
   const answers = await Promise.all(hosts.map(async (host) => {
     try { const r = await probe(host); return r.status === 0 ? parseSlotProbe(r.stdout) : null; } catch { return null; }
@@ -112,7 +142,7 @@ export async function orderByTscMemory(hosts: readonly string[], probe: (host: s
   const short: TscMemoryOrder['short'] = [];
   const ordered = hosts.filter((host, i) => {
     const p = answers[i];
-    if (p && p.availGb < floorGb) { short.push({ host, availGb: Math.round(p.availGb * 10) / 10 }); return false; }
+    if (p && p.availGb < memFloorGb('tsc', slots, kindOf(host))) { short.push({ host, availGb: Math.round(p.availGb * 10) / 10 }); return false; }
     return true;
   });
   return { ordered, short, floorGb };
@@ -152,12 +182,14 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   if (!mg || typeof mg !== 'object' || Array.isArray(mg)) throw new Error('invalid slots.mem_gb');
   const m = mg as Record<string, unknown>;
   const optional = (value: unknown, key: string): number | undefined => value === undefined ? undefined : positive(value, key);
+  const gateSpotReserve = optional(sr.mem_reserve_gate_spot_gb, 'slots.mem_reserve_gate_spot_gb');
+  if (gateSpotReserve !== undefined && gateSpotReserve > positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb')) throw new Error('invalid slots.mem_reserve_gate_spot_gb');
   const waitSec = optional(sr.wait_sec, 'slots.wait_sec'); const pollSec = optional(sr.poll_sec, 'slots.poll_sec');
   const probeCacheSec = optional(sr.probe_cache_sec, 'slots.probe_cache_sec');
   const remote = doc.land_remote as Record<string, unknown> | undefined;
   const sourceDirs = remote?.source_dirs;
   if (!Array.isArray(sourceDirs) || !sourceDirs.length || sourceDirs.some(d => typeof d !== 'string' || !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(d) || d.split('/').some((part: string) => part === '.' || part === '..'))) throw new Error('invalid land_remote.source_dirs');
-  return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'),
+  return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'), ...(gateSpotReserve !== undefined ? { memReserveGateSpotGb: gateSpotReserve } : {}),
     memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
     ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}), ...(probeCacheSec !== undefined ? { probeCacheSec } : {}) } };
 }
@@ -225,6 +257,7 @@ export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
       const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, host, SLOT_PROBE], { encoding: 'utf8', timeout: timeoutMs });
       return { status: (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 124 : r.status, stdout: r.stdout ?? '' };
     },
+    hostKind: liveReserveKind(),
     sleep(ms) { Bun.sleepSync(ms); },
   };
 }
@@ -268,7 +301,7 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
       for (const host of input.hosts) {
         if (policy.slots && io.probe) {
           const p = io.probe(host, policy.sshConnectTimeoutSec * 3000);
-          const v = p.status === 0 ? slotVerdict(kind, p.stdout, policy.slots) : { ok: false, why: `probe exit ${p.status}`, cap: null };
+          const v = p.status === 0 ? slotVerdict(kind, p.stdout, policy.slots, io.hostKind?.(host)) : { ok: false, why: `probe exit ${p.status}`, cap: null };
           if (!v.ok) { if (v.cap !== null) full++; tried.push({ host, status: 'skipped', why: v.why }); continue; }
         }
         ran = true;

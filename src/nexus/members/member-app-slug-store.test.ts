@@ -99,11 +99,13 @@ test('a name must be valid, unreserved and free: invalid and reserved names neve
   expect(store.createAppSlotForMember(b.id, undefined, { appSlug: 'ledger-app' }).outcome).toBe('created');
 });
 
-test('an event code is still required, and the chosen name does not change that', () => {
+test('no event code is needed for an app address (MEMBER-APP-ADDRESS-NO-INVITE-1213)', () => {
   const { store, make, dropSlot } = setup();
   const noCode = make('nocode', null);
   dropSlot(noCode.id);
-  expect(store.createAppSlotForMember(noCode.id, undefined, { appSlug: 'my-notes' })).toEqual({ outcome: 'event-code-required' });
+  const created = store.createAppSlotForMember(noCode.id, undefined, { appSlug: 'my-notes' });
+  expect(created.outcome).toBe('created');
+  expect(created.outcome === 'created' ? created.slot.appSlug : null).toBe('my-notes');
   expect(store.createAppSlotForMember('missing-member', undefined, { appSlug: 'my-notes' })).toEqual({ outcome: 'member-not-found' });
 });
 

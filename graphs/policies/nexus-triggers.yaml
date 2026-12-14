@@ -1,0 +1,7 @@
+# NEXUS-TRIGGERS-ONE-VIEW — the one Nexus Triggers (넥서스 트리거) list.
+# Numbers read by src/nexus/api/triggers.ts (no code literals).
+version: 1
+# How far ahead (minutes) the «next run» of a cron rule is searched. Past it = «later».
+next_run_scan_minutes: 1440
+# Window (hours) for the «skipped (memo)» count shown per trigger.
+skip_window_hours: 24

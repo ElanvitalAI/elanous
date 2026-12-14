@@ -3,3 +3,37 @@ world: ops
 scenarios:
   - id: CANVAS-COST-BADGES-2
     module: src/ux-sim/sim-world/ops/canvas-cost-badges-2.ts
+
+fixture:
+  baseUrl: http://panel.invalid
+  workflowName: synthetic
+  nodeId: summarize
+  automationRunsPerMonth: 20
+  events:
+    - type: node_done
+      nodeId: summarize
+      result:
+        ok: true
+        output: summary
+        durationMs: 2400
+        usage: { inputTokens: 1200, outputTokens: 800 }
+        cost: { subscriptionUsd: 0.25, apiUsd: 0.5, grantUsd: 0.25 }
+    - type: node_done
+      nodeId: summarize
+      result: { ok: false, output: '', error: Retry failed, durationMs: 300 }
+  expected:
+    completed:
+      badges: ['시간 2.40초', '토큰 2,000', '비용 $1.00', '구독 $0.25 (25%)', 'API $0.50 (50%)', 'grant $0.25 (25%)']
+      monthly:
+        - 'Automation 월간 추정 · 월 20회'
+        - '예상 비용 $20.00/월 · 48.00초 · 40,000 토큰'
+        - '구독 $5.00 (25%) · API $10.00 (50%) · grant $5.00 (25%)'
+      alerts: []
+    retry:
+      badges: ['시간 0.30초', '토큰 —', '비용 —']
+      monthly: ['Automation 월간 추정 · 월 20회', '예상 비용 —']
+      alerts: ['Retry failed']
+    unscheduled:
+      badges: ['시간 2.40초', '토큰 2,000', '비용 $1.00', '구독 $0.25 (25%)', 'API $0.50 (50%)', 'grant $0.25 (25%)']
+      monthly: []
+      alerts: []

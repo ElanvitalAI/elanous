@@ -29,7 +29,7 @@ import {
   appendSupAgenda, readSupAgenda, readSupReportPolicy, renderSupPage, supCard, supFailedBy, supOverlaps, supPaths, supProposals, supRows, supSlot, type SupReportPolicy,
 } from '../../kit/fleet-audit/sup-report.js';
 import { recordKingdomsAuditTick } from '../../kit/fleet-audit/kingdoms-stability.js';
-import { effectRatio, opProxyCount, raiseFailures, readAcctPolicy, tickRunRatio, type AccountabilityFacts, type AcctPolicy } from '../../kit/fleet-audit/accountability.js';
+import { effectRatio, opProxyCount, raiseFailures, readAcctPolicy, tickRunRatio, unansweredMailByRecipient, type AccountabilityFacts, type AcctPolicy } from '../../kit/fleet-audit/accountability.js';
 
 /** The seat-state root (the SUP page dir is under it) — the one resolver the wake doors use. */
 const seatStateRoot = (): string => (require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js')).resolveSeatStateRoot();
@@ -333,11 +333,13 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
     accountability(members, now, ap, windowMin) {
       const out = new Map<string, AccountabilityFacts>();
       const nowMs = now.getTime();
+      let unanswered: Map<string, number> | null = null;
       let mail: { sender: string; recipient: string; body: string }[] | null = null; let overdueBy: Map<string, number> | null = null;
       try {
         const { MsgStore } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
-        const store = new MsgStore(join(stateRoot, 'msg', 'messages.db'), { now: () => now });
+        const store = new MsgStore(join(stateRoot, 'msg', 'messages.db'), { readOnly: true, now: () => now });
         try {
+          try { unanswered = unansweredMailByRecipient(store.db, now, ap); } catch { /* reply obligations unreadable */ }
           const senders = ap.opProxy.senders;
           mail = store.db.query(`SELECT sender, recipient, body FROM msg_messages WHERE sender IN (${senders.map(() => '?').join(',')}) AND created_at >= ? AND created_at < ? AND body LIKE ?`)
             .all(...senders, new Date(nowMs - ap.opProxy.windowH * 3_600_000).toISOString(), now.toISOString(), `%${ap.opProxy.marker}%`) as { sender: string; recipient: string; body: string }[];
@@ -349,6 +351,23 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
           }
         } finally { store.close(); }
       } catch { /* mail unreadable → proxy · overdue «모름» */ }
+      let unconsumed: Map<string, number> | null = null;
+      try {
+        const { prescriptionQueue } = require('../../kit/homeostasis/live.js') as typeof import('../../kit/homeostasis/live.js');
+        const { readQueue } = require('../../kit/homeostasis/ledger.js') as typeof import('../../kit/homeostasis/ledger.js');
+        const queue = prescriptionQueue();
+        if (queue) {
+          const result = readQueue(queue, stateRoot, stateRoot, nowMs);
+          if (result.why === 'ok') {
+            unconsumed = new Map();
+            for (const row of result.open) {
+              if (typeof row.agent !== 'string') continue;
+              const id = row.agent.toLowerCase();
+              unconsumed.set(id, (unconsumed.get(id) ?? 0) + 1);
+            }
+          }
+        }
+      } catch { /* prescription queue unreadable → «모름» */ }
       const fires = new Map<string, string[]>(); let firesOk = false;
       try {
         registry((_reg, db) => {
@@ -366,6 +385,8 @@ export function liveFleetAuditDeps(env: BodyEnv): FleetAuditDeps {
           effectRatio: eff,
           tickRun: firesOk && m.trigger ? tickRunRatio(fires.get(m.trigger) ?? [], ap) : null,
           overdue: overdueBy ? overdueBy.get(addr) ?? 0 : null,
+          unansweredMail: unanswered ? unanswered.get(addr.toUpperCase()) ?? 0 : null,
+          prescriptionsUnconsumed: unconsumed ? unconsumed.get(m.id.toLowerCase()) ?? 0 : null,
         });
       }
       return out;

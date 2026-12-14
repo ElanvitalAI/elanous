@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/M4-RESERVED-POOL-PLACEMENT-SKIP": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "P1: reservedHostId=reserved-r3 is skipped · selectedHostId=eligible-r3 · skippedHostIds=[reserved-r3] · placementCount=1 · reservedDispatchCount=0"
+    },
+    "supervisors/M4-RESERVED-POOL-SAME-TICK-SCALE-UP": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+"reason": "T1: tick=1 · routeHostId=scale-r3 · reservedHostId=reserved-r3 remains excluded · scaleUpCount=1 · scaleUpHostIds=[scale-r3] · placementCount=1 · reservedDispatchCount=0"
+    }
+  }
+}

@@ -104,6 +104,7 @@ test('same PR hitting delta-assessment-incomplete 3 times blocks 0 reviewers, ho
         noResultMin: 20,
         retryMax,
         retryExpireMin: 360,
+        sameHeadRunMax: 3,
         reviewWaitingMax: 10,
         trainRequestMaxAgeMin: 60,
       },

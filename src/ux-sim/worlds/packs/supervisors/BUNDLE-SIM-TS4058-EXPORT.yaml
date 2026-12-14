@@ -1,0 +1,18 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BUNDLE-SIM-TS4058-EXPORT
+    module: src/ux-sim/sim-world/supervisors/BUNDLE-SIM-TS4058-EXPORT.ts
+fixture:
+  declarationTest: src/definitions/bundle-sim-ts4058-export.test.ts
+  manifest: |
+    name: bundle-judge-fixture
+    version: 1.0.0
+    provides:
+      policies: [./policy.yaml]
+  policy: |
+    version: 1
+    roles:
+      classify:
+        provider: anthropic
+        model: bundle-fixture-model

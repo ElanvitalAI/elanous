@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WORLD-LEDGER-BRAIN-AXIS
+    module: src/ux-sim/sim-world/supervisors/world-ledger-brain-axis.ts
+fixture:
+  at: '2026-12-13T00:00:00Z'
+  host: scene-hand-host
+  allowed: [codex, grok]
+  rejected_family: 'acp:claude'
+  board_version: '0.4.14'

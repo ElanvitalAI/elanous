@@ -47,6 +47,8 @@ export interface DoctorPolicy {
   brain_budget_ms?: number;
   checks: Record<string, Check>;
   review: { waiting_max: number; tick_gap_min: number; backoff_sec: number };
+  /** BOTTLENECK-DOCTOR-FRONT-RED-ORDER: the landing audit class (op-landing-audit.yaml) whose PRs are `review_held_prs` · absent = unread */
+  review_hold?: { audit_class: string };
   /** prescription receivers' liveness (tick file under <state>/loop-agents/) · absent = every receiver counts as alive */
   receivers?: Record<string, { tick: string; fresh_min: number }>;
   stand_in?: string;
@@ -136,12 +138,19 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
   const stage = policy.order.find(stage => !skip.has(stage) && red.some(check => check.stage === stage));
   const fallback = red.find(check => check.stage === stage);
   if (!fallback) return { candidates: [], ignite: false };
+  // BOTTLENECK-DOCTOR-FRONT-RED-ORDER: a red check that names its own cause with no risk row of that id (review-hold) is a direct
+  // measurement of the cause — it outranks a cause inferred from a refusal share in the same stage (land-pregate-red on review)
+  const named = red.filter(check => check.stage === stage && policy.checks[check.metric]?.cause && !risk.bottlenecks.some(row => row.id === check.cause_key));
+  if (named.length) return { candidates: named, ignite: named.length > 1 || !named[0]!.owner };
   const ranked = risk.bottlenecks.flatMap(row => {
     if ((policy.stage_aliases[row.stage] ?? row.stage) !== stage) return [];
     const score = share(row, facts.risk);
     if (score <= 0) return [];
+    // a check that names its own cause (train-stall · review-hold) is matched only by the risk row of that id — an unrelated row of the
+    // same stage (land-pregate-red on review) must not re-route a measured review hold to its owner
     const match = red.find(check => check.stage === stage && check.cause_key === row.id)
-      ?? red.find(check => check.stage === stage && (!check.below || check.metric === (row.serves === 'lands' ? 'lands_per_hour' : 'greens_per_hour')));
+      ?? red.find(check => check.stage === stage && !policy.checks[check.metric]?.cause
+        && (!check.below || check.metric === (row.serves === 'lands' ? 'lands_per_hour' : 'greens_per_hour')));
     if (!match) return [];
     return [{ ...match, owner: row.owner, action: row.knob, cause_key: row.id, score }];
   }).sort((a, b) => b.score - a.score || a.cause_key.localeCompare(b.cause_key));

@@ -3,13 +3,15 @@
 // reap · mail-route · secret-lease · receipt/gate.run) strictly in-process with ZERO shell calls,
 // and records durable receipts into the isolated test-universe receipt ledger.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BUILTIN_KIT_KINDS, getNodeKind, hasNodeKind } from '../graph-kinds/registry.js';
 import { readReceiptRows } from '../kit/receipt/index.js';
 import { resolveFacts } from '../kit/resource-facts/index.js';
 import { INSTALLED_KITS } from '../loop-agent/v3/node-kinds.js';
+import { BUILTIN_KIT_NODE_NAMES, executeKitNode } from './kit-node-kinds.js';
+import { KIT_NODE_HANDLERS } from './kit-nodes/registry.js';
 import { runGraph } from './runner.js';
 
 const dirs: string[] = [];
@@ -26,10 +28,13 @@ function fakeJwt(expSec: number): string {
 describe('KIT-AS-NODE-KIND', () => {
   test('registers receipt, host-pick, reap, mail-route, trigger-lock, secret-lease in graph-kinds and INSTALLED_KITS', () => {
     for (const item of BUILTIN_KIT_KINDS) {
+      expect(INSTALLED_KITS).toContain(item.kit);
       expect(hasNodeKind('harness', item.kind)).toBe(true);
       expect(hasNodeKind('workflow', item.kind)).toBe(true);
       expect(getNodeKind('harness', item.kind)?.run).toEqual({ kit: { name: item.kit } });
-      expect(INSTALLED_KITS).toContain(item.kit);
+    }
+    for (const name of ['receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease']) {
+      expect(INSTALLED_KITS).toContain(name);
     }
   });
 
@@ -180,5 +185,31 @@ describe('KIT-AS-NODE-KIND', () => {
     // Secret token material never leaked into node outputs.
     const allOutputs = state.nodes.map((n) => n.output ?? '').join('\n');
     expect(allOutputs).not.toContain('sim-refresh-token-do-not-expose');
+  });
+});
+
+// HOT-FILE-SPLIT-KIT-NODE-KINDS-CB01F1: each kit node kind lives in its own module behind one registry,
+// so two features adding/changing different kits never edit the same file body.
+describe('HOT-FILE-SPLIT-KIT-NODE-KINDS-CB01F1', () => {
+  test('dispatcher holds no per-kit branches; every kit name resolves to a registered handler', () => {
+    const src = readFileSync(join(import.meta.dir, 'kit-node-kinds.ts'), 'utf8');
+    expect(src).not.toMatch(/case '[a-z-]+':/);
+    for (const name of BUILTIN_KIT_NODE_NAMES) expect(typeof KIT_NODE_HANDLERS[name]).toBe('function');
+    for (const name of ['bottleneck-doctor', 'chaos-drill']) expect(typeof KIT_NODE_HANDLERS[name]).toBe('function');
+  });
+
+  test('every lazily imported kit module resolves from its new kit-nodes/ location', () => {
+    const dir = join(import.meta.dir, 'kit-nodes');
+    const specs = readdirSync(dir).filter((f) => f.endsWith('.ts')).flatMap((f) =>
+      [...readFileSync(join(dir, f), 'utf8').matchAll(/import\('([^']+)'\)/g)].map((m) => join(dir, m[1]!.replace(/\.js$/, '.ts'))));
+    expect(specs.length).toBeGreaterThan(0);
+    expect(specs.filter((p) => !existsSync(p))).toEqual([]);
+  });
+
+  test('unknown kit and inherited object keys still fail closed exactly as before', async () => {
+    for (const kitName of ['nope', 'toString', '__proto__']) {
+      const r = await executeKitNode({ kitName, inputs: {}, root: '/nonexistent', artifactsDir: '/nonexistent' });
+      expect(r).toEqual({ ok: false, outcome: 'fail', error: `unknown kit node '${kitName}'`, evidence: { executor: 'kit', kit: kitName } });
+    }
   });
 });

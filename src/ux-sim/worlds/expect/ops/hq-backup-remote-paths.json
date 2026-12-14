@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-BACKUP-REMOTE-PATHS": {
+      "expect": "green",
+      "reason": "Remote standby tier, mirror and seat tools resolve under the standby home.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

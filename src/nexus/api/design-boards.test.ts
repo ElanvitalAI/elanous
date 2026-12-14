@@ -1,3 +1,4 @@
+import { testDesktopDeviceIds } from '../../../test/design-device-frames-regression';
 // /v1/design/boards — list (newest first · empty + reason when no project) · get · create · save (validated).
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -143,3 +144,22 @@ describe('/v1/design/boards', () => {
     expect(listDesignBoardRows(deps)).toMatchObject({ boards: [], reason: 'unreadable' });
   });
 });
+
+describe('/v1/design/boards?project=<id> (DESIGN-ELEMENT-MENU-COMPONENT)', () => {
+  test('the named project folder wins over the default repository · its saved components are listed · unknown id → no-repository', async () => {
+    const shown = mkdtempSync(join(tmpdir(), 'design-boards-shown-'));
+    const other = mkdtempSync(join(tmpdir(), 'design-boards-other-'));
+    roots.push(shown, other);
+    const deps: Partial<DesignBoardsRouteDeps> = {
+      resolveRepository: () => ({ repoRoot: other, repoSource: 'config' }),
+      projectFolder: (id) => (id === 'p-shown' ? shown : null),
+      components: (root) => (root === shown ? [{ id: 'c1', name: 'Card', layerCount: 1 }] : []),
+    };
+    const get = (query: string) => handleDesignBoards(new Request(`http://x${DESIGN_BOARDS_PATH}${query}`), DESIGN_BOARDS_PATH, deps).then((r) => r.json());
+    expect(await get('?project=p-shown')).toMatchObject({ repoRoot: shown, repoSource: 'project', reason: null, components: [{ id: 'c1' }] });
+    expect(await get('')).toMatchObject({ repoRoot: other, repoSource: 'config', components: [] });
+    expect(await get('?project=p-missing')).toMatchObject({ reason: 'no-repository', boards: [], components: [] });
+  });
+});
+
+testDesktopDeviceIds();

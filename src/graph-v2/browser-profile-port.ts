@@ -23,13 +23,16 @@
 //          card per profile until the person consents (then the same node runs) · a malformed port is a load error, never a run.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseProfilesPolicy } from '../browser-contract/profiles.js';
 import type { GraphCapabilityProviderDeclaration } from '../graph-runner/capabilities.js';
 
 export const BROWSER_SESSIONS = ['machine', 'human'] as const;
 export type BrowserSession = (typeof BROWSER_SESSIONS)[number];
-/** ELANOUS-BROWSER-PROFILES name pattern and stage-1 partition prefix (graphs/policies/browser-profiles.yaml · #42941). */
-const PROFILE_RE = /^[a-z0-9][a-z0-9-]{0,31}$/u;
-const PARTITION_PREFIX = 'persist:elanous-browser-';
+/** ELANOUS-BROWSER-PROFILES name pattern and stage-1 partition prefix — one source: graphs/policies/browser-profiles.yaml
+ *  (the same rules the browser contract's profile book uses, so a weave port and a browser_act profile name the same box). */
+const PROFILES_POLICY = parseProfilesPolicy();
+const PROFILE_RE = PROFILES_POLICY.namePattern;
+const PARTITION_PREFIX = PROFILES_POLICY.partitionPrefix;
 /** Names that would mean «the browser's own default box» — refused as a port value. */
 const DEFAULT_NAMES = new Set(['default', 'default-profile', 'profile-default']);
 

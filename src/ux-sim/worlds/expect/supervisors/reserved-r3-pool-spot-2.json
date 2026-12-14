@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RESERVED-R3-POOL-SPOT-2": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Active reservation blocks spot start; an unheld host starts normally."
+    }
+  }
+}

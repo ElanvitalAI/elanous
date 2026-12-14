@@ -8,7 +8,7 @@ import { replaySlotWait } from '../ux-sim/sim-world/fleet/fleet-batch-slot-wait-
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
 import { join } from 'node:path';
 import {
-  batchSlots, batchSummaryLine, hotFileLanes, parseFleetBatchPolicy, placeBatch, planFleetBatch, runFleetBatch,
+  accountGateSlots, batchBrainPayer, batchSlots, batchSummaryLine, hotFileLanes, parseFleetBatchPolicy, placeBatch, planFleetBatch, runFleetBatch,
   type BatchHost, type FleetBatchPolicy, type RunFleetBatchInput,
 } from './fleet-batch.js';
 
@@ -418,4 +418,39 @@ describe('FLEET-BATCH-SLOT-WAIT-REMEASURE: 0 slots → wait and re-measure', () 
     expect((await replaySlotWait(oneShot)).refusals).toEqual(Array(12).fill('no-slot'));
     expect((await replaySlotWait(policy, { neverFrees: true })).refusals).toEqual(Array(12).fill('slot-timeout'));
   });
+});
+
+test('FLEET-BATCH-POOL-GATE: an agy:* batch runs at most concurrency × pace factor capsules · the rest are shown waiting', async () => {
+  expect(batchBrainPayer('agy:gemini-3-pro')).toBe('agy');
+  expect(batchBrainPayer('codex')).toBeNull();
+  expect(accountGateSlots({ payer: 'agy', concurrency: 8, factor: 0.75 })).toBe(6);
+  expect(accountGateSlots({ payer: 'agy', concurrency: null, factor: 1 })).toBe(Infinity);
+  const goals = ['a', 'b', 'c', 'd', 'e'].map((g) => ({ goal: g }));
+  const f = fakeFleet();
+  const lines: string[] = [];
+  const r = await run(goals, f, { host: host(128, { cpus: 32 }), accountGate: { payer: 'agy', concurrency: 2, factor: 1 }, onProgress: (l) => lines.push(l) });
+  expect(f.peak()).toBe(2);
+  expect(lines.filter((l) => l.startsWith('[waiting]'))).toEqual(['[waiting] g3 · account agy paced (2/2 live · factor 1)',
+    '[waiting] g4 · account agy paced (2/2 live · factor 1)', '[waiting] g5 · account agy paced (2/2 live · factor 1)']);
+  expect(r.envelopes.map((e) => e.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
+  const held = await run(goals, fakeFleet(), { accountGate: { payer: 'agy', concurrency: 2, factor: 0 } });
+  expect(held.envelopes[0]).toMatchObject({ state: 'refused', summary: 'account agy paced (0/0 live · factor 0)' });
+});
+
+test('LAND-REPAIR-45093: a refused agy spawn frees the paced slot for queued goals', async () => {
+  const goals = ['refused', 'second', 'third'].map((goal) => ({ goal, brain: 'agy:gemini-3-pro' }));
+  const fleet = fakeFleet({ refuse: ['refused'] });
+  const lines: string[] = [];
+  const result = await run(goals, fleet, {
+    host: host(128, { cpus: 32 }),
+    accountGate: { payer: 'agy', concurrency: 2, factor: 0.5 },
+    onProgress: (line) => lines.push(line),
+  });
+
+  expect(fleet.peak()).toBe(1);
+  expect(lines.filter((line) => line.startsWith('[waiting]'))).toEqual([
+    '[waiting] g2 · account agy paced (1/1 live · factor 0.5)',
+    '[waiting] g3 · account agy paced (1/1 live · factor 0.5)',
+  ]);
+  expect(result.envelopes.map((envelope) => envelope.state)).toEqual(['refused', 'done', 'done']);
 });

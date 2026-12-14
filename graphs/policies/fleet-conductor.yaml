@@ -228,6 +228,40 @@ ship:
   timeout_sec: 120
   budget_sec: 240
 
+# ── foreign PR (a repair on a PR another seat owns) ─────────────────────────────────────────────────────────────────
+# FLEET-NO-PUSH-FOREIGN-PR (0.4.13 P0 · 12-13 08:2x KST): repair missions pushed to the branches of PRs other seats were still
+# working on. In the 24 h to 12-13 08:3x KST, 93 of 111 repair pushes went to PRs the fleet had not opened, 35 of them already on
+# the train. For example, #45880 and #45885 ([OP] p0) moved 86e469ff4 → 9437a56d8 and gained out-of-scope commits; the train
+# answered «reboard-wait: PR-own diff changed» and the owner's receipt and review no longer matched the head.
+# Rule: only a PR's owner pushes to its branch. The fleet owns the branches it opened (`own_branch`) and any branch its owner hands
+# over with a delegate label. For any other PR, the repair starts at the PR head but pushes to `proposal_branch`, opens a draft PR
+# on top of the owner's branch, and the conductor leaves one comment (`comment`) on the original PR. A PR on hq-lane with a receipt
+# at its current head is never touched: the goal is carded. Inside the mission, a pre-push hook refuses the owner's branch.
+# Code: src/kit/fleet-conductor/foreign-pr.ts.
+foreign_pr:
+  own_branch: '^(fleet|capsule)/'          # fleet goal PRs (index.ts branchOf) · capsule salvage drafts (worker-fleet.yaml salvage_push)
+  delegate_labels: ['delegates:fleet']     # the owner hands the branch to the fleet with this label
+  owner_title: '^\[([A-Za-z][A-Za-z0-9-]*)\]'  # group 1 = the owner seat in the PR title ([OP] · [HAND-07])
+  hq_lane_queue: land-graph/train/hq-lane.queue   # under the instance state root (the train's own queue file)
+  proposal_branch: 'fleet/proposal-{pr}-{head}'
+  proposal_hand: >-
+    Repair proposal for PR #{pr}, which {owner} owns. This worktree starts at its head ({head}). Never push to `{branch}`:
+    that branch belongs to {owner}, and a pre-push hook refuses it. Commit your repair here, then
+    `git push origin HEAD:refs/heads/{proposal}` and `gh pr create --draft --base {branch} --head {proposal} --title "fleet proposal for #{pr}"`
+    (body: what you changed and the focused test lines). Do not comment on #{pr} yourself: the conductor does that.
+    Your CHILD_RESULT names the proposal PR and its head.
+  goal_rewrite:
+    - match: 'Behind main or conflicting: `bun bin/elanous\.mjs land smart-merge-graph <pr> --json` \(it merges main, verifies and pushes the PR branch itself\)\.'
+      replace: 'Behind main or conflicting: merge origin/main into this worktree yourself. Do not run `land smart-merge-graph`: it pushes the owner''s branch.'
+    - match: ' — the capsule pushes your commits to the PR branch\.'
+      replace: ' — then push them to the proposal branch named above, never to the PR branch.'
+    - { match: 'merge main into the PR branch', replace: 'merge main into this worktree' }
+    - { match: 'make the real change and the real push', replace: 'make the real change and push it to the proposal branch' }
+  comment: >-
+    Fleet repair proposal for #{pr} (head {head}): #{proposal_pr} (branch `{proposal}`, based on this PR's branch).
+    The fleet did not push to this PR (FLEET-NO-PUSH-FOREIGN-PR), so its receipt and review still hold.
+    {owner}: merge #{proposal_pr} into this branch if you want the change, or close it.
+
 # ── autopsy (failed envelopes) ──────────────────────────────────────────────────────────────────────────────────────
 # class by summary regex (first match) → action: retry (place the same goal again ≤ placement.retry_max) · organ (an organ
 # evidence row for the named cell, goal dropped) · human (a card) · next (drop, take the next goal). No match = unclassified → human.
@@ -269,6 +303,12 @@ autopsy:
     - { class: relay-no-tool, match: 'no tool ran on this host', action: retry }
     - { class: relay-max-turns, match: 'agent exited with code 1: max turns', action: retry }
     - { class: relay-no-answer, match: 'HQ relay returned no final answer', action: retry }
+    # AUTOPSY-BRAIN-SUPPLY-NONE (OP 경로 감사 12-13 07:4x KST: 12-12 06:35Z~ 지휘자 원장 carded 298 «unclassified» 중 259 = capsule
+    # «brain supply: no brain supplied for code (…): agy:gemini-4-hydrogen-medium — tool calls 0 — the brain answered but never called
+    # a tool · … · gpt-6.1-terra — openai-codex unavailable» — aws2 220 · msb1 44 · minim5/minih 21. A brain-supply fault, not a person's
+    # decision; default `human` made each cell a dead card (255 still yellow). The summary is cut at both ends, so the match takes either
+    # half. Retried (≤ placement.retry_max) · the route node's reclassify re-routes the cards already written (≤ recard_per_tick).
+    - { class: brain-supply-none, match: 'no brain supplied for|tool calls 0 — the brain answe', action: retry }
     # FLEET-UNCLASSIFIED-RECLASSIFY (12-06 대표 «스팟에 개발 미션을 왜 안 주나»: 138 of 160 carded goals were «unclassified» — machine
     # failures no class named, so the default sent each to a person and nobody ever placed them again). Read from the 138 summaries:
     #   repair-target-gone   = the PR the repair names is already MERGED / CLOSED (20) — nothing to do: dropped, never a card.
@@ -384,13 +424,20 @@ lock:
 yield:
   window_min: 180
   short_window_min: 30
-  exploration_share: 0.15
+  # FLEET-ROUTE-MISSION-FIRST (OP 12-13 · 48 h ledger: capsule 928 goals → 9 % PR · mission 693 → 54 % · same goals, same hosts):
+  # exploration 0.15 → 0.05 keeps the capsule yield measured (≈ 1 in 20 goals per door host) without spending 15 % of the fleet on it.
+  exploration_share: 0.05
   flip_margin: 0.05
   no_reply_min: 40
   max_silent_missions: 2
   mission_deadline_min: 90
   mission_relay: true # Allow HQ relay hand missions on workers that pass the capability probe.
   relay_missions_max: 6 # Maximum concurrent HQ relay hand missions across the fleet.
+  # FLEET-ROUTE-MISSION-FIRST: false = a goal its host cannot run as a mission (no door · relay lease/probe failed · missions silent ·
+  # relay quota · a repair on a relay door) waits for a mission door instead of a capsule there (48 h: 618 such goals → 15 PRs · each
+  # spent an attempt). Revert (true ⊕ exploration 0.15) when dsp/fleet-yield.json shows fleet PRs over the last 6 h below the 6 h
+  # before this landed by more than 20 % — the row and the revert PR are DSP's (liaison-map 구현-공급).
+  forced_capsule: false
   home: dsp
   file: fleet-yield.json
 

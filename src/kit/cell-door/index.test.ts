@@ -75,6 +75,15 @@ describe('gaps — the scene must be on the PR head and green', () => {
 });
 
 describe('scene registry of a checkout + the CLI writes contract ⊕ scaffold', () => {
+  test('scenes with the same id in different worlds keep their own registrations', () => {
+    const registry = sceneRegistry(process.cwd(), policy);
+    expect(registry.get('land/BUILD-SIM-DEVICE')).toEqual({ world: 'land', expect: 'green' });
+    expect(registry.get('land/GATE-DESK-DISPATCH-ZERO')).toEqual({ world: 'land', expect: 'green' });
+    expect(registry.get('ops/BUILD-SIM-DEVICE')?.world).toBe('ops');
+    const contract = planCellNew({ id: 'WORLD-COLLISION', claims: ['land fixture'], edges: ['shared id'], world: 'land' }, policy, reg({})).contract;
+    const withSharedId = { ...contract, core: contract.core.map(row => ({ ...row, proof: { ...row.proof, ref: 'land/BUILD-SIM-DEVICE' } })) };
+    expect(contractSceneGaps(withSharedId, registry, policy).some(gap => gap.ref === 'land/BUILD-SIM-DEVICE')).toBe(false);
+  }, 15000);
   test('cell new scaffolds the planned scene in the repo · cell check refuses it while red, by name', async () => {
     const repo = mkdtempSync(join(tmpdir(), 'cell-door-'));
     const logs: string[] = []; const orig = console.log;

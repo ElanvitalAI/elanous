@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HOT-FILE-SPLIT-FLEET-DECOMPOSE-BATCH-B5A6BD
+    module: src/ux-sim/sim-world/fleet/hot-file-split-fleet-decompose-batch-b5a6bd.ts

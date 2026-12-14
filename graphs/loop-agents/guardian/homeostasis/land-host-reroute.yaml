@@ -1,0 +1,16 @@
+# GUARDIAN hygiene class `land-host-reroute` (GUARDIAN-CAPACITY-RUBRIC · 12-13) — a land check had no host: the tsc pool short of RAM ·
+# host refusals handed to GUARDIAN · stranded local capacity · a gate spot below the tsc floor (src/res-graphs/capacity-rubric.ts).
+# The lever itself is the rubric's: the spot ask (min_mem_gb = tsc floor) is already written for the pool rows and
+# guardian-spot-workers keeps every budget guard; the routing fixes are code (cells SPOT-GATE-RAM-FLOOR · CAP-LOAD-LINE-UNIFY …).
+# This playbook is the consumer: one card with the finding to GUARDIAN's owner line ⊕ the consumption row (executed · trail) the next
+# rubric run and the auditor read. Reachability holds stay the host-facts / host-hold playbooks' (no host write from here).
+playbook_id: guardian-land-host-reroute
+duty: land-host-reroute
+owner: guardian
+recipe: K-GUARDIAN-DUTY-RX
+entry_node: card
+nodes:
+  - { node_id: card, op: card, text: 'land check host gap (capacity-rubric) — the prescription why names the rule and host · spot ask written for tsc pool rows' }
+  - { node_id: done, kind: gate }
+edges:
+  - { from: card, on: outcome, map: { '*': done } }

@@ -103,7 +103,7 @@ export function sweepLive(p: SweepPolicy, o: { stateRoot: string; repoRoot?: str
   const sizes: SweepState['sizes'] = {};
   for (const r of readings) for (const f of r.files) sizes[f.path] = { bytes: f.bytes, at: o.now.toISOString() };
   // «?» = a ledger that exists and could not be read whole (not an Elan that keeps no cases.jsonl)
-  const unknown = readings.filter(r => r.kind === 'loop' && r.ticks === null && !r.noLedger).map(r => r.id);
+  const unknown = readings.filter(r => r.unreadable || (r.kind === 'loop' && r.ticks === null && !r.noLedger)).map(r => r.id);
   const actionless = readings.filter(r => !r.retired && r.ticks !== null && r.ticks > 0 && r.actions === 0).map(r => r.address);
   return {
     layer: 'live', status: unknown.length ? 'partial' : 'ok', why: unknown.length ? `«?» (ledger unreadable or tail short of the window): ${unknown.join(',')}` : null, findings,
@@ -167,7 +167,9 @@ function recordUnlocked(layers: readonly LayerResult[], p: SweepPolicy, o: { sta
   const at = o.now.toISOString();
   const history = readRows(paths.findings);
   const prev = readSweepState(paths.state);
-  const rows = toRows(layers.flatMap(l => l.findings), history, at);
+  const rows = toRows(layers.flatMap(l => l.findings), history, at, prev.directiveSweepAt ?? null);
+  // any directive layer this sweep (skipped included) moves the clock — a broken ledger breaks the streak, it never bridges it
+  const directiveRan = layers.some(l => l.layer === 'directive');
   const day = at.slice(0, 10);
   const cellsToday = prev.cellsDay === day ? prev.cellsToday : 0;
   const ownerOf = (elan: string): string | null => o.map?.actors.get(elan.toUpperCase())?.up ?? null;
@@ -194,6 +196,7 @@ function recordUnlocked(layers: readonly LayerResult[], p: SweepPolicy, o: { sta
       cellsDay: day, cellsToday: cellsToday + cells.length,
       // kept until a door takes it (a refused post, or no door this run) — never dropped
       mailPending: send && !mailed ? send.slice(-8000) : null,
+      directiveSweepAt: directiveRan ? at : prev.directiveSweepAt ?? null,
     });
   }
   return { rows: written, cells, cellErrors, mailed, mail: send };
@@ -217,7 +220,7 @@ export function writeLayer(stateRoot: string, p: SweepPolicy, r: LayerResult, no
 export function readLayers(stateRoot: string, p: SweepPolicy, now: Date, maxAgeMin: number, runId: string): LayerResult[] {
   const dir = join(ledgerPaths(stateRoot, p).run, runId);
   const out: LayerResult[] = [];
-  for (const layer of ['scene', 'live', 'tui', 'replay'] as const) {
+  for (const layer of ['scene', 'live', 'tui', 'replay', 'directive'] as const) {
     try {
       const j = JSON.parse(readFileSync(join(dir, `${layer}.json`), 'utf8')) as LayerResult & { at: string };
       if (now.getTime() - Date.parse(j.at) <= maxAgeMin * 60_000) out.push(j);

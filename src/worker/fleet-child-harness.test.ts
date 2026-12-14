@@ -45,6 +45,38 @@ test('graph result exposes its verified output PR, not a reference in detail', a
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
 
+test('stop escalates when a child harness ignores SIGTERM', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'capsule-stubborn-'));
+  const marker = join(repo, 'pid');
+  let pid = 0;
+  const policy: FleetDriverPolicy = {
+    id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
+    collectTailLines: 5, defaultRuntime: 'sh',
+    runtimes: { sh: [process.execPath, '-e', `process.on('SIGTERM',()=>{});require('fs').writeFileSync(${JSON.stringify(marker)},String(process.pid));setInterval(()=>{},1000)`, '{goal}'] },
+    cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
+  };
+  try {
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    const driver = createChildHarnessFleetDriver(realChildHarnessHost, { salvagePushPolicy: null, afterDone: null, stopGraceMs: 200 });
+    const capsule = await driver.spawn({ goal: marker, owner: 'test', params: { repo } }, policy, () => {});
+    const deadline = Date.now() + 5000;
+    while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(10);
+    expect(existsSync(marker)).toBe(true);
+    pid = Number(readFileSync(marker, 'utf8'));
+    const result = await Promise.race([driver.stop(capsule.ref, 'SIGINT test'), Bun.sleep(8000).then(() => 'stop timed out')]);
+    expect(result).not.toBe('stop timed out');
+    const alive = (p: number): boolean => { try { process.kill(p, 0); return true; } catch { return false; } };
+    const goneBy = Date.now() + 5000;
+    while (alive(pid) && Date.now() < goneBy) await Bun.sleep(20);
+    expect(alive(pid)).toBe(false);
+    await driver.cleanup!(capsule.ref, policy);
+  } finally {
+    if (pid > 1) { try { process.kill(-pid, 'SIGKILL'); } catch { /* already stopped */ } }
+    rmSync(repo, { recursive: true, force: true });
+  }
+}, 10000);
+
 test('stop terminates the child process group and cleanup removes its capsule worktree', async () => {
   const repo = mkdtempSync(join(tmpdir(), 'capsule-stop-tree-'));
   const marker = join(repo, 'pids.json');

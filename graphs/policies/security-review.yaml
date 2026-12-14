@@ -6,19 +6,18 @@
 #    held both land graph and train when a touched path had no verdict. HQ returned to a local host.
 # C: at 12-07 21:48, all 18 train holds and 20 parked cars were waiting on security-4 review.
 #    86 of 158 reviews over two hours had no verdict. The hq-temporary condition had stopped holding.
-# A: skip the pre-land path-contact wait while this policy is active. Known security findings still block.
+# A: skip the pre-land path-contact wait while this policy is active. (12-13: known findings no longer block either — post-land FU.)
 #    The shared admission also retains its receipt checks. Train port wiring and security FU tracking follow in B.
+# SECURITY-PRE-LAND-GATE-REMOVE (0.4.13 P0 · 대표 12-13 08:0x «사전 보안 결함 경로 없애라 · 사후로 · 근본 수리»):
+#    `post-land` is the STANDING rule — no `until`, no `while` (both were the 12-07 time box: a missing file or a passed date put the
+#    pre-land review back). The reader's default for a missing / malformed file is post-land too. Pre-land security review returns
+#    only by `mode: blocking` here (a 대표 decision). Every pre-land security reader (review-hold · land graph decide · land train ·
+#    receipt security block · review delta · waiver security4_rule) reads this one switch.
 version: 1
 
-# blocking = review before land · post-land (also advisory) = land, then review within the declared period.
+# post-land = land first, security review after (standing · no date) · blocking = review before land (대표 only) · advisory = the old
+# time-boxed form (`while` + `until`, kept for the reader's legacy tests only).
 mode: post-land
-
-# The condition the advisory mode needs on top of the date: hq-temporary = the HQ host (resource facts `hq: true`) is a paid cloud
-# host (the temporary cloud HQ since 12-02) · always = the date alone.
-while: always
-
-# Hard end of the advisory period (ISO 8601). Missing / unparsable → blocking. Unquoted on purpose: a plain YAML string.
-until: 2027-03-31T00:00:00+09:00
 
 # The line every such decision / landed row / land receipt carries (the post-land readback finds its lands by it).
 receipt_line: "security-review: skipped (temp-HQ policy)"

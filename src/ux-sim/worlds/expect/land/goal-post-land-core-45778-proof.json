@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45778-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The actual registration test detects missing synthetic builtin kits including a future seventh kit; the existing chaos-drill registration omission is repaired."
+    }
+  }
+}

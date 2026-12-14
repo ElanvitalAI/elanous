@@ -25,9 +25,13 @@ queue_patrol:
   owner: TRAIN-MANAGER # the case owner and the Treg storm signal owner
 # REPAIR-LANE-DIVERT-NOT-LOST — immune antigen when repair-wake has waiting PRs while repair-lane.jsonl goes silent.
 repair_lane_patrol:
-  stall_after_min: 15   # repair-wake 대기>0 인데 repair-lane.jsonl 기록이 이 분 이상 비면 경보 → 트리거 수거 tick
+  stall_after_min: 45   # When repair wakes are pending, alert after this many minutes without a repair-lane.jsonl row.
   owner: TC             # landing-repair / landing-heal 주인 (경보 수신처)
   triggers: [landing-repair, landing-heal]
+  conversion_window_min: 45
+  conversion_min_repaired: 20
+  conversion_floor: 0.2
+  conversion_owner: TRAIN-MANAGER
 desktop_layout_patrol:
   case_sla_min: 60
   treatment_window_min: 15

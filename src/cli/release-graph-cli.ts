@@ -191,6 +191,12 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
       const announced = r.kind === 'flipped' ? announceBoardFlip(r.record, { stateRoot }) : undefined;
       return { kind: r.kind, current: r.record.current, previous: r.record.previous, ...(r.kind === 'refused' ? { reason: r.reason } : {}), ...(announced ? { announced } : {}) };
     },
+    // RELEASE-ROSTER-NEXT-AUTO: the next board's cell ids — a pre-written rank id that moved off it is reported at the flip.
+    boardCells: (version) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+      return listChecklist(version).items.map((item) => item.id);
+    },
     // RELEASE-PRESIGNED-AUTO: the same kit gate critpath uses, fed from this run's own cut (cut.json) and the critpath
     // dry-run ledger the `prepare` step wrote (binding ⊕ dryRunPass). No prepare yet → no binding → not a GO.
     preAuthGo: async (version, profile, opts) => {

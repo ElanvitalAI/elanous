@@ -9,6 +9,7 @@ export type RunChartDevice = 'run-supervisor' | 'macrophage' | 'run-doctor' | 'o
 export interface RunChartCell {
   runId: string; device: RunChartDevice | 'summary'; stopKey: string; observed: string; verdict: string; action: string;
   handoff: string | null; why: string; readStopKeys: string[]; waitCount?: number; failureClass?: string;
+  pregateGraph?: string;
 }
 export interface RunChartDecision extends Omit<RunChartCell, 'device'> { device: RunChartDevice; dir: string }
 export type RunChartWriteResult = 'recorded' | 'already-recorded' | 'conflicting-verdict' | 'missing-ledger' | 'ledger-write-refused';
@@ -36,6 +37,7 @@ function toChartCell(runId: string, e: RunLedgerEntry): RunChartCell {
     readStopKeys: Array.isArray(e.data.readStopKeys) ? e.data.readStopKeys.filter((x): x is string => typeof x === 'string') : [],
     ...(typeof e.data.waitCount === 'number' ? { waitCount: e.data.waitCount } : {}),
     ...(typeof e.data.failureClass === 'string' ? { failureClass: e.data.failureClass } : {}),
+    ...(typeof e.data.pregateGraph === 'string' ? { pregateGraph: e.data.pregateGraph } : {}),
   };
 }
 
@@ -96,6 +98,7 @@ export function recordRunChartDecision(input: RunChartDecision): RunChartWriteRe
       action: input.action, handoff: input.handoff ?? 'none', why: input.why.slice(0, 240), readStopKeys: input.readStopKeys.slice(-RUN_CHART_READ_CELLS),
       ...(input.waitCount === undefined ? {} : { waitCount: input.waitCount }),
       ...(input.failureClass === undefined ? {} : { failureClass: input.failureClass }),
+      ...(input.pregateGraph === undefined ? {} : { pregateGraph: input.pregateGraph }),
     } });
     // appendRunLedgerEntryChecked writes one row. Store summary with the decision row as a compact payload.
     return { append: true, entry: append.length === 1 ? append[0]! : { ...append[1]!, data: { ...append[1]!.data,

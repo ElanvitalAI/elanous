@@ -112,3 +112,7 @@ goal:
     - '숫자·호스트·모델·경로는 정책 YAML 에서 읽는다(코드 리터럴 금지) · 모델 id 리터럴 금지.'
     - '작업 디렉토리는 eln 이 준 경로만(배치 작업대 · worktree · TMPDIR) · 홈(~) 바로 아래 새 폴더·파일 금지.'
     - 'PR 제목 접두 `[OP] <CELL>` · 본문 «칸: <CELL>» ⊕ ## CONTRACT ⊕ RED/GREEN 출력. ⛔ force push · gh pr merge · waive-review · pkill · git stash.'
+    - 'Run FOCUSED tests only (`bun test <files>`).'
+    - 'Do the work in this session and do not hand it to background subagents.'
+    - 'Commit with the trailer `Co-authored-by: fleet-batch <fleet-batch@elanous.local>`.'
+    - 'End the final reply with `CHILD_RESULT {cell} pr=<number or none> head=<40-hex head sha>`.'

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-ROUND-BY-DIFF, module: src/ux-sim/sim-world/supervisors/review-disposition-carry-forward.ts }
+  - { id: REVIEW-WAIVER-SAME-DIFF-CARRY, module: src/ux-sim/sim-world/supervisors/review-disposition-carry-forward.ts }

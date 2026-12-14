@@ -185,6 +185,20 @@ export interface WriteDeps { readonly ledgerPath?: string; readonly now?: Date; 
 
 /** Apply one write to the live ledger (one lock · one append, or none on noop). Never throws on refusal — returns the plan. */
 export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
+  return applyHostWrite(w, deps);
+}
+
+/** Mirror the service lease into the registry under the same lock as ordinary host writes. */
+export function writeServiceHost(host: string, provider: string, active: boolean, leaseId: string, deps: WriteDeps): void {
+  const plan = applyHostWrite({
+    op: active ? 'add' : 'retire', host, kind: 'vm', by: 'loop:guardian',
+    reason: `service lease ${leaseId} ${active ? 'active' : 'stopped'}`,
+    addTags: active ? ['role:service', `cloud:${provider}`] : undefined,
+  }, deps, provider);
+  if (plan.result === 'refused' || plan.result === 'proposed') throw new Error(plan.why);
+}
+
+function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string): HostWritePlan {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const r = require('./resource-ledger.js') as typeof import('./resource-ledger.js');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -195,7 +209,19 @@ export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
   // Read · plan · append under one ledger lock: two concurrent tag writes never plan from the same stale row.
   let plan = null as HostWritePlan | null;
   r.recordWorldEventsWith(path, events => {
-    plan = planHostWrite(hostRowOf(wr.foldWorld(events, now).actors, w.host), w, schema, now.toISOString());
+    const current = hostRowOf(wr.foldWorld(events, now).actors, w.host);
+    if (serviceProvider && w.op === 'retire' && (!current?.registered || current.state !== 'active' || !current.tags.includes('role:service'))) {
+      plan = { result: 'noop', why: `${w.host} has no registered service row`, before: current, after: current, events: [] };
+      return [];
+    }
+    if (serviceProvider && current && (current.kind !== 'vm'
+      || current.tags.some(tag => tag.startsWith('cloud:') && tag !== `cloud:${serviceProvider}`))) {
+      throw new Error(`${w.host} is already registered to another machine or provider`);
+    }
+    const write = serviceProvider && w.op === 'add' && current?.registered && current.state !== 'active'
+      ? { ...w, op: 'restore' as const }
+      : w;
+    plan = planHostWrite(current, write, schema, now.toISOString());
     // GUARDIAN-OP-ANSWER-NOT-APPLIED: a non-applied row equal to one written within proposals.dedupe_min appends nothing
     // (12-11: one standing refusal re-appended ~680×/day and buried the proposals GUARDIAN must answer).
     const ev = plan.events[0];
@@ -254,7 +280,12 @@ export function detectDrift(input: {
 }): Drift[] {
   const { schema } = input;
   const all = [...input.active, ...input.retired];
-  const present = input.instances.filter(i => schema.reconcile.presentStates.includes(i.state.toLowerCase()) && !schema.reconcile.ignoreNames.includes(i.name));
+  // A provider may name a stopped-but-existing VM differently (GCP TERMINATED) — present_states_by_provider adds those states.
+  const isPresent = (i: CloudInstance): boolean => {
+    const st = i.state.toLowerCase();
+    return schema.reconcile.presentStates.includes(st) || (schema.reconcile.presentStatesByProvider?.[i.provider] ?? []).includes(st);
+  };
+  const present = input.instances.filter(i => isPresent(i) && !schema.reconcile.ignoreNames.includes(i.name));
   const out: Drift[] = [];
   const matched = new Set<string>();
   for (const inst of present) {

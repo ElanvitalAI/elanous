@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GIT-PUSH-RATCHET-EXPIRY-REGRESSION": {
+      "expect": "green",
+      "reason": "Preflight uses the target revision's rules and baseline across version skew and falls back to bundled rules for invalid modules.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

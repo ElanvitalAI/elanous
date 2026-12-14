@@ -39,7 +39,7 @@ test('views keep the values the consumers read before (moved unchanged)', () => 
   expect(acc.pack!.handModels!.fallback).toEqual(['subscription-headroom', 'credits-by-balance']);
   expect(acc.pack!.providers.openrouter!.accounts.default!.dailyCreditBudget).toBe(300);
   const review = loadReviewMixPolicy();
-  expect(review.mix).toEqual({ terra: 0, 'claude-acp': 50, 'gemini-acp': 50 });
+  expect(review.mix).toEqual({ terra: 0, 'claude-acp': 0, 'gemini-acp': 100 });   // CLAUDE-OFF-PAID-CREDITS 12-13
   expect(review.whenBlocked).toEqual(['grok']);
   expect(review.geminiUsageBlockMin).toBe(60);
   expect(review.forbid).toEqual(['glm', 'zai', 'z-ai', 'zhipu']);
@@ -48,8 +48,8 @@ test('views keep the values the consumers read before (moved unchanged)', () => 
   expect(author.acpTimeoutSec).toBe(600);
   const hands = loadClaudeHandsPolicy();
   expect(hands.launch).toEqual({ command: 'claude', args: ['--dangerously-skip-permissions'], model: 'opus' });
-  expect(hands.accounts).toEqual({ default: { hands: false, review: true, resetHint: null }, third: { hands: true, review: true, resetHint: null } });
-  expect(hands.fuel.stopAt).toBe(0.95);
+  expect(hands.accounts).toEqual({ default: { hands: false, review: false, resetHint: null }, third: { hands: true, review: true, resetHint: null } });
+  expect(hands.fuel.stopAt).toBe(0.8);   // CLAUDE-STOP-80 (대표 12-13 14:2x)
   expect(hands.route.tiers).toEqual(['hard']);
 });
 
@@ -57,7 +57,7 @@ test('the old paths are aliases: each resolves to the same view', () => {
   expect(readPolicyDoc(join(REPO, 'graphs/policies/review-mix.yaml'), 'review-mix')).toEqual(llmPackView('review-mix'));
   expect(readPolicyDoc(join(REPO, 'graphs/policies/authoring-llm.yaml'), 'authoring')).toEqual(llmPackView('authoring'));
   expect(readPolicyDoc(join(REPO, 'graphs/policies/claude-hands.yaml'), 'claude-hands')).toEqual(llmPackView('claude-hands'));
-  expect(loadReviewMixPolicy(join(REPO, 'graphs/policies/review-mix.yaml')).mix).toEqual({ terra: 0, 'claude-acp': 50, 'gemini-acp': 50 });
+  expect(loadReviewMixPolicy(join(REPO, 'graphs/policies/review-mix.yaml')).mix).toEqual({ terra: 0, 'claude-acp': 0, 'gemini-acp': 100 });
   // a pack file path itself reads as the view (never the raw uses.yaml)
   expect(loadReviewMixPolicy(join(REPO, 'graphs/policies/llm/uses.yaml')).whenBlocked).toEqual(['grok']);
   expect(loadAuthoringPolicy(join(REPO, 'graphs/policies/llm/uses.yaml')).acpTimeoutSec).toBe(600);
@@ -80,23 +80,25 @@ test('runtimes (CEO 12-01): hard ⊕ medium P0 → claude-hand · medium ⊕ eas
   expect(r.tiers.medium![0]).toBe('hand-tab');
   expect(r.tiers.easy![0]).toBe('hand-tab');
   expect(r.p0.medium![0]).toBe('claude-hand');
-  expect(r.pause.map(x => [x.kind, x.untilMs])).toEqual([['codex-hand', Date.parse('2026-12-07T15:00:00Z')]]);
+  // the 12-01 codex-hand pause has since left the shipped hands policy (test drift · REVIEW-CLAUDE-THIRD-1213 focused run)
+  expect(r.pause.map(x => [x.kind, x.untilMs])).toEqual([]);
 });
 
 test('chains: each use expanded in order (payer · credits)', () => {
   const p = shipped();
   const line = (u: Parameters<typeof useSteps>[1]) => useSteps(p, u).map(s => `${s.id}@${s.payer}${s.credits ? '$' : ''}`).join(' > ');
   expect(line('implement')).toBe('hands@hands > subscription-headroom@hands > credits-by-balance@hands$');   // LLM-HYDROGEN-SUB-FIRST: subscriptions first
-  expect(line('review')).toBe('claude-acp@claude > gemini-acp@agy:gemini > grok@grok');
+  expect(line('review')).toBe('gemini-acp@agy:gemini > grok@grok');   // CLAUDE-OFF-PAID-CREDITS 12-13
   expect(line('author')).toBe('acp:claude/opus@claude > acp:agy/gemini-4-carbon-high@agy:gemini');
   expect(line('judge')).toBe('codex@openai-codex > codex-credits@openai-codex$ > openrouter@openrouter$');
-  expect(line('loop-voice')).toBe('route:terra-default@openai-codex > route:terra-team@openai-codex > route:terra-third@openai-codex > route:claude-acp@claude > route:grok@grok > route:glm-openrouter@openrouter$');
+  expect(line('loop-voice')).toBe('route:terra-default@openai-codex > route:terra-team@openai-codex > route:terra-third@openai-codex > route:grok@grok > route:glm-openrouter@openrouter$ > route:claude-acp@claude');
   // 대표 12-01 18:1x «최상이면 codex sol»: sol on the subscription, then sol on codex credits
-  expect(line('op-seat')).toBe('sol@openai-codex > sol-credits@openai-codex$');
+  // op-seat now reads the apex chain (sol → terra → claude-acp → gemini-acp → grok · uses.yaml) — test drift
+  expect(line('op-seat')).toBe('route:sol-default@openai-codex > route:terra-default@openai-codex > route:gemini-acp@agy > route:grok@grok > route:claude-acp@claude');
 });
 
 test('lint refusals: mix ≠ 100 · GLM reviewer / author · a chain step that does not resolve · no on_exhausted · credits without a floor · agy group without windows', () => {
-  let p = clone(); col(p, 'review').mix!['claude-acp'] = 40;
+  let p = clone(); col(p, 'review').mix!['gemini-acp'] = 90;
   expect(lintLlmPack(p)).toContain('uses.yaml uses.review.mix: weights must sum to 100 (got 90)');
   expect(lintLlmPack(p)).toContain('roles.yaml tiers.review.no-subscription.mix: weights must sum to 100 (got 90)');
   p = clone(); col(p, 'review').fallback = ['grok', 'glm'];
@@ -123,9 +125,9 @@ test('a scratch pack dir (LLM_POLICY_PACK_DIR) is read the same way · an edit i
   try {
     cpSync(PACK, dir, { recursive: true });
     process.env.LLM_POLICY_PACK_DIR = dir;
-    expect(loadReviewMixPolicy().mix['gemini-acp']).toBe(50);
+    expect(loadReviewMixPolicy().mix['gemini-acp']).toBe(100);
     const doc = parse(readFileSync(join(dir, 'roles.yaml'), 'utf8')) as { tiers: { review: Record<string, Col> } };
-    doc.tiers.review['no-subscription']!.mix = { 'claude-acp': 70, 'gemini-acp': 30 };
+    doc.tiers.review['no-subscription']!.order = ['claude-acp', 'gemini-acp']; doc.tiers.review['no-subscription']!.mix = { 'claude-acp': 70, 'gemini-acp': 30 };
     writeFileSync(join(dir, 'roles.yaml'), stringify(doc));
     expect(loadReviewMixPolicy().mix).toEqual({ terra: 0, 'claude-acp': 70, 'gemini-acp': 30 });
     expect(composeLlmAccounts(readLlmPackRaw(dir).raw!).hand_models).toBeDefined();
@@ -139,9 +141,9 @@ test('show: one table — five use rows · the hand rows · pause active before 
   const lines = llmPolicyShowLines(shipped(), { dir: 'graphs/policies/llm', lint: [], nowMs: Date.parse('2026-12-01T09:00:00+09:00') });
   expect(lines[0]!.endsWith('· graphs/policies/llm (accounts · uses · hands · roles) · lint clean')).toBe(true);
   expect(lines.filter(l => /^(implement|review|author|judge|loop-voice|op-seat) /u.test(l)).length).toBe(6);
-  expect(lines.some(l => l.startsWith('review ') && l.includes('grok ') && !l.includes('terra') && l.includes('claude-acp 50 · gemini-acp 50') && l.includes('waiver'))).toBe(true);
+  expect(lines.some(l => l.startsWith('review ') && l.includes('grok ') && !l.includes('terra') && l.includes('gemini-acp 100') && l.includes('waiver'))).toBe(true);
   expect(lines.some(l => l.startsWith('author ') && l.includes('acp:claude/opus') && l.includes('acp:agy/gemini-4-carbon-high') && l.includes('credits_only'))).toBe(true);
-  expect(lines).toContain('  pause     codex-hand until 2026-12-08T00:00:00+09:00 (active) — CEO 12-01 11:3x terra/codex = eln OP 전용 — codex 손 새 배정 정지');
+  expect(lines.some(l => l.startsWith('  pause     codex-hand'))).toBe(false); // the 12-01 pause left the shipped policy (test drift)
   expect(lines.some(l => l.startsWith('  hard      claude-hand(claude/opus) → hand-tab('))).toBe(true);
 });
 

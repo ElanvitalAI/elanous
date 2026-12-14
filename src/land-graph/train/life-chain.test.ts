@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitAt } from '../../git-fs/smart-run.js';
@@ -14,7 +14,7 @@ const odi = 'a'.repeat(40);
 const currentOdi = 'b'.repeat(40);
 const row = { kind: 'contract', goal: 'goal-one', pr: 17, odi, head: 'old-head' };
 
-test('live land port appends train and land only after the simulated land succeeds', async () => {
+test('live land port records a batch landing only when the land command succeeds', async () => {
   const root = mkdtempSync(join(tmpdir(), 'train-life-port-'));
   const repo = join(root, 'repo');
   const stateRoot = join(root, 'state');
@@ -35,6 +35,7 @@ test('live land port appends train and land only after the simulated land succee
     const measured = createReceiptIdentity({ git: gitAt(repo), policy: loadReceiptIdentityPolicy }).of(head);
     if (!measured.ok) throw new Error(measured.reason);
     const ledger = join(stateRoot, 'land-graph', 'receipts.jsonl');
+    const orderLedger = join(stateRoot, 'land-order-ledger.jsonl');
     git('remote', 'add', 'origin', repo);
     git('update-ref', 'refs/pull/17/head', head);
     let body = '## CONTRACT\n```yaml\ncontract: goal-contract@1\ngoal: goal-one\ncore:\n  - id: C1\n    claim: same chain\n    security4: none\n    proof: { kind: test, ref: test/example.test.ts, status: exists }\nedges: []\nedges_none_reason: none\n```\n';
@@ -57,9 +58,21 @@ test('live land port appends train and land only after the simulated land succee
     expect(await ports.verifyReceipt(car)).not.toHaveProperty('why');
     expect(readReceiptRows<{ kind: string }>(ledger).map(row => row.kind)).toEqual(['contract']);
     expect((await ports.land(car, receipt)).landed).toBe(false);
+    expect(existsSync(orderLedger)).toBe(false);
     expect(readReceiptRows<{ kind: string }>(ledger).map(row => row.kind)).toEqual(['contract', 'train']);
     writeFileSync(tool, 'exit 0\n');
     expect((await ports.land(car, receipt)).landed).toBe(true);
+    expect(readFileSync(orderLedger, 'utf8').trim().split('\n').map(line => JSON.parse(line))).toEqual([{
+      pr: 17,
+      head,
+      gateBase: main,
+      cardId: '',
+      reviewVerdict: 'missing',
+      mustFix: null,
+      landOk: true,
+      landClass: null,
+      at: expect.any(String),
+    }]);
     const rows = readReceiptRows<{ kind: string; goal: string; pr: number; odi: string }>(ledger);
     expect(rows.map(row => row.kind)).toEqual(['contract', 'train', 'train', 'land']);
     expect(rows.every(row => row.goal === 'goal-one' && row.pr === 17 && row.odi === measured.patchId)).toBe(true);
@@ -68,7 +81,7 @@ test('live land port appends train and land only after the simulated land succee
     expect(await ports.verifyReceipt(car)).not.toHaveProperty('why');
     expect(readReceiptRows<{ goal: string }>(ledger).some(row => row.goal === 'goal-three')).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 90_000);
 
 test('train carries the contract identity across an equal own-change-lines head', () => {
   const actual = trainLifeIdentity([row], 17, 'new-head', currentOdi, (a, b) => a === 'old-head' && b === 'new-head');

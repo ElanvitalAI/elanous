@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/QA-UP-MAIL-QUESTION-HAND-HAND-AGY-F4A473": {
+      "expect": "green",
+      "greenSince": "2026-12-11 QA-UP-MAIL-QUESTION-HAND-HAND-AGY-F4A473",
+      "reason": "HAND questions to agy hands that a peer rule answers get the policy door before sending, so the same-window HAND to HAND-AGY unanswered share drops from 3/5 to 0/2; unmatched questions stay addressed."
+    }
+  }
+}

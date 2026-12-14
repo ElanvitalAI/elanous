@@ -16,6 +16,8 @@ import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import type { LlmOverrideSet, LlmPolicyLedgerEvent, LlmStateEvent, OverrideActor } from '../../resource-ledger/llm-policy-events.js';
+import { remoteHandHqEln } from '../remote-hand/hq-ledger.js';
+import { readHqGuardianState } from './llm-state-watch.js';
 import { loadLlmAccountPack, PACK_NAME, type Level, type LevelAction, type LlmAccountPack, type LlmUse, type LoadedPack, type UsePayment } from './llm-accounts.js';
 
 export type ClaimLayer = 'CEO' | 'safety' | 'OP' | 'RES' | 'GUARDIAN' | 'TRAIN-MANAGER' | 'phase' | 'level' | 'pack';
@@ -369,7 +371,7 @@ let ledgerCache: { path: string; at: number; events: LlmPolicyLedgerEvent[] } | 
 let ledgerReadAt: string | null = null;
 
 /** The ledger's LLM policy events (cached 30 s; a write by this process drops the cache). Never throws. */
-export function readLlmPolicyEvents(now = Date.now()): { events: LlmPolicyLedgerEvent[]; warning: string | null } {
+export function readLocalLlmPolicyEvents(now = Date.now()): { events: LlmPolicyLedgerEvent[]; warning: string | null } {
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
     const path = process.env.RESOURCE_FACTS_LEDGER?.trim() || r.resourceLedgerPath();
@@ -392,22 +394,35 @@ export function resetLlmDecisionCache(): void { ledgerCache = null; }
 export const latestState = (events: readonly LlmPolicyLedgerEvent[]): LlmStateEvent | null =>
   [...events].reverse().find((e): e is LlmStateEvent => e.event === 'llm-state') ?? null;
 
-/** The decision now (live pack ⊕ ledger). `consumer` records which revision that consumer applied. Never throws. */
+/** Remote hands keep their local overrides and replace all local guardian samples with HQ's snapshot. */
+export function readLlmPolicyEvents(now = Date.now()): ReturnType<typeof readLocalLlmPolicyEvents> & { hqStateUnavailable?: boolean } {
+  const local = readLocalLlmPolicyEvents(now);
+  const hq = remoteHandHqEln();
+  if (!hq) return local;
+  const remote = readHqGuardianState(hq);
+  const events = local.events.filter(e => e.event !== 'llm-state');
+  return {
+    events: remote.state ? [...events, remote.state] : events,
+    warning: [local.warning, remote.warning].filter(Boolean).join(' · ') || null,
+    hqStateUnavailable: remote.warning !== null,
+  };
+}
+
+/** The decision now (live pack ⊕ ledger). `consumer` records which revision that consumer applied. */
 export function llmAccountDecision(consumer?: string, now = new Date()): LlmAccountDecision {
   const loaded = loadLlmAccountPack();
-  const { events, warning } = readLlmPolicyEvents(now.getTime());
+  const { events, warning, hqStateUnavailable } = readLlmPolicyEvents(now.getTime());
+  const remote = hqStateUnavailable !== undefined;
   let pace: DecideInput['pace'];
   try { pace = (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePaceById(now.getTime()); } catch (error) {
-    const { remoteHandHqEln } = require('../remote-hand/hq-ledger.js') as typeof import('../remote-hand/hq-ledger.js');
-    if (remoteHandHqEln()) throw error;
-    pace = undefined;
+    if (remote && !hqStateUnavailable) throw error;
   }
   const d = decideLlmAccounts({ loaded, state: latestState(events), events, now, ...(ledgerReadAt ? { ledgerReadAt } : {}), ...(pace && Object.keys(pace).length ? { pace } : {}) });
   const out = warning ? { ...d, warnings: [...d.warnings, warning] } : d;
   if (consumer) reportApplied(consumer, out.revision, out.phase.value, now, loaded.changedAtMs);
   // GUARDIAN-STATE-STALE-CREDITS: every live consumer is a second detector of a frozen guardian (independent of its pulse) —
   // one debug row ⊕ one incident merge per process per 10 min (src/kit/resource-facts/llm-state-watch.ts). Never throws.
-  if (out.stateStale) {
+  if (out.stateStale && !remote) {
     try { (require('./llm-state-watch.js') as typeof import('./llm-state-watch.js')).reportStaleFromConsumer({ stale: true, ageMin: out.stateStale.ageMin, maxMin: out.stateStale.maxMin, at: out.stateAt }, now); } catch { /* observation only */ }
   }
   return out;

@@ -1175,3 +1175,106 @@ describe('REVIEW-WAIVER-BUDGET · bounded run · fair order · admission cache �
     expect(w2.comments[0]!.body).toContain('[Unclassified] Missing edge-case test for an empty list');
   });
 });
+
+// REVIEW-DISPOSITION-CARRY-FORWARD 1차 · REVIEW-WAIVER-FRESH-HEAD (audit 12-11 §3 ⑧ · 대표 12-13 15:5x): dispositions are filed under
+// pr@ownDiffId (the identity door) — a main-merge-only head keeps the open card and the YES; an own-diff change does not.
+describe('REVIEW-WAIVER-FRESH-HEAD · dispositions keyed by the PR-own diff', () => {
+  const H3 = '3333333333333333333333333333333333333333';
+  // The door's identity keys (kit/receipt-identity identityKey · equal iff the door's `same`).
+  const ID_A = `lines:${'a'.repeat(64)}`;
+  const ID_B = `lines:${'b'.repeat(64)}`;
+  /** H1 and H2 hold the same PR-own change (H2 merged main) · H3 is an own-diff change. */
+  const byDiff = (_n: number, h: string) => (h === H1 || h === H2 ? ID_A : h === H3 ? ID_B : null);
+
+  test('a main-merge-only head keeps the open card (no void · no second card) and the YES is written for the current head', async () => {
+    const { w, id } = await cardWorld({ review: SEC, carried: true });
+    w.ports.ownDiffId = byDiff;
+    w.prs = [pr(42901, H2)];
+    const moved = await run(w);
+    expect(moved.voided).toEqual([]);
+    expect(moved.escalated).toEqual([]);
+    expect(w.ledger.list({ status: 'open' }).map(e => e.id)).toEqual([id]);
+    await tapAs(w, id, 'a'); await tapAs(w, id, 'a:r0');
+    const r = await run(w);
+    expect(r.signed).toMatchObject([{ pr: 42901, decision: id }]);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toMatchObject([{ head: H2, by: 'CROWN', via: 'telegram', evidence: { signedHead: H1, carriedVia: 'own-diff', ownDiffId: ID_A } }]);
+    expect(readAudit(w.stateRoot, POLICY).map(a => a.outcome)).toContain('signature-carried');
+  });
+
+  test('an own-diff change still voids the card (the signature named the old change)', async () => {
+    const { w, id } = await cardWorld({ review: SEC, carried: true });
+    w.ports.ownDiffId = byDiff;
+    w.prs = [pr(42901, H3)];
+    expect((await run(w)).voided).toMatchObject([{ decision: id, why: 'head 바뀜 · 무효' }]);
+  });
+
+  test('an unmeasured identity keeps the old pr:head rule (fail closed): the card is voided on any head change', async () => {
+    const { w, id } = await cardWorld({ review: SEC, carried: true });
+    w.ports.ownDiffId = () => null;
+    w.prs = [pr(42901, H2)];
+    expect((await run(w)).voided).toMatchObject([{ decision: id }]);
+  });
+
+  test('#45150: the current head unreadable → the repair is held (no row for a head the PR may have left)', async () => {
+    const w = world({ pregate: () => null });
+    w.ports.prNow = async () => null;
+    const r = await run(w);
+    expect(r.repair).toEqual([]);
+    expect(r.waiting).toContainEqual(expect.objectContaining({ pr: 42901, why: expect.stringContaining('current head unreadable') }));
+    expect(readLedger(w.stateRoot).filter(x => x.event === 'review-waiver-repair')).toEqual([]);
+  });
+
+  test('the repair row names the head the PR carries now when it moved to the same PR-own diff', async () => {
+    const w = world({ pregate: () => null });
+    w.ports.ownDiffId = byDiff;
+    w.ports.prNow = async () => pr(42901, H2);
+    expect((await run(w)).repair).toMatchObject([{ pr: 42901, head: H2 }]);
+    expect(readLedger(w.stateRoot)).toMatchObject([{ pr: 42901, head: H2, event: 'review-waiver-repair', patch_id: ID_A }]);
+  });
+
+  test('upgrade: an AI rationale posted under the legacy pr:head key on A still answers B of the same diff (no second post)', async () => {
+    const AUTO = parseReviewWaiverPolicy(POLICY_TEXT.replace("auto_rationale: { enabled: false", "auto_rationale: { enabled: true"));
+    const w = world({ comments: () => [], carried: true, prs: [pr(42901, H2)] });
+    w.ports.ownDiffId = byDiff;
+    const postedAt = new Date(NOW.getTime() - 60 * 60_000).toISOString();
+    const text = `${AUTO.autoRationale.marker} No rationale comment was written for the failed review of ${H1.slice(0, 12)}.\n1. [Overly strict] [over-strict] edge-case test only`;
+    mkdirSync(join(w.stateRoot, 'land-graph'), { recursive: true });
+    writeFileSync(join(w.stateRoot, AUTO.statePath), JSON.stringify({ settled: {}, mailed: {}, finished: {}, autoRationale: { [`42901:${H1}:${FAIL_AT}`]: { at: postedAt, text } } }));
+    const r = await run(w, AUTO);
+    expect(w.comments.filter(c => c.body.includes(AUTO.autoRationale.marker))).toEqual([]);
+    expect(r.waiting.map(x => x.why).join(' ')).not.toContain('AI-drafted rationale posted ·');
+  });
+
+  test('#45150: a repair row is never written for a head the PR already left (fresh read before the row)', async () => {
+    const w = world({ pregate: () => null });
+    const moved = pr(42901, H3);
+    w.ports.prNow = async () => moved;
+    const r = await run(w);
+    expect(r.repair).toEqual([]);
+    expect(r.waiting).toContainEqual(expect.objectContaining({ pr: 42901, head: H1, why: expect.stringContaining('head moved to 333333333333') }));
+    expect(readLedger(w.stateRoot).filter(x => x.event === 'review-waiver-repair')).toEqual([]);
+  });
+
+  test('a repair row carries the PR-own diff id and a main-merge-only head does not write it again', async () => {
+    const w = world({ pregate: () => null });
+    w.ports.ownDiffId = byDiff;
+    expect((await run(w)).repair).toHaveLength(1);
+    expect(readLedger(w.stateRoot)).toMatchObject([{ pr: 42901, head: H1, event: 'review-waiver-repair', patch_id: ID_A }]);
+    w.prs = [pr(42901, H2)];
+    w.ports.admission = () => ({ admit: false, cls: 'review-fail', why: 'carried FAIL', carried: { kind: 'review-fail', fromHead: H1, patchId: ID_A, via: 'patch-id' } }) as ReviewAdmission;
+    expect((await run(w)).repair).toEqual([]);
+    // The carry is observable once: one `repair-carried` audit row (H1 → H2) · no second row on the next run.
+    expect(readAudit(w.stateRoot, POLICY).filter(a => a.outcome === 'repair-carried')).toMatchObject([{ pr: 42901, head: H2, from_head: H1, to_head: H2 }]);
+    await run(w);
+    expect(readAudit(w.stateRoot, POLICY).filter(a => a.outcome === 'repair-carried')).toHaveLength(1);
+  });
+
+  test('an upgrade carries a legacy repair row across a main merge', async () => {
+    const w = world({ pregate: () => null, carried: true });
+    expect((await run(w)).repair).toMatchObject([{ pr: 42901, head: H1 }]);
+    w.ports.ownDiffId = byDiff;
+    w.prs = [pr(42901, H2)];
+    expect((await run(w)).repair).toEqual([]);
+    expect(readLedger(w.stateRoot).filter(row => row.event === 'review-waiver-repair').map(row => row.head)).toEqual([H1]);
+  });
+});

@@ -107,3 +107,8 @@ policies:
   brain_choice_hands_max: 6
   block_resolve_p50_max_min: 60
   deputy_takeover_max_min: 15
+  tick_budget_sec: 90
+  repair_budget_sec: 60
+  repair_lag_target_min: 15
+  thread_backlog_ticks: 3
+  self_stall_after_min: 15

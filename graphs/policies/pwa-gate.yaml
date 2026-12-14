@@ -1,0 +1,6 @@
+# PWA build gate dependency recovery policy
+appDir: apps/pwa
+nextBinSpecifier: next/dist/bin/next
+commandTimeoutMs: 300000
+installMaxBufferBytes: 16777216
+buildMaxBufferBytes: 33554432

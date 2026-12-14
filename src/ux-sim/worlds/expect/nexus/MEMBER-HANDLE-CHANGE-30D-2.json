@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MEMBER-HANDLE-CHANGE-30D-2": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "API requests the new pin and revokes the previous file space."
+    }
+  }
+}

@@ -5,25 +5,42 @@
 // ③ live edit inspector (paused node · sim only) ④ assumption set preview (read-only YAML ⊕ diff line counts).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
-import { getWeavePlay, type WeavePlayClient } from '@/lib/weave-play-api';
+import { getWeavePlay, WEAVE_PLAY_OUTPUT_POLICY, type WeavePlayClient } from '@/lib/weave-play-api';
 import type { PlayOutput, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import type { CanvasGraph } from './graph-canvas-model';
 import { runPlay, type SessionUpdate } from './WeavePlayControl';
 import {
   activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, elanSimUnlinked, edgeRowsSorted, INVARIANT_LABELS, liveEditDraft, OUTPUT_TAB_LABEL,
-  outputTabs, passRateText, pickOutputTab, resultOf, setDiffLines, setYaml, tabOf, type LiveEditDraft, type OutputTab, type WeavePlaySession,
+  outputTabs, passRateText, pickOutputTab, resultOf, setDiffLines, setYaml, tabOf, terminalWorkbenchCell, webSandboxFrame, type LiveEditDraft, type OutputTab, type WeavePlaySession,
 } from './weave-play-model';
+
+/** WEAVE-PLAY-OUTPUT-TERMINAL — ANSI stripped · monospace · last N lines (policy) · [전체]. The Workbench terminal cell
+ *  renders the same `terminalWorkbenchCell` adapter. */
+export function TerminalOutput({ output }: { output: PlayOutput }) {
+  const [expanded, setExpanded] = useState(false);
+  const { view } = terminalWorkbenchCell(output, WEAVE_PLAY_OUTPUT_POLICY.terminalTailLines, expanded);
+  return <div data-el="weave.play.output.terminal.cell">
+    {view.hidden > 0 && <div className="text-[10px] text-muted-foreground">{view.hidden} lines hidden · Last {view.lines.length} lines</div>}
+    <pre data-el="weave.play.output.terminal" data-empty={view.empty ? 'true' : undefined} className="max-h-48 overflow-auto rounded bg-black p-2 font-mono text-[11px] whitespace-pre text-green-200">{expanded ? view.full : view.lines.join('\n')}</pre>
+    {view.canExpand && <button type="button" data-el="weave.play.output.terminal.full" aria-expanded={expanded}
+      className="mt-1 text-[11px] underline" onClick={() => setExpanded((v) => !v)}>{expanded ? 'Last ' + WEAVE_PLAY_OUTPUT_POLICY.terminalTailLines + ' lines' : 'All'}</button>}
+  </div>;
+}
 
 function OutputBody({ output }: { output: PlayOutput }) {
   const tab = tabOf(output);
   if (tab === 'web') {
-    // No `allow-scripts`: the Play's page is looked at, never run.
-    return <iframe data-el="weave.play.output.web" title={output.title} sandbox="" srcDoc={output.body}
-      className="h-48 w-full rounded border border-border bg-white" />;
+    // Empty sandbox (no allow-scripts) and a script-stripped srcdoc: the page is looked at, never run.
+    // One iframe per policy size (phone · tablet · desktop) — the same static document in each.
+    const frame = webSandboxFrame(output.body);
+    return <div data-el="weave.play.output.web" data-scripts={frame.scriptsRemoved} className="flex flex-wrap gap-2">
+      {frame.sizes.map((size) => <iframe key={size.id} data-el={`weave.play.output.web.size.${size.id}`} data-size={size.id}
+        title={`${output.title} · ${size.id}`} sandbox={frame.sandbox} srcDoc={frame.srcdoc}
+        width={size.widthPx} height={size.heightPx}
+        className="max-w-full rounded border border-border bg-white" />)}
+    </div>;
   }
-  if (tab === 'terminal') {
-    return <pre data-el="weave.play.output.terminal" className="max-h-48 overflow-auto rounded bg-black p-2 font-mono text-[11px] text-green-200">{output.body}</pre>;
-  }
+  if (tab === 'terminal') return <TerminalOutput output={output} />;
   if (tab === 'design') {
     const src = designImageSrc(output.body);
     return src

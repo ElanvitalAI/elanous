@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-VIEW-FRAMING": { "expect": "green", "reason": "All booth corners fit and the corner view sees the back panel through the front.", "greenSince": "2026-12-14" },
+    "desktop/BOOTH-VIEW-FRAMING-EDGES": { "expect": "green", "reason": "Extreme booths and aspect ratios fit, and malformed camera policies are rejected.", "greenSince": "2026-12-14" },
+    "desktop/BOOTH-VIEW-FRAMING-EVENT": { "expect": "green", "reason": "The export event plans three fitted PNGs with top-view shadows disabled.", "greenSince": "2026-12-14" }
+  }
+}

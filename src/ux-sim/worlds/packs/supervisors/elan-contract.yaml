@@ -12,7 +12,9 @@ scenarios:
   - { id: EIC-STALE-SHA-REPAIR, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
   - { id: EIC-DSP-DEMAND-KPI, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
   - { id: EIC-DSP-LEASE-HOLDER, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: GOAL-ELAN-GAP-DSP-3824CD2B53862FFD-PROOF, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
   - { id: EIC-JEV-TIMEOUT-FALLBACK, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
   - { id: EIC-TRAIN-SAME-CELL, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
   - { id: EIC-AUTOPILOT-AUTH-LOOP, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
   - { id: EIC-DESTRUCTIVE-NEVER-AUTO, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }
+  - { id: EIC-GUARDIAN-CREDENTIAL-RENEW, module: src/ux-sim/sim-world/supervisors/elan-contract.ts }

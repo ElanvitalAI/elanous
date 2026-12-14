@@ -27,13 +27,13 @@ export type Counts = Record<Kind, Record<string, number>>;
 
 /** Where a fact's value legitimately lives (the defaults of the accessor kit · the model tier SSOT). */
 export const REGISTRY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
-  host: new Set(['src/kit/resource-facts/defaults.ts']),
+  host: new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/host-device-protect.yaml']),
   account: new Set(['src/kit/resource-facts/defaults.ts']),
   // LLM-CATALOG-ONE (CEO 12-03): graphs/policies/llm/catalog.yaml is the single source of model facts.
   model: new Set(['src/kit/resource-facts/defaults.ts', 'src/model-tier/llm-tier-map.ts', 'graphs/policies/llm/catalog.yaml']),
   // LAND-REVIEW-WAIVER-DELEGATION (대표 12-05 15:31): a signed crown delegation's expiry is a policy value of its one registry file.
-  // OP-AUTO-WAIVER-EXPIRE (대표 12-12 06:2x): the 11-03 absence delegation's expiry lives in its one reader's policy (require_review.absence_delegation).
-  expiry: new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/review-waiver-delegation.yaml', 'graphs/policies/land-review-hold.yaml']),
+  // OP-AUTO-WAIVER-EXPIRE: absence delegation expiry lives in land-review-hold; host protection expiry lives in its policy.
+  expiry: new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/review-waiver-delegation.yaml', 'graphs/policies/land-review-hold.yaml', 'graphs/policies/host-device-protect.yaml']),
   seat: new Set(['src/kit/resource-facts/defaults.ts']),
   path: new Set(['src/kit/resource-facts/defaults.ts']),
   usage: new Set(['src/kit/resource-facts/defaults.ts']),

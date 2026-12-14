@@ -1,0 +1,5 @@
+schema: 1
+world: review
+scenarios:
+  - id: PORTABLE-PREGATE-PARSER
+    module: src/ux-sim/sim-world/review/portable-pregate-parser.ts

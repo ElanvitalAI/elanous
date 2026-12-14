@@ -95,6 +95,16 @@ security4_rule:
     - '^src/land-graph/(review-waiver|review-hold)[^/]*\.ts$'
     - '^graphs/policies/(review-waiver-delegation|land-review-hold|security4-paths)\.yaml$'
     - '^graphs/land/review-waiver[^/]*\.yaml$'
+    - '^graphs/policies/security-review\.yaml$'
+  # SECURITY-PRE-LAND-GATE-REMOVE (0.4.13 P0 · 대표 12-07 21:5x «보안 4종 = 사전 관문 아님 · 전부 사후» · 12-13 08:0x «근본 수리»):
+  # while graphs/policies/security-review.yaml is post-land (the standing rule) the whole guard above moves AFTER landing — security
+  # findings, always_crown_classes (auth · secret), the waiver code paths and the independent check (③) no longer ask before landing;
+  # the land graph's twice-daily window scores the landed head into a security FU cell and the daily digest lists every auto-waiver
+  # to 대표 (the post-land signature). Only these paths still need the Crown's YES BEFORE landing: the policies that define the
+  # delegation's own scope (who may waive · what counts as security · pre or post) — a waiver over a change to its own authority is
+  # never self-granted. (12-11 #45472 waited 12 h on a card for waiver CODE + run knobs — that now lands and is reviewed after.)
+  pre_sign_paths:
+    - '^graphs/policies/(review-waiver-delegation|land-review-hold|security4-paths|security-review)\.yaml$'
   # ② the rationale comment must classify every residual finding (`[<class id>]`, one line per finding, in review order).
   require_dispositions: true
   # ③ the independent check. Reviewer family = the first `reviewer_families` entry whose regex matches the review row's reviewer id;
@@ -132,6 +142,12 @@ classes:
   out-of-scope: Out of scope
   test-already-exists: Test already exists
   design-preference: Design preference
+  # REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE: the classes of graphs/policies/review-finding-triage.yaml (the triage rationale tags each finding).
+  core: Core defect
+  edge: Edge
+  scope-split: Out of this PR — split
+  proof-request: Evidence request
+  security-post: Security — post-landing review
 unclassified_label: Unclassified
 # Only confirmed security findings can reach the Crown.
 crown_escalation_classes: [security]
@@ -191,6 +207,9 @@ run:
   # deferred PRs go first next run · a measured admission is reused while head ⊕ reviews ⊕ waivers are unchanged, up to
   # admission_cache_min.
   budget_sec: 120
+  # REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE (12-12 21:41Z «deferred judge 52» — collect spent 98–528 s of budget_sec, so the judge got one
+  # PR a run and 46 of 58 terra-FAIL PRs were never judged): the judge's own window, measured from the judge's start.
+  judge_budget_sec: 240
   admission_cache_min: 30
   # DELEGATION-SEC4-EDGE (12-06 06:33Z own tick: «measured 0 · deferred measure 89 · collect 82 s» — listing 292 open PRs spent the
   # whole collect half before one admission was measured, so #42967 / #42981 were never judged and 대표 typed the waiver): the measure

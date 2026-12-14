@@ -12,6 +12,7 @@ import { listAvailableMarketPlugins } from '../plugins/install/market-list.js';
 import { readCodexPluginList } from '../acp/codex-plugins.js';
 import { emitDecision } from '../live/detail-switch.js';
 import { OFFICIAL_INDEX_KEYS } from '../market/official-keys.js';
+import { registerTemplateMarketCommands } from '../market/template-cli.js';
 import { installPlugin, listInstalledPlugins, PluginInstallError, removePlugin, type InstallEvent } from '../plugins/install/plugin-install.js';
 import { runBundledPluginScenes } from '../plugins/install/plugin-scenes.js';
 import { credentialStatus, setPluginCredentials } from '../plugins/install/plugin-credentials.js';
@@ -357,6 +358,7 @@ export function registerPluginCommands(program: Command, deps: {
         process.exitCode = 1;
       }
     });
+  registerTemplateMarketCommands(market, { trustedKeys: keys });
   plugin.command('list').description('List installed plugins').option('--json', 'JSON array')
     .action((opts: { json?: boolean }) => {
       try {

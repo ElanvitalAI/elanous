@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/HARNESS-ASK-PATH-INFLATION": {
+      "expect": "green",
+      "reason": "Declared targets pass without counting traced context; over-cap goals still stop.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

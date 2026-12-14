@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-FIX-43830-1": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Serialized parser preserves JS and TS failure identities and ignores unrelated rows in a test universe."
+    }
+  }
+}

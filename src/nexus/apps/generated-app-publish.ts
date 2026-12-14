@@ -22,12 +22,14 @@ export interface GeneratedPublisherOptions {
   artifactRoot: string; appsRoot: string; appHost: NexusAppHost;
   /** Defaults to Nexus's production state roots; explicit roots keep fake hosts isolated. */
   databaseDirectory?: string; sessionDirectory?: string;
-  /** Test seam only; production binds a Tailscale interface, never 0.0.0.0. */
+  /** Test seam only; overrides the default listener transport. */
   listen?: (host: NexusAppHost, slug: string, previousUrl?: string) => Promise<AppListener>;
   /** Preview link transport (simulate). Defaults to `listen` when given, else the tailnet address or this machine's loopback. */
   previewListen?: (host: NexusAppHost, slug: string) => Promise<AppListener>;
-  /** Test seam: the tailnet share switch the default preview transport follows (off → loopback). */
+  /** Test seam: the tailnet share switch the default preview and publish transports follow. */
   previewShareSwitch?: PreviewShareSwitch;
+  /** Test seam for the local Tailscale device. */
+  probeTailnet?: typeof probeTailscale;
   /** Preview link lifetime; defaults to graphs/policies/app-publish-preview.yaml. */
   previewPolicy?: PreviewLinkPolicy;
   /** Policy file read at construction when `previewPolicy` is absent (a bad file refuses to construct). */
@@ -39,7 +41,7 @@ export interface GeneratedPublisherOptions {
 /** APP-PUBLISH-PREVIEW-LINK-NEXUS: how long a simulate preview link opens the sealed build (policy SSOT, no literal here). */
 export interface PreviewLinkPolicy { linkTtlMs: number; expiredNoticeMs: number; maxOpen: number }
 export const PREVIEW_LINK_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/app-publish-preview.yaml');
-export function loadPreviewLinkPolicy(path = PREVIEW_LINK_POLICY_PATH): PreviewLinkPolicy {
+export function loadPreviewLinkPolicy(path = PREVIEW_LINK_POLICY_PATH) {
   const document = object(parseYaml(readFileSync(path, 'utf8')));
   if (document.version !== 1) throw new Error('app-publish-preview policy: unsupported version');
   const preview = object(document.preview);
@@ -48,8 +50,12 @@ export function loadPreviewLinkPolicy(path = PREVIEW_LINK_POLICY_PATH): PreviewL
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) throw new Error(`app-publish-preview policy: preview.${key} invalid`);
     return value;
   };
-  return { linkTtlMs: minutes('link_ttl_minutes', 24 * 60) * 60_000, expiredNoticeMs: minutes('expired_notice_minutes', 24 * 60) * 60_000,
-    maxOpen: minutes('max_open', 256) };
+  const shareOffAddress = object(document.listener).share_off_address;
+  const maxOpen = minutes('max_open', 256);
+  const linkTtlMs = minutes('link_ttl_minutes', 24 * 60) * 60_000;
+  const expiredNoticeMs = minutes('expired_notice_minutes', 24 * 60) * 60_000;
+  if (shareOffAddress !== '127.0.0.1') throw new Error('app-publish-preview policy: listener.share_off_address invalid');
+  return { linkTtlMs, expiredNoticeMs, maxOpen, shareOffAddress } as const;
 }
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const RUN = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
@@ -79,7 +85,7 @@ function tailnetIp(host: string): boolean {
 }
 
 /** Transport only: reuse the existing app host; each app gets a distinct origin.
- *  `allowLoopback` = tests, or a preview link on a one-machine member's own loopback (never a public promote). */
+ *  `allowLoopback` permits a link on this device only. */
 export function listenOnAppHost(host: NexusAppHost, slug: string, address: string, allowLoopback = false, previousUrl?: string): AppListener {
   if (!SLUG.test(slug) || !tailnetIp(address) && !(allowLoopback && address === '127.0.0.1')) fail();
   const previous = previousUrl ? new URL(previousUrl) : undefined;
@@ -107,30 +113,38 @@ export function listenOnAppHost(host: NexusAppHost, slug: string, address: strin
   origin = server.url.origin;
   return { url: origin + '/', stop: () => { server.stop(true); } };
 }
-async function productionListener(host: NexusAppHost, slug: string, previousUrl?: string): Promise<AppListener> {
-  const probe = await probeTailscale();
-  const ip = probe.alive ? probe.ips?.find(tailnetIp) : undefined;
-  if (!ip) throw new Error('tailnet app transport unavailable');
-  return listenOnAppHost(host, slug, ip, false, previousUrl);
-}
-
 /** The tailnet share switch as this universe may act on it (a test/sim universe reads `disabled` · #45459). */
 export type PreviewShareSwitch = () => 'ask' | 'enabled' | 'disabled';
 const readPreviewShareSwitch: PreviewShareSwitch = () => {
   // Lazy: the share reader lives on the CLI side (config + universe resolver); the publisher only asks its answer.
   const { readShareSwitch } = require('../../cli/share-auto-mount.js') as typeof import('../../cli/share-auto-mount.js');
-  return readShareSwitch();
+  return readShareSwitch(undefined, { strict: true });
 };
 
-/** A preview opens on the tailnet address when there is one, otherwise on this machine's loopback (1-machine member).
- *  With the tailnet share switched off (`disabled` — always so in a test/sim universe) it opens on loopback only. */
-export async function previewListener(host: NexusAppHost, slug: string, shareSwitch: PreviewShareSwitch = readPreviewShareSwitch): Promise<AppListener> {
-  let shared: string = 'disabled';
-  try { shared = shareSwitch(); } catch { /* unreadable switch → closed side: loopback */ }
-  if (shared === 'disabled') return listenOnAppHost(host, slug, '127.0.0.1', true);
-  const probe = await probeTailscale().catch(() => undefined);
+/** Select the bind address for both preview and promotion, including restored deployments. */
+async function selectListenerAddress(mode: 'preview' | 'publish', shareOffAddress: '127.0.0.1',
+  shareSwitch: PreviewShareSwitch, probeTailnet: typeof probeTailscale): Promise<string> {
+  let shared: ReturnType<PreviewShareSwitch>;
+  try { shared = shareSwitch(); }
+  catch {
+    if (mode === 'publish') throw new Error('Cannot publish app: tailnet sharing setting could not be read');
+    return shareOffAddress;
+  }
+  if (shared === 'disabled') return shareOffAddress;
+  const probe = await probeTailnet().catch(error => {
+    if (mode === 'publish') throw error;
+    return undefined;
+  });
   const ip = probe?.alive ? probe.ips?.find(tailnetIp) : undefined;
-  return listenOnAppHost(host, slug, ip ?? '127.0.0.1', !ip);
+  if (ip) return ip;
+  if (mode === 'preview') return shareOffAddress;
+  throw new Error('tailnet app transport unavailable');
+}
+
+export async function previewListener(host: NexusAppHost, slug: string, shareSwitch: PreviewShareSwitch = readPreviewShareSwitch,
+  probeTailnet = probeTailscale, shareOffAddress = loadPreviewLinkPolicy().shareOffAddress): Promise<AppListener> {
+  const address = await selectListenerAddress('preview', shareOffAddress, shareSwitch, probeTailnet);
+  return listenOnAppHost(host, slug, address, address === shareOffAddress);
 }
 interface OpenPreview { ownerId: string; slug: string; host: NexusAppHost; temp: string; listener?: AppListener; timer?: ReturnType<typeof setTimeout> }
 
@@ -145,7 +159,11 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
   const ledger = join(artifactRoot, 'generated-app-deployments');
   mkdirSync(ledger, { recursive: true, mode: 0o700 });
   const now = options.now ?? Date.now;
-  const previewPolicy = options.previewPolicy ?? loadPreviewLinkPolicy(options.previewPolicyPath);
+  const policy = loadPreviewLinkPolicy(options.previewPolicy ? undefined : options.previewPolicyPath);
+  const { shareOffAddress } = policy;
+  const previewPolicy = options.previewPolicy ?? policy;
+  const shareSwitch = options.previewShareSwitch ?? readPreviewShareSwitch;
+  const probeTailnet = options.probeTailnet ?? probeTailscale;
   const previews = new Map<string, OpenPreview>();
   // Preview copies die with the process that served them; a restart never re-serves a stale one.
   for (const entry of readdirSync(ledger, { withFileTypes: true })) {
@@ -189,11 +207,11 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
         : target.handle(request);
     } });
     const listen = options.previewListen ?? (options.listen ? (h: NexusAppHost, s: string) => options.listen!(h, s)
-      : (h: NexusAppHost, s: string) => previewListener(h, s, options.previewShareSwitch));
+      : (h: NexusAppHost, s: string) => previewListener(h, s, shareSwitch, probeTailnet, shareOffAddress));
     entry.listener = await listen(gated, slug);
     if (previews.get(id) !== entry) fail(); // superseded while starting: the newer preview owns the app
     const endpoint = new URL(entry.listener.url);
-    if (endpoint.protocol !== 'http:' || !endpoint.port || !(tailnetIp(endpoint.hostname) || endpoint.hostname === '127.0.0.1')
+    if (endpoint.protocol !== 'http:' || !endpoint.port || !(tailnetIp(endpoint.hostname) || endpoint.hostname === shareOffAddress)
       || endpoint.pathname !== '/' || endpoint.search || endpoint.hash || endpoint.username || endpoint.password) fail();
     entry.timer = setTimeout(() => closePreview(id), previewPolicy.linkTtlMs + previewPolicy.expiredNoticeMs);
     entry.timer.unref?.();
@@ -213,6 +231,43 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
     const temp = path + '.' + randomUUID();
     writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
     renameSync(temp, path);
+  };
+  const listenForPublish = async (slug: string, previousUrl?: string, live?: AppListener, retire?: () => void, beforeBind?: () => Promise<void>) => {
+    if (options.listen) return live ?? await options.listen(options.appHost, slug, previousUrl);
+    let address: string;
+    try { address = await selectListenerAddress('publish', shareOffAddress, shareSwitch, probeTailnet); }
+    catch (error) { retire?.(); throw error; }
+    await beforeBind?.();
+    const sameAddress = previousUrl && new URL(previousUrl).hostname === address;
+    if (sameAddress && live) return live;
+    retire?.();
+    return listenOnAppHost(options.appHost, slug, address, address === shareOffAddress,
+      sameAddress ? previousUrl : undefined);
+  };
+  const refreshListener = async (deployment: Deployment, assertHeld: () => void,
+    requireCurrentOwner?: () => Promise<void>) => {
+    const live = listeners.get(deployment.id);
+    const listener = await listenForPublish(deployment.slug, deployment.url, live, () => {
+      assertHeld();
+      live?.stop();
+      listeners.delete(deployment.id);
+    }, async () => {
+      await requireCurrentOwner?.();
+      assertHeld();
+    });
+    if (listener === live) return listener;
+    try {
+      assertHeld();
+      if (listener.url !== deployment.url) {
+        if (options.listen) fail();
+        write({ ...deployment, url: listener.url });
+      }
+      listeners.set(deployment.id, listener);
+      return listener;
+    } catch (error) {
+      listener.stop();
+      throw error;
+    }
   };
   const read = (id: unknown, pattern: RegExp): Record<string, unknown> => {
     if (typeof id !== 'string' || !pattern.test(id)) fail();
@@ -465,12 +520,12 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
         const deploymentId = 'dep-' + createHash('sha256').update(key + randomUUID()).digest('hex');
         if (existsSync(target) || options.appHost.slugs.includes(slug)) {
           const existing = read(activeId, DEPLOYMENT) as unknown as Deployment;
-          const live = activeId ? listeners.get(activeId) : undefined;
           const current = lstatSync(target, { bigint: true });
-          if (!live || existing.state !== 'published' || existing.ownerId !== ownerId || existing.runId !== request.runId
+          if (existing.state !== 'published' || existing.ownerId !== ownerId || existing.runId !== request.runId
             || existing.fingerprint !== built.fingerprint || current.dev.toString() !== existing.dev || current.ino.toString() !== existing.ino
             || fingerprint(target) !== existing.fingerprint) fail();
           await requireCurrentOwner();
+          const live = await refreshListener(existing, assertHeld, requireCurrentOwner);
           return { status: 'published', resultUrl: live.url, publicUrl: live.url, deploymentId: existing.id, runId: request.runId, scope: 'same-machine-tailnet' };
         }
         // A private staging inode is durably recorded before it can appear in appsRoot.
@@ -506,10 +561,10 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
           options.appHost.bindGeneratedOwner(slug, ownerId, built.fingerprint);
           options.appHost.mountDirectory(slug); mounted = true;
           const expectedEntry = await verifyEntry(options.appHost, slug);
-          listener = await (options.listen ?? productionListener)(options.appHost, slug);
+          listener = await listenForPublish(slug);
           const endpoint = new URL(listener.url);
           if (endpoint.protocol !== 'http:' || !endpoint.port
-            || !(tailnetIp(endpoint.hostname) || options.listen && endpoint.hostname === '127.0.0.1')
+            || !(tailnetIp(endpoint.hostname) || endpoint.hostname === shareOffAddress)
             || endpoint.pathname !== '/' || endpoint.search || endpoint.hash || endpoint.username || endpoint.password) fail();
           const response = await fetch(listener.url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
           if (response.status !== 200 || await response.text() !== expectedEntry) fail();
@@ -553,15 +608,15 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
           if (!value.url) fail();
           const target = join(appsRoot, value.slug);
           await withAppSourceLock(value.slug, target, async assertHeld => {
+            const current = read(id, DEPLOYMENT) as unknown as Deployment;
+            if (current.state !== 'published' || current.dev !== value.dev || current.ino !== value.ino || !current.url) fail();
             assertSlugOwner(value.slug, value.ownerId);
             const stat = lstatSync(target, { bigint: true });
             if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev.toString() !== value.dev || stat.ino.toString() !== value.ino
               || fingerprint(target) !== value.fingerprint) fail();
             if (!options.appHost.slugs.includes(value.slug)) options.appHost.mountDirectory(value.slug);
             assertHeld();
-            const listener = await (options.listen ?? productionListener)(options.appHost, value.slug, value.url);
-            if (listener.url !== value.url) { listener.stop(); fail(); }
-            listeners.set(id, listener);
+            await refreshListener(current, assertHeld);
             privateSlugs.set(value.slug, value.id);
             activeDeployments.set(runKey(value.ownerId, value.runId, value.slug), id);
             restored++;

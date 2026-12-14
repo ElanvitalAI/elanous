@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/ELANOUS-BROWSER-EXT-ACCOUNT-2": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Synthetic side-panel decisions are bound to the visible prompt, and site changes and Stop revoke it."
+    }
+  }
+}

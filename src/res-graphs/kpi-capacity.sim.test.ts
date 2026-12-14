@@ -9,6 +9,8 @@ import { parse } from 'yaml';
 import { kpiCapacityLedgerPath, loadKpiCapacityPolicy, readLedger, readSpotAsk, runKpiCapacityNode, spotAskPath, guardianKpiPath } from './kpi-capacity';
 import type { CardInput, IncidentInput, KpiCapacityDeps, SpotRoom } from './kpi-capacity';
 import { withCapacityAsk } from './spot-workers';
+import { loadCapacityRubricPolicy, runCapacityRubric } from './capacity-rubric';
+import { loadCapacityPolicy } from '../kit/resource-facts/capacity';
 
 const graph = parse(readFileSync('graphs/triggers/kpi-capacity-autoscale.yaml', 'utf8')) as { entry_node: string; terminal_nodes: string[]; nodes: { node_id: string; recipe?: string }[]; edges: { from: string; map: Record<string, string> }[] };
 const dirs: string[] = [];
@@ -38,13 +40,16 @@ function world(o: Opts = {}) {
     raise: (input) => { incidents.push(input); return 'raised'; },
     raiseCard: (c) => { cards.push(c); return true; },
   });
+  const rubricDeps = () => ({ stateRoot, root, now, policy: loadCapacityRubricPolicy(), input: () => ({
+    trainLines: '', landLines: (hour.landRows ?? []).map(r => JSON.stringify(r)).join('\n'), facts: [], capacity: loadCapacityPolicy(), spots: [], tscFloorGb: 25 }) });
   async function run(h: Hour): Promise<string[]> {
     hour = h;
     const path: string[] = []; let node = graph.entry_node;
     for (let i = 0; i < 20 && !graph.terminal_nodes.includes(node); i++) {
       path.push(node);
       const recipe = graph.nodes.find(n => n.node_id === node)!.recipe!;
-      const out = await runKpiCapacityNode(recipe.replace('cmd:kpi-capacity-', ''), deps());
+      // GUARDIAN-CAPACITY-RUBRIC: the rubric node runs its real body over this world's land rows (the hour's refusals)
+      const out = recipe === 'cmd:capacity-rubric' ? runCapacityRubric(rubricDeps()) as { outcome: string } : await runKpiCapacityNode(recipe.replace('cmd:kpi-capacity-', ''), deps());
       const next = graph.edges.find(e => e.from === node)!.map[out.outcome];
       if (!next) throw new Error(`no edge from ${node} on ${out.outcome}`);
       node = next;
@@ -62,7 +67,7 @@ const testBoundByHostRoom = { land: { cap: 1, waitPerSlot: 0, blocked: null }, t
 test('under-target hour → FAST opened + spot ask within budget · next hour the gain is recorded on the ledger', async () => {
   const w = world();
   const p1 = await w.run({ lands: 10, greens: 6, stages: testBoundByHostRoom });
-  expect(p1).toEqual(['measure', 'verify', 'decide', 'act', 'report', 'done']);
+  expect(p1).toEqual(['rubric', 'measure', 'verify', 'decide', 'act', 'report', 'done']);
   const r1 = w.ledger().at(-1)!;
   expect(r1.choice).toBe('spot');
   expect(r1.deficit).toEqual({ lands: 10, greens: 4 });
@@ -89,7 +94,7 @@ test('under-target hour → FAST opened + spot ask within budget · next hour th
 test('over budget → a decision card, never a spot ask · the free FAST lever still runs', async () => {
   const w = world({ spot: { live: 2, maxWorkers: 6, paceUsd: 2500, budgetUsd: 2142 } });
   const p = await w.run({ lands: 8, greens: 4, stages: testBoundByHostRoom });
-  expect(p).toEqual(['measure', 'verify', 'decide', 'card', 'act', 'report', 'done']);
+  expect(p).toEqual(['rubric', 'measure', 'verify', 'decide', 'card', 'act', 'report', 'done']);
   const r = w.ledger().at(-1)!;
   expect(r.choice).toBe('card');
   expect(w.cards.length).toBe(1);
@@ -113,7 +118,7 @@ test('spot at max_workers → card (beyond policy)', async () => {
 test('on target → hold with its reason on the ledger (no action needs a reason)', async () => {
   const w = world();
   const p = await w.run({ lands: 21, greens: 11, stages: testBoundByHostRoom });
-  expect(p).toEqual(['measure', 'verify', 'decide', 'report', 'done']);
+  expect(p).toEqual(['rubric', 'measure', 'verify', 'decide', 'report', 'done']);
   const r = w.ledger().at(-1)!;
   expect(r.choice).toBe('hold');
   expect(r.actions).toEqual([]);
@@ -123,7 +128,7 @@ test('on target → hold with its reason on the ledger (no action needs a reason
 test('unmeasured hour → report straight away, the reason says unmeasured (never zero)', async () => {
   const w = world();
   const p = await w.run({ lands: null, greens: null });
-  expect(p).toEqual(['measure', 'report', 'done']);
+  expect(p).toEqual(['rubric', 'measure', 'report', 'done']);
   expect(w.ledger().at(-1)!.noAction).toBe('unmeasured (sim pulse)');
   expect(w.ledger().at(-1)!.deficit).toEqual({ lands: null, greens: null });
 });
@@ -153,7 +158,7 @@ test('two acted hours without a gain → autopsy incident to the binding stage o
   expect(w.ledger().at(-1)!.noGainStreak).toBe(1);
   w.advance(60);
   const p = await w.run({ lands: 9, greens: 6, stages: testBoundByHostRoom });
-  expect(p).toEqual(['measure', 'verify', 'autopsy', 'decide', 'act', 'report', 'done']);
+  expect(p).toEqual(['rubric', 'measure', 'verify', 'autopsy', 'decide', 'act', 'report', 'done']);
   const r = w.ledger().at(-1)!;
   expect(r.noGainStreak).toBe(2);
   expect(r.autopsy?.owner).toBe('GUARDIAN');
@@ -174,4 +179,15 @@ test('a policy ceiling still binding under an open FAST window → card (raising
 
 test('KPI ask cannot override a local-first stage deficit', () => {
   expect(withCapacityAsk({ extra: 3, why: 'land', stageLocal: true }, { extra: 9, why: 'KPI', until: '2026-12-15T10:00:00Z' })).toEqual({ extra: 3, why: 'land', stageLocal: true });
+});
+
+test('GUARDIAN-CAPACITY-RUBRIC: an unmeasured KPI hour still reads host refusals → a GUARDIAN prescription ⊕ a tsc-floor spot ask', async () => {
+  const w = world();
+  const refused = (pr: number, min: number) => ({ at: new Date(w.now().getTime() - min * 60_000).toISOString(), event: 'refused', pr, cls: 'tsc-timeout',
+    why: 'STOP tsc-preflight rc=2 · reason=no-reachable-host waited=11s', next: { owner: 'GUARDIAN', action: 'tsc-timeout' } });
+  const p = await w.run({ lands: null, greens: null, landRows: [refused(45932, 12), refused(45932, 6)] });
+  expect(p).toEqual(['rubric', 'measure', 'report', 'done']);
+  const rx = readFileSync(join(w.root, '..', 'state', 'coord-homeostasis', 'prescriptions.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+  expect(rx.map(r => [r.sign, r.action, r.state])).toEqual([['land_host_refusal_intake', 'land-host-reroute', 'open']]);
+  expect(JSON.parse(readFileSync(spotAskPath(w.root), 'utf8'))).toMatchObject({ extra: 1, minMemGb: 25 });
 });

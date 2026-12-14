@@ -1,12 +1,13 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runOverlay } from '../../../apps/pwa/src/components/workflows/run-overlay';
+import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
 import { parseAssumptions } from '../../ux-sim/simkit/assumptions.js';
 import { runEdgeScenarios } from './edges.js';
-import { playWeave, readPlay } from './play.js';
+import { injectPlayToTest, playWeave, readPlay } from './play.js';
 
 const FIX = join(import.meta.dir, 'fixtures');
 const yaml = readFileSync(join(FIX, 'weave-play-demo.yaml'), 'utf8');
@@ -184,4 +185,53 @@ describe('playWeave', () => {
     expect(await playWeave({ yaml, root, continuePlayId: 'play-none', override: { node: 'notify', with: {} } })).toMatchObject({ ok: false });
     expect(await playWeave({ yaml, root, stored, set: 'missing' })).toMatchObject({ ok: false });
   });
+});
+
+test('green whole Play injects a synthetic event once into test trigger ingress', async () => {
+  const ir = `graph_id: ladder-demo
+version: 1
+entry_node: done
+terminal_nodes: [done]
+loop:
+  trigger:
+    events: [test.ready]
+    when: 'revision == 7'
+nodes:
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+edges: []
+`;
+  const root = fresh();
+  const testRoot = effectiveInstanceRoot();
+  mkdirSync(testRoot, { recursive: true });
+  const assumptions = parseAssumptions(`apiVersion: elanous.dev/simkit-assumptions/v1
+graph: ladder-demo
+sets:
+  - { name: selected, trigger: { revision: 7 } }
+  - { name: wrong, trigger: { revision: 6 } }
+`);
+  const play = await playWeave({ yaml: ir, root, stored: assumptions, set: 'selected' });
+  if (!play.ok) throw new Error(play.error);
+  const input = { yaml: ir, root, testRoot, playId: play.play.playId, triggerId: 'test.ready', eventId: 'same' };
+  expect(await injectPlayToTest({ ...input, testRoot: fresh() })).toMatchObject({ ok: false });
+  expect(await injectPlayToTest({ ...input, testRoot: prodInstanceRoot() })).toMatchObject({ ok: false });
+  expect(await injectPlayToTest({ ...input, yaml: ir + '\n' })).toMatchObject({ ok: false });
+  expect(await injectPlayToTest({ ...input, triggerId: 'test.other' })).toEqual({ ok: false, error: 'event-not-declared' });
+  const wrongRevision = await playWeave({ yaml: ir, root, stored: assumptions, set: 'wrong' });
+  if (!wrongRevision.ok) throw new Error(wrongRevision.error);
+  expect(await injectPlayToTest({ ...input, playId: wrongRevision.play.playId })).toEqual({ ok: false, error: 'condition-not-met' });
+  const first = await injectPlayToTest(input);
+  const second = await injectPlayToTest(input);
+  if (!first.ok) throw new Error(first.error);
+  expect(second).toEqual(first);
+  expect(first.status).toBe('done');
+  expect(JSON.parse(readFileSync(first.receiptPath, 'utf8'))).toMatchObject({
+    graphId: 'ladder-demo', status: 'done', path: ['done'],
+    input: { revision: 7, synthetic: true, graphEvent: { eventId: 'same', type: 'test.ready' } },
+  });
+  const receipts = readdirSync(join(testRoot, 'graph-runs', 'ladder-demo')).filter(name => name.endsWith('.json'));
+  expect(receipts).toEqual([`${first.runId}.json`]);
+  const paused = await playWeave({ yaml: ir, root, stopBefore: 'done' });
+  if (!paused.ok) throw new Error(paused.error);
+  const refused = await injectPlayToTest({ ...input, playId: paused.play.playId });
+  expect(refused.ok).toBe(false);
 });

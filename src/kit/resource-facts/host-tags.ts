@@ -34,7 +34,7 @@ export interface HostTagSchema {
   readonly implies: Readonly<Record<string, readonly string[]>>;
   readonly purposeTags: Readonly<Record<string, string>>;
   readonly topics: Readonly<Record<string, { select: string; consumer: string; effect: string; params: Readonly<Record<string, unknown>> }>>;
-  readonly reconcile: { readonly providers: readonly string[]; readonly presentStates: readonly string[]; readonly ignoreNames: readonly string[]; readonly namePrefixes: readonly string[]; readonly escalateTo: string;
+  readonly reconcile: { readonly providers: readonly string[]; readonly presentStates: readonly string[]; readonly presentStatesByProvider?: Readonly<Record<string, readonly string[]>>; readonly ignoreNames: readonly string[]; readonly namePrefixes: readonly string[]; readonly escalateTo: string;
     /** host-name prefix → provider for registry rows with no `cloud:` tag (spot rows) — judged «missing» only against that provider. */
     readonly providerHostPrefixes: Readonly<Record<string, string>>;
     /** a still-billing retired VM's estimated cost per day by provider (`default` for the rest) — the remnant_cost KPI. */
@@ -97,6 +97,7 @@ export function parseHostTagSchema(text: string): HostTagSchema {
     reconcile: {
       providers: strs(r.providers ?? [], 'reconcile.providers'),
       presentStates: strs(r.present_states ?? [], 'reconcile.present_states'),
+      presentStatesByProvider: Object.fromEntries(Object.entries(rec(r.present_states_by_provider ?? {}, 'reconcile.present_states_by_provider')).map(([k, v]) => [k, strs(v, `reconcile.present_states_by_provider.${k}`)])),
       ignoreNames: strs(r.ignore_names ?? [], 'reconcile.ignore_names'),
       namePrefixes: strs(r.name_prefixes ?? [], 'reconcile.name_prefixes'),
       escalateTo: typeof r.escalate_to === 'string' ? r.escalate_to : 'CROWN',

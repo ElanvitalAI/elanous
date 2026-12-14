@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BROWSER-WORKER-ASIDE-EGO": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "BROWSER-WORKER-ASIDE-EGO: Aside research worker and ego-lite screen-validation worker adapters, session separation, failure/delay/missing-feature friction ledger evidence, and December scope boundary verified on 1 machine."
+    }
+  }
+}

@@ -35,6 +35,19 @@ export function simWorldScenes(world: string): ReadonlySet<string> | undefined {
   return registeredScenes().byWorld.get(world);
 }
 
+/** JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE (대표 OP 12-12 정본): the reserved scene id of a contract's C0 «build sim device <device>» row. */
+export const DEVICE_SCENE = 'BUILD-SIM-DEVICE';
+/** Is `world/scene` registered — keyed by the PAIR (one scene id lives in several worlds: BUILD-SIM-DEVICE in desktop·op·ops·
+ *  supervisors). Strict for every row: an ordinary proof naming graph/BUILD-SIM-DEVICE needs that scene. `byWorld` = injected registry. */
+export function sceneRegisteredIn(world: string, scene: string, byWorld: (w: string) => ReadonlySet<string> | undefined = simWorldScenes): boolean {
+  return byWorld(world)?.has(scene) === true;
+}
+/** The reserved C0 «build sim device <d>» row ONLY: settled once <d>'s world pack is on main (scenes or not) — only a device with no
+ *  world yet is the cell's own work. Never used for ordinary rows (they keep sceneRegisteredIn). */
+export function deviceWorldRegistered(device: string, byWorld: (w: string) => ReadonlySet<string> | undefined = simWorldScenes): boolean {
+  return byWorld(device) !== undefined;
+}
+
 /** The registered scene ids that appear as whole tokens in `text` (registry ∩ text · no pattern guessing). */
 export function scenesNamed(text: string, index: ReadonlyMap<string, string>): string[] {
   if (!text) return [];
@@ -80,6 +93,16 @@ export function scenesInOwnDiff(ownChange: string, index: ReadonlyMap<string, st
     let sub = byWorld.get(world);
     if (!sub) { sub = new Map(); byWorld.set(world, sub); }
     sub.set(id, world);
+  }
+  // JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE: the flat index keeps ONE world per scene id — on the live registry a world file sees every
+  // scene registered in it (the pair index), so BUILD-SIM-DEVICE edited under ops/ binds even when the flat index says supervisors
+  if (sceneIndexMemo && index === sceneIndexMemo.byId) {
+    for (const [world, ids] of sceneIndexMemo.byWorld) {
+      worlds.add(world);
+      const sub = byWorld.get(world) ?? new Map<string, string>();
+      for (const id of ids) sub.set(id, world);
+      byWorld.set(world, sub);
+    }
   }
   const found = new Set<string>();
   let on = false;

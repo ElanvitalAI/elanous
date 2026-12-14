@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45784-PROOF": {
+      "expect": "green",
+      "reason": "The packaging configuration passes and the landing decision admits a ready head with a matching green fixture receipt.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

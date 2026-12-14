@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45877-PROOF": {
+      "expect": "green",
+      "reason": "Five nonrequests are folded, one pregate request is queued and answered, and the action ledger matches the reply.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

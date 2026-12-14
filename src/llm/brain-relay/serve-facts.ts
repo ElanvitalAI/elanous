@@ -4,7 +4,7 @@
 import { readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RelayPinFacts } from '../../kit/fleet-conductor/graph-nodes.js';
-import { liveRelayPolicy, parseHqRelayRef, relayBrainFor, type RelayPolicy } from './policy.js';
+import { loadRelayPolicy, parseHqRelayRef, relayBrainFor, type RelayPolicy } from './policy.js';
 
 export function relayUrlFile(): string {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -72,7 +72,10 @@ export function liveRelayPinFacts(body?: { kind: string; onHq: boolean; host: st
   try { text = readFileSync(relayUrlFile(), 'utf8'); } catch { text = null; }
   const r = readRelayUrl(text, pidAlive);
   const hasToken = body ? () => capsuleHasRelayToken(body.host, body.onHq) : undefined;
-  const { livePacing } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
-  const factors = livePacing()?.factors;
-  return relayPinFacts(r.url, liveRelayPolicy().policy, r.why, body, hasToken, payer => factors?.[payer] ?? null);
+  const { livePacing, llmMixPath } = require('../../kit/resource-facts/llm-mix.js') as typeof import('../../kit/resource-facts/llm-mix.js');
+  const { llmPackDir } = require('../../kit/resource-facts/llm-pack.js') as typeof import('../../kit/resource-facts/llm-pack.js');
+  const packDir = llmPackDir();
+  const { policy } = loadRelayPolicy(llmMixPath(packDir));
+  const factors = livePacing(undefined, packDir)?.factors;
+  return relayPinFacts(r.url, policy, r.why, body, hasToken, payer => factors?.[payer] ?? null);
 }

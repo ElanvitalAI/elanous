@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-371984": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-371984",
+      "reason": "TC delegates the graph-trigger exception once and retains the complete ledger goal and retry boundary for DSP."
+    }
+  }
+}

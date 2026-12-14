@@ -25,7 +25,8 @@ describe('policy (graphs/policies/gh-governor.yaml)', () => {
     expect(p.budget.graphqlPerSeatPerHour).toBe(2000);
     expect(p.budget.graphqlPerActorPerHour).toBe(1000);
     expect(p.budget.graphqlGlobalPerHour).toBe(4000);
-    expect([p.localGitLatest.refreshIntervalSec, p.localGitLatest.staleMaxSec, p.localGitLatest.fetchTimeoutSec, p.localGitLatest.prRefPrefix]).toEqual([120, 600, 60, 'refs/remotes/origin/pr']);
+    expect([p.localGitLatest.refreshIntervalSec, p.localGitLatest.staleMaxSec, p.localGitLatest.fetchTimeoutSec, p.localGitLatest.prRefPrefix]).toEqual([120, 1200, 180, 'refs/remotes/origin/pr']);
+    expect(p.localGitLatest.retryTimeoutSec).toBe(200); // LAND-LOCAL-GIT-REFRESH-TIMEOUT: must exceed fetch_timeout_sec
     expect(p.lanes.map(l => [l.name, l.graphqlPerHour])).toEqual([['land-graph', 1200], ['release-graph', 300], ['op-land-chain', 2000]]);
     expect(laneOf(p, governorActor({ ELANOUS_ACTOR: 'op-land-chain' }, '/h/hq/seats/OP'))?.name).toBe('op-land-chain');
     expect(p.lanes[0]!.actors).toContain('graph:land-graph');

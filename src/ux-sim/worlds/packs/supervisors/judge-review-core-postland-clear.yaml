@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-REVIEW-CORE-POSTLAND-CLEAR
+    module: src/ux-sim/sim-world/supervisors/judge-review-core-postland-clear.ts

@@ -8,9 +8,9 @@
 //
 // 세 얼굴: 관측 = this ledger (one JSON row per event · id · at · topic) ⊕ the loop-log line of the emit / 판단 근거 = the
 //          trigger's own `event` atom / 수복과 인계 = a trigger that missed the immediate tick still sees the row on the next beat.
-import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export type EventScalar = string | number | boolean;
 export interface TriggerEventRow { id: string; at: string; topic: string; [field: string]: EventScalar }
@@ -29,4 +29,28 @@ export function appendTriggerEvent(ledger: string, topic: string, fields: Record
   mkdirSync(dirname(ledger), { recursive: true });
   appendFileSync(ledger, `${JSON.stringify(row)}\n`);
   return row;
+}
+
+/** Poll only matching regular files. A failed scan leaves the registry's previous snapshot available for retry. */
+export function triggerFolderSnapshot(path: string, pattern: string): string {
+  const hash = createHash('sha256');
+  const root = realpathSync(path);
+  const rootStat = statSync(root, { bigint: true });
+  if (!rootStat.isDirectory()) throw new Error(`folder-changed path is not a directory: ${path}`);
+  const underRoot = (file: string) => {
+    const local = relative(root, file);
+    return !isAbsolute(local) && local !== '..' && !local.startsWith(`..${sep}`);
+  };
+  const files = [...new Bun.Glob(pattern).scanSync({ cwd: root, dot: true, followSymlinks: false })].sort();
+  for (const file of files) {
+    const fullPath = resolve(root, file);
+    if (!underRoot(fullPath)) continue;
+    const stat = lstatSync(fullPath, { bigint: true });
+    if (stat.isFile() && underRoot(realpathSync(fullPath))) hash.update(JSON.stringify([relative(root, fullPath), String(stat.ino), String(stat.size), String(stat.mtimeNs), String(stat.ctimeNs)]));
+  }
+  const scannedRoot = statSync(path, { bigint: true });
+  if (scannedRoot.dev !== rootStat.dev || scannedRoot.ino !== rootStat.ino) {
+    throw new Error(`folder-changed path changed during scan: ${path}`);
+  }
+  return hash.digest('hex');
 }

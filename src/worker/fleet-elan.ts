@@ -20,7 +20,7 @@ export const elanSummary = (r: ElanResult): string =>
 export interface ElanNoteDoor { requestNote(id: string, from: string, text: string): unknown | null }
 
 export function createElanFleetDriver(start: ElanStarter, door: ElanNoteDoor | null = null): FleetDriver {
-  const elans = new Map<string, { handle: ElanHandle; result: ElanResult | null; done: Promise<void> }>();
+  const elans = new Map<string, { handle: ElanHandle; result: ElanResult | null; failure: string | null; done: Promise<void> }>();
   /** One way in for send and steer, whatever the surface: a live handle here, else the ledger inbox (the Elan's next tick). */
   const note = async (ref: string, from: string, text: string): Promise<string> => {
     const e = elans.get(ref);
@@ -35,9 +35,9 @@ export function createElanFleetDriver(start: ElanStarter, door: ElanNoteDoor | n
       if (!input.goal) throw new Error('an Elan needs a goal');
       const h = await start({ ...input, goal: buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy)) });
       if ('refused' in h) throw new Error(h.refused);
-      const entry: { handle: ElanHandle; result: ElanResult | null; done: Promise<void> } = { handle: h, result: null, done: Promise.resolve() };
+      const entry: { handle: ElanHandle; result: ElanResult | null; failure: string | null; done: Promise<void> } = { handle: h, result: null, failure: null, done: Promise.resolve() };
       entry.done = h.done.then((r) => { entry.result = r; emit({ kind: 'result', ok: r.verdict === 'done', summary: elanSummary(r) }); },
-        (error: unknown) => { emit({ kind: 'result', ok: false, summary: `${h.id} crashed: ${error instanceof Error ? error.message : String(error)}` }); });
+        (error: unknown) => { entry.failure = `${h.id} crashed: ${error instanceof Error ? error.message : String(error)}`; emit({ kind: 'result', ok: false, summary: entry.failure }); });
       elans.set(h.id, entry);
       return { ref: h.id, registryId: `elan:${h.id}`, adopt: false };
     },
@@ -49,6 +49,7 @@ export function createElanFleetDriver(start: ElanStarter, door: ElanNoteDoor | n
     async collect(ref) {
       const e = elans.get(ref);
       if (!e) throw new Error(`Elan ${ref} is not in this process`);
+      if (e.failure !== null) return { tail: e.failure, result: { ok: false, summary: e.failure } };
       if (!e.result) { const p = e.handle.progress(); return { tail: `${ref} ${p.stage} · ${p.weight} · organs ${p.steps} · ticks ${p.ticks}` }; }
       return { tail: elanSummary(e.result), result: { ok: e.result.verdict === 'done', summary: elanSummary(e.result) } };
     },

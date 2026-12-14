@@ -58,7 +58,7 @@ const nextConfig: NextConfig = {
   // DESKTOP-PANE-SPLIT — a policy pack (graphs/policies/*.yaml) imported by a page arrives as its text; the page parses it
   // (pane-split-state.ts). One file, one set of numbers for els and the desktop terminal page.
   webpack: (config: { module: { rules: unknown[] } }) => {
-    config.module.rules.push({ test: /graphs[\\/]policies[\\/][^\\/]+\.ya?ml$/, type: 'asset/source' });
+    config.module.rules.push({ test: /(?:graphs[\\/]policies[\\/][^\\/]+|src[\\/]domains[\\/]chat-card\.policy)\.ya?ml$/, type: 'asset/source' });
     return config;
   },
 };

@@ -58,6 +58,20 @@ describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
     expect(readJudgeReview(projection, 702, H1)).toMatchObject({ verdict: 'fail', disposition: 'author-card', must: ['must fix'], securityFindings: [] });
   });
 
+  test('records an incomplete reviewer execution as a lost failed result with its reason', () => {
+    const store = memoryReviewLedgerStore();
+    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy! };
+    expect(requestReview(io, { pr: 706, head: H1, actor: 'SELF-REVIEW', via: 'self-review' }, new Date(T0)).ok).toBe(true);
+    expect(assignReview(io, { pr: 706, head: H1, actor: 'SELF-REVIEW', via: 'self-review', reviewer: 'claude-acp', engine: 'claude', slotToken: 'tok-706' }, new Date(T0 + ONE_MINUTE)).ok).toBe(true);
+    expect(startReviewRun(io, { pr: 706, head: H1, actor: 'SELF-REVIEW', via: 'self-review', reviewer: 'claude-acp', engine: 'claude', slotToken: 'tok-706', pid: 4706 }, new Date(T0 + 2 * ONE_MINUTE)).ok).toBe(true);
+    const transition = recordReviewResult(io, {
+      pr: 706, head: H1, actor: 'SELF-REVIEW', via: 'self-review', reviewer: 'claude-acp',
+      reviewed: false, verdict: null, failed: true, failureReason: 'reviewer-bin-missing',
+    }, new Date(T0 + 3 * ONE_MINUTE));
+    expect(transition.ok).toBe(true);
+    expect(transition.ok && transition.entry).toMatchObject({ state: 'result', reviewed: false, failed: true, failureReason: 'reviewer-bin-missing' });
+  });
+
   test('loads shipped graphs/policies/stage-ledger/review.yaml and rejects invalid policy docs', () => {
     const loaded = loadReviewStagePolicy();
     expect(loaded.errors).toEqual([]);

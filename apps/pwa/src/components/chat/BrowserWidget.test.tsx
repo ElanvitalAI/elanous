@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChatMessageView } from './ChatMessage';
+import { BrowserWidget } from './BrowserWidget';
 import type { ChatBlock, ChatMessage } from '@/lib/chat-runtime';
 import { BROWSER_SIDE_FLAG, browserFactsFromOutput, browserStepWords, browserWidget, CHAT_STOP_EVENT, durationWords, requestChatStop, sideBrowserOpen, workedForMs } from '@/lib/browser-activity';
 
@@ -113,5 +114,18 @@ describe('DESKTOP-SIMPLE-MODE browser widget', () => {
     expect(html).toContain('Used browser · Open login.example');
     expect(html).toContain('data-elanous-action="browser-widget-stop"');
     expect(html).toContain('Open browser to continue');
+  });
+});
+
+describe('BROWSER-CHAT-LIVE-MINIVIEW privacy', () => {
+  it('does not show a previous capture during a private handoff', () => {
+    const blocks = [
+      tool('s', 'desktop_browser_screenshot', 'done', 0, 1, {}, { capture: 'data:image/png;base64,AAAA' }),
+      tool('o', 'desktop_browser_open', 'done', 1, 2, {}, { handoff: 'Sign in to continue' }),
+    ];
+    const data = browserWidget(blocks, true, 2)!;
+    const html = renderToStaticMarkup(<BrowserWidget data={data} streaming />);
+    expect(html).toContain('Private step');
+    expect(html).not.toContain('data:image/png;base64,AAAA');
   });
 });

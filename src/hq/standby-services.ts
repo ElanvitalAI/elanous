@@ -6,8 +6,16 @@
  */
 import type { SshRunner } from './lease.js';
 import type { HqManagedServiceLabel, HqServiceController } from './transfer.js';
+import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
+import { loadNexusPortPolicy } from '../nexus/universe-ports.js';
 
-export const defaultHqNexusPort = 31416; // 출처: 내부 문서 `CONDUCTOR` (canonical HQ nexus port)
+export const defaultHqNexusPort = 31416; // the promote run's temporary nexus (handed off to the service below)
+
+/** The production nexus port the standby nexus service binds — graphs/policies/nexus-ports.yaml production.nexus (31415 · 대표 12-11),
+ *  not the promote run's temporary port. DR-1213 live run: a Linux standby unit on 31416 left every client's 31415 door empty. */
+function productionNexusPort(): number {
+  try { return loadNexusPortPolicy().production.nexus; } catch { return DEFAULT_NEXUS_HTTP_PORT; }
+}
 
 const standbyManagedServices: readonly HqManagedServiceLabel[] = [
   'com.elanous.postoffice',
@@ -68,7 +76,7 @@ export function standbyHqServiceSpecs(opts: StandbyPlistOptions): StandbyHqServi
   const stateDir = opts.stateDir ?? `${home}/.elanous-hqstate`;
   const cliPath = opts.cliPath ?? `${home}/.local/share/elanous/current/node_modules/elanous/bin/elanous.mjs`;
   const execPath = opts.execPath ?? 'bun';
-  const port = opts.nexusPort ?? defaultHqNexusPort;
+  const port = opts.nexusPort ?? productionNexusPort();
   const binDir = `${home}/.local/bin`;
   const pathEnv = opts.pathEnv ?? (opts.platform === 'linux'
     ? `${home}/.bun/bin:${binDir}:/usr/local/bin:/usr/bin:/bin`
@@ -80,12 +88,15 @@ export function standbyHqServiceSpecs(opts: StandbyPlistOptions): StandbyHqServi
     ELANOUS_STATE_DIR: stateDir,
     ELANOUS_STATE_DIR_SOURCE: 'explicit',
     ELANOUS_CONFIG_DIR: stateDir,
+    // An isolated instance refuses to start without an explicit tool cwd (DR-1213 live run · G6: nexus crash-looped on the Linux standby).
+    ELANOUS_TOOL_CWD: stateDir,
   };
 
   const argsFor = (label: HqManagedServiceLabel): string[] => {
     switch (label) {
       case 'com.elanous.postoffice':
-        return [execPath, cliPath, '--config-dir', stateDir, 'postoffice', 'run'];
+        // The post office is `msg serve --sse` (the HQ launchd job runs it on 17890) — there is no `postoffice run` command (DR-1213).
+        return [execPath, cliPath, '--config-dir', stateDir, 'msg', 'serve', '--sse', '--port', '17890'];
       case 'com.elanous.nexus':
         return [execPath, cliPath, '--config-dir', stateDir, 'nexus', 'run', '--port', String(port), '--http-host', '127.0.0.1', '--no-auto-build', '--no-auto-install'];
       case 'com.elanous.train-manager':

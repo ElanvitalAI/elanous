@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-DESKTOP-BROWSER-3BE8FD": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The assembled policy preserves the pre-split pack and rejects malformed input."
+    }
+  }
+}

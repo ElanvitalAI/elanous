@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-SCENE-DSP-LINT-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GREEN-1213",
+      "reason": "Same module as elan-organ/ELAN-SIM-SCENE-DSP-LINT-REFUSED, registered in the contract's world"
+    },
+    "elan/ELAN-SIM-SCENE-HOLD-PINGPONG": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GREEN-1213",
+      "reason": "Same module as elan-organ/ELAN-SIM-SCENE-HOLD-PINGPONG, registered in the contract's world"
+    },
+    "elan/ELAN-SIM-POLICY-CHANGE-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GREEN-1213",
+      "reason": "Same module as elan-organ/ELAN-SIM-POLICY-CHANGE-GATE, registered in the contract's world"
+    },
+    "elan/ELAN-SIM-M0": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GREEN-1213",
+      "reason": "Same module as elan-organ/ELAN-SIM-M0, registered in the contract's world"
+    }
+  }
+}

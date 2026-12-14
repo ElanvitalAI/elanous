@@ -6,10 +6,8 @@
 //    turn a silent Elan back into «정상» with no test seeing it.
 // Q: can a scene hand the audit one fleet of world facts and say which agents it must flag?
 // A: the world = one FleetReading per agent built from the scene's facts (tick age · KPI state ⊕ breach minutes · journal counts in the
-//    window · the four accountability facts) → the REAL judgeFleet under the checkout's OWN numbers: the auditor instance's policies
+//    window · the accountability facts) → the REAL judgeFleet under the checkout's OWN numbers: the auditor instance's policies
 //    block (<repoRoot>/graphs/triggers/supervisor-auditor-agent.yaml · fleetPolicy) ⊕ <repoRoot>/graphs/policies/sup-audit-kpi.yaml.
-//    Facts the audit has no reader for (`unanswered_mail` · `prescriptions_unconsumed`) stay in the world and in the receipt — when an
-//    agent is called «정상» while they are non-zero, the scene can say so (that is the 12-12 gap · known_defect scene).
 // Events (one audit pass · tick 1):
 //   incident row=<agent>  health sick | degraded («아픔» · «저하» — the audit raised it) · detail = health ⊕ flags
 //   refused  row=<agent>  health unknown («모름» — a fact unread · never a pass)
@@ -35,7 +33,7 @@ interface AgentFacts {
   readonly id: string; readonly l0: string; readonly kpi: KpiState; readonly breachMin: number | null; readonly tickAgeMin: number;
   readonly cadenceMin: number | null; readonly acted: number; readonly failed: number; readonly refused: number;
   readonly opProxy: number | null; readonly effectRatio: number | null; readonly tickRun: number | null; readonly overdue: number | null;
-  readonly unansweredMail: number; readonly prescriptionsUnconsumed: number;
+  readonly unansweredMail: number | null; readonly prescriptionsUnconsumed: number | null;
 }
 
 const ratio = (v: unknown, at: string): number | null => {
@@ -72,8 +70,8 @@ export function parseFleetAuditWorld(w: Record<string, unknown>): AgentFacts[] {
       effectRatio: f.effect_ratio === undefined ? null : ratio(f.effect_ratio, `${at}.facts.effect_ratio`),
       tickRun: f.tick_run === undefined ? null : ratio(f.tick_run, `${at}.facts.tick_run`),
       overdue: f.overdue === undefined ? null : countOrNull(f.overdue, `${at}.facts.overdue`),
-      unansweredMail: a.unanswered_mail === undefined ? 0 : nonNegInt(a.unanswered_mail, `${at}.unanswered_mail`),
-      prescriptionsUnconsumed: a.prescriptions_unconsumed === undefined ? 0 : nonNegInt(a.prescriptions_unconsumed, `${at}.prescriptions_unconsumed`),
+      unansweredMail: a.unanswered_mail === undefined ? null : countOrNull(a.unanswered_mail, `${at}.unanswered_mail`),
+      prescriptionsUnconsumed: a.prescriptions_unconsumed === undefined ? null : countOrNull(a.prescriptions_unconsumed, `${at}.prescriptions_unconsumed`),
     });
   });
   const seen = new Set<string>();
@@ -104,19 +102,16 @@ export async function runFleetAuditWorld(scene: ElanSimScene, ctx: WorldContext)
     id: a.id, l0: a.l0, trigger: `${a.id}-agent`, cadenceMin: a.cadenceMin, level: 'act', tickAt: iso(a.tickAgeMin), tickError: null,
     kpiState: a.kpi, kpi: a.kpi === 'missing' ? null : a.kpi === 'ok' ? 1 : 0, breachSince: a.breachMin === null ? null : iso(a.breachMin),
     acted: a.acted, failed: a.failed, refused: a.refused, topRefusal: null, escalated: false, lessons: 0,
-    acct: { opProxy: a.opProxy, effectRatio: a.effectRatio, tickRun: a.tickRun, overdue: a.overdue },
+    acct: { opProxy: a.opProxy, effectRatio: a.effectRatio, tickRun: a.tickRun, overdue: a.overdue, unansweredMail: a.unansweredMail, prescriptionsUnconsumed: a.prescriptionsUnconsumed },
   }));
   const verdicts = judgeFleet(readings, policy, now);
   const events: ElanSimEvent[] = [];
-  const warnings: string[] = [];
   for (const v of verdicts) {
     const a = agents.find(x => x.id === v.id)!;
-    const unread = [a.unansweredMail ? `미답 우편 ${a.unansweredMail}` : '', a.prescriptionsUnconsumed ? `소비자 없는 처방 ${a.prescriptionsUnconsumed}` : ''].filter(Boolean).join(' · ');
-    const detail = `${v.id} ${v.health} · 깃발 ${v.flags.join(',') || '—'} · 틱 ${v.tickAgeMin}분 전 · 행동 ${v.acted}${v.unmeasured?.length ? ` · 모름 ${v.unmeasured.join(',')}` : ''}${unread ? ` · (감사가 읽지 않는 사실: ${unread})` : ''}`;
+    const detail = `${v.id} ${v.health} · 깃발 ${v.flags.join(',') || '—'} · 틱 ${v.tickAgeMin}분 전 · 행동 ${v.acted}${v.unmeasured?.length ? ` · 모름 ${v.unmeasured.join(',')}` : ''} · 미답 우편 ${a.unansweredMail ?? '?'} · 소비자 없는 처방 ${a.prescriptionsUnconsumed ?? '?'}`;
     if (v.health === 'sick' || v.health === 'degraded') events.push({ tick: 1, kind: 'incident', row: v.id, detail });
     else if (v.health === 'unknown') events.push({ tick: 1, kind: 'refused', row: v.id, detail });
     else events.push({ tick: 1, kind: 'acted', row: v.id, detail });
-    if (v.health !== 'sick' && v.health !== 'degraded' && unread) warnings.push(`${v.id} 감사 «${v.health}» — 감사 입력에 없는 사실: ${unread}`);
   }
   const row: ElanSimTickRow = {
     tick: 1, at: now.toISOString(), woke: true,
@@ -124,5 +119,5 @@ export async function runFleetAuditWorld(scene: ElanSimScene, ctx: WorldContext)
     judgement: verdicts.map(v => `${v.id}=${v.health}`).join(' · '),
     actions: [], refused: [], events: [], resources: { brainCalls: 0, costUsd: 0 },
   };
-  return { kind: 'world:fleet-audit', events, ticks: [row], warnings };
+  return { kind: 'world:fleet-audit', events, ticks: [row], warnings: [] };
 }

@@ -1,21 +1,36 @@
 // SUP-TC-SUPER-AGENT — verifies tc-super-agent pure-YAML plugin, shadow agreement board,
 // and real sim-world kernel execution across seeds 1–5 × legacy+graph engines.
-import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse } from 'yaml';
 import { evaluateShadowAgreement } from '../../../loop-agent/v3/shadow-agreement.js';
 import { readSimWorldExpectTable } from '../expect-load.js';
 import { runSimWorlds } from '../kernel.js';
+import { SCENE_CHILD_ROOT_ENV } from '../scene-children.js';
+import type { SimWorldExpectEntry, SimWorldPack } from '../types.js';
 import { simWorldScenarios } from './tc-super-agent.js';
 
 const SEEDS = [1, 2, 3, 4, 5] as const;
+const WORLDS = join(import.meta.dir, '../../worlds');
+const SCENE = 'SUP-TC-SUPER-AGENT';
+const EXPECT_KEY = 'supervisors/SUP-TC-SUPER-AGENT';
 
 describe('SUP-TC-SUPER-AGENT sim-world', () => {
+  let registration: SimWorldPack['scenarios'][number] | undefined;
+  let expectation: SimWorldExpectEntry | undefined;
+
+  beforeAll(() => {
+    const pack = parse(readFileSync(join(WORLDS, 'sim-world-supervisors.yaml'), 'utf8')) as SimWorldPack;
+    registration = pack.scenarios.find(row => row.id === SCENE);
+    expectation = readSimWorldExpectTable(join(WORLDS, 'sim-world-expect.json')).entries[EXPECT_KEY];
+  });
+
   test('scene list is literal and registered green in supervisors baseline', () => {
     expect(simWorldScenarios.map((s) => s.id)).toEqual(['SUP-TC-SUPER-AGENT']);
-    const table = readSimWorldExpectTable(join(import.meta.dir, '../../worlds/sim-world-expect.json'));
-    expect(table.entries['supervisors/SUP-TC-SUPER-AGENT']?.expect).toBe('green');
+    expect(registration?.module).toBe('src/ux-sim/sim-world/supervisors/tc-super-agent.ts');
+    expect(expectation?.expect).toBe('green');
   });
 
   test('shadow agreement evaluator excludes DSP assignment rows and fails closed below threshold', () => {
@@ -45,15 +60,24 @@ describe('SUP-TC-SUPER-AGENT sim-world', () => {
       const root = mkdtempSync(join(tmpdir(), `tc-super-agent-s${seed}-`));
       try {
         const runId = `tc-super-agent-s${seed}`;
+        // Run the shipped registration through the kernel without loading unrelated supervisor shards for every seed.
+        writeFileSync(join(root, 'sim-world-supervisors.yaml'), JSON.stringify({
+          schema: 1, world: 'supervisors', scenarios: [registration],
+        }));
+        writeFileSync(join(root, 'sim-world-expect.json'), JSON.stringify({
+          schema: 1, entries: { [EXPECT_KEY]: expectation },
+        }));
         const result = await runSimWorlds({
           worldId: 'supervisors',
           seed,
           engine: 'both',
-          only: 'SUP-TC-SUPER-AGENT',
+          only: SCENE,
+          packRoot: root,
           stateRoot: root,
           runId,
           expectBaseFile: null,
           isolate: 'inline',
+          env: { [SCENE_CHILD_ROOT_ENV]: join(root, 'scene-children') },
         });
         expect(result.ok).toBe(true);
         expect(result.counts.pass).toBe(2);
@@ -73,7 +97,15 @@ describe('SUP-TC-SUPER-AGENT sim-world', () => {
         ]);
         for (const row of persisted.scenarios) {
           const events = readFileSync(join(row.dir, 'events.jsonl'), 'utf8');
-          expect(events).toContain('tc-super-agent');
+          const completed = events.trim().split('\n').map(line => JSON.parse(line)).find(event => event.kind === 'tc-super-agent');
+          expect(completed?.data).toMatchObject({
+            agentId: 'tc-super-agent',
+            startLevel: 'live',
+            initialCapsules: 5,
+            reassignedOnDeath: 1,
+            staleZombieBlocked: true,
+            codexCliWorkerDone: true,
+          });
         }
       } finally {
         rmSync(root, { recursive: true, force: true });

@@ -1,0 +1,139 @@
+# REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE (0.4.13 P0 · owner OP · 대표 12-13 07:4x «리뷰를 복잡하게 가지 마라 — terra 리뷰여도 문제없이
+# 착지돼야 한다» · 07:5x «핵심이 아닌 terra 지적은 거절 · 골이 크면 쪼개기 · 코어와 엣지 분리» · 08:0x «보안 4종은 사전 관문이 아니다»).
+# Reader: src/land-graph/review-finding-triage.ts (one reader) · used by the review-waiver judge (src/land-graph/review-waiver.ts).
+#
+# S: the standing delegation (DELEGATION:crown-1205-1143-over-strict) waived a terra FAIL only after a «[review-over-strict]»
+#    rationale comment by a seat account — fleet / capsule PRs never write one. The fallback (an AI-drafted rationale) waited 30 + 30
+#    min and needed the judge to visit the PR three times while the judge got ~1 PR per run (12-12 21:41Z: 58 terra-FAIL PRs refused,
+#    46 never judged · auto-waived 0 after 12:00Z · land 1–8/h).
+# C: 대표 already decided the rule (12-05 11:43 · 12-07 · 12-13): only a defect that breaks the core (the C lines of the goal contract)
+#    blocks a landing · edge · out-of-scope · observation · «verify after landing» · docs are rejected without a follow-up cell ·
+#    a big goal is split · security-4 findings are post-landing (security FU by score — never a pre-landing gate).
+# Q: how does the judge decide, without any comment, which residual terra findings block?
+# A: every residual (core-class) finding of the FAIL is classified by the ordered rules below (structured review fields first, then
+#    these markers). No `core` finding → the FAIL is delegated at once (the triage itself is the rationale · waiver row
+#    `DELEGATION:<id>`). Any `core` finding → the existing repair path (LAND-REPAIR cell) with only the core findings named · when the
+#    core work is larger than `split` the repair says «core fix only in this PR · the rest as new cells».
+# 세 얼굴: 관측 = audit row `triaged` (per-finding class ⊕ rule) ⊕ land ledger event `review-triage` ⊕ the waiver comment ·
+#          판단 근거 = this file ⊕ the review row (findings[].class · mustFix) ⊕ the PR's contract lines when its body carries them ·
+#          수복과 인계 = delegate → waiver row → the train boards it · core → LAND-REPAIR cell · split → «core only» repair · security-post →
+#          the post-landing security review (security-review.yaml · score order).
+version: 1
+enabled: true
+
+# Regex sources (JavaScript · case-insensitive) tested against the finding text after `strip` removed its prefixes.
+strip:
+  - '^\s*앞 지적\(직전 head must #\d+\)\s*:\s*'
+  - '^\s*\[[A-Z][A-Z0-9-]*\]\s*'
+  - '^\s*UNKNOWN-DEFAULT OUTPUT ASSERTION\s*:\s*'
+  # The «근거» tail restates the evidence; it is no part of the claim.
+  - '\s+—\s*근거\s*:.*$'
+
+# A finding with no concrete claim (the reviewer's placeholder) blocks nothing.
+unparsed:
+  - '구체 지적 미파싱'
+  - '^\s*$'
+
+# Ordered classes: the first class whose markers match wins (security · periphery · core · scope · proof · edge) · none = default_class.
+rules:
+  # terra r1 #3: a security finding that also breaks the function itself (creation · run · login fails) keeps its functional effect —
+  # that part is a core defect (the security part still goes to the post-landing review).
+  - class: core
+    markers:
+      - '(비밀|암호|토큰|secret|password|credential).{0,80}(생성|실행|설치|배포|전송|로그인)(이|가)?\s*(실패|불가)'
+      - '(생성|실행|설치|배포|전송|로그인)(이|가)?\s*실패.{0,80}(비밀|암호|토큰|secret|password|credential)'
+  # 대표 12-07 21:5x «보안 4종 리뷰 = 전부 사후» — never a pre-landing must (the post-landing security review scores it).
+  - class: security-post
+    markers:
+      - '비밀(을|이|값)?\s*.{0,20}(노출|argv|평문|로그)'
+      - '(secret|credential|token|password)s?\s.{0,30}(leak|expos|argv|plain)'
+      - '자격\s*증명'
+      - '인증\s*우회|auth(entication)?\s*bypass'
+      - '권한\s*(상승|우회)|privilege\s*escalat'
+      - '(명령|SQL|셸|shell)\s*주입|injection'
+      - '경로\s*탈출|path\s*traversal'
+      - '관리자\s*암호|admin(istrator)?\s*password'
+  # «diff 가 건드린 파일의 주 기능 경로 vs 주변»: a claim about the PR's own tests, simulations or evidence is the periphery.
+  - class: proof-request
+    markers:
+      - '^(신규|새|새로운|기존|추가된|지정된|선언된)?\s*(시험|테스트|시뮬레이션|시뮬|장면|SimKit|E\d+\s*시뮬)(은|는|이|가|에서|의)\s'
+      - '^E\d+(이|은|는)?\s'
+      - '^(PR\s*본문|PR\s*에서|PR이)\s'
+      - '^(선언된|요청된|지정된|필수)\s.{0,40}(장면|샤드|시뮬레이션|seed)'
+  # A lost diagnostic (a cause, a log line, a reason) is observation, even when it is «lost».
+  - class: edge
+    markers:
+      - '(원인|로그|사유|출력|진단)(이|가|을|를)?\s*.{0,10}(유실|사라진다|잃는다)|로그에서\s*사라'
+  # A defect in the changed behavior: the only class that blocks.
+  - class: core
+    markers:
+      - '중복\s*(실행|발화|처리|생성)|동시에\s*실행'
+      - '덮어(쓰|써|쓴)'
+      - '유실|손실|잃는다|사라진다|누락된다'
+      - '깨(진|져|지)|위반한다'
+      - '(예외|오류)(를|가)?\s*(전파|던지|throw)|throw(s|한다)?\b'
+      - '중단된다|멈춘다|죽는다|crash'
+      - '(거부|실패|통과)(한다|된다|시킨다)'
+      - '잘못\s*(귀속|자르|판정|처리|연결|기록|간주|선택)|잘못된\s'
+      - '오판|거짓\s*(기록|성공|판정)|성공처럼|성공(과|으로)\s*.{0,20}기록'
+      - '기아|영구(히|적으로)|무한|교착|deadlock'
+      - '경합|race|펜싱|이전 세대'
+      - '재시도(하지|되지)\s*않|다시\s*(판정|읽)지\s*않'
+      - '오래된\s.{0,30}(배정|받아들|커밋|해제|게시)'
+      - '살아남|우회(한다|된다)?'
+      - '(허용|무시)(한다|된다|하고)'
+      - '실패하고|실패해\s|재실행되지\s*않|찾지\s*못|삼켜|삼킨다|인지하지\s*못|막는다|충돌한다|충돌하'
+      - '전파된다|더\s*(이상|는)\s*(남지|기록되지|전달되지)|누락(하므로|해|되어)'
+      - '오래된\s*(실행|probe|값|세대)|가짜\s|끊긴\s|예외를\s*처리하지\s*않|상태로\s*남'
+      - '\b(wrong|incorrect(ly)?|breaks?|regress(es|ion)?|data\s*loss|corrupt)'
+  # A completion gap beyond what this PR changed (the rest of a big goal) → split: never a must on this PR.
+  - class: scope-split
+    markers:
+      - '완료\s*(조건|선|경계|기준).{0,60}(충족하지\s*못|미충족|미달|못한다|않는다)'
+      - '미구현|구현되지\s*않|구현·검증되지\s*않'
+      - '(테스트|시험|시뮬레이션|시뮬)(·[가-힣]+)?에서만\s*호출'
+      - '(실제|운영|기존)\s.{0,20}(경로|흐름|진입점|여정|목록)에\s*(연결되지|연결하지)'
+      - '연결(되지|하지)\s*않'
+      - '전체\s.{0,30}(미달|충족하지\s*못)'
+      - '\bout\s*of\s*scope\b|beyond\s+this\s+PR|only\s+called\s+(from|in)\s+tests'
+  # A request to add or rerun evidence (scene · shard · seeds · gate rerun) — no defect claimed.
+  - class: proof-request
+    markers:
+      - '장면(을|이)?\s*(추가|등록|없)'
+      - '(시뮬레이션|시뮬|시험|테스트)(은|이|는|만으로)\s.{0,60}(검증하지\s*않|기록하지\s*않|건너뛰|증거가\s*아니|증명하지\s*못|검증되지\s*않)'
+      - '통과\s*(증거|조건|기준|관측)'
+      - '(증명|증거)(이|가)?\s*아니'
+      - '실행\s*결과(를|가)?\s*(기록|제시|없)'
+      - '(게이트|스위트|명령)(가|이)?\s.{0,30}(실패|fail)'
+      - '\d+\s*(개|건)?\s*(fail|실패)'
+      - '검증되지\s*않았'
+      - '\bseeds?\b|샤드'
+  # Observation · docs · hygiene.
+  - class: edge
+    markers:
+      - '로그|관측|사유(를|가)|표시(하지|한다)|진단|문서|README|주석|문구'
+      - '사용되지\s*않는|미사용|unused|naming'
+
+# A finding no rule matched: the review's own `core` label alone is no defect claim (대표 07:5x «핵심이 아닌 terra 지적은 거절»).
+default_class: edge
+
+# Classes that block the landing (all others are delegated · 대표 12-07: no follow-up cell for edge).
+blocking: [core]
+
+# «골이 크면 쪼개기»: core work above any of these (or a repeated FAIL round) → the repair names «core fix only in this PR · the rest as new cells».
+split:
+  max_core: 3
+  max_files: 20
+  max_lines: 1200
+  # 대표 12-13 «리뷰 라운드가 반복되면 기능 목표 자체를 코어/엣지로 나눠라»: from this many FAIL rounds on the PR, a core defect is
+  # always split (core only in this PR · the rest new cells) — never another round on the whole goal.
+  after_rounds: 2
+
+# goal-contract@1: a finding that names only edge / universe ids (E1 · U1) and no core id is edge.
+contract:
+  core_id: '\bC\d+\b'
+  edge_id: '\b[EU]\d+\b'
+  # With the cell's contract (the PR's «칸:» cell · goal-contract@1): a finding sharing at least min_overlap words (token_min characters
+  # or a backtick name) with an edge / universe line, and more than with any core claim, is edge — it never blocks.
+  min_overlap: 2
+  token_min: 2

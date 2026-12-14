@@ -2,7 +2,7 @@
 // already exist; the decisions live in live.ts · tick.ts · brain.ts · aggregate.ts.
 //   door      = src/worker/assign.ts assignWork (one pick · one lease row · door 'door' · via fleet · families = the Elan's brain family)
 //               — its fleet backend IS startElan, so the lease row names the Elan (`elan:<id>`) and its brain
-//   start     = src/loop-agent/v5/elan-cli.ts openTemplateElan (the `eln elan run` path: template lint · world · own ledger claim · own
+//   start     = src/loop-agent/v5/elan-template-run.ts openTemplateElan (the `eln elan run` path: template lint · world · own ledger claim · own
 //               memory · workdir contract read from the world · organs on params.model = the brain)
 //   artifacts = the Elan run's bodies (<workdir.runDir>/bodies/*/artifacts/*.artifact.json · artifact.ts)
 //   brain     = brain.ts over uses.yaml loop-voice ⊕ catalog.yaml ⊕ brains.yaml
@@ -113,8 +113,8 @@ export function raiseOrganHumanDecision(decisions: Pick<import('../../decisions/
 }
 
 /** The live organ's `start`: open the template Elan with its unit work and the project context the organ read. `open` = the real
- *  openTemplateElan (src/loop-agent/v5/elan-cli.ts) — a sim passes a stub to see exactly what an Elan is started with. */
-export function templateElanStart(open: (template: string, req: import('../../loop-agent/v5/elan-life.js').ElanRequest, o: { model?: string | null; cwd?: string; part?: Pick<LiveElanRequest, 'role' | 'upstream'>; approval?: import('../../loop-agent/v5/elan-life.js').ApprovalPort }) => ReturnType<typeof import('../../loop-agent/v5/elan-cli.js').openTemplateElan>,
+ *  openTemplateElan (src/loop-agent/v5/elan-template-run.ts) — a sim passes a stub to see exactly what an Elan is started with. */
+export function templateElanStart(open: (template: string, req: import('../../loop-agent/v5/elan-life.js').ElanRequest, o: { model?: string | null; cwd?: string; part?: Pick<LiveElanRequest, 'role' | 'upstream'>; approval?: import('../../loop-agent/v5/elan-life.js').ApprovalPort }) => ReturnType<typeof import('../../loop-agent/v5/elan-template-run.js').openTemplateElan>,
   owner: string, cwd: string | undefined, log: (event: string, data: Record<string, unknown>) => void): LiveOrganDeps['start'] {
   return async (req) => {
     // the units' own work items and done-when (a land repair unit = its PR number ⊕ probe:pr-ready) — a template whose task block names
@@ -131,7 +131,7 @@ export function templateElanStart(open: (template: string, req: import('../../lo
 export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void } = {}): Promise<LiveOrganDeps> {
   const { assignWork, goalCell, liveAssignParts } = await import('../../worker/assign.js');
   const { foldLeases, releaseLease } = await import('../../nexus/cell-writer-lease.js');
-  const { openTemplateElan } = await import('../../loop-agent/v5/elan-cli.js');
+  const { openTemplateElan } = await import('../../loop-agent/v5/elan-template-run.js');
   const { lintAgentDir } = await import('../../loop-agent/v3/agent-yaml.js');
   const { loopVoicePolicy } = await import('../../loop-agent/role-llm.js');
   const { elanDecide } = await import('../elan-resident/decide.js');
@@ -151,7 +151,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
   const brainOfTemplate = (t: string): string | null => {
     if (!templateBrain.has(t)) {
       // the repo's template or the organ pack's own (ELAN-ORGAN-PLUGIN-PACK)
-      const { elanTemplateDir } = require('../../loop-agent/v5/elan-cli.js') as typeof import('../../loop-agent/v5/elan-cli.js');
+      const { elanTemplateDir } = require('../../loop-agent/v5/elan-template-run.js') as typeof import('../../loop-agent/v5/elan-template-run.js');
       const lint = lintAgentDir(elanTemplateDir(t), {});
       templateBrain.set(t, lint.compiled?.brain ?? null);
     }

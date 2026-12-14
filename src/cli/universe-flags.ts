@@ -8,6 +8,8 @@ import { applyTestStateDirFlagFromArgv } from './test-state-dir-flag.js';
 export function applyCliUniverseFlags(): void {
   const testStateRoot = applyTestStateDirFlagFromArgv();
   const testRoot = applyTestFlagFromArgv();
+  // A state-dir override alone does not tell children whether this CLI selected a test universe.
+  if (testStateRoot !== undefined || testRoot !== undefined) process.env.ELANOUS_STATE_DIR_SOURCE = 'test';
   const configRoot = applyConfigDirFlagFromArgv();
   const instance = resolveInstance({
     explicitFlagRoot: configRoot,

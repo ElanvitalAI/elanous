@@ -346,3 +346,158 @@ test('deletion lookup failure is an error and cannot run an auth effect', () => 
     expect(effects).toBe(0);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('confirmed handles change only after 30 days and retire the previous name', () => {
+  let clock = Date.parse('2026-01-01T00:00:00.000Z');
+  const store = createMemberStore({ path: ':memory:', now: () => clock });
+  stores.push(store);
+  const member = store.register({ sub: 'handle-owner', email: 'owner@example.test', emailVerified: true, name: 'Owner' }, { consents: { privacy: 'v1', terms: 'v1' } });
+  const other = store.register({ sub: 'handle-other', email: 'other@example.test', emailVerified: true, name: 'Other' }, { consents: { privacy: 'v1', terms: 'v1' } });
+  expect(store.claimHandle(member.id, 'firsthandle')).toBe('firsthandle');
+  expect(() => store.claimHandle(member.id, 'secondhandle')).toThrow('cannot be changed');
+  expect(() => store.claimHandle(member.id, 'secondhandle')).toThrow('2026-01-31T00:00:00.000Z');
+  clock = Date.parse('2026-01-31T00:00:00.000Z');
+  expect(store.claimHandle(member.id, 'secondhandle')).toBe('secondhandle');
+  expect(store.memberForPublicUserSlug('firsthandle')).toBeNull();
+  expect(() => store.claimHandle(other.id, 'firsthandle')).toThrow('member ID already taken');
+});
+
+test('same-handle and failed requests do not extend the change cooldown', () => {
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  const store = createMemberStore({ path: ':memory:', now: () => clock });
+  stores.push(store);
+  const register = (name: string) => store.register({ sub: name, email: `${name}@example.test`, emailVerified: true, name }, { consents: { privacy: 'v1', terms: 'v1' } });
+  const owner = register('clockowner');
+  const other = register('clockother');
+  store.claimHandle(owner.id, 'clockfirst');
+  store.claimHandle(other.id, 'clocktaken');
+  clock = Date.parse('2026-01-30T23:59:59.999Z');
+  expect(store.claimHandle(owner.id, 'clockfirst')).toBe('clockfirst');
+  expect(() => store.claimHandle(owner.id, 'clocknext')).toThrow('2026-01-31T00:00:00.000Z');
+  clock = Date.parse('2026-01-31T00:00:00Z');
+  expect(() => store.claimHandle(owner.id, 'clocktaken')).toThrow('member ID already taken');
+  expect(store.claimHandle(owner.id, 'clocknext')).toBe('clocknext');
+});
+
+test('old handles remain reserved beyond multiple changes and can be reclaimed', () => {
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  const dir = mkdtempSync(join(tmpdir(), 'handle-history-'));
+  const path = join(dir, 'members.sqlite');
+  let store = createMemberStore({ path, now: () => clock });
+  const register = (name: string) => store.register({ sub: name, email: `${name}@example.test`, emailVerified: true, name }, { consents: { privacy: 'v1', terms: 'v1' } });
+  try {
+    const owner = register('ownerhistory');
+    const other = register('otherhistory');
+    const names = ['historya', 'historyb', 'historyc', 'historyd', 'historye', 'historyf', 'historyg'];
+    for (const name of names) {
+      expect(store.claimHandle(owner.id, name)).toBe(name);
+      clock += 30 * 24 * 60 * 60 * 1000;
+    }
+    expect(store.handleClaims()).toContainEqual({ handle: 'historyg', memberId: owner.id });
+    const db = new Database(path);
+    try { expect((db.query("SELECT status FROM member_file_spaces WHERE handle = 'historya'").get() as { status: string }).status).toBe('revoked'); expect((db.query('SELECT count(*) AS n FROM member_public_user_slugs WHERE member_id = ? AND retired = 1').get(owner.id) as { n: number }).n).toBe(6); } finally { db.close(); }
+    store.close();
+    store = createMemberStore({ path, now: () => clock });
+    for (const name of names.slice(0, -1)) {
+      expect(store.handleAvailability(name, other.id).status).toBe('taken');
+      expect(() => store.claimHandle(other.id, name)).toThrow('member ID already taken');
+    }
+    expect(store.claimHandle(other.id, 'othernew', 'historya')).toBe('othernew');
+    const check = new Database(path);
+    try { expect(check.query('SELECT member_id FROM member_public_user_slugs WHERE user_slug = ?').get('historya')).toEqual({ member_id: owner.id }); } finally { check.close(); }
+    expect(store.handleAvailability('historya', owner.id).status).toBe('taken');
+    expect(store.claimHandle(owner.id, 'historya')).toBe('historya');
+    clock += 30 * 24 * 60 * 60 * 1000;
+    expect(store.claimHandle(owner.id, 'historyh')).toBe('historyh');
+    expect(() => store.claimHandle(other.id, 'historya')).toThrow('member ID already taken');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('two store connections observe the updated cooldown after a change', () => {
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  const dir = mkdtempSync(join(tmpdir(), 'handle-concurrent-'));
+  const path = join(dir, 'members.sqlite');
+  const first = createMemberStore({ path, now: () => clock });
+  const second = createMemberStore({ path, now: () => clock });
+  try {
+    const member = first.register({ sub: 'race-owner', email: 'race@example.test', emailVerified: true, name: 'Race' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    first.claimHandle(member.id, 'raceinitial');
+    clock = Date.parse('2026-01-31T00:00:00Z');
+    expect(first.claimHandle(member.id, 'racewinner')).toBe('racewinner');
+    expect(() => second.claimHandle(member.id, 'raceloser')).toThrow('2026-03-02T00:00:00.000Z');
+    expect(second.handleForMember(member.id)).toBe('racewinner');
+    expect(second.handleAvailability('raceinitial').status).toBe('taken');
+  } finally { first.close(); second.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('simultaneous processes cannot both change the same confirmed handle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'handle-race-'));
+  const path = join(dir, 'members.sqlite');
+  const store = createMemberStore({ path, now: () => Date.parse('2026-01-01T00:00:00Z') });
+  const member = store.register({ sub: 'parallel', email: 'parallel@example.test', emailVerified: true, name: 'Parallel' }, { consents: { privacy: 'v1', terms: 'v1' } });
+  store.claimHandle(member.id, 'parallelfirst');
+  const source = `import { createMemberStore } from ${JSON.stringify(new URL('./member-store.ts', import.meta.url).href)};
+    const store = createMemberStore({ path: process.env.DB_PATH, now: () => Date.parse('2026-01-31T00:00:00Z') });
+    try { console.log(store.claimHandle(process.env.MEMBER_ID, process.env.NEW_HANDLE)); }
+    catch (error) { console.log(error.message); } finally { store.close(); }`;
+  try {
+    const children = ['parallelone', 'paralleltwo'].map(handle => Bun.spawn([process.execPath, '-e', source], { env: { ...process.env, DB_PATH: path, MEMBER_ID: member.id, NEW_HANDLE: handle }, stdout: 'pipe', stderr: 'pipe' }));
+    const results = await Promise.all(children.map(async child => ({ code: await child.exited, out: (await new Response(child.stdout).text()).trim(), err: await new Response(child.stderr).text() })));
+    expect(results.map(result => result.code)).toEqual([0, 0]);
+    expect(results.filter(result => /^parallel(one|two)$/.test(result.out))).toHaveLength(1);
+    expect(results.filter(result => result.out.includes('2026-03-02T00:00:00.000Z'))).toHaveLength(1);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a corrupted handle change timestamp fails closed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'handle-corrupt-'));
+  const path = join(dir, 'members.sqlite');
+  const store = createMemberStore({ path });
+  try {
+    const member = store.register({ sub: 'corrupt', email: 'corrupt@example.test', emailVerified: true, name: 'Corrupt' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    store.claimHandle(member.id, 'corruptone');
+    const db = new Database(path);
+    try { db.query('UPDATE member_handles SET changed_at = ? WHERE member_id = ?').run('not-a-date', member.id); } finally { db.close(); }
+    expect(() => store.claimHandle(member.id, 'corrupttwo')).toThrow('invalid handle change timestamp');
+    expect(store.handleForMember(member.id)).toBe('corruptone');
+    const secondDb = new Database(path);
+    try { secondDb.query('UPDATE member_handles SET changed_at = ? WHERE member_id = ?').run('', member.id); } finally { secondDb.close(); }
+    expect(() => store.claimHandle(member.id, 'corrupttwo')).toThrow('invalid handle change timestamp');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('migration restores the original confirmation time for existing handles', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'handle-upgrade-'));
+  const path = join(dir, 'members.sqlite');
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  let store = createMemberStore({ path, now: () => clock });
+  try {
+    const member = store.register({ sub: 'upgrade', email: 'upgrade@example.test', emailVerified: true, name: 'Upgrade' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    store.claimHandle(member.id, 'upgradeone');
+    store.close();
+    const db = new Database(path);
+    try { db.query('UPDATE member_handles SET changed_at = NULL WHERE member_id = ?').run(member.id); } finally { db.close(); }
+    clock = Date.parse('2026-01-30T00:00:00Z');
+    store = createMemberStore({ path, now: () => clock });
+    expect(() => store.claimHandle(member.id, 'upgradetwo')).toThrow('2026-01-31T00:00:00.000Z');
+    clock = Date.parse('2026-01-31T00:00:00Z');
+    expect(store.claimHandle(member.id, 'upgradetwo')).toBe('upgradetwo');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('migration does not impose a deployment cooldown without a recoverable confirmation time', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'handle-no-confirmation-'));
+  const path = join(dir, 'members.sqlite');
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  let store = createMemberStore({ path, now: () => clock });
+  try {
+    const member = store.register({ sub: 'no-confirmation', email: 'no-confirmation@example.test', emailVerified: true, name: 'Owner' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    store.claimHandle(member.id, 'unknownone');
+    store.close();
+    const db = new Database(path);
+    try { db.query('UPDATE member_handles SET changed_at = NULL WHERE member_id = ?').run(member.id); db.query('DELETE FROM member_file_spaces WHERE member_id = ?').run(member.id); } finally { db.close(); }
+    clock = Date.parse('2026-02-01T00:00:00Z');
+    store = createMemberStore({ path, now: () => clock });
+    expect(store.claimHandle(member.id, 'unknowntwo')).toBe('unknowntwo');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});

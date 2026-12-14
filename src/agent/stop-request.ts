@@ -16,6 +16,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { StopOutcome, StopTargetKind } from './stop-door.js';
 
 export const STOP_TARGET_KINDS: readonly StopTargetKind[] = ['agent', 'task', 'shell', 'capsule', 'worker'];
@@ -121,7 +122,7 @@ export interface StopRequestResult {
  */
 export async function requestStop(
   req: StopRequest,
-  doors: Partial<Record<StopTargetKind, StopDoor>> = defaultStopDoors(),
+  doors?: Partial<Record<StopTargetKind, StopDoor>>,
   opts: { readonly ledgerPath?: string; readonly now?: () => Date } = {},
 ): Promise<StopRequestResult> {
   const target = parseStopTarget(req.target);
@@ -134,7 +135,7 @@ export async function requestStop(
     });
     return { target: null, outcome, row };
   }
-  const door = doors[target.kind];
+  const door = (doors ?? defaultStopDoors(opts.now))[target.kind];
   const outcome: StopOutcome = door
     ? await door(target.id, req)
     : { kind: target.kind, id: target.id, stopped: false, alreadyEnded: false, refused: 'not-found', reason: req.reason };
@@ -145,7 +146,7 @@ export async function requestStop(
 }
 
 /** The production doors, loaded lazily (no import cost for a module that only parses ids). */
-export function defaultStopDoors(): Record<StopTargetKind, StopDoor> {
+export function defaultStopDoors(now: () => Date = () => new Date()): Record<StopTargetKind, StopDoor> {
   const agentDoor: StopDoor = async (id, req) => {
     const { dispatchAgentStop } = await import('./agent-stop-tool.js');
     const result = await dispatchAgentStop({ taskId: id, reason: req.reason }, { ...(req.requester ? { requester: req.requester } : {}), ledger: false });
@@ -168,7 +169,7 @@ export function defaultStopDoors(): Record<StopTargetKind, StopDoor> {
     // bridge — its subagents — and the unified registry it was built with (shell · CLI tab · child harness stop handles). The one
     // `workerStopDoor` reads the row: an ended row answers alreadyEnded, a foreign owner not-owner, a row no holder here has not-owner.
     worker: async (id, req) => {
-      const [{ getActiveAgentWorkerBridge, bridgeHolder, registryHolder, openSharedWorkerStore }, { workerStopDoor, processWorkerHolders }] = await Promise.all([
+      const [{ getActiveAgentWorkerBridge, bridgeHolder, registryHolder, openSharedWorkerStore }, { workerStopDoor, processWorkerHolders, loadStallDoorPolicy }] = await Promise.all([
         import('../nexus/worker-registry/agent-worker.js'), import('../worker/stall-door.js')]);
       // Holders of this process: what it registered (els serve's own registry …) ⊕ the active agent bridge (its subagents and the
       // registry it was built with). The row is read from the first of their stores that has it, else the shared store:
@@ -178,9 +179,7 @@ export function defaultStopDoors(): Record<StopTargetKind, StopDoor> {
       const bridgeRegistry = bridge?.heldRegistry() ?? null;
       const holders = [...registered.map((r) => r.holder), ...(bridgeRegistry ? [registryHolder(bridgeRegistry)] : []), ...(bridge ? [bridgeHolder(bridge)] : [])];
       const stores = [...(bridge ? [bridge.store] : []), ...registered.map((r) => r.store)];
-      type StoreWithQueue = (typeof stores)[number] & {
-        enqueueRemoteStop?: (id: string, who: string, reason: string) => { readonly state: 'pending' | 'stopped' } | null;
-      };
+      type StoreWithQueue = (typeof stores)[number] & Partial<Pick<WorkerRegistryStore, 'enqueueRemoteStop'>>;
       const tryForeignStop = async (store: StoreWithQueue): Promise<StopOutcome> => {
         try {
           const verdict = await workerStopDoor(holders, store)(id, req);
@@ -192,7 +191,13 @@ export function defaultStopDoors(): Record<StopTargetKind, StopDoor> {
           const requesterAllowed = !row?.owner || (req.requester !== undefined && req.requester === row.owner);
           if (!requesterAllowed) return verdict;
           const queued = typeof store.enqueueRemoteStop === 'function' ? store.enqueueRemoteStop(id, req.who, req.reason) : null;
-          return queued?.state === 'pending' ? { ...verdict, reason: 'pending' } : verdict;
+          if (queued?.state !== 'pending') return verdict;
+          // The owner drains the queue on its policy sweep. Retries share the original request's deadline.
+          const policy = loadStallDoorPolicy();
+          if (policy && now().getTime() >= Date.parse(queued.createdAt) + policy.sweepEverySec * 1000) {
+            return { ...verdict, refused: 'timeout' };
+          }
+          return { ...verdict, reason: 'pending' };
         } catch (error) {
           try { debug.log('stop.request', 'remote-stop-store-failed', { id, error: String(error).slice(0, 160) }, { level: 'warn' }); } catch { /* fail-open */ }
           return { kind: 'worker', id, stopped: false, alreadyEnded: false, refused: 'not-owner', ...(req.reason ? { reason: req.reason } : {}) };

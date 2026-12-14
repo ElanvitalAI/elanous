@@ -854,3 +854,48 @@ describe('prepare-remote', () => {
     expect(prep.hard).toBe(true);
   });
 });
+
+// RELEASE-ROSTER-NEXT-AUTO: the board-flip step activates the next board's pre-written rank right after publish; a rank id
+// that moved off the next board is reported (log row ⊕ step warning) while the rest still applies; no rank = priority order.
+describe('board-flip activates the next roster (RELEASE-ROSTER-NEXT-AUTO)', () => {
+  async function flipWith(rows: { version: string; cells: string[] }[], board: readonly string[] | null) {
+    const { readRoster, rosterRank, writeRoster } = await import('../kit/work-pull/index.js');
+    const r = mkdtempSync(join(tmpdir(), 'roster-flip-'));
+    const t = new Date('2026-12-10T06:00:00Z');
+    const plan = { instanceRoot: r, repo: r, seatState: r };
+    for (const row of rows) writeRoster(r, { ...row, by: 'OP', nowMs: t.getTime() });
+    createRun(r, { version: '0.4.10', quick: true, clock: { rehearsalAt: '2026-12-09T06:00:00Z', cutAt: '2026-12-09T12:00:00Z', publishAt: t.toISOString() } }, t, plan);
+    markDone(r, '0.4.10', 'publish', 'OP', 'synthetic publish', t, plan);
+    await tickRelease('0.4.10', {
+      stateRoot: r, planOptions: plan, now: () => t, mode: () => 'shadow', probes: {} as ExecDeps['probes'],
+      detect: async () => null, start: () => 1, alive: () => false, post: () => 'fixture',
+      flipBoard: () => ({ kind: 'flipped', current: '0.4.11', previous: '0.4.10' }),
+      ...(board ? { boardCells: () => board } : {}),
+    });
+    const activation = readLedger(r, '0.4.10').find(x => x.kind === 'roster-activation');
+    const flip = loadRun(r, '0.4.10')!.steps['board-flip']!;
+    const out = { activation, flip, active: readRoster(r)?.version, next: rosterRank(readRoster(r), '0.4.11'), current: rosterRank(readRoster(r), '0.4.10') };
+    rmSync(r, { recursive: true, force: true });
+    return out;
+  }
+
+  test('E2: a rank cell that moved off the next board is reported; the rest of the rank applies', async () => {
+    const o = await flipWith([{ version: '0.4.11', cells: ['NEXT-B', 'GONE', 'NEXT-A'] }, { version: '0.4.10', cells: ['CURRENT'] }], ['NEXT-A', 'NEXT-B']);
+    expect(o.active).toBe('0.4.11');
+    expect(o.flip.status).toBe('done');
+    expect(o.activation?.outcome).toBe('active');
+    expect(o.activation?.missing).toEqual(['GONE']);
+    expect((o.flip.warnings ?? []).some(w => w.includes('GONE'))).toBe(true);
+    expect(o.next?.get('NEXT-B')).toBe(0);
+    expect(o.current?.get('CURRENT')).toBe(0); // C1: the published board's rank row stays in the ledger
+  });
+
+  test('E1: no pre-written rank for the next board — publish completes, priority order stays, nothing missing', async () => {
+    const o = await flipWith([{ version: '0.4.10', cells: ['CURRENT'] }], ['NEXT-A']);
+    expect(o.flip.status).toBe('done');
+    expect(o.activation?.outcome).toBe('missing');
+    expect(o.activation?.missing ?? []).toEqual([]);
+    expect(o.next).toBeUndefined();
+    expect(o.active).toBe('0.4.10');
+  });
+});

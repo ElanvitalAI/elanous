@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-LOOP-TICK-WATCH-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-08",
+      "reason": "The review tick watchdog kills stalled work and records its age."
+    }
+  }
+}

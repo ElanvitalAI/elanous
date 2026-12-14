@@ -189,8 +189,10 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         }) : undefined;
         await handoff?.ready;
         const landDeps = (await import('./land-graph-cli.js')).defaultLandDeps();
+        const { trainDepartureLease } = await import('../land-graph/train/serve-fence.js');
         const res = await serveLandTrain(policy, paths, {
           queue,
+          departureLease: trainDepartureLease,
           stacks: (reservedPrs) => {
             const read = () => stackStore.read().filter(pair => !reservedPrs.has(pair.child) && !reservedPrs.has(pair.base));
             if (!read().length || !edges.fetchMain()) return;

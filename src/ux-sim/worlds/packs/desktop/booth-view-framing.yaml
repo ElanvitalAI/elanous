@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-VIEW-FRAMING
+    module: src/ux-sim/sim-world/desktop/booth-view-framing.ts
+  - id: BOOTH-VIEW-FRAMING-EDGES
+    module: src/ux-sim/sim-world/desktop/booth-view-framing.ts
+  - id: BOOTH-VIEW-FRAMING-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-view-framing.ts

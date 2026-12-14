@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, decryptMemberBackup } from './cloud-backup-e2e.js';
+import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, createMemberCloudBackupApi, decryptMemberBackup } from './cloud-backup-e2e.js';
 import {
   deleteSecret,
   deleteSecretAsync,
@@ -25,6 +25,8 @@ import {
   CLOUD_VAULT_TIER_POLICIES,
   createCloudSecretVault,
   encryptApprovedDeviceBackup,
+  backupCloudSlot,
+  restoreCloudSlot,
   resolveCloudVaultTierPolicy,
   type TrustedVaultPrincipal,
 } from './cloud-secret-vault.js';
@@ -867,4 +869,50 @@ test('client backup rejects mismatched device keys and revocation while sealing'
     const rotated = await encryptApprovedDeviceBackup(input);
     expect(rotated.recipients).toBeUndefined();
   } finally { db.close(); }
+});
+
+test('slot backup uses member authentication and recovery on a new machine', async () => {
+  const dir = mkdtempSync(join(process.cwd(), '.cloud-vault-backup-'));
+  const store = createMemberStore({ path: join(dir, 'members.sqlite') });
+  const dbPath = join(dir, 'backup.sqlite');
+  const now = new Date('2026-11-13T00:00:00Z');
+  const api = createMemberCloudBackupApi({ dbPath, memberStore: store, now: () => now });
+  cleanup.push(() => { api.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const member = store.register({ sub: 'backup-member', email: 'backup@example.test', emailVerified: true, name: 'backup' },
+    { consents: { privacy: 'v1', terms: 'v1' } });
+  store.provisionPlan({ plan: 'free', entitlements: { 'backup.sync': true,
+    'backup.maxSyncBytes': 268435456, 'backup.maxGenerations': 64, 'backup.dataKinds': ['secrets'] } });
+  store.assignPlan(member.id, 'free');
+  const token = store.createSession(member.id, '2026-11-14T00:00:00Z').token;
+  const base = 'https://backup.example.test/v1/members/secret-backups';
+  const call = (url: string, init: RequestInit = {}) => api.handle(new Request(url, init)) as Promise<Response>;
+  const cookie = `__Host-elanous_member_session=${token}`;
+  const transport = {
+    async put(envelope: unknown) {
+      const response = await call(base, { method: 'POST', headers: { cookie, 'if-match': '"0"', 'idempotency-key': 'slot-1' }, body: JSON.stringify(envelope) });
+      expect(response.status).toBe(201);
+    },
+    async get(id: string) {
+      const response = await call(`${base}/${id}`, { headers: { cookie } });
+      expect(response.status).toBe(200);
+      return (await response.json() as { backup: unknown }).backup;
+    },
+  };
+  const recovery = await createBackupRecoveryKeyPair();
+  const wrong = await createBackupRecoveryKeyPair();
+  const sender = await createBackupSenderKeyPair();
+  const value = 'synthetic-cloud-slot-secret';
+  const receipt = await backupCloudSlot({ value, recoveryPublicKey: recovery.publicKey, sender, transport });
+  const db = new Database(dbPath);
+  const stored = (db.query('SELECT envelope FROM member_backup').get() as { envelope: string }).envelope;
+  db.close();
+  expect(stored).not.toContain(value);
+  expect(stored).not.toContain(Buffer.from(recovery.secretKey).toString('base64'));
+  expect((await call(`${base}/${receipt.id}`)).status).toBe(401);
+  const expected = { id: receipt.id, minGeneration: receipt.generation, trustedSenderPublicKey: sender.publicKey };
+  expect(await restoreCloudSlot({ recovery, expected, transport })).toBe(value);
+  await expect(restoreCloudSlot({ recovery: wrong, expected, transport })).rejects.toThrow();
+  const tampered = JSON.parse(stored);
+  tampered.sealedKey = tampered.sealedKey.replace(/^./, tampered.sealedKey[0] === 'A' ? 'B' : 'A');
+  await expect(restoreCloudSlot({ recovery, expected, transport: { ...transport, async get() { return tampered; } } })).rejects.toThrow();
 });

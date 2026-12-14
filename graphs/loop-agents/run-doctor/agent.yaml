@@ -96,6 +96,15 @@ kpis:
 # 받는 이는 여기 적지 않는다 — 넥서스 세계 안내(eln world guide · graphs/policies/world-guide.yaml)가 오늘의 R&R 로 푼다. 매 틱 상황 꼬리에
 # «엘란 신호» 줄(내 몫 열린 신호 · 구독 신호)이 붙고, 답은 eln signal respond <key> <verb> --by <주소> (health.judged).
 receptors: [health.stall]
+# LOOP-V4-WAVE2 — repair attempts are one recoverable thread. A backlog is RUN-DOCTOR's own case. A stopped main tick is NOT:
+# the independent watchdog (src/kit/loop-threads watchRunDoctor) opens loop-stalled:run-doctor for SUP, because this agent cannot
+# notice its own stop.
+threads:
+  incident_owner: RUN-DOCTOR
+  stall_after_min: $policies.self_stall_after_min
+  backlog_ticks: $policies.thread_backlog_ticks
+  list:
+    - { id: repair, mode: in-tick, budget_sec: $policies.repair_budget_sec, lag_target_min: $policies.repair_lag_target_min, what: "수리 시도 — 진단·다른 호스트 재실행·손 사다리. 메인 틱은 결정만 하고 이 예산 안에서 끝낸다" }
 done_when:
   - "24h 창의 RED PR 중 절반 이상이 뒤에 PREGATE-GREEN"
   - "창 안 모든 실패에 진단 카드가 있다"
@@ -121,6 +130,9 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
     - "재시도를 기다리는 TA 런 주인"
 # supervises (LOOP-AGENT-DEMOTE · D18) — the run-health graphs this supervisor owns (they name loop:run-doctor@1 back)
 supervises:
+  - { graph: op-ceo-tick, kpis: [] }
+  - { graph: land-stage-organ, kpis: [] }
+  - { graph: op-landing-auditor, kpis: [] }
   - { graph: run-supervisor-agent, kpis: [zombie_runs] }        # stall → close · the lowest rung under the re-run ladder
   - { graph: autopsy-agent, kpis: [unclassified_deaths] }       # death classification feeds this doctor's diagnosis
   - { graph: homeostasis-outer-run-doctor, kpis: [] }     # CORE-ELAN-DUTY-SLA-RECOVERY: GUARDIAN 의 의무 SLA ⊕ 대리(플레이북만)

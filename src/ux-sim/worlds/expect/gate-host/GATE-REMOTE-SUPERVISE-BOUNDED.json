@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/GATE-REMOTE-SUPERVISE-BOUNDED": {
+      "expect": "green",
+      "reason": "Real supervisor processes are bounded on readiness failure, slow ps and reparenting, and preserve normal exit codes.",
+      "greenSince": "2026-12-12 GATE-REMOTE-SUPERVISE-BOUNDED"
+    }
+  }
+}

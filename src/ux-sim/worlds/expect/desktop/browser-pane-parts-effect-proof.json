@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PANE-PARTS-EFFECT-PROOF": {
+      "expect": "green",
+      "reason": "A real BrowserPane produces observable effects for every extracted runtime module over fake Electron boundaries.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

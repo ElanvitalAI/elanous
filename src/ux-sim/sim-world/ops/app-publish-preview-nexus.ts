@@ -44,7 +44,8 @@ export interface NexusPresetWorld {
 }
 
 export async function createNexusPresetWorld(input: { root: string; ownerId: string; appSlug: string; startMs: number;
-  previewListen?: GeneratedPublisherOptions['previewListen'] }): Promise<NexusPresetWorld> {
+  previewListen?: GeneratedPublisherOptions['previewListen'];
+  listenerOptions?: Pick<GeneratedPublisherOptions, 'previewShareSwitch' | 'probeTailnet'> }): Promise<NexusPresetWorld> {
   const clock = { now: input.startMs };
   const now = () => clock.now;
   const root = join(input.root, 'nexus');
@@ -56,7 +57,8 @@ export async function createNexusPresetWorld(input: { root: string; ownerId: str
   const listen = async (host: Parameters<typeof listenOnAppHost>[0], slug: string, previous?: string) =>
     listenOnAppHost(host, slug, '127.0.0.1', true, previous);
   const publisher = createGeneratedAppPublisher({ artifactRoot: root, appsRoot, appHost, now,
-    databaseDirectory: join(root, 'db'), sessionDirectory: join(root, 'auth'), listen,
+    databaseDirectory: join(root, 'db'), sessionDirectory: join(root, 'auth'),
+    ...(input.listenerOptions ?? { listen }),
     ...(input.previewListen ? { previewListen: input.previewListen } : {}) });
   // outer boundary: the member session check (/v1/members/owner) → one synthetic bearer
   const route = createGeneratedAppPublishRoute(publisher, async request =>

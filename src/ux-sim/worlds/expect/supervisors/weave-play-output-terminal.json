@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEAVE-PLAY-OUTPUT-TERMINAL": {
+      "expect": "green",
+      "reason": "A Play's terminal output shows ANSI-stripped, monospace, last N lines (N from weave-play.yaml) with [전체]; an empty output is one «No output» line; the Workbench terminal cell reads the same adapter.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

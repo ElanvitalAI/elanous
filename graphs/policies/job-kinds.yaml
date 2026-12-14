@@ -139,6 +139,9 @@ desk:
   submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
   launch_zero_ticks_max: 3     # GATE-DESK-LAUNCH-ZERO (12-03): a lane with room > 0 and launchable jobs queued that launches 0 this many
                                # passes in a row = one run-doctor incident (desk-launch-zero card) + one `launch-zero` desk event
+  zero_success_window_min: 30  # JOB-KIND-ZERO-SUCCESS-ALARM: completed attempt outcomes, including infra retries
+  zero_success_min_runs: 3     # this many failures with zero successes of the kind opens one incident
+  zero_success_owner_domain: pregate  # liaison-map R&R accountable owner of the dispatch door
   runner_loss_window_min: 30   # runner-loss burst lookback and host hold duration
   runner_loss_hold_count: 3   # distinct runner deaths to quarantine a pregate host
   infra_requeue_max: 2         # GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST · pregate-wait 15 PRs · median 135 min): a failed «infra …» / lost

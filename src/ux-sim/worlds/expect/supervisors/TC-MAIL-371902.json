@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-371902": {
+      "expect": "green",
+      "greenSince": "2026-12-13 LAND-REPAIR-45878",
+      "reason": "Both engines measured passing ciphertext writes, generation fencing, outage preservation, and recovery in all five seeds on first registration."
+    }
+  }
+}

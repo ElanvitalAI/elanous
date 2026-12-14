@@ -88,3 +88,21 @@ describe('catalog drift is refused', () => {
     expect(nodeKindBrief(null)).toBe('');
   });
 });
+
+describe('modular catalog', () => {
+  test('refuses missing, recursive, and escaping fragments without throwing', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'node-kind-test-'));
+    try {
+      const path = join(dir, 'catalog.yaml');
+      for (const module of ['missing.yaml', '../outside.yaml', 'recursive.yaml']) {
+        writeFileSync(path, `kind_modules: [${module}]\n`);
+        writeFileSync(join(dir, 'recursive.yaml'), 'kind_modules: [recursive.yaml]\n');
+        const result = loadNodeKindCatalog(path);
+        expect(result.catalog).toBeNull();
+        expect(result.errors.length).toBeGreaterThan(0);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});

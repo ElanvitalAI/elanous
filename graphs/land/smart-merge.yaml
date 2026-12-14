@@ -1,5 +1,5 @@
 # SMART-MERGE-GRAPH (0.4.5 · 대표 12-04 06:50 «스마트 머지 피처도 더 지능형이나 위처럼 그래프 러너로 해결 잘 될 수 있도록»)
-# One PR in → a clean, verified merge with main pushed to the PR branch (plain push, never force) ⊕ a receipt the land train reads.
+# One PR in → a verified resolution patch receipt for the land train.
 #
 #   intake (PR cache · git fetch · worktree) → adapt (ARG facts: hot files · resolver success) → hot ─busy→ queued
 #     → merge (git merge main · classify: conflict · markers · risk · clean · uptodate) → route
@@ -11,7 +11,7 @@
 #                                                        ─combine→ llm (with the owner's how) · ─silent→ failure (대표 card last)
 #        ─else→ revert-scan (move-aware stale-base detector: files the PR never touched are restored from main)
 #     → verify (markers · revert guard · stale-base again · changed-file tsc ⊕ focused tests) ─red→ after-red ─fixup→ fixup (one follow-up edit · tsc/test red) ─retry→ merge (once, error in context)
-#     → push (main moved? → merge again · plain push) → done (receipt <stateRoot>/land-graph/smart-merge/<pr>-<head12>.json)
+#     → publish (main moved? → merge again · opt-in plain push) → done (receipt <stateRoot>/land-graph/smart-merge/<pr>-<head12>.json)
 #   any failure → failure (death row) → autopsy@1 → lesson (landing knowhow ledger) → card (author's decision card) → needs-human
 #
 # Node kinds: observe (intake · adapt) · decision (hot · route · pick · owner · after-red — rules) · git (merge · push) · agent = code (known ·
@@ -19,6 +19,7 @@
 # Code = src/land-graph/smart-merge/ (plan.ts pure · body.ts handlers · live.ts ports) · numbers = graphs/policies/smart-merge-graph.yaml ·
 # patterns = src/kit/smart-merge/policy.yaml · CLI = `eln land smart-merge-graph <pr>`. Supervisor = TRAIN-MANAGER (A of landing).
 graph_id: smart-merge
+push_to_pr: false
 version: 1
 supervisors:
   - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [reroute, repair, hitl] }

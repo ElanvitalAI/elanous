@@ -26,6 +26,12 @@ detectors:
     wait_verb: wait                          # A waits on B
     release_verbs: [release, done, unhold]   # a later row from A to B on any of these ends that wait
 
+# ELAN-SIM-SIMKIT-PACK — every registered scene is also a SimKit pack scene <world>/<SCENE-ID> (`eln sim run elan/<SCENE>` · the judge's
+# evidence command · the Weave Play node seam). The shard file lists the ids; a test keeps it equal to the registered scene files.
+pack:
+  world: elan
+  shard: elan-sim-scenes       # src/ux-sim/worlds/packs/<world>/<shard>.yaml
+
 # ELAN-SIM-POLICY-CHANGE-GATE watch (OP 12-12 15:2x · 대표 «엘란 시뮬 고도화»): a shared policy that no agent card names → the scene
 # directories (loop agent id or a world id — src/ux-sim/elan-sim/worlds/index.ts) pregate runs when a PR changes it. The card match
 # (agent name = policy basename · a card that names the path) still applies beside this map.
@@ -37,3 +43,5 @@ gate:
     graphs/policies/sup-audit-kpi.yaml: [fleet-audit]
     # 12-12: COS auto-reverted a calibration for a KPI drop the same window's fleet starvation caused (COS-REVERT-CONFOUNDER · fix #45621)
     graphs/policies/op-phase.yaml: [cos-revert]
+    # Changes to the simulator policy must exercise the same rollback and deferral checks.
+    graphs/policies/elan-sim.yaml: [cos-revert]

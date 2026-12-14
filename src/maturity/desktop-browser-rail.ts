@@ -81,8 +81,28 @@ export const OLD_DESKTOP_BROWSER_LINE = 'elanous-browser-widget {"kind":"expand"
  * whose answer is still in flight opens the browser in its cell on the first, and the second only shows that same browser
  * (expandFromWidget leaves the host as it is) — so the click is never dead and never lands in the wrong place.
  */
-export function browserOpenConsoleLines(mainSpeaksCells: boolean): readonly string[] {
+export function browserOpenConsoleLines(mainSpeaksCells: boolean, host: 'cell' | 'side' = 'cell', main: BrowserOpenMain = {}): readonly string[] {
+  if (host === 'side') {
+    // DESKTOP-TERMINAL-MODE-BROWSER-SIDE — the right side place. A main that said it reads «side» gets that line alone.
+    if (main.opensSide) return ['elanous-cells open browser side'];
+    // A main that speaks the cells wire but not «side» (built before this change) whose browser is hosted in its cell (it
+    // reports a browser open or popped out only when the cell hosts it): it ignores «side», and its widget «expand» keeps
+    // the host, so a popped-out browser would stay out. No line that main reads moves the host to the side — the cell line
+    // is the one it acts on to bring that same browser back into the window (docks it back · never a dead click).
+    if (mainSpeaksCells && main.browserInCell) return ['elanous-cells open browser'];
+    // Any other main: a main that does not know «side» ignores the first line and opens its side browser on the second
+    // (the same place); a main that reads «side» takes the first, and the second only shows that same browser.
+    return ['elanous-cells open browser side', OLD_DESKTOP_BROWSER_LINE];
+  }
   return mainSpeaksCells ? ['elanous-cells open browser'] : ['elanous-cells open browser', OLD_DESKTOP_BROWSER_LINE];
+}
+
+/** What the page knows about the desktop main when it opens the browser at the side (its last `elanous:cells-native`). */
+export interface BrowserOpenMain {
+  /** Main said it reads «open browser side» (`opensSide: true`). */
+  readonly opensSide?: boolean;
+  /** Main reported the browser open or popped out on the cells wire — it is hosted in main's cell. */
+  readonly browserInCell?: boolean;
 }
 
 /**

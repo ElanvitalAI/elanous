@@ -222,14 +222,12 @@ describe('editing only mix.yaml moves the hand · DSP · loop voice allocation',
 });
 
 describe('dated rows · protect vs pace · terra scope (12-02 17:1x · 17:2x)', () => {
-  test('the GLM week is raised until 12-05 03:51 KST, then halved until the codex week ends · each row expires', () => {
-    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-04T12:00:00+09:00')).zai).toBe(1.25);
-    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-06T12:00:00+09:00')).zai).toBe(0.5);
-    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-10T12:00:00+09:00')).zai).toBe(1);
-    expect(payerFactors([], shipped, 'NORMAL').zai).toBe(1);
-    // after 12-05: medium's GLM share goes to terra · luna (codex) and grok — the free subscription members
-    const eff = effectiveMix(shipped.mix['hand-medium']!.subscription!, shipped, payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-06T12:00:00+09:00')));
-    expect(eff).toEqual({ terra: 53.6, glm: 13.1, 'glm-flash': 8, luna: 13.4, grok: 11.9, 'or-glm': 0, 'or-glm-flash': 0, 'or-luna': 0, 'or-hydrogen': 0 });
+  // The two zai rows of 12-02 (raise to 12-05 · halve to 12-09) expired and were removed 12-13 (resource-facts expiry ratchet) —
+  // the live dated row now is CLAUDE-PAYER-ZERO-UNTIL-RESET (claude-payer-zero-dated.test.ts). Expired rows never bend a factor.
+  test('dated rows: only the rows in force bend a payer · the claude row holds until 12-18 09:00 KST · zai is pace-only', () => {
+    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-13T15:00:00+09:00')).zai).toBe(1);
+    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-13T15:00:00+09:00')).claude).toBe(0);
+    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-18T09:00:00+09:00')).claude).toBe(1);
   });
   test('terra scope is a policy value: hands_when subscription lets the pool name terra · never refuses it · the no-subscription column always refuses it', () => {
     const raw = readLlmPackRaw(join(REPO, 'graphs/policies/llm')).raw!;

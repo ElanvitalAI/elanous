@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-TRACE-REPLAY": {
+      "expect": "green",
+      "reason": "Redacted trace replay returns deterministic federation alerts without writing the source.",
+      "greenSince": "ELAN-SIM-TRACE-REPLAY"
+    }
+  }
+}

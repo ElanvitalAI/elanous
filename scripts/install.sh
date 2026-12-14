@@ -206,6 +206,30 @@ required_command_hint() {
   esac
 }
 
+# bun 판은 고정한다 — 기계마다 «그날의 최신»이 깔리면 같은 판을 설치해도 다르게 돈다.
+# Pod 이미지(docker/harness/Dockerfile `ARG BUN_VERSION`)와 같은 판. ELANOUS_BUN_VERSION=latest 면 고정하지 않는다.
+BUN_PIN="${ELANOUS_BUN_VERSION:-1.4.2}"
+# A sourceable installer travels with the archive's .bun-version. A standalone
+# downloaded script has no such file and keeps the historical fallback above.
+BUN_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd -P)"
+BUN_VERSION_FILE="$BUN_SCRIPT_DIR/../.bun-version"
+BUN_ARCHIVE_PIN=''
+if [ -f "$BUN_VERSION_FILE" ]; then
+  BUN_ARCHIVE_PIN="$(tr -d '[:space:]' < "$BUN_VERSION_FILE")"
+  if [[ ! "$BUN_ARCHIVE_PIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "⛔ invalid Bun version in $BUN_VERSION_FILE" >&2
+    exit 1
+  fi
+  BUN_PIN="$BUN_ARCHIVE_PIN"
+fi
+BUN_NEEDS_INSTALL=0
+if ! command -v bun >/dev/null 2>&1; then
+  BUN_NEEDS_INSTALL=1
+elif [ -n "$BUN_ARCHIVE_PIN" ] && [ "$(bun --version 2>/dev/null || true)" != "$BUN_PIN" ]; then
+  echo "warning: PATH bun does not match archive pin $BUN_PIN" >&2
+  if [ "$BOOTSTRAP_BUN" -eq 1 ]; then BUN_NEEDS_INSTALL=1; fi
+fi
+
 # root(컨테이너·클라우드 이미지)엔 sudo 가 없는 일이 흔하다 — 안내 줄에 sudo 를 붙이면 그대로 쳐도 실패한다(09-25 베어 ubuntu:24.04 실측).
 SUDO='sudo '
 [ "$(id -u 2>/dev/null)" = 0 ] && SUDO=''
@@ -214,7 +238,7 @@ apt_prerequisites_needed() {
   [ "$INSTALL_DEPS" -eq 1 ] || return 1
   [ "$(required_command_family)" = debian ] || return 1
   command -v apt-get >/dev/null 2>&1 || return 1
-  if ! command -v bun >/dev/null 2>&1 && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
+  if [ "$BUN_NEEDS_INSTALL" -eq 1 ] && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
     command -v curl >/dev/null 2>&1 || return 0
     command -v unzip >/dev/null 2>&1 || return 0
   fi
@@ -231,7 +255,7 @@ fi
 # 빠진 선행 명령을 «한 번에» 모아 한 줄로 댄다. bun 은 여기서 세지 않는다(없으면 아래에서 공식 설치기로 깐다).
 missing_prerequisites() {
   MISSING=()
-  if ! command -v bun >/dev/null 2>&1 && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
+  if [ "$BUN_NEEDS_INSTALL" -eq 1 ] && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
     command -v curl >/dev/null 2>&1 || MISSING+=(curl)
     if ! command -v unzip >/dev/null 2>&1; then
       # Root and consented sudo users on Debian can install the official Bun installer's unzip prerequisite.
@@ -274,11 +298,8 @@ if [ "${#MISSING[@]}" -gt 0 ] || [ "$DEPS_INSTALL_FAILED" -eq 1 ]; then
   exit 127
 fi
 
-# bun 판은 고정한다 — 기계마다 «그날의 최신»이 깔리면 같은 판을 설치해도 다르게 돈다.
-# Pod 이미지(docker/harness/Dockerfile `ARG BUN_VERSION`)와 같은 판. ELANOUS_BUN_VERSION=latest 면 고정하지 않는다.
-BUN_PIN="${ELANOUS_BUN_VERSION:-1.4.2}"
-if ! command -v bun >/dev/null 2>&1 && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
-  echo "bun not found — installing bun ${BUN_PIN} with its official installer (https://bun.sh/install)" >&2
+if [ "$BUN_NEEDS_INSTALL" -eq 1 ] && [ "$BOOTSTRAP_BUN" -eq 1 ]; then
+  echo "installing bun ${BUN_PIN} with its official installer (https://bun.sh/install)" >&2
   if [ "$BUN_PIN" = latest ]; then BUN_ARGS=(); else BUN_ARGS=("bun-v${BUN_PIN}"); fi
   BUN_UNZIP_SHIM_DIR=''
   BUN_ORIGINAL_PATH="$PATH"
@@ -317,8 +338,13 @@ PY
   fi
   if curl -fsSL https://bun.sh/install | bash -s ${BUN_ARGS[@]+"${BUN_ARGS[@]}"} >&2; then
     export PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"
+    if [ -n "$BUN_ARCHIVE_PIN" ] && { [ ! -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ] || [ "$("${BUN_INSTALL:-$HOME/.bun}/bin/bun" --version 2>/dev/null || true)" != "$BUN_PIN" ]; }; then
+      echo '⛔ Bun bootstrap did not install the archive pin' >&2
+      exit 127
+    fi
   else
     echo "⚠️ bun bootstrap failed" >&2
+    if [ -n "$BUN_ARCHIVE_PIN" ]; then exit 127; fi
   fi
   if [ -n "$BUN_UNZIP_SHIM_DIR" ]; then
     PATH="$BUN_ORIGINAL_PATH"

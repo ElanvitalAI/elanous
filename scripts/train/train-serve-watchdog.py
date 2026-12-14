@@ -26,6 +26,21 @@ def main() -> int:
         parser.error('stall-sec must be positive and a command is required')
     assignment = json.loads(args.assignment.read_text(encoding='utf-8'))
     queue_before = args.queue.read_bytes()
+    # Read the arbiter before each child. Exit through the retry path so the pending
+    # assignment is restored by the caller, just as it is after a stalled child.
+    source = Path(__file__).resolve().parents[2]
+    try:
+        probe = subprocess.run(
+            ['bun', str(source / 'src/land-graph/train/serve-fence.ts')],
+            check=True, capture_output=True, text=True, timeout=args.stall_sec,
+        )
+        lease = json.loads(probe.stdout)
+        if not isinstance(lease, dict) or lease.get('run') is not True:
+            print(f'train.serve-fenced run={args.run_id} lease={probe.stdout.strip()}', file=sys.stderr)
+            return 75
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        print(f'train.serve-fenced run={args.run_id} lease-unavailable: {error}', file=sys.stderr)
+        return 75
     child = subprocess.Popen(command, start_new_session=True)
     try:
         return child.wait(timeout=args.stall_sec)

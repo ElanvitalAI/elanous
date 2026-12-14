@@ -713,7 +713,9 @@ function reviewerContextSection(
   const heading = budget.truncated
     ? `## Reviewer-provided context (budget-truncated: ${budget.shownChars}/${budget.totalChars} chars shown, ${diffShownPercent(budget.shownChars, budget.totalChars)}%; ${itemStatus})`
     : `## Reviewer-provided context (${itemStatus})`;
-  return ['', heading, budget.text];
+  return ['', ...(budget.truncated ? [
+    '[NOTE] Reviewer context is incomplete because it exceeded the context budget. Do not infer that a file or implementation is missing from this excerpt. Mark claims requiring unseen context as unverified and request the missing evidence; only raise blockers supported by visible evidence.',
+  ] : []), heading, budget.text];
 }
 
 const REFERENCED_CONTEXT_MAX_FILES = 4;

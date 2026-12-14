@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FLEET-BATCH-POOL-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "FLEET-BATCH-POOL-GATE: a fleet batch with an agy:* brain runs at most accounts.concurrency.agy × pace factor capsules at once; the excess goals are shown waiting"
+    }
+  }
+}

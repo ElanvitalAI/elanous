@@ -21,6 +21,7 @@
  *          the lock with it and records why.
  */
 import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -31,6 +32,7 @@ export interface TickGuardPolicy {
   stopGraceSec: number;
   retentionKeepDays: number;
   retentionBatchRows: number;
+  retentionMaxBytes: number;
 }
 
 const PACKAGE_ROOT = resolve(import.meta.dir, '../..');
@@ -45,8 +47,12 @@ export function parseTickGuardPolicy(text: string): TickGuardPolicy {
     if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`trigger-registry policy: tick_guard.${k} must be a positive number`);
     return v;
   };
+  const retentionMaxBytes = n('retention_max_bytes');
+  if (!Number.isSafeInteger(retentionMaxBytes)) {
+    throw new Error('trigger-registry policy: tick_guard.retention_max_bytes must be a positive integer');
+  }
   return { busyTimeoutMs: Math.round(n('busy_timeout_ms')), lockStaleSec: n('lock_stale_sec'), stopGraceSec: n('stop_grace_sec'),
-    retentionKeepDays: n('retention_keep_days'), retentionBatchRows: Math.round(n('retention_batch_rows')) };
+    retentionKeepDays: n('retention_keep_days'), retentionBatchRows: Math.round(n('retention_batch_rows')), retentionMaxBytes };
 }
 
 let cached: TickGuardPolicy | undefined;
@@ -180,34 +186,105 @@ export function acquireTickLock(stateRoot: string, opts: { now: Date; self: Tick
 
 // ── retention ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface PruneResult { fires: number; launches: number; bindings: number; cutoff: string }
+export interface PruneResult {
+  fires: number;
+  launches: number;
+  bindings: number;
+  cutoff: string;
+  sizeBytes: number;
+  maxBytes: number;
+  sizePressure: boolean;
+}
 
 const TERMINAL_FIRES = "('done','exception','stale-skipped','memo-skipped')";
 
+type RetentionPolicy = Pick<TickGuardPolicy, 'retentionKeepDays' | 'retentionBatchRows' | 'retentionMaxBytes'>;
+
+function registrySize(db: Database): { allocated: number; used: number } {
+  const { page_size, page_count, freelist_count } = db.query<
+    { page_size: number; page_count: number; freelist_count: number }, []
+  >('SELECT * FROM pragma_page_size(), pragma_page_count(), pragma_freelist_count()').get()!;
+  return { allocated: page_count * page_size, used: (page_count - freelist_count) * page_size };
+}
+
+/** Keep archives off the active registry so archiving can actually reduce its footprint. */
+export const triggerLedgerArchivePath = (registryPath: string): string => `${registryPath}.archive.sqlite`;
+
+function openArchive(path: string, db: Database): Database {
+  const archive = new Database(path);
+  try {
+    const timeout = db.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()!.timeout;
+    archive.exec(`PRAGMA busy_timeout = ${timeout}; PRAGMA synchronous = FULL`);
+    archive.exec(`CREATE TABLE IF NOT EXISTS trigger_ledger_archive (
+      digest TEXT PRIMARY KEY, source_table TEXT NOT NULL, archived_at TEXT NOT NULL, row_json TEXT NOT NULL
+    )`);
+    return archive;
+  } catch (error) {
+    archive.close();
+    throw error;
+  }
+}
+
 /**
- * Delete terminal history older than `retention_keep_days`, at most `retention_batch_rows` per table, each table in its own short
- * transaction. The newest fire and launch of every trigger stay (status reads use them), and so does every open window. A
- * binding goes only once its fire row is gone (pruned here) and no launch uses its run id.
+ * Move bounded batches of closed history to a separate archive. Commit the archive before deleting from the
+ * WAL registry: a crash between commits leaves the source intact and the next pass can retry without duplicates.
+ * The tick's existing log records the measured size, cap and pressure even when protected rows prevent convergence.
  */
-export function pruneTriggerLedger(db: Database, now: Date, policy: Pick<TickGuardPolicy, 'retentionKeepDays' | 'retentionBatchRows'>): PruneResult {
+export function pruneTriggerLedger(db: Database, now: Date, policy: RetentionPolicy): PruneResult {
   const cutoff = new Date(now.getTime() - policy.retentionKeepDays * 86_400_000).toISOString();
-  const limit = policy.retentionBatchRows;
+  const archivedAt = now.toISOString();
+  const maxBytes = policy.retentionMaxBytes;
+  const sizePressure = registrySize(db).used > maxBytes;
+  const before = sizePressure ? archivedAt : cutoff;
   const has = (table: string) => !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
-  const run = (sql: string, ...params: Array<string | number>) => db.transaction(() => db.query(sql).run(...params).changes).immediate();
-  const fires = has('graph_trigger_fires') ? run(`DELETE FROM graph_trigger_fires WHERE rowid IN (
+  const hasFires = has('graph_trigger_fires');
+  const hasLaunches = has('graph_trigger_launches');
+  let archive: Database | undefined;
+  const move = (table: string, selection: string, ...params: Array<string | number>) => db.transaction(() => {
+    const rows = db.query<{ source_rowid: number } & Record<string, unknown>, Array<string | number>>(
+      `SELECT rowid AS source_rowid, * FROM ${table} WHERE rowid IN (${selection})`,
+    ).all(...params, policy.retentionBatchRows);
+    if (rows.length === 0) return 0;
+    if (db.filename === ':memory:' || !db.filename) throw new Error('Trigger ledger archival requires a registry file');
+    archive ??= openArchive(triggerLedgerArchivePath(db.filename), db);
+    const copy = archive.query('INSERT INTO trigger_ledger_archive VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO NOTHING');
+    archive.transaction(() => {
+      for (const { source_rowid, ...row } of rows) {
+        const payload = JSON.stringify(row);
+        const digest = createHash('sha256').update(JSON.stringify([table, source_rowid, payload])).digest('hex');
+        copy.run(digest, table, archivedAt, payload);
+      }
+    }).immediate();
+    const remove = db.query(`DELETE FROM ${table} WHERE rowid = ?`);
+    for (const row of rows) remove.run(row.source_rowid);
+    return rows.length;
+  }).immediate();
+
+  try {
+    const fires = hasFires ? move('graph_trigger_fires', `
       SELECT f.rowid FROM graph_trigger_fires f WHERE f.window < ? AND f.status IN ${TERMINAL_FIRES}
-        AND f.window < (SELECT MAX(g.window) FROM graph_trigger_fires g WHERE g.graph_id = f.graph_id) LIMIT ?)`, cutoff, limit) : 0;
-  const launches = has('graph_trigger_launches') ? run(`DELETE FROM graph_trigger_launches WHERE rowid IN (
+        AND f.window < (SELECT MAX(g.window) FROM graph_trigger_fires g WHERE g.graph_id = f.graph_id)
+      ORDER BY f.window, f.rowid LIMIT ?`, before) : 0;
+    const launches = hasLaunches ? move('graph_trigger_launches', `
       SELECT l.rowid FROM graph_trigger_launches l WHERE l.started_at < ? AND l.status != 'running'
-        AND l.started_at < (SELECT MAX(m.started_at) FROM graph_trigger_launches m WHERE m.graph_id = l.graph_id) LIMIT ?)`, cutoff, limit) : 0;
-  // Trigger bindings only (`cron:` / `condition:` ids · dedupe key = `<window ISO>#<attempt>[~n]`): the fire row of that window
-  // is gone, no launch row carries the run id, no live lease.
-  const bindings = has('graph_trigger_dispatch_leases') && has('graph_trigger_fires') ? run(`DELETE FROM graph_trigger_dispatch_leases WHERE rowid IN (
+        AND l.started_at < (SELECT MAX(m.started_at) FROM graph_trigger_launches m WHERE m.graph_id = l.graph_id)
+      ORDER BY l.started_at, l.rowid LIMIT ?`, before) : 0;
+    const bindings = hasFires && has('graph_trigger_dispatch_leases') ? move('graph_trigger_dispatch_leases', `
       SELECT b.rowid FROM graph_trigger_dispatch_leases b WHERE (b.trigger_id LIKE 'cron:%' OR b.trigger_id LIKE 'condition:%')
         AND b.dedupe_key GLOB '[0-9][0-9][0-9][0-9]-*' AND b.dedupe_key < ?
         AND (b.dispatch_lease_expires_at IS NULL OR b.dispatch_lease_expires_at < ?)
         AND NOT EXISTS (SELECT 1 FROM graph_trigger_fires f WHERE f.graph_id = b.graph_id AND f.window = substr(b.dedupe_key, 1, instr(b.dedupe_key, '#') - 1))
-        ${has('graph_trigger_launches') ? 'AND NOT EXISTS (SELECT 1 FROM graph_trigger_launches l WHERE l.run_id = b.run_id)' : ''}
-      LIMIT ?)`, cutoff, now.getTime(), limit) : 0;
-  return { fires, launches, bindings, cutoff };
+        ${hasLaunches ? 'AND NOT EXISTS (SELECT 1 FROM graph_trigger_launches l WHERE l.run_id = b.run_id)' : ''}
+      ORDER BY b.dedupe_key, b.rowid LIMIT ?`, before, now.getTime()) : 0;
+    let size = registrySize(db);
+    if (size.allocated > maxBytes && size.used <= maxBytes) {
+      // Existing registries were created without auto_vacuum. Reclaim their free pages after the bounded batches converge.
+      db.exec('VACUUM');
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      size = registrySize(db);
+    }
+    return { fires, launches, bindings, cutoff, sizeBytes: size.allocated, maxBytes, sizePressure };
+  } finally {
+    archive?.close();
+  }
 }

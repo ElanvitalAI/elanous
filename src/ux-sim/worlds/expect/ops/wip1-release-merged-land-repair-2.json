@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WIP1-RELEASE-MERGED-LAND-REPAIR-2": {
+      "expect": "green",
+      "reason": "Work next skips the merged repair and still claims the open and unknown repairs.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

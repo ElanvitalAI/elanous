@@ -409,3 +409,51 @@ function truncateSimple(s: string, maxW: number): string {
   }
   return out + '…';
 }
+
+/** NEXUS-TRIGGERS-ONE-VIEW — the Triggers screen: one Nexus Triggers list
+ *  (same lines as `eln nexus triggers list` and the els tab). `load(showSystem)`
+ *  returns the rendered lines; `a` unfolds/folds system loops, `r` reloads,
+ *  j/k scroll. System loops are folded by default (user triggers first). */
+export class NexusTriggersView implements View {
+  private _showSystem = false;
+  private _top = 0;
+  private _lines: string[];
+
+  constructor(private readonly load: (showSystem: boolean) => string[]) {
+    this._lines = load(false);
+  }
+
+  get showSystem(): boolean { return this._showSystem; }
+  get lines(): readonly string[] { return this._lines; }
+
+  reload(): void {
+    this._lines = this.load(this._showSystem);
+    this._top = Math.min(this._top, Math.max(0, this._lines.length - 1));
+  }
+
+  draw(p: Printer): void {
+    const header = this._lines[0] ?? '';
+    p.text(0, 0, header);
+    const body = this._lines.slice(1 + this._top, this._top + Math.max(0, p.height - 1) + 1);
+    body.forEach((line, i) => p.text(0, i + 1, line));
+  }
+
+  onEvent(ev: KeyEvent): EventResult {
+    if (ev.ctrl || ev.alt) return Ignored;
+    if (ev.name === 'a') return Consumed(() => { this._showSystem = !this._showSystem; this._top = 0; this.reload(); });
+    if (ev.name === 'r') return Consumed(() => this.reload());
+    if (ev.name === 'j' || ev.name === 'down') return Consumed(() => { this._top = Math.min(this._top + 1, Math.max(0, this._lines.length - 2)); });
+    if (ev.name === 'k' || ev.name === 'up') return Consumed(() => { this._top = Math.max(0, this._top - 1); });
+    return Ignored;
+  }
+
+  layout(_size: Size): void { /* no-op */ }
+
+  requiredSize(constraint: Size): Size {
+    let w = 0;
+    for (const ln of this._lines) w = Math.max(w, visibleLen(ln));
+    return { width: Math.min(constraint.width, w), height: Math.min(constraint.height, this._lines.length) };
+  }
+
+  takeFocus(): boolean { return true; }
+}

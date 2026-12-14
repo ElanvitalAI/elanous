@@ -244,8 +244,14 @@ case $step in
     want=$(j .wantSha); src=$(j .sourceDir)
     if [[ -n $want && $v != *"$want"* ]]; then
       [[ $want =~ ^[0-9a-f]{40}$ && $src =~ ^[A-Za-z0-9._/-]+$ ]] || die 2 "bad catch-up offer"
-      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && (bun install --frozen-lockfile >/dev/null 2>&1; true) && eln self-update --from ~/$src --dev --skip-pwa-build >/dev/null 2>&1" \
-        || die 1 "catch-up to ${want:0:12} failed on $host"
+      # SPOT-CATCHUP-NO-ACTOR (12-14 01:5x live: every catch-up was refused «rail ledger refused: no actor (rail-actor-missing)» — the
+      # worker's non-interactive ssh shell has no ELANOUS_ACTOR/TRACK/SEAT, so a spot whose golden eln ≠ the HQ commit never onboarded and
+      # the failed-launch backoff then blocked scale-up). Name the caller as update-all does (#41055): ELANOUS_ACTOR → ELANOUS_TRACK →
+      # guardian-spot (this graph) · an unshaped value falls through. The refusal tail now reaches the onboarding reason (was hidden).
+      actor=guardian-spot
+      for a in "${ELANOUS_ACTOR:-}" "${ELANOUS_TRACK:-}"; do [[ $a =~ ^[A-Za-z0-9._:@-]{1,64}$ ]] && { actor=$a; break; }; done
+      cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && (bun install --frozen-lockfile >/dev/null 2>&1; true) && { ELANOUS_ACTOR=$actor eln self-update --from ~/$src --dev --skip-pwa-build >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
+        || die 1 "catch-up to ${want:0:12} failed on $host: $(tail -n 3 <<<"$cu" | tr '\n' ' ' | cut -c1-300)"
       v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
     fi

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SEARCH-NODE-CITATIONS": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "v2 store op search (knowledge provider) returns citations{source, span, score}; zero hits are done with a reason; a cite:true summary fails its post invariant on empty citations."
+    }
+  }
+}

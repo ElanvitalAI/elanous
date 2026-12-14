@@ -17,7 +17,7 @@ import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 const NOW = new Date('2026-12-10T04:47:00+09:00');
 const REQUESTED = new Date(NOW.getTime() - 2095 * 60_000);
-const POLICY: ReviewLoopPolicy = { overloadStreakMax: 3, overloadCoolMin: 30, noResultMin: 40, retryMax: 2, retryExpireMin: 120, reviewWaitingMax: 0, trainRequestMaxAgeMin: 180 };
+const POLICY: ReviewLoopPolicy = { overloadStreakMax: 3, overloadCoolMin: 30, noResultMin: 40, retryMax: 2, retryExpireMin: 120, sameHeadRunMax: 3, reviewWaitingMax: 0, trainRequestMaxAgeMin: 180 };
 const head = (n: number): string => n.toString(16).padStart(40, 'a');
 
 /** A temp state root whose review ledger holds `loop` (the heads the loop still lists) ⊕ `dead` (rows nobody lists any more). */

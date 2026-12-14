@@ -11,6 +11,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { LlmHostsCard } from './LlmHostsCard';
+import { StageEffectsCard } from './StageEffectsCard';
 
 describe('LlmHostsCard — §3.6 mount surface', () => {
   test('exports a LlmHostsCard component', () => {
@@ -19,5 +20,9 @@ describe('LlmHostsCard — §3.6 mount surface', () => {
 
   test('component name matches the file (Settings panel imports by name)', () => {
     expect(LlmHostsCard.name).toBe('LlmHostsCard');
+  });
+
+  test('loads the adjacent effects card from the same settings module tree', () => {
+    expect(typeof StageEffectsCard).toBe('function');
   });
 });

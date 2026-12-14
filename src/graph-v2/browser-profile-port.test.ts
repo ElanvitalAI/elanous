@@ -45,7 +45,7 @@ async function run(port: string, opts: { consent?: string[]; runId?: string } = 
     } };
   const registry = registerGraphCapabilityProviderDeclaration(
     registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), { id: 'browser.act@1', input: { type: 'object' }, output: { type: 'object' } }),
-    withBrowserProfile(body as never, books));
+    body as never);
   const state = await runGraph(path, { runId: opts.runId ?? 'browse-run', deps: { root: join(dir, 'state'), capabilityProviders: registry } });
   const rows = (file: string) => existsSync(join(books.dir, file)) ? readFileSync(join(books.dir, file), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
   return { state, tabs, actions: rows('actions.jsonl'), cards: rows('cards.jsonl'), statePath: state.statePath };

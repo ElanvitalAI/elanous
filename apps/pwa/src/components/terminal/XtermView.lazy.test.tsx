@@ -24,9 +24,9 @@ type DynamicOptions = {
 };
 
 function fixture() {
-  const realXtermView = () => null;
+  const realTerminalView = () => null;
   let xtermImports = 0;
-  let loader!: () => Promise<typeof realXtermView>;
+  let loader!: () => Promise<(props: Record<string, unknown>) => ReactElement<Record<string, unknown>>>;
   let options!: DynamicOptions;
   const dynamicComponent = () => null;
   const module = { exports: {} as { XtermViewLazy: (props: Record<string, unknown>) => ReactElement<Record<string, unknown>> } };
@@ -38,15 +38,15 @@ function fixture() {
         return dynamicComponent;
       } };
     }
-    if (specifier === './XtermView') { xtermImports += 1; return { XtermView: realXtermView }; }
+    if (specifier === './TerminalView') { xtermImports += 1; return { TerminalView: realTerminalView }; }
     return requirePwa(specifier);
   };
   new Function('require', 'module', 'exports', compiled)(imports, module, module.exports);
-  return { ...module.exports, loader: () => loader(), options: () => options, xtermImports: () => xtermImports, dynamicComponent };
+  return { ...module.exports, loader: () => loader(), options: () => options, xtermImports: () => xtermImports, dynamicComponent, realTerminalView };
 }
 
 test('loads only the XtermView chunk on demand with SSR disabled and forwards all props', async () => {
-  const { XtermViewLazy, loader, options, xtermImports, dynamicComponent } = fixture();
+  const { XtermViewLazy, loader, options, xtermImports, dynamicComponent, realTerminalView } = fixture();
   expect(source.startsWith("'use client';")).toBe(true);
   expect(options().ssr).toBe(false);
   expect(xtermImports()).toBe(0);
@@ -58,7 +58,9 @@ test('loads only the XtermView chunk on demand with SSR disabled and forwards al
   expect(view.props).toEqual(props);
   expect(view.props.onForeignInputActivity).toBe(onForeignInputActivity);
   expect(xtermImports()).toBe(0);
-  expect((await loader()).name).toBe('realXtermView');
+  const loaded = (await loader())(props);
+  expect(loaded.type).toBe(realTerminalView);
+  expect(loaded.props).toEqual({ ...props, mode: 'own' });
   expect(xtermImports()).toBe(1);
 });
 

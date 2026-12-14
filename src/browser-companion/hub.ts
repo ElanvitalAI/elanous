@@ -421,16 +421,20 @@ export class CompanionHub {
     throw new CompanionError('bad-request', `several tabs are shared; pass tabId (one of ${this.shared.map((t) => t.id).join(', ')})`);
   }
 
+  private publicTabs(): SharedTab[] {
+    return this.shared.map(({ id, url, title, active }) => ({ id, url, title, active }));
+  }
+
   async action(action: CompanionAction, args: Record<string, unknown>, recordCursor?: (status: CursorStatus) => void): Promise<Record<string, unknown>> {
     if (action === 'state') {
       // The pairing code only while nothing is paired (a code pairs once; after that there is nothing to type).
-      return { paired: this.paired, browser: this.ext?.data.browser ?? null, shared: this.shared, port: this.port, ...(this.accountPairingReceipt && this.paired ? { accountPairingReceipt: this.accountPairingReceipt } : {}), ...(this.paired ? {} : { pairing: this.pairingInfo() }) };
+      return { paired: this.paired, browser: this.ext?.data.browser ?? null, shared: this.publicTabs(), port: this.port, ...(this.accountPairingReceipt && this.paired ? { accountPairingReceipt: this.accountPairingReceipt } : {}), ...(this.paired ? {} : { pairing: this.pairingInfo() }) };
     }
     const limits = { actionTimeoutMs: this.policy.hub.elementWaitMs, snapshotMaxLines: this.policy.hub.snapshotMaxLines, snapshotLineChars: this.policy.hub.snapshotLineChars };
     if (action === 'tabs') {
       const listed = await this.request({ type: 'request', op: 'tabs' });
       this.shared = Array.isArray(listed.tabs) ? (listed.tabs as SharedTab[]) : [];
-      return { tabs: this.shared, unsharedTabs: typeof listed.unsharedTabs === 'number' ? listed.unsharedTabs : null };
+      return { tabs: this.publicTabs(), unsharedTabs: typeof listed.unsharedTabs === 'number' ? listed.unsharedTabs : null };
     }
     const relay = args.relayDrive === true;
     const generation = this.driveGeneration;
@@ -533,7 +537,7 @@ export class CompanionHub {
         host, vault: this.vault, present, submit: args.submit === true,
         ...(usernameSelector ? { usernameSelector } : {}),
         ...(passwordSelector ? { passwordSelector } : {}),
-        ask: (fields) => this.askSignIn(tab.id, host, fields),
+        ask: (fields) => this.askSignIn(tab, host, fields),
       });
       this.log(`[companion] sign-in filled host=${host} fields=${done.fields.join(',')} submitted=${done.submitted}`);
       return { filled: done.fields, host, submitted: done.submitted };
@@ -549,10 +553,11 @@ export class CompanionHub {
   }
 
   /** The side-panel question, unless «Always allow» (stored) or «Don't allow» (this hub session) already answered it. */
-  private async askSignIn(tabId: number, host: string, fields: { username: boolean; password: boolean }): Promise<boolean> {
+  private async askSignIn(tab: SharedTab, host: string, fields: { username: boolean; password: boolean }): Promise<boolean> {
     const decided = this.siteConsent.decision(host);
     if (decided !== 'ask') return decided === 'allow';
-    const reply = await this.request({ type: 'request', op: 'consent', tabId, host, question: signInQuestion(host, savedSignInWhat(fields)), waitMs: this.policy.credentials.consentWaitMs });
+    if (!tab.navigationId) return false;
+    const reply = await this.request({ type: 'request', op: 'consent', tabId: tab.id, host, expectedUrl: tab.url, navigationId: tab.navigationId, question: signInQuestion(host, savedSignInWhat(fields)), waitMs: this.policy.credentials.consentWaitMs });
     const raw = reply.answer;
     // No answer in time (or anything unexpected) = not allowed this time, nothing stored.
     if (raw !== 'once' && raw !== 'always' && raw !== 'deny') { this.log(`[companion] sign-in question unanswered host=${host}`); return false; }

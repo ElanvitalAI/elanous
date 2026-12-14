@@ -76,13 +76,14 @@ test('the re-check and flaky hold survive a serve restart (memory file next to t
     expect(first.carChecks()).toBe(2);
     const saved = JSON.parse(readFileSync(file, 'utf8'));
     expect(saved.rechecked['7001']).toBe('a'.repeat(40));
-    expect(saved.flaky['7001']).toEqual({ head: 'a'.repeat(40), n: 1 });
-    // «serve restart»: a fresh port over the same file — the parked car comes back on the same head
+    expect(saved.flaky['7001']).toMatchObject({ head: 'a'.repeat(40), n: 1 });
+    // «serve restart»: a fresh port over the same file — the parked car comes back on the same head: no second re-check, and the
+    // same red again on that head is the car's own (TRAIN-POISON-CAR-STOP · check.poison_after_same_red 2) — culprit, no third ride
     const again = await ride([car()], OTHER_RED, trainClassifyMemory(file));
     expect(again.carChecks()).toBe(1);
-    expect(again.result.sentBack.map((s) => s.pr)).toEqual([7001]);
-    expect(JSON.parse(readFileSync(file, 'utf8')).flaky['7001'].n).toBe(2);
-    expect(again.events.find((e) => e.event === 'train.red-evidence')).toMatchObject({ rechecked: true, priorFlaky: 1 });
+    expect(again.result.culprits.map((c) => c.pr)).toEqual([7001]);
+    expect(again.result.sentBack).toHaveLength(0);
+    expect(again.events.find((e) => e.event === 'train.classify')).toMatchObject({ by: 'poison-car', choice: 'culprit', reds: 2 });
     // a new head (the author pushed) is measured again from the start
     const fresh = await ride([car('d'.repeat(40))], OTHER_RED, trainClassifyMemory(file));
     expect(fresh.carChecks()).toBe(2);

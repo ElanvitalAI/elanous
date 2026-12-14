@@ -9,6 +9,7 @@ import { runLoopDump, type DumpRun } from '../../loop-agent/v3/loop-dump-cli.js'
 import { readJsonlSince, type ReadStats } from '../../loop-agent/v3/jsonl-cursor.js';
 import { abandonCycle, commitCycle, homeostasisRollupLine, liveCyclePorts, loadHomeostasisPolicy, observeCycle, runHomeostasisCycle, type CyclePorts } from './live.js';
 import { infraOf, type InfraSource } from './index.js';
+import { readQueue } from '../homeostasis/ledger.js';
 
 const policy = loadHomeostasisPolicy();
 const T0 = Date.parse('2026-12-05T00:00:00Z');
@@ -616,4 +617,81 @@ test('retiring one host preserves unknown reach findings for other hosts', async
   const next = await cycle(at(10), ports(() => [], () => pulse(at(10), []), { retiredHosts: () => new Set(['retired']) }));
   expect(next.diagnosis.state.open['host:retired:reach']).toBeUndefined();
   expect(next.diagnosis.state.open['host:other:reach']).toEqual(first.diagnosis.state.open['host:other:reach']);
+});
+
+describe('OP-RX-NO-DEPUTY · hand-duty-to-deputy only for an agent that declares a deputy (12-14 · 15 rows «no deputy declared» 12-05..12-13)', () => {
+  const consumedRow = (finding: string, executed: boolean, trail: string[], atIso: string) =>
+    `${JSON.stringify({ finding, host: 'hq', agent: finding.split(':')[0], action: 'hand-duty-to-deputy', executed, by: 'GUARDIAN', trail, at: atIso })}\n`;
+  const consumedFile = () => { const f = join(root, policy.consumed); mkdirSync(join(f, '..'), { recursive: true }); return f; };
+  const breached = (id: string): AgentOver => ({ id, breached: true, acted: 0, failed: 0 });
+
+  test('the live port reads agent.yaml homeostasis.deputy — GUARDIAN declares run-doctor · the doctors and the super agents declare none', () => {
+    const live = liveCyclePorts(root);
+    expect(['guardian', 'run-doctor', 'bottleneck-doctor', 'mk-super-agent', 'judge-butler', 'train-manager'].map(a => `${a}:${live.hasDeputy!(a)}`))
+      .toEqual(['guardian:true', 'run-doctor:false', 'bottleneck-doctor:false', 'mk-super-agent:false', 'judge-butler:false', 'train-manager:false']);
+    // the fallback is an action GUARDIAN executes (its consume-prescriptions map), never another unsupported row
+    const consume = readFileSync(join(import.meta.dir, '../../../graphs/loop-agents/guardian/homeostasis/consume-prescriptions.yaml'), 'utf8');
+    expect(policy.noDeputyPrescribe).toBe('restart-tick');
+    expect(consume).toContain('      restart-tick: graphs/loop-agents/guardian/homeostasis/agent-retick.yaml');
+  });
+
+  test('a new acting finding: no deputy → restart-tick · a declared deputy → hand-duty-to-deputy · unknown (null) → the table action', async () => {
+    await cycle(at(0), ports(() => [breached('brd'), breached('guardian'), breached('odd')], () => pulse(at(0), [host('hq')]),
+      { hasDeputy: a => (a === 'guardian' ? true : a === 'odd' ? null : false) }));
+    expect(rxRows().filter(r => r.finding.endsWith(':acting')).map(r => `${r.finding}→${r.action}`).sort())
+      .toEqual(['brd:acting→restart-tick', 'guardian:acting→hand-duty-to-deputy', 'odd:acting→hand-duty-to-deputy']);
+    // the owner card names the row's action, not the table's (terra r1 must #1)
+    const rxLine = (id: string) => sent.find(m => m.key.startsWith(`homeostasis:card:${id}:acting:`))!.body.split('\n').find(l => l.startsWith('처방: '));
+    expect(rxLine('brd')).toBe('처방: restart-tick → GUARDIAN 원장 행 (대리 RUN-DOCTOR) · 기한 60분 · 다음 주기에 검증');
+    expect(rxLine('guardian')).toBe('처방: hand-duty-to-deputy → GUARDIAN 원장 행 (대리 RUN-DOCTOR) · 기한 60분 · 다음 주기에 검증');
+  });
+
+  test('the backlog: an escalated «no deputy declared» row still failing is resolved and re-prescribed restart-tick — no second escalation', async () => {
+    const agents = () => [breached('brd'), breached('guardian')];
+    const before = { hasDeputy: () => null };   // the cycle before this fix: the table action is written as is
+    await cycle(at(0), ports(agents, () => pulse(at(0), [host('hq')]), before));
+    writeFileSync(consumedFile(), consumedRow(`brd:acting@${at(0).toISOString()}`, false, ['hq:deputy=fail', 'hq:done', 'failed hq:deputy'], at(5).toISOString())
+      + consumedRow(`guardian:acting@${at(0).toISOString()}`, true, ['hq:deputy=done', 'hq:done'], at(5).toISOString()));
+    const r1 = await cycle(at(10), ports(agents, () => pulse(at(10), [host('hq')]), before));
+    expect(r1.diagnosis.prescriptions.map(x => `${x.state}:${fk(x.finding)}`)).toEqual(['escalated:brd:acting']);
+    expect(sent.filter(m => m.key.startsWith('homeostasis:escalate:'))).toHaveLength(1);
+
+    const r2 = await cycle(at(20), ports(agents, () => pulse(at(20), [host('hq')]), { hasDeputy: a => a === 'guardian' }));
+    expect(r2.diagnosis.prescriptions.map(x => `${x.state}:${fk(x.finding)}:${x.action}`)).toEqual(['resolved:brd:acting:hand-duty-to-deputy', 'open:brd:acting:restart-tick']);
+    expect(r2.diagnosis.prescriptions[0]!.verifyWhy).toBe('대리 미선언 — restart-tick 로 다시 처방 · 수호자 집행 불가: GUARDIAN hq:deputy=fail → hq:done → failed hq:deputy');
+    expect(r2.diagnosis.prescriptions[1]!.finding).toBe(`brd:acting@${at(20).toISOString()}`);
+    expect(sent.filter(m => m.key.startsWith('homeostasis:escalate:'))).toHaveLength(1);
+    expect(Object.fromEntries(Object.entries(r2.diagnosis.state.prescriptions).map(([k, p]) => [k, `${p.state}:${p.action}`])))
+      .toEqual({ 'guardian:acting': 'open:hand-duty-to-deputy', 'brd:acting': 'open:restart-tick' });
+    // GUARDIAN's own queue reader (src/kit/homeostasis/ledger.ts readQueue · the consume-prescriptions duty's input) over the rows this
+    // cycle wrote: the old episode is no longer work, the new restart-tick episode is (guardian's row is open, not yet consumed again)
+    const q = readQueue({ kind: 'queue', file: `{state}/${policy.ledger}`, consumed: `{state}/${policy.consumed}`, id: 'finding', deadline: 'deadline' }, root, root, at(20).getTime());
+    expect(q.why).toBe('ok');
+    expect(q.open.map(r => `${String(r.finding)}→${String(r.action)}`)).toEqual([`brd:acting@${at(20).toISOString()}→restart-tick`]);
+  });
+
+  test('the re-tick ran and the sign still fails at the deadline → «기한 지남 · 여전히 …» to OP, never «수호자 집행 불가»', async () => {
+    const agents = () => [breached('brd')];
+    const p = (n: number) => ports(agents, () => pulse(at(n), [host('hq')]), { hasDeputy: () => false });
+    await cycle(at(0), p(0));
+    const id = `brd:acting@${at(0).toISOString()}`;
+    writeFileSync(consumedFile(), `${JSON.stringify({ finding: id, host: 'hq', agent: 'brd', action: 'restart-tick', executed: true, by: 'GUARDIAN', trail: ['hq:retick=done', 'hq:done'], at: at(5).toISOString(), before: 'late:- · unmeasured:- · ok:1', after: 'late:- · unmeasured:- · ok:1' })}\n`);
+    expect((await cycle(at(30), p(30))).diagnosis.prescriptions).toEqual([]);   // executed, before the deadline — still open
+    const r = await cycle(at(61), p(61));
+    expect(r.diagnosis.prescriptions.map(x => `${x.state}:${fk(x.finding)}:${x.action}`)).toEqual(['escalated:brd:acting:restart-tick']);
+    expect(r.diagnosis.prescriptions[0]!.verifyWhy).toBe('기한 지남 · 여전히 KPI 위반인데 행동 0(창 안) · 수호자 집행: GUARDIAN hq:retick=done → hq:done · 재측정 late:- · unmeasured:- · ok:1 → late:- · unmeasured:- · ok:1');
+    const esc = sent.filter(m => m.key.startsWith('homeostasis:escalate:'));
+    expect(esc).toHaveLength(1);
+    expect(esc[0]!.body.startsWith('[FED-AUDITOR · 처방 기한 넘김] BRD acting — 기한 지남 · 여전히')).toBe(true);
+  });
+
+  test('a «no deputy» row whose sign is no longer a fail is not re-prescribed (warn/unknown keeps the old path)', async () => {
+    let failing = true;
+    const agents = () => [failing ? breached('brd') : { id: 'brd', kpiOk: null }];
+    await cycle(at(0), ports(agents, () => pulse(at(0), [host('hq')]), { hasDeputy: () => null }));
+    failing = false;
+    const r = await cycle(at(10), ports(agents, () => pulse(at(10), [host('hq')]), { hasDeputy: () => false }));
+    expect(r.diagnosis.prescriptions.filter(x => x.state === 'resolved')).toEqual([]);
+    expect(rxRows().filter(x => x.action === 'restart-tick' && x.finding === 'brd:acting')).toEqual([]);
+  });
 });

@@ -1871,7 +1871,10 @@ export async function runChatTurnAcp(
     const personaId = chatPersonaId(sessionId);
     const projectId = chatProjectId();
     // DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — a Terminal-mode turn carries the open cells (nothing in the Chat mode).
-    const conductor = handlers.conductor ?? null;
+    // Capture this turn's own snapshot rather than retaining a mutable view-owned array.
+    const conductor = handlers.conductor
+      ? { cells: handlers.conductor.cells.map((cell) => ({ ...cell })), more: handlers.conductor.more }
+      : null;
     const res = (await acp.send('session/prompt', {
       sessionId,
       prompt: promptBlocks,

@@ -1,0 +1,24 @@
+# DR-FAILOVER-ARG — 백업 체인 복원 단위(subgraph) · 사무실 본부 데이터 없음 전제(대표 12-13 «옛 본부가 죽은 경우»).
+# 최신 전체(full) → 증분 사슬(incr · 순서·체크섬) → 꼬리(tail) → quick_check · 버킷 = 세계 원장(백업 원장) · 경로 = host-paths 토큰.
+# 부르는 곳 = graphs/hq/dr-failover.yaml f2-restore. 몸 = src/hq/dr-failover.ts 포트(restoreFull · restoreIncr · restoreTail · quickCheck).
+# 실패는 단위 출구 fail 로 나가고, 부르는 그래프의 감독이 트리아지한다(손상 증분 → 마지막 성한 증분까지 대체 · GCS 인증 → 메타데이터 SA).
+graph_id: dr-restore-chain
+version: 1
+entry_node: full
+terminal_nodes: [ok, fail]
+unit:
+  inputs: [decision]
+  outputs: [result, evidence]
+  exits: [ok, fail]
+nodes:
+  - { node_id: full, kind: agent, recipe: 'handler:dr-fo-chain-full', max_visits: 1, contract: { inputs: [decision], tools: state-write, outputs: [result, evidence] } }
+  - { node_id: incr, kind: agent, recipe: 'handler:dr-fo-chain-incr', max_visits: 1, contract: { inputs: [decision], tools: state-write, outputs: [result, evidence] } }
+  - { node_id: tail, kind: agent, recipe: 'handler:dr-fo-chain-tail', max_visits: 1, contract: { inputs: [decision], tools: state-write, outputs: [result, evidence] } }
+  - { node_id: check, kind: gate, recipe: 'handler:dr-fo-chain-check', max_visits: 1, contract: { inputs: [decision], tools: read-only, outputs: [result, evidence] } }
+  - { node_id: ok, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { node_id: fail, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: full, on: outcome, map: { ok: incr, fail: fail } }
+  - { from: incr, on: outcome, map: { ok: tail, fail: fail } }
+  - { from: tail, on: outcome, map: { ok: check, fail: fail } }
+  - { from: check, on: outcome, map: { ok: ok, fail: fail } }

@@ -103,11 +103,12 @@ test('member home: no event-code wording and no code printed', () => {
     membership: { label: '무료 멤버', note: '유료 멤버십은 2027년 2월 시작 예정입니다' },
     connection: { linked: true, recheckUrl: '/v1/members/home' }, siteUrl: 'https://elanous.ai/', handleStepUrl: 'https://elanous.ai/members/',
     myElanous: { handleAddress: 'membera.elanous.app' }, devices: [], nonce: 'fake-nonce',
-    appName: { slug: null, needsEventCode: true },
+    appName: { slug: null },
   };
   const page = renderMemberHomePage(input);
   expect(page.includes('KCB1114')).toBe(false);
   expect(page.includes('이벤트 코드')).toBe(false);
   expect(page.includes('행사 코드')).toBe(false);
-  expect(page).toContain('data-member-app-name-needs-event-code');
+  expect(page).not.toContain('data-member-app-name-needs-event-code');
+  expect(page).toContain('<form id="app-name-form">');
 });

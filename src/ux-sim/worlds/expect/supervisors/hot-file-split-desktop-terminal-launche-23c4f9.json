@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-DESKTOP-TERMINAL-LAUNCHE-23C4F9": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Separate pane and sign-in policy modules resolve identically in the daemon and picker while inline policies still load."
+    }
+  }
+}

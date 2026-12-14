@@ -1,0 +1,19 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GIT-WRAPPER-PUSH-SHAPE-PROOF
+    module: src/ux-sim/sim-world/supervisors/git-wrapper-push-shape-proof.ts
+fixture:
+  entrypoint: ../../../../bin/elanous.mjs
+  timeoutMs: 30000
+  branch: op/push-shape
+  quietBranch: op/quiet-push
+  wrongCase: OP/push-shape
+  headBranch: op/from-head
+  previewBranch: op/preview
+  commitMessage: |
+    Push shape fixture
+
+    Seat: OPC
+    Runtime: eln
+    Model: none

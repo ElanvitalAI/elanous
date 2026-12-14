@@ -25,7 +25,7 @@ export const EXECUTOR_TAG = `${EXECUTOR.name}@${EXECUTOR.major}.${EXECUTOR.minor
 /** Kits installed with this executor (src/kit/<name>). bus-post = CONTEXT-BUS-FEDERATION ③; receipt/host-pick/reap/mail-route/trigger-lock/secret-lease = KIT-AS-NODE-KIND. */
 export const INSTALLED_KITS: readonly string[] = [
   'kpi', 'bus-post', 'fleet-audit', 'loop-scale-out',
-  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene', 'bottleneck-doctor', 'cos-capacity', 'elan-memory',
+  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene', 'bottleneck-doctor', 'chaos-drill', 'cos-capacity', 'elan-memory',
 ];
 
 export type NodeKindStatus = 'ready' | 'hook';
@@ -35,8 +35,10 @@ export interface NodeKindDef {
   readonly describe: string;
   /** KPI names the bound body judges — each must be declared under `kpis:`. */
   readonly needsKpis?: readonly string[];
-  /** Policy names the bound body reads besides KPI targets. */
+  /** Required policy names the bound body reads besides KPI targets. */
   readonly needsPolicies?: readonly string[];
+  /** Policy names the bound body reads when the agent declares them. */
+  readonly optionalPolicies?: readonly string[];
   /** v2-shell step this kind runs (src/loop-agent/runtime.ts TICK_STEPS) — absent for non-shell kinds. */
   readonly step?: 'observe' | 'act' | 'learn' | 'judge' | 'finish';
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the acts a bespoke body runs itself (agent.yaml `authority.executes` / `undo` may name them). */
@@ -118,6 +120,10 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'judge-butler.tick', status: 'ready',
     describe: 'judge-butler body tick + voice (src/judge-butler/agent.ts wakeButler) — goal numbers still read from goal.yaml (cards.ts)',
     needsKpis: ['greens_per_hour', 'judge_queue_median_wait', 'frozen_hands', 'hand_answer_sla'],
+    optionalPolicies: [
+      'collect_budget_sec', 'collect_hard_budget_sec', 'collect_carry_max_min',
+      'tick_wall_budget_sec', 'tick_tail_reserve_sec', 'tick_sign_min_sec', 'elan_kpi_max_age_min',
+    ],
     // sign-green (judgeCell ⊕ criterion kit · never security-4 / JUD verdict / a HOLD naming the cell) · its undo = JUD's veto
     // (set back → lesson · no re-sign on the same evidence) · run-evidence / run-sim write only test-universe receipts
     acts: ['sign-green', 'veto', 'run-evidence', 'run-sim', 'expire-holds'],

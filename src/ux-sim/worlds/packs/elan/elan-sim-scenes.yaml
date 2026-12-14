@@ -1,0 +1,32 @@
+# ELAN-SIM-SIMKIT-PACK — the registered elan scenes (src/ux-sim/elan-sim/scenes/<agent>/*.yaml) as SimKit scenes elan/<SCENE-ID>.
+# `eln sim run elan/elan-sim-scenes` = all · `eln sim run elan/<SCENE-ID>` = one (the judge's evidence command form).
+# Keep this list equal to the scene files — src/ux-sim/elan-sim/elan-sim-m1.sim.test.ts fails on any drift.
+schema: 1
+world: elan
+scenarios:
+  - id: BRD-DENY-LIST
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: BRD-RATE-VS-STOCK
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: BRD-TRIGGER-STARVATION
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: COS-REVERT-CLEAN-WINDOW
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: COS-REVERT-CONFOUNDER
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: DSP-LINT-REFUSED
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: HOLD-PINGPONG-SPLIT1-HAND04
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: MK-MAIL-TO-GOAL
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: SUP-AUDIT-FALSE-NORMAL
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-MAIL-TO-GOAL
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TRIGGER-SHARE-CADENCE
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: UX-MAIL-RECEIPT-NO-LOOP
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts

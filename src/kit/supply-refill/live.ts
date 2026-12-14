@@ -1,3 +1,4 @@
+import { countFeatureQueue } from '../pipeline-check/feature-queue.js';
 // kit/supply-refill live — the DSP tick node `dsp.supply-refill` (DSP-CONDUCTOR-QUEUE-PIN-REFILL). The pure decision is index.ts;
 // this file owns the reads (pipeline-check reading · conductor ledger · board · ONE git dir for origin/main · open-PR snapshot) and
 // the writes (conductor ledger rows under its lock · pin store · cell «대상 경로:» line · ledger.jsonl ⊕ latest.json).
@@ -7,6 +8,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
+import { loadFleetConductorPolicy } from '../fleet-conductor/graph-nodes.js';
+import { verifyGoal } from '../fleet-conductor/index.js';
 import { withConductorLock } from '../fleet-conductor/external-goal.js';
 import { withPrivateFileLock } from '../../nexus/api/private-file-lock.js';
 import { loadPipelineCheckPolicy, type PipelineCheckPolicy } from '../pipeline-check/index.js';
@@ -39,9 +42,9 @@ const writeJson = (p: string, v: unknown): void => { const t = `${p}.${process.p
 
 export const refillHome = (stateRoot: string, policy: RefillPolicy = loadRefillPolicy()): string => policy.store.dir.replace('{stateRoot}', stateRoot);
 
-/** The supply line N — pipeline-check.yaml stages[supply] conductor_queue at_least (the one source). */
+/** The supply line N — pipeline-check.yaml stages[supply] conductor_feature_queue at_least (the one source). */
 export function supplyLine(p: PipelineCheckPolicy): number | null {
-  const c = p.stages.find(s => s.stage === 'supply')?.checks.find(x => x.measure === 'conductor_queue');
+  const c = p.stages.find(s => s.stage === 'supply')?.checks.find(x => x.measure === 'conductor_feature_queue');
   return c?.atLeast ?? null;
 }
 
@@ -102,13 +105,14 @@ export async function runSupplyRefill(stateRoot: string, world: RefillWorld): Pr
 
 function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy, holdLowerTiersOnPending = false): { line: string; result: RefillResult } {
   const pipeline = loadPipelineCheckPolicy();
+  const conductorPolicy = loadFleetConductorPolicy();
   const now = world.now();
   const dir = refillHome(stateRoot, policy);
   mkdirSync(dir, { recursive: true });
   const conductorDir = (pipeline.sources.paths.conductor_dir ?? '{stateRoot}/loop-agents/fleet-conductor').replace('{stateRoot}', stateRoot);
-  const ledger = readJson<{ goals?: Record<string, { status?: string }> } | null>(join(conductorDir, 'ledger.json'), null);
+  const ledger = readJson<{ goals?: Record<string, { status?: string; kind?: string }> } | null>(join(conductorDir, 'ledger.json'), null);
   const goals = ledger?.goals ?? null;
-  const queue = goals ? Object.values(goals).filter(g => policy.goal_status_queued.includes(g.status ?? '')).length : null;
+  const queue = goals ? countFeatureQueue(goals, policy.goal_status_queued) : null;
   const last = readJson<{ facts?: { at?: string; idleHosts?: unknown[] } } | null>(join(stateRoot, pipeline.run.stateDir, 'last.json'), null);
   const age = now.getTime() - Date.parse(last?.facts?.at ?? '');
   const idleHosts = age >= 0 && age <= pipeline.kpiLine.staleMin * 60_000 && Array.isArray(last?.facts?.idleHosts) ? last!.facts!.idleHosts!.length : null;
@@ -189,12 +193,13 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
       return a && a.textHash === textHash && fresh(a.at) ? a : undefined;
     } } : {}),
     clock: () => Date.now(),
+    verify: goal => verifyGoal(goal.id, goal.goal, conductorPolicy),
     inject: (rows: readonly RefillGoal[], need: number) => {
       const at = now.toISOString();
       const w = withConductorLock(conductorDir, `dsp-supply-refill-${process.pid}`, now, policy.conductor_lock_stale_min, l => {
         const injected: string[] = [];
         // re-count under the lock — another writer may have filled the queue since the reading
-        let queued = Object.values(l.goals).filter(g => policy.goal_status_queued.includes(g.status)).length;
+        let queued = countFeatureQueue(l.goals, policy.goal_status_queued);
         // … and the file groups of live rows (this organ's rows carry `files`) — one goal per file group across writers too
         const taken = heldFiles(l.goals as Record<string, HoldRow>, policy, openPrNumbers(), now.getTime());
         const clash = (files: readonly string[]) => files.some(f => taken.some(t => t === f || t.startsWith(`${f}/`) || f.startsWith(`${t}/`)));
@@ -206,7 +211,7 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
           l.goals[g.id] = {
             id: g.id, version: g.version, kind: 'implement', world: 'ops', priority: g.priority, title: g.title, done: g.done, route: 'goal',
             why: `DSP supply-refill · pin ${g.confidence}${g.ladder !== 'node' ? ` (${g.ladder})` : ''} ${g.files.join(' · ')} (DSP-CONDUCTOR-QUEUE-PIN-REFILL)`,
-            status: 'verified', attempts: 0, at, goal: g.goal, brain: 'llm', triedHosts: [],
+            status: 'verified', attempts: 0, at, goal: g.goal, contract: g.contract, brain: 'llm', triedHosts: [],
           };
           (l.goals[g.id] as unknown as { files: string[] }).files = [...g.files];
           taken.push(...g.files);

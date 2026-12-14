@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-BACKUP-REMOTE-PATHS
+    module: src/ux-sim/sim-world/ops/hq-backup-remote-paths.ts

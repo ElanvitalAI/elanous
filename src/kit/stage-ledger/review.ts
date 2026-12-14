@@ -19,6 +19,7 @@ import { queueAgeMinutes } from '../stage-slots/index.js';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { acceptReviewRecord } from '../resource-facts/index.js';
+import { portableByLayout } from '../host-paths/index.js';
 import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, requestId, stageLedgerPath, type StageOutcome, type StagePolicyBase, type StageRow } from './index.js';
 
 export const REVIEW_STAGE = 'review';
@@ -361,7 +362,9 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
       requestedBy: state === 'requested' && strOrNull(meta.scope) ? strOrNull(row.actor) : prev?.requestedBy ?? (state === 'requested' ? strOrNull(row.actor) : null),
       cell: strOrNull(meta.cell) ?? prev?.cell ?? null,
       ...(state === 'requested' && strOrNull(meta.via) === 'land-train' && strOrNull(meta.trainRepo)
-        ? { trainRepo: strOrNull(meta.trainRepo) } : prev?.trainRepo ? { trainRepo: prev.trainRepo } : {}),
+        // HOST-PATH-LITERALS-TO-CFG: a legacy row's host literal (`/Users/<u>/elanous-hq/latest`) folds to the token a writer stores
+        // now (`${hq.root}/latest`) — the review loop resolves it on ITS host (kit/host-paths), never the writer's home.
+        ? { trainRepo: portableByLayout(strOrNull(meta.trainRepo)!) } : prev?.trainRepo ? { trainRepo: prev.trainRepo } : {}),
       trainAskedAt: state === 'requested' && strOrNull(meta.via) === 'land-train' ? row.at : prev?.trainAskedAt ?? null,
     };
     entries.set(subject, next);
@@ -439,7 +442,7 @@ function appendTransition(
         && !(input.via === 'land-train' && cur.via !== 'land-train' && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
         // TRAIN-REVIEW-ASK-ORDER: a head the train still holds keeps a fresh ask (one row per refresh window) — the loop's age gate
         // drops only heads nobody holds any more, never a held head whose first ask was long ago.
-        && !(input.via === 'land-train' && input.meta.trainRepo && input.meta.trainRepo !== cur.trainRepo
+        && !(input.via === 'land-train' && typeof input.meta.trainRepo === 'string' && input.meta.trainRepo && portableByLayout(input.meta.trainRepo) !== cur.trainRepo
           && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
         && !(input.via === 'land-train' && cur.state === 'requested' && input.refreshAfterMs !== undefined
           && now.getTime() - Date.parse(cur.trainAskedAt ?? cur.requestedAt) >= input.refreshAfterMs)) {
@@ -493,7 +496,7 @@ export function requestReview(
     reason: input.reason ?? 'review-required',
     phase: 'request',
     ...(input.refreshAfterMs !== undefined ? { refreshAfterMs: input.refreshAfterMs } : {}),
-    meta: { ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}), ...(input.trainRepo ? { trainRepo: input.trainRepo } : {}) },
+    meta: { ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}), ...(input.trainRepo ? { trainRepo: portableByLayout(input.trainRepo) } : {}) },
   }, now);
 }
 

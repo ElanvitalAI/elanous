@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { appendRepairRow, boardOf, classifyTarget, excludedHeads, globRe, hostOrderFor, inParallel, keyCovered, landExcluded, loadRepairPolicy, noteRepairWake, parseRepairPolicy, readRepairRows, readRepairWake, remoteFocused, repairedWaiting, repairLaneLine, selectTargets, smartMergeEngineHash, type RepairPolicy, type RepairRow } from './repair-lane.js';
+import { appendRepairRow, boardOf, classifyTarget, excludedHeads, globRe, hostOrderFor, inParallel, keyCovered, landExcluded, loadRepairPolicy, noteRepairWake, parseRepairPolicy, readRepairRows, readRepairWake, remoteFocused, repairConversion, repairedWaiting, repairLaneLine, selectTargets, smartMergeEngineHash, type RepairPolicy, type RepairRow } from './repair-lane.js';
+import { readCases } from '../case-ledger/index.js';
+import { runRepairLaneStallPatrol } from '../immune/repair-stall.js';
 import { GitWorld } from './fixture.js';
 import { appendLedger, isChurnRow, type LedgerRow } from '../../land-graph/land-graph.js';
 import { repairRun } from '../../land-graph/repair-run.js';
@@ -325,4 +327,28 @@ describe('REPAIR-LANE-SEMANTIC-CACHE-INVALIDATE (Axis 1 registry list_keys settl
       rmSync(stateRoot, { recursive: true, force: true });
     }
   });
+});
+
+test('REPAIR-LANE-STALL-ALARM: conversion is measured from repaired heads to landed heads', () => {
+  const repairs = Array.from({ length: 20 }, (_, i) => ({ at: at(10), pr: i + 1, head: `old${i}`, newHead: `new${i}`, result: 'repaired' as const, why: '' }));
+  expect(repairConversion(repairs, [{ at: at(5), pr: 1, head: 'new0', event: 'landed' }], NOW, 45)).toEqual({ repaired: 20, landed: 1 });
+});
+
+test('REPAIR-LANE-STALL-ALARM: conversion patrol deduplicates its owner case', () => {
+  const root = mkdtempSync(join(tmpdir(), 'repair-conversion-'));
+  try {
+    for (let i = 0; i < 20; i++) appendRepairRow(root, { at: at(10), pr: i + 1, head: `old${i}`, newHead: `new${i}`, result: 'repaired', why: '' });
+    appendLedger(root, { at: at(5), pr: 1, head: 'new0', event: 'landed', mode: 'live' });
+    const alerts: string[] = [];
+    const args = { stateRoot: root, now: new Date(NOW), by: 'GUARDIAN', alert: (to: string) => alerts.push(to) };
+    runRepairLaneStallPatrol(args);
+    runRepairLaneStallPatrol(args);
+    expect(alerts).toEqual(['TRAIN-MANAGER']);
+    expect(readCases(root, 'immune-repair-lane').filter(c => c.id === 'repair-lane:conversion' && c.state !== 'resolved')).toHaveLength(1);
+    appendLedger(root, { at: at(4), pr: 2, head: 'new1', event: 'landed', mode: 'live' });
+    appendLedger(root, { at: at(3), pr: 3, head: 'new2', event: 'landed', mode: 'live' });
+    appendLedger(root, { at: at(2), pr: 4, head: 'new3', event: 'landed', mode: 'live' });
+    runRepairLaneStallPatrol(args);
+    expect(readCases(root, 'immune-repair-lane').find(c => c.id === 'repair-lane:conversion')?.state).toBe('resolved');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

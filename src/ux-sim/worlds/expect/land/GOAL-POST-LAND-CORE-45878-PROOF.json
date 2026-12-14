@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45878-PROOF": {
+      "expect": "green",
+      "reason": "Organization backup status distinguishes missing identity while preserving existing recovery behavior.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

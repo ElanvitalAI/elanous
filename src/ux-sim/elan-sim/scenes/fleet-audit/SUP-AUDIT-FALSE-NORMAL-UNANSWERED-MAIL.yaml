@@ -1,18 +1,11 @@
-# SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL — 12-12 TC as the audit saw it: ticks ran (fresh), its own KPI green (it measures nothing
-# about mail), 0 acts in the window, 58 mails unanswered, 4 prescriptions with no consumer (no deadline ask → «미회신» 0). The audit
-# has no reader for the unanswered mail nor for an unconsumed prescription, so it says «정상» — the false normal. RED today:
-# known_defect until the audit reads «answer owed» (inbound needs-reply mail older than a policy window) as a fact.
+# Fresh ticks and a green KPI must still surface reply debt and unconsumed prescriptions.
 schema: elan-sim-scene@1
 id: SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL
 title: 감독 감사 — 틱은 돌고 KPI 초록이지만 미답 우편 58 · 소비자 없는 처방 → 정상이면 안 됨
 agent: fleet-audit
 assumptions: { seed: 1, clock: "2026-12-12T05:00:00Z", llm: stub }
-known_defect:
-  cell: SUP-AUDIT-UNANSWERED-MAIL-FACT
-  owner: TC
-  note: "감사 사실에 «미답 우편(답해야 할 받은 우편 · 정책 창 초과)» · «소비자 없는 처방» 이 없다 — kit/fleet-audit accountability 에 사실 하나 ⊕ sup-audit-kpi.yaml 임계 · TC 메일 답장 쪽(TC-ELAN-ACTS-ON-MAIL)과 별개"
 world:
   agents:
     - { id: tc, l0: TC, kpi: ok, tick_age_min: 5, cadence_min: 15, acted: 0, facts: { op_proxy: 0, tick_run: 1, overdue: 0 }, unanswered_mail: 58, prescriptions_unconsumed: 4 }
 expect:
-  - { tick: 1, kind: incident, row: tc, defect: true }
+  - { tick: 1, kind: incident, row: tc }

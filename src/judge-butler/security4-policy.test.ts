@@ -16,6 +16,15 @@ describe('SEC4-PATHS-RELAX — security-4 policy YAML', () => {
     expect(security4Hits(['seat-state/OP/tools/op-direct-land-v2.sh'], table)).toEqual(['auth:seat-state/OP/tools/op-direct-land-v2.sh']);
   });
 
+  test('SEC4-AUTH-NOT-AUTHOR: author*/authoring* paths are not auth · authorize/auth-* still are', () => {
+    const table = loadSecurity4Paths(security4PolicyPath());
+    for (const t of [table, SECURITY4_FALLBACK]) {
+      expect(security4Hits(['src/graph-v2/author/author.ts', 'src/graph-v2/author/runtime-lint.ts', 'src/kit/authoring-llm/index.ts', 'src/x/authority.ts'], t)).toEqual([]);
+      expect(security4Hits(['src/x/authorize.ts', 'src/x/authorization/y.ts', 'src/x/auth-token.ts', 'src/x/login-flow.ts'], t))
+        .toEqual(['auth:src/x/authorize.ts', 'auth:src/x/authorization/y.ts', 'auth:src/x/auth-token.ts', 'auth:src/x/login-flow.ts']);
+    }
+  });
+
   test('editing the policy YAML changes the classification', () => {
     const relaxed = parseSecurity4Policy("version: 1\npaths:\n  - cls: secret\n    re: '^src/secret/'\n");
     expect(security4Hits(['src/oauth/x.ts', 'src/secret/k.ts'], relaxed)).toEqual(['secret:src/secret/k.ts']);

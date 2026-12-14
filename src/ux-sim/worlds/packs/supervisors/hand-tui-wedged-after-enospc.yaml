@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HAND-TUI-WEDGED-AFTER-ENOSPC
+    module: src/ux-sim/sim-world/supervisors/hand-tui-wedged-after-enospc.ts

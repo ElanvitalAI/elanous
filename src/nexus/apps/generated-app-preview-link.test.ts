@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { loadNexusAppHost } from './app-host.js';
 import { join } from 'node:path';
-import { createGeneratedAppPublisher, listenOnAppHost, loadPreviewLinkPolicy, previewListener, type GeneratedPublisherOptions } from './generated-app-publish.js';
+import { createGeneratedAppPublisher, listenOnAppHost, loadPreviewLinkPolicy, type GeneratedPublisherOptions } from './generated-app-publish.js';
 import { createNexusPresetWorld, getLink, type NexusPresetWorld } from '../../ux-sim/sim-world/ops/app-publish-preview-nexus.js';
 import { nodeOutput } from '../../ux-sim/sim-world/ops/app-publish-preview-preset.js';
 
@@ -17,9 +17,9 @@ const T0 = Date.parse('2026-12-12T00:00:00.000Z');
 const policy = loadPreviewLinkPolicy();
 const open: Array<{ world: NexusPresetWorld; dir: string }> = [];
 afterEach(() => { for (const { world, dir } of open.splice(0)) { world.close(); rmSync(dir, { recursive: true, force: true }); } });
-async function world(previewListen?: GeneratedPublisherOptions['previewListen']) {
+async function world(previewListen?: GeneratedPublisherOptions['previewListen'], listenerOptions?: Parameters<typeof createNexusPresetWorld>[0]['listenerOptions']) {
   const dir = mkdtempSync(join(tmpdir(), 'preview-link-'));
-  const w = await createNexusPresetWorld({ root: dir, ownerId: 'member-preview', appSlug: 'event-page', startMs: T0, previewListen });
+  const w = await createNexusPresetWorld({ root: dir, ownerId: 'member-preview', appSlug: 'event-page', startMs: T0, previewListen, listenerOptions });
   open.push({ world: w, dir });
   return w;
 }
@@ -109,15 +109,17 @@ for (const [name, draft, slug] of [
 
 test('share off: with the tailnet share switched off (#45459 · always in a test universe) the preview link is loopback', async () => {
   let asked = 0;
-  const w = await world((host, slug) => previewListener(host, slug, () => { asked += 1; return 'disabled'; }));
+  const w = await world(undefined, { previewShareSwitch: () => { asked += 1; return 'disabled'; } });
   const run = await w.start('preview-share-off', { applied: APPLIED, css: ':root { --accent: #0a0b0c; }' });
   expect(run.status).toBe('awaiting-approval');
   const answer = w.answers.find(a => a.status === 'simulated')!;
   expect(asked).toBe(1);
   expect(new URL(String(answer.url)).hostname).toBe('127.0.0.1');
   expect((await getLink(String(answer.url))).body).toContain('#0a0b0c');
-  // an unreadable switch is the closed side too
-  const w2 = await world((host, slug) => previewListener(host, slug, () => { throw new Error('config unreadable'); }));
+  expect((await w.decide(run, 'approved')).status).toBe('done');
+  expect(asked).toBe(2);
+  // an unreadable switch still allows local preview
+  const w2 = await world(undefined, { previewShareSwitch: () => { throw new Error('config unreadable'); } });
   await w2.start('preview-share-unreadable', { applied: APPLIED, css: ':root { --accent: #0c0b0a; }' });
   expect(new URL(String(w2.answers.find(a => a.status === 'simulated')!.url)).hostname).toBe('127.0.0.1');
 });

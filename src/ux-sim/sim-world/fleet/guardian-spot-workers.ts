@@ -19,10 +19,15 @@ const write = (p: string, v: unknown) => { mkdirSync(dirname(p), { recursive: tr
 const jevFollowsRule: JevAsk = async (state) => ({ ok: true, probabilities: { [(state as { rule: { choice: string } }).rule.choice]: 0.9, keep: 0.1 }, threshold: 0.7, model: 'sim' });
 
 interface Opts {
+  worldLedgerPath?: string;
   /** offer id → cloud answer at launch (default ok) */
   stock?: Record<string, 'ok' | 'nostock' | 'error'>;
   /** aws spot price per offer id (default 0.20) */
   prices?: Record<string, number>;
+  scores?: Record<string, number>;
+  now?: Date;
+  deskRows?: SpotDeps['deskRows'];
+  offerIds?: readonly string[];
   pressure?: boolean;
   gateMinutes?: number;
   runRateUsd?: () => number;
@@ -46,7 +51,7 @@ interface Opts {
 export function spotWorld(universe: string, o: Opts = {}) {
   const o0 = o;
   const root = join(universe, 'seat', 'RES', 'graph-state'); const seat = join(universe, 'seat');
-  let now = new Date(T0); let n = 0;
+  let now = o.now ?? new Date(T0); let n = 0;
   const calls: string[] = []; const meter: Record<string, unknown>[] = []; const incidents: string[] = [];
   const cloud: Record<string, { state: string; reason?: string }> = {};
   const notices: Record<string, string> = {};
@@ -62,9 +67,10 @@ export function spotWorld(universe: string, o: Opts = {}) {
       return this.spot(step, host, offer);
     },
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
-    now, root, seatState: seat, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
+    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
     runRateUsd: o.runRateUsd ?? (() => 0),
     stageSlots: o.stageSlots,
+    deskRows: o.deskRows,
     gateMinutes: () => o.gateMinutes ?? null,
     // 출처: AWS on-demand r8g.2xlarge Seoul = r8g.4xlarge 1.13696 / 2 (OP/cloud-rates.tsv row) — a literal here
     ratesTsv: () => 'vm\tr8g.2xlarge\tap-northeast-2\tlinux\t0.56848\n',
@@ -95,6 +101,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
       const ok = (v: unknown) => ({ status: 0, stdout: `${JSON.stringify(v)}\n`, stderr: '' });
       switch (step) {
         case 'quota': return ok({ pool: 'sim', available: o.quotaAvailable?.() ?? 1000, units: 8 });
+        case 'score': return ok({ score: o.scores?.[id] ?? null });
         case 'price': return ok({ usd: o.prices?.[id] ?? 0.2 });
         case 'launch': {
           if (host === o.quotaRejectHost?.()) return { status: 6, stdout: '', stderr: 'MaxSpotInstanceCountExceeded' };

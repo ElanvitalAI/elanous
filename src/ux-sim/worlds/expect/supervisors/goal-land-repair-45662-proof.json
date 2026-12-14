@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45662-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The graph preserves citation behavior and the train admits a ready head with its own green receipt."
+    }
+  }
+}

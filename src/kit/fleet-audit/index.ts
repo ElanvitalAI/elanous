@@ -264,6 +264,8 @@ export function episodeOf(v: FleetVerdict): string | null {
   if (v.flags.includes('watch-only')) return `watch@${v.breachSince ?? '?'}`;
   if (v.flags.includes('breach-long')) return `breach@${v.breachSince ?? '?'}`; // SUP-AUDIT-KPI-REPLACE: busy but red → the owner ladder too
   if (v.flags.includes('op-proxy')) return `proxy@${v.l0}`;
+  if (v.flags.includes('unanswered-mail')) return `unanswered-mail@${v.id}`;
+  if (v.flags.includes('prescriptions-unconsumed')) return `prescriptions-unconsumed@${v.id}`;
   if (v.flags.includes('prescription-overdue')) return `prescription@${v.id}`;
   return null;
 }
@@ -306,6 +308,8 @@ export function whyLine(v: FleetVerdict): string {
   if (f && v.flags.includes('op-proxy')) parts.push(`OP 대행 ${f.opProxy}회`);
   if (f && v.flags.includes('low-effect') && f.effectRatio !== null) parts.push(`행동 효과 ${Math.round(f.effectRatio * 100)}% (같은 대상 반복)`);
   if (f && v.flags.includes('tick-starved') && f.tickRun !== null) parts.push(`틱 실행 ${Math.round(f.tickRun * 100)}%`);
+  if (f && v.flags.includes('unanswered-mail')) parts.push(`미답 우편 ${f.unansweredMail}`);
+  if (f && v.flags.includes('prescriptions-unconsumed')) parts.push(`소비자 없는 처방 ${f.prescriptionsUnconsumed}`);
   if (f && v.flags.includes('prescription-overdue')) parts.push(`기한 지난 처방 ${f.overdue}`);
   if (v.topRefusal) parts.push(`가장 많은 거절: ${v.topRefusal}`);
   return parts.join(' · ');
@@ -324,7 +328,8 @@ export function redStep(m: AuditMemory, watchOnly: number, p: FleetPolicy, now: 
 // ── output ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 const KPI_KO: Readonly<Record<KpiState, string>> = { ok: '충족', breach: '위반', unknown: '모름', missing: 'KPI 없음' };
 const FLAG_KO: Readonly<Record<FleetFlag, string>> = { 'tick-stale': '틱 정지', 'kpi-missing': 'KPI 없음', 'watch-only': '보기만 함', 'false-green': '거짓 초록',
-  'breach-long': 'KPI 위반 지속', 'op-proxy': 'OP 대행', 'low-effect': '행동 효과 없음', 'tick-starved': '틱 굶음', 'prescription-overdue': '처방 기한 지남 · 미회신' };
+  'breach-long': 'KPI 위반 지속', 'op-proxy': 'OP 대행', 'low-effect': '행동 효과 없음', 'tick-starved': '틱 굶음', 'prescription-overdue': '처방 기한 지남 · 미회신',
+  'unanswered-mail': '미답 우편', 'prescriptions-unconsumed': '소비자 없는 처방' };
 const HEALTH_KO: Readonly<Record<Health, string>> = { ok: '정상', unknown: '모름', degraded: '저하', sick: '아픔' };
 export const healthKo = (h: Health): string => HEALTH_KO[h];
 export const flagKo = (f: FleetFlag): string => FLAG_KO[f];

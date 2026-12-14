@@ -105,6 +105,26 @@ locales:
     error.adjustDraw: The picture could not be adjusted — nothing was changed
     error.adjust: 'The picture could not be adjusted: {reason} — nothing was changed'
     error.export: 'Export failed: {reason} — your booth is unchanged'
+    ui.propTitle: 3D models
+    ui.propAdd: Add 3D model…
+    ui.propModel: Model
+    ui.propHeight: Height
+    ui.propRotate: Rotate
+    ui.propRemove: Remove
+    status.propAdded: 3D model added.
+    status.propHeavy: Heavy model added. It may slow down the preview.
+    status.propClamped: Model moved to the nearest position on the booth floor.
+    status.propHeightClamped: Height adjusted to the supported range.
+    status.propMoved: 3D model moved.
+    status.propResized: Model height updated.
+    status.propRotated: 3D model rotated.
+    status.propRemoved: 3D model removed.
+    error.propExtension: Choose a GLB (.glb) file.
+    error.propSize: This GLB exceeds the file size limit.
+    error.propMagic: This file is missing the GLB signature.
+    error.propLoad: This GLB could not be loaded.
+    error.propCount: Remove a model before adding another.
+    error.propHeight: Enter a model height in metres.
   ko:
     ui.title: Booth Studio
     ui.lighting: 조명
@@ -200,3 +220,23 @@ locales:
     error.adjustDraw: 그림을 조정하지 못했습니다 — 바뀐 것은 없습니다
     error.adjust: '그림을 조정하지 못했습니다: {reason} — 바뀐 것은 없습니다'
     error.export: '내보내기 실패: {reason} — 부스는 그대로입니다'
+    ui.propTitle: 3D 모델
+    ui.propAdd: 3D 모델 추가…
+    ui.propModel: 모델
+    ui.propHeight: 높이
+    ui.propRotate: 회전
+    ui.propRemove: 삭제
+    status.propAdded: 3D 모델을 추가했습니다.
+    status.propHeavy: 무거운 모델을 추가했습니다. 미리보기가 느려질 수 있습니다.
+    status.propClamped: 모델을 부스 바닥의 가장 가까운 위치로 옮겼습니다.
+    status.propHeightClamped: 높이를 지원 범위 안으로 조정했습니다.
+    status.propMoved: 3D 모델을 옮겼습니다.
+    status.propResized: 모델 높이를 바꿨습니다.
+    status.propRotated: 3D 모델을 돌렸습니다.
+    status.propRemoved: 3D 모델을 삭제했습니다.
+    error.propExtension: GLB(.glb) 파일을 선택하세요.
+    error.propSize: GLB 파일이 크기 상한을 넘었습니다.
+    error.propMagic: GLB 파일 서명이 올바르지 않습니다.
+    error.propLoad: GLB를 열 수 없습니다.
+    error.propCount: 모델을 하나 삭제한 뒤 추가하세요.
+    error.propHeight: 모델 높이를 미터 단위로 입력하세요.

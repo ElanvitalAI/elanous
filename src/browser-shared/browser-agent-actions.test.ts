@@ -142,3 +142,19 @@ describe('element pick attachment', () => {
     expect(script).toContain('"hi \\"there\\""');
   });
 });
+
+test('preview refuses a field that becomes a password before typing', async () => {
+  let evaluations = 0;
+  const { cdp, calls } = fakeCdp((c) => {
+    if (c.method === 'Runtime.evaluate' && String(c.params?.expression).includes('scrollIntoView')) {
+      evaluations++;
+      return element({ type: evaluations === 1 ? 'text' : 'password', editable: true, same: true });
+    }
+    return { result: { value: true } };
+  });
+  const error = await typeAction(cdp, { selector: '#field', text: 'private' }, {
+    ...LIMITS, preview: async () => true,
+  }).catch((e: unknown) => e);
+  expect((error as BrowserActionError).code).toBe('refused');
+  expect(calls.some((c) => c.method === 'Input.insertText')).toBe(false);
+});

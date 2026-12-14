@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/desktop/design-live-preview-overlay.ts
   - id: DESIGN-LIVE-PREVIEW-TOGGLE
     module: src/ux-sim/sim-world/desktop/design-live-preview-overlay.ts
+  - id: DESIGN-LIVE-PREVIEW-UNMATCHED
+    module: src/ux-sim/sim-world/desktop/design-live-preview-overlay.ts

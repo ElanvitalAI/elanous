@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: NODE-DECL-V1
+    module: src/ux-sim/sim-world/graph/node-decl-v1.ts

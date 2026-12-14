@@ -9,13 +9,16 @@
  * same steps down and ends with a list by name/label that must be empty («잔재 0») before the row is closed.
  *
  * 세 얼굴: 관측 = `eln res lease list` (service rows: provider · project · zone · resources · IP · DNS) ⊕ receipts.jsonl ⊕
- *          `eln res spend` / 판단 근거 = res-service-hosts.yaml (shape · caps) ⊕ this ledger / 수복과 인계 = resume from the step
- *          cursor (3 attempts, then the row stays failed and names the step for the guardian) · stop verifies nothing is left.
+ *          `eln res spend` ⊕ `eln world host show` (active → retired) / 판단 근거 = res-service-hosts.yaml (shape · caps) ⊕ this ledger /
+ *          수복과 인계 = resume from the step cursor (policy caps attempts, then the row names the failed step for the guardian).
+ *          Stop verifies nothing is left before retiring the host.
  * Nothing here prints or passes a secret value: the tailnet key is read from `eln secret` and handed to the cloud seam's stdin.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { writeServiceHost } from '../resource-ledger/host-registry.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { receipt, withLeaseLock } from './burst.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -89,6 +92,8 @@ export interface ServiceLease {
   ratePerHourUsd: number; resources: ServiceResources; step?: string; attempts: number; failReason?: string;
   /** the first billable resource (the static address) was made — spend counts from here even when the row never reached active */
   billingFrom?: string;
+  /** Older active rows are backfilled on their next reconcile. */
+  hostRegistryActivated?: boolean;
 }
 export const servicesPath = (root: string) => join(root, 'service-leases.json');
 const reconcileLockPath = (root: string) => join(root, 'service-reconcile.lock');
@@ -209,6 +214,8 @@ export interface ReconcileDeps {
   cloud: ServiceCloud;
   policy: ServicePolicy;
   now?: () => Date;
+  /** CLI supplies the current universe's world ledger; standalone runs keep it beside the leases. */
+  ledgerPath?: string;
   /** the tailnet join key (eln secret) — null = skip the tailnet step (sim · or no key configured) */
   tailnetKey?: () => string | null;
   log?: (line: string) => void;
@@ -238,11 +245,12 @@ function shapeOf(l: ServiceLease, policy: ServicePolicy): GcpServiceShape {
 export function reconcileServices(root: string, deps: ReconcileDeps): ReconcileRow[] | null {
   const now = deps.now ?? (() => new Date());
   const log = deps.log ?? (() => {});
+  const ledgerPath = deps.ledgerPath ?? resourceLedgerPath(root);
   return lockRun(root, deps.policy.caps.reconcileLockStaleMin, () => {
     const moved: ReconcileRow[] = [];
     for (const snap of loadServices(root)) {
       if (!isServiceLive(snap)) continue;
-      if (!snap.stopRequestedAt && snap.state === 'active') continue;
+      if (!snap.stopRequestedAt && snap.state === 'active' && snap.hostRegistryActivated) continue;
       if (snap.state === 'failed' && snap.attempts >= deps.policy.caps.maxAttempts) continue;
       const from = snap.state;
       const l: ServiceLease = JSON.parse(JSON.stringify(snap));
@@ -256,7 +264,7 @@ export function reconcileServices(root: string, deps: ReconcileDeps): ReconcileR
       let down = !!l.stopRequestedAt;
       l.state = down ? 'stopping' : 'provisioning'; save();
       try {
-        if (!down) {
+        if (!down && from !== 'active' && snap.step !== 'register-host') {
           for (const st of UP) {
             l.step = st; save();
             if (l.stopRequestedAt) break;
@@ -266,13 +274,17 @@ export function reconcileServices(root: string, deps: ReconcileDeps): ReconcileR
             stepUp(st, t, deps, save);
             save();
           }
-          if (l.stopRequestedAt) { down = true; l.state = 'stopping'; save(); }
         }
-        if (down) {
+        if (l.stopRequestedAt) { down = true; l.state = 'stopping'; save(); }
+        if (down && snap.step !== 'retire-host') {
           for (const st of DOWN) { l.step = st; save(); log(`${l.id} down ${st}`); stepDown(st, t, deps); save(); }
         }
+        l.step = down ? 'retire-host' : 'register-host';
+        save();
+        // Persist the cursor first so a ledger failure retries without repeating completed cloud work.
+        writeServiceHost(t.names.instance, l.provider, !down, l.id, { ledgerPath, now: now() });
         if (down) { l.state = 'stopped'; l.stoppedAt = now().toISOString(); l.resources = {}; }
-        else { l.state = 'active'; l.startedAt ??= now().toISOString(); }
+        else { l.state = 'active'; l.startedAt ??= now().toISOString(); l.hostRegistryActivated = true; }
         l.step = undefined; l.failReason = undefined; l.attempts = 0; save();
         receipt(root, { kind: 'service', event: l.state, id: l.id, name: l.name, ip: l.resources.ip ?? null, dns: l.resources.dnsName ?? null }, now());
         moved.push({ id: l.id, name: l.name, from, to: l.state });

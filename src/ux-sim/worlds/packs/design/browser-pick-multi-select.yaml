@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: BROWSER-PICK-MULTI-SELECT
+    module: src/ux-sim/sim-world/design/browser-pick-multi-select.ts

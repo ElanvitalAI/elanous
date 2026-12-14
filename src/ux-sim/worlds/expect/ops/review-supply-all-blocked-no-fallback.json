@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REVIEW-SUPPLY-ALL-BLOCKED-NO-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Blocked reviewer tiers yield a specific refusal without dispatch."
+    }
+  }
+}

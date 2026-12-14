@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-EDGE-A": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "ⓐ 2-min notice: the capsule names its work (interval ⊕ notice), the silent spot under the going-away fact loses its batch at once without an attempt, HQ pulls the notice checkpoint and the next host resumes from it (both spot commits ⊕ the uncommitted file).",
+      "redReason": "a reclaimed spot's work is lost or its goal restarts from main"
+    },
+    "fleet/SPOT-EDGE-B": {
+      "expect": "red",
+      "reason": "ⓑ instant vanish (cloud says terminated, no notice): the guardian watch writes the going-away fact with goneBy = watch + gone_grace_s (2 min), the live reader (readGoingAwayFacts) drops it at goneBy, and the conductor harvests at 3-59/10 — so the batch is lost only after placement.unreachable_ticks (~15 min after the vanish, not at once). Proposed cell SPOT-GOING-AWAY-FACT-TTL (0.4.12 · FLEET-CONDUCTOR ⊕ GUARDIAN): the conductor keeps a reclaimed host's fact until its batch is harvested (or the reader keeps facts keep_after_gone_min past goneBy).",
+      "redReason": "a spot that vanishes without notice is lost only after placement.unreachable_ticks — the going-away fact expires at goneBy (watch + going_away.gone_grace_s) before the next 10-minute conductor harvest reads it"
+    },
+    "fleet/SPOT-EDGE-C": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "ⓒ reclaimed while writing the notice checkpoint (the named commit object torn to 0 bytes): HQ's pull fails cleanly (checkpoint-pull-failed), the goal resumes on the next host from the last intact (interval) checkpoint.",
+      "redReason": "a torn checkpoint breaks the pull or the resume"
+    },
+    "fleet/SPOT-EDGE-M": {
+      "expect": "red",
+      "reason": "ⓜ requeue loop: the loop is bounded (infra_failure.requeue_max = 6 → card infra-persistent, attempts 0), but each re-place goes to a fresh spot while a fixed host is free — 7 spot placements, never demoted. Proposed cell SPOT-REQUEUE-DEMOTE-FIXED (0.4.12 · FLEET-CONDUCTOR): after N spot losses of one goal, place it on a non-preemptible host first.",
+      "redReason": "a goal reclaimed on spot after spot is never demoted to a fixed host — it is placed on a fresh spot every time until infra_failure.requeue_max, then cards"
+    }
+  }
+}

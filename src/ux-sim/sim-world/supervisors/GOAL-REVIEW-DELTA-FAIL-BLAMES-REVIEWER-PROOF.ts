@@ -119,6 +119,7 @@ async function runProof(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
       noResultMin: 20,
       retryMax: readReviewLoopRetryMax(),
       retryExpireMin: 360,
+      sameHeadRunMax: 3,
       reviewWaitingMax: 10,
       trainRequestMaxAgeMin: 60,
     },

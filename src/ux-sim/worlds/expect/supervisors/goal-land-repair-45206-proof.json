@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45206-PROOF": {
+      "expect": "green",
+      "reason": "A green receipt for the current head moves the PR to security review. Missing, stale, conflicting, and failing evidence remains blocked.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

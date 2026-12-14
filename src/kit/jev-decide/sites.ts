@@ -1,5 +1,4 @@
-// KIT jev-decide · site table loader — every Jev call site is a row in graphs/policies/jev-sites.yaml (questions · threshold ·
-// timeout · audience · usage site), not a TypeScript constant (JEV-DECIDE-KIT · north star «everything YAML-definable»).
+// KIT jev-decide · site table loader — graphs/policies/jev-sites.yaml registers the built-in site policy modules.
 //
 // Read order: the built-in `graphs/policies/jev-sites.yaml` ⊕ an optional override `<state>/jev/jev-sites.yaml` (each
 // top-level key it names replaces the built-in one). Re-read only when a file changes.
@@ -8,7 +7,7 @@
 // (an invalid row or question is dropped with a reason in `problems`) · 수복과 인계 = a broken or missing table has no
 // questions: callers fall back to their non-Jev path — Jev never blocks a caller.
 import { readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import type { JevQuestion } from '../../decide/jev.js';
@@ -138,27 +137,68 @@ export function jevSitesOverrideFile(root: string = join(elanousStateRoot(), 'je
 }
 
 const mtime = (file: string): number | null => { try { return statSync(file).mtimeMs; } catch { return null; } };
-const cache = new Map<string, { stamp: string; table: JevSitesTable }>();
+const cache = new Map<string, { stamp: string; modules: readonly string[]; table: JevSitesTable }>();
+const fileStamp = (files: readonly string[]): string => JSON.stringify(files.map((file) => [file, mtime(file)]));
 
-/** The table in force. `files` defaults to [built-in, override]; a file that does not exist is skipped. Never throws. */
+function readPolicy(file: string): Record<string, unknown> {
+  try {
+    return obj(parseYaml(readFileSync(file, 'utf8')));
+  } catch (error) {
+    throw new Error(`${file}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`);
+  }
+}
+
+/** Load the built-in registry followed by the legacy top-level overrides. Never throws on bad policy files. */
 export function readJevSites(files?: readonly string[]): JevSitesTable {
   let list: readonly string[];
   try { list = files ?? [BUILTIN_JEV_SITES_FILE, jevSitesOverrideFile()]; } catch { list = [BUILTIN_JEV_SITES_FILE]; }
-  const present = list.filter((f) => mtime(f) !== null);
-  const stamp = present.map((f) => `${f}@${mtime(f)}`).join('|');
-  const key = list.join('|');
+  // Relative names keep their original spelling in diagnostics, but their cache entries belong to the resolved files.
+  const key = JSON.stringify(list.map((file) => [file, resolve(file)]));
   const hit = cache.get(key);
-  if (hit && hit.stamp === stamp) return hit.table;
+  if (hit && hit.stamp === fileStamp([...list, ...hit.modules])) return hit.table;
+
+  const stamps = list.map((file) => [file, mtime(file)] as const);
+  const present = stamps.filter(([, stamp]) => stamp !== null).map(([file]) => file);
+  const moduleStamps: Array<readonly [string, number | null]> = [];
+  const source: string[] = [];
+  const modules: string[] = [];
   let merged: Record<string, unknown> = {};
   const problems: string[] = [];
   for (const file of present) {
-    try { merged = { ...merged, ...obj(parseYaml(readFileSync(file, 'utf8'))) }; }
-    catch (error) { problems.push(`${file}: ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`); }
+    source.push(file);
+    try {
+      const doc = readPolicy(file);
+      if (resolve(file) === BUILTIN_JEV_SITES_FILE && doc.siteModules !== undefined) {
+        const entries: unknown = doc.siteModules;
+        if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== 'string' || !/^jev-sites\/[a-z0-9-]+\.yaml$/u.test(entry))) {
+          throw new Error(`${file}: invalid siteModules entries`);
+        }
+        const paths = (entries as string[]).map((entry) => join(dirname(file), entry));
+        modules.push(...paths);
+        moduleStamps.push(...paths.map((path) => [path, mtime(path)] as const));
+        const sites = new Map<string, unknown>();
+        for (const path of paths) {
+          const fragment = readPolicy(path);
+          if (Object.keys(fragment).length !== 1 || !fragment.sites || fragment.sites !== obj(fragment.sites)) {
+            throw new Error(`${path}: site module must contain only a sites mapping`);
+          }
+          source.push(path);
+          for (const [id, row] of Object.entries(obj(fragment.sites))) {
+            if (sites.has(id)) throw new Error(`${path}: duplicate site ${id}`);
+            sites.set(id, row);
+          }
+        }
+        doc.sites = Object.fromEntries(sites);
+      }
+      merged = { ...merged, ...doc };
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
   }
   if (present.length === 0) problems.push('no jev-sites.yaml found — no site questions');
-  const parsed = jevSitesFrom(merged, present);
+  const parsed = jevSitesFrom(merged, source);
   const table = problems.length ? { ...parsed, problems: [...problems, ...parsed.problems] } : parsed;
-  cache.set(key, { stamp, table });
+  cache.set(key, { stamp: JSON.stringify([...stamps, ...moduleStamps]), modules, table });
   return table;
 }
 

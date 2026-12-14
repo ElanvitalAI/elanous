@@ -1,43 +1,57 @@
-import { expect, test } from 'bun:test';
-import { countOpenBlocks, openBlocksLine } from '../../../fed-state/block-clock.js';
+import { describe, expect, test } from 'bun:test';
+import { countOpenBlocks, openBlocksAllBoards } from '../../../fed-state/block-clock.js';
 import type { BlockClock } from '../../../kit/work-pull/index.js';
-import { reproduceAnsweredBlockMiscount } from './open-blocks-exclude-answered.js';
 
-const CLOCK: BlockClock = {
-  answerMin: 45,
-  escalateMin: 65,
-  releaseMin: 90,
-  escalateTo: 'OP',
-  escalateLadder: ['OP'],
-  sender: 'BLOCK-CLOCK',
+const at = '2026-12-08T00:00:00.000Z';
+const now = Date.parse('2026-12-08T01:00:00.000Z');
+const clock: BlockClock = {
+  answerMin: 10, escalateMin: 20, releaseMin: 120,
+  escalateTo: 'OP', escalateLadder: ['OP'], sender: 'OP',
 };
 
-test('OPEN-BLOCKS-COUNT-EXCLUDE-ANSWERED-1 reproduces answered block miscount in countOpenBlocks on origin/main', () => {
-  const repro = reproduceAnsweredBlockMiscount();
-
-  expect(repro.openRowsCount).toBe(1);
-  expect(repro.answersCount).toBe(1);
-  expect(repro.miscountedAsOpen).toBe(true);
-  expect(repro.counts).toEqual({
-    total: 1,
-    byOn: { TC: 1 },
-    pastAnswerMin: 1,
-    answerMin: 45,
+describe('countOpenBlocks: open blocks answered via block-view timestamp', () => {
+  test('answered-only: open 0 and answeredAwaitingClose 1', () => {
+    const counts = countOpenBlocks([{ on: 'RES', at, answeredAtMs: now - 1000 }], now, clock);
+    expect(counts.total).toBe(0);
+    expect(counts.answeredAwaitingClose).toBe(1);
+    expect(counts.byOn).toEqual({});
+    expect(counts.pastAnswerMin).toBe(0);
   });
-  expect(repro.line).toBe('open blocks 1: TC 1 (≥45m old 1)');
 
-  // Even when a block row carries an answered flag directly, origin/main countOpenBlocks ignores it.
-  const nowMs = Date.parse('2026-12-08T06:30:00.000Z');
-  const direct = countOpenBlocks(
-    [{ on: 'TC', at: '2026-12-08T05:30:00.000Z', answered: true } as { on: string; at: string }],
-    nowMs,
-    CLOCK,
-  );
-  expect(direct).toEqual({
-    total: 1,
-    byOn: { TC: 1 },
-    pastAnswerMin: 1,
-    answerMin: 45,
+  test('mixed: open 1 and answeredAwaitingClose 1', () => {
+    const counts = countOpenBlocks([
+      { on: 'RES', at, answeredAtMs: now - 1000 },
+      { on: 'OP', at },
+    ], now, clock);
+    expect(counts.total).toBe(1);
+    expect(counts.answeredAwaitingClose).toBe(1);
+    expect(counts.byOn).toEqual({ OP: 1 });
+    expect(counts.pastAnswerMin).toBe(1);
   });
-  expect(openBlocksLine(direct)).toBe('open blocks 1: TC 1 (≥45m old 1)');
+
+  test('unanswered blocks remain open even without a clock', () => {
+    const counts = countOpenBlocks([{ on: 'RES', at }], now, null);
+    expect(counts.total).toBe(1);
+    expect(counts.answeredAwaitingClose).toBe(0);
+    expect(counts.byOn).toEqual({ RES: 1 });
+  });
+
+  test('closed blocks are excluded from unanswered and answered-awaiting-close', () => {
+    const rows = [
+      { op: 'block', version: '0.4.9', cell: 'A', by: 'HAND-05', on: 'RES', at },
+      { op: 'resume', version: '0.4.9', cell: 'A', by: 'HAND-05', on: 'RES', at },
+    ];
+    const counts = countOpenBlocks(openBlocksAllBoards(rows), now, clock);
+    expect(counts.total).toBe(0);
+    expect(counts.answeredAwaitingClose).toBe(0);
+    expect(counts.byOn).toEqual({});
+  });
+
+  test('an answer predating its block does not answer the new block', () => {
+    const counts = countOpenBlocks([{ on: 'RES', at, answeredAtMs: Date.parse(at) - 1 }], now, clock);
+    expect(counts.total).toBe(1);
+    expect(counts.answeredAwaitingClose).toBe(0);
+    expect(counts.byOn).toEqual({ RES: 1 });
+    expect(counts.pastAnswerMin).toBe(1);
+  });
 });

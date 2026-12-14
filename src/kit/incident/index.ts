@@ -38,6 +38,7 @@ export interface IncidentMailPolicy {
 }
 export interface IncidentPolicy {
   readonly domain: string;
+  readonly ledgerBackupSuffixes?: readonly string[];
   readonly ladder: readonly LadderRole[];
   readonly elnOp: string;
   readonly crown: string;
@@ -80,6 +81,8 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   try { y = parse(text) as Record<string, unknown>; } catch (e) { return bad(`yaml ${e instanceof Error ? e.message : String(e)}`); }
   if (!y || typeof y !== 'object') return bad('not a mapping');
   const domain = word(y.domain); if (!domain || !/^[a-z][a-z0-9-]{0,62}$/u.test(domain)) return bad('domain (slug) required');
+  const backupSuffixes = y.ledger_backup_suffixes;
+  if (backupSuffixes !== undefined && (!Array.isArray(backupSuffixes) || !backupSuffixes.length || backupSuffixes.some(x => typeof x !== 'string' || !/^\.[1-9][0-9]*$/u.test(x)) || new Set(backupSuffixes).size !== backupSuffixes.length)) return bad('ledger_backup_suffixes must list unique numbered suffixes, newest first');
   const ladder = Array.isArray(y.ladder) ? y.ladder.filter((x): x is LadderRole => ROLES.includes(x as LadderRole)) : [];
   if (!Array.isArray(y.ladder) || ladder.length !== y.ladder.length || ladder[0] !== 'owner' || new Set(ladder).size !== ladder.length) return bad('ladder must start with owner and name each of owner · coordinator · eln_op · crown at most once');
   const elnOp = word(y.eln_op); const crown = word(y.crown); const coordinatorDefault = word(y.coordinator_default);
@@ -118,7 +121,7 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   const actionRequiredKind = mailKindOf(mailDoc?.action_required_kind, 'request');
   const threadRefPrefix = mailDoc?.thread_ref_prefix === undefined ? 'incident:' : word(mailDoc.thread_ref_prefix);
   if (!defaultKind || !actionRequiredKind || !threadRefPrefix) return bad('mail.default_kind · mail.action_required_kind (event|request) · mail.thread_ref_prefix required');
-  return { policy: { domain, ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH },
+  return { policy: { domain, ...(backupSuffixes ? { ledgerBackupSuffixes: backupSuffixes as string[] } : {}), ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH },
     readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs, lockStaleEmptyMs, autoResolve: ar.policy,
     mail: { defaultKind, actionRequiredKind, threadRefPrefix } }, error: null };
 }
@@ -181,6 +184,8 @@ export interface IncidentMeta {
   /** Detections merged into this incident (≥ 1). */
   readonly count: number;
   readonly detail: string;
+  /** Structured evidence retained alongside the bounded display detail. */
+  readonly evidence?: Readonly<Record<string, unknown>>;
   /** The caller's own clock (minutes per ladder step) from its YAML — overrides the severity clock for this incident. */
   readonly clockMin?: number;
   /** Set on the 대표 rung: when the card went out · or the key of the card this one was folded into (crown flood guard). */
@@ -193,8 +198,9 @@ export interface Incident { readonly key: string; readonly state: Case['state'];
 
 const asIncident = (c: Case): Incident | null => (c.meta?.kind === 'incident' ? { key: c.id, state: c.state, owner: c.owner, detectedAt: c.detectedAt, updatedAt: c.updatedAt, meta: c.meta as unknown as IncidentMeta, history: c.history } : null);
 const domainOf = (io: IncidentIo): string => io.domain ?? io.policy.domain;
+const backupsOf = (io: Pick<IncidentIo, 'policy'>): readonly string[] => io.policy.ledgerBackupSuffixes?.length ? io.policy.ledgerBackupSuffixes : loadIncidentPolicy().policy?.ledgerBackupSuffixes ?? [];
 export const readIncidents = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): Incident[] =>
-  readCases(io.stateRoot, domainOf(io as IncidentIo)).map(asIncident).filter((x): x is Incident => x !== null);
+  readCases(io.stateRoot, domainOf(io as IncidentIo), 5000, backupsOf(io)).map(asIncident).filter((x): x is Incident => x !== null);
 
 // ── one writer at a time per ledger (Terra #40850 r1: two supervisors raising the same key in the same instant both read
 // «absent» and both opened — two mails, a lost detector). An exclusive lock file per ledger holding the holder's pid ·
@@ -303,6 +309,7 @@ export interface RaiseInput {
   readonly owner?: string | null;
   readonly severity?: string;
   readonly detail: string;
+  readonly evidence?: IncidentMeta['evidence'];
   /** The detector (supervisor / loop agent / graph) raising it. */
   readonly by: string;
   /** The owner's coordinator, when the caller knows it (the cell's coordinator · the seat family) — else policy.families. */
@@ -346,7 +353,7 @@ function raiseLocked(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult 
     const meta: Partial<IncidentMeta> = { count: cur.meta.count + 1, ...(cur.meta.detectors.includes(input.by) ? {} : { detectors: [...cur.meta.detectors, input.by] }),
       ...(sharper ? { severity, deadlineAt: deadline } : {}),
       ...(input.actionRequired ? { actionRequired: true } : {}) };
-    const c = noteCase(io.stateRoot, domain, cur.key, { by: input.by, why: `merged: ${input.by} saw the same fault${sharper ? ` · severity ${cur.meta.severity} → ${severity}` : ''} — ${input.detail.slice(0, 200)}`, meta, ...(input.refs?.length ? { refs: input.refs } : {}) }, now);
+    const c = noteCase(io.stateRoot, domain, cur.key, { by: input.by, why: `merged: ${input.by} saw the same fault${sharper ? ` · severity ${cur.meta.severity} → ${severity}` : ''} — ${input.detail.slice(0, 200)}`, meta, ...(input.refs?.length ? { refs: input.refs } : {}) }, now, backupsOf(io));
     return { incident: c ? asIncident(c) : cur, outcome: 'merged', notices: [] };
   }
   // flood guard: a detector with too many unresolved incidents folds every further new key into one roll-up incident
@@ -361,10 +368,11 @@ function raiseLocked(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult 
   const clock = input.clockMin ?? clockOf(p, severity);
   const deadlineAt = iso(now.getTime() + clock * 60_000);
   const meta: IncidentMeta = { kind: 'incident', severity, coordinator, step: 0, holder: owner, deadlineAt, detectors: [input.by], ownerBasis: named ? 'named' : 'coordinator-fallback', count: 1, detail: input.detail.slice(0, 400),
+    ...(input.evidence ? { evidence: input.evidence } : {}),
     ...(input.clockMin !== undefined ? { clockMin: input.clockMin } : {}),
     ...(input.actionRequired ? { actionRequired: true } : {}) };
   const c = openCase(io.stateRoot, { domain, id: input.key, subject: input.detail.slice(0, 160), owner, slaMin: clock, by: input.by,
-    why: input.why ?? (named ? `owner ${owner} (named) · coordinator ${coordinator}` : `no owner named by ${input.by} → coordinator ${owner}`), refs: input.refs, meta: meta as unknown as Record<string, unknown> }, now);
+    why: input.why ?? (named ? `owner ${owner} (named) · coordinator ${coordinator}` : `no owner named by ${input.by} → coordinator ${owner}`), refs: input.refs, meta: meta as unknown as Record<string, unknown> }, now, backupsOf(io));
   const inc = c ? asIncident(c) : null;
   if (!inc) return refused('ledger write failed');
   const n = noticeFor(p, inc, 0, false);
@@ -413,8 +421,8 @@ function tickLocked(io: IncidentIo, now: Date, opts: { only?: (i: Incident) => b
     const meta = { step, holder, ...(role === 'crown' ? (fold ? { foldedInto: fold } : { cardedAt: now.toISOString() }) : { deadlineAt }) };
     // the top holder of the ladder (the CEO card · or eln OP on a ladder without crown) = escalated: no clock above it
     const top = nextStep(p, step, i.owner, i.meta.coordinator) === null;
-    const c = role === 'crown' || top ? moveCase(io.stateRoot, domain, i.key, 'escalated', { by: 'incident:clock', why: fold ? `${why} · CEO card folded into ${fold} (${det} already carded ${prior.length} in 1 h)` : why, meta }, now)
-      : noteCase(io.stateRoot, domain, i.key, { by: 'incident:clock', why, meta }, now);
+    const c = role === 'crown' || top ? moveCase(io.stateRoot, domain, i.key, 'escalated', { by: 'incident:clock', why: fold ? `${why} · CEO card folded into ${fold} (${det} already carded ${prior.length} in 1 h)` : why, meta }, now, backupsOf(io))
+      : noteCase(io.stateRoot, domain, i.key, { by: 'incident:clock', why, meta }, now, backupsOf(io));
     const inc = c ? asIncident(c) : null;
     if (!inc) continue; // write failed — the clock is still expired, the next tick climbs
     if (fold) { carded.push(`${i.key}→${holder}(folded:${fold})`); continue; }
@@ -433,7 +441,7 @@ export function resolve(io: IncidentIo, key: string, m: { by: string; why: strin
 function resolveLocked(io: IncidentIo, key: string, m: { by: string; why: string }, now: Date): Incident | null {
   const cur = readIncidents(io).find(i => i.key === key);
   if (!cur || cur.state === 'resolved') return null;
-  const c = moveCase(io.stateRoot, domainOf(io), key, 'resolved', m, now);
+  const c = moveCase(io.stateRoot, domainOf(io), key, 'resolved', m, now, backupsOf(io));
   if (c) try { io.fanout?.({ key, state: 'resolved', owner: cur.owner, detail: m.why, since: cur.detectedAt, severity: cur.meta.severity }); } catch { /* fail-soft */ }
   return c ? asIncident(c) : null;
 }

@@ -4,15 +4,19 @@
 //                   new checks → no «fewer cars» knob · the knob comes back the run the signal clears (per-run copy of the base policy)
 //   BATCH-8         8 disjoint GREEN PRs of 150 changed lines → one train of 8 (shipped risk) · the old 0.01/100-line penalty → 7 ·
 //                   two 900-line PRs ride together (was .89 × .89 = .79 < .8 → one car)
-//   STACK-4         a 5-PR stack whose base lands → the 4 children retarget, go back to the queue on their GREEN receipts, and ride ONE train
+//   STACK-4         a 5-PR stack whose base lands → the 4 children release and land in order with a shared checked receipt;
+//                   a revoked admission after the check sends the whole bundle back without a land attempt
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { adaptPolicy, ledgerSignals, parseTrainSituations, signalSince } from './adapt.js';
 import { carRisk, composeTrain, parseLandTrainPolicy, type Car } from './plan.js';
-import { pickTrain, type QueueLine, type QueueStore, type ServeDeps } from './queue.js';
+import { fileQueueStore, pickTrain, type QueueLine, type QueueStore, type ServeDeps } from './queue.js';
 import { formatStacks, parseStacks, releaseStacks, type StackPair } from './stacks.js';
-import { trainHandlers } from './body.js';
+import { runLandTrain, trainHandlers, type LandReceipt, type TrainPorts } from './body.js';
+import { createGreenIntake } from './green-intake.js';
+import { writePregateReceipt } from '../../kit/receipt/index.js';
 
 const ROOT = resolve(import.meta.dir, '../../..');
 const SIT = parseTrainSituations(readFileSync(join(ROOT, 'graphs/land/train-situations.yaml'), 'utf8'));
@@ -87,8 +91,58 @@ describe('BATCH-8 — the shipped risk lets GREEN PRs ride together', () => {
   });
 });
 
+test('GOAL-LAND-REPAIR-45955-PROOF: the repaired head joins the batch only with its own GREEN receipt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'batch-receipt-'));
+  try {
+    const dir = join(root, 'GREEN');
+    const queue = fileQueueStore(join(root, 'train.queue'));
+    const repairedHead = 'a'.repeat(40);
+    const companionHead = 'b'.repeat(40);
+    const prs = new Map([
+      [45955, { head: repairedHead, state: 'OPEN', draft: false, roundCap: false }],
+      [45956, { head: companionHead, state: 'OPEN', draft: false, roundCap: false }],
+    ]);
+    const intake = createGreenIntake({
+      dir, queue, ledger: () => {}, ledgerFile: join(root, 'train.jsonl'),
+      now: () => T0, facts: async () => prs, readCurrent: pr => prs.get(pr),
+    }, { cap: 2, windowMs: MIN, tickMs: 1_000 });
+    const receipt = (pr: number, head: string) => {
+      const path = join(dir, `${pr}-${head.slice(0, 12)}-fixture`);
+      writePregateReceipt(path, { pr, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      utimesSync(join(path, 'receipt.json'), T0 / 1000, T0 / 1000);
+    };
+    receipt(45955, 'c'.repeat(40));
+    await intake.sweep();
+    expect(queue.read()).toEqual([]);
+
+    receipt(45955, repairedHead);
+    receipt(45956, companionHead);
+    await intake.sweep();
+    expect(queue.snapshot().trim().split('\n').sort()).toEqual([
+      '45955|p1 green-intake head=aaaaaaaaaaaa receipt=45955-aaaaaaaaaaaa-fixture',
+      '45956|p1 green-intake head=bbbbbbbbbbbb receipt=45956-bbbbbbbbbbbb-fixture',
+    ]);
+    const taken: number[] = [];
+    const train = await pickTrain({
+      queue: { ...queue, take: numbers => { taken.push(...numbers); } },
+      ledger: () => {}, now: () => T0, wait: async () => {},
+      runTrain: async () => { throw new Error('unexpected train launch'); },
+      resolve: async numbers => ({
+        cars: numbers.map(pr => ({ ...car(pr, 150), head: prs.get(pr)!.head })),
+        skipped: [],
+      }),
+    }, POLICY, new Set(), new Set());
+    expect(train.map(({ pr, head }) => [pr, head] as const).sort(([a], [b]) => a - b)).toEqual([
+      [45955, 'a'.repeat(40)], [45956, 'b'.repeat(40)],
+    ]);
+    expect(taken.sort((a, b) => a - b)).toEqual([45955, 45956]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe('STACK-DEFER — a chain child released with its unlanded parent but not GREEN yet keeps the dependency', () => {
-  test('pass 1: retargeted, waits for GREEN ([with-parent] kept) · pass 2: GREEN → released WITH the parent mark (never as a free car)', () => {
+  test('a child waits for GREEN, then keeps its unlanded parent dependency at intake', async () => {
     let pairs: StackPair[] = [{ base: 42889, child: 42896, note: '', needsMerge: false }, { base: 42896, child: 42898, note: 'chain', needsMerge: false }];
     let lines: QueueLine[] = [];
     const queue: QueueStore = { read: () => lines, take: (prs) => { lines = lines.filter((l) => !prs.includes(l.pr)); }, requeue: (ls) => { lines = [...ls, ...lines]; } };
@@ -96,15 +150,28 @@ describe('STACK-DEFER — a chain child released with its unlanded parent but no
     const deps = { read: () => pairs, write: (_b: readonly StackPair[], after: readonly StackPair[]) => { pairs = parseStacks(formatStacks(after)); },
       baseLanded: (pr: number) => pr === 42889, retarget: () => true, needsMerge: () => {}, green: (c: number) => (c === 42898 ? green42898 : true), queue, ledger: () => {} };
     expect(releaseStacks(deps).released).toEqual([42896]);
+    expect(lines.map((l) => l.pr)).toEqual([42896]);
     expect(pairs).toEqual([{ base: 42896, child: 42898, note: 'chain', needsMerge: true, withParent: true }]);
+    queue.take([42896]); // The parent boarded another lane and has yet to land.
     green42898 = true;
     expect(releaseStacks(deps).released).toEqual([42898]);
     expect(lines.find((l) => l.pr === 42898)!.note.startsWith('stack-parent:#42896')).toBe(true);
+    const intake: ServeDeps = {
+      queue, ledger: () => {}, landed: deps.baseLanded, now: () => T0,
+      resolve: async (prs) => ({ cars: prs.map((pr) => car(pr, 400)), skipped: [] }),
+      wait: async () => {}, runTrain: async () => { throw new Error('unexpected train launch'); },
+    };
+    expect(await pickTrain(intake, POLICY, new Set(), new Set([42896]))).toEqual([]);
+    expect(await pickTrain(intake, POLICY, new Set(), new Set())).toEqual([]);
+    expect(lines.map((l) => l.pr)).toEqual([42898]);
   });
 });
 
 describe('STACK-4 — a 5-PR chain whose root lands: the other 4 ride ONE train', () => {
-  test('#42889 ← #42896 ← #42898 ← #42899 ← #42900: root lands → 4 released in chain order (one pass) → one pick of 4', async () => {
+  test.each([
+    { name: 'lands in order on the shared receipt', revokeAdmission: false },
+    { name: 'never calls land after admission is revoked', revokeAdmission: true },
+  ])('a released chain $name', async ({ revokeAdmission }) => {
     // a real chain: each child's diff to main carries its ancestors' files too
     const own: Record<number, string[]> = { 42896: ['src/h/a.ts'], 42898: ['src/h/b.ts'], 42899: ['src/h/c.ts'], 42900: ['src/h/d.ts'] };
     const chainFiles = (pr: number): string[] => { const order = [42896, 42898, 42899, 42900]; return order.slice(0, order.indexOf(pr) + 1).flatMap((x) => own[x]!); };
@@ -125,9 +192,61 @@ describe('STACK-4 — a 5-PR chain whose root lands: the other 4 ride ONE train'
     expect(pairs).toEqual([]);
     expect(lines.map((l) => l.pr)).toEqual([42896, 42898, 42899, 42900, 43001]);
     expect(lines.map((l) => l.note.startsWith('stack-parent:#'))).toEqual([false, true, true, true, false]);
-    const deps = { queue, resolve: async (prs: readonly number[]) => ({ cars: prs.map((pr) => car(pr, 400, own[pr] ? chainFiles(pr) : [`src/other/${pr}.ts`])), skipped: [] }), ledger: () => {} } as unknown as ServeDeps;
+    const deps: ServeDeps = {
+      queue, resolve: async (prs) => ({ cars: prs.map((pr) => car(pr, 400, own[pr] ? chainFiles(pr) : [`src/other/${pr}.ts`])), skipped: [] }),
+      ledger: () => {}, now: () => T0, wait: async () => {},
+      runTrain: async () => { throw new Error('unexpected train launch'); },
+    };
     const train = await pickTrain(deps, POLICY, new Set(), new Set());
     expect(train.map((c) => c.pr)).toEqual([42896, 42898, 42899, 42900, 43001]);
+    expect(lines).toEqual([]);
+
+    const checked: { main: string; commit: string; prs: number[] }[] = [];
+    const attempts: { pr: number; receipt: LandReceipt; checksBeforeLand: number }[] = [];
+    const main = car(42889, 0).head;
+    const commit = 'a'.repeat(40);
+    const mergeSha = 'b'.repeat(40);
+    const ports: TrainPorts = {
+      now: () => T0,
+      ledger: (event) => { ledger.push(event); },
+      main: async () => main,
+      build: async (_main, cars) => ({ commit, merged: [...cars], conflicts: [] }),
+      check: async (commit, main, cars) => {
+        checked.push({ main, commit, prs: cars.map((c) => c.pr) });
+        return { verdict: 'green', detail: 'sim green', signature: '' };
+      },
+      verifyReceipt: async (c) => revokeAdmission && checked.length > 0 && c.pr === 42898
+        ? { why: 'no GREEN receipt for current head', reboard: { to: 'c'.repeat(40) } }
+        : { reviewRequired: false, head: c.head, receipt: c.receipt },
+      land: async (c, receipt) => {
+        attempts.push({ pr: c.pr, receipt, checksBeforeLand: checked.length });
+        return { landed: true, detail: 'sim landed', mergeSha };
+      },
+    };
+    const root = mkdtempSync(join(tmpdir(), 'batch-restore-'));
+    try {
+      const res = await runLandTrain(train, ports, POLICY, { root });
+      const expectedOrder = [42896, 42898, 42899, 42900, 43001];
+      expect(res.status).toBe('done');
+      expect(checked).toEqual([{ main, commit, prs: expectedOrder }]);
+      expect(res.refused).toEqual([]);
+      expect(res.culprits).toEqual([]);
+      if (revokeAdmission) {
+        expect(attempts).toEqual([]);
+        expect(res.landed).toEqual([]);
+        expect([...res.sentBack].sort((a, b) => a.pr - b.pr)).toEqual(expectedOrder.map((pr) => ({
+          pr, why: pr === 42898 ? 'reboard-wait: no GREEN receipt for current head' : 'bundle changed during receipt revalidation',
+        })));
+      } else {
+        const receipt: LandReceipt = { main, commit, checks: 'ratchet+tsc+isolation', prs: Object.fromEntries(expectedOrder.map((pr) => [pr, car(pr, 400).head])) };
+        expect(attempts).toEqual(expectedOrder.map((pr) => ({ pr, receipt, checksBeforeLand: 1 })));
+        expect(res.landed.map(({ pr, head, mergeSha }) => ({ pr, head, mergeSha }))).toEqual(expectedOrder.map((pr) => ({ pr, head: receipt.prs[pr], mergeSha })));
+        expect(res.sentBack).toEqual([]);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+
     // a child whose parent does not ride waits (never boards on the parent-file exemption alone)
     const broken = composeTrain([car(43002, 400, ['src/h/a.ts']), car(42896, 400, chainFiles(42896)), { ...car(42898, 400, chainFiles(42898)), stackParent: 42896 }], POLICY);
     expect([broken.train.map((c) => c.pr), broken.deferred.map((d) => `${d.pr}:${d.reason}`)]).toEqual([[43002], ['42896:overlap', '42898:stack']]);

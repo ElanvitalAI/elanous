@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ENT-APP-SHARE-DAEMON-WIRE
+    module: src/ux-sim/sim-world/enterprise/ent-app-share-daemon-wire.ts

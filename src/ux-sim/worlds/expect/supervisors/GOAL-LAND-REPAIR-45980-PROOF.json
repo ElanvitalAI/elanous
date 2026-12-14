@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45980-PROOF": {
+      "expect": "green",
+      "reason": "A clearing review and a green same-head receipt admit the repair. Stale, red, conflicting, and unreviewed heads stay out.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

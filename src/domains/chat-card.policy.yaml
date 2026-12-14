@@ -1,0 +1,6 @@
+widths:
+  s: 1
+  m: 2
+  l: 3
+  wide: 4
+defaultSize: m

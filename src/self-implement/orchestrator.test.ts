@@ -17291,7 +17291,8 @@ describe('runSelfImplement — supervisor input next-round reinjection', () => {
     await runSelfImplement({ feature: 'run-doctor supervisor handoff route', seams: s });
 
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ runId, stopKey, dir: runLedgerDir(elanousStateRoot() || undefined) });
+    expect(calls[0]).toMatchObject({ runId, stopKey, dir: runLedgerDir(elanousStateRoot() || undefined),
+      dispatchPregate: expect.any(Function) });
     expect(deliveries).toEqual([{ state: 'delivered' }]);
   });
 

@@ -51,11 +51,11 @@ test('the home «이름 정하기» works from the API origin and from the websi
 
 test('POST app-slot from the API origin passes the origin check: a member without a slot gets the route\'s own answer', async () => {
   const { member } = world();
-  // Without an event code there is no slot to rename; creating one is the route's own rule (event-code-required) —
-  // the point here is that it is no longer «origin-not-allowed».
+  // Without an event code there is no slot yet; since MEMBER-APP-ADDRESS-NO-INVITE-1213 the route creates one for any
+  // member — the point here is that the API origin is no longer «origin-not-allowed».
   const plain = member('noslot', false);
-  expect(await plain.call('/v1/members/app-slot', 'POST', API, { appSlug: 'mine' })).toEqual({ status: 403, json: { error: 'event-code-required' } });
   expect(await plain.call('/v1/members/app-slot', 'POST', FOREIGN, { appSlug: 'mine' })).toEqual({ status: 403, json: { error: 'origin-not-allowed' } });
+  expect((await plain.call('/v1/members/app-slot', 'POST', API, { appSlug: 'mine' })).status).toBe(201);
   // A member that already has a slot: 409 already-exists from the API origin (again the route, not the origin rule).
   const evented = member('hasslot');
   expect((await evented.call('/v1/members/app-slot', 'POST', API, { appSlug: 'again' })).json).toEqual({ error: 'app-slot-already-exists' });

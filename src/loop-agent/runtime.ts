@@ -20,187 +20,26 @@ import { join } from 'node:path';
 import { appendRetro, beginSmart, failureCause, fileSmartStore, humanMemory, readRetros, retro, retroDue, retroLine, shellIntent, shellPlan, type ActionRow, type RetroEntry, type ShellPlan, type SmartConfig } from './v3/smart.js';
 import type { AgentSoul } from './v3/agent-yaml.js';
 import { classifyVoiceReply, openingSentence } from './voice-refusal.js';
-import { raise as raiseIncident, readback as incidentReadback, resolve as resolveIncident, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
-import { errorLine, loadReadIncidentPolicy, readFailureBusLine, readFailureKey, readFailureOwner } from '../kit/incident/read-failure.js';
+import { raise as raiseIncident, readback as incidentReadback, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
+import { errorLine } from '../kit/incident/read-failure.js';
 import { importanceBatches, loadMailImportance, noteVoiceSeen, type ImportanceVerdict } from '../kit/mail-importance/index.js';
-import { checkAgentOutcomes, contractFor, expectOutcome, loadOutcomeContracts, type OutcomePorts } from '../kit/outcome-check/index.js';
+import { checkAgentOutcomes, contractFor, expectOutcome, loadOutcomeContracts } from '../kit/outcome-check/index.js';
 import { escalationOwner, loadDecisionRouting, ownersPrimer, routeDecisionLive } from '../kit/decision-routing/index.js';
-import { afterOutcomeWriteHook, type ElanMemoryWriteHookResult, type ElanOutcomeEvent, type NonCompliantElanReport } from '../kit/elan-memory/index.js';
+import { afterOutcomeWriteHook, type ElanMemoryWriteHookResult, type ElanOutcomeEvent } from '../kit/elan-memory/index.js';
 import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, readPendingVoiceDigest, recall, seatCommonRecall, type AgentLevel, type AgentMemory, type AgentState, type Recall, type VoiceDigestEntry } from './memory.js';
 
-export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
-export interface Observation {
-  /** The KPI value now (null = unknown — never read as 0). */
-  readonly kpi: number | null;
-  readonly subjects: readonly Subject[];
-  readonly facts: readonly string[];
-  /** One observation line appended to the tick KPI summary. */
-  readonly summary?: string;
-  /** Outcome patterns seen this tick (e.g. `tsc-timeout@msb1`) — 3× in a week → candidate lesson. */
-  readonly patterns?: readonly { readonly key: string; readonly lesson: string }[];
-  /** Faults the body names this tick → kit/incident raise by the shell (key = the fault · owner = one seat). */
-  readonly incidents?: readonly { readonly key: string; readonly owner: string; readonly detail: string; readonly severity?: string; readonly refs?: readonly string[] }[];
-  /** ELAN-V2: closed incidents verified this tick so `kit:elan-memory.after-outcome` records reusable lessons. */
-  readonly closedIncidents?: readonly { readonly key: string; readonly action: string; readonly target: string; readonly note?: string }[];
-  /** LOOP-READ-INCIDENT: the subject's source threw / could not be read this tick — the exception line (message ⊕ `src/…:line`).
-   *  Set = this tick is unreadable whatever else was seen (the shell raises the read-failure incident with this text). */
-  readonly unreadable?: string;
-}
-export interface PlannedAction { readonly action: string; readonly target: string; readonly why: string }
-export interface ActionResult {
-  readonly ok: boolean; readonly line: string; readonly ref?: string; readonly undo?: string; readonly before?: string; readonly after?: string;
-  /** LOOP-AGENT-V4: deferred inside the tick due to decision/thread budget — recorded without advancing failStreak or acted. */
-  readonly deferred?: boolean;
-  /** LOOP-AGENT-V3-CLOSED-LOOP: the receipt this action expects (assign → claimed · wake → turn opened · request → reply/ack).
-   *  Registered in kit/incident when the runtime has the `incidents` port; the body's `readback` probe answers it on later ticks. */
-  readonly readback?: { readonly action: string; readonly target?: string; readonly ref?: string; readonly deadlineMin?: number; readonly owner?: string; readonly severity?: string };
-}
-export interface BodyCtx { readonly now: Date; readonly card: AgentCard; readonly state: AgentState; readonly recall: Recall | null; readonly level: AgentLevel }
-export interface ActionDef {
-  readonly describe: string;
-  /** Optional policy-backed cooldown for this target; absent uses the card's default. */
-  cooldownMin?(target: string, ctx: BodyCtx): number | undefined;
-  run(target: string, ctx: BodyCtx & { readonly obs: Observation; readonly by: string }): Promise<ActionResult> | ActionResult;
-}
-/** The L1 body: deterministic, LLM 0. */
-export interface AgentBody {
-  observe(ctx: BodyCtx): Promise<Observation> | Observation;
-  plan(obs: Observation, ctx: BodyCtx): readonly PlannedAction[];
-  readonly actions: Readonly<Record<string, ActionDef>>;
-  /** Whether planning may substitute a learned fallback on this target. */
-  canSubstitute?(action: string, target: string, ctx: BodyCtx): boolean;
-  /** Owner handoff when every candidate was excluded by the body. */
-  planHandoff?(ctx: BodyCtx): { readonly key: string; readonly detail: string } | null;
-  /** Actions whose planner and executor enforce a separate slot budget. Card rights still apply. */
-  readonly slotLimitedActions?: ReadonlySet<string>;
-  /** Observe actual tick outcomes after the rights gate, including shadow and deferred actions. */
-  onTickEnd?(ctx: BodyCtx, acted: readonly string[]): void;
-  /** A policy exclusion keeps a historical readback out of this tick without changing its ledger state. */
-  skipReadback?(rb: Readback): boolean;
-  /** LOOP-AGENT-V3-CLOSED-LOOP: did the receipt an earlier action expected arrive? true = met · false = not yet · null = unknown. */
-  readback?(rb: import('../kit/incident/index.js').Readback, ctx: BodyCtx & { readonly obs: Observation }): boolean | null;
-  /** BRD-LOOP-AGENT (대표 12-01 «실행에 제약이 없도록»): a declared rights table (kit/agent-rights) the voice may pick from — its
-   *  prompt lines ⊕ its runner (null = not a table command · denied = a deny-list row, already carded to the L0 by the body). */
-  readonly rights?: { readonly text: string; run(cmd: Record<string, unknown>, from: string): Promise<{ readonly status: 'done' | 'refused' | 'denied'; readonly line: string; readonly refs: readonly string[] } | null> };
-}
-
-/** `opts.exclude` (DSP-VOICE-REFUSAL-LOOP): `provider/model` ids not to ask this turn — the one retry after a refusal. */
-export interface VoiceLlm { complete(system: string, user: string, opts?: { readonly exclude?: readonly string[] }): Promise<{ text: string; model: string; trail?: readonly string[]; runtime?: string }> }
-export interface AgentPorts {
-  readonly memory: AgentMemory;
-  writeFrozen?(): boolean;
-  /** Durable mail, deduped by key (null = already sent). */
-  post(key: string, to: string, body: string, kind?: string): number | string | null;
-  beat(b: { name: string; saw: number; everyMin: number; err?: string; last?: string }): void;
-  /** One line into the agent's own channel (proactive voice) — not mail to OP. */
-  speak?(line: string): void;
-  readonly llm?: VoiceLlm | null;
-  /** SUPERVISOR-CORRECTION-JOURNAL rollup sink (live: OP 30-min digest ⊕ ws:supervisors) · omitted = no rollup lines. */
-  readonly rollup?: import('./journal.js').RollupSink;
-  /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the active HOLD over an act's target («<id> (<owner>)») · null = none · absent = no ledger. */
-  holdOn?(target: string, now: Date): string | null;
-  /** INCIDENT-ONE-OWNER-CLOCK ⊕ CLOSED-LOOP: the shared incident ledger (kit/incident). Absent = no readbacks, no incidents (v2). */
-  readonly incidents?: import('../kit/incident/index.js').IncidentIo;
-  /** OUTCOME-CHECK-ONE: the generic probe's sources (kit/outcome-check) — every acted action without its own readback gets the
-   *  contract of its name (contracts.yaml). Absent with `incidents` present = contract rows are unreadable → «미측정» at the deadline. */
-  readonly outcomes?: OutcomePorts;
-  /** LOOP-READ-INCIDENT: one context-bus line (op-context-bus · type status · deduped by key). Absent = no bus line. */
-  busLine?(line: { readonly space: string; readonly body: string; readonly refs: readonly string[]; readonly key: string }): void;
-  /** COORDINATOR-RIGHTS-PROFILE: the shared rights profile's ports (kit/agent-rights/profile · exec · hosts · backup · ledger).
-   *  With agent.yaml `rights: { profile: … }` the voice runs any command the profile allows instead of «권한 밖». Absent = closed set. */
-  readonly profile?: import('../kit/agent-rights/profile.js').ProfilePorts;
-  /** DSP-TO-ELAN: the resident Elan organs' ports (kit/elan-resident · brain LLM · receipts) — with agent.yaml `elan:` the tick
-   *  wraps the body in self-check ⊕ brain. Absent (sims · tests) = the body runs as a plain v3 body. */
-  elanOrgans?(existence: string): import('../kit/elan-resident/index.js').ElanOrganDeps;
-}
-
-export interface TickReport {
-  readonly id: string; readonly at: string; readonly level: AgentLevel;
-  readonly kpi: number | null; readonly kpiOk: boolean | null; readonly kpiLine: string;
-  readonly subjects: number; readonly planned: number;
-  readonly acted: string[]; readonly refused: string[]; readonly failed: string[];
-  /** DETECT-TO-ACTION: planned but waiting (cooldown · parked streak) with the reason — not refused, not acted. */
-  readonly deferred?: string[];
-  readonly breach: 'new' | 'ongoing' | 'recovered' | null; readonly escalated: boolean;
-  readonly candidates: string[]; readonly promoted: string[]; readonly error?: string;
-  /** The subject could not be read SUBJECT_LOST_TICKS ticks in a row → ONE read-failure incident opened (owner GUARDIAN · once per outage ⊕ cause). */
-  readonly subjectLost?: boolean;
-  /** LOOP-AGENT-V3-SMART-2 (agent.yaml hook nodes): the plan with its reasons · lessons/knowhow learned this tick · the retro written. */
-  readonly plan?: ShellPlan;
-  readonly learned?: { readonly created: string[]; readonly promoted: string[] };
-  readonly retro?: string;
-  /** LOOP-AGENT-V3-CLOSED-LOOP: this tick's readback walk (met · retried · failed → incident) ⊕ the incident ladder climbs. */
-  readonly readback?: { readonly met: number; readonly retried: string[]; readonly failed: string[]; readonly waiting: number; readonly climbed: string[] };
-  /** ELAN-V2: outcome of the configured `v2.memory.write_hook` (or non-compliant report when `v2:` is missing). */
-  readonly v2MemoryWrite?: ElanMemoryWriteHookResult;
-}
-
-export interface V2TickHookOption {
-  readonly hasV2Block: boolean;
-  readonly writeHook: string | null;
-  readonly onNonCompliant?: (report: NonCompliantElanReport) => void;
-}
+import type { Subject, Observation, PlannedAction, ActionResult, BodyCtx, ActionDef, AgentBody, VoiceLlm, AgentPorts, TickReport, V2TickHookOption } from './runtime-types.js';
+export type { Subject, Observation, PlannedAction, ActionResult, BodyCtx, ActionDef, AgentBody, VoiceLlm, AgentPorts, TickReport, V2TickHookOption } from './runtime-types.js';
 
 export const beatName = (id: string): string => `loop:${id}`;
-/** SUPERVISOR-REVIVE «환자를 잃은 의사»: this many unreadable ticks in a row = the subject is gone → propose a reattach (never idle). */
-export const SUBJECT_LOST_TICKS = 3;
+import { noteSubject } from './runtime-subject.js';
+export { SUBJECT_LOST_TICKS } from './runtime-subject.js';
 /** SUPERVISOR-JOURNAL-DEFECTS (11-27 journal: end-zombie-pregate failed 21× and open-cell 29× on the same targets, a row every
  *  tick): this many failures in a row on one `${action}:${target}` parks it — no retry, one card to the L0 — and the parked
  *  target is tried once more after PARK_RETRY_H (a world that changed gets its chance; a failure re-parks without a new card). */
 export const PARK_AFTER_FAILS = 3; // 출처: SUPERVISOR-REVIVE-1127 «같은 원인 3회» = 교훈 후보 문턱(notePattern)과 같은 수
 export const PARK_RETRY_H = 24; // 출처: SUPERVISOR-REVIVE-1127 일일 점검 주기(lesson decay·cells_per_day 와 같은 하루 창)
 const PARK_KEEP_DAYS = 7; // 출처: notePattern 주간 창(일주일 3회) — 그보다 오래된 연속 실패 기록은 지운다
-
-/** Count an unreadable tick; from the SUBJECT_LOST_TICKS-th one on, raise ONE incident (LOOP-READ-INCIDENT · 대표 11-30 13:5x):
- *  owner GUARDIAN (graphs/policies/loop-read-incident.yaml) ⊕ one context-bus line naming the related seats — never a question
- *  to the L0. A later unreadable tick with the same cause merges into the same incident (kit/incident key = agent ⊕ cause
- *  signature) · the first readable tick resolves it with the closing bus line. Returns true on the tick the incident opened.
- *  Without the incident ledger (v2 ports · sims) the owner gets one deduped `incident` mail instead. Mutates `state`. */
-function noteSubject(card: AgentCard, ports: AgentPorts, state: AgentState, readable: boolean, at: string, why: string): boolean {
-  const rp = loadReadIncidentPolicy();
-  const owner = readFailureOwner(rp, card.address);
-  if (readable) {
-    const key = state.lostIncident;
-    if (key) {
-      try { if (ports.incidents) resolveIncident(ports.incidents, key, { by: card.address, why: `${card.address} reads «${card.subject || card.id}» again` }, new Date(at)); } catch { /* fail-open: the ledger shows it open */ }
-      const line = readFailureBusLine(rp, { agent: card.address, owner, key, since: state.lostSince ?? at, state: 'resolved', why: `«${card.subject || card.id}» 읽기 회복` });
-      try { ports.busLine?.({ space: rp.busSpace, ...line }); } catch { /* fail-open */ }
-      ports.memory.appendCase({ at, kind: 'subject-found', subject: card.subject || card.id, why: `incident ${key} resolved — the subject reads again`, refs: [`incident:${key}`], decidedBy: card.address, supervisedBy: card.supervisor });
-    }
-    state.unknownTicks = 0; state.lostSince = null; state.lostAlerted = false; state.lostIncident = null; return false;
-  }
-  state.unknownTicks = (state.unknownTicks ?? 0) + 1;
-  if (state.unknownTicks === 1) { state.lostSince = at; state.lostAlerted = false; state.lostIncident = null; }
-  const lostTicks = pv('subject_lost_ticks', SUBJECT_LOST_TICKS);
-  // ≥ (not ===): a threshold lowered below the running count mid-outage still raises (Terra #40447 r3)
-  if (state.unknownTicks < lostTicks) return false;
-  const since = state.lostSince ?? at;
-  const key = readFailureKey(card.id, why);
-  const detail = `${card.name} 대상 잃음 — «${card.subject || card.id}» 를 ${state.unknownTicks}틱 연속 못 읽었다: ${why.slice(0, 300)} · 그동안 KPI 는 «모름»(0 아님)`;
-  // the cause changed mid-outage: the old cause's incident is closed by its detector (the new one names the current cause)
-  if (state.lostIncident && state.lostIncident !== key && ports.incidents) {
-    try { resolveIncident(ports.incidents, state.lostIncident, { by: card.address, why: `cause changed → ${key}` }, new Date(at)); } catch { /* fail-open */ }
-  }
-  let opened: boolean;
-  if (ports.incidents) {
-    let outcome: string;
-    try { outcome = raiseIncident(ports.incidents, { key, owner, severity: rp.severity, by: card.address, detail, refs: [`loop:${card.id}`] }, new Date(at)).outcome; } catch { outcome = 'refused'; }
-    if (outcome === 'refused') return false; // ledger busy / broken — the next unreadable tick raises it again
-    opened = outcome === 'opened' || (outcome === 'flooded' && state.lostIncident !== key);
-  } else {
-    // no ledger: one deduped mail per outage ⊕ cause to the owner (kind incident · never a request to the L0)
-    opened = ports.post(`${key}:${since}`, owner, `[사건 ${key} · ${rp.severity}] ${detail}`, 'incident') !== null;
-  }
-  const first = state.lostIncident !== key && opened;
-  state.lostIncident = key; state.lostAlerted = true;
-  if (!first) return false; // the same cause again: folded into the open incident (merge count · no new mail · no new line)
-  const line = readFailureBusLine(rp, { agent: card.address, owner, key, since, state: 'opened', why, ticks: state.unknownTicks });
-  try { ports.busLine?.({ space: rp.busSpace, ...line }); } catch { /* fail-open: the incident mail is the fact */ }
-  ports.memory.appendCase({ at, kind: 'subject-lost', subject: card.subject || card.id, why: `${state.unknownTicks} ticks unreadable since ${since} · incident ${key} → owner ${owner} · ${why.slice(0, 200)}`,
-    refs: [`incident:${key}`], decidedBy: card.address, supervisedBy: card.supervisor });
-  ports.speak?.(`🚨 [${card.name}] 대상 잃음 — «${card.subject || card.id}» 를 못 읽는다 · 사건 ${key} → ${owner}(관계 ${rp.relates.join('·')})`);
-  return true;
-}
 
 function nowCard(card: AgentCard, mem: AgentMemory, superTurnsPolicy?: SuperTurnsPolicy): AgentCard {
   const eff = effectiveCard(card, mem.policy());
@@ -308,24 +147,9 @@ export function deferredLine(deferred: readonly string[]): string {
   return ` · 대기 ${deferred.length}(${cool ? `쿨다운 ${cool}` : ''}${cool && deferred.length > cool ? ' · ' : ''}${deferred.length > cool ? `멈춤 ${deferred.length - cool}` : ''} — ${deferred[0]!.slice(0, 120)})`;
 }
 
-/** One wake of the body (the trigger runs this). */
-/** The steps one tick walks (LOOP-AGENT v3 · agent.yaml `body:` names them as node kinds `loop-agent.<step>`). */
-export const TICK_STEPS = ['observe', 'act', 'learn', 'judge', 'finish'] as const;
-export type TickStep = typeof TICK_STEPS[number];
-/** observe → ok | breach | unknown | off | error · every other step → ok. */
-export type StepOutcome = 'ok' | 'breach' | 'unknown' | 'off' | 'error';
-export interface TickGraph { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: readonly { readonly node_id: string; readonly step: TickStep | 'gate'; readonly max_visits?: number; /** the agent.yaml node kind (a kind with a node runner in tickAgent opts runs it) */ readonly kind?: string }[]; readonly edges: readonly { readonly from: string; readonly map: Readonly<Record<string, string>> }[] }
-
-/** The v2 tick as a graph: observe → act → learn → judge → finish (off / error → finish). agent.yaml may reorder or drop steps. */
-const TICK_DONE = 'done';
-const nextStep = (s: TickStep): string => TICK_STEPS[TICK_STEPS.indexOf(s) + 1] ?? TICK_DONE;
-export const DEFAULT_TICK_GRAPH: TickGraph = {
-  entry: TICK_STEPS[0], terminal: [TICK_DONE],
-  nodes: [...TICK_STEPS.map(s => ({ node_id: s, step: s })), { node_id: TICK_DONE, step: 'gate' as const }],
-  edges: TICK_STEPS.map((s): { from: string; map: Record<string, string> } => ({ from: s, map: s === 'observe'
-    ? { ok: nextStep(s), breach: nextStep(s), unknown: nextStep(s), off: 'finish', error: 'finish' }
-    : { ok: nextStep(s) } })),
-};
+import { DEFAULT_TICK_GRAPH, type TickGraph, type TickStep, type StepOutcome } from './runtime-tick-graph.js';
+export { DEFAULT_TICK_GRAPH, TICK_STEPS } from './runtime-tick-graph.js';
+export type { TickGraph, TickStep, StepOutcome } from './runtime-tick-graph.js';
 
 /** LOOP-AGENT-V3-SMART-2: what the shell runs from the agent.yaml hook nodes (reflect · plan · learn-knowhow · retro) — data only,
  *  the same code for every supervisor. Absent = the v2 tick exactly (SUP-V3-EQUIV). */

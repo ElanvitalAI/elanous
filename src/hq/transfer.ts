@@ -81,7 +81,7 @@ export function sshServiceController(run: SshRunner = defaultSshRunner): HqServi
     retireLegacyTelegram(host) {
       const label = legacyTelegramLabel;
       const r = run(host, osSwitch(
-        `state=$(systemctl --user is-enabled "${label}.service"); rc=$?; case "$rc:$state" in 0:enabled|0:enabled-runtime|0:static|0:alias|0:generated|0:transient|0:linked|0:linked-runtime|1:disabled|1:masked|1:masked-runtime|1:indirect) ;; *) echo "legacy enablement query failed: $rc:$state" >&2; exit 1 ;; esac; systemctl --user mask --now "${label}.service" || exit $?; state=$(systemctl --user is-enabled "${label}.service"); rc=$?; if [ "$rc:$state" != 1:masked ]; then echo "legacy mask verification failed: $rc:$state" >&2; exit 1; fi`,
+        `state=$(systemctl --user is-enabled "${label}.service"); rc=$?; case "$rc:$state" in 0:enabled|0:enabled-runtime|0:static|0:alias|0:generated|0:transient|0:linked|0:linked-runtime|1:disabled|1:masked|1:masked-runtime|1:indirect|4:not-found) ;; *) echo "legacy enablement query failed: $rc:$state" >&2; exit 1 ;; esac; systemctl --user mask --now "${label}.service" || exit $?; state=$(systemctl --user is-enabled "${label}.service"); rc=$?; if [ "$rc:$state" != 1:masked ]; then echo "legacy mask verification failed: $rc:$state" >&2; exit 1; fi`,
         `if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then launchctl bootout "gui/$(id -u)/${label}" || exit $?; fi; launchctl disable "gui/$(id -u)/${label}"`,
       ));
       return { ok: r.status === 0, detail: (r.stderr || r.stdout).trim() || (r.status === 0 ? 'retired' : `exit=${r.status}`) };

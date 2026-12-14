@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SEARCH-NODE-CITATIONS
+    module: src/ux-sim/sim-world/ops/search-node-citations.ts

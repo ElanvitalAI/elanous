@@ -1,4 +1,4 @@
-import { activateRoster } from '../kit/work-pull/index.js';
+import { activateRoster, readRoster, rosterOffBoard } from '../kit/work-pull/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor } from '../kit/resource-facts/route.js';
 /**
@@ -494,6 +494,9 @@ export interface ExecDeps {
   /** RELEASE-CUT-TRIGGER-OWNER ③: a cut already in place for `version` (null = none → the cut step runs). Absent = no probe. */
   handCut?(version: string, state: RunState): HandCut | null;
   flipBoard?(published: string, input: { by: string; cause: string; now: Date }): BoardFlipResult;
+  /** RELEASE-ROSTER-NEXT-AUTO: cell ids on `version`'s board — after the flip activates the pre-written rank, rank ids not on
+   *  the board are reported (log ⊕ step warning). Absent / throws = no off-board report (the rank still applies). */
+  boardCells?(version: string): readonly string[];
   /** RELEASE-PRESIGNED-AUTO: at `go`, a CEO pre-signed card whose conditions hold on this cut stands in for the missing OP GO
    *  vote (normal profile = auto cards only · quick-surgery = auto or surgery). `record` = live (writes the single use). */
   preAuthGo?(version: string, profile: Profile, opts: { record: boolean }): Promise<{ ok: true; id: string; mode: string; line: string } | { ok: false; reason: string }>;
@@ -1100,8 +1103,13 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     try {
       const r = deps.flipBoard(version, { by: `release-graph:${version}`, cause: `published ${version} (${pub.by ?? 'graph'})`, now });
       if (r.kind !== 'refused') {
-        const activated = activateRoster(deps.planOptions?.instanceRoot ?? deps.stateRoot, r.current);
-        log({ kind: 'roster-activation', step: step.id, version: r.current, outcome: activated ? 'active' : 'missing', reason: activated ? 'published board advanced' : 'no prepared roster; retain priority order' });
+        const rosterRoot = deps.planOptions?.instanceRoot ?? deps.stateRoot;
+        const activated = activateRoster(rosterRoot, r.current);
+        let board: readonly string[] = [];
+        if (activated && deps.boardCells) { try { board = deps.boardCells(r.current); } catch { board = []; } }
+        const missing = activated ? rosterOffBoard(readRoster(rosterRoot), r.current, board) : [];
+        log({ kind: 'roster-activation', step: step.id, version: r.current, outcome: activated ? 'active' : 'missing', reason: activated ? 'published board advanced' : 'no prepared roster; retain priority order', ...(missing.length ? { missing } : {}) });
+        if (missing.length) st.warnings = [...(st.warnings ?? []), `roster ${r.current}: off the board, skipped: ${missing.join(' · ')} (rest of the rank applies)`];
       }
       st.status = 'done'; st.by = 'graph'; st.startedAt ??= at; st.endedAt = at; st.ref = `board ${r.previous ?? '-'} → ${r.current} (${r.kind})`;
       progress();

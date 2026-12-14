@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -8,6 +8,8 @@ import {
   readSupplyLedger, revokeSupply, supply, validateSupplyPolicy, type SupplyDelegates, type SupplyDeps,
 } from './supply.js';
 import { registerSecretSupplyCommand } from '../cli/secret-supply-cli.js';
+import { issueStaticLease } from './static-lease.js';
+import { resolveStaticLeaseCopy, staticLeaseCopyPath, StaticLeaseExpiredError } from './static-lease-consumer.js';
 
 const CANARY = 'SUPPLY-CANARY-VALUE-zz91'; // 델리게이트가 절대 돌려주지 않는 값 — 출력에 나오면 실패
 let dir: string;
@@ -183,4 +185,59 @@ describe('CLI', () => {
     expect(code).toBe(0); expect(lines.join('\n')).toContain('supply ok · codex → host:msb1');
     expect(lines.join('\n') + errs.join('\n')).not.toContain(CANARY);
   });
+});
+
+test('supply accepts an explicitly allowlisted cred slot', async () => {
+  policy({ version: 1, allow: [{ item: 'cred:kis.app_key', targets: ['config-dir'] }] });
+  expect(await supply({ item: 'cred:kis.app_key', to: '/tmp/test' }, deps())).toMatchObject({ ok: true, via: 'static-lease' });
+});
+
+test('supply command enforces the root allowlist and lease TTL in a fresh config directory', async () => {
+  // The mission TMPDIR can be under the default production config root.
+  const root = mkdtempSync(join(process.cwd(), 'fresh-supply-'));
+  try {
+    const target = join(root, 'fresh-home', '.elanous');
+    const denied = join(root, 'other-home', '.elanous');
+    mkdirSync(target, { recursive: true });
+    mkdirSync(denied, { recursive: true });
+    policy({ version: 1, allow: [{ item: 'cred:kis.app_key', targets: ['config-dir'] }] });
+    writeFileSync(join(dir, 'secret-lease-policy.json'), JSON.stringify({ allowedConfigRoots: [target] }), { mode: 0o600 });
+
+    const lines: string[] = [];
+    let code = -1;
+    const secret = new Command('secret').exitOverride();
+    registerSecretSupplyCommand(secret, {
+      output: { log: (line) => lines.push(line), error: (line) => lines.push(line) },
+      setExitCode: (value) => { code = value; },
+      supplyDeps: async () => deps({
+        staticIssue: async (id, to, ttlMs) => {
+          const lease = await issueStaticLease({ id, to, ...(ttlMs === undefined ? {} : { ttlMs }) }, {
+            configDir: () => dir, now: () => NOW, readSourceValue: async () => CANARY, log: () => {},
+          });
+          return lease.ok ? { ok: true, leaseId: lease.record.leaseId, expiresAt: Date.parse(lease.record.expiresAt) } : { ok: false, reason: lease.reason };
+        },
+      }),
+    });
+
+    const runSupply = (to: string) => secret.parseAsync(['supply', 'cred:kis.app_key', '--to', to, '--ttl', '2m'], { from: 'user' });
+    await runSupply(denied);
+    expect(code).toBe(1);
+    expect(lines[0]).toContain('config-dir-outside-roots');
+    expect(existsSync(staticLeaseCopyPath(denied, 'kis_app_key'))).toBe(false);
+
+    await runSupply(target);
+    expect(code).toBe(0);
+    expect(lines[1]).toContain('expiresAt=2026-11-20T00:02:00.000Z');
+
+    let now = Date.parse('2026-11-20T00:01:59.999Z');
+    const readLease = () => resolveStaticLeaseCopy('kis_app_key', {
+      roots: [target], cacheFilePath: join(root, 'fresh-home', '.cache', 'kis_app_key'), now: () => now, log: () => {},
+    });
+    expect(readLease()?.value).toBe(CANARY);
+    now = Date.parse('2026-11-20T00:02:00.000Z');
+    expect(readLease).toThrow(StaticLeaseExpiredError);
+    expect(JSON.stringify([lines, readSupplyLedger(dir)])).not.toContain(CANARY);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

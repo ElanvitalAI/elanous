@@ -66,3 +66,6 @@ menus:
       - { separator: true }
       # The page owns Ctrl+` (it has the keys while the chat is focused); the menu item only shows the shortcut.
       - { action: panels.switch-mode, label: Switch Chat or Terminal mode, accelerator: "Ctrl+`", register_accelerator: false }
+      # DESKTOP-SIDE-HIDE — each mode (Chat · Terminal) hides / shows its own left list and right side; nothing closes.
+      - { action: sides.toggle-left, label: Show or Hide the Left Side }
+      - { action: sides.toggle-right, label: Show or Hide the Right Side }

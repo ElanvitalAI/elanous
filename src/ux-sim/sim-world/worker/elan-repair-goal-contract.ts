@@ -79,7 +79,9 @@ export async function runElanRepairGoalScene(root: string): Promise<ElanRepairGo
     brain: async () => null, hosts: (purpose) => (purpose === 'ta-launch' ? [HOST] : []), preemptible: () => false,
     accountPin: () => ({ account: null, why: 'sim' }),
     launch: (host: string, _b: string, goals: readonly BatchGoalRow[]) => { launches.push({ host, goals: [...goals] }); return { ok: true, detail: 'launched' }; },
-    readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prView: () => null, prReady: () => false, mail: () => false,
+    readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prReady: () => false, mail: () => false,
+    // FLEET-NO-PUSH-FOREIGN-PR: the repaired PRs are the fleet's own branches
+    prView: (pr: number) => ({ state: 'OPEN', isDraft: true, head: 'a'.repeat(40), branch: `fleet/land-repair-${pr}`, title: `fleet: repair ${pr}`, labels: [] }),
   };
   const d: ConductorDeps = { now: NOW, dir, runId: 'sim-elan-repair-goal', policy, ports };
   nodeRoute(d); await nodeWrite(d); nodeVerify(d); nodePlace(d);

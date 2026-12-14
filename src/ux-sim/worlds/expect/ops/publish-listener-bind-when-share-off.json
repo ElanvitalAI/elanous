@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PUBLISH-LISTENER-BIND-WHEN-SHARE-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Approved publication binds loopback in the test universe, binds tailnet when enabled, and refuses to bind when the setting cannot be read."
+    }
+  }
+}

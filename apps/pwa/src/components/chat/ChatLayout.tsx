@@ -15,6 +15,7 @@ import { ChatDecisionsChip } from './ChatDecisionsChip';
 import { MobileChatStatus } from './MobileChatStatus';
 import type { ShellActivitySnapshot } from '@/components/shell/activity-snapshot';
 import { ChatHistory } from './ChatHistory';
+import { DashboardCardGrid } from './DashboardCardGrid';
 import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
 import { ElanStage } from './ElanStage';
 import { CHAT_STOP_EVENT } from '@/lib/browser-activity';
@@ -1485,6 +1486,7 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
               inside the captain tile) and folds back when the organ dissolves. */}
           <ChatHistory messages={messages} pending={pending} mobileSimple={!!(props.mobileSimple && compact)} />
         </ElanStage>}
+        <DashboardCardGrid messages={messages} />
         <MemberProposalCard api={memberBoardApi} />
         {deployConfirm && <DeployConfirmCard question={deployConfirm.question}
           onNo={() => askQuestion.submit({ answers: { confirm: deployConfirm.no } })}

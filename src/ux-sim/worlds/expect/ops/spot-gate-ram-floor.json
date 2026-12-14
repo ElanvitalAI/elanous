@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-GATE-RAM-FLOOR": {
+      "expect": "green",
+      "reason": "Onboarding and reconciliation exclude undersized Spot hosts from gate roles and TSC shard attempts.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

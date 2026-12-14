@@ -137,7 +137,7 @@ import { classifyPodDiedCause, consumeImplementExitFacts, recordPodDiedStop, typ
 import { buildRunStopTerminalEvidence, classifyMergeHoldStop, classifyTerminalHarnessFailure, forgetRunStop, isRunStopClass, isZeroChangeScopeBlocked, readRunStopRecord, recordRunStop, runStopRecorded, scopeBlockedNextMove } from './run-stop.js';
 import { autohealFromStop, parseAutohealMode, pickAutohealAction, type AutohealActions, type AutohealResult } from './stop-autoheal.js';
 import { operationalAutohealActions } from './stop-autoheal-operational.js';
-import { recordParentNeedsOwnerVisit, runDoctorHandoff } from './doctor-visit.js';
+import { dispatchLiveDoctorFleetGraph, recordParentNeedsOwnerVisit, runDoctorHandoff } from './doctor-visit.js';
 import { readRunChart, recordRunChartDecision, RUN_DOCTOR_HANDOFF_INPUT_PREFIX } from './run-chart.js';
 import { emitSessionEvent, type SessionEventInput } from '../context-bus/session-events.js';
 import { decideLineageSupersede, lineageSupersedeCloseComment, type LineageSupersedeOpenDraft } from './lineage-supersede.js';
@@ -8090,7 +8090,9 @@ async function runSelfImplementInner(
             updateDelivery?.('not-delivered', 'invalid-run-doctor-handoff');
             return;
           }
-          void (s.runDoctorHandoff ?? runDoctorHandoff)({ runId, stopKey: stopKeyMatch[1], dir: runLedgerDir(elanousStateRoot() || undefined),
+          const stopKey = stopKeyMatch[1];
+          void (s.runDoctorHandoff ?? runDoctorHandoff)({ runId, stopKey, dir: runLedgerDir(elanousStateRoot() || undefined),
+            dispatchPregate: (graph) => dispatchLiveDoctorFleetGraph({ runId, stopKey, graph, cwd: wt.path, signal: implementAbortController.signal }),
             dispatch: (action, handoff) => {
               if (action !== 'reauthor-from-materialized') return { outcome: 'needs-human', detail: `prescription executor not wired: ${action}` };
               const accepted = recordFailureEvent({ source: 'harness-run', kind: 'run-supervisor-wait-streak', ref: runId,

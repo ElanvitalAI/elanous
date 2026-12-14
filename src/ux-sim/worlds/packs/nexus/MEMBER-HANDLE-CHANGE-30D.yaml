@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: MEMBER-HANDLE-CHANGE-30D
+    module: src/ux-sim/sim-world/nexus/MEMBER-HANDLE-CHANGE-30D.ts

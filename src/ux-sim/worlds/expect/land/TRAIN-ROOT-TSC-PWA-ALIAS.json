@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-ROOT-TSC-PWA-ALIAS": {
+      "expect": "green",
+      "reason": "The root TypeScript project compiles a scene importing both PWA settings cards.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

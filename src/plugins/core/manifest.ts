@@ -16,6 +16,7 @@ import type {
 } from '../../plugin-workflows/types.js';
 import { WORKFLOW_DEFAULTS } from '../../plugin-workflows/types.js';
 import { readPluginYamlGeneratedManifest } from './plugin-yaml.js';
+import { SECRET_SHAPE } from '../../secret/supply.js';
 import type { PluginTaskContribution } from './task-types.js';
 
 export type PluginSource = 'builtin' | 'user' | 'workspace' | 'installed';
@@ -79,10 +80,25 @@ export interface PluginManifestContributes {
   providers?: PluginNamedContribution[];
   /** Declarative node definitions, relative to the plugin root. */
   nodes?: string[];
+  /** Metadata-only Weave nodes. Separate from executable node asset paths. */
+  nodeDeclarations?: NodeDeclaration[];
   /** Agent Plugins extension assets; paths remain relative to the plugin root. */
   graphs?: string[];
   vocab?: string[];
   connectors?: PluginConnectorContribution[];
+}
+
+export interface NodeDeclaration {
+  id: string;
+  palette: 'elan' | 'trigger' | 'flow' | 'action' | 'generate' | 'skill' | 'knowledge' | 'resource';
+  call: { kind: 'skill'; ref: string } | { kind: 'plugin'; ref: string; entry: string } | { kind: 'mcp'; server: string; tool: string };
+  inputs?: Record<string, string>;
+  outputs?: Record<string, string>;
+  keys?: string[];
+  cost?: { unit: string; estimate: string };
+  gates?: string[];
+  async?: string;
+  exits?: string[];
 }
 
 export interface PluginConnectorContribution {
@@ -455,7 +471,7 @@ function parseContributes(value: unknown): PluginManifestContributes {
     ...(raw.tools !== undefined ? { tools: parseNamedContributions(raw.tools, 'contributes.tools') } : {}),
     ...(raw.mcpServers !== undefined ? { mcpServers: parseNamedContributions(raw.mcpServers, 'contributes.mcpServers') } : {}),
     ...(raw.providers !== undefined ? { providers: parseNamedContributions(raw.providers, 'contributes.providers') } : {}),
-    ...(raw.nodes !== undefined ? { nodes: parseNodePaths(raw.nodes) } : {}),
+    ...(raw.nodes !== undefined ? parseNodeContributions(raw.nodes) : {}),
     ...(raw.graphs !== undefined ? { graphs: parseAssetPaths(raw.graphs, 'contributes.graphs') } : {}),
     ...(raw.vocab !== undefined ? { vocab: parseAssetPaths(raw.vocab, 'contributes.vocab') } : {}),
     ...(raw.connectors !== undefined ? { connectors: parseConnectors(raw.connectors) } : {}),
@@ -982,16 +998,93 @@ function parseThemes(value: unknown): NonNullable<PluginManifestContributes['the
   });
 }
 
-function parseNodePaths(value: unknown): string[] {
+const NODE_PALETTES: ReadonlySet<string> = new Set<NodeDeclaration['palette']>([
+  'elan', 'trigger', 'flow', 'action', 'generate', 'skill', 'knowledge', 'resource',
+]);
+
+/** Parse the node-decl@1 envelope used by both manifests and skill sidecars. */
+export function parseNodeDeclaration(value: unknown, field: string): NodeDeclaration {
+  const envelope = objectOrEmpty(value, field);
+  const node = objectOrEmpty(envelope.node, `${field}.node`);
+  const required = (value: unknown, name: string): string => {
+    if (typeof value !== 'string' || !value.trim()) throw new Error(`${field}.${name} must be a nonempty string`);
+    return value;
+  };
+  if (envelope.schema !== undefined && envelope.schema !== 'node-decl@1') {
+    throw new Error(`${field}.schema must be node-decl@1`);
+  }
+  const id = required(node.id, 'id');
+  if (!/^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9_-]*$/.test(id)) {
+    throw new Error(`${field}.id must be <bundle>/<name>`);
+  }
+  const palette = required(node.palette, 'palette');
+  if (!NODE_PALETTES.has(palette)) throw new Error(`${field}.palette is invalid`);
+  const rawCall = objectOrEmpty(node.call, `${field}.call`);
+  let call: NodeDeclaration['call'];
+  switch (rawCall.kind) {
+    case 'skill':
+      call = { kind: 'skill', ref: required(rawCall.ref, 'call.ref') };
+      break;
+    case 'plugin':
+      call = { kind: 'plugin', ref: required(rawCall.ref, 'call.ref'), entry: required(rawCall.entry, 'call.entry') };
+      break;
+    case 'mcp':
+      call = { kind: 'mcp', server: required(rawCall.server, 'call.server'), tool: required(rawCall.tool, 'call.tool') };
+      break;
+    default:
+      throw new Error(`${field}.call.kind is invalid`);
+  }
+  const declaration: NodeDeclaration = { id, palette: palette as NodeDeclaration['palette'], call };
+  if (node.keys !== undefined) {
+    if (!Array.isArray(node.keys) || !node.keys.every(key =>
+      typeof key === 'string' && /^[A-Za-z][A-Za-z0-9_.-]*$/.test(key) && !SECRET_SHAPE.test(key))) {
+      throw new Error(`${field}.keys must contain vault names only`);
+    }
+    declaration.keys = [...node.keys];
+  }
+  for (const key of ['inputs', 'outputs'] as const) {
+    if (node[key] === undefined) continue;
+    const ports = objectOrEmpty(node[key], `${field}.${key}`);
+    declaration[key] = Object.fromEntries(Object.entries(ports).map(([name, type]) => [name, required(type, key)]));
+  }
+  for (const key of ['gates', 'exits'] as const) {
+    const list = node[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) throw new Error(`${field}.${key} must be an array`);
+    declaration[key] = list.map(item => required(item, key));
+  }
+  if (node.async !== undefined) declaration.async = required(node.async, 'async');
+  if (node.cost !== undefined) {
+    const cost = objectOrEmpty(node.cost, `${field}.cost`);
+    declaration.cost = { unit: required(cost.unit, 'cost.unit'), estimate: required(cost.estimate, 'cost.estimate') };
+  }
+  return declaration;
+}
+
+function parseNodeContributions(value: unknown): Pick<PluginManifestContributes, 'nodes' | 'nodeDeclarations'> {
   const label = 'contributes.nodes';
   if (!Array.isArray(value)) throw new Error(`${label} must be an array`);
-  return value.map((item, idx) => {
+  const nodes: string[] = [];
+  const nodeDeclarations: NodeDeclaration[] = [];
+  const ids = new Set<string>();
+  for (const [idx, item] of value.entries()) {
     const field = `${label}[${idx}]`;
-    if (typeof item !== 'string' || !item.startsWith('./') || item.length <= 2 || item.includes('\0')) {
-      throw new Error(`${field} must be a path starting with ./ inside the plugin dir`);
+    if (typeof item === 'string') {
+      if (!item.startsWith('./') || item.length <= 2 || item.includes('\0')) {
+        throw new Error(`${field} must be a path starting with ./ inside the plugin dir`);
+      }
+      nodes.push(validatePluginRelativePath(item, field));
+      continue;
     }
-    return validatePluginRelativePath(item, field);
-  });
+    const declaration = parseNodeDeclaration(item, field);
+    if (ids.has(declaration.id)) throw new Error(`${field}.id duplicates another declaration`);
+    ids.add(declaration.id);
+    nodeDeclarations.push(declaration);
+  }
+  return {
+    ...(nodes.length || !nodeDeclarations.length ? { nodes } : {}),
+    ...(nodeDeclarations.length ? { nodeDeclarations } : {}),
+  };
 }
 
 function parseAssetPaths(value: unknown, label: string): string[] {

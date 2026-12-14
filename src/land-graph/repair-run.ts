@@ -52,6 +52,10 @@ export interface RepairRunDeps {
     verifyLanding?(cell: string, mergedPr: number): boolean;
     close(pr: PrInfo, body: string): boolean | Promise<boolean>;
     launch(pr: PrInfo): Promise<{ id: string; existing: boolean }>;
+    /** PR-REBUILD-SAY-TARGET-PATHS: the queue outcome of a submitted rebuild goal · absent = a submission is final (no retry). */
+    outcome?(goalId: string): 'pending' | 'succeeded' | 'retryable' | 'removed' | 'unknown';
+    /** A `retryable` goal (launch refused / failed) is submitted again after backoffMinutes × 2^(attempts−1), up to maxAttempts. */
+    retry?: { maxAttempts: number; backoffMinutes: number };
   };
   synthetic?: boolean;
 }
@@ -61,7 +65,7 @@ export interface RepairRunResult {
   byClass: Record<TargetClass, number>;
   /** ⑤ repaired → waiting for a land slot over cap × land_wait_alarm_per_cap (the guardian's case is open). */
   landAlarm: boolean;
-  rebuildActions: { pr: number; action: 'closed' | 'queued' | 'already-queued' | 'deferred'; evidence: string }[];
+  rebuildActions: { pr: number; action: 'closed' | 'queued' | 'already-queued' | 'requeued' | 'deferred'; evidence: string }[];
 }
 
 /** The PR-triage log's newest row per PR (class c = an `incident` row about a conflict / stale base). */
@@ -205,8 +209,21 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   if (d.rebuild) {
     const port = d.rebuild;
     const candidates = open.filter(p => p.base === port.base && !p.crossRepo && ex.get(`${p.number}@${p.head}`)?.state === 'needs-rebuild');
-    // A notice is scoped to a head. A successful rebuild submission is scoped to the original PR.
-    const submitted = new Set(rows.filter(r => 'rebuildGoal' in r).map(r => r.pr));
+    // A notice is scoped to a head. A rebuild submission is scoped to the original PR — a failed one (queue outcome `retryable`:
+    // the launch preflight refused it · the run exited non-zero) is submitted again on the backoff, up to the policy cap.
+    const submissions = new Map<number, (RepairRow & { rebuildGoal: string })[]>();
+    for (const r of rows) if ('rebuildGoal' in r) submissions.set(r.pr, [...(submissions.get(r.pr) ?? []), r as RepairRow & { rebuildGoal: string }]);
+    const retryDue = (n: number): { due: boolean; attempt: number; previous?: string } => {
+      const subs = submissions.get(n) ?? [];
+      const last = subs.at(-1);
+      if (!last) return { due: true, attempt: 1 };
+      if (!port.outcome || !port.retry || subs.length >= port.retry.maxAttempts) return { due: false, attempt: subs.length };
+      let o: ReturnType<NonNullable<typeof port.outcome>>;
+      try { o = port.outcome(last.rebuildGoal); } catch { return { due: false, attempt: subs.length }; }
+      const waitMs = port.retry.backoffMinutes * 60_000 * 2 ** (subs.length - 1);
+      const due = o === 'retryable' && d.now.getTime() - Date.parse(last.at) >= waitMs;
+      return { due, attempt: subs.length + 1, previous: last.rebuildGoal };
+    };
     if (candidates.length) {
       try {
         const landed = port.landed();
@@ -219,15 +236,18 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
               if (!await port.close(pr, evidence)) throw new Error('close refused or PR head changed');
               handled.add(pr.number);
               rebuildActions.push({ pr: pr.number, action: 'closed', evidence });
-            } else if (!submitted.has(pr.number)) {
+            } else {
+              const due = retryDue(pr.number);
+              if (!due.due) continue;
               const result = await port.launch(pr);
               const submission: RepairRow & { rebuildGoal: string } = {
                 at: d.now.toISOString(), pr: pr.number, head: pr.head, result: 'needs-rebuild',
-                why: `rebuild goal ${result.id}`, rebuildGoal: result.id, ...tag,
+                why: `rebuild goal ${result.id}${due.previous ? ` · attempt ${due.attempt} after ${due.previous} retryable` : ''}`, rebuildGoal: result.id, ...tag,
               };
               record(submission);
-              submitted.add(pr.number);
-              rebuildActions.push({ pr: pr.number, action: result.existing ? 'already-queued' : 'queued', evidence: result.id });
+              submissions.set(pr.number, [...(submissions.get(pr.number) ?? []), submission]);
+              rebuildActions.push({ pr: pr.number, action: result.existing ? 'already-queued' : due.previous ? 'requeued' : 'queued',
+                evidence: due.previous ? `${result.id} · attempt ${due.attempt} · previous ${due.previous} retryable` : result.id });
             }
           } catch (error) {
             rebuildActions.push({ pr: pr.number, action: 'deferred', evidence: String(error) });

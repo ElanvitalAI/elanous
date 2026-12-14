@@ -42,11 +42,8 @@ export function prFactsPolicyHash(root: string): string {
 }
 
 export function prFactsJobParams(i: PrFactsInput): Record<string, string> {
-  // SMART-RECEIPT-ONE (12-09 22:58: pr-facts cancelled 8,632 vs done 3,148 — the dedupe token carried the code build ⊕ the main ref,
-  // so every main move and every rail install cancelled and re-queued every open PR's job). The token = the judging-rule hash ⊕ the
-  // main the facts are measured on (`main` = the port's basis: it stays put while main's changes miss the PR's files). `build` is
-  // where the worker runs — not part of the job's identity (the rules it applies are in policyHash).
-  return { pr: String(i.pr), head: i.head, old: i.old ?? 'none', policy: digest(JSON.stringify([i.policyHash, i.main])),
+  // Identity follows the PR inputs and judging rules, not the moving execution basis.
+  return { pr: String(i.pr), head: i.head, old: i.old ?? 'none', policy: i.policyHash,
     policyHash: i.policyHash, build: i.build, main: i.main };
 }
 

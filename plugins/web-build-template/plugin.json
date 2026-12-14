@@ -1,0 +1,60 @@
+{
+  "id": "web-build-template",
+  "name": "Web build template",
+  "version": "1.0.0",
+  "description": "Template for the web build act: search references, make the site, build it, send the preview link, a person previews and answers, publish, notify. A «fix it» answer reworks make-site (max 3 visits); past the cap the graph stops deterministically.",
+  "whenToUse": "요청을 검색해 웹사이트를 만들고 빌드한 뒤 미리보기 링크로 사람이 확인하고 승인하면 배포하고 알릴 때 사용한다. Search, make the site, build, person preview, publish, notify.",
+  "inputs": {
+    "request": "What the site is for (the request text that is searched and made into a site).",
+    "appSlug": "App slot to publish (lowercase slug)."
+  },
+  "outputs": {
+    "resultUrl": "Public link after publish.",
+    "deploymentId": "Deployment id in the deployment host."
+  },
+  "examples": [
+    "겨울 행사 런칭 페이지 만들어서 미리보기로 보여주고 승인하면 배포해줘",
+    "Make a launch page, preview it for me, publish after I approve"
+  ],
+  "requires": {
+    "memberConnection": true,
+    "confirmation": true
+  },
+  "extensions": {
+    "ai.elanous": {
+      "capabilities": [
+        "search",
+        "web-build",
+        "app-publish",
+        "notify"
+      ],
+      "graphs": [
+        "./graph/web-build-template.yaml"
+      ],
+      "graphManifests": {
+        "web-build-template": {
+          "purpose": "search references, make the site, build, a person previews, publish, notify",
+          "allow": {
+            "recipes": [],
+            "capabilities": [
+              "search",
+              "web-build",
+              "app-publish",
+              "notify"
+            ]
+          },
+          "hitl": [
+            "preview-person"
+          ]
+        }
+      },
+      "graphProviders": {
+        "graph/web-build-template.yaml": {
+          "module": "src/graph-runner/web-build-template.ts",
+          "factory": "createWebBuildTemplateGraphRootRegistry",
+          "withGraphRoot": true
+        }
+      }
+    }
+  }
+}

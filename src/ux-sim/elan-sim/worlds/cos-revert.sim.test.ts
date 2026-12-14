@@ -1,7 +1,6 @@
 // ELAN-SIM-SCENE-COS-REVERT-CONFOUNDER — an op-phase.yaml change runs the cos-revert scenes in the policy-change gate:
 //   · COS-REVERT-CLEAN-WINDOW (control): the same KPI drop with no confounder still reverts once → pass
-//   · COS-REVERT-CONFOUNDER: a confounding incident in the measuring window — main still reverts (fix #45621 not landed) → the scene
-//     is `known-defect` (non-blocking · names cell COS-REVERT-CONFOUNDER-AWARE) · when the fix lands it turns pass with no edit
+//   · COS-REVERT-CONFOUNDER: an incident in the measurement window defers rollback once
 //   · a broken op-phase.yaml is an error (exit 2), never a pass
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,20 +16,54 @@ const PACK = 'graphs/policies/op-phase.yaml';
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
-test('op-phase.yaml change: control reverts (pass) · confounded window is the known defect (non-blocking) · gate exit 0', async () => {
-  const g = await runPolicyChangeGate([PACK]);
-  const scenes = g.results.filter(r => r.receipt?.agent === 'cos-revert').map(r => [r.receipt!.scene, r.receipt!.verdict]);
-  expect(scenes).toEqual([['COS-REVERT-CLEAN-WINDOW', 'pass'], ['COS-REVERT-CONFOUNDER', expect.stringMatching(/^(known-defect|pass)$/u)]]);
-  const conf = g.results.find(r => r.receipt?.scene === 'COS-REVERT-CONFOUNDER')!.receipt!;
-  expect(conf.knownDefect?.cell).toBe('COS-REVERT-CONFOUNDER-AWARE');
-  if (conf.verdict === 'known-defect') {
-    // main today: the confounded window is reverted anyway — exactly the defect the scene pins
-    expect(conf.expect.find(e => e.expect.row === 'revert')!.pass).toBe(false);
-  } else {
-    // the fix landed: no revert, one deferral — drop known_defect from the scene
-    expect(conf.warnings.some(w => w.includes('known_defect'))).toBe(true);
-  }
-  expect(g.exitCode).toBe(0);
+test('op-phase.yaml change runs the clean and confounded scenes as blocking checks', async () => {
+  const gate = await runPolicyChangeGate([PACK]);
+  expect(gate.exitCode).toBe(0);
+  expect(gate.results.filter(r => r.receipt?.agent === 'cos-revert').map(r => [r.receipt!.scene, r.receipt!.verdict])).toEqual([
+    ['COS-REVERT-CLEAN-WINDOW', 'pass'],
+    ['COS-REVERT-CONFOUNDER', 'pass'],
+  ]);
+});
+
+const CONF = 'src/ux-sim/elan-sim/scenes/cos-revert/COS-REVERT-CONFOUNDER.yaml';
+const CONTROL = 'src/ux-sim/elan-sim/scenes/cos-revert/COS-REVERT-CLEAN-WINDOW.yaml';
+
+test('the simulation policy itself is guarded by both COS scenes', async () => {
+  const gate = await runPolicyChangeGate(['graphs/policies/elan-sim.yaml']);
+  expect(gate.exitCode).toBe(0);
+  expect(gate.results.map(r => [r.receipt?.scene, r.receipt?.verdict])).toEqual([
+    ['COS-REVERT-CLEAN-WINDOW', 'pass'],
+    ['COS-REVERT-CONFOUNDER', 'pass'],
+  ]);
+});
+
+for (const ledger of ['incident', 'landing']) {
+  test(`unreadable ${ledger} evidence defers once and prevents rollback`, async () => {
+    const { scene } = parseElanSimScene(readFileSync(join(REPO_ROOT, CONTROL), 'utf8'));
+    const receipt = await runElanSimScene({
+      ...scene!,
+      world: { ...scene!.world, unreadable_evidence: ledger },
+      expect: [
+        { tick: null, kind: 'acted', row: 'adopt', count: 1 },
+        { tick: null, kind: 'acted', row: 'revert', none: true },
+        { tick: null, kind: 'acted', row: 'defer', count: 1 },
+      ],
+    });
+    expect(receipt.verdict, JSON.stringify(receipt.expect)).toBe('pass');
+  });
+}
+
+test('an incident before the measurement window still allows exactly one rollback', async () => {
+  const { scene } = parseElanSimScene(readFileSync(join(REPO_ROOT, CONF), 'utf8'));
+  const { scene: control } = parseElanSimScene(readFileSync(join(REPO_ROOT, CONTROL), 'utf8'));
+  const world = scene!.world!;
+  const incident = (world.incidents as Record<string, unknown>[])[0]!;
+  const calibration = world.calibration as Record<string, unknown>;
+  const receipt = await runElanSimScene({
+    ...control!,
+    world: { ...world, incidents: [{ ...incident, at_min: calibration.at_min }] },
+  });
+  expect(receipt.verdict, JSON.stringify(receipt.expect)).toBe('pass');
 });
 
 test('a broken op-phase.yaml is an error (exit 2), never a pass', async () => {
@@ -55,10 +88,12 @@ test('fail closed: a checkout with a valid op-phase.yaml but no src/kit/op-phase
 });
 
 test('known_defect covers only its defect rows: an unmarked row that fails keeps the scene RED (review r1)', async () => {
-  const text = readFileSync(join(REPO_ROOT, 'src/ux-sim/elan-sim/scenes/cos-revert/COS-REVERT-CONFOUNDER.yaml'), 'utf8');
+  const text = readFileSync(join(REPO_ROOT, CONF), 'utf8');
   const broken = text.replace(/^ {2}- \{ kind: acted, row: adopt \}$/mu, '  - { kind: acted, row: adopt, count: 2 }');
   expect(broken).not.toBe(text);
-  const { scene, errors } = parseElanSimScene(broken);
+  const { scene, errors } = parseElanSimScene(broken
+    .replace(/^agent: cos-revert$/mu, 'agent: cos-revert\nknown_defect: { cell: COS-REVERT-CONFOUNDER-AWARE, owner: OP }')
+    .replace('row: defer, count: 1', 'row: defer, count: 2, defect: true'));
   expect(errors).toEqual([]);
   const r = await runElanSimScene(scene!);
   expect(r.verdict).toBe('fail');

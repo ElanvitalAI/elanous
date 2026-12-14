@@ -111,7 +111,8 @@ export function handleDesktopElanCards(req: Request, deps: {
         ? stringify({ apiVersion: doc.apiVersion, identity: { id: identity.id }, manifest: { name: typeof record(doc.manifest).name === 'string' ? record(doc.manifest).name : identity.id }, supervises: graphIds })
         : undefined;
       const sources = canvas ? canvasSources(doc, deps.agentsDir) : undefined;
-      return { id, supervises: goal || null, lastTickAt: status.tickAt, lastAction: status.last, nextCheck: nextCheck(doc.wake), ...(canvas && sources ? { canvas, canvasGraphs: sources.graphs, canvasUnits: sources.units } : {}) };
+      const audience = doc.audience === 'product' ? 'product' as const : 'hq' as const;
+      return { id, supervises: goal || null, lastTickAt: status.tickAt, lastAction: status.last, nextCheck: nextCheck(doc.wake), audience, ...(canvas && sources ? { canvas, canvasGraphs: sources.graphs, canvasUnits: sources.units } : {}) };
     });
     return Response.json({ cards } satisfies DesktopElanCardsResponse, { headers });
   } catch {

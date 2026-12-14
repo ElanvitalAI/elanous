@@ -72,7 +72,7 @@ describe('desktop_browser_* tools', () => {
   test('fourteen tools, each with an MCP catalog row', () => {
     expect(DESKTOP_BROWSER_RUNTIMES.map((r) => r.id)).toEqual([
       'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot',
-      'desktop_browser_click', 'desktop_browser_type', 'desktop_browser_scroll', 'desktop_browser_evaluate', 'desktop_browser_pick',
+      'desktop_browser_click', 'desktop_browser_press_key', 'desktop_browser_hover', 'desktop_browser_select_option', 'desktop_browser_wait', 'desktop_browser_type', 'desktop_browser_scroll', 'desktop_browser_evaluate', 'desktop_browser_pick',
       'desktop_browser_handoff', 'desktop_browser_takeover', 'desktop_browser_fill_credential',
       'desktop_browser_import_session', 'desktop_browser_fill_otp', 'desktop_browser_oauth',
     ]);

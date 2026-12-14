@@ -1,0 +1,8 @@
+project:
+  state_directory: .elanous
+  components_directory: design/components
+  outputs_directory: outputs
+  ignore_filename: .gitignore
+  ignore_pattern: '*'
+screenshot:
+  scale: 1

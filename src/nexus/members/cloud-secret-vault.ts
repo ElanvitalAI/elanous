@@ -7,7 +7,39 @@ import { Database } from 'bun:sqlite';
 import type { SecretBackend } from '../config/secrets/types.js';
 import type { MemberStore, MemberPlanEntitlements } from './member-store.js';
 import type { MemberDeviceStore } from './member-devices.js';
-import { encryptMemberBackup, type BackupSenderKeyPair, type EncryptedMemberBackup } from './cloud-backup-e2e.js';
+import { decryptMemberBackup, encryptMemberBackup, type BackupSenderKeyPair, type EncryptedMemberBackup } from './cloud-backup-e2e.js';
+
+/** Client-side slot transport. Implementations must authenticate each request as the member. */
+export interface CloudSlotBackupTransport {
+  put(envelope: EncryptedMemberBackup): Promise<void>;
+  get(id: string): Promise<unknown>;
+}
+
+/** The transport receives only the signed ciphertext, never the slot value or private keys. */
+export async function backupCloudSlot(input: {
+  value: string;
+  recoveryPublicKey: Uint8Array;
+  sender: BackupSenderKeyPair;
+  transport: CloudSlotBackupTransport;
+  id?: string;
+  generation?: number;
+}): Promise<{ id: string; generation: number }> {
+  const envelope = await encryptMemberBackup(new TextEncoder().encode(input.value), input.recoveryPublicKey,
+    input.sender, { id: input.id, generation: input.generation });
+  await input.transport.put(envelope);
+  return { id: envelope.id, generation: envelope.generation };
+}
+
+/** Recovery keys, sender pin and rollback floor are retained on the client, not supplied by the server. */
+export async function restoreCloudSlot(input: {
+  recovery: { publicKey: Uint8Array; secretKey: Uint8Array };
+  expected: { id: string; minGeneration: number; trustedSenderPublicKey: Uint8Array };
+  transport: CloudSlotBackupTransport;
+}): Promise<string> {
+  const bytes = await decryptMemberBackup(await input.transport.get(input.expected.id), input.recovery, input.expected);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  finally { bytes.fill(0); }
+}
 
 /** Client-side only. The key resolver must supply public keys bound to the device ledger's SHA-256 fingerprints. */
 export async function encryptApprovedDeviceBackup(input: {

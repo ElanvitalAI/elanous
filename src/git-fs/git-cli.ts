@@ -175,11 +175,11 @@ type PushVerification = {
   readonly observedSha?: string;
 };
 
-type PushTarget = { remote: string; sourceRef: string; targetRef: string; refspecIndex: number; forceRefspec: boolean;
-  pushUrl: string; expectedSha: string; sourceReflog: string; sourceRefFile: string };
+type PushReadback = { targetRef: string; pushUrl: string; expectedSha: string };
+type PushTarget = PushReadback & { sourceRef: string; sourceReflog: string; sourceRefFile: string };
 
 /** Accept only a single explicit full branch refspec without command-side effects. */
-function explicitBranchPush(args: string[]): { remote: string; sourceRef: string; targetRef: string; refspecIndex: number; forceRefspec: boolean } | undefined {
+function explicitBranchPush(args: string[], includeShortForms = false): { remote: string; sourceRef: string; targetRef: string; refspecIndex: number; forceRefspec: boolean; shorthand: boolean } | undefined {
   let commandIndex = -1;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -208,12 +208,12 @@ function explicitBranchPush(args: string[]): { remote: string; sourceRef: string
   const refspec = rawRefspec.startsWith('+') ? rawRefspec.slice(1) : rawRefspec;
   const separator = refspec.indexOf(':');
   if (separator === 0 || separator !== refspec.lastIndexOf(':')) return undefined;
-  const sourceRef = separator < 0 ? refspec : refspec.slice(0, separator);
-  const rawTargetRef = separator < 0 ? refspec : refspec.slice(separator + 1);
-  const targetRef = rawTargetRef;
-  if (!sourceRef.startsWith('refs/heads/') || !targetRef.startsWith('refs/heads/') || targetRef === 'refs/heads/' || !sourceRef || !targetRef
+  const shorthand = includeShortForms && separator < 0 && !refspec.startsWith('refs/');
+  const sourceRef = shorthand ? `refs/heads/${refspec}` : separator < 0 ? refspec : refspec.slice(0, separator);
+  const targetRef = separator < 0 ? sourceRef : refspec.slice(separator + 1);
+  if ((!sourceRef.startsWith('refs/heads/') && !(includeShortForms && sourceRef === 'HEAD')) || !targetRef.startsWith('refs/heads/') || targetRef === 'refs/heads/' || !sourceRef || !targetRef
     || /[*?\[\]]/.test(sourceRef + targetRef) || sourceRef.startsWith('-')) return undefined;
-  return { remote, sourceRef, targetRef, refspecIndex: operandIndexes[1]!, forceRefspec: rawRefspec.startsWith('+') };
+  return { remote, sourceRef, targetRef, refspecIndex: operandIndexes[1]!, forceRefspec: rawRefspec.startsWith('+'), shorthand };
 }
 
 /** Snapshot the resolved pre-push hook path and whether it is executable. */
@@ -336,13 +336,46 @@ function preparePushVerification(args: string[]): PushTarget | undefined {
   if (!sourceReflog) return undefined;
   const sourceRefFile = readSourceRefFile(push.sourceRef, expectedSha, prefix);
   if (!sourceRefFile) return undefined;
-  const urls = spawnSync('git', [...prefix, 'remote', 'get-url', '--push', '--all', push.remote], {
+  const pushUrl = singlePushUrl(push.remote, prefix);
+  if (!pushUrl) return undefined;
+  return { ...push, pushUrl, expectedSha, sourceReflog, sourceRefFile };
+}
+
+function singlePushUrl(remote: string, prefix: string[]): string | undefined {
+  const urls = spawnSync('git', [...prefix, 'remote', 'get-url', '--push', '--all', remote], {
     encoding: 'utf8', env: process.env, timeout: 10_000,
   });
   const pushUrls = urls.status === 0 ? urls.stdout.trim().split(/\r?\n/).filter(Boolean) : [];
-  if (pushUrls.length !== 1) return undefined;
-  if (!pushUrlIsStable(pushUrls[0]!, prefix)) return undefined;
-  return { ...push, pushUrl: pushUrls[0]!, expectedSha, sourceReflog, sourceRefFile };
+  return pushUrls.length === 1 && pushUrlIsStable(pushUrls[0]!, prefix) ? pushUrls[0] : undefined;
+}
+
+/** Preserve Git's ref selection and pre-push hook arguments for shorthand and HEAD. */
+function prepareShortPushReadback(args: string[]): PushReadback | undefined {
+  const push = explicitBranchPush(args, true);
+  if (!push || (!push.shorthand && push.sourceRef !== 'HEAD')) return undefined;
+  const prefix = globalOptionPrefix(args);
+  const pushUrl = singlePushUrl(push.remote, prefix);
+  if (!pushUrl) return undefined;
+  if (push.shorthand) {
+    const resolved = resolvePushTargets(args, push.remote, [args[push.refspecIndex]!], parsePushArgs(args).guardOptions);
+    const target = resolved?.targets[0];
+    if (resolved?.targets.length !== 1 || target?.source !== push.sourceRef
+      || target.branch !== push.targetRef.slice('refs/heads/'.length) || target.remoteUrl !== pushUrl) return undefined;
+  }
+  const expectedSha = runGitQuery(args, ['rev-parse', '--verify', `${push.sourceRef}^{commit}`], process.env)?.trim();
+  if (!expectedSha || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(expectedSha)) return undefined;
+  return { targetRef: push.targetRef, pushUrl, expectedSha };
+}
+
+function pushBranchCaseMismatch(args: string[]): string | undefined {
+  const push = explicitBranchPush(args, true);
+  if (!push?.shorthand && !push?.sourceRef.startsWith('refs/heads/')) return undefined;
+  const branches = runGitQuery(args, ['for-each-ref', '--format=%(refname)', 'refs/heads'], process.env)?.trim().split('\n') ?? [];
+  if (branches.includes(push.sourceRef)) return undefined;
+  const matches = branches.filter((ref) => ref.toLowerCase() === push.sourceRef.toLowerCase());
+  if (!matches.length) return undefined;
+  const source = push.shorthand ? args[push.refspecIndex] : push.sourceRef;
+  return `branch name case mismatch: ${source} matches ${matches.map((ref) => push.shorthand ? ref.slice('refs/heads/'.length) : ref).join(', ')}`;
 }
 
 function sourceRefUnchanged(push: PushTarget, prefix: string[]): boolean {
@@ -365,6 +398,16 @@ function verifyPushAfterFailure(push: PushTarget | undefined, args: string[]): P
   if (!sourceRefUnchanged(push, prefix)) {
     return { primaryOutcome: 'UNCONFIRMED', verification: 'not-attempted', reason: 'source-ref-changed', ref: push.targetRef, expectedSha: push.expectedSha };
   }
+  const readback = readPushedRef(push, prefix);
+  if (readback.reason === 'remote-query-failed') return readback;
+  const { observedSha } = readback;
+  if (!sourceRefUnchanged(push, prefix)) {
+    return { primaryOutcome: 'UNCONFIRMED', verification: 'ls-remote', reason: 'source-ref-changed', ref: push.targetRef, expectedSha: push.expectedSha, ...(observedSha ? { observedSha } : {}) };
+  }
+  return readback;
+}
+
+function readPushedRef(push: PushReadback, prefix: string[]): PushVerification {
   const remote = spawnSync('git', [...prefix, 'ls-remote', '--quiet', push.pushUrl, push.targetRef], {
     encoding: 'utf8', env: process.env, timeout: 10_000,
   });
@@ -379,9 +422,6 @@ function verifyPushAfterFailure(push: PushTarget | undefined, args: string[]): P
   }
   const targetRows = rows.filter((row): row is { sha: string; ref: string } => row !== undefined && row.ref === push.targetRef);
   const observedSha = targetRows.length === 1 ? targetRows[0]!.sha : undefined;
-  if (!sourceRefUnchanged(push, prefix)) {
-    return { primaryOutcome: 'UNCONFIRMED', verification: 'ls-remote', reason: 'source-ref-changed', ref: push.targetRef, expectedSha: push.expectedSha, ...(observedSha ? { observedSha } : {}) };
-  }
   return observedSha === push.expectedSha
     ? { primaryOutcome: 'CONFIRMED_APPLIED', verification: 'ls-remote', ref: push.targetRef, expectedSha: push.expectedSha, observedSha }
     : { primaryOutcome: 'UNCONFIRMED', verification: 'ls-remote', reason: 'ref-mismatch', ref: push.targetRef, expectedSha: push.expectedSha, ...(observedSha ? { observedSha } : {}) };
@@ -422,7 +462,7 @@ const PUSH_OPTIONS_WITH_OPERANDS = new Set(['-o', '--push-option', '--receive-pa
 const PUSH_OPTIONS_WITHOUT_OPERANDS = new Set(['-u', '--set-upstream', '-f', '--force', '--dry-run', '--no-dry-run', '--porcelain', '--delete', '--prune', '--mirror', '--all', '--tags', '--follow-tags', '--atomic', '--no-verify', '--thin', '--no-thin', '--quiet', '-q', '--verbose', '-v', '--progress', '--no-progress', '--signed', '--no-signed', '--ipv4', '--ipv6', '--force-with-lease']);
 const PUSH_OPTIONS_WITH_INLINE_OPERANDS = ['--push-option=', '--receive-pack=', '--repo=', '--exec=', '--force-with-lease='];
 
-type ParsedPushArgs = { args: string[]; forceOwner: boolean; guardOptions: string[]; unsupportedOption?: string };
+type ParsedPushArgs = { args: string[]; forceOwner: boolean; guardOptions: string[]; dryRun?: boolean; unsupportedOption?: string };
 
 /** Remove our override flag only when it is unambiguously an option, never when Git consumes it as a value. */
 function parsePushArgs(args: string[]): ParsedPushArgs {
@@ -430,6 +470,7 @@ function parsePushArgs(args: string[]): ParsedPushArgs {
   if (args[pushIndex] !== 'push') return { args, forceOwner: false, guardOptions: [], unsupportedOption: 'push command not found' };
   const removed = new Set<number>();
   let forceOwner = false;
+  let dryRun = false;
   let unsupportedOption: string | undefined;
   const guardOptions: string[] = [];
   for (let index = pushIndex + 1; index < args.length; index++) {
@@ -446,10 +487,16 @@ function parsePushArgs(args: string[]): ParsedPushArgs {
       forceOwner = true;
       continue;
     }
-    if (PUSH_OPTIONS_WITHOUT_OPERANDS.has(arg)) { if (arg !== '--no-dry-run') guardOptions.push(arg); continue; }
+    if (arg === '--dry-run' || arg === '-n' || arg === '--no-dry-run') {
+      dryRun = arg !== '--no-dry-run';
+      continue;
+    }
+    // The ownership probe needs porcelain rows even when the actual push is quiet.
+    if (arg === '-q' || arg === '--quiet') continue;
+    if (PUSH_OPTIONS_WITHOUT_OPERANDS.has(arg)) { guardOptions.push(arg); continue; }
     if (arg.startsWith('-')) { unsupportedOption ??= arg; guardOptions.push(arg); continue; }
   }
-  return { args: args.filter((_, index) => !removed.has(index)), forceOwner, guardOptions, ...(unsupportedOption ? { unsupportedOption } : {}) };
+  return { args: args.filter((_, index) => !removed.has(index)), forceOwner, guardOptions, dryRun, ...(unsupportedOption ? { unsupportedOption } : {}) };
 }
 
 function pushArgs(args: string[]): string[] {
@@ -792,9 +839,10 @@ export function runGitCli(args: string[]): void {
   const ownership = pushSafety.blocked ? rawOwnership : finalizePendingUncertain(rawOwnership);
   const pushSafetyBlocked = pushSafety.blocked;
   const pushSafetyNotice = pushSafety.notice;
+  const dryRun = subcommand === 'push' && parsePushArgs(ownership.args).dryRun;
   let pushAttributionBlocked = false;
   let pushAttributionNotice: string | undefined;
-  if (subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !args.some((a) => a === '--delete' || a === '-d' || a === '--dry-run' || a === '-n' || a === '--help' || a === '-h')) {
+  if (subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !dryRun && !args.some((a) => a === '--delete' || a === '-d' || a === '--help' || a === '-h')) {
     const headBody = runGitQuery(ownership.args, ['log', '-1', '--format=%B'], process.env);
     if (headBody !== undefined && headBody.trim().length > 0) {
       const decision = evaluatePushAttribution(headBody, Date.now());
@@ -813,7 +861,7 @@ export function runGitCli(args: string[]): void {
     && !ownership.blocked
     && !pushSafetyBlocked
     && !pushAttributionBlocked
-    && !args.some((a) => a === '--delete' || a === '-d' || a === '--dry-run' || a === '-n' || a === '--help' || a === '-h')
+    && !dryRun && !args.some((a) => a === '--delete' || a === '-d' || a === '--help' || a === '-h')
     && !isDeleteOnlyPushRefspec(ownership.args)
   ) {
     const repoRoot = runGitQuery(ownership.args, ['rev-parse', '--show-toplevel'], process.env)?.trim()
@@ -830,8 +878,10 @@ export function runGitCli(args: string[]): void {
       });
     }
   }
-  const pushTarget = subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !pushAttributionBlocked && !pushRatchetBlocked ? preparePushVerification(ownership.args) : undefined;
-  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !pushAttributionBlocked && !pushRatchetBlocked
+  const pushAllowed = subcommand === 'push' && !ownership.blocked && !pushSafetyBlocked && !pushAttributionBlocked && !pushRatchetBlocked;
+  const pushTarget = pushAllowed && !dryRun ? preparePushVerification(ownership.args) : undefined;
+  const shortReadback = pushAllowed && !dryRun ? prepareShortPushReadback(ownership.args) : undefined;
+  const sourcePin: { args: string[]; error?: string; hookState?: PrePushHookState } = pushAllowed && !dryRun
     ? pinPushSource(ownership.args, pushTarget) : { args: ownership.args };
   pinnedHookState = sourcePin.hookState;
   pushHookCheckArgs = sourcePin.hookState ? ownership.args : undefined;
@@ -846,11 +896,7 @@ export function runGitCli(args: string[]): void {
           ? { status: 1, stdout: '', stderr: pushRatchetNotice ?? 'push refused by ratchet-preflight' }
           : sourcePinError ? { status: 1, stdout: '', stderr: sourcePinError }
             : runGitWithRetry(sourcePin.args, runner);
-  if (sourcePinError) rawStderr = Buffer.from(`${sourcePinError}\n`);
-  else if (ownership.blocked && ownership.notice) rawStderr = Buffer.from(`${ownership.notice}\n`);
-  else if (pushSafetyBlocked && pushSafetyNotice) rawStderr = Buffer.from(`${pushSafetyNotice}\n`);
-  else if (pushAttributionBlocked && pushAttributionNotice) rawStderr = Buffer.from(`${pushAttributionNotice}\n`);
-  else if (pushRatchetBlocked && pushRatchetNotice) rawStderr = Buffer.from(`${pushRatchetNotice}\n`);
+  if ((subcommand === 'push' && !pushAllowed) || sourcePinError) rawStderr = Buffer.from(`${result.stderr}\n`);
   else {
     if (ownership.notice) stderrChunks.push(Buffer.from(`${ownership.notice}\n`));
     if (pushSafetyNotice) stderrChunks.push(Buffer.from(`${pushSafetyNotice}\n`));
@@ -873,10 +919,16 @@ export function runGitCli(args: string[]): void {
   if (endsWithoutLf(rawStderr)) stderrChunks.push(Buffer.from('\n'));
 
   const initialExitCode = result.status ?? 1;
-  const pushVerification = subcommand === 'push' && initialExitCode !== 0 && !ownership.blocked && !pushSafetyBlocked && !pushAttributionBlocked && !pushRatchetBlocked && !sourcePinError
+  const caseMismatch = pushAllowed && initialExitCode !== 0 ? pushBranchCaseMismatch(ownership.args) : undefined;
+  if (caseMismatch) stderrChunks.push(Buffer.from(`[git] ${caseMismatch}\n`));
+  const pushVerification = pushAllowed && !dryRun && initialExitCode !== 0 && !sourcePinError && !caseMismatch
     ? verifyPushAfterFailure(pushTarget, args)
     : undefined;
-  const exitCode = pushVerification?.primaryOutcome === 'CONFIRMED_APPLIED' ? 0 : initialExitCode;
+  const readback = initialExitCode === 0 && shortReadback
+    ? readPushedRef(shortReadback, globalOptionPrefix(ownership.args))
+    : undefined;
+  const exitCode = pushVerification?.primaryOutcome === 'CONFIRMED_APPLIED' ? 0
+    : readback?.primaryOutcome === 'UNCONFIRMED' ? 1 : initialExitCode;
   const leftKind = exitCode !== 0 && probesForRun
     ? newlyLeftState(probesBefore, probeSnapshot(args, probesForRun, process.env))
     : undefined;
@@ -884,9 +936,16 @@ export function runGitCli(args: string[]): void {
   const leftReason = leftKind
     ? `${leftKind}-${hasUnmergedPaths(args, process.env) ? 'conflict' : 'in-progress'}`
     : undefined;
+  if (exitCode !== 0 && !result.stderr.trim() && !caseMismatch && !leftReason && !readback?.reason) {
+    const reason = result.errorCode ? `Could not run Git (${result.errorCode})`
+      : result.signal ? `Git terminated by ${result.signal}`
+        : 'Git exited without a diagnostic';
+    stderrChunks.push(Buffer.from(`[git] ${reason}\n`));
+  }
   stderrChunks.push(Buffer.from(pushVerification
     ? `${pushPartialOutcomeLine(pushVerification, exitCode)}\n`
-    : `[git] ${subcommand} ${exitCode === 0 ? 'ok' : 'FAILED'} rc=${exitCode}`
+    : `[git] ${subcommand}${dryRun ? ' dry-run' : ''} ${exitCode === 0 ? 'ok' : 'FAILED'} rc=${exitCode}`
+      + (readback ? ` verification=ls-remote ref=${readback.ref}${readback.reason ? ` reason=${readback.reason}` : ''}` : '')
       + (leftReason ? ` worktree-changed=yes reason=${leftReason}` : '')
       + '\n'));
   writeCliStderr({ source: 'git', exitCode, raw: Buffer.concat(stderrChunks) });

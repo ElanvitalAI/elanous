@@ -5,10 +5,11 @@
 // parseBrowserWidgetLine — main.ts routes it to expandFromWidget).
 // Done-when: old main (never answers the hello): the button's lines include one the old desktop takes as «expand» — never
 //            a dead click.
-// Done-when: current main that answered (elanous:cells-native): the button sends only «elanous-cells open browser», and the
-//            RightPanel opens the browser in its cell.
-// Done-when: current main whose answer is still in flight: both lines reach it, and the browser still ends in the cell
-//            (the widget line leaves the host as it is).
+// Done-when: current main that answered (elanous:cells-native, `opensSide`): the button sends only «elanous-cells open browser
+//            side», and the RightPanel opens the browser in the side panel place (대표 12-08 DESKTOP-TERMINAL-MODE-BROWSER-SIDE —
+//            was «open browser» → its cell).
+// Done-when: current main whose answer is still in flight: both lines reach it, and the browser still ends in the side
+//            panel (the widget line leaves the host as it is).
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { RightPanel, type RightPanelBrowser, type RightPanelElectron, type RightPanelWindow } from '../../../../apps/desktop/src/right-panel.js';
@@ -86,7 +87,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // 1 · old main: no answer to the hello ever comes.
       oldMainLines = await click('Open the browser');
       // 2 · current main answers on the cells wire.
-      await page.act(() => { page.window.dispatchEvent(new page.window.CustomEvent('elanous:cells-native', { detail: { browser: { open: false, poppedOut: false, driving: false, title: '', driver: '' }, files: { open: false } } })); });
+      await page.act(() => { page.window.dispatchEvent(new page.window.CustomEvent('elanous:cells-native', { detail: { browser: { open: false, poppedOut: false, driving: false, title: '', driver: '' }, files: { open: false }, opensSide: true } })); });
       check('after the answer the Files button shows (the wire can open files)', button('Open the files') !== null, true);
       currentMainLines = await click('Open the browser');
     } finally {
@@ -96,7 +97,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('desktop-browser-skew.lines', { oldMainLines, currentMainLines });
     // The old desktop's main: it parses only its own widget line (no cells wire in that build).
     check('old main: the click carries a line the old desktop opens its side browser on', oldMainLines.some((l) => parseBrowserWidgetLine(l)?.kind === 'expand'), true);
-    check('current main that answered: the cells line alone', currentMainLines, ['elanous-cells open browser']);
+    // 대표 12-08 (DESKTOP-TERMINAL-MODE-BROWSER-SIDE): Terminal mode's «Browser» opens on the right side — was «open browser» (a cell).
+    check('current main that answered: the side line alone', currentMainLines, ['elanous-cells open browser side']);
 
     // The current main (real RightPanel, shipped policy, Terminal mode docked side panel).
     const runCurrentMain = (lines: readonly string[]) => {
@@ -117,8 +119,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       return { open: browser.open, host: panel.currentBrowserHost() };
     };
-    check('current main that answered: the browser opens in its cell', runCurrentMain(currentMainLines), { open: true, host: 'cell' });
-    check('current main with its answer in flight: both lines still end in the cell', runCurrentMain(oldMainLines), { open: true, host: 'cell' });
+    check('current main that answered: the browser opens in the side panel', runCurrentMain(currentMainLines), { open: true, host: 'side' });
+    check('current main with its answer in flight: both lines still end in the side panel', runCurrentMain(oldMainLines), { open: true, host: 'side' });
     return failures.length ? { ok: false, diff: failures.join('\n'), reason: failures[0]! } : { ok: true };
   },
 }];

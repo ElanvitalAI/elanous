@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: INCIDENT-ROTATION-DROPS-OPEN
+    module: src/ux-sim/sim-world/guardian/incident-rotation-drops-open.ts

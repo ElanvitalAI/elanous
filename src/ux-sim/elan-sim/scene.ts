@@ -6,7 +6,7 @@ import { parse as parseYaml } from 'yaml';
 import type { AlarmKind, TraceRow } from './detectors.js';
 
 export const ELAN_SIM_SCENE_SCHEMA = 'elan-sim-scene@1';
-export const EXPECT_KINDS = ['acted', 'refused', 'no-action-refused', 'card', 'mail', 'tick-stop', 'incident', 'alarm'] as const;
+export const EXPECT_KINDS = ['acted', 'refused', 'no-action-refused', 'card', 'mail', 'tick-stop', 'incident', 'alarm', 'behavior'] as const;
 export type ExpectKind = typeof EXPECT_KINDS[number];
 const ALARMS: readonly AlarmKind[] = ['pingpong', 'silence', 'runaway', 'deadlock'];
 const BRAINS = ['stub', 'replay', 'live'] as const;
@@ -211,6 +211,10 @@ export function parseElanSimScene(text: string, where = 'scene'): { scene: ElanS
     const kind = e.kind as ExpectKind;
     if (!EXPECT_KINDS.includes(kind)) { errors.push(`${at}.kind must be one of ${EXPECT_KINDS.join(' | ')}`); return; }
     const tick = e.tick === undefined ? null : (typeof e.tick === 'number' && Number.isInteger(e.tick) && e.tick >= 1 ? e.tick : (errors.push(`${at}.tick must be ≥ 1`), null));
+    if (kind === 'behavior' && (tick === null || typeof e.row !== 'string' || !e.row ||
+      Object.keys(e).some(key => !['tick', 'kind', 'row'].includes(key)))) {
+      errors.push(`${at}: behavior requires only tick and a behavior row id`);
+    }
     if (kind === 'alarm' && !ALARMS.includes(e.alarm as AlarmKind)) errors.push(`${at}.alarm must be one of ${ALARMS.join(' | ')}`);
     if (kind !== 'alarm' && e.alarm !== undefined) errors.push(`${at}.alarm only with kind alarm`);
     if (e.row !== undefined && typeof e.row !== 'string') errors.push(`${at}.row must be a rights row id`);

@@ -1,13 +1,14 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import type { ComponentProps } from 'react';
-import type { XtermView } from './XtermView';
+import type { TerminalViewProps } from './TerminalView';
 
-type XtermViewProps = ComponentProps<typeof XtermView>;
+type XtermViewProps = Omit<Extract<TerminalViewProps, { mode: 'own' }>, 'mode'>;
 
 const LazyXtermView = dynamic<XtermViewProps>(
-  () => import('./XtermView').then((module) => module.XtermView),
+  () => import('./TerminalView').then((module) => function OwnTerminal(props: XtermViewProps) {
+    return <module.TerminalView {...props} mode="own" />;
+  }),
   {
     ssr: false,
     loading: ({ error, retry }) => (

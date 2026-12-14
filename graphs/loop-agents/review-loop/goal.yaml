@@ -52,6 +52,7 @@ policies:
   no_result_min: 15
   retry_max: 1
   retry_expire_min: 60
+  same_head_run_max: 3
   review_waiting_max: 0
   train_request_max_age_min: 720
   identity_memo_ttl_min: 180

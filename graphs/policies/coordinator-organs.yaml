@@ -32,6 +32,16 @@ mail_route:
   # a door that failed (cell door refused · COS post error) keeps the mail unread: this many reads in all, then the mail is acked
   # and the row stays open with «행동 없음: 이유» for its owner. Source: 3 ticks = 30 min = half the mail_due_min window.
   door_retry_max: 3
+  # Keep the full fleet-goal claim in the prescription for diagnostic and graph-trigger exception requests.
+  # The owner needs the upstream mail reference and every outstanding check when reading the ledger.
+  full_claim_senders: [RUN-DOCTOR, GRAPH-TRIGGER]
+  # Send the fleet author the evidence needed to investigate an absent-trigger recovery breach.
+  goal_guidance:
+    - sender: RUN-DOCTOR
+      body_pattern: 'TRIGGER-ABSENT mail#[0-9]+:.*re_success_ratio'
+      text: >-
+        같은 re_success_ratio 집계 대상에서 PR의 최초 RED를 유형별로 분류하고, 유형별 대상·후속 GREEN·미회복 건수와 전체 미회복 중 비중을 기록한다.
+        반복 실패의 공통 단계와 원인을 원본 RED/GREEN 증거로 확인하고, 증거가 없으면 구조 원인을 미확인으로 남긴다.
   # kind → door (first match · '*' = every other kind · an absent kind = request). Each door is run by the organ in the intake tick:
   #   fleet-goal = the cell door (`eln release checklist add` · a yellow code cell on the working board) → the fleet conductor
   #                (graphs/policies/fleet-conductor.yaml · DSP) writes the goal through the authoring door · the row's actor = DSP
@@ -43,6 +53,8 @@ mail_route:
   goal_cell:
     id: '{ORGAN}-MAIL-{mail}'
     argv: [eln, release, checklist, add]
+    title_max_chars: 200  # board display only · the contract keeps the full request, including continuation lines
+    claim_prefix: '[{sender} mail#{mail}]'
     priority: P1
     kind: code
     # principles-lint refuses a code cell without a goal contract (core-edge-proof) or a done proof (done-proof-required): the

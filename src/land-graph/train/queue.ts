@@ -16,6 +16,7 @@ import type { TrainRunResult } from './body.js';
 import type { TrainReviewDispatch } from './review-dispatch.js';
 import type { UpgradePending } from '../../kit/serve-upgrade-watch/index.js';
 import type { TrainReservations } from './upgrade-handoff.js';
+import type { DepartureLease } from './serve-fence.js';
 import type { LoopBreaker } from '../no-spin/loop-breaker.js';
 
 /** LAND-NO-SPIN (b): a why with shas / counts / times stripped — the same failure reads the same across retries. */
@@ -252,6 +253,7 @@ export function fileQueueStore(file: string, lock = `${file}.lk`) {
 
 export interface ServeDeps {
   queue: QueueStore;
+  departureLease?(): DepartureLease;
   resolve(prs: readonly number[]): Promise<{ cars: Car[]; skipped: { pr: number; why: string; /** GitHub / git unreadable now — stays queued */ transient?: boolean;
     /** TRAIN-INTAKE-REVIEW-PARK: a review hold of this head (review FAIL · hold mark) — stays queued, parked until the admission lifts */
     hold?: { head: string } }[] }>;
@@ -327,6 +329,13 @@ export function strikeLoop(deps: Pick<ServeDeps, 'breaker' | 'card' | 'loopOwner
   return s.until;
 }
 
+function departureAllowed(deps: ServeDeps): boolean {
+  const decision = deps.departureLease?.();
+  if (!decision || decision.run) return true;
+  deps.ledger({ event: 'train.serve-fenced', ...decision });
+  return false;
+}
+
 /**
  * One pick: read the queue head window, resolve the cars not in flight, compose a train whose files are disjoint from every train
  * in flight, take exactly those lines from the queue. Skipped PRs (closed · draft · no same-head GREEN receipt · conflict markers)
@@ -363,6 +372,8 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
       deps.ledger({ event: 'train.review-ask-ahead', pr: car.pr, head: car.head, state });
     }
   }
+  // Resolve and review may take long enough for HQ to move. Recheck before taking any queue line.
+  if (!departureAllowed(deps)) return [];
   const byPr = new Map(resolved.cars.map((car) => [car.pr, car]));
   const cars = window.flatMap(({ pr }) => {
     const car = byPr.get(pr);
@@ -772,6 +783,12 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       beat('drain-wait');
       if (inFlight.size) await Promise.race([...inFlight, deps.wait(policy.intake.idleSec * 1000)]);
       else await deps.wait(policy.intake.idleSec * 1000);
+      continue;
+    }
+    beat('departure-lease');
+    if (!departureAllowed(deps)) {
+      if (!inFlight.size && deps.stop?.()) return sum;
+      await Promise.race([...inFlight, deps.wait(policy.intake.idleSec * 1000)]);
       continue;
     }
     deps.handoff?.intake();

@@ -145,7 +145,7 @@ test('guardian host-baseline (the shipped plugin YAML): synthetic drift on three
   expect(revertConvergeEntry(led.find(e => e.item === 'no-codex-account-pin-launchctl')!, exec('hostc'))).toBe(true);
   expect(w.read('hostc', '.zshenv')).toBe('export COLORTERM=truecolor\nexport ELANOUS_CODEX_ACCOUNT=acct3\nexport ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1\n');
   expect(w.read('hostc', '.launchctl-env')).toContain('ELANOUS_CODEX_ACCOUNT=acct3');
-});
+}, 30_000); // Two sweeps and the revert spawn local Python and shell subprocesses.
 
 // ── generality: another (fake) plugin uses the same kind with its own rights profile ────────────────────────────────────
 

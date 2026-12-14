@@ -214,6 +214,24 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test('an operational state-dir override preserves its configured worktree pool', () => {
+  const pool = join(root, 'configured-pool');
+  writeConfig({ tools: { selfImplement: { worktreeRoot: pool } } });
+  const module = new URL('./user-config.js', import.meta.url).href;
+  const child = Bun.spawnSync({
+    cmd: [process.execPath, '-e', `
+      import { configuredWorktreeRoot } from ${JSON.stringify(module)};
+      console.log(configuredWorktreeRoot());
+    `],
+    env: { HOME: root, ELANOUS_STATE_DIR: root },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  expect(child.stderr.toString()).toBe('');
+  expect(child.exitCode).toBe(0);
+  expect(child.stdout.toString().trim()).toBe(pool);
+});
+
 test('projects rubric axes validate and survive save/reload without dropping unrelated project fields', () => {
   writeConfig({ projects: { p1: { title: '고객 프로젝트', rubric: { axes: [{ key: '고객', weight: 1 }], note: 'keep' } } } });
   const cfg = buildUserConfig(configPath);

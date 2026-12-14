@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-LIGHT-TSC-PWA-DEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-09",
+      "reason": "Required exported field is measured green with PWA dependencies; compiler output persists for green and red receipts."
+    }
+  }
+}

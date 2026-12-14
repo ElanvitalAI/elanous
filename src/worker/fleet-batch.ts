@@ -174,6 +174,22 @@ export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: 
   return { slots, ramSlots, cpuSlots, llmSlots: llm, limitedBy, perCapsuleMb, usableRamMb };
 }
 
+// FLEET-BATCH-POOL-GATE (0.4.13 P1): a batch whose capsules think with an agy:* brain burns the fleet-pool payer «agy» — its
+// capsule count goes through that payer's gate (fleet-pool accounts.concurrency × the live pace factor), the same gate the pool uses.
+
+/** The fleet-pool payer an ACP brain ref burns (agy:<model> → agy) — null = not gated by a pool payer. */
+export function batchBrainPayer(brain: string | null | undefined): string | null {
+  return typeof brain === 'string' && brain.startsWith('agy:') ? 'agy' : null;
+}
+
+/** One payer's account gate as the batch sees it: concurrency (null = no fact) × pace factor (0 = at cap). */
+export interface BatchAccountGate { readonly payer: string; readonly concurrency: number | null; readonly factor: number }
+
+/** Pure: how many capsules the payer admits at once — floor(concurrency × factor) · factor ≤ 0 → 0 · no concurrency fact → no cap. */
+export function accountGateSlots(gate: BatchAccountGate): number {
+  return gate.factor <= 0 ? 0 : gate.concurrency === null ? Infinity : Math.max(0, Math.floor(gate.concurrency * gate.factor));
+}
+
 // ---------- hot-file lanes ----------
 
 export interface BatchGoal {
@@ -431,6 +447,8 @@ export interface RunFleetBatchInput {
   readonly claimSeat?: string;
   /** FLEET-BATCH-GOAL-DELIVERABLE — the kinds a goal may name (loadBatchBodyKinds). Absent: a goal naming one is refused. */
   readonly bodyKinds?: BatchBodyKinds | null;
+  /** FLEET-BATCH-POOL-GATE — the pool payer gate of the batch's brain (agy:* → agy). Absent: no payer gate (as before). */
+  readonly accountGate?: BatchAccountGate | null;
 }
 
 /**
@@ -517,14 +535,16 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     return { plan, envelopes: env, maxConcurrent: 0, worktreesLeft: 0, summary: batchSummaryLine(plan, env, 0, 0) };
   }
   const fleet = plan.placement.mode === 'placed' && remote && !leasedDispatch ? remote(plan.placement.host) : input.fleet;
-  const slots = leasedDispatch ? Math.min(1, input.llmSlots ?? 1) : plan.placement.mode === 'placed'
+  const gateSlots = input.accountGate ? accountGateSlots(input.accountGate) : Infinity;
+  const gateLine = (live: number): string => `account ${input.accountGate!.payer} paced (${live}/${gateSlots} live · factor ${input.accountGate!.factor})`;
+  const slots = Math.min(gateSlots, leasedDispatch ? Math.min(1, input.llmSlots ?? 1) : plan.placement.mode === 'placed'
     ? Math.min(input.byHost?.[plan.placement.host]?.idle ?? 0, input.llmSlots ?? Infinity)
-    : plan.slots.slots;
-  if (plan.placement.mode === 'placed' && slots < 1) return notRun('refused', `no remote slot on ${plan.placement.host}`);
+    : plan.slots.slots);
+  if (plan.placement.mode === 'placed' && slots < 1) return notRun('refused', gateSlots < 1 ? gateLine(0) : `no remote slot on ${plan.placement.host}`);
   const slotLine = (s: BatchSlots): string => `limited by ${s.limitedBy} (ram ${s.ramSlots} · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'})`;
   // FLEET-BATCH-SLOT-WAIT-REMEASURE: a local batch (no placement, no leased dispatch) with a wait policy waits for room instead
   const slotWait = plan.placement.mode === 'local' && !leasedDispatch ? input.policy.slotWait : undefined;
-  if (slots < 1 && !slotWait) return notRun('refused', `no slot on ${plan.placement.host}: ${slotLine(plan.slots)}`, 'no-slot');
+  if (slots < 1 && !slotWait) return notRun('refused', gateSlots < 1 ? gateLine(0) : `no slot on ${plan.placement.host}: ${slotLine(plan.slots)}`, 'no-slot');
 
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = input.now ?? Date.now;
@@ -715,7 +735,7 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
       // a measure that ran across the deadline starts nothing (a slow host read must not launch past the limit)
       if (now() >= deadline) break;
       const room = Math.max(0, fresh.slots - startedLastTick);
-      const cap = Math.min(plan.slots.llmSlots ?? Infinity, inFlight + room);
+      const cap = Math.min(plan.slots.llmSlots ?? Infinity, gateSlots, inFlight + room);
       let started = 0;
       while (inFlight < cap && queue.length > 0) { start(); started += 1; }
       startedLastTick = started;
@@ -745,6 +765,12 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     runners.push(runner().finally(() => { inFlight -= 1; wake?.(); }));
   };
   for (let i = 0; i < Math.min(Math.max(0, slots), plan.lanes.length); i += 1) start();
+  // FLEET-BATCH-POOL-GATE: the goals the payer gate holds back are shown as waiting (they start as capsules end)
+  if (input.accountGate && queue.length > 0) {
+    const held = queue.flatMap((l) => l.goals);
+    for (const id of held) input.onProgress?.(`[waiting] ${id} · ${gateLine(inFlight)}`);
+    debug.log('fleet-batch', 'account-wait', { payer: input.accountGate.payer, allowed: gateSlots, factor: input.accountGate.factor, running: inFlight, waiting: held });
+  }
   // only a batch that measured no room at all waits — one that got room keeps the old fixed slot count (its runners drain the queue)
   if (slotWait && slots < 1 && queue.length > 0) await waitForSlots(slotWait);
   await Promise.all(runners);

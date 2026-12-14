@@ -1,0 +1,40 @@
+# DR-ESSENTIAL-BACKUP (0.4.14 · P0 · owner GUARDIAN) — 4시간 소량 증분 — 직전 고리 대비 바뀐 파일과 지운 파일만(체인당 5).
+# Cron = graphs/policies/hq-backup-chain.yaml schedule (one source · scripts/hq-backup-chain.test.ts pins them equal). No shadow mode.
+graph_id: hq-backup-chain-incr
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: "HQ backup chain — incr"
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    4시간 소량 증분 — 직전 고리 대비 바뀐 파일과 지운 파일만(체인당 5). scripts/hq-backup-chain.ts incr · rows in seat-state/RES/evidence/hq-backup/CHAIN.tsv · a failed link or an RPO
+    violation writes one fed-health row (owner GUARDIAN).
+  owner: GUARDIAN
+  scope: hq
+  trigger:
+    cron: '20 0,8,12,16,20 * * *'
+    time_zone: Asia/Seoul
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loops/host-schedule/hq-backup-chain-incr.stamp'
+  failure:
+    goal_deadline_min: 45
+    max_attempts: 1
+entry_node: run
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: run
+    kind: agent
+    recipe: cmd:host-schedule-run
+    max_visits: 1
+    input:
+      command: "[ -r {seatState}/OP/tools/gcp-auto-env.sh ] && . {seatState}/OP/tools/gcp-auto-env.sh; bun {runtimeRoot}/scripts/hq-backup-chain.ts incr"
+      timeout_sec: 2700
+      stamp: '{stateRoot}/loops/host-schedule/hq-backup-chain-incr.stamp'
+      log: '{stateRoot}/loops/host-schedule/hq-backup-chain-incr.log'
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -8,7 +8,7 @@ import { requestEls } from '../els/client.js';
 import { elsSocketPath } from '../els/protocol.js';
 import { shellQuote } from '../els/runtime-adapters/common.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { createHandFleetDriver } from '../worker/fleet-hand.js';
+import { createHandFleetDriver, handExitScreenReason } from '../worker/fleet-hand.js';
 import { loadWorkerFleetPolicy } from '../worker/fleet.js';
 import { lastJsonObject } from './runner-primitives.js';
 import { checkVerbPayload, resolveVerb, shippedVerbCatalog } from './verb-catalog.js';
@@ -19,6 +19,7 @@ import type { InProcessHandler, InProcessHandlerResult } from './in-process-regi
 export interface VerbOnHandTabPorts {
   open(input: { workspace: string; cwd: string; runtime: string; title: string; command: readonly string[]; owner: string }): Promise<{ pane: string; delivered: boolean }>;
   status(pane: string): Promise<PaneStatus>;
+  readScreen?(pane: string): Promise<string | undefined>;
   readRun(graphId: string, runId: string): Promise<GraphRunState | undefined>;
   now(): number;
   wait(signal?: AbortSignal): Promise<void>;
@@ -42,7 +43,7 @@ function loadHandVerbPolicy() {
     pollMs: positiveInteger('poll_interval_ms') };
 }
 
-export function createVerbOnHandTabHandler(ports: VerbOnHandTabPorts, root?: string, policy = loadHandVerbPolicy()): InProcessHandler {
+export function createVerbOnHandTabHandler(ports: VerbOnHandTabPorts, root?: string, policy = loadHandVerbPolicy(), handPolicy = loadWorkerFleetPolicy().drivers.hand!): InProcessHandler {
   return async ({ input, runId, graphId, nodeId, signal, reportProgress, verifiedOwnerId }) => {
     const fail = (error: string): InProcessHandlerResult => ({ ok: false, outcome: 'failed', error });
     if (!object(input)) return fail('A verb hand needs an input object');
@@ -76,12 +77,18 @@ export function createVerbOnHandTabHandler(ports: VerbOnHandTabPorts, root?: str
     let pane: string | undefined;
     let delivered = false;
     let exited = false;
+    let restarts = 0;
+    let startupExit: { pane: string; screenReason: string } | undefined;
+    let screenReason: string | undefined;
+    const restart = handPolicy.startupRestart;
     const finish = (outcome: string, reason: string, value?: Record<string, unknown>, error?: string): InProcessHandlerResult => ({
       ok: outcome === 'done' || outcome === 'rework',
       outcome,
       ...(error ? { error } : {}),
       ...(value ? { result: value.result, undo: value.undo } : {}),
       evidence: { verb: entry.verb, runtime, pane, childRunId: expectedRunId, reason,
+        ...(startupExit ? { startupExit } : {}),
+        ...(screenReason ? { screenReason } : {}),
         ...(value ? { unitEvidence: value.evidence } : {}) },
     });
     const deadline = ports.now() + policy.timeoutMs;
@@ -109,7 +116,22 @@ export function createVerbOnHandTabHandler(ports: VerbOnHandTabPorts, root?: str
           // An existing in-flight receipt can outlive the caller. Do not open a second tab.
           if (!pane) return finish('needs-human', 'child-already-running');
         }
-        if (exited) return finish('failed', 'tab-exited');
+        if (exited && pane) {
+          if (restart?.runtime === runtime && ports.readScreen) {
+            const line = handExitScreenReason(await ports.readScreen(pane).catch(() => undefined), handPolicy);
+            if (!child && line?.endsWith(restart.exitLineSuffix) && restarts < restart.maxRestarts
+              && !signal?.aborted && ports.now() < deadline) {
+              startupExit = { pane, screenReason: line };
+              restarts += 1;
+              pane = undefined;
+              delivered = false;
+              exited = false;
+              continue;
+            }
+            if (startupExit) screenReason = line;
+          }
+          return finish('failed', 'tab-exited');
+        }
         if (ports.now() >= deadline) return finish('needs-human', 'observation-deadline');
         if (!pane) {
           ({ pane, delivered } = await ports.open({ workspace, cwd: context.workdir, runtime, title,
@@ -149,6 +171,7 @@ export const verbOnHandTabHandler: InProcessHandler = async context => {
   const socket = elsSocketPath(root);
   const fleet = createHandFleetDriver(operation => requestEls(socket, operation));
   const policy = loadHandVerbPolicy();
+  const fleetPolicy = loadWorkerFleetPolicy();
   const status = async (pane: string): Promise<PaneStatus> => {
     const response = await requestEls(socket, { op: 'status', pane });
     if (response.exitCode !== 0) throw new Error(response.message);
@@ -164,7 +187,6 @@ export const verbOnHandTabHandler: InProcessHandler = async context => {
         if (!object(opened) || typeof opened.pane !== 'string' || !opened.pane) throw new Error('els did not return a pane ID');
         return { pane: opened.pane, delivered: true };
       }
-      const fleetPolicy = loadWorkerFleetPolicy();
       const goal = 'Run this exact Elanous verb command once and report its run ID. Preserve all approval requests.\n' +
         command.map(shellQuote).join(' ');
       const { ref: pane } = await fleet.spawn({ owner, params: { ws: workspace, cwd, runtime, title } },
@@ -185,6 +207,10 @@ export const verbOnHandTabHandler: InProcessHandler = async context => {
       return { pane, delivered: false };
     },
     status,
+    async readScreen(pane) {
+      const response = await requestEls(socket, { op: 'read', pane });
+      return response.exitCode === 0 ? response.message : undefined;
+    },
     async readRun(graphId, runId) {
       const { readGraphRun } = await import('./runner.js');
       try { return readGraphRun(graphId, runId, root); }
@@ -195,5 +221,5 @@ export const verbOnHandTabHandler: InProcessHandler = async context => {
     },
     now: () => performance.now(),
     wait: signal => delay(policy.pollMs, undefined, { signal }),
-  }, root, policy)(context);
+  }, root, policy, fleetPolicy.drivers.hand!)(context);
 };

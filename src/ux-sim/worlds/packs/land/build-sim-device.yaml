@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: BUILD-SIM-DEVICE
+    module: src/ux-sim/sim-world/land/build-sim-device.ts
+  - id: GATE-DESK-DISPATCH-ZERO
+    module: src/ux-sim/sim-world/land/build-sim-device.ts

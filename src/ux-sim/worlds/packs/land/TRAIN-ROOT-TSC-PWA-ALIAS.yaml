@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-ROOT-TSC-PWA-ALIAS
+    module: src/ux-sim/sim-world/land/TRAIN-ROOT-TSC-PWA-ALIAS.ts
+fixture:
+  project: tsconfig.json
+  compiler: node_modules/typescript/bin/tsc
+  imports:
+    - apps/pwa/src/components/settings/LlmHostsCard.js
+    - apps/pwa/src/components/settings/StageEffectsCard.js

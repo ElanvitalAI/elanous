@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "reason": "A shared two-slot host never overdispatches across lanes and refills after completion.",
+      "greenSince": "GATE-DESK-DISPATCH-ZERO-1"
+    },
+    "land/GATE-DESK-DISPATCH-ZERO": {
+      "expect": "green",
+      "reason": "E1: pregate and PR facts share a physical two-slot host; a completed job frees exactly one slot.",
+      "greenSince": "GATE-DESK-DISPATCH-ZERO-1"
+    }
+  }
+}

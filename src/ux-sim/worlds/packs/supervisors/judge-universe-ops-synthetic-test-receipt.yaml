@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-UNIVERSE-OPS-SYNTHETIC-TEST-RECEIPT
+    module: src/ux-sim/sim-world/supervisors/judge-universe-ops-synthetic-test-receipt.ts
+fixture:
+  test_path: src/kit/requirement-judge/judge-universe-ops-synthetic-test-receipt.test.ts
+  head_character: a
+  head_length: 40
+  receipt_head_length: 12
+  focused_count: 1

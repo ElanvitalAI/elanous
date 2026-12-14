@@ -328,15 +328,17 @@ export class WorkerRegistryStore {
   }
 
   /** STALL-DOOR-CROSS-PROCESS-2 — a remote requester leaves one pending row. The owner process acks it. */
-  enqueueRemoteStop(id: string, who: string, reason: string): { readonly state: 'pending' | 'stopped' } | null {
+  enqueueRemoteStop(id: string, who: string, reason: string): { readonly state: 'pending' | 'stopped'; readonly createdAt: string } | null {
     return this.atomic(() => {
       const row = this.getWorker(id);
       if (!row || row.actualState === 'done' || row.actualState === 'failed') return null;
-      const existing = this.db.query('SELECT state FROM worker_stop_requests WHERE worker_id = ?').get(id) as { state: 'pending' | 'stopped' } | null;
-      if (existing) return { state: existing.state };
+      const existing = this.db.query('SELECT state, created_at AS createdAt FROM worker_stop_requests WHERE worker_id = ?')
+        .get(id) as { state: 'pending' | 'stopped'; createdAt: string } | null;
+      if (existing) return existing;
+      const createdAt = nowIso(this.now);
       this.db.query(`INSERT INTO worker_stop_requests (worker_id, who, reason, state, created_at) VALUES (?, ?, ?, 'pending', ?)`)
-        .run(id, who || 'unknown', (reason || 'unspecified').replace(/\s+/g, ' ').slice(0, 240), nowIso(this.now));
-      return { state: 'pending' as const };
+        .run(id, who || 'unknown', (reason || 'unspecified').replace(/\s+/g, ' ').slice(0, 240), createdAt);
+      return { state: 'pending' as const, createdAt };
     });
   }
 

@@ -1,0 +1,11 @@
+# A pane never gets smaller than this (px) while its divider is dragged.
+min_pane_px: 120
+# Width/height of a divider between two panes (px).
+divider_px: 4
+# At most this many panes per project (2×2 · §4a); the split buttons grey out at the limit.
+max_panes: 4
+# Where each project's pane layout is remembered on this device (localStorage, one key per project).
+storage_key: elanous.desktop.termPanes
+# Sidebar status dot: a live pane that printed within this many seconds is «running», else «idle»; a pane whose shell is
+# gone is «ended» (folded into one «n ended» line). «needs you» comes with DESKTOP-STATUS-VOCAB.
+running_seconds: 10

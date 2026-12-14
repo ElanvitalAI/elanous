@@ -19,6 +19,9 @@ import { debug } from '../debug/log.js';
 import type { ReviewImage } from './pr-reviewer.js';
 import { isReadOnlyReviewTool } from './review-channel.js';
 
+/** REVIEW-POOL-NO-VERDICT: the failure text of an ACP review turn the agent stopped (non-`end_turn`) with no text. */
+export const ACP_REVIEW_STOP_PREFIX = 'acp-stop:';
+
 export interface AcpReviewerOpts {
   /** 테스트용 ACP 에이전트 생성기. 지정하면 정식 창구 대신 이 seam을 사용한다. */
   createAgent?: (opts: AcpAgentOpts) => AcpAgent;
@@ -302,7 +305,7 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
           return agent!.prompt(sid, [{ type: 'text', text: AGY_EMPTY_AFTER_DENY }], onUpdate);
         });
       // Do not rely on cancel causing prompt() to settle: a stalled ACP child may never answer it.
-      await Promise.race([promptAttempt, new Promise<never>((_, reject) => {
+      const promptResult = await Promise.race([promptAttempt, new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           // Commit the timeout before cancel can settle prompt with a partial response.
           reject(new Error(backend === 'grok'
@@ -313,6 +316,14 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
           void agent!.cancel(sid).catch(() => { /* noop */ });
         }, timeoutMs);
       })]);
+      // REVIEW-POOL-NO-VERDICT (12-13 measured: claude-acp 52 turns in 24h ended `stopReason=error` with 0 chars → returned '' → folded
+      //   into «no-verdict-line», a PR-content failure that is charged to the PR's retries and never to the reviewer's health). A turn
+      //   the agent itself ended with a non-`end_turn` stop and no text is the reviewer's failure — name it so the failure streak and
+      //   the fallback see it.
+      const stop = (promptResult as { stopReason?: unknown } | undefined)?.stopReason;
+      if (!text.trim() && typeof stop === 'string' && stop !== 'end_turn') {
+        throw new Error(`${ACP_REVIEW_STOP_PREFIX}${stop}: ${backend} ended the turn with no text (tool calls ${observedToolCalls.size})`);
+      }
       // #38337 — the session's own report of the model that answered (claude: `model` config option), read
       //   before stop() releases the session; the picked alias is the runner's confirmation when no state is kept.
       try {

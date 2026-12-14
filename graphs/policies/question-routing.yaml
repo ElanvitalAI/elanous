@@ -163,8 +163,10 @@ hand_coordinator_questions:
 # QA-UP-MAIL-QUESTION-HAND-HAND-5D85EA
 # Match the QA ledger's role family on both sides. Only structured hits use the existing audited batch.
 # Unmatched questions stay with their addressed peer, with no classifier call.
+# QA-UP-MAIL-QUESTION-HAND-HAND-AGY-F4A473: agy hands (HAND-AGY-n) are peers of HAND askers too.
 peer_questions:
   role: HAND
+  recipient_roles: [HAND, HAND-AGY]
   rules:
     - id: peer-cell-owner-lookup
       category: auto_rule

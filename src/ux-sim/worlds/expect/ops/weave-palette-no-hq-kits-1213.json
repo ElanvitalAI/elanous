@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEAVE-PALETTE-NO-HQ-KITS-1213": {
+      "expect": "green",
+      "reason": "Fresh editor hides HQ kits and organs; advanced HQ palette retains the existing cards.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

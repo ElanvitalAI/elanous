@@ -35,6 +35,7 @@ export interface FleetDriverPolicy {
   readonly receives: readonly BindingKind[];
   readonly operations: readonly WorkerOperation[];
   readonly collectTailLines: number;
+  readonly startupRestart?: { readonly runtime: string; readonly exitLineSuffix: string; readonly maxRestarts: number };
   readonly defaultRuntime: string | null;
   readonly runtimes: Readonly<Record<string, readonly string[]>>;
   /** CHILD-HARNESS-ELN-MODEL-ARGV: runtimes whose brain rides the child env (ELANOUS_LLM_MODEL) instead of an argv {model} slot —
@@ -104,6 +105,19 @@ export function parseWorkerFleetPolicy(text: string): { policy: WorkerFleetPolic
       errors.push(`drivers.${id}.model_env: ${r} is not in runtimes`);
       return false;
     });
+    const restart = d.startup_restart as Record<string, unknown> | undefined;
+    let startupRestart: FleetDriverPolicy['startupRestart'];
+    if (restart !== undefined) {
+      const runtime = restart?.runtime;
+      const exitLineSuffix = restart?.exit_line_suffix;
+      const maxRestarts = count(restart?.max_restarts);
+      if (typeof runtime !== 'string' || !Object.hasOwn(runtimes, runtime)
+        || typeof exitLineSuffix !== 'string' || !exitLineSuffix.trim() || maxRestarts === null) {
+        errors.push(`drivers.${id}.startup_restart: requires a known runtime, exit line suffix and positive restart limit`);
+      } else {
+        startupRestart = { runtime, exitLineSuffix, maxRestarts };
+      }
+    }
     const c = (d.cost && typeof d.cost === 'object' ? d.cost : {}) as Record<string, unknown>;
     const rssMb = measured(c.rss_mb);
     const minutes = measured(c.minutes);
@@ -121,6 +135,7 @@ export function parseWorkerFleetPolicy(text: string): { policy: WorkerFleetPolic
       receives: receives as BindingKind[],
       operations: operations as WorkerOperation[],
       collectTailLines: tail ?? 0,
+      ...(startupRestart ? { startupRestart } : {}),
       defaultRuntime,
       runtimes,
       modelEnvRuntimes,

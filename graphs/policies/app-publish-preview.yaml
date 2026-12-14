@@ -9,3 +9,6 @@ preview:
   expired_notice_minutes: 10
   # Open previews kept at once on one Nexus (oldest closed first). A new preview of the same member app replaces the old.
   max_open: 8
+listener:
+  # Preview and promotion stay on this device when tailnet sharing is disabled.
+  share_off_address: "127.0.0.1"

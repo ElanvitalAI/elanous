@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+# GREEN-1213 (OP 판정 손): DESIGN-UNDO-REDO's contract names desktop/DESIGN-UNDO-REDO — the scene was written into ops.
+scenarios:
+  - id: DESIGN-UNDO-REDO
+    module: src/ux-sim/sim-world/ops/design-undo-redo.ts

@@ -18,6 +18,7 @@
 // ⛔ 형태는 orca(`stablyai/orca`)의 `rate-limits/grok-fetcher.ts` 를 «참고»했다(코드 이식 아님):
 //   두 URL(credits/default)·헤더 구성·unified-billing 분기가 거기서 확인된 사실이다.
 
+import { activeQuotaWindowStart } from '../llm/quota-reset.js';
 import { isGrokUnauthorized, refreshGrokSubscriptionToken, resolveGrokCredential } from './credential.js';
 import type { GrokCredential, GrokRefreshOutcome } from './credential.js';
 
@@ -207,6 +208,15 @@ export function grokUsageToSubscriptionAxis(usage: GrokUsage):
     resetsAt: end,
     windowKind: 'weekly',
   };
+}
+
+/** A successful weekly billing response can confirm the reset before reporting usage. */
+export function grokUnmeasuredWeeklyReset(
+  usage: Pick<GrokUsage, 'usedPercent' | 'periodType' | 'periodStart' | 'periodEnd'>,
+  now: number,
+): number | undefined {
+  if (usage.usedPercent !== null || usage.periodType !== 'USAGE_PERIOD_TYPE_WEEKLY') return undefined;
+  return activeQuotaWindowStart(usage.periodStart, usage.periodEnd, now);
 }
 
 /** 원본 크레딧 사용률·창·금액류 → 크레딧 축. ⛔ 크레딧 숫자만으로 구독 잔량을 만들지 않는다. */

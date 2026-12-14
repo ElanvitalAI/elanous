@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-APPLICATIONS-IN-RELEASE-MISSION": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "ELAN-APPLICATIONS-IN-RELEASE-3: mission PASS and unmet ladder FAIL through the real CLI in isolated test universes."
+    }
+  }
+}

@@ -1,0 +1,66 @@
+kinds:
+  - kind: code-body
+    source: pattern
+    group: code
+    when: 'a deterministic step written as code — a plugin node kind with run: { code: { lang, file } } (js / ts / python, network off by default)'
+    avoid: 'inline code strings · LLM nodes doing arithmetic or sorting'
+    inputs: [JSON input]
+    outputs: [JSON output]
+    example: "run: { code: { lang: typescript, file: nodes/quota-guard.ts, timeoutMs: 5000 } }"
+  # ── check ──
+  - kind: gate
+    source: core
+    group: check
+    when: 'a deterministic pass / fail check (tests, lint, ratchet) — also the done / failed terminals'
+    avoid: 'subjective review (use judge)'
+    inputs: [changed files, command]
+    outputs: [gate-verdict, evidence]
+    example: "{ node_id: gate, kind: gate, recipe: 'cmd:focused-tests', max_visits: 3 }"
+  # ── human ──
+  - kind: hitl
+    source: core
+    group: human
+    when: 'approval before an external effect (merge, payment, public post) or a choice only a person can make'
+    avoid: 'asking a person what a rule could decide'
+    inputs: [prompt, options]
+    outputs: [chosen exit]
+    example: "{ node_id: approve, kind: hitl, recipe: 'approval:send-digest', max_visits: 1 }"
+  # ── flow ──
+  - kind: subgraph
+    source: core
+    group: flow
+    when: 'call a child graph or a unit (call: id@version) as one step'
+    avoid: 'copying another graph''s nodes'
+    inputs: [unit inputs]
+    outputs: [unit outputs, exit]
+    example: '{ node_id: verify, kind: subgraph, recipe: none, call: verb-verify@1, max_visits: 1 }'
+  - kind: fan-out
+    source: pattern
+    group: flow
+    when: 'run independent branches at once and join them (edge branches + join, or node needs)'
+    avoid: 'serial chains of independent steps'
+    inputs: [one outcome]
+    outputs: [joined outcomes]
+    example: '{ from: cut, on: outcome, branches: { ok: [tsc, ratchet, gate] }, map: { fail: failed }, join: gates-join }'
+  # ── memory ──
+  - kind: memory
+    source: core
+    group: memory
+    when: 'read, write or promote scoped graph memory between runs'
+    avoid: 'ad-hoc files for state'
+    inputs: [action, scope, key]
+    outputs: [value]
+    example: '{ node_id: remember, kind: memory, recipe: none, max_visits: 1, memory: { action: write, write: instance }, input: { key: lesson } }'
+  # ── units (envelope = the unit file) ──
+  - kind: autopsy@1
+    source: unit
+    group: unit
+    when: 'a step failed and the cause must be classified before any retry'
+    avoid: 'blind retries'
+    example: '{ node_id: autopsy, kind: subgraph, recipe: none, call: autopsy@1, max_visits: 1 }'
+  - kind: recover@1
+    source: unit
+    group: unit
+    when: 'after an autopsy, pick and run the next recovery step (done · rework · needs-human · failed)'
+    avoid: 'folding every failure into stopped'
+    example: '{ node_id: recover, kind: subgraph, recipe: none, call: recover@1, max_visits: 1 }'

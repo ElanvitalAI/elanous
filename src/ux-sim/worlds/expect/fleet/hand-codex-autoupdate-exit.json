@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HAND-CODEX-AUTOUPDATE-EXIT": {
+      "expect": "green",
+      "greenSince": "HAND-CODEX-AUTOUPDATE-EXIT",
+      "reason": "The Codex updater exit is retried once, a second updater exit retains its reason, and an ordinary exit is unchanged."
+    }
+  }
+}

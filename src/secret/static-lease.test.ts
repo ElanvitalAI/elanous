@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -626,4 +626,22 @@ describe('remote static lease script — meta area relative to the remote HOME',
     expect(REMOTE_STATIC_LEASE_SCRIPT).toContain('area=path.join(home,".elanous","secrets-lease","meta")');
     expect(REMOTE_STATIC_LEASE_SCRIPT).toContain('const home=os.homedir(),cacheDir=path.join(home,".cache")');
   });
+});
+
+test('cred slot resolves to the exact multi-slot environment name', () => {
+  expect(resolveStaticLeaseItem('cred:kis.app_key')).toMatchObject({ id: 'kis', envName: 'KIS_APP_KEY', sourceIds: ['cred:kis.app_key', 'KIS_APP_KEY'] });
+});
+
+test('owner-only policy permits a fresh config root; insecure policy does not', async () => {
+  const root = mkdtempSync(join(process.cwd(), 'lease-policy-root-'));
+  try {
+    const issuer = join(root, 'issuer'); const target = join(root, 'home', '.elanous');
+    mkdirSync(issuer, { recursive: true }); mkdirSync(target, { recursive: true });
+    const path = join(issuer, 'secret-lease-policy.json');
+    writeFileSync(path, JSON.stringify({ allowedConfigRoots: [target] }), { mode: 0o600 });
+    const deps = { configDir: () => issuer, readSourceValue: async () => 'synthetic-value', log: () => {} };
+    expect((await issueStaticLease({ id: 'openrouter', to: target }, deps)).ok).toBe(true);
+    chmodSync(path, 0o644);
+    expect(await issueStaticLease({ id: 'openrouter', to: target }, deps)).toMatchObject({ ok: false, reason: 'config-dir-outside-roots' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

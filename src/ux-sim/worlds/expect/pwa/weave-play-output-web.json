@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/WEAVE-PLAY-OUTPUT-WEB": {
+      "expect": "green",
+      "reason": "A synthetic Play web output is one script-less sandbox iframe at the policy phone, tablet and desktop sizes; widget-sim fit, stable and still hold.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

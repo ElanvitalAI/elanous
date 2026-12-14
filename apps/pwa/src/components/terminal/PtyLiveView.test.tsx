@@ -76,9 +76,10 @@ const client = {
 };
 const terminal = { id: 'codex_a3f2c91b', kind: 'codex', alive: true, correlationId: '', instance: 'test', sessionId: '', startedAt: 1, accessMode: 'read' as const, sourceRoot: { name: 'test', dbPath: '/other/root/manifest.db' } };
 
-let PtyLiveView: typeof import('./PtyLiveView').PtyLiveView;
+let PtyLiveView: (props: Omit<Extract<import('./TerminalView').TerminalViewProps, { mode: 'attach' }>, 'mode'>) => ReturnType<typeof import('./TerminalView').TerminalView>;
 beforeAll(async () => {
-  ({ PtyLiveView } = await import('./PtyLiveView'));
+  const { TerminalView } = await import('./TerminalView');
+  PtyLiveView = (props) => react.createElement(TerminalView, { ...props, mode: 'attach' });
 }, 30_000);
 
 describe('PtyLiveView live read/takeover', () => {

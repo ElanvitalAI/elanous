@@ -17,13 +17,17 @@ timeout_sec:
 
 # Per-host heavy-check slots from RAM (src/land-graph/land-checks-remote.ts slotVerdict · one read-only ssh probe before each check).
 # 12-04 00:3x: gcp4 (125 GB) ran 6 land tsc ⊕ a pregate tsc at once → load 107 · mem 104/125 GB · ssh timeouts.
-#   cap   = floor((MemTotal − mem_reserve_gb) / mem_gb[kind]) — running tsc and isolation gates share it by their GB
+#   cap   = floor((MemTotal − the host kind's reserve) / mem_gb[kind]) — running tsc and isolation gates share it by their GB
 #   avail = MemAvailable − mem_reserve_gb must hold one more check (covers a pregate/gate tsc of up to ~25 GB the count cannot see)
 # A host without a free slot is skipped (next host by capacity) · every host full → unmeasured reason=no-free-slot (next tick).
 # TSC-HOST-RANK-MEM (12-08): the land train's pre-tsc pool drops hosts whose probe shows MemAvailable < mem_gb.tsc + mem_reserve_gb
 #   before the CPU-ranked pick (src/land-graph/train/live.ts pretscHostsByMemory) · all short → old pool ⊕ ledger «no host with tsc memory».
 slots:
-  mem_reserve_gb: 16          # OS ⊕ the host's own seats/hands — never handed to land checks
+  mem_reserve_gb: 16          # OS ⊕ the host's own seats/hands — never handed to land checks (permanent seat hosts · spots carrying the `hand` role)
+  # HOST-KIND-MEM-RESERVE (0.4.14 P1): a gate-only spot (preemptible, no `hand` role) has no seats or hands — only the OS — so it keeps
+  # less. 12-13: m7g.2xlarge (32 GB) at 24.5 GB available sat under the 25 GB floor (9 tsc ⊕ 16) and could never take a tsc; with 8 the
+  # floor is 17 and cap = floor((total − 8) / 9) = 2. Kind = resource facts (`preemptible` ⊕ roles) — never a host name.
+  mem_reserve_gate_spot_gb: 8
   mem_gb:
     tsc: 9                    # one full `tsc --noEmit` of this repo (7–9 GB measured 12-03 · NODE_OPTIONS 12 GB ceiling)
     isolation: 3              # one ci-isolation-hardcode-gate run on the merge result
@@ -39,7 +43,8 @@ slots:
 
 # Which host runs a check — and, since HOST-CAPACITY-ORDER (대표 12-04 07:13), the order of every heavy route (hosts.pregate ·
 # hosts.tsc · full-gate · test-run · review · burst): src/kit/resource-facts/capacity.ts over the guardian's facts
-# (`eln world facts get host.<h>` · load1 · ncpu · memAvailGb · factsAt). A busy host is routed away (last), never dropped.
+# (`eln world facts get host.<h>` · load1 · ncpu · memAvailGb · factsAt). A busy host is routed away (last), never dropped —
+# for land checks that is code since LAND-BUSY-HOST-LAST (12-13 · land-check-hosts.ts withCpuBusyLast: msb1 512 GB was dropped on load1).
 capacity:
   min_free_cores: 4           # ncpu − load1 below this = busy (skipped)
   max_load_per_cpu: 0.85      # load1 / ncpu above this = busy (skipped)

@@ -48,6 +48,30 @@ test('English words and the no-project reason line', () => {
   expect(boardTitleFromPrompt('x'.repeat(80)).length).toBe(60);
 });
 
+test('DESIGN-PROJECT-SOURCE-ONE-1213 — no project folder: plain words and ONE «폴더 열기» button, never a config key', () => {
+  for (const lang of ['ko', 'en'] as const) {
+    for (const reason of ['no-repository', 'no-directory'] as const) {
+      const html = renderToStaticMarkup(createElement(DesignHomeView, { lang, boards: [], reason, onOpenFolder: () => {} }));
+      expect(html).not.toContain('harness.defaultRepo');
+      expect(html).not.toMatch(/defaultRepo|harness\./u);
+      expect(html.match(/data-el="design\.home\.open-folder"/gu)?.length).toBe(1);
+      expect(html).toContain(lang === 'ko' ? '폴더 열기' : 'Open Folder');
+      // Nowhere to save yet: starting is off until a folder is open (the button is the way in).
+      expect(html).toMatch(/data-el="design\.home\.start\.canvas"[^>]*disabled=""/u);
+    }
+  }
+  // Outside the desktop app (no picker) the line says where a folder can be opened — no dead button.
+  const web = renderToStaticMarkup(createElement(DesignHomeView, { boards: [], reason: 'no-repository' }));
+  expect(web).not.toContain('data-el="design.home.open-folder"');
+  expect(web).toContain('data-el="design.home.open-folder.app-only"');
+  // A project with no boards yet, or a reachable daemon problem, is not a «open a folder» case.
+  for (const reason of [null, 'unreadable', 'offline'] as const) {
+    expect(renderToStaticMarkup(createElement(DesignHomeView, { boards: [], reason, onOpenFolder: () => {} }))).not.toContain('design.home.open-folder');
+  }
+  const failed = renderToStaticMarkup(createElement(DesignHomeView, { boards: [], reason: 'no-repository', onOpenFolder: () => {}, openFolderError: 'Could not open /x as a project.' }));
+  expect(failed).toContain('data-el="design.home.open-folder.error"');
+});
+
 test('/design-check is the Check tab (tabs lead back to Home)', () => {
   const html = renderToStaticMarkup(createElement(DesignCheckPage));
   expect(html).toContain('data-el="design.tabs.check" aria-current="page"');

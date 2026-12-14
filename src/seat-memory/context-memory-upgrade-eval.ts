@@ -160,7 +160,7 @@ function buildFedSources(now: Date, w: { blocks: number; idleCount: number; mail
     loops: { windowMin: 60, ok: 8, goalNotMet: 0, failed: 0, stale: 0, running: 0, failing: [] },
     release: { version: '0.4.2', green: 12, yellow: 64, total: 92 },
     kpi: { landedPerHour: 4, opInboundPerHour: 30, idleWithWork: hands },
-    openBlocks: { total: w.blocks, byOn: { TC: w.blocks - 10, OP: 7, JUD: 3 }, pastAnswerMin: w.blocks - 15, answerMin: 45 },
+    openBlocks: { total: w.blocks, answeredAwaitingClose: 0, byOn: { TC: w.blocks - 10, OP: 7, JUD: 3 }, pastAnswerMin: w.blocks - 15, answerMin: 45 },
     unmeasured: [],
   };
 }

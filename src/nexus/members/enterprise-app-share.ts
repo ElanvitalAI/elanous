@@ -44,6 +44,12 @@ export interface EnterpriseAppShareApiOptions {
   readonly memberStore: Pick<MemberStore, 'memberForSession' | 'activeForAuth' | 'getOrg' | 'listOrgsForMember' | 'addOrgMember' | 'removeOrgMember'>;
   readonly orgPort?: EnterpriseAppShareOrgPort;
   readonly personalAppsForMember?: (memberId: string) => ReadonlyArray<{ readonly appSlug: string; readonly title: string; readonly appUrl: string }>;
+  /**
+   * ENT-APP-SHARE-DAEMON-WIRE: who owns a deployed app slug. When wired (the daemon wires the member
+   * app-slot ledger), only the slot owner may share it into an org — a member cannot share someone
+   * else's app. Unwired keeps the isolated-unit behaviour.
+   */
+  readonly appOwner?: (appSlug: string) => string | null;
   readonly now?: () => Date;
 }
 
@@ -369,6 +375,16 @@ export function createEnterpriseAppShareApi(options: EnterpriseAppShareApiOption
       if (!title || safeHref(appUrl) === '#') {
         return json(400, { error: 'title-and-valid-app-url-required' });
       }
+      // A live share belongs to its sharer: another member may not overwrite its title/URL; an org-admin may
+      // curate it. A NEW share needs the app-slot owner when ownership is wired (admins included).
+      const live = getActiveSharedApp(orgId, appSlug);
+      const adminCurates = live !== null && membership.role === 'org-admin';
+      if (live && live.ownerMemberId !== member.id && !adminCurates) {
+        return json(403, { error: 'share-owned-by-another-member' });
+      }
+      if (!adminCurates && options.appOwner && options.appOwner(appSlug) !== member.id) {
+        return json(403, { error: 'app-owner-required' });
+      }
       const now = nowIso();
       db.query(`
         INSERT INTO org_shared_apps (org_id, app_slug, owner_member_id, title, app_url, shared_at, revoked_at)
@@ -377,12 +393,14 @@ export function createEnterpriseAppShareApi(options: EnterpriseAppShareApiOption
           title = excluded.title,
           app_url = excluded.app_url,
           shared_at = excluded.shared_at,
+          owner_member_id = CASE WHEN org_shared_apps.revoked_at IS NULL THEN org_shared_apps.owner_member_id ELSE excluded.owner_member_id END,
           revoked_at = NULL
       `).run(orgId, appSlug, member.id, title, appUrl, now);
 
+      // Answer with the stored row — an admin edit keeps the original owner.
       return json(200, {
         shared: true,
-        app: { orgId, appSlug, ownerMemberId: member.id, title, appUrl, sharedAt: now },
+        app: getActiveSharedApp(orgId, appSlug) ?? { orgId, appSlug, ownerMemberId: member.id, title, appUrl, sharedAt: now },
       });
     }
 
@@ -407,29 +425,33 @@ export function createEnterpriseAppShareApi(options: EnterpriseAppShareApiOption
   };
 }
 
+/** ENT-APP-SHARE-DAEMON-WIRE: the paths this route owns — the daemon forwards exactly these to the members API. */
+export function isEnterpriseAppSharePath(pathname: string): boolean {
+  return pathname === '/space/apps' ||
+    pathname === '/v1/space/apps' ||
+    pathname === '/v1/members/org-app-access' ||
+    /^\/v1\/orgs\/[^/]+\/apps\/[^/]+\/(?:share|access)$/.test(pathname);
+}
+
 /** Lazily binds enterprise app sharing and `/space/apps` routes. */
 export function createEnterpriseAppShareRoute(options: {
   readonly memberStore: Pick<MemberStore, 'memberForSession' | 'activeForAuth' | 'getOrg' | 'listOrgsForMember' | 'addOrgMember' | 'removeOrgMember'>;
   readonly orgPort?: EnterpriseAppShareOrgPort;
   readonly personalAppsForMember?: (memberId: string) => ReadonlyArray<{ readonly appSlug: string; readonly title: string; readonly appUrl: string }>;
+  readonly appOwner?: (appSlug: string) => string | null;
   readonly dbPath?: string;
   readonly now?: () => Date;
 }) {
   let api: ReturnType<typeof createEnterpriseAppShareApi> | undefined;
   return {
     handle(request: Request): Promise<Response | undefined> | undefined {
-      const p = new URL(request.url).pathname;
-      const matches =
-        p === '/space/apps' ||
-        p === '/v1/space/apps' ||
-        p === '/v1/members/org-app-access' ||
-        /^\/v1\/orgs\/[^/]+\/apps\/[^/]+\/(?:share|access)$/.test(p);
-      if (!matches) return undefined;
+      if (!isEnterpriseAppSharePath(new URL(request.url).pathname)) return undefined;
       api ??= createEnterpriseAppShareApi({
         dbPath: options.dbPath ?? join(nexusRootDir(), 'members', 'enterprise-app-share.sqlite'),
         memberStore: options.memberStore,
         ...(options.orgPort ? { orgPort: options.orgPort } : {}),
         ...(options.personalAppsForMember ? { personalAppsForMember: options.personalAppsForMember } : {}),
+        ...(options.appOwner ? { appOwner: options.appOwner } : {}),
         ...(options.now ? { now: options.now } : {}),
       });
       return api.handle(request);

@@ -168,7 +168,7 @@ test('repo contract: GUARDIAN · RUN-DOCTOR · TRAIN-MANAGER adopt homeostasis w
 test('every hygiene class the consumer maps points at a playbook that exists (08:54 §1b)', () => {
   const pb = parsePlaybook(readFileSync(join(REPO, 'graphs/loop-agents/guardian/homeostasis/consume-prescriptions.yaml'), 'utf8')).pb!;
   const map = pb.nodes.find(n => n.op === 'prescriptions.consume')!.map;
-  expect(Object.keys(map).sort()).toEqual(['brain-key', 'credential', 'disk', 'disk-pressure', 'disk-pressure-gc', 'hand-duty-to-deputy', 'hold-out-of-placement', 'host-exclude', 'host-unreachable', 'leaked-process', 'ledger-git', 'load', 'move-heavy-work', 'prune', 'reap-exact-pid', 'request-restart', 'restart-tick', 'restart-via-product-door', 'restore-ledger', 'service', 'swap-brain']);
+  expect(Object.keys(map).sort()).toEqual(['brain-key', 'credential', 'disk', 'disk-pressure', 'disk-pressure-gc', 'hand-duty-to-deputy', 'hold-out-of-placement', 'host-exclude', 'host-unreachable', 'land-host-reroute', 'leaked-process', 'ledger-git', 'load', 'move-heavy-work', 'prune', 'reap-exact-pid', 'request-restart', 'restart-tick', 'restart-via-product-door', 'restore-ledger', 'service', 'swap-brain']);
   for (const p of Object.values(map)) expect(parsePlaybook(readFileSync(join(REPO, p), 'utf8')).errors).toEqual([]);
 });
 

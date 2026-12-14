@@ -1,0 +1,5 @@
+schema: 1
+world: loop
+scenarios:
+  - id: BRAIN-LADDER-TRAIL-LOG
+    module: src/ux-sim/sim-world/loop/brain-ladder-trail-log.ts

@@ -7,7 +7,7 @@
 /** `worker` = a Nexus worker-registry row (WORKER-UNIFY-STALL-DOOR-ONE) — its door lives with the registry that holds its stop handle. */
 export type StopTargetKind = 'agent' | 'task' | 'shell' | 'capsule' | 'worker';
 
-export type StopRefusal = 'not-found' | 'not-owner' | 'requester-unknown' | 'missing-id';
+export type StopRefusal = 'not-found' | 'not-owner' | 'requester-unknown' | 'missing-id' | 'timeout';
 
 export interface StopProbe {
   readonly kind: StopTargetKind;

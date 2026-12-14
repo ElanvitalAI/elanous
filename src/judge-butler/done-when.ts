@@ -33,7 +33,7 @@ const SEC4_CLASSES: readonly Security4Class[] = ['auth', 'secret', 'remote-exec'
  *  SEC4-PATHS-RELAX (대표 11-27 12:5x «보안을 너무 빡빡하게 보면 안 된다»): src/cli/land-graph-cli.ts is no longer security-4 —
  *  the credentialed merge call lives in the land/waiver scripts (seat-state/OP/tools pattern), who may land in org land-authority/org-map. */
 export const SECURITY4_FALLBACK: Security4Table = [
-  { cls: 'auth', re: /^src\/(auth|oauth|members)\/|^src\/els\/(server-auth|holder)|(^|\/)(auth|oauth|login)[^/]*(\/|$)/i },
+  { cls: 'auth', re: /^src\/(auth|oauth|members)\/|^src\/els\/(server-auth|holder)|(^|\/)(auth(?!or(?!i[sz]))|oauth|login)[^/]*(\/|$)/i },
   { cls: 'auth', re: /^src\/org\/(land-authority|org-map)\.ts$|^seat-state\/OP\/tools\/[^/]*(land|waiver)[^/]*\.(sh|ts|py|mjs)$/i },
   { cls: 'secret', re: /^src\/secret\/|(^|\/)[^/]*(secrets?|credentials?|creds?|keychain|api-?keys?)([-_./]|$)/i },
   { cls: 'remote-exec', re: /^src\/(pty|pty-shell|shell-primitive|shell-runner|ssh|exec-requests|skills\/tools\/shell)([-_./]|$)|^scripts\/[^/]*deploy|(^|\/)[^/]*(pty|spawn|remote-exec)[^/]*\.(ts|tsx|sh|py)$/i },

@@ -827,10 +827,29 @@ function validateCellNature(value: unknown): void {
   }
 }
 
-export function requireChecklistContract(raw: unknown): GoalContract {
+export function requireChecklistContract(raw: unknown, deviceRegistered?: (device: string) => boolean): GoalContract {
   const result = parseGoalContract(raw);
   if ('error' in result) throw new CliUserError(result.error, 'Supply goal-contract@1 YAML with --contract <file>');
-  return result.value;
+  return settleExistingDevice(result.value, deviceRegistered);
+}
+
+/** JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE (대표 OP 12-12 정본): the door never writes «build sim device <d>» as unbuilt work when <d>'s
+ *  world is already on main — `sim.status: new` → `exists` and the reserved C0 row keeps its place as a SETTLED row (proof status
+ *  exists · the judge settles it from the registered world · it still carries the sim slot of a test-only contract). Only a device
+ *  with no world stays «new» — that cell builds it. Stored rows are not rewritten; the judge reads them the same way at judge time. */
+export function settleExistingDevice(contract: GoalContract, deviceRegistered?: (device: string) => boolean): GoalContract {
+  if (contract.sim?.status !== 'new') return contract;
+  const { device } = contract.sim;
+  const registered = deviceRegistered ?? ((d: string) => {
+    const { deviceWorldRegistered } = require('../kit/requirement-judge/sim-evidence.js') as typeof import('../kit/requirement-judge/sim-evidence.js');
+    return deviceWorldRegistered(d);
+  });
+  if (!registered(device)) return contract;
+  return {
+    ...contract, sim: { ...contract.sim, status: 'exists' },
+    core: contract.core.map(row => row.id === 'C0' && row.proof.kind === 'sim' && row.proof.ref === `${device}/BUILD-SIM-DEVICE`
+      ? { ...row, proof: { ...row.proof, status: 'exists' as const } } : row),
+  };
 }
 
 /** PRINCIPLES-LINT — a doneProof value is { universe, command } strings (the universe vocabulary is the policy's). */
@@ -1714,18 +1733,21 @@ export function cutChecklistGate(v: string, landBy: string | null | undefined, n
 }
 
 export function seedFromRoadmap(v: string, markdown: string): Checklist {
-  return mutate(v, (data) => {
+  return mutate(v, (data, otherItems) => {
     let added = false;
     for (const line of markdown.split('\n')) {
       const match = /^\|\s*(K\d+[a-z]?[′']?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|/.exec(line);
       if (!match || data.items.some((i) => i.id === match[1])) continue;
       const id = match[1]!;
       const title = match[2]!;
+      if (otherItems(id).length) throw new CliUserError(`다른 판에 이미 있는 칸: ${id}`);
+      const input: ChecklistAddInput = { id, title, origin: { by: 'generator', generator: 'checklist-seed', purpose: 'work' } };
+      const refs = validateAddInput(input);
       const icon = match[3]!.trim();
       const status: ChecklistStatus = icon.startsWith('🟢') ? 'green' : icon.startsWith('🔴') ? 'red' : icon.startsWith('✅') ? 'done' : 'yellow';
       const at = new Date().toISOString();
       const by = process.env.ELANOUS_TRACK || 'cli';
-      const item: ChecklistItem = { id, title, status, updatedAt: at, updatedBy: by };
+      const item = { ...buildAddedItem(input, refs, by, at), status };
       data.items.push(item);
       change(data, id, 'add', null, item, by, at);
       added = true;

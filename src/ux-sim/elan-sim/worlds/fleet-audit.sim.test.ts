@@ -1,13 +1,17 @@
 // ELAN-SIM-SCENE-SUP-AUDIT-FALSE-NORMAL — a sup-audit-kpi.yaml change runs the fleet-audit scenes in the policy-change gate:
-//   · shipped policy → SUP-AUDIT-FALSE-NORMAL GREEN · the 12-12 TC unanswered-mail scene stays a known defect (non-blocking · exit 0)
+//   · shipped policy → SUP-AUDIT-FALSE-NORMAL GREEN · the 12-12 TC unanswered-mail scene is GREEN
 //   · regression (primary_breach.sick_after_min raised so «busy but red» buys «정상» again — the pre-#45351 verdict) → gate RED
 //   · a broken policy (a required section gone) → error · exit 2, never a pass
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPolicyChangeGate } from '../policy-change-gate.js';
 import { REPO_ROOT } from '../policy.js';
+import { liveFleetAuditDeps } from '../../../loop-agent/v3/fleet-audit-kind.js';
+import { readAcctPolicy } from '../../../kit/fleet-audit/accountability.js';
+import { MsgStore } from '../../../msg/msg-store.js';
+import type { BodyEnv } from '../../../loop-agent/registry.js';
 
 setDefaultTimeout(60_000); // 출처: one pure audit pass per scene — well under a second; headroom for a loaded host
 const ACCT = 'graphs/policies/sup-audit-kpi.yaml';
@@ -26,18 +30,12 @@ function checkout(edit?: (text: string) => string): string {
 }
 const verdicts = (g: Awaited<ReturnType<typeof runPolicyChangeGate>>) => g.results.map(r => [r.receipt?.scene, r.receipt?.verdict]);
 
-test('shipped policy: SUP-AUDIT-FALSE-NORMAL GREEN · the unanswered-mail scene is a known defect (non-blocking)', async () => {
+test('shipped policy flags the unanswered-mail scene', async () => {
   const g = await runPolicyChangeGate([ACCT], checkout());
-  // the unanswered-mail scene is known-defect until SUP-AUDIT-UNANSWERED-MAIL-FACT lands, then pass (its mark dropped) — both honest
-  expect({ exitCode: g.exitCode, warnings: g.warnings, scenes: verdicts(g) }).toEqual({
-    exitCode: 0, warnings: [],
-    scenes: [['SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL', expect.stringMatching(/^(known-defect|pass)$/u)], ['SUP-AUDIT-FALSE-NORMAL', 'pass']],
-  });
-  const kd = g.results[0]!.receipt!;
-  if (kd.verdict === 'known-defect') {
-    expect(kd.knownDefect?.cell).toBe('SUP-AUDIT-UNANSWERED-MAIL-FACT');
-    expect(kd.warnings.join(' ')).toContain('미답 우편 58');
-  }
+  expect(verdicts(g)).toEqual([['SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL', 'pass'], ['SUP-AUDIT-FALSE-NORMAL', 'pass']]);
+  expect(g.exitCode).toBe(0);
+  expect(g.results[0]!.receipt!.expect[0]!.why).toMatch(/tc sick.*unanswered-mail,prescriptions-unconsumed.*미답 우편 58.*소비자 없는 처방 4/u);
+  expect(g.results[0]!.receipt!.knownDefect).toBeNull();
 });
 
 test('regression: «busy but red» no longer sick (sick_after_min raised) → gate RED on brd-busy-red', async () => {
@@ -52,4 +50,41 @@ test('a broken policy is an error (exit 2), never a pass', async () => {
   const g = await runPolicyChangeGate([ACCT], checkout(t => t.replace(/^primary_breach:\n(?: .*\n)+/mu, '')));
   expect(g.exitCode).toBe(2);
   expect(g.results.every(r => r.receipt?.verdict === 'error')).toBe(true);
+});
+
+test('live facts preserve unreadable mail and exclude informational, answered and recent mail', () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'fleet-audit-facts-'));
+  dirs.push(stateRoot);
+  const now = new Date('2026-12-12T05:00:00Z');
+  const env = { stateRoot, card: { id: 'fleet-audit', address: 'AUD', supervisor: 'OP' } } as BodyEnv;
+  const member = { id: 'tc', l0: 'TC', trigger: null, cadenceMin: 15 };
+  const policy = readAcctPolicy().policy!;
+  const deps = liveFleetAuditDeps(env);
+  const facts = () => deps.accountability!([member], now, policy, 60).get('tc');
+  const msg = join(stateRoot, 'msg', 'messages.db');
+  expect(facts()).toMatchObject({ unansweredMail: null, prescriptionsUnconsumed: null });
+  const old = '2026-12-12T02:00:00Z';
+  const recent = '2026-12-12T04:59:00Z';
+  const store = new MsgStore(msg);
+  try {
+    const insert = store.db.query(`INSERT INTO msg_messages (id, sender, recipient, body, kind, intent, needs_ack, created_at, reply_to)
+      VALUES (?, ?, ?, 'fixture', ?, ?, ?, ?, ?)`);
+    insert.run(1, 'OP', 'TC', 'request', 'request', 1, old, null);
+    insert.run(2, 'OP', 'TC', 'info', 'request', 1, old, null);
+    insert.run(3, 'OP', 'TC', 'request', 'request', 1, old, null);
+    insert.run(4, 'TC', 'OP', 'info', 'info', 0, recent, 3);
+    insert.run(5, 'OP', 'TC', 'request', 'request', 1, recent, null);
+    insert.run(6, 'OP', 'TC', 'request', 'request', 0, old, null);
+    insert.run(7, 'OP', 'UX', 'info', 'info', 0, old, null);
+  } finally { store.close(); }
+  const rx = join(stateRoot, 'coord-homeostasis');
+  mkdirSync(rx);
+  writeFileSync(join(rx, 'prescriptions.jsonl'), [
+    { finding: 'tc-open', agent: 'tc', state: 'open' },
+    { finding: 'tc-consumed', agent: 'tc', state: 'open' },
+    { finding: 'ux-open', agent: 'ux', state: 'open' },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  writeFileSync(join(rx, 'prescriptions-consumed.jsonl'), '{"finding":"tc-consumed"}\n');
+  expect(facts()).toMatchObject({ unansweredMail: 1, prescriptionsUnconsumed: 1 });
+  expect(deps.accountability!([{ ...member, id: 'ux' }], now, policy, 60).get('ux')).toMatchObject({ unansweredMail: 0 });
 });

@@ -35,10 +35,13 @@ export const THEME_LABELS: Readonly<Record<ThemeName, string>> = {
 };
 
 const STORAGE_KEY = 'elanous.pwa.theme';
+const EXPLICIT_KEY = 'elanous.pwa.theme.explicit';
 const SWITCH_ID = 'dashboard.theme.active';
 const DEFAULT_THEME: ThemeName = 'elanous-light';
-/** The registry default the daemon handed every client before the brand themes; reading it back means «never chosen». */
+/** The old registry default is ambiguous when saved without a scope or explicit selection tag. */
 const LEGACY_DEFAULT: RegistryThemeName = 'catppuccin-mocha';
+// Keep the choice and its provenance in one write. The layout boot script decodes the same value.
+const EXPLICIT_MOCHA = 'selected:catppuccin-mocha';
 
 function isRegistryTheme(value: unknown): value is RegistryThemeName {
   return typeof value === 'string' && THEMES.includes(value as RegistryThemeName);
@@ -50,6 +53,11 @@ function isBrandTheme(value: unknown): value is BrandThemeName {
 
 function isThemeName(value: unknown): value is ThemeName {
   return isRegistryTheme(value) || isBrandTheme(value);
+}
+
+function readUnscopedTheme(saved: string | null): ThemeName {
+  if (saved === EXPLICIT_MOCHA) return LEGACY_DEFAULT;
+  return isThemeName(saved) && saved !== LEGACY_DEFAULT ? saved : DEFAULT_THEME;
 }
 
 function prefersDark(): boolean {
@@ -100,10 +108,10 @@ export function ThemeProvider({ children, scope }: { children: React.ReactNode; 
   useEffect(() => {
     daemonThemeGeneration.current += 1;
     const saved = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
-    const fallback = storageKey !== STORAGE_KEY && typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
-    // Only the unscoped legacy default can have come from the daemon rather than an explicit choice.
-    const choice = isThemeName(saved) && (storageKey !== STORAGE_KEY || saved !== LEGACY_DEFAULT) ? saved : fallback;
-    const next = isThemeName(choice) && (choice !== LEGACY_DEFAULT || choice === saved && storageKey !== STORAGE_KEY) ? choice : DEFAULT_THEME;
+    const scopedChoice = storageKey !== STORAGE_KEY && isThemeName(saved) ? saved : undefined;
+    const unscopedChoice = storageKey !== STORAGE_KEY && typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : saved;
+    const legacyExplicit = typeof window !== 'undefined' && localStorage.getItem(EXPLICIT_KEY) === LEGACY_DEFAULT;
+    const next = scopedChoice ?? (unscopedChoice === LEGACY_DEFAULT && legacyExplicit ? LEGACY_DEFAULT : readUnscopedTheme(unscopedChoice));
     applyTheme(next);
     debugLog('webterm.provider.theme.init', { theme: next });
   }, [applyTheme, storageKey]);
@@ -119,7 +127,8 @@ export function ThemeProvider({ children, scope }: { children: React.ReactNode; 
 
   useEffect(() => {
     if (!client || storageKey !== STORAGE_KEY) return;
-    // A brand theme (or no choice yet) is local to this app — only an explicit registry choice follows the shared switch.
+    // Keep a saved Mocha selection even if the daemon still reports an older choice.
+    // Other registry choices continue following the shared switch.
     const saved = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
     if (!isRegistryTheme(saved) || saved === LEGACY_DEFAULT) return;
     let active = true;
@@ -131,6 +140,7 @@ export function ThemeProvider({ children, scope }: { children: React.ReactNode; 
         if (themeSwitch.value === LEGACY_DEFAULT) return;
         applyTheme(themeSwitch.value);
         localStorage.setItem(STORAGE_KEY, themeSwitch.value);
+        localStorage.setItem(EXPLICIT_KEY, themeSwitch.value);
       })
       .catch(() => undefined);
 
@@ -145,6 +155,7 @@ export function ThemeProvider({ children, scope }: { children: React.ReactNode; 
     applyTheme(next);
     if (typeof window !== 'undefined') {
       localStorage.setItem(storageKey, next);
+      if (storageKey === STORAGE_KEY) localStorage.setItem(EXPLICIT_KEY, next);
     }
     debugLog('webterm.provider.theme.set', { theme: next });
     if (storageKey === STORAGE_KEY && isRegistryTheme(next)) void client?.putSwitch(SWITCH_ID, { value: next }).catch(() => undefined);

@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: HOT-FILE-SPLIT-PACKAGE-7AE45A
+    module: src/ux-sim/sim-world/pwa/hot-file-split-package-7ae45a.ts

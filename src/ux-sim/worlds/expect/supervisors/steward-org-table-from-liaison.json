@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45379-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Synthetic triage in an isolated config directory retains liaison owners and rejects unknown owners."
+    }
+  }
+}

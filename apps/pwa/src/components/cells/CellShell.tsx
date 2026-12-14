@@ -9,7 +9,7 @@
 // The memory moves over from the old «chat ⊕ terminal split» on first load (lib/cell-layout.ts `loadCellState`).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
-import { ExternalLink, FolderTree, Globe, LayoutGrid, MessageSquare, Network, Plus, SquareTerminal, X } from 'lucide-react';
+import { ExternalLink, FolderTree, Globe, LayoutGrid, MessageSquare, Network, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, SquareTerminal, X } from 'lucide-react';
 import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { LauncherPicker, launcherLabel } from '@/components/terminal/LauncherPicker';
@@ -49,6 +49,21 @@ import {
   saveDesktopSpace,
   type DesktopSpace,
 } from '@/lib/desktop-space';
+import {
+  DESKTOP_MODE_PANEL_LINE,
+  DESKTOP_SIDE_EVENT,
+  applyDesktopSide,
+  BOTH_SIDES_SHOWN,
+  desktopSideEntry,
+  desktopSidesGrid,
+  loadDesktopSides,
+  saveDesktopSides,
+  sidePanelWire,
+  terminalBrowserHost,
+  type BrowserOpenHost,
+  type DesktopSide,
+  type DesktopSides,
+} from '@/lib/desktop-sides';
 import { newSplitTerminalId } from '@/components/terminal/pane-split-state';
 import {
   defaultLauncher,
@@ -113,7 +128,7 @@ import {
   type DesktopCellLayoutPolicy,
 } from '@/lib/cell-layout';
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
-import { BROWSER_FULL_OFF, BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, browserDocked, browserFullState, browserFullStep, browserOpenConsoleLines, addFullRequest, fullRequestId, fullRequestStep, keepCellsWhileFull, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest, type BrowserFull, type BrowserFullEvent, type FullRequest } from '../../../../../src/maturity/desktop-browser-rail';
+import { BROWSER_FULL_OFF, BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, browserDocked, browserFullState, browserFullStep, browserOpenConsoleLines, addFullRequest, type BrowserOpenMain, fullRequestId, fullRequestStep, keepCellsWhileFull, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest, type BrowserFull, type BrowserFullEvent, type FullRequest } from '../../../../../src/maturity/desktop-browser-rail';
 
 const mint = (kind: CellKind): string => mintCellId(kind, Date.now(), Math.random());
 
@@ -123,10 +138,13 @@ function nativeLine(body: string): void {
   console.info(`elanous-cells ${body}`);
 }
 
-/** DESKTOP-BROWSER-SKEW — open the browser on whichever wire this desktop main speaks (browserOpenConsoleLines). */
-function openBrowserLine(mainSpeaksCells: boolean): void {
+/**
+ * DESKTOP-BROWSER-SKEW — open the browser on whichever wire this desktop main speaks (browserOpenConsoleLines) · in a cell,
+ * or the right side place (DESKTOP-TERMINAL-MODE-BROWSER-SIDE).
+ */
+function openBrowserLine(mainSpeaksCells: boolean, host: BrowserOpenHost = 'cell', main: BrowserOpenMain = {}): void {
   // eslint-disable-next-line no-console -- the console is the wire to the desktop main process
-  for (const line of browserOpenConsoleLines(mainSpeaksCells)) console.info(line);
+  for (const line of browserOpenConsoleLines(mainSpeaksCells, host, main)) console.info(line);
 }
 
 function sessionStore(): Storage | null {
@@ -220,19 +238,54 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const [appRefused, setAppRefused] = useState<string | null>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const rightPanelRef = useRef<HTMLDivElement>(null);
+  // DESKTOP-SIDE-HIDE — each mode's left list and right side, shown or hidden on their own (lib/desktop-sides.ts). Hiding
+  // never unmounts: the list, the conversation and every cell stay mounted; the native side panel only leaves the screen.
+  // Both modes' sides at once (read after mount — static export): a mode switch shows that mode's own sides in the same
+  // render, so the side panel never gets the other mode's line in between.
+  const [sidesByMode, setSidesByMode] = useState<Readonly<Record<DesktopSpace, DesktopSides>> | null>(null);
   useEffect(() => {
-    if (!desktopSpaces || !terminalMode || browserFull) return;
+    if (desktopSpaces) setSidesByMode({ chat: loadDesktopSides(storage(), 'chat'), terminal: loadDesktopSides(storage(), 'terminal') });
+  }, [desktopSpaces]);
+  const sides = sidesByMode?.[space] ?? BOTH_SIDES_SHOWN;
+  const sidesRef = useRef(sidesByMode);
+  sidesRef.current = sidesByMode;
+  const flipSide = useCallback((side: DesktopSide, shown?: boolean) => {
+    const mode = spaceRef.current;
+    const all = sidesRef.current ?? { chat: BOTH_SIDES_SHOWN, terminal: BOTH_SIDES_SHOWN };
+    const next = applyDesktopSide(all[mode], shown === undefined ? { side } : { side, shown });
+    if (next === all[mode]) return;
+    saveDesktopSides(storage(), mode, next);
+    debugLog('desktop.side.toggle', { mode, side, shown: next[side], left: next.left, right: next.right });
+    const nextAll = { ...all, [mode]: next };
+    sidesRef.current = nextAll;
+    setSidesByMode(nextAll);
+  }, []);
+  useEffect(() => {
+    if (!desktopSpaces) return;
+    const onSide = (event: Event): void => { const entry = desktopSideEntry((event as CustomEvent).detail); if (entry) flipSide(entry.side, entry.shown); };
+    window.addEventListener(DESKTOP_SIDE_EVENT, onSide);
+    return () => window.removeEventListener(DESKTOP_SIDE_EVENT, onSide);
+  }, [desktopSpaces, flipSide]);
+  // The side panel's place: hidden · its own place (Chat mode · the browser filling the window) · the dock box (Terminal).
+  const panelWire = sidesByMode ? sidePanelWire(space, sides, browserFull) : null;
+  const panelSent = useRef('');
+  useEffect(() => {
+    if (!desktopSpaces || !panelWire) return;
+    // One line per change: «hidden» (off screen) · «reset» (its own place) · the dock box below (Terminal mode).
+    const say = (body: string): void => {
+      if (panelSent.current === body) return;
+      panelSent.current = body;
+      console.info(`${DESKTOP_MODE_PANEL_LINE} ${body}`);
+    };
+    if (panelWire === 'hidden') { say('hidden'); return; }
+    if (panelWire === 'reset') { say('reset'); return; }
     const pane = rightPanelRef.current;
     if (!pane) return;
-    let last = '';
     const measure = () => {
       if (typeof pane.getBoundingClientRect !== 'function') return;
       const { x, y, width, height } = pane.getBoundingClientRect();
       if (width <= 0 || height <= 0) return;
-      const bounds = [x, y, width, height].map(Math.round).join(',');
-      if (bounds === last) return;
-      last = bounds;
-      console.info(`[desktop-mode-panel] ${bounds}`);
+      say([x, y, width, height].map(Math.round).join(','));
     };
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(pane);
@@ -242,9 +295,10 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', measure);
-      console.info('[desktop-mode-panel] reset');
     };
-  }, [desktopSpaces, terminalMode, browserFull]);
+  }, [desktopSpaces, panelWire]);
+  // The page goes away: the side panel takes its own place again.
+  useEffect(() => () => { if (panelSent.current && panelSent.current !== 'reset') console.info(`${DESKTOP_MODE_PANEL_LINE} reset`); }, []);
 
   // The project comes from the URL (?project=…), read after mount (static export: no window while prerendering).
   useEffect(() => {
@@ -544,6 +598,8 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   const [nativeTitle, setNativeTitle] = useState('');
   // DESKTOP-BROWSER-SKEW — does this desktop main speak the cells wire? (an older desktop app never answers the hello)
   const mainSpeaksCells = useRef(false);
+  /** DESKTOP-TERMINAL-MODE-BROWSER-SIDE — what main last said: it reads «open browser side» · its cell hosts the browser. */
+  const mainSide = useRef<{ opensSide: boolean; browserInCell: boolean }>({ opensSide: false, browserInCell: false });
   const [speaksCells, setSpeaksCells] = useState(false);
   const loaded = state !== null;
   // A layout effect declared before the hello's: the listener is up before «hello» goes out, so main's first answer to it
@@ -554,6 +610,12 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
       // DESKTOP-BROWSER-SKEW — main answered on the cells wire (it always does right after «hello»).
       if (!mainSpeaksCells.current) { mainSpeaksCells.current = true; setSpeaksCells(true); debugLog('desktop.cells.wire', { speaks: true }); }
       const native = parseNativeCellsState((event as CustomEvent).detail);
+      if (native) {
+        mainSide.current = {
+          opensSide: ((event as CustomEvent).detail as { opensSide?: unknown }).opensSide === true,
+          browserInCell: native.browser.open || native.browser.poppedOut,
+        };
+      }
       const s = stateRef.current;
       if (!native || !s) return;
       setNativeTitle(native.browser.title ?? '');
@@ -643,6 +705,14 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     nativeLine(`rects ${text}`);
   });
 
+  // DESKTOP-TERMINAL-MODE-BROWSER-SIDE — Terminal mode's «Browser» opens on the right side (graphs/policies/desktop-layout.yaml
+  // modes.terminal.browser_host): the centre cells stay as they are; «Open as cell» is the explicit way into the centre.
+  const browserHost: BrowserOpenHost = desktopSpaces && terminalMode ? terminalBrowserHost() : 'cell';
+  const openBrowser = (host: BrowserOpenHost): void => {
+    debugLog('desktop.cells.browser-button', { wire: mainSpeaksCells.current ? 'cells' : 'old-desktop', host, opensSide: mainSide.current.opensSide });
+    openBrowserLine(mainSpeaksCells.current, host, mainSide.current);
+  };
+
   const logLine = layout ? cellLayoutLogLine(layout) : '';
   useEffect(() => { if (logLine) debugLog('desktop.cells.layout', { line: logLine }); }, [logLine]);
 
@@ -652,7 +722,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
     (id) => statuses.get(id)?.state, (id) => tails.get(id)), [state, statuses, tails]);
   // The chat this shell holds reads the snapshot when it sends (a ref: always the latest, no re-render of the chat).
   const turnMetaRef = useRef<ReturnType<typeof conductorTurnMeta>>(null);
-  turnMetaRef.current = desktopSpaces ? conductorTurnMeta(chatViewFor(space), conductor) : null;
+  turnMetaRef.current = desktopSpaces ? conductorTurnMeta(chatViewFor(space), conductor, desktopSpaceCells('terminal', state?.cells ?? [])) : null;
   const readTurnMeta = useCallback(() => turnMetaRef.current, []);
   const writeCell = useCallback(async (terminalId: string, data: string): Promise<void> => {
     if (!sessionId) throw new Error('no conversation');
@@ -778,10 +848,18 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
               <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" /> Chat
             </button>
           )}
-          {state && !state.cells.some((c) => c.id === BROWSER_CELL_ID && !c.poppedOut) && (
-            <button type="button" onClick={() => { fullAsked.current = null; debugLog('desktop.cells.browser-button', { wire: mainSpeaksCells.current ? 'cells' : 'old-desktop' }); openBrowserLine(mainSpeaksCells.current); }} title="Open the browser (⌘⇧B)" aria-label="Open the browser"
+          {/* DESKTOP-TERMINAL-MODE-BROWSER-SIDE — with the side host the button also shows while the browser is a docked cell:
+              it moves that same browser to the right side (the other cells keep their places). */}
+          {state && (browserHost === 'side' || !state.cells.some((c) => c.id === BROWSER_CELL_ID && !c.poppedOut)) && (
+            <button type="button" data-el="desktop.cells.browser" data-browser-host={browserHost} onClick={() => { fullAsked.current = null; openBrowser(browserHost); }} title={browserHost === 'side' ? 'Open the browser on the right side (⌘⇧B)' : 'Open the browser (⌘⇧B)'} aria-label="Open the browser"
               className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground">
               <Globe className="h-3.5 w-3.5" aria-hidden="true" /> Browser
+            </button>
+          )}
+          {state && browserHost === 'side' && !state.cells.some((c) => c.id === BROWSER_CELL_ID && !c.poppedOut) && (
+            <button type="button" data-el="desktop.cells.browser-as-cell" onClick={() => { fullAsked.current = null; openBrowser('cell'); }} title="Open the browser as a cell in the centre" aria-label="Open the browser as a cell"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm hover:bg-muted hover:text-foreground">
+              <Globe className="h-3.5 w-3.5" aria-hidden="true" /> Open as cell
             </button>
           )}
           {state && speaksCells && !state.cells.some((c) => c.id === FILES_CELL_ID) && (
@@ -811,8 +889,18 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   );
   if (!desktopSpaces) return <div className="flex h-full min-h-0 min-w-0 flex-col">{center}</div>;
 
-  const rightWidth = desktopSpacePolicy.rightWidthRatio * 100;
-  const chatHeight = desktopSpacePolicy.chatHeightRatio * 100;
+  const grid = desktopSidesGrid(space, sides, desktopSpacePolicy);
+  const sideButton = (side: DesktopSide) => {
+    const shown = sides[side];
+    const Icon = side === 'left' ? (shown ? PanelLeftClose : PanelLeftOpen) : (shown ? PanelRightClose : PanelRightOpen);
+    const name = `${shown ? 'Hide' : 'Show'} the ${side} side`;
+    return (
+      <button type="button" data-el={`desktop.side.${side}.toggle`} aria-pressed={!shown} aria-label={name} title={name} onClick={() => flipSide(side)}
+        className={`${side === 'right' && terminalMode ? 'ml-auto ' : ''}inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground`}>
+        <Icon className="h-4 w-4" aria-hidden="true" />
+      </button>
+    );
+  };
   return (
     <div data-desktop-space={space} data-desktop-full={browserFull ? 'browser' : undefined} className="flex h-full min-h-0 min-w-0 flex-col">
       {browserFull ? (
@@ -825,6 +913,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
         </div>
       ) : (
       <div role="group" aria-label="Desktop mode" className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
+        {navigation && sideButton('left')}
         <button type="button" aria-pressed={!terminalMode} title={desktopSpacePolicy.toggleKey} onClick={() => changeMode({ kind: 'select', mode: 'chat' })}
           className="rounded px-3 py-1 text-sm hover:bg-muted aria-pressed:bg-muted aria-pressed:font-semibold">Chat</button>
         <button type="button" aria-pressed={terminalMode} title={desktopSpacePolicy.toggleKey} onClick={() => changeMode({ kind: 'select', mode: 'terminal' })}
@@ -833,6 +922,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
           <summary aria-label="Chat cell options" className="cursor-pointer list-none rounded px-2 hover:bg-muted">⋯</summary>
           <button type="button" className="absolute right-0 z-30 rounded border bg-popover px-3 py-1 shadow" onClick={split}>Split</button>
         </details>}
+        {sideButton('right')}
       </div>
       )}
       {notice && !browserFull && <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1 text-sm">
@@ -840,12 +930,12 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
         <button type="button" className="underline" onClick={() => changeMode({ kind: 'back' })}>Back to chat</button>
       </div>}
       <div className="flex min-h-0 flex-1">
-        {navigation && !browserFull && <aside data-desktop-list={view.leftList} style={{ width: policy.sidebar.widthPx }}
-          className="hidden min-h-0 shrink-0 border-r border-border md:block">{navigation(space)}</aside>}
+        {navigation && !browserFull && <aside data-el="side.left" data-side-shown={sides.left ? 'true' : 'false'} data-desktop-list={view.leftList} style={{ width: policy.sidebar.widthPx }}
+          className={`hidden min-h-0 shrink-0 border-r border-border ${sides.left ? 'md:block' : ''}`}>{navigation(space)}</aside>}
         <div className="grid min-h-0 min-w-0 flex-1 motion-safe:transition-[grid-template-columns,grid-template-rows] motion-reduce:transition-none"
           style={{
-            gridTemplateColumns: browserFull ? '100% 0%' : `${terminalMode ? 100 - rightWidth : 0}% ${terminalMode ? rightWidth : 100}%`,
-            gridTemplateRows: browserFull ? '100% 0%' : `${terminalMode ? chatHeight : 100}% ${terminalMode ? 100 - chatHeight : 0}%`,
+            gridTemplateColumns: browserFull ? '100% 0%' : grid.columns,
+            gridTemplateRows: browserFull ? '100% 0%' : grid.rows,
             transitionDuration: `${desktopSpacePolicy.transitionMs}ms`,
           }}>
           <div hidden={!terminalMode && !browserFull} className="col-start-1 row-span-2 row-start-1 min-h-0 min-w-0 overflow-hidden">
@@ -854,7 +944,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
               {!browserFull && displayCells.length === 0 && <p className="pointer-events-none absolute inset-0 grid place-content-center text-sm text-muted-foreground">Choose a session or open a terminal</p>}
             </div>
           </div>
-          <section hidden={browserFull} aria-label="Conversation" data-chat-placement={view.chatPlacement} data-chat-view={chatView} data-conversation-id={sessionId}
+          <section hidden={browserFull || (terminalMode && !grid.rightColumn)} data-el={terminalMode ? 'side.right' : undefined} aria-label="Conversation" data-chat-placement={view.chatPlacement} data-chat-view={chatView} data-conversation-id={sessionId}
             className="relative col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-hidden">
             <ConductorBar view={chatView} context={conductor} emptyNote={conductorPolicy().emptyNote} write={writeCell} onFocus={focus} onNote={conductorNote} />
             <div className="relative min-h-0 flex-1"><ConductorTurnContext.Provider value={readTurnMeta}>{children}</ConductorTurnContext.Provider></div>
@@ -863,7 +953,7 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
               <div className="relative min-h-0 flex-1">{renderBody(focusedApp)}</div>
             </div>}
           </section>
-          <div ref={rightPanelRef} hidden={!terminalMode || browserFull} aria-hidden="true" className="col-start-2 row-start-2 min-h-0 min-w-0" />
+          <div ref={rightPanelRef} hidden={!grid.rightColumn || browserFull} aria-hidden="true" className="col-start-2 row-start-2 min-h-0 min-w-0" />
         </div>
       </div>
     </div>

@@ -38,7 +38,11 @@ export function bundleInstalledWizardPlugin(installedPath: string, outputDir: st
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof (raw as { name?: unknown }).name !== 'string') {
     throw new Error('invalid market plugin manifest name');
   }
-  const { manifest, inferred } = loadPluginManifestFromDir(source, { id: (raw as { name: string }).name });
+  const identity = (raw as { id?: unknown; name: string }).id ?? (raw as { name: string }).name;
+  if (typeof identity !== 'string' || !/^[a-z0-9][a-z0-9-]{1,39}$/.test(identity)) {
+    throw new Error('invalid market plugin manifest id');
+  }
+  const { manifest, inferred } = loadPluginManifestFromDir(source, { id: identity });
   if (inferred || !/^[a-z0-9][a-z0-9-]{1,39}$/.test(manifest.id) ||
     !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$/.test(manifest.version)) {
     throw new Error('invalid market plugin manifest name or version');
@@ -48,7 +52,7 @@ export function bundleInstalledWizardPlugin(installedPath: string, outputDir: st
   }
   const files = packageFiles(source);
   if (!files.length) throw new Error('empty plugin bundle');
-  if (manifest.id !== (raw as { name: string }).name) throw new Error('market plugin manifest name mismatch');
+  if (manifest.id !== identity) throw new Error('market plugin manifest id mismatch');
   for (const asset of [manifest.main, ...(manifest.contributes.graphs ?? []), ...(manifest.contributes.vocab ?? []), ...(manifest.contributes.nodes ?? [])]) {
     if (asset === './plugin.ts' && !('main' in (raw as object))) continue;
     if (!files.includes(asset.replace(/^\.\//, ''))) throw new Error(`market manifest asset missing: ${asset}`);

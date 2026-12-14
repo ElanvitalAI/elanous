@@ -4473,10 +4473,21 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             : outcome.goalStopReason === 'max_turns' ? 'Turn cap reached — continuing automatically · or send your next input'
               : `${compactNote}Turn done · Enter send · Ctrl+Q quit`;
         const failure = turnReplyFailureMessage(turnSessionId, outcome.kind === 'failed', outcome.authFailureKind, outcome.error);
-        if (failure) appendMessage(turnSessionId, {
-          role: 'assistant', content: failure, ts: new Date().toISOString(), replyFinal: false, replyFailure: true,
-          ...(outcome.authFailureKind ? { replyFailureKind: outcome.authFailureKind } : {}),
-        });
+        if (failure) {
+          try {
+            appendMessage(turnSessionId, {
+              role: 'assistant', content: failure, ts: new Date().toISOString(), replyFinal: false, replyFailure: true,
+              ...(outcome.authFailureKind ? { replyFailureKind: outcome.authFailureKind } : {}),
+            });
+          } catch (error) {
+            // A failed diagnostic write must leave the turn door and queue free to settle.
+            debug.log('tui.next', 'reply-failure-persist-failed', {
+              sessionId: turnSessionId,
+              code: (error as NodeJS.ErrnoException | undefined)?.code,
+              error: String(error),
+            }, { level: 'warn' });
+          }
+        }
         session = loadSessionIncremental(turnSessionId);
         // HAND-LLM-ERROR-AUTO-RESUME — a transient provider failure retries itself (backoff 2s→8s→30s, ≤3)
         // without a person's Enter; after the cap the failure card stands and the run-doctor graph

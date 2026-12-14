@@ -923,7 +923,12 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   const levelValues = strs(lv.values).length ? strs(lv.values) : ['live', 'shadow', 'off'];
   const start = str(lv.start) || levelValues[0]!;
   if (!levelValues.includes(start)) errors.push(`levels.start ${start} is not one of ${levelValues.join('|')}`);
-  for (const p of Object.keys(policies)) if (!used.has(p) && !nodes.some(n => nodeKind(n.kind)?.needsPolicies?.includes(p))) warnings.push(`policies.${p} is never referenced`);
+  for (const node of nodes) {
+    const def = nodeKind(node.kind);
+    for (const policy of def?.needsPolicies ?? []) used.add(policy);
+    for (const policy of def?.optionalPolicies ?? []) used.add(policy);
+  }
+  for (const p of Object.keys(policies)) if (!used.has(p)) warnings.push(`policies.${p} is never referenced`);
 
   // ── portability: nothing install-specific anywhere in the package ──
   const all: Array<{ at: string; s: string }> = []; walkStrings(j, '', all);

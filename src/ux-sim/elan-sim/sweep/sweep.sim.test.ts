@@ -3,17 +3,18 @@
 // LAND-STEWARD zombie · RAIL-CANARY 3 days) and screen fixtures captured from the els panes that day (TC «⚠ 멈춤 의심» ·
 // a hand on «a person is needed») — each shape is one finding, a repeat folds, a shape seen twice is one cell, one COS mail.
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 import { cellIdOf, ledgerPaths, readRows, readSweepState, type CellBoard, type Finding } from './findings.js';
 import { detectLive, readLive, type ElanLedgerReading } from './live.js';
-import { loadSweepPolicy, severityOf } from './policy.js';
+import { ELAN_SIM_SWEEP_POLICY_FILE, loadSweepPolicy, severityOf } from './policy.js';
 import { actionlessOf, readLayers, recordSweep, sweepLive, sweepReplay, sweepScenes, sweepTui, writeLayer, type LayerResult } from './sweep.js';
 import { detectTui, readTui, screenHash, type PaneSnapshot } from './tui.js';
 import { runSweepCli } from './cli.js';
+import { expectedAuditKeys, runLiveSweepAudit } from '../../sim-world/supervisors/elan-sim-sweep-live-detectors.js';
 
 const P = loadSweepPolicy();
 const REPO = join(import.meta.dir, '../../../..');
@@ -28,6 +29,18 @@ const MAP_BODIES = new Set(['TC', 'UX', 'MK', 'OP', 'COS', 'BRD', 'DSP']);
 const ctx = { hasBody: (a: string) => MAP_BODIES.has(a), prevSizes: {}, now: NOW };
 
 describe('live detectors — the 12-12 audit yardsticks as code', () => {
+  test('the live reader and recorder write one row for each audit shape', () => {
+    expect(runLiveSweepAudit().keys).toEqual(expectedAuditKeys);
+  });
+
+  test('an unreadable organ ledger is named as unknown', () => {
+    const audit = runLiveSweepAudit();
+    expect(audit.status).toBe('partial');
+    expect(audit.unknown).toBe(1);
+    expect(audit.why).toContain('«?»');
+    expect(audit.why).toContain('organ:unreadable');
+  });
+
   const fleet: ElanLedgerReading[] = [
     reading({ id: 'dsp', address: 'DSP' }),                                                       // healthy
     reading({ id: 'watchers-check', address: 'WATCHERS-CHECK', ticks: 25, actions: 0, breachTicks: 25, breachZeroTicks: 25 }),
@@ -95,7 +108,28 @@ describe('live detectors — the 12-12 audit yardsticks as code', () => {
     expect(shapes(detectLive(rs, ctx, P))).toEqual(['MACROPHAGE|breach-no-action', 'MACROPHAGE|tick-no-action']);
   });
 
-  test('edge — a ledger longer than read_tail_mb whose tail does not reach the window start is «?» (no false «행동 0») · the layer says partial', () => {
+  test('a legacy policy reads loop ledgers from the bundled paths', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sweep-legacy-'));
+    try {
+      const policy = parseYaml(readFileSync(ELAN_SIM_SWEEP_POLICY_FILE, 'utf8'));
+      delete policy.live.paths;
+      policy.live.tick_no_action.min_ticks = 1;
+      const policyPath = join(root, 'policy.yaml');
+      writeFileSync(policyPath, stringifyYaml(policy));
+      const home = join(root, 'loop-agents', 'legacy');
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, 'cases.jsonl'), JSON.stringify({ at: NOW.toISOString(), kind: 'tick' }) + '\n');
+      const result = sweepLive(loadSweepPolicy(policyPath), {
+        stateRoot: root, repoRoot: REPO, map: null, prev: readSweepState('/nonexistent'), now: NOW,
+      });
+      expect(result.status).toBe('ok');
+      expect(shapes(result.findings)).toEqual(['LEGACY|tick-no-action']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('edge — a ledger longer than read_tail_mb whose tail contains an out-of-order older row is «?» (no false «행동 0») · the layer says partial', () => {
     const root = mkdtempSync(join(tmpdir(), 'sweep-trunc-'));
     const home = join(root, 'loop-agents', 'big');
     mkdirSync(home, { recursive: true });
@@ -104,7 +138,8 @@ describe('live detectors — the 12-12 audit yardsticks as code', () => {
     const early = Array.from({ length: 40 }, (_, i) => JSON.stringify({ at: ago(23 - i * 0.01), kind: 'act', why: pad }));
     const tickRow = JSON.stringify({ at: ago(1), kind: 'tick', why: `k 1 (목표 ≤ 0) 위반 · 대상 1 · 행동 0/0 ${pad}` });
     const late = Array.from({ length: Math.ceil(P.live.readTailMb * 1_048_576 / tickRow.length) + 10 }, () => tickRow);
-    writeFileSync(join(home, 'cases.jsonl'), [...early, ...late].join('\n') + '\n');
+    const oldRow = JSON.stringify({ at: ago(48), kind: 'tick' });
+    writeFileSync(join(home, 'cases.jsonl'), [...early, ...late, oldRow].join('\n') + '\n');
     const r = sweepLive(P, { stateRoot: root, repoRoot: REPO, map: null, prev: readSweepState('/nonexistent'), now: NOW });
     expect(r.findings.filter(f => f.elan === 'BIG')).toEqual([]);
     expect(r.status).toBe('partial');
@@ -396,7 +431,7 @@ describe('scenes layer · replay layer · the Weave', () => {
     const text = readFileSync(join(REPO, 'graphs/triggers/elan-sim-fed-sweep.yaml'), 'utf8');
     expect(parseGraphTemplateYaml(text, 'elan-sim-fed-sweep').errors).toEqual([]);
     const g = parseYaml(text) as { loop: { trigger: { cron: string }; lane?: string }; nodes: { node_id: string; recipe: string }[] };
-    expect(g.nodes.map(n => n.node_id)).toEqual(['scenes', 'live', 'tui', 'replay', 'record', 'done', 'failed']);
+    expect(g.nodes.map(n => n.node_id)).toEqual(['scenes', 'live', 'tui', 'replay', 'directives', 'record', 'done', 'failed']);
     const recipes = parseYaml(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, unknown>;
     for (const n of g.nodes.filter(x => x.recipe.startsWith('cmd:'))) expect(recipes[n.recipe.slice(4)]).toBeDefined();
     expect(g.loop.trigger.cron).toMatch(/^\d+ \* \* \* \*$/u);

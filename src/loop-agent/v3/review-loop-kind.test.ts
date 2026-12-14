@@ -15,6 +15,7 @@ import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triageP
 import { ReviewSlotLedger } from '../../agent-substrate/review-runner-guard.js';
 import { emptyReviewLoopState, readReviewLoopState, withReviewLoopStateLock, writeReviewLoopState } from '../../kit/review-loop/index.js';
 import { loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
+import { livePrHeadRetrySpent, liveReviewFailureBlocks } from '../../kit/review-mix/live.js';
 
 const policies = loadCard('review-loop').policies;
 const now = new Date('2027-01-04T01:00:00Z');
@@ -24,7 +25,8 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: number; freeSlots?: number; unreadableLedger?: boolean; refuseStart?: boolean } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'review-loop-clear-stale-')); dirs.push(root);
+  // Mission TMPDIR can sit under the operational root, where the test write guard blocks stage-ledger writes.
+  const root = mkdtempSync(join('/tmp', 'review-loop-clear-stale-')); dirs.push(root);
   const stateRoot = join(root, 'state'); const results = join(root, 'review-results'); mkdirSync(results, { recursive: true });
   const rows = waits.map((w, i) => ({ at: new Date(now.getTime() - (10 - i) * 60_000).toISOString(), pr: w.pr, head: w.head, event: 'decision', cls: 'review-required' }));
   const started: number[] = []; const triaged: string[] = [];
@@ -50,8 +52,8 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
   const model = reviewerModel('claude-acp', loadReviewMixPolicy());
   const save = (pr: number, head: string, verdict: string, extra: Record<string, unknown> = {}) =>
     writeFileSync(join(results, `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict, headCommit: head, reviewer: 'claude-acp', model, respondedModel: `claude-${model}`, mustFix: ['이름 바꾸기'], shouldFix: [], ...extra }));
-  const tick = () => withPolicies(policies, async () => {
-    const ctx = { now, card } as unknown as BodyCtx;
+  const tick = (at = now) => withPolicies(policies, async () => {
+    const ctx = { now: at, card } as unknown as BodyCtx;
     const obs = await body.observe(ctx) as Observation;
     const planned = body.plan(obs, ctx);
     const lines: string[] = [];
@@ -540,5 +542,99 @@ describe('review loop state lock (REVIEW-LOOP-STATE-LOCK · #44647 review core �
     const r2 = await tickAgent(card, body, ports, new Date(clockMs));
     expect(r2.acted.filter(a => a.startsWith('review:'))).toHaveLength(2);
     expect(started.length).toBe(2);
+  });
+});
+
+// REVIEW-POOL-NO-VERDICT (12-13 measured: #45628 — 77 terra runs on one head in 24h · a train ask on the old head never re-keyed).
+describe('REVIEW-POOL-NO-VERDICT — the body bounds no-result runs per key and re-keys every wait source', () => {
+  test('an empty ACP error spends the same-head budget and counts against the reviewer', async () => {
+    const pr = 45893;
+    const head = headOf(pr);
+    const w = world([{ pr, head }]);
+    w.deps.logTail = () => JSON.stringify({
+      headCommit: head,
+      failureReason: 'acp-stop:error: claude ended the turn with no text (tool calls 0)',
+    });
+    w.deps.decide = () => ({
+      pr, primary: 'claude-acp', reviewer: 'claude-acp', order: ['claude-acp'], fallback: [],
+      blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: '',
+    });
+    for (let tick = 0; tick < 6; tick++) await w.tick(new Date(now.getTime() + tick * 60_000));
+    expect(w.started).toEqual([45893, 45893, 45893]);
+    expect(w.state().headRuns?.['45893@0000b345abab']?.n).toBe(3);
+    const policy = loadReviewMixPolicy();
+    expect(liveReviewFailureBlocks(w.stateRoot, policy, now.getTime() + 6 * 60_000)['claude-acp']).toContain('3 failed runs in a row');
+    expect(livePrHeadRetrySpent(w.stateRoot, pr, head, policy)).toBeNull();
+  });
+
+  test('a train wait re-keys after a stale run settles and adopts the current-head result', async () => {
+    const pr = 51405;
+    const oldHead = headOf(pr, 'cd');
+    const head = headOf(pr, 'ef');
+    const w = world([]);
+    w.deps.trainRequests = () => [{ pr, head: oldHead, since: now.toISOString(), trainAskedAt: now.toISOString() }];
+    await w.tick();
+    w.deps.logTail = () => JSON.stringify({ headCommit: head });
+    w.save(pr, head, 'warn');
+    await w.tick();
+    expect(w.state().headRuns?.['51405@0000c8cdcdcd']?.n).toBe(1);
+    expect((await w.tick()).planned).toEqual(['settle:51405@0000c8cdefef']);
+    expect(w.started).toEqual([51405]);
+  });
+
+  test('three failed runs of one key → that key is held with one incident on every start path · another PR still dispatches', async () => {
+    const pr = 51401; const head = headOf(pr); const other = 51402;
+    const w = world([{ pr, head }]);
+    const incidents: string[] = [];
+    for (let i = 0; i < 6; i++) await w.tick(); // dead pid · no result · empty log = «failed» each settle
+    expect(w.started).toEqual([pr, pr, pr]);
+    expect(w.state().headRuns?.[k(pr, head)]?.n).toBe(3);
+    for (let i = 0; i < 3; i++) {
+      const { obs, planned } = await w.tick();
+      incidents.push(...(obs.incidents ?? []).map(x => JSON.stringify(x)));
+      expect(planned.filter(p => p.startsWith('review:'))).toEqual([]);
+      // the organ fallback (the brain's closed choice table) does not offer the capped key either
+      const organ = ((obs as unknown as { elan?: { organChoices?: Array<{ action: string; target?: string }> } }).elan?.organChoices ?? []);
+      expect(organ.filter(c => c.action === 'review' && c.target === k(pr, head))).toEqual([]);
+      expect(obs.facts.some(line => line.includes(`#${pr}`) && line.includes('같은 head 결과 없는 실행 3회'))).toBe(true);
+    }
+    expect(w.started).toEqual([pr, pr, pr]);
+    expect(incidents.length).toBe(1); // one L0 incident for the key, not one per tick
+    expect(incidents[0]).toContain(k(pr, head));
+    // a new key (another PR) is not held by this one
+    const w2 = world([{ pr, head }, { pr: other, head: headOf(other) }]);
+    const s = w2.state(); s.headRuns = { [k(pr, head)]: { n: 3, at: now.toISOString() } }; writeReviewLoopState(w2.home, s);
+    await w2.tick();
+    expect(w2.started).toEqual([other]);
+  });
+
+  test('the start re-reads the cap: a key charged to the cap after the plan (another writer) is not started', async () => {
+    const pr = 51404; const head = headOf(pr);
+    const w = world([{ pr, head }]);
+    const s0 = w.state(); s0.headRuns = { [k(pr, head)]: { n: 2, at: now.toISOString() } }; writeReviewLoopState(w.home, s0);
+    await withPolicies(policies, async () => {
+      const ctx = { now, card: w.card } as unknown as BodyCtx;
+      const obs = await w.body.observe(ctx) as Observation;
+      const planned = w.body.plan(obs, ctx);
+      expect(planned.map(p => `${p.action}:${p.target}`)).toEqual([`review:${k(pr, head)}`]);
+      withReviewLoopStateLock(w.home, () => { const s1 = readReviewLoopState(w.home); s1.headRuns = { [k(pr, head)]: { n: 3, at: now.toISOString() } }; writeReviewLoopState(w.home, s1); });
+      const r = await w.body.actions.review!.run(k(pr, head), { ...ctx, obs, by: 'test' });
+      expect(r.line).toContain('같은 head 결과 없는 실행 상한');
+    });
+    expect(w.started).toEqual([]);
+  });
+
+  for (const source of ['land', 'train', 'judge', 'p0'] as const) test(`a ${source} wait on the old head is keyed by the PR's current head (its saved result settles it · no start)`, async () => {
+    const pr = 51403; const oldHead = headOf(pr, 'cd'); const newHead = headOf(pr, 'ef');
+    const w = world(source === 'land' ? [{ pr, head: oldHead }] : []);
+    const wait = { pr, head: oldHead, since: now.toISOString(), trainAskedAt: now.toISOString() };
+    if (source === 'train') w.deps.trainRequests = () => [wait];
+    if (source === 'judge') w.deps.judgeRequests = () => [{ pr, head: oldHead, since: now.toISOString() }];
+    if (source === 'p0') w.deps.p0GreenWaits = () => [{ pr, head: oldHead, since: now.toISOString() }];
+    const s = w.state(); s.headNow = { [String(pr)]: { old: oldHead, now: newHead, at: now.toISOString() } }; writeReviewLoopState(w.home, s);
+    w.save(pr, newHead, 'warn');
+    const { planned } = await w.tick();
+    expect(w.started).toEqual([]);
+    expect(planned).toContain(`settle:${k(pr, newHead)}`);
   });
 });

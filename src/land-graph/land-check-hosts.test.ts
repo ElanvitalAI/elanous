@@ -65,11 +65,11 @@ describe('capacityOrder (the land command LAND_TSC_HOSTS)', () => {
     { host: 'gcp4', ncpu: 32, load1: 2, loadAt: fresh, health: 'healthy' },
   ];
   test('the lane host stays first when it has room', () => {
-    expect(capacityOrder(['gcp3', 'mbp', 'gcp4'], 'gcp3', facts, POL, NOW)).toEqual(['gcp3', 'gcp4']);
+    expect(capacityOrder(['gcp3', 'mbp', 'gcp4'], 'gcp3', facts, POL, NOW)).toEqual(['gcp3', 'gcp4', 'mbp']);
   });
   test('a busy lane host loses first place · no lane = pure capacity', () => {
-    expect(capacityOrder(['mbp', 'gcp3', 'gcp4'], 'mbp', facts, POL, NOW)).toEqual(['gcp4', 'gcp3']);
-    expect(capacityOrder(['mbp', 'gcp3', 'gcp4'], undefined, facts, POL, NOW)).toEqual(['gcp4', 'gcp3']);
+    expect(capacityOrder(['mbp', 'gcp3', 'gcp4'], 'mbp', facts, POL, NOW)).toEqual(['gcp4', 'gcp3', 'mbp']);
+    expect(capacityOrder(['mbp', 'gcp3', 'gcp4'], undefined, facts, POL, NOW)).toEqual(['gcp4', 'gcp3', 'mbp']);
   });
   test('a host the facts do not know is unmeasured → after the measured ones', () => {
     expect(capacityOrder(['newbox', 'gcp3'], undefined, facts, POL, NOW)).toEqual(['gcp3', 'newbox']);

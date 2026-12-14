@@ -79,6 +79,8 @@ export interface ConductorRow {
   /** The Overview's state word, or `unknown` before the first read. */
   readonly state: PaneState | 'unknown';
   readonly lastLine: string;
+  /** Zero-based order in the terminal layout, independent of attention sorting. */
+  readonly position?: number;
 }
 
 export interface ConductorContext {
@@ -140,8 +142,13 @@ export function conductorToolsOn(view: ChatView, context: ConductorContext): boo
 }
 
 /** What a turn carries on `_meta.elanous.conductor` (nothing in the plain view). */
-export function conductorTurnMeta(view: ChatView, context: ConductorContext): { cells: ConductorRow[]; more: number } | null {
-  return view === 'conductor' && context.rows.length > 0 ? { cells: [...context.rows], more: context.more } : null;
+export function conductorTurnMeta(view: ChatView, context: ConductorContext, layout?: readonly ConductorCellInput[]): { cells: ConductorRow[]; more: number } | null {
+  if (view !== 'conductor' || context.rows.length === 0) return null;
+  const terminals = layout?.filter((cell) => cell.kind === 'terminal' && cell.terminalId && cell.launcher);
+  return { cells: context.rows.map((row) => {
+    const position = terminals?.findIndex((cell) => cell.id === row.id);
+    return position !== undefined && position >= 0 ? { ...row, position } : row;
+  }), more: context.more };
 }
 
 // The turn's cells belong to the view that sends it: CellShell provides its current snapshot to the chat it holds, and that

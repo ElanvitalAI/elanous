@@ -9,8 +9,8 @@ test('live role policy pack includes roles.yaml', () => {
 });
 
 const chains = {
-  apex: ['route:sol-default', 'route:terra-default', 'route:claude-acp', 'route:gemini-acp', 'route:grok'],
-  high: ['route:terra-default', 'route:claude-acp', 'route:gemini-acp', 'route:grok'],
+  apex: ['route:sol-default', 'route:terra-default', 'route:gemini-acp', 'route:grok', 'route:claude-acp'],
+  high: ['route:terra-default', 'route:gemini-acp', 'route:grok', 'route:claude-acp'],
   base: ['route:luna-default', 'route:luna-openrouter'],
 } as const;
 

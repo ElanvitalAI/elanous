@@ -1,4 +1,5 @@
 import { isEnterpriseBucketPath } from '../members/enterprise-bucket.js';
+import { isEnterpriseAppSharePath } from '../members/enterprise-app-share.js';
 import { SPACE_HOME_PATH } from '../members/space-home-contract.js';
 import { isOrgMarketPath } from '../members/org-market-api.js';
 // NEXUS · HTTP API server (Phase N-1 PR δ — read-only)
@@ -661,7 +662,7 @@ import {
   handleWorkflowGenerate,
   handleWorkflowSynth,
 } from "./workflows.js";
-import { handleTriggersSnapshot } from "./triggers.js";
+import { handleNexusTriggers, handleTriggersSnapshot } from "./triggers.js";
 import { handleWorkflowTemplatesList } from "./workflow-templates.js";
 import {
   graphAccessForRequest,
@@ -700,6 +701,7 @@ import {
   type MembersApi,
 } from "../members/members-api.js";
 import { createMemberStore, type MemberStore } from "../members/member-store.js";
+import { defaultMembersSqlitePath } from "../members/org-admin-store.js";
 import { createNexusRoomsApi, type NexusRoomsApi } from "../../rooms/rooms-nexus.js";
 import { resolveChannelBotToken } from "../../channel-bot-token.js";
 import { resolveTelegramChannels } from "../../domains/telegram-channels.js";
@@ -1837,6 +1839,10 @@ function defaultMembersApi(
           : undefined;
         return createConfiguredMembersApi({
           store: memberStore,
+          // ENT-DAEMON-ENTERPRISE-DBPATH: the daemon's own member store lives at
+          // defaultMembersSqlitePath(); pass it so the org bucket and market routes
+          // (and /v1/space/home storage) are live. Injected test stores stay off.
+          enterpriseDbPath: defaultMembersSqlitePath(),
           ...(deploymentAuthority ?? {}),
           pinPublicHandle: candidate
             ? (handle, memberId) =>
@@ -3818,7 +3824,8 @@ retry.addEventListener('click',async()=>{
       /^\/v1\/orgs\/[a-zA-Z0-9_-]{1,64}\/market\/(index\.json|marketplace\.json|index\.sig)$/.test(
         pathname,
       ));
-  const enterpriseMemberRoute = pathname === SPACE_HOME_PATH || isOrgMarketPath(pathname) || isEnterpriseBucketPath(pathname);
+  const enterpriseMemberRoute = pathname === SPACE_HOME_PATH || isOrgMarketPath(pathname) || isEnterpriseBucketPath(pathname) ||
+    isEnterpriseAppSharePath(pathname);
   if (
     method !== "OPTIONS" &&
     pathname.startsWith("/v1/") &&
@@ -5011,7 +5018,7 @@ retry.addEventListener('click',async()=>{
   }
   // DESKTOP-TERM-SPLIT — the desktop panes' shells: alive and last output (the sidebar's status dots).
   if (pathname === "/v1/desktop/terminal-status") {
-    const { handleDesktopTerminalStatus } = await import("./desktop-terminal-launchers-route.js");
+    const { handleDesktopTerminalStatus } = await import("./desktop-terminal-status-route.js");
     const { listAllPreviewTerminals } = await import("../../web-terminal/preview-tap-registry.js");
     return handleDesktopTerminalStatus(req, {
       authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
@@ -7271,6 +7278,13 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-not-wired" }, 503);
     return handleTriggersSnapshot(req, opts.metaApi);
+  }
+  // NEXUS-TRIGGERS-ONE-VIEW — the one Nexus Triggers list (graph registry ·
+  // eln schedule · chat schedules · watch promises). `?all=1` unfolds system loops.
+  if (pathname === "/v1/nexus/triggers") {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    return handleNexusTriggers(req, opts.metaApi);
   }
   // Surface-unification §F2 (2026-05-11) — starter workflow templates
   // for the PWA '+ New' picker. Returns metadata + raw YAML so the

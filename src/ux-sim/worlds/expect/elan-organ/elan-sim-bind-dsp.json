@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-BIND-DSP": {
+      "expect": "green",
+      "reason": "DSP ticks its real assignment, reclamation and supply-refill path against synthetic devices.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

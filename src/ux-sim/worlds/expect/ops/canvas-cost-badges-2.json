@@ -3,7 +3,7 @@
   "entries": {
     "ops/CANVAS-COST-BADGES-2": {
       "expect": "green",
-      "reason": "A qualifying result supplies all three badge metrics and a monthly estimate. A failed retry preserves its raw result and leaves the monthly estimate unknown.",
+      "reason": "The rendered panel shows usage and monthly estimates for qualifying events. A failed retry replaces the previous metrics, and an unscheduled run has no Automation card.",
       "greenSince": "2026-12-12"
     }
   }

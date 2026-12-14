@@ -6,8 +6,11 @@
 # case-insensitively against the repo-relative path).
 version: 1
 paths:
+  # SEC4-AUTH-NOT-AUTHOR (weave-1213): «auth» is the auth word, not «author» — src/graph-v2/author/* (Weave authoring) and 19
+  # other author*/authoring* files were security-4 by substring and waited for a securityClear review nobody owes them.
+  # authorize/authorization (authori[sz]) still bind.
   - cls: auth
-    re: '^src/(auth|oauth|members)/|^src/els/(server-auth|holder)|(^|/)(auth|oauth|login)[^/]*(/|$)'
+    re: '^src/(auth|oauth|members)/|^src/els/(server-auth|holder)|(^|/)(auth(?!or(?!i[sz]))|oauth|login)[^/]*(/|$)'
   # Land-path authority boundary: who may land/veto (org land-authority · org-map) and the land/waiver scripts that hold the
   # credentials and make the actual merge call (op-direct-land-v2 · op-waiver). src/cli/land-graph-cli.ts is NOT here
   # (SEC4-PATHS-RELAX): it is a large kit/loop CLI that only shells out to those scripts — every kit PR touching it waited

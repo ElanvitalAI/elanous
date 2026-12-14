@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-GRAPH-SUBMIT-RETIRE-PROOF
+    module: src/ux-sim/sim-world/land/goal-land-graph-submit-retire-proof.ts

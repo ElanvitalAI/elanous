@@ -8,6 +8,7 @@ import { useNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { useGraphHistory } from './use-graph-history';
 import { NexusApiError, type GraphKindEntry, type HarnessGraphEventWire, type RunGraphDetail } from '@/nexus/client';
 import { applyRunGraphEvents, RUN_NODE_WIDTH, runGraphToFlow, type RunGraphNodeData } from '@/lib/run-graph-flow';
+import { ElanStage } from '@/components/chat/ElanStage';
 import { overlayLedgerFromFeed } from './run-feed';
 import type { StagePolicy } from '../../../../../src/work-canvas/elan-stage';
 import {
@@ -78,7 +79,7 @@ function RunNode({ data }: NodeProps) {
       {run?.organ && (
         <div className="flex max-w-[170px] items-center gap-1 text-[10px] text-text-secondary" data-testid={`run-organ-${node.label}`}>
           <span className="truncate">{organBadgeText(run.organ)}</span>
-          {node.onOpenStage && <button type="button" className="nodrag rounded border border-border px-1" onClick={node.onOpenStage}>무대</button>}
+          {node.onOpenStage && <button type="button" className="nodrag rounded border border-border px-1" onClick={(event) => { event.stopPropagation(); node.onOpenStage?.(); }}>Open Elan stage</button>}
         </div>
       )}
       {node.outputHandles.map((id, index) => (
@@ -170,9 +171,10 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
   // CANVAS-RUN-OVERLAY — the chosen run (default newest) at the replay cut; drawn on the version it ran on.
   const [runIndex, setRunIndex] = useState(0);
   const [cut, setCut] = useState<number | null>(null);
+  const [stageNode, setStageNode] = useState<string | null>(null);
   // Any change of the shown graph (list click · clone · first load) starts again at its newest run, whole ledger.
   const [runScope, setRunScope] = useState<string | null>(selected);
-  if (runScope !== selected) { setRunScope(selected); setRunIndex(0); setCut(null); }
+  if (runScope !== selected) { setRunScope(selected); setRunIndex(0); setCut(null); setStageNode(null); }
   // Without a `runs` prop the canvas reads the daemon's run feed (operator gate · read-only): the run list, then the chosen
   // run's ledger ⊕ its organ nodes' organ-event@1 lines folded by the stage reducer.
   const feedOn = !runs && selected !== null && typeof client.getGraphRunFeed === 'function' && typeof client.getGraphRunFeedRun === 'function';
@@ -193,7 +195,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
           try { lines[node] = (await client.getOrganEvents(ref.organ)).events; } catch { /* no badge for that organ */ }
         }
       }
-      return overlayLedgerFromFeed(wire, lines, policy);
+      return { ...overlayLedgerFromFeed(wire, lines, policy), policy };
     },
   });
   const runChoices: ReadonlyArray<{ runId: string; startedAt?: string | null }> | null = runs ?? feedList.data?.runs ?? null;
@@ -212,11 +214,15 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
     return applyRunGraphEvents({ ...base, id: displayGraph.id }, growth as unknown as HarnessGraphEventWire[]);
   }, [displayGraph, ledger, overlay, runPick, versionMissing]);
   const flow = useMemo(() => runGraph && runGraph.id === selected ? runGraphToFlow(runGraph) : null, [runGraph, selected]);
+  const stagePolicy = feedLedger.data?.policy;
+  const stage = stageNode !== null && overlay && ledger && !versionMissing
+    ? (overlay.upto >= overlay.lastSeq ? ledger.organs?.[stageNode] : ledger.organAt?.(stageNode, overlay.upto))
+    : null;
   const nodes = useMemo(() => flow?.nodes.map((node) => {
     const badge = versionMissing ? undefined : overlay?.nodes[node.id];
-    const target = overlay && onOpenStage && !versionMissing ? organStageTarget(overlay, node.id) : null;
-    return { ...node, type: 'run', data: { ...node.data, ...(badge ? { run: badge } : {}), ...(target ? { onOpenStage: () => onOpenStage!(target) } : {}) } };
-  }) ?? [], [flow, overlay, onOpenStage, versionMissing]);
+    const target = overlay && (onOpenStage || stagePolicy) && !versionMissing ? organStageTarget(overlay, node.id) : null;
+    return { ...node, type: 'run', data: { ...node.data, ...(badge ? { run: badge } : {}), ...(target ? { onOpenStage: () => { if (onOpenStage) onOpenStage(target); else setStageNode(node.id); } } : {}) } };
+  }) ?? [], [flow, overlay, onOpenStage, stagePolicy, versionMissing]);
   const edges = useMemo(() => flow?.edges.map((edge) => {
     if (versionMissing) return edge;
     const taken = overlay?.edges.find((e) => e.from === edge.source && e.to === edge.target);
@@ -429,7 +435,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
         {runChoices && runChoices.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs" data-testid="run-overlay-bar">
             <label className="text-[10px] text-text-tertiary">지난 런
-              <select aria-label="지난 런 되감기" value={runIndex} onChange={(event) => { setRunIndex(Number(event.target.value)); setCut(null); }} className="ml-1 text-xs">
+              <select aria-label="지난 런 되감기" value={runIndex} onChange={(event) => { setRunIndex(Number(event.target.value)); setCut(null); setStageNode(null); }} className="ml-1 text-xs">
                 {runChoices.map((run, index) => <option key={run.runId} value={index}>{run.runId}{run.startedAt ? ` · ${run.startedAt}` : ''}</option>)}
               </select>
             </label>
@@ -439,7 +445,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
               <label className="text-[10px] text-text-tertiary">걸음
                 <input type="range" aria-label="걸음 되감기" min={0} max={stops.length - 1}
                   value={Math.max(0, stops.findIndex((seq) => seq >= overlay.upto))}
-                  onChange={(event) => { const seq = stops[Number(event.target.value)]!; setCut(seq >= overlay.lastSeq ? null : seq); }}
+                  onChange={(event) => { const seq = stops[Number(event.target.value)]!; setCut(seq >= overlay.lastSeq ? null : seq); setStageNode(null); }}
                   className="ml-1 align-middle" />
                 <span className="ml-1 font-mono">{overlay.upto}/{overlay.lastSeq}</span>
               </label>
@@ -456,7 +462,10 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
         )}
         {flow && (
           <ReactFlow key={selected ?? ''} nodes={nodes}
-            onNodeClick={editable ? (_event, selectedNode) => setNodeId(selectedNode.id) : undefined}
+            onNodeClick={editable || nodes.some((node) => node.data.onOpenStage) ? (_event, selectedNode) => {
+              if (editable) setNodeId(selectedNode.id);
+              (selectedNode.data as RunNodeView | undefined)?.onOpenStage?.();
+            } : undefined}
             edges={edges} nodeTypes={NODE_TYPES} edgeTypes={TIDY_EDGE_TYPES} fitView
             nodesDraggable={false} nodesConnectable={false} elementsSelectable={editable}
             edgesReconnectable={false} deleteKeyCode={null} nodesFocusable={editable} edgesFocusable={false}
@@ -465,6 +474,12 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
             <Background />
             <Controls showInteractive={false} />
           </ReactFlow>
+        )}
+        {stage && stagePolicy && (
+          <section aria-label="Elan stage" className="absolute inset-0 z-10 flex flex-col overflow-auto bg-surface">
+            <button type="button" className="self-end px-3 py-2 text-xs" onClick={() => setStageNode(null)}>Back to canvas</button>
+            <ElanStage key={`${stage.organ}:${stage.gen}`} project={null} replay={{ state: stage, policy: stagePolicy }} />
+          </section>
         )}
         </>
         )}

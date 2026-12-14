@@ -23,6 +23,8 @@ export interface BrowserSessionFacts {
   readonly ownership: string | null;
   /** Tabs in the driven space that the agent did not open (they are left alone) — null when the browser cannot tell. */
   readonly foreignTabs: number | null;
+  /** Visible password fields on the page (a sign-in wall fact · ELANOUS-BROWSER-PROFILES) — absent when not measured. */
+  readonly passwordFields?: number;
 }
 
 export interface BrowserVisitRequest {
@@ -254,12 +256,13 @@ export function asideVisitScript(req: Pick<BrowserVisitRequest, 'url' | 'textMax
     'const out_b = (o) => console.log(' + JSON.stringify(RESULT_MARK) + ' + JSON.stringify(o));',
     'const tab_b = await openTab(IN_b.url);',
     'try {',
-    '  let title_b, text_b, shot_b;',
+    '  let title_b, text_b, shot_b, pw_b;',
     '  try { title_b = await tab_b.title(); text_b = (await tab_b.evaluate(() => document.body ? document.body.innerText : "")).slice(0, IN_b.max); }',
     '  catch (e) { out_b({ ok: false, stage: "read", error: String(e && e.message || e) }); throw e; }',
+    '  try { pw_b = await tab_b.evaluate(() => [...document.querySelectorAll("input[type=password]")].filter((el) => el.offsetParent !== null).length); } catch (e) { pw_b = null; }',
     '  try { shot_b = Buffer.from(await tab_b.screenshot()).toString("base64"); }',
     '  catch (e) { out_b({ ok: false, stage: "screenshot", error: String(e && e.message || e) }); throw e; }',
-    '  out_b({ ok: true, url: tab_b.url(), title: title_b, text: text_b, shotB64: shot_b });',
+    '  out_b({ ok: true, url: tab_b.url(), title: title_b, text: text_b, shotB64: shot_b, passwordFields: pw_b });',
     '} finally {',
     '  await closeTab(tab_b).catch(() => undefined);',
     '}',
@@ -305,7 +308,7 @@ export function createAsideDriver(opts: {
         title: str(parsed.title),
         text: str(parsed.text),
         screenshotPath: writeShot(req.screenshotPath, b64),
-        session: { provider: opts.provider, isolation: 'human', profile: opts.profile, ownership: 'agent-tab', foreignTabs: null },
+        session: { provider: opts.provider, isolation: 'human', profile: opts.profile, ownership: 'agent-tab', foreignTabs: null, ...(typeof parsed.passwordFields === 'number' ? { passwordFields: parsed.passwordFields } : {}) },
       };
     },
   };

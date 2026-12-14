@@ -1,0 +1,12 @@
+# BROWSER-OAUTH-ADAPTER (대표 12-06 20:2x «데스크톱에서는 자체 브라우저로») — one OAuth approval driven in a hidden tab of this
+# browser (the person's own sign-ins · bridge action `oauth` · daemon tool desktop_browser_oauth). Callers: eln body login
+# (agy · claude · grok on a host), a remote MCP's OAuth, a compute grant «Accept». A password / 2FA page is the person's —
+# the tab joins their tabs (not shown) and the toolbar says «… needs you». Simple mode: the browser screen opens only on a click.
+oauth:
+  # One run gives up after this; the daemon waits this plus slack (request_timeout_ms).
+  run_timeout_ms: 110000
+  request_timeout_ms: 130000
+  # Pause between looks at the page (after a click the provider navigates).
+  step_wait_ms: 1200
+  # Clicks at most (and as many idle looks) before the page goes to the person.
+  max_steps: 12

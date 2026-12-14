@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { Command } from 'commander';
 import { registerReleaseCommands } from '../../../cli/release-cli.js';
 import { collectChecklistEvidenceStages, defaultChecklistEvidenceRunDeps, runChecklistEvidence, type ChecklistEvidenceRunDeps } from '../../../cli/release-checklist-read-cli.js';
@@ -28,10 +29,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const legacy = 'bun test src/release-loop/checklist.test.ts';
       // the cell's title names another (legacy) command — the stored proof must win in the run and in the E4 stage alike
       const conflictingTitle = `${title} · 완료 경계 증거 명령: ${legacy}`;
+      const contractFile = join(ctx.universeRoot, 'evidence-contract.json');
+      const proof = { kind: 'sim', ref: 'supervisors/JUDGE-EVIDENCE-ACCEPT-SIM-RUN', status: 'exists' };
+      writeFileSync(contractFile, JSON.stringify({ contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+        core: [{ id: 'C1', claim: 'Stored proof is accepted', security4: 'none', proof }],
+        edges: [{ id: 'E1', case: 'Proof changes during execution; no receipt is written', expect: 'pinned', proof }],
+        universe: [{ id: 'U1', universe: 'test', event: 'Create a synthetic checklist cell', proof }] }));
       const program = new Command().exitOverride();
       registerReleaseCommands(program);
       await program.parseAsync(['release', 'checklist', '--version', version, 'add', id, conflictingTitle,
-        '--proof-universe', 'sim', '--proof-command', elan], { from: 'user' });
+        '--contract', contractFile, '--proof-universe', 'sim', '--proof-command', elan], { from: 'user' });
       const readItem = () => listChecklist(version).items.find(item => item.id === id);
 
       if (evidenceCommandOf({ doneCriterion: marker + simKit }) !== simKit) return fail('SimKit marker was refused');
@@ -49,7 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // (first read and re-read share judgeCellInput); the same cell without the proof is counted as noCommand
       const e4Id = `${id}-E4`;
       await program.parseAsync(['release', 'checklist', '--version', version, 'add', e4Id, title,
-        '--proof-universe', 'sim', '--proof-command', elan], { from: 'user' });
+        '--contract', contractFile, '--proof-universe', 'sim', '--proof-command', elan], { from: 'user' });
       const e4Item = listChecklist(version).items.find(item => item.id === e4Id)!;
       const view = (cells: ReturnType<typeof judgeCellInput>[]) => ({ now: new Date(), version, build: 'e'.repeat(40), cells, prFacts: new Map(), holds: [], blocks: [], hands: [] });
       const planned = planTick(view([judgeCellInput(e4Item)]), emptyState());

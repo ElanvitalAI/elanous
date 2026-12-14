@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop/BRAIN-LADDER-TRAIL-LOG": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "BRAIN-LADDER-TRAIL-LOG: agentVoiceLlm logs one loop-voice turn line per turn (site, grade, steps trail, ms) so eln logs --category loop-voice --grep <site> shows skip, fail, and ok."
+    }
+  }
+}

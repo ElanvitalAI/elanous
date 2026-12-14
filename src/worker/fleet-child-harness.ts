@@ -31,6 +31,7 @@ import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../self-imple
 import { classifyPodDiedCause, handlePodDiedByCause, recordPodDiedStop } from '../self-implement/pod-died-cause.js';
 import { RUN_STOP_EVENT } from '../self-implement/run-stop.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
+import { terminateTree } from '../shell-primitive/terminate-tree.js';
 import {
   endAfterSalvage, isGoalTimeoutStop, loadSalvagePushPolicy, needsSalvagePush, salvageCheckout, salvagePush, type SalvagePushPolicy,
 } from './capsule-salvage-push.js';
@@ -217,6 +218,8 @@ export interface ChildHarnessDriverOptions {
   readonly interruptionPoll?: () => Promise<InterruptionNotice | null>;
   /** the env ship mode is read from — default: this process's (the conductor launched `eln fleet batch` with it) */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** stop's grace between SIGTERM and SIGKILL — default: graphs/policies/process-terminate.yaml `grace_ms`. */
+  readonly stopGraceMs?: number;
 }
 
 function hasSingleVerifyHowBlock(goal: string): boolean {
@@ -644,10 +647,9 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
             if (rss !== null) c.peakRssBytes = Math.max(c.peakRssBytes ?? 0, rss);
           } catch { /* fail-soft */ }
         }
-        try {
-          if (!child.pid) throw new Error('no pid');
-          process.kill(-child.pid, 'SIGTERM');
-        } catch { try { child.kill('SIGTERM'); } catch { /* gone */ } }
+        // FLEET-BATCH-STOP-ORPHAN-CHILD: the one kill door (WORKER-UNIFY §2-3) — SIGTERM the group ⊕ its snapshot descendants,
+        // SIGKILL the survivors after the graphs/policies/process-terminate.yaml grace (a child that ignores SIGTERM no longer outlives stop).
+        await terminateTree(child, { group: true, descendants: true, pidFallback: true, ...(options.stopGraceMs !== undefined ? { graceMs: options.stopGraceMs } : {}) });
       }
       await c.ended;
       let ledgerFailure: string | null = null;

@@ -605,21 +605,28 @@ export function delegationStep(stateRoot: string, now: Date, deps: CosTickDeps =
       const to = t + 1;
       // Throughput verdicts contain trailing-hour counts. A fresh verdict must
       // also have a fresh lookback before it can justify automatic rollback.
-      const after = kpiIn(verdicts, remeasure ? from + HOUR_MS : from, to);
+      const measurementStart = remeasure ? from + HOUR_MS : from;
+      const after = kpiIn(verdicts, measurementStart, to);
       const v = verifyVerdict(after, p.floor);
       if (v === null) {
-        const measurementStart = remeasure ? from + HOUR_MS : from;
         if (to - measurementStart >= policy.delegation.verifyWaitMaxMin * MIN) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'unk'), type: 'verify', at, by: policy.calibrator, why: `측정 창 실측 ${policy.delegation.verifyWaitMaxMin}분 없음 — 유지`, of: d.id, calibration: d.of ?? '', sig, verdict: 'unknown', after, floor: p.floor }); lines.push(`검증 모름 ${d.id}`); }
         else lines.push(`검증 대기 ${d.id} — 측정 창 실측 없음`);
         continue;
       }
       if (!v.worse) { appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'ok'), type: 'verify', at, by: policy.calibrator, why: v.why, of: d.id, calibration: d.of ?? '', sig, verdict: 'ok', after, floor: p.floor }); lines.push(`검증 통과 ${d.id} — ${v.why}`); continue; }
-      const confounders = revertEvidence(stateRoot, verdicts, policy, from, to);
+      // Keep checking through this tick and include the lookback of every row
+      // that supplied a KPI count, even if it started before adoption.
+      const evidenceFrom = verdicts.reduce((start, row) => {
+        const measuredAt = Date.parse(row.at);
+        if (!(measuredAt >= measurementStart && measuredAt < to) || (row.lands === null && row.greens === null)) return start;
+        return Math.min(start, measuredAt - HOUR_MS);
+      }, from);
+      const confounders = revertEvidence(stateRoot, verdicts, policy, evidenceFrom, to);
       if (confounders.length) {
         const next = { from: new Date(to).toISOString(), verifyAt: new Date(to + Math.max(HOUR_MS, policy.delegation.verifyAfterMin * MIN)).toISOString() };
         appendRow(stateRoot, { v: 1, id: rowId('verify', at, 'defer'), type: 'verify', at, by: policy.calibrator, why: v.why,
           of: d.id, calibration: d.of ?? '', sig, verdict: 'deferred', after, floor: p.floor,
-          window: { from: new Date(from).toISOString(), to: next.from }, remeasure: next, confounders });
+          window: { from: new Date(evidenceFrom).toISOString(), to: next.from }, remeasure: next, confounders });
         lines.push(`되돌림 보류 ${d.id} — ${confounders.join(' · ')} · 재측정 ${next.from} → ${next.verifyAt}`);
         continue;
       }

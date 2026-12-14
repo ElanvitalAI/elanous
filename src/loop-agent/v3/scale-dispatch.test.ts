@@ -166,6 +166,7 @@ test('Judge Butler dispatches aged judgment work through its runtime graph', asy
       const result = await runAgentBody({ agentId: 'judge-butler', stateRoot: root, nowMs: T0, body: agent('judge-butler').body, runners: {
         ...KIND_RUNNERS,
         'judge-butler.tick': async () => ({ summary: null, text: 'tick' }),
+        'yellow-green.judge': async () => ({ summary: null, text: 'judge' }),
         'loop-scale-out.dispatch': async () => { count++; return { summary: null, text: 'scale' }; },
         'risk-report.respond': async () => ({ summary: null, text: 'risk' }),
       } });
@@ -173,7 +174,10 @@ test('Judge Butler dispatches aged judgment work through its runtime graph', asy
       visited.push(result.runs.map(run => run.node));
     }
     expect(calls).toEqual([0, 1]);
-    expect(visited).toEqual([['tick', 'scale-ready', 'risk-respond'], ['tick', 'scale-ready', 'scale', 'risk-respond']]);
+    expect(visited).toEqual([
+      ['tick', 'yellow-green-judge', 'scale-ready', 'risk-respond'],
+      ['tick', 'yellow-green-judge', 'scale-ready', 'scale', 'risk-respond'],
+    ]);
     writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ queue: [] }));
     writeFileSync(join(home, 'last-scale.json'), JSON.stringify({ capsules: 1, queued: 0 }));
     let recovered = 0;

@@ -47,6 +47,8 @@ import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.j
 import type { ElanDecision, ElanDecisionInput } from '../../kit/elan-resident/decide.js';
 import { LEASE_HOLDER_CHOICES, unhealthyLeases, type HolderHealth, type UnhealthyLease } from '../../kit/elan-resident/lease-health.js';
 import { pairingFacet } from '../../kit/elan-resident/pairing.js';
+import { handBrainExclusion, readWorldHostBrains } from '../../resource-ledger/world-summary.js';
+import type { WorldHostBrains } from '../../resource-ledger/world-types.js';
 import { isJudgeHand } from '../../seat/hand-pool.js';
 import { censusHandViews, censusWorkingHands, formatWorkingHandsLine, handsUnknown, type WorkerCensus, type WorkingHandsKpi } from '../../worker/census.js';
 
@@ -65,6 +67,7 @@ export interface Hand {
   readonly runtime?: string;
   /** HANDS-ACTIVE-POOL-WIRE: pinned model alias or model id (e.g. `grok` · `or-glm` · `terra`), optional. */
   readonly model?: string;
+  readonly brainFamily?: string;
   /** HANDS-ACTIVE-POOL-WIRE: host where the hand tab runs (used for `active_pool.spread: per-host`). */
   readonly host?: string;
   /** WORKER-UNIFY-V2 profile (§19): how the observed brain is paced (worker-fleet.yaml profile.brains) — own-window = outside the eln tab cap. */
@@ -137,6 +140,7 @@ export interface DspDeps {
   writeStuck?(row: { at: string; kpi: { blocked_hands: number; unobserved: number }; line: string }): void;
   /** HANDS-ACTIVE-POOL-WIRE: `hands.yaml active_pool` policy reader (absent = pre-policy, all hands eligible). */
   readActivePool?(): ActivePoolPolicy | null;
+  readHostBrains?(now: Date): WorldHostBrains;
   /** OP-PHASE RECOVERY (kit/op-phase liveRecoveryHold): the run doctor's cause in force — its cells (and cells whose open PR is the
    *  cause's) are not assigned / claimed until the phase ends (the owner's fix first). Absent / null / throws = no hold. */
   readRecovery?(now: Date): RecoveryHold | null;
@@ -244,8 +248,14 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
     try { return deps.dispatchBlock?.(seat, now, fresh) ?? null; }
     catch { return 'Work-next facts unavailable'; }
   };
+  const brainBlock = (hand: Hand | undefined, now: Date, hostBrains?: WorldHostBrains): string | null => {
+    if (!hand?.host || !deps.readHostBrains) return null;
+    try { return handBrainExclusion(hostBrains ?? deps.readHostBrains(now), hand.host, hand.brainFamily); }
+    catch { return 'World ledger hand brain tags unavailable'; }
+  };
   const recheck = (seat: string, now: Date): string | null =>
-    lessonBlocks().get(seat) ?? doorBlock(seat, now, true);
+    lessonBlocks().get(seat) ?? brainBlock(lastHands.find(h => h.seat.toUpperCase() === seat.toUpperCase()), now)
+    ?? doorBlock(seat, now, true);
   let lastExcluded = new Map<string, string>();
   let lastStale: Array<{ cell: Cell; hand: Hand; ageMin: number }> = [];
   let lastNoStart: Array<{ cell: string; seat: string; ageMin: number }> = [];
@@ -351,9 +361,14 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const closed = new Set(board.cells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
       const claimed = deps.claimFor ? claimedSeats(ctx.state.acted, nowMs, pn('claim_hold_min')) : new Set<string>();
       for (const [seat, reason] of lessonBlocks()) lastExcluded.set(seat, reason);
+      // Read the ledger once for candidate planning and again before a dispatch side effect.
+      const hostBrains = (() => { try { return deps.readHostBrains?.(ctx.now); } catch { return null; } })();
       const idle = poolFilter.eligible.filter(h => h.state === 'idle' && !h.judge && !h.cell && !claimed.has(h.seat.toUpperCase())).filter(h => {
         const seat = h.seat.toUpperCase();
-        const reason = lastExcluded.get(seat) ?? doorBlock(seat, ctx.now);
+        const brainReason = hostBrains === null && h.host
+          ? 'World ledger hand brain tags unavailable'
+          : brainBlock(h, ctx.now, hostBrains ?? undefined);
+        const reason = lastExcluded.get(seat) ?? brainReason ?? doorBlock(seat, ctx.now);
         if (reason) {
           lastExcluded.set(seat, reason);
           facts.push(`Dispatch skipped ${seat}: ${reason}`);
@@ -977,6 +992,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
     // WORKER-UNIFY (one join · one idle definition): the hands are the census' hand rows — the same pane listing, discovery
     // fold, brain (observed, else the seat-model directive) and idle predicate GUARDIAN and RUN-DOCTOR read. One census per tick.
     readCensus: (now) => censusOnce(now),
+    readHostBrains: (now) => readWorldHostBrains(now),
     readQuarantined: (now) => (require('../../kit/stall-elan/zombie-live.js') as typeof import('../../kit/stall-elan/zombie-live.js')).liveQuarantinedHands(now.getTime()),
     async readStalledHands(now) {
       try {
@@ -1005,7 +1021,9 @@ export function liveDeps(stateRoot: string, card?: AgentCard): DspDeps {
         })();
         const { liveQuarantinedHands } = await import('../../kit/stall-elan/zombie-live.js');
         const quarantined = liveQuarantinedHands(now.getTime());
+        const brainFamilies = new Map(c.profiles.map(p => [p.id, p.brain?.family]));
         return censusHandViews(c, seat => isJudgeHand(seat), seat => runtimeOf.get(seat))
+          .map(h => ({ ...h, brainFamily: brainFamilies.get(h.seat) }))
           .filter(h => !quarantined.has(h.seat.toUpperCase()));
       } catch { return null; }
     },

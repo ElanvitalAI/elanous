@@ -29,7 +29,7 @@ import { appendJournal } from '../journal.js';
 import { pn } from '../policy-context.js';
 import type { ReviewDecision, Reviewer } from '../../kit/review-mix/index.js';
 import {
-  countsReviewRetry, failureReasonFromLog, rekeyStaleWaits, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, prioritizeWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitSplit, reviewWaitsFromLedger, runKey, runState, triageReview,
+  chargeSameHeadRun, countsReviewRetry, sameHeadSpent, countsSameHeadRun, failureReasonFromLog, rekeyStaleWaits, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, judgeRequestWaits, mergeWaits, trainRequestWaits, overloadedNow, pickReviewer, planReviewTick, prioritizeWaits, readReviewLoopState, reviewLoopPolicy, reviewWaitSplit, reviewWaitsFromLedger, runKey, runState, triageReview,
   verdictClears, withReviewLoopStateLock, writeReviewLoopState, type ReviewLoopState, type ReviewResultView, type ReviewWait, type RunRow, type RunState, type Step, type VerdictRow,
 } from '../../kit/review-loop/index.js';
 import {
@@ -146,9 +146,15 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     try { p0Waits = deps.p0GreenWaits?.() ?? []; } catch { p0Waits = []; }
     if (!rows && !judgeWaits.length && !trainWaits.length && !p0Waits.length) return { kpi: null, subjects: [], facts: ['착지 그래프 원장을 읽지 못했다 — review-required 목록 없음'], unreadable: 'land-graph ledger unreadable (src/loop-agent/v3/review-loop-kind.ts observe)' };
     // REVIEW-CAP-ZERO-1209 E3: a wait still on a head a stale-head run moved past is keyed by the PR's current head
+    // REVIEW-POOL-NO-VERDICT (12-13 measured: #45628 — the land train kept asking for d5d6 after a stale-head run had seen the PR at
+    //   f9e6 · only the land-graph waits were re-keyed, so the train ask was dispatched every tick: 77 terra runs on one head in 24h)
+    //   → every wait source is re-keyed by the same map.
     const rekeyed = rekeyStaleWaits(rows ? reviewWaitsFromLedger(rows as Parameters<typeof reviewWaitsFromLedger>[0]) : [], st.headNow);
     const landWaits = rekeyed.waits;
-    if (rows) st.headNow = rekeyed.keep;
+    const rekeyedJudge = rekeyStaleWaits(judgeWaits, st.headNow); judgeWaits = rekeyedJudge.waits;
+    const rekeyedTrain = rekeyStaleWaits(trainWaits, st.headNow); trainWaits = rekeyedTrain.waits;
+    const rekeyedP0 = rekeyStaleWaits(p0Waits, st.headNow); p0Waits = rekeyedP0.waits;
+    if (rows) st.headNow = { ...rekeyedJudge.keep, ...rekeyedTrain.keep, ...rekeyedP0.keep, ...rekeyed.keep };
     waits = mergeWaits(mergeWaits(mergeWaits(landWaits, judgeWaits, memo.warm.sameIdentity), trainWaits, memo.warm.sameIdentity), p0Waits, memo.warm.sameIdentity);
     // REVIEW-STAGE-ONE-LEDGER: record requested PR×head entries in the ONE review stage ledger (owner = REVIEW-LOOP).
     try {
@@ -311,7 +317,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     }
     if (!steps.some(s => s.action === 'review') && (reviewWaiting > 0 || plan.held.length > 0)) {
       const heldByTarget = new Map(plan.held.map(h => [h.target, h.why] as const));
-      const candidates = planWaits.filter(w => heldByTarget.has(keyOfWait(w)));
+      // REVIEW-POOL-NO-VERDICT: a key held at the same-head cap is never an organ candidate (only a new diff re-opens it)
+      const headRunMax = reviewLoopPolicy(pn).sameHeadRunMax;
+      const candidates = planWaits.filter(w => heldByTarget.has(keyOfWait(w)) && !sameHeadSpent(st, keyOfWait(w), headRunMax));
       for (const w of candidates.slice(0, 3)) {
         const target = keyOfWait(w);
         const heldWhy = heldByTarget.get(target) ?? (free !== null && free <= 0 ? '빈 슬롯 0' : '대기 리뷰');
@@ -424,6 +432,10 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         const s = stepOf('review', target);
         const cand = s ?? organReviews.get(target);
         if (!cand) return { ok: false, line: `${target}: 방금 판정의 리뷰가 아니다` };
+        // REVIEW-POOL-NO-VERDICT: every start path re-reads the same-head cap (another writer may have charged it since the plan)
+        if (sameHeadSpent(readReviewLoopState(home), target, reviewLoopPolicy(pn).sameHeadRunMax)) {
+          return { ok: true, line: `#${cand.pr} @${cand.head.slice(0, 12)} 리뷰 시작 안 함 — 같은 head 결과 없는 실행 상한 · 새 diff 전까지 0` };
+        }
         if (!s) {
           // Organ fallback during breach (free slots 0 or retry/account failures): first release any dead/finished slot,
           // then launch if a slot is available, else escalate slot/account recovery to GUARDIAN and clear stale retry hold.
@@ -539,6 +551,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
             const rio = liveReviewIo(env.stateRoot);
             if (rio) recordReviewResult(rio, { pr: run.pr, head: run.head, actor: env.card.address, via: 'review-loop', reviewer, reviewed: false, verdict: null, overload: true, ...(routed?.fallback ? { reason: `fallback: ${routed.fallback}` } : {}), failureReason: 'provider overload' }, ctx.now);
           } catch { /* fail-soft */ }
+          chargeSameHeadRun(st, target, at, reviewLoopPolicy(pn).sameHeadRunMax);
           line = `#${run.pr} ${reviewer} 과부하 ${prev + 1}회 연속`;
         } else {
           const tail = s.state === 'failed' ? deps.logTail(run.log) : '';
@@ -548,6 +561,9 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           if (movedTo) (st.headNow ??= {})[String(run.pr)] = { old: run.head, now: movedTo, at };
           const cause = failureReasonFromLog(tail);
           const charged = !['waiver-needed', 'stale-head'].includes(refused?.split(':', 1)[0] ?? '') && countsReviewRetry(cause);
+          // REVIEW-POOL-NO-VERDICT: every run of this key that ended with no result counts toward the same-head cap (refused · failed ·
+          //   stalled) — the reviewer-health split above does not stop a key from being dispatched forever.
+          if (countsSameHeadRun(refused)) chargeSameHeadRun(st, target, at, reviewLoopPolicy(pn).sameHeadRunMax);
           if (charged) {
             st.retries[target] = (st.retryFailedAt?.[target] ? st.retries[target] ?? 0 : 0) + 1;
             (st.retryFailedAt ??= {})[target] = at;
@@ -723,7 +739,12 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
   function resolveRepoNow(trainRepo?: string): { root: string | null; slug: string | null } {
     const { resolveLandRepo } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
     // The queued checkout's origin identifies the repository even when the launcher supplies no GH_REPO.
-    if (trainRepo) return resolveLandRepo({ defaultRoot: trainRepo, env: { ...process.env, GH_REPO: undefined } });
+    // HOST-PATH-LITERALS-TO-CFG: the ledger carries a token (`${hq.root}/latest`) or a legacy host literal — resolve it on THIS
+    // host (config paths.* ⊕ $HOME) so a row written at the office HQ reads right on the Linux DR HQ (12-13 «failed without a reason»).
+    if (trainRepo) {
+      const { resolvePortablePathLive } = require('../../kit/host-paths/live.js') as typeof import('../../kit/host-paths/live.js');
+      return resolveLandRepo({ defaultRoot: resolvePortablePathLive(trainRepo), env: { ...process.env, GH_REPO: undefined } });
+    }
     if (io.resolveRepo) return io.resolveRepo();
     const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
     return resolveLandRepo({ defaultRoot: HQ_REPO_DIR });

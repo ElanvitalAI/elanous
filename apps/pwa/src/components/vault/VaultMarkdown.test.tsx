@@ -78,4 +78,16 @@ describe('VaultMarkdown [[wikilink]] (DESKTOP-NOTE-MARKDOWN-PREVIEW)', () => {
     expect(html).toMatch(/<button[^>]*>Other note<\/button>/);
     expect(html).not.toContain('href=""');
   });
+
+  test('split plugins render a callout and wiki link while plain Markdown stays plain', () => {
+    const html = renderToStaticMarkup(<VaultMarkdown markdown={'> [!note] Plan\n> Review the draft.\n\nSee [[Other note]].'} />);
+    expect(html).toContain('callout-title note');
+    expect(html).toContain('Review the draft.');
+    expect(html).toMatch(/<button[^>]*>Other note<\/button>/);
+
+    const plain = renderToStaticMarkup(<VaultMarkdown markdown="A **plain** note." />);
+    expect(plain).toContain('A <strong>plain</strong> note.');
+    expect(plain).not.toContain('callout-title');
+    expect(plain).not.toContain('<button');
+  });
 });

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BROWSER-TASK-MANAGER
+    module: src/ux-sim/sim-world/desktop/browser-task-manager.ts

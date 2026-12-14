@@ -31,6 +31,29 @@ describe('resolveAcpBinPath — own package root before cwd', () => {
     }
   });
 
+  it('an explicit extra candidate beats an unrelated checkout copy but not the package copy', () => {
+    const base = mkdtempSync(join(tmpdir(), 'acp-bin-order-'));
+    try {
+      mkdirSync(join(base, 'install'));
+      fakeBin(join(base, 'checkout'));
+      const extraBin = join(base, 'approved', spec.command);
+      mkdirSync(join(base, 'approved'), { recursive: true });
+      writeFileSync(extraBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const empty = join(base, 'empty');
+      mkdirSync(empty);
+      const resolveAdapter = () => resolveAcpBinPath({ ...spec, extraBinCandidates: [extraBin] }, {
+        configuredPath: null, packageRoot: join(base, 'install'), cwd: join(base, 'checkout'),
+        env: { PATH: empty }, homedir: empty,
+      });
+      expect(resolveAdapter()).toMatchObject({ ok: true, path: extraBin, status: 'extra-candidate' });
+
+      const pkgBin = fakeBin(join(base, 'install'));
+      expect(resolveAdapter()).toMatchObject({ ok: true, path: pkgBin, status: 'installed-node-modules' });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('the package root has no adapter → the cwd copy is still found', () => {
     const base = mkdtempSync(join(tmpdir(), 'acp-bin-order-'));
     try {

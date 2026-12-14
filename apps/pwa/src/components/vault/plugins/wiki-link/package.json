@@ -1,0 +1,7 @@
+{
+  "name": "@elanous/pwa-vault-wiki-link",
+  "private": true,
+  "dependencies": {
+    "remark-wiki-link": "^2.0.1"
+  }
+}

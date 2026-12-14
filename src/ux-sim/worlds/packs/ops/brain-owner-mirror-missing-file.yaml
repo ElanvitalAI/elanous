@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: BRAIN-OWNER-MIRROR-MISSING-FILE
+    module: src/ux-sim/sim-world/ops/brain-owner-mirror-missing-file.ts

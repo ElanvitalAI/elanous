@@ -1,58 +1,51 @@
+import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  calculateRunEventCostShares,
-  estimateAutomationMonthlyCost,
-} from '../../../../apps/pwa/src/components/workflows/cost-badges.js';
-import { latestNodeResult } from '../../../../apps/pwa/src/components/workflows/node-run-result.js';
+import { parse } from 'yaml';
 import type { WorkflowRunEvent } from '../../../../apps/pwa/src/nexus/client.js';
 import type { SimWorldScenario } from '../types.js';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+interface PanelScreen {
+  badges: string[];
+  monthly: string[];
+  alerts: string[];
+}
+
+interface PanelInput {
+  baseUrl: string;
+  workflowName: string;
+  nodeId: string;
+  events: readonly WorkflowRunEvent[];
+  automationRunsPerMonth?: number;
+}
+
+interface Fixture extends PanelInput {
+  expected: Record<'completed' | 'retry' | 'unscheduled', PanelScreen>;
+}
+
+export const canvasCostBadgesScenario: SimWorldScenario = {
   id: 'CANVAS-COST-BADGES-2',
-  title: 'Verify workflow run cost badges and the Automation monthly estimate',
+  title: 'Verify rendered workflow run cost badges and the Automation monthly estimate',
   async run(ctx) {
-    const nodeId = 'summarize';
-    const successfulResult = {
-      ok: true, output: 'summary', durationMs: 2_400,
-      usage: { inputTokens: 1_200, outputTokens: 800 },
-      cost: { subscriptionUsd: 0.25, apiUsd: 0.5, grantUsd: 0.25 },
-    };
-    const events: WorkflowRunEvent[] = [
-      { type: 'node_done', nodeId, result: successfulResult },
-      {
-        type: 'node_done',
-        nodeId,
-        result: { ok: false, output: '', error: 'Retry failed', durationMs: 300 },
-      },
-    ];
-    const completed = events.slice(0, 1);
-    const result = latestNodeResult(completed, nodeId);
+    const { readNodeRunPanelScreen } = await import(new URL(
+      '../../../../apps/pwa/src/test-devices/node-run-panel-screen.tsx',
+      import.meta.url,
+    ).href) as { readNodeRunPanelScreen: (input: PanelInput) => PanelScreen };
+    const { fixture } = parse(readFileSync(new URL(
+      '../../worlds/packs/ops/canvas-cost-badges-2.yaml',
+      import.meta.url,
+    ), 'utf8')) as { fixture: Fixture };
+    const { events, expected, automationRunsPerMonth, ...panel } = fixture;
+    const completed = events.slice(0, -1);
     const observed = {
-      badges: { seconds: result?.seconds, tokens: result?.tokens, costShares: result?.costShares },
-      latestRetry: latestNodeResult(events, nodeId),
-      monthly: estimateAutomationMonthlyCost(20, calculateRunEventCostShares(completed)),
-      monthlyAfterRetry: estimateAutomationMonthlyCost(20, calculateRunEventCostShares(events)),
-    };
-    const expected = {
-      badges: {
-        seconds: 2.4,
-        tokens: 2_000,
-        costShares: {
-          subscriptionUsd: 0.25, apiUsd: 0.5, grantUsd: 0.25, totalUsd: 1,
-          subscriptionShare: 0.25, apiShare: 0.5, grantShare: 0.25,
-        },
-      },
-      latestRetry: { ok: false, output: '', error: 'Retry failed', durationMs: 300 },
-      monthly: {
-        subscriptionUsd: 5, apiUsd: 10, grantUsd: 5, totalUsd: 20,
-        subscriptionShare: 0.25, apiShare: 0.5, grantShare: 0.25,
-        seconds: 48, tokens: 40_000,
-      },
-      monthlyAfterRetry: null,
+      completed: readNodeRunPanelScreen({ ...panel, events: completed, automationRunsPerMonth }),
+      retry: readNodeRunPanelScreen({ ...panel, events, automationRunsPerMonth }),
+      unscheduled: readNodeRunPanelScreen({ ...panel, events: completed }),
     };
     ctx.recorder.event('pwa.node-run-cost-badges', observed);
     return isDeepStrictEqual(observed, expected)
       ? { ok: true }
       : { ok: false, diff: JSON.stringify({ observed, expected }) };
   },
-}];
+};
+
+export const simWorldScenarios = [canvasCostBadgesScenario];

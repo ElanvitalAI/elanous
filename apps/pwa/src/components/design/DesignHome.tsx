@@ -4,12 +4,18 @@
 // «무엇을 만들까요?» · start in words · five start cards · recent projects (the project's design boards) · start from a theme.
 // Data = /v1/design/boards through lib/design/design-boards-client (the desktop design store · `.elanous/design`, not git).
 // A card whose feature is not built yet says «곧» and is inert — never a dead click that pretends.
+// DESIGN-PROJECT-SOURCE-ONE-1213 — the project is the folder the desktop has open (the same one «Send to Canvas» saves into ·
+// resolveDesignRepository). No folder yet → plain words and ONE «폴더 열기» button (the shell's folder picker → the folder
+// becomes the active project), never a config key name.
 // Stable ids: data-el="design.home" and design.home.* on every interactive part.
 // ⛔ Nothing here reads `window` during render (static export · hydration).
 
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
+import { useIsDesktopApp } from '@/components/chat/use-stage-link';
+import { pickFolderFromShell } from '@/lib/desktop-utilities';
+import { DESIGN_PROJECT_FOLDER_KEY, openDesignProjectFolder } from '@/lib/design/open-design-folder';
 import {
   createDesignBoard,
   designBoardHref,
@@ -17,6 +23,7 @@ import {
   type DesignBoard,
   type DesignBoardRow,
   type DesignBoardsListReason,
+  type DesignComponentRow,
 } from '@/lib/design/design-boards-client';
 import { canvasHref } from '@/lib/design/board-flow-view';
 import { DesignThemeStart } from './DesignThemeStart';
@@ -39,9 +46,15 @@ export const DESIGN_HOME_WORDS = {
     createFailed: '보드를 만들지 못했어요',
     frames: '화면',
     steps: '단계',
+    components: '프로젝트 컴포넌트',
+    layers: '레이어',
+    openFolder: '폴더 열기',
+    openingFolder: '폴더를 여는 중…',
+    openFolderInApp: 'Elanous 데스크톱 앱에서 폴더를 열 수 있어요.',
+    openFolderFailed: '폴더를 열지 못했어요',
     reason: {
-      'no-repository': '프로젝트 폴더를 찾지 못했어요 — 설정의 기본 저장소(harness.defaultRepo)를 확인하세요.',
-      'no-directory': '설정된 프로젝트 폴더가 없어요 — 경로를 확인하세요.',
+      'no-repository': '아직 열린 프로젝트 폴더가 없어요. 폴더를 하나 열면 보드와 브라우저에서 고른 요소가 그 폴더에 함께 저장돼요.',
+      'no-directory': '열려 있던 프로젝트 폴더를 찾을 수 없어요 — 옮겨졌거나 지워졌을 수 있어요. 폴더를 다시 열어 주세요.',
       unreadable: '디자인 보드 파일 하나를 읽지 못했어요 — .elanous/design/boards 를 확인하세요.',
       offline: '이 컴퓨터의 Elanous 에 연결되지 않았어요. 잠시 뒤 다시 열어 보세요.',
     },
@@ -60,9 +73,15 @@ export const DESIGN_HOME_WORDS = {
     createFailed: 'Could not create the board',
     frames: 'screens',
     steps: 'steps',
+    components: 'Project components',
+    layers: 'layers',
+    openFolder: 'Open Folder',
+    openingFolder: 'Opening the folder…',
+    openFolderInApp: 'You can open a folder in the Elanous desktop app.',
+    openFolderFailed: 'Could not open the folder',
     reason: {
-      'no-repository': 'No project folder found — check the default repository (harness.defaultRepo) in Settings.',
-      'no-directory': 'The configured project folder does not exist — check the path.',
+      'no-repository': 'No project folder is open yet. Open a folder and its boards and the elements you pick in the browser are saved there together.',
+      'no-directory': 'The project folder that was open can no longer be found — it may have been moved or deleted. Open a folder again.',
       unreadable: 'One design board file could not be read — check .elanous/design/boards.',
       offline: 'Could not reach Elanous on this computer. Try again in a moment.',
     },
@@ -112,6 +131,8 @@ export type DesignHomeCreate =
 export interface DesignHomeViewProps {
   readonly lang?: DesignHomeLang;
   readonly boards: readonly DesignBoardRow[];
+  /** The project's saved components (browser element menu «Save Component» · `.elanous/design/components`). */
+  readonly components?: readonly DesignComponentRow[];
   readonly reason: DesignBoardsListReason;
   readonly loading?: boolean;
   /** No daemon on this page: the prompt and the start cards are disabled (the reason line says why). */
@@ -123,13 +144,24 @@ export interface DesignHomeViewProps {
   readonly onCard?: (id: DesignStartCardId) => void;
   /** «Start from a theme» block (the themes come from the daemon's 52 systems · see DesignThemeStart). */
   readonly themes?: ReactNode;
+  /** «폴더 열기» on the no-project line · absent = the line says where a folder can be opened (not the desktop app). */
+  readonly onOpenFolder?: () => void;
+  readonly openingFolder?: boolean;
+  /** Why the last «폴더 열기» did not open a project (the picker or the daemon said no). */
+  readonly openFolderError?: string | null;
+}
+
+/** The two list reasons that mean «there is no project folder to work in» — the line gets the «폴더 열기» button. */
+export function needsProjectFolder(reason: DesignBoardsListReason): boolean {
+  return reason === 'no-repository' || reason === 'no-directory';
 }
 
 /** Pure view — tests and the sim scene render it with real rows. */
-export function DesignHomeView({ lang = 'ko', boards, reason, loading = false, offline = false, create = { state: 'idle' }, onStart, onCard, themes }: DesignHomeViewProps) {
+export function DesignHomeView({ lang = 'ko', boards, components = [], reason, loading = false, offline = false, create = { state: 'idle' }, onStart, onCard, themes, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
   const w = DESIGN_HOME_WORDS[lang];
   const [prompt, setPrompt] = useState('');
-  const busy = create.state === 'busy' || offline;
+  // No project folder yet: starting would fail (there is nowhere to save) — the «폴더 열기» line below is the way in.
+  const busy = create.state === 'busy' || offline || needsProjectFolder(reason);
   const submit = () => {
     if (!prompt.trim() || busy) return;
     onStart?.(prompt);
@@ -198,9 +230,27 @@ export function DesignHomeView({ lang = 'ko', boards, reason, loading = false, o
         {loading ? (
           <p className="text-sm text-muted-foreground">{w.loading}</p>
         ) : boards.length === 0 ? (
-          <p data-el="design.home.recent.empty" data-reason={reason ?? 'none'} className="text-sm text-muted-foreground">
-            {reason ? w.reason[reason] : w.empty}
-          </p>
+          <div className="space-y-3">
+            <p data-el="design.home.recent.empty" data-reason={reason ?? 'none'} className="text-sm text-muted-foreground">
+              {reason ? w.reason[reason] : w.empty}
+            </p>
+            {needsProjectFolder(reason) && (onOpenFolder ? (
+              <button
+                type="button"
+                data-el="design.home.open-folder"
+                disabled={openingFolder || offline}
+                onClick={() => onOpenFolder()}
+                className="rounded-full bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-40"
+              >
+                {openingFolder ? w.openingFolder : w.openFolder}
+              </button>
+            ) : (
+              <p data-el="design.home.open-folder.app-only" className="text-xs text-muted-foreground">{w.openFolderInApp}</p>
+            ))}
+            {openFolderError && (
+              <p data-el="design.home.open-folder.error" className="rounded-md bg-error/10 p-2 text-sm text-error">{w.openFolderFailed}: {openFolderError}</p>
+            )}
+          </div>
         ) : (
           <ul className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             {boards.map((board) => (
@@ -222,6 +272,24 @@ export function DesignHomeView({ lang = 'ko', boards, reason, loading = false, o
         )}
       </section>
 
+      {components.length > 0 && (
+        <section data-el="design.home.components" className="space-y-3">
+          <h2 className="text-sm font-semibold">{w.components}</h2>
+          <ul className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+            {components.map((component) => (
+              <li
+                key={component.id}
+                data-el={`design.home.components.${component.id}`}
+                className="truncate rounded-lg border border-border px-3 py-2 text-sm"
+              >
+                <span className="font-medium">{component.name}</span>
+                <span className="text-xs text-muted-foreground"> · {component.layerCount} {w.layers}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {themes && (
         <section data-el="design.home.themes" className="space-y-3">
           <h2 className="text-sm font-semibold">{w.themes}</h2>
@@ -233,18 +301,21 @@ export function DesignHomeView({ lang = 'ko', boards, reason, loading = false, o
 }
 
 /** The home's list state from the daemon — the one read the live container and the sim scene both use. */
-export async function loadDesignHomeState(client: Parameters<typeof listDesignBoards>[0] | null): Promise<{ boards: readonly DesignBoardRow[]; reason: DesignBoardsListReason }> {
-  if (!client) return { boards: [], reason: 'offline' };
+export async function loadDesignHomeState(client: Parameters<typeof listDesignBoards>[0] | null): Promise<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; reason: DesignBoardsListReason }> {
+  if (!client) return { boards: [], components: [], reason: 'offline' };
   const got = await listDesignBoards(client);
-  return { boards: got.boards, reason: got.reason };
+  return { boards: got.boards, components: got.components, reason: got.reason };
 }
 
 /** Live container: lists the project's boards and creates new ones through the daemon. */
 export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) {
   const daemon = useOptionalDaemon();
   const client = daemon?.client ?? null;
-  const [list, setList] = useState<{ boards: readonly DesignBoardRow[]; reason: DesignBoardsListReason; loading: boolean }>(
-    { boards: [], reason: client ? null : 'offline', loading: !!client },
+  const desktop = useIsDesktopApp();
+  const [openingFolder, setOpeningFolder] = useState(false);
+  const [openFolderError, setOpenFolderError] = useState<string | null>(null);
+  const [list, setList] = useState<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; reason: DesignBoardsListReason; loading: boolean }>(
+    { boards: [], components: [], reason: client ? null : 'offline', loading: !!client },
   );
   const [create, setCreate] = useState<DesignHomeCreate>({ state: 'idle' });
   const asked = useRef(0);
@@ -253,7 +324,7 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
     if (!client) return;
     const ticket = ++asked.current;
     void loadDesignHomeState(client).then((got) => {
-      if (ticket === asked.current) setList({ boards: got.boards, reason: got.reason, loading: false });
+      if (ticket === asked.current) setList({ boards: got.boards, components: got.components, reason: got.reason, loading: false });
     });
   }, [client]);
   useEffect(reload, [reload]);
@@ -273,10 +344,24 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
     }
   };
 
+  const openFolder = async () => {
+    if (!client || openingFolder) return;
+    setOpeningFolder(true);
+    setOpenFolderError(null);
+    try {
+      const opened = await openDesignProjectFolder(client, () => pickFolderFromShell(DESIGN_PROJECT_FOLDER_KEY));
+      if (opened && !opened.ok) setOpenFolderError(opened.message);
+      if (opened?.ok) reload();
+    } finally {
+      setOpeningFolder(false);
+    }
+  };
+
   return (
     <DesignHomeView
       lang={lang}
       boards={list.boards}
+      components={list.components}
       reason={list.reason}
       loading={list.loading}
       offline={!client}
@@ -287,6 +372,9 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
         if (id === 'canvas') void make(lang === 'ko' ? '새 캔버스' : 'New canvas', true);
       }}
       themes={<DesignThemeStart />}
+      {...(desktop && client ? { onOpenFolder: () => void openFolder() } : {})}
+      openingFolder={openingFolder}
+      openFolderError={openFolderError}
     />
   );
 }

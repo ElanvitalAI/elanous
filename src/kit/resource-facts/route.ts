@@ -3,6 +3,15 @@
 // pure `pickHost` (least load/ncpu, local before paid). Lease availability: a host whose active host slot leases reached
 // its RES capacity row is treated as reserved. A host marked unhealthy / reserved / declared off / paid-not-approved in the
 // registry or the policy file disappears from every caller without a code change.
+import { bootPushBlocks } from './boot-quarantine.js';
+export {
+  bootPushBlocks,
+  repoMissingQuarantine,
+  repoMissingQuarantineRecords,
+  REPO_MISSING_QUARANTINE_AFTER,
+  type RepoMissingQuarantineRecord,
+} from './boot-quarantine.js';
+export { pulseProbeHosts, sanitizeHosts, reachableForSweep } from './sweep-hosts.js';
 import { liveHqLoadPolicy } from '../../hq/load-policy.js';
 import { probeHost, type HostProbe } from '../../guardian-agent/hosts.js';
 import { hqNetworkDegraded } from './availability.js';
@@ -25,33 +34,6 @@ export const PURPOSE_ROLE: Readonly<Record<RoutePurpose, HostRole>> = {
 /** Purposes that are heavy (never on the HQ host whatever its roles say). */
 const HEAVY: ReadonlySet<RoutePurpose> = new Set(['pregate', 'full-gate', 'tsc', 'test-run', 'review', 'burst']);
 
-/** Pure: the hosts the guardian pulse probes — every host the facts know that is not the HQ: each unpaid (capacity) host,
- *  whatever its health (an unhealthy or reserved one must be able to come back by itself — CLOUD-HQ-FORMAL: no office host
- *  list), then every paid VM the facts approve and do not reserve (VM-ROLES 12-02 · 대표 «부하 분산을 위해서 vm 에 역할을
- *  나눠주세요»: an approved VM with no load row counted «unmeasured → 1 slot»). A reserved VM (standby · stopped) is not
- *  probed: no ssh timeout per pulse. The HQ host is never added (it is probed locally by whoever needs it). */
-export function pulseProbeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'paidApproved' | 'health' | 'hq'>>): string[] {
-  const capacity = facts.filter(f => !f.paid && !f.hq).map(f => f.host);
-  const vms = facts.filter(f => f.paid && f.paidApproved && f.health !== 'reserved' && !f.hq).map(f => f.host);
-  return [...new Set([...capacity, ...vms])];
-}
-
-/** Pure: the hosts the guardian sanitizes (orphan reap · baseline) — every unpaid host and the HQ (its orphans are reaped
- *  too, though it never takes heavy work). Replaces the office host list (CLOUD-HQ-FORMAL). */
-export function sanitizeHosts(facts: ReadonlyArray<Pick<HostFact, 'host' | 'paid' | 'hq'>>): string[] {
-  return [...new Set([...facts.filter(f => !f.paid).map(f => f.host), ...facts.filter(f => f.hq).map(f => f.host)])];
-}
-
-/** GUARDIAN-PULSE-BUDGET (12-06 13:2x · the pulse timed out 6× in a row): pure — the hosts a per-host ssh sweep (reap ps ⊕ registry ·
- *  hand-disk) may touch this pulse. A host this pulse's probe found unreachable (tailnet offline · ssh refused · probe timeout) is
- *  skipped: 13 retired spot rows answered nothing and cost ConnectTimeout × 3 sweeps each (218 s of a 600 s budget). A host the
- *  probe did not cover keeps its turn (the probe set is narrower than the sanitize set — HQ · local). The next pulse re-probes. */
-export function reachableForSweep(hosts: readonly string[], probes: ReadonlyArray<{ readonly host: string; readonly reachable: boolean }> | null): { hosts: string[]; skipped: string[] } {
-  if (!probes) return { hosts: [...hosts], skipped: [] };
-  const down = new Set(probes.filter(p => !p.reachable).map(p => p.host));
-  return { hosts: hosts.filter(h => !down.has(h)), skipped: hosts.filter(h => down.has(h)) };
-}
-
 export interface Eligibility { readonly host: string; readonly ok: boolean; readonly why: string; readonly fact: HostFact }
 
 /** `user@HOST` and case variants name the same host fact. */
@@ -64,39 +46,14 @@ function findHost(target: string, facts: ResourceFacts): HostFact | undefined {
  *  callers that admit new work (capsule · gate · pool · spot start) ask this once before they place. */
 export function newWorkHold(target: string, facts: ResourceFacts = resourceFacts()): string | null {
   const f = findHost(target, facts);
-  return f && f.health === 'reserved' ? `reserved${f.note ? ` (${f.note})` : ''}` : null;
+  if (f?.health === 'reserved') return `reserved${f.note ? ` (${f.note})` : ''}`;
+  const host = target.slice(target.lastIndexOf('@') + 1).toLowerCase();
+  const reservation = facts.activeReservations?.find(row => row.host === host);
+  return reservation ? `reserved (reservation: ${reservation.reason}${reservation.device ? ` (${reservation.device})` : ''})` : null;
 }
 
-/** SPOT-BOOT-REPO-MISSING-QUARANTINE: placement lanes that must not see a spot before its boot push probe passes. */
+/** Purposes gated by the spot boot repository probe. */
 const BOOT_GATED: ReadonlySet<RoutePurpose> = new Set(['pregate', 'tsc']);
-export const REPO_MISSING_QUARANTINE_AFTER = 2;
-
-/** Pure: only a spot with a recorded repository failure leaves placement.
- *  Permanent hosts and an absent or unfinished probe keep their existing admission. */
-export function bootPushBlocks(f: Pick<HostFact, 'host' | 'preemptible' | 'bootPush' | 'repoMissingStreak'>): string | null {
-  const spot = f.preemptible === true || f.host.startsWith('spot-');
-  if (!spot) return null;
-  if ((f.repoMissingStreak ?? 0) > 0 || f.bootPush === 'missing') return 'repository does not exist';
-  return null;
-}
-
-/** Pure: N consecutive repository-missing failures quarantine the host (`off`) and ask GUARDIAN for a replacement. */
-export function repoMissingQuarantine(streak: number, after = REPO_MISSING_QUARANTINE_AFTER): { state: 'off'; replace: true } | null {
-  return streak > 0 && streak >= after ? { state: 'off', replace: true } : null;
-}
-
-export interface RepoMissingQuarantineRecord { readonly host: string; readonly state: 'off'; readonly replace: true; readonly reason: string }
-
-/** Pure: hosts whose recorded streak reached N. The caller writes one `off` row each; this never touches a ledger. */
-export function repoMissingQuarantineRecords(
-  hosts: readonly Pick<HostFact, 'host' | 'repoMissingStreak'>[],
-  after = REPO_MISSING_QUARANTINE_AFTER,
-): RepoMissingQuarantineRecord[] {
-  return hosts.flatMap(h => {
-    const q = repoMissingQuarantine(h.repoMissingStreak ?? 0, after);
-    return q ? [{ host: h.host, ...q, reason: 'repository does not exist' }] : [];
-  });
-}
 
 /** Pure: is this host routable for the purpose, and why not. */
 export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagSchema | null = tryHostTagSchema()): Eligibility {

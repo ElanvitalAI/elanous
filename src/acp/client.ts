@@ -1388,9 +1388,10 @@ function collectNodeModulesBinCandidates(roots: readonly string[], command: stri
  * ACP-BIN-RESOLVE: resolve an ACP backend binary cleanly with executable verification:
  *   1. Explicit configured binary path (`acp.binaryPaths[id]`)
  *   2. Direct path if `spec.command` contains a path separator
- *   3. Installed `node_modules/.bin/<command>` (own package root first, then cwd, process.cwd)
+ *   3. Installed `node_modules/.bin/<command>` in this package's root
  *   4. `spec.extraBinCandidates` (with `~/` expansion)
- *   5. `PATH` directories
+ *   5. Installed `node_modules/.bin/<command>` in cwd / process.cwd
+ *   6. `PATH` directories
  * Distinguishes `binary-missing` vs `binary-not-executable` (and `configured-missing` vs
  * `configured-not-executable`) so callers can fail closed or fall back to an approved reviewer.
  */
@@ -1457,31 +1458,31 @@ export function resolveAcpBinPath(
   // ACP-BIN-OWN-PACKAGE-FIRST — our own package root comes first: an installed eln started inside a git checkout
   // (seat cwd = a repo worktree) must spawn the adapter it shipped with, not the checkout's copy (12-05 gcp1: eln OP
   // 0.4.6 spawned seats/OP/node_modules/.bin/claude-agent-acp · seats/UX still holds 0.81.2 = ACP v1).
-  const defaultRoots = [
-    opts.packageRoot ?? resolve(import.meta.dir, '../..'),
+  const packageRoot = opts.packageRoot ?? resolve(import.meta.dir, '../..');
+  const packageCandidates = opts.installRoots !== undefined
+    ? opts.installRoots.map(r => join(resolve(r), 'node_modules', '.bin', spec.command))
+    : collectNodeModulesBinCandidates([packageRoot], spec.command);
+  const home = opts.homedir ?? osHomedir();
+  const extraCandidates = (spec.extraBinCandidates ?? []).map(raw => raw.startsWith('~/') ? join(home, raw.slice(2)) : raw);
+  const fallbackRoots = [
     ...(opts.cwd ? [opts.cwd] : []),
     process.cwd(),
-  ];
-  const nodeModulesCandidates = opts.installRoots !== undefined
-    ? opts.installRoots.map(r => join(resolve(r), 'node_modules', '.bin', spec.command))
-    : collectNodeModulesBinCandidates(defaultRoots, spec.command);
+  ].filter(root => resolve(root) !== resolve(packageRoot));
+  const fallbackCandidates = opts.installRoots !== undefined
+    ? []
+    : collectNodeModulesBinCandidates(fallbackRoots, spec.command);
 
-  for (const candidate of nodeModulesCandidates) {
-    const state = check(candidate);
-    if (state === 'executable') {
-      return { ok: true, path: candidate, status: 'installed-node-modules', reason: 'default' };
+  const candidateGroups = [
+    { candidates: packageCandidates, status: 'installed-node-modules' },
+    { candidates: extraCandidates, status: 'extra-candidate' },
+    { candidates: fallbackCandidates, status: 'installed-node-modules' },
+  ] as const;
+  for (const { candidates, status } of candidateGroups) {
+    for (const candidate of candidates) {
+      const state = check(candidate);
+      if (state === 'executable') return { ok: true, path: candidate, status, reason: 'default' };
+      if (state === 'not-executable') nonExecutable.push(candidate);
     }
-    if (state === 'not-executable') nonExecutable.push(candidate);
-  }
-
-  const home = opts.homedir ?? osHomedir();
-  for (const raw of spec.extraBinCandidates ?? []) {
-    const candidate = raw.startsWith('~/') ? join(home, raw.slice(2)) : raw;
-    const state = check(candidate);
-    if (state === 'executable') {
-      return { ok: true, path: candidate, status: 'extra-candidate', reason: 'default' };
-    }
-    if (state === 'not-executable') nonExecutable.push(candidate);
   }
 
   const pathEnv = opts.env?.PATH ?? process.env.PATH ?? '';

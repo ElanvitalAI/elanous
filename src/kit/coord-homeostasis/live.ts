@@ -39,6 +39,9 @@ export interface CyclePorts {
   overduePromises(address: string, graceMin: number, now: Date): number | null;
   infra(): InfraSource;
   retiredHosts(now: Date): ReadonlySet<string>;
+  /** OP-RX-NO-DEPUTY: whether a loop agent declares a homeostasis deputy (agent.yaml homeostasis.deputy — what GUARDIAN's agent.deputy
+   *  step needs) · null = could not read (the table's action is kept) */
+  hasDeputy?(agent: string): boolean | null;
   /** GUARDIAN's consumption rows (#42826 · #42836) — missing ledger = complete and empty · longer than the tail window = incomplete ·
    *  unreadable (or a malformed row) = null (the verify step then says «모름», never «없음») */
   consumed(): ConsumedRead | null;
@@ -118,9 +121,16 @@ async function observeLocked(o0: CycleInput, now: Date, policy: HomeostasisPolic
     return vitalsOf(d, policy, now, { owner: l.owner, slaMin: l.slaMin, overduePromises: ports.overduePromises(d.identity.address, policy.signs.promises.n.overdue_grace_min!, now) });
   });
   // a corrupt state = an empty baseline: findings card as usual this cycle (cap · storm fold · queue are the flood guard) ⊕ one note
-  const raw = diagnose(rows, prevState, policy, now, ports.fleet(), ports.infra(), ports.consumed(), ports.retiredHosts(now));
+  const raw = diagnose(rows, prevState, policy, now, ports.fleet(), ports.infra(), ports.consumed(), ports.retiredHosts(now), deputyMemo(ports));
   const dx: Diagnosis = raw;
   return { t0, now, policy, ports, home, statePath, stateCorrupt, prevState, raw, dx, run, stateRoot: o.stateRoot, lock };
+}
+
+/** OP-RX-NO-DEPUTY: one agent.yaml read per agent per cycle (diagnose asks per finding and per open prescription). */
+function deputyMemo(ports: CyclePorts): ((agent: string) => boolean | null) | null {
+  if (!ports.hasDeputy) return null;
+  const seen = new Map<string, boolean | null>();
+  return agent => { if (!seen.has(agent)) seen.set(agent, ports.hasDeputy!(agent)); return seen.get(agent)!; };
 }
 
 /** Prescribe ⊕ verify ⊕ report (the elan's act step): drills · desired-state rows · page · cards · digest · rollup · state · fact row. */
@@ -160,7 +170,7 @@ async function commitLocked(pc: PendingCycle): Promise<CycleResult> {
   }
   for (const c of dx.outbox.cards) {
     const drill = drills.get(c.finding.key) ?? [...drills.entries()].find(([k]) => k.startsWith(`${c.finding.id}:`))?.[1] ?? null;
-    const r = ports.post(`homeostasis:card:${c.finding.key}:${minute}`, c.to, cardText(c.finding, policy, drill, AUDITOR_ADDRESS, c.also), c.finding.state === 'fail' ? 'request' : 'info');
+    const r = ports.post(`homeostasis:card:${c.finding.key}:${minute}`, c.to, cardText(c.finding, policy, drill, AUDITOR_ADDRESS, c.also, dx.state.prescriptions[c.finding.key]?.action), c.finding.state === 'fail' ? 'request' : 'info');
     if (sentOk(r)) cards += 1; else for (const f of [c.finding, ...(c.also ?? [])]) unsent.add(f.key);
   }
   for (const st of dx.outbox.storms) {
@@ -255,6 +265,10 @@ export function liveCyclePorts(stateRoot: string, msgPath: string = msgStoreOf(s
       return j.entries.filter(e => e.status === 'open' && typeof e.checkAt === 'string' && now.getTime() - Date.parse(e.checkAt) > graceMin * 60_000).length;
     },
     retiredHosts: now => readRetiredPlacementHosts(stateRoot, now),
+    hasDeputy(agent) {
+      // the same read as the consumer (src/kit/homeostasis/live.ts deputy: loadAgentHomeostasis(agent).spec?.deputy)
+      try { return !!(require('../homeostasis/spec.js') as typeof import('../homeostasis/spec.js')).loadAgentHomeostasis(agent).spec?.deputy; } catch { return null; }
+    },
     infra() {
       const policy = selected ?? loadHomeostasisPolicy();
       const p = join(stateRoot, policy.infra.source);

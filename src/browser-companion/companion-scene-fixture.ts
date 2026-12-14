@@ -7,9 +7,10 @@ interface ExtCompanion {
   share(tabId: number): Promise<{ ok: boolean; error?: string }>;
   stop(): Promise<void>;
   handleRequest(req: Record<string, unknown>): Promise<Record<string, unknown>>;
-  status(): { connected: boolean; paired: boolean; browser: string; error: string; consent: null | { tabId: number; host: string; message: string; detail: string; buttons: { once: string; always: string; deny: string } } };
+  status(): { connected: boolean; paired: boolean; browser: string; error: string; consent: null | { requestId: string; tabId: number; host: string; message: string; detail: string; buttons: { once: string; always: string; deny: string } } };
   subscribe(l: (s: ReturnType<ExtCompanion['status']>) => void): () => void;
-  answerConsent(answer: string): boolean;
+  answerConsent(requestId: string, answer: string): Promise<boolean>;
+  onTabUpdated(tabId: number, info: Record<string, unknown>): void;
 }
 export const EXT_DIR = join(import.meta.dir, '../../apps/browser-extension');
 export const { createCompanion } = require(join(EXT_DIR, 'core.js')) as { createCompanion(o: Record<string, unknown>): ExtCompanion };

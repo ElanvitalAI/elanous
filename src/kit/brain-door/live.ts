@@ -135,7 +135,8 @@ export class BrainDoor {
   }
 
   /** Resolve a catalog route using accounts evidenced on this execution host. */
-  forHostRoute(host: string, route: string, rows: readonly StatusRow[], requireMeasuredWindow = false): BrainChoice {
+  /** `accounts` (optional) = the only accounts the consumer may think with (REVIEW-CLAUDE-THIRD-1213: the Claude review pool). */
+  forHostRoute(host: string, route: string, rows: readonly StatusRow[], requireMeasuredWindow = false, accounts?: readonly string[]): BrainChoice {
     const { policy } = this.policy();
     const candidate = policy && catalogCandidate(policy, route);
     const candidates = candidate ? rows.flatMap(row => {
@@ -148,6 +149,9 @@ export class BrainDoor {
       // live lease names, not «default».
       const account = row.account === '*' ? this.io.leasedAccount?.(host, row.provider, this.io.now()) ?? 'default' : row.account;
       if (candidate.accounts.length && !candidate.accounts.includes(account)) return [];
+      if (accounts && !accounts.includes(account)) return [];
+      // a restricted consumer: the account's own «not signed in» newer than its last success takes it out (logged-out home)
+      if (accounts && row.account !== '*' && row.signedIn === false && (!row.lastOkAt || Date.parse(row.signinAt ?? '') >= Date.parse(row.lastOkAt))) return [];
       const window = rows.find(r => r.host === host && r.provider === row.provider && r.account === account) ?? row;
       if (requireMeasuredWindow && window.usedPercent === null) return [];
       return [{ ...candidate, accounts: [account] }];

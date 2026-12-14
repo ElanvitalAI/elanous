@@ -71,6 +71,9 @@ supervises:
   - { graph: brd-pr-triage, kpis: [] }
 # v2 card fields that live only here — graphs/loop-agents/brd/goal.yaml is GENERATED from this file
 card:
+  simulation:
+    behavior: behavior.yaml
+    scenes: [BRD-KPI-OK-QUIET.yaml, BRD-FLOW-MISS-ACTS.yaml, BRD-DENY-LIST-CARD.yaml]
   control_kpi: ready_to_claim_per_hour   # BRD-SUPPLY-PULL-HONEST-KPI — the primary flow KPI decides kpiOk (was the stock ready_cells)
   name: BRD (판·피처 서브 조율자)
   role: &purpose 연방 판·피처 흐름의 주인 — 판 장부(칸 등록·완료조건 합성 E4·근거·우선순위·이월·당김·닫기)를 다듬고, 지금 판의 준비 칸이 착지 목표보다 모자라지 않게 직접 공급한다 · 배정은 DSP · 기술 판단은 TC · 판 범위와 돈·비가역은 OP

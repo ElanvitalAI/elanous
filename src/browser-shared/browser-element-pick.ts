@@ -197,3 +197,11 @@ export function pickDesignLines(styles: PickStyles | undefined, source: PickSour
   if (entries.length) lines.push(`styles: ${entries.map(([k, v]) => `${k}: ${v}`).join('; ')}`);
   return lines;
 }
+
+/** Run before reading HTML, text, or a screenshot of a picked element. */
+export const PICK_PASSWORD_FUNCTION = `function () {
+  const el = this.nodeType === 1 ? this : this.parentElement;
+  if (!el) return true;
+  const selector = 'input[type="password"]';
+  return el.matches(selector) || !!el.querySelector(selector);
+}`;

@@ -80,7 +80,7 @@ stages:
       # PIPELINE-SUPPLY-REFILL-15 (OP 12-12 16:2x · 대표 «공급 큐 15~30 · 노는 호스트 0»): 6 let the queue sit at 6–14 with hosts idle and
       # never called supply short (12-12 15:58 queue 15 · idle hosts 3 · refill 0). The line is the 대표 floor and DSP's refill N
       # (supply-refill.yaml reads it here — one source). Revert: 6.
-      - { measure: conductor_queue, at_least: 15 }
+      - { measure: conductor_feature_queue, at_least: 15 }
       - { measure: idle_hosts, at_most: 0 }                # Source: liaison-map kpi_tree 배정 idle_hands at_most 0
   - stage: implement
     owner: RUN-DOCTOR           # liaison-map: 구현 · 손 정지 A

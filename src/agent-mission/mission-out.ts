@@ -7,6 +7,7 @@ import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import type { AsyncLockHandle } from '../storage/file-lock.js';
+import { applyCodexCliHome, pinCodexWorkerHome, type LiveCodexHomePorts } from './codex-cli-home.js';
 import { applyMissionWorkerPin, MISSION_PINNED_ELN_BIN, resolvePinnedMissionWorker } from './cli-worker-session.js';
 import { loadElanWorkdirPolicy } from '../worker/workdir-contract.js';
 import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
@@ -734,7 +735,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
   }
 }
 
-export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env): MissionAgentRunner {
+export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env, codexHomePorts?: LiveCodexHomePorts): MissionAgentRunner {
   return async (record, prompt, line) => {
     if (record.agent === 'acp-hq-relay') throw new Error('HQ relay requires the mission worker');
     if (record.agent === 'agy') return (await import('./agy-acp-mission.js')).runAgyAcpMission(root, record, prompt, { baseEnv });
@@ -743,6 +744,8 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
       ? { command: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'] }
       : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'] };
     const env = missionChildEnv(root, record.missionId, baseEnv, line, record.agent);
+    // CODEX-CLI-BODY-ACCOUNT-HOME: the account (pin · else lowest pace) → its CODEX_HOME (llm/accounts.yaml homes) before the login probe.
+    if (record.agent === 'codex') applyCodexCliHome(env as Record<string, string | undefined>, baseEnv, codexHomePorts);
     // MISSION-LEASE-NATIVE: the host's subscription login first (no key) · a static lease only where no native login exists.
     const auth = resolveMissionCliAuth(root, record.agent, env);
     if (auth.kind === 'lease') env[auth.envName] = auth.value;
@@ -1041,6 +1044,8 @@ export function registerMissionOutCommand(program: Command, deps: {
           const workerEnv = { ...handEnv, PATH: body.env.PATH, TMPDIR: body.env.TMPDIR, ELANOUS_ELN_BIN_DIR: body.eln.binDir,
             ...(pin ? { [MISSION_PINNED_ELN_BIN]: pin.eln.binDir } : {}),
           };
+          // CODEX-CLI-BODY-ACCOUNT-HOME: the worker env drops ELANOUS_CODEX_ACCOUNT — a parent pin travels as the kept CODEX_HOME.
+          if (record.agent === 'codex') pinCodexWorkerHome(workerEnv, process.env);
           const verdict = wd.validateElanWorkdirContract({ ...body, env: workerEnv }, {
             scope: 'mission', policy: wpolicy, extraEnv: MISSION_GENERATED_ENV_KEYS,
           });

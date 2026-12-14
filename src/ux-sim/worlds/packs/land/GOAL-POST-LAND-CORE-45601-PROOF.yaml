@@ -1,0 +1,12 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-POST-LAND-CORE-45601-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45601-PROOF.ts
+fixture:
+  tests:
+    - apps/pwa/src/components/providers/ThemeProvider.test.tsx
+    - apps/pwa/src/app/layout.test.tsx
+  selection:
+    choice: catppuccin-mocha
+    legacyDefault: elanous-light

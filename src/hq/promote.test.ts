@@ -218,6 +218,27 @@ test('mirror freshness fails closed on a corrupt database, a lint failure, or a 
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });
 
+test('DR-STANDBY-UNITS-PROD-UNIVERSE C4: entries named in host-local.list survive the swap · an unnamed stale file does not', () => {
+  const home = mirrorHome(60);
+  try {
+    mkdirSync(join(home.dir, '.elanous'));
+    writeFileSync(join(home.dir, '.elanous', 'config.json'), '{"host":"msb1"}');
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(join(target, 'backup-key'), { recursive: true });
+    writeFileSync(join(target, 'backup-key', 'hq-backup.age.pub'), 'pub');
+    writeFileSync(join(target, 'acp-token.json'), '{}');
+    writeFileSync(join(target, 'obsolete.db'), 'previous universe');
+    writeFileSync(join(target, 'host-local.list'), 'backup-key\nacp-token.json\n../escape\nmissing-entry\n');
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env, () => {}));
+    expect(result.ok, formatPromote(result)).toBe(true);
+    expect(result.lines.find(l => l.step === '③ copy to promotion universe')?.measurement).toMatch(/ hostLocal=2$/);
+    expect(readFileSync(join(target, 'backup-key', 'hq-backup.age.pub'), 'utf8')).toBe('pub');
+    expect(existsSync(join(target, 'acp-token.json'))).toBe(true);
+    expect(existsSync(join(target, 'host-local.list'))).toBe(true);
+    expect(existsSync(join(target, 'obsolete.db'))).toBe(false);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
 test('copy installs the pinned mirror (rows · host config for the redacted one · stale files gone) and the old standby tree is never read', () => {
   const home = mirrorHome(60);
   try {
@@ -231,7 +252,7 @@ test('copy installs the pinned mirror (rows · host config for the redacted one 
     const scripts: string[] = [];
     const result = promoteHq(STANDBY, true, realMirrorRunner(home.env, (script) => scripts.push(script)));
     expect(result.ok, formatPromote(result)).toBe(true);
-    expect(result.lines.find(l => l.step === '③ copy to promotion universe')?.measurement).toMatch(/^promotion files=\d+ bytes=\d+B mirror=20261201-063109$/);
+    expect(result.lines.find(l => l.step === '③ copy to promotion universe')?.measurement).toMatch(/^promotion files=\d+ bytes=\d+B mirror=20261201-063109 hostLocal=0$/);
     expect(scripts.join('\n')).not.toContain('.elanous-standby');
     const db = new Database(join(target, 'msg', 'messages.db'), { readonly: true });
     try { expect(db.query('select body from msg_messages').all()).toEqual([{ body: 'mirror-row' }]); } finally { db.close(); }
@@ -634,7 +655,7 @@ test('12-05 promotion keeps every local secret name and the sealed vault', () =>
     writeFileSync(join(target, 'vault', 'sealed'), 'test-envelope');
     writeFileSync(join(home.mirror, 'secrets.json'), '{"version":1,"secrets":{"STALE":"fake-stale"}}');
     const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
-    expect(result.ok).toBe(true);
+    expect(result.ok, formatPromote(result)).toBe(true);
     expect(Object.keys(JSON.parse(readFileSync(join(target, 'secrets.json'), 'utf8')).secrets)).toEqual(names);
     expect(existsSync(join(target, 'vault', 'sealed'))).toBe(true);
     expect(readFileSync(join(target, 'secret-sync.generation'), 'utf8').trim()).toBe('7');

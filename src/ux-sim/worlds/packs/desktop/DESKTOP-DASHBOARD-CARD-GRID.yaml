@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-DASHBOARD-CARD-GRID
+    module: src/ux-sim/sim-world/desktop/DESKTOP-DASHBOARD-CARD-GRID.ts

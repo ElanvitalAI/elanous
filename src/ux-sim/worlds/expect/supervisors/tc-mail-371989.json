@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-371989": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-371989",
+      "reason": "TC delegates the Run Doctor investigation to DSP once with the original claim and explicit evidence requirements for failure attribution."
+    }
+  }
+}

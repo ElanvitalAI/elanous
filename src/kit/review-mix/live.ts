@@ -1,4 +1,5 @@
 // Live reviewer routing. Provider-specific I/O lives in the corresponding signal modules.
+import { LLM_USAGE_REFRESH_MS } from '../../statusline/sources/llm-usage.js';
 import { accountHome, loadClaudeHandsPolicy, type ClaudeHandsPolicy } from '../claude-hands/index.js';
 import { liveClaudeAccounts, type ClaudeSignalDeps } from './claude-fuel.js';
 import { liveGeminiBlocked } from './gemini-availability.js';
@@ -13,6 +14,9 @@ export interface LiveSignalDeps extends ClaudeSignalDeps {
   readonly hands?: ClaudeHandsPolicy;
   readonly codexLevel?: () => CodexLevel | null;
   readonly grokUsable?: () => boolean;
+  /** REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: the grok quota source only (usage-store verdict · account facts · account cap) — the policy's
+   *  review cap is still applied by the live reader (a scene replaces the store, never the decision). */
+  readonly grokQuota?: GrokQuotaIo;
   readonly geminiBlocked?: () => string | null;
   /** LAND-CAPACITY-AUTOSCALE ⑤: reviewers out on a failure streak · default = the review stage ledger's results. */
   readonly failing?: () => Partial<Record<Reviewer, string>>;
@@ -106,25 +110,53 @@ export function liveCodexLevel(): CodexLevel | null {
   } catch { return null; }
 }
 
-/** REVIEW-GROK-SIGNAL (12-07 10:1x P0 · Claude subscription limit until 12-11 → review = terra only · cap 4): the grok half read only the
- *  usage-store snapshot, which nothing on HQ writes any more — «unknown» → «grok blocked» while the brain door (the same account facts
- *  the guardian routes on · statusline llm-usage cache) said grok 7 % of its 80 % cap. Now: the usage-store verdict when it has one,
- *  else the account facts row (weekly used % against the resource-facts cap `grokWeeklyExhaustedPercent`). No row = not usable. */
-export function grokUsableFromFacts(rows: ReadonlyArray<{ provider?: string; usedPercent?: number | null; status?: string }> | null | undefined, capPercent: number): boolean {
-  const g = (rows ?? []).filter((r) => r.provider === 'grok' && typeof r.usedPercent === 'number' && Number.isFinite(r.usedPercent));
-  if (!g.length) return false;
-  return g.some((r) => (r.usedPercent as number) < capPercent && !/exhaust|reject|limit/i.test(r.status ?? ''));
+type GrokQuotaRow = {
+  readonly provider?: string;
+  readonly usedPercent?: number | null;
+  readonly status?: string;
+  readonly unmeasuredWeeklyResetAt?: number;
+};
+
+export function grokUsableFromFacts(rows: readonly GrokQuotaRow[] | null | undefined, capPercent: number, now = Date.now()): boolean {
+  return (rows ?? []).some(row => {
+    if (row.provider !== 'grok' || /exhaust|reject|limit|error/i.test(row.status ?? '')) return false;
+    if (typeof row.usedPercent === 'number' && Number.isFinite(row.usedPercent)) return row.usedPercent < capPercent;
+    if (row.status !== 'unknown' || row.usedPercent !== null || typeof row.unmeasuredWeeklyResetAt !== 'number') return false;
+    const age = now - row.unmeasuredWeeklyResetAt;
+    // Admit the first refresh interval of a confirmed new window at an effective 0%.
+    return age >= 0 && age < LLM_USAGE_REFRESH_MS && 0 < capPercent;
+  });
 }
-export function liveGrokUsable(): boolean {
+
+/** An exhausted cache verdict takes precedence. Apply both policy caps to the measured or reset-aware account facts. */
+export function grokReviewUsable(i: { cached: 'usable' | 'exhausted' | 'unknown'; rows: Parameters<typeof grokUsableFromFacts>[0]; accountCapPercent: number; reviewCapPercent?: number; now?: number }): boolean {
+  if (i.cached === 'exhausted') return false;
+  if (i.cached === 'usable' && i.reviewCapPercent === undefined) return true;
+  return grokUsableFromFacts(i.rows, Math.min(i.accountCapPercent, i.reviewCapPercent ?? Number.POSITIVE_INFINITY), i.now);
+}
+/** The grok quota sources (the usage-store verdict · the account facts rows · the account cap) — one port for the live reader. */
+export interface GrokQuotaIo {
+  readonly cached: () => 'usable' | 'exhausted' | 'unknown';
+  readonly rows: () => Parameters<typeof grokUsableFromFacts>[0];
+  readonly accountCapPercent: () => number;
+}
+export function liveGrokQuotaIo(): GrokQuotaIo {
+  return {
+    cached: () => (require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js')).readCachedGrokQuota(),
+    rows: () => (require('../../llm-route/route-store.js') as typeof import('../../llm-route/route-store.js')).readAccountFacts()?.accounts,
+    accountCapPercent: () => (require('../resource-facts/index.js') as { capOf: (k: 'grokWeeklyExhaustedPercent') => number }).capOf('grokWeeklyExhaustedPercent'),
+  };
+}
+export function liveGrokUsable(reviewCapPercent?: number, io: GrokQuotaIo = liveGrokQuotaIo(), now = Date.now()): boolean {
+  let cached: 'usable' | 'exhausted' | 'unknown' = 'unknown';
+  try { cached = io.cached(); } catch { /* the account facts below */ }
   try {
-    const q = (require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js')).readCachedGrokQuota();
-    if (q !== 'unknown') return q === 'usable';
-  } catch { /* the account facts below */ }
-  try {
-    const rs = require('../../llm-route/route-store.js') as typeof import('../../llm-route/route-store.js');
-    const { capOf } = require('../resource-facts/index.js') as { capOf: (k: 'grokWeeklyExhaustedPercent') => number };
-    return grokUsableFromFacts(rs.readAccountFacts()?.accounts as never, capOf('grokWeeklyExhaustedPercent'));
-  } catch { return false; }
+    return grokReviewUsable({ cached, rows: io.rows(), accountCapPercent: io.accountCapPercent(), now, ...(reviewCapPercent !== undefined ? { reviewCapPercent } : {}) });
+  } catch { return cached === 'usable' && reviewCapPercent === undefined; }
+}
+/** The placement path's grok block (a placed review decides with no signals): the policy's review cap over the live quota · null = usable. */
+export function grokPlacementBlock(policy: Pick<ReviewMixPolicy, 'grokCapPercent'> = loadReviewMixPolicy(), io: GrokQuotaIo = liveGrokQuotaIo()): string | null {
+  return liveGrokUsable(policy.grokCapPercent, io) ? null : 'grok usage at/over the review cap or unmeasured';
 }
 
 /** REVIEW-LOOP-TICK-FAST (12-07 01:0x P0 · REVIEW-LOOP ticks 6–16 min on a loaded HQ): the signals below do not depend on the PR,
@@ -139,7 +171,7 @@ export function resetReviewSignalsMemo(): void { signalsMemo = null; }
 
 function liveSignals(deps: LiveSignalDeps, now: number): Signals {
   const injected = deps.now !== undefined || deps.policy !== undefined || deps.hands !== undefined || deps.probe !== undefined || deps.loggedIn !== undefined
-    || deps.codexLevel !== undefined || deps.grokUsable !== undefined || deps.geminiBlocked !== undefined || deps.failing !== undefined;
+    || deps.codexLevel !== undefined || deps.grokUsable !== undefined || deps.grokQuota !== undefined || deps.geminiBlocked !== undefined || deps.failing !== undefined;
   const key = deps.stateRoot;
   const wall = Date.now();
   if (!injected && signalsMemo && signalsMemo.key === key && wall >= signalsMemo.at && wall - signalsMemo.at < SIGNALS_TTL_MS) return signalsMemo.v;
@@ -147,7 +179,7 @@ function liveSignals(deps: LiveSignalDeps, now: number): Signals {
   const hands = deps.hands ?? loadClaudeHandsPolicy();
   const accounts = liveClaudeAccounts(deps, policy, hands, now);
   const claude = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: hands.fuel.sampleMaxAgeMin, now });
-  const v: Signals = { policy, hands, signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? liveGrokUsable)(),
+  const v: Signals = { policy, hands, signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? (() => liveGrokUsable(policy.grokCapPercent, deps.grokQuota ?? liveGrokQuotaIo(), now)))(),
     geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))(),
     failing: (deps.failing ?? (() => liveReviewFailureBlocks(deps.stateRoot, policy, now)))() } };
   if (!injected) signalsMemo = { key, at: Date.now(), v }; // the window starts when the reading is done (a slow probe never expires it at once)

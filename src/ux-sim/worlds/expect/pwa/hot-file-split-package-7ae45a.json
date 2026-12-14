@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HOT-FILE-SPLIT-PACKAGE-7AE45A": {
+      "expect": "green",
+      "reason": "Vault callouts and wiki links have independent package ownership and render through the same Vault Markdown entry point as plain Markdown.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

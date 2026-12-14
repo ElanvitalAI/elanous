@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-GOAL-SPLIT-CORE-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "A big goal-contract@1 cell (core 4 · edges 6 · 8 files) goes through the real conductor write node as one core goal with every core row and the first edge, and each user-path edge becomes a P2 edge cell; internal edges are dropped, a small cell is written unchanged, and a refused edge cell stays in the core goal."
+    }
+  }
+}

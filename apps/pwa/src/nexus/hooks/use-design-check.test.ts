@@ -121,7 +121,10 @@ describe('describePickFailure', () => {
     expect(describePickFailure(new NexusApiError(400, '/v1/design-direction', { ok: false, reason: 'unknown-direction' })))
       .toContain('does not know');
     expect(describePickFailure(new NexusApiError(409, '/v1/design-direction', { ok: false, reason: 'no-repository' })))
-      .toContain('harness.defaultRepo');
+      .toContain('open a folder as a project');
+    // DESIGN-PROJECT-SOURCE-ONE-1213 — people see words, never a config key name
+    expect(describePickFailure(new NexusApiError(409, '/v1/design-direction', { ok: false, reason: 'no-repository' })))
+      .not.toContain('harness.defaultRepo');
   });
   test('401 without a reason says owner only', () => {
     expect(describePickFailure(new NexusApiError(401, '/v1/design-direction', null))).toContain('owner');

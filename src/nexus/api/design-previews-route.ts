@@ -13,6 +13,7 @@ import { debug } from '../../debug/log.js';
 import {
   designCheckLiveDeps,
   resolveDesignRepository,
+  type DesignRepository,
 } from './design-check.js';
 import { jsonResponse } from './json-response.js';
 import { DESIGN_PREVIEW_PATH_PREFIX, DESIGN_PREVIEWS_PATH } from './rest-route-paths.js';
@@ -31,7 +32,7 @@ export interface DesignPreviewEntry {
 }
 
 export interface DesignPreviewsRouteDeps {
-  resolveRepository: () => { repoRoot: string | null; repoSource: 'config' | 'cwd' | null };
+  resolveRepository: () => DesignRepository;
   readdir: (path: string) => string[];
   stat: (path: string) => { size: number; mtimeMs: number };
   readFile: (path: string) => string;
@@ -60,7 +61,7 @@ function isInsidePreviews(previewsRoot: string, candidate: string): boolean {
 
 export function listDesignPreviews(
   overrides: Partial<DesignPreviewsRouteDeps> = {},
-): { repoRoot: string | null; repoSource: 'config' | 'cwd' | null; previews: DesignPreviewEntry[] } {
+): DesignRepository & { previews: DesignPreviewEntry[] } {
   const deps = { ...liveDeps, ...overrides };
   const { repoRoot, repoSource } = deps.resolveRepository();
   if (!repoRoot) {

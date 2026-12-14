@@ -4,8 +4,10 @@ import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { dirname, join } from 'node:path';
+import { resourceFacts } from '../kit/resource-facts/facts';
+import { emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 import { loadReady, markReady, registerBurstHost } from './burst';
 
@@ -225,8 +227,8 @@ test('gate time couples the pool: a faster gate wants fewer workers for the same
   const p = loadSpotPolicy();
   const slots = { stages: { land: { cap: 7, blocked: 'host-room', kpi: { waitPerSlot: 12 } }, impl: { cap: 16, blocked: 'host-room', kpi: { waitPerSlot: 21.27 } } } };
   // SPOT-IMPLEMENT-ROLE: impl is on — its host-room queue adds workers too (max_workers ⊕ budget pace still cap the pool)
-  expect(demandExtra(slots, p, 3)).toEqual({ extra: 14, why: 'land 12/slot × cap 7 · gate 3분 → +3 · impl 21.27/slot × cap 16 · gate 3분 → +11' });
-  expect(demandExtra(slots, p, 0.6)).toEqual({ extra: 4, why: 'land 12/slot × cap 7 · gate 0.6분 → +1 · impl 21.27/slot × cap 16 · gate 0.6분 → +3' });
+  expect(demandExtra(slots, p, 3)).toEqual({ extra: 14, tscDemand: true, why: 'land 12/slot × cap 7 · gate 3분 → +3 · impl 21.27/slot × cap 16 · gate 3분 → +11' });
+  expect(demandExtra(slots, p, 0.6)).toEqual({ extra: 4, tscDemand: true, why: 'land 12/slot × cap 7 · gate 0.6분 → +1 · impl 21.27/slot × cap 16 · gate 0.6분 → +3' });
   expect(demandExtra(null, p)).toBeNull();
   const now = Date.parse('2026-12-04T00:00:00Z');
   expect(gateMinutes([{ mtimeMs: now - 3_600_000, minutes: 3 }, { mtimeMs: now - 600_000, minutes: 1.8 }, { mtimeMs: now - 3 * 3_600_000, minutes: 9 }, { mtimeMs: now, minutes: 'x' }], 2, new Date(now))).toBe(2.4);
@@ -374,6 +376,41 @@ test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commi
     expect(() => readFileSync(join(home, 'ssh.log'), 'utf8')).toThrow();   // already there → no update
     const bad = spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ wantSha: 'f'.repeat(40), sourceDir: 'x; rm -rf ~' })], { encoding: 'utf8', env: { ...process.env, HOME: home } });
     expect(bad.status).toBe(2);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('SPOT-CATCHUP-NO-ACTOR: the remote self-update names an actor (ACTOR → TRACK → guardian-spot) · a refusal reason reaches the die line', () => {
+  const sha = '91b5660089593eec2a6b5974ac8925f20f34b71c';
+  const home = mkdtempSync(join(tmpdir(), 'spot-cu-actor-'));
+  try {
+    const bin = join(home, '.bun', 'bin'); mkdirSync(bin, { recursive: true });
+    const state = join(home, 'ver');
+    const reset = () => writeFileSync(state, '0.4.1-dev.0 261130_0742 ca0edd9d644ec5faea0991c0c54837edd2dfc2bb');
+    // fake ssh: «eln --version» answers the state file · the catch-up command is logged; it «installs» only when it carries an actor
+    // (the rail ledger's rule), else it prints the live 12-14 refusal and fails
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; elif [[ $cmd == "unshare -rn true"* ]]; then :; else echo "$cmd" >> "${home}/ssh.log"; if [[ $cmd == *"ELANOUS_ACTOR="* ]]; then echo "0.4.6-dev.0 x ${sha}" > "${state}"; else echo "self-update: rail ledger refused: no actor"; exit 1; fi; fi\n`);
+    chmodSync(join(bin, 'ssh'), 0o755);
+    const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
+    const offer = JSON.stringify({ wantSha: sha, sourceDir: 'source/elanous-ready' });
+    const base: Record<string, string> = { ...process.env as Record<string, string>, HOME: home };
+    delete base.ELANOUS_ACTOR; delete base.ELANOUS_TRACK;
+    const run = (env: Record<string, string>) => { reset(); rmSync(join(home, 'ssh.log'), { force: true }); return spawnSync('bash', [act, 'version', 'spot-aws-x', offer], { encoding: 'utf8', env }); };
+    const bare = run(base);
+    expect(bare.status).toBe(0);
+    expect(readFileSync(join(home, 'ssh.log'), 'utf8')).toContain('ELANOUS_ACTOR=guardian-spot eln self-update');
+    expect(run({ ...base, ELANOUS_TRACK: 'OP' }).status).toBe(0);
+    expect(readFileSync(join(home, 'ssh.log'), 'utf8')).toContain('ELANOUS_ACTOR=OP eln self-update');
+    expect(run({ ...base, ELANOUS_ACTOR: 'GUARDIAN', ELANOUS_TRACK: 'OP' }).status).toBe(0);
+    expect(readFileSync(join(home, 'ssh.log'), 'utf8')).toContain('ELANOUS_ACTOR=GUARDIAN eln self-update');
+    // an unshaped actor never reaches the remote command line — it falls through to the next source
+    expect(run({ ...base, ELANOUS_ACTOR: 'x; rm -rf ~', ELANOUS_TRACK: '' }).status).toBe(0);
+    expect(readFileSync(join(home, 'ssh.log'), 'utf8')).toContain('ELANOUS_ACTOR=guardian-spot eln self-update');
+    expect(readFileSync(join(home, 'ssh.log'), 'utf8')).not.toContain('rm -rf');
+    // a refusal on the worker surfaces its reason in the failure (12-14: the bare «catch-up … failed» hid «no actor» for hours)
+    writeFileSync(join(bin, 'ssh'), `#!/bin/bash\ncmd="\${@: -1}"\nif [[ $cmd == "eln --version" ]]; then cat "${state}"; else echo "self-update: rail ledger refused: no actor"; exit 1; fi\n`);
+    const refused = run(base);
+    expect(refused.status).toBe(1);
+    expect(refused.stdout).toContain('rail ledger refused: no actor');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -910,6 +947,37 @@ test('onboard: a preemption the watch writes during the smoke is never overwritt
   expect(registered).toEqual([]);
 });
 
+test('onboard: SPOT-WORK-KINDS-EXPAND — the spot row declares the policy tags (capability:userns opens e4-evidence ⊕ sim-scene)', async () => {
+  const root = tmp(); onboardingFleet(root);
+  const rows: Array<Record<string, unknown>> = [];
+  const deps = { root, now: NOW, policy: loadSpotPolicy(), meter() {},
+    facts: { register(_h: string, row: Record<string, unknown>) { rows.push(row); }, retire() {} },
+    onboard: (host: string) => onboarded(host) } as unknown as SpotDeps;
+  expect(await nodeOnboard(deps, 'spot-a')).toMatchObject({ outcome: 'ok', host: 'spot-a' });
+  expect(rows.map(r => [r.preemptible, r.tags])).toEqual([[true, ['capability:userns', 'billing:spot']]]);
+  const p = loadSpotPolicy();
+  expect([spotRowTags(p, 'spot'), spotRowTags(p, 'on-demand')]).toEqual([['capability:userns', 'billing:spot'], ['capability:userns', 'billing:ondemand']]);
+  const none = parseSpotPolicy(POLICY.replace(/^  register_tags: .*\n/m, '').replace(/^  billing_tag: .*\n/m, ''));
+  expect(spotRowTags(none, 'spot')).toEqual([]);
+});
+
+test('SPOT-WORK-KINDS-EXPAND revert: the ready rows follow the policy tags each tick · a person\'s row is never touched · no write when equal', () => {
+  const root = tmp(); const path = join(root, 'policy.json');
+  editFactsPolicy(path, (h) => { h['spot-a'] = { roles: ['gate'], note: 'guardian-spot spot x', tags: ['capability:userns', 'billing:spot'] }; h['minim5'] = { roles: ['gate'], note: 'person', tags: ['capability:userns'] }; });
+  const p = loadSpotPolicy();
+  saveFleet({ root, now: NOW }, { ...emptyFleet(), workers: [{ ...worker('spot-a', 'ready', NOW.toISOString()), offerId: p.offers[0]!.id }, { ...worker('minim5', 'ready', NOW.toISOString()), offerId: p.offers[0]!.id }] });
+  const facts = { register() {}, retire() {}, retag: (h: string, t: readonly string[]) => retagFactsRow(path, h, t) };
+  // the real resource-facts reader (the gate desk's tag source · live.ts f.tags) sees the declared tag on the spot row
+  const tagsOf = (h: string) => resourceFacts({ policyFile: path, ledgerPath: join(root, 'none.jsonl'), fresh: true }).hosts.find(x => x.host === h)?.tags ?? [];
+  expect(tagsOf('spot-a')).toContain('capability:userns');
+  expect(syncSpotRowTags({ root, policy: p, facts })).toEqual([]);              // equal → no change
+  const reverted = parseSpotPolicy(POLICY.replace(/^  register_tags: .*\n/m, '').replace(/^  billing_tag: .*\n/m, ''));
+  expect(syncSpotRowTags({ root, policy: reverted, facts })).toEqual(['spot-a']);
+  const hosts = JSON.parse(readFileSync(path, 'utf8')).hosts;
+  expect([hosts['spot-a'].tags, hosts['minim5'].tags]).toEqual([undefined, ['capability:userns']]);
+  expect(tagsOf('spot-a')).not.toContain('capability:userns');
+});
+
 test('onboard: publish ⊕ ready run under the fleet lock nodeWatch applies under — a preemption cannot land in between', async () => {
   const root = tmp(); onboardingFleet(root);
   const lockHeld: boolean[] = [];
@@ -1077,4 +1145,55 @@ test('retire vs onboarding: a PASS committed before the retire claim is retired 
   expect(loadReady(root)['spot-a']?.state).toBe('failed');
   expect(readFileSync(join(root, 'burst-hosts.json'), 'utf8')).not.toContain('spot-a');
   expect(retired).toEqual(['spot-a']);
+});
+
+test('quarantine autostop retires an explicitly off running spot after the grace period', async () => {
+  const root = tmp();
+  const worldLedgerPath = resourceLedgerPath(root);
+  mkdirSync(dirname(worldLedgerPath), { recursive: true });
+  writeFileSync(worldLedgerPath, JSON.stringify({ event: 'world-actor', at: NOW.toISOString(), by: 'OP',
+    actor: { id: 'host:spot-a', kind: 'host', host: 'spot-a', mode: 'owner', registered: true, declaredState: 'off' } }) + '\n');
+  const policy = loadSpotPolicy();
+  const onDemand = policy.offers.find(o => o.provider === 'aws' && o.market === 'on-demand')!;
+  const workers = [
+    worker('spot-a', 'ready', NOW.toISOString()),
+    worker('spot-b', 'ready', NOW.toISOString()),
+    { ...worker('spot-c', 'ready', NOW.toISOString()), market: onDemand.market, offerId: onDemand.id },
+  ];
+  writeFileSync(worldLedgerPath, JSON.stringify({ event: 'world-actor', at: NOW.toISOString(), by: 'OP',
+    actor: { id: 'host:spot-c', kind: 'host', host: 'spot-c', mode: 'owner', registered: true, declaredState: 'off' } }) + '\n', { flag: 'a' });
+  saveFleet({ root, now: NOW }, { ...emptyFleet(), workers });
+  const terminated: string[] = [];
+  const removed: string[] = [];
+  const stops: unknown[] = [];
+  const deps = { root, worldLedgerPath, policy, now: NOW,
+    spotAsync: async (step: string, host: string) => {
+      if (step === 'terminate') {
+        terminated.push(host);
+        if (terminated.length === 1) return { status: 1, stdout: '{}', stderr: 'instance deleted; SSH alias removal failed' };
+      }
+      const state = terminated.includes(host) ? 'gone' : 'running';
+      return { status: 0, stdout: step === 'cloud' ? JSON.stringify({ state }) : '{}', stderr: '' };
+    },
+    meter(row: unknown) { stops.push(row); }, facts: { retire(host: string) { removed.push(host); } },
+    jev: () => { throw new Error('quarantine must not depend on Jev'); },
+  } as unknown as SpotDeps;
+  await runSpotNode('watch', deps);
+  expect(terminated).toEqual([]);
+  deps.now = new Date('2026-12-15T01:30:00Z');
+  await runSpotNode('watch', deps);
+  writeFileSync(join(root, 'spot-workers', 'facts.json'), JSON.stringify(facts({ at: deps.now.toISOString(), load: { 'spot-a': 1, 'spot-b': 1, 'spot-c': 1 } })));
+  expect(await runSpotNode('guard', deps)).toMatchObject({ outcome: 'candidates', allowed: ['retire:spot-a'] });
+  expect(await runSpotNode('decide', deps)).toMatchObject({ outcome: 'retire' });
+  expect(await runSpotNode('retire', deps)).toMatchObject({ outcome: 'fail', failed: ['spot-a'] });
+  expect(removed).toEqual([]);
+  expect(stops).toEqual([]);
+  await runSpotNode('watch', deps);
+  expect(await runSpotNode('guard', deps)).toMatchObject({ outcome: 'candidates', allowed: ['retire:spot-a'] });
+  expect(await runSpotNode('decide', deps)).toMatchObject({ outcome: 'retire' });
+  expect(await runSpotNode('retire', deps)).toMatchObject({ outcome: 'ok', done: ['spot-a'] });
+  expect(terminated).toEqual(['spot-a', 'spot-a']);
+  expect(removed).toEqual(['spot-a']);
+  expect(stops).toHaveLength(1);
+  expect(loadFleet(root).workers.map(w => w.state)).toEqual(['retired', 'ready', 'ready']);
 });

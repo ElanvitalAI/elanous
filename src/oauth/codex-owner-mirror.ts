@@ -52,7 +52,10 @@ function isHostMirrorTestChild(): boolean {
   const testUniverse = Boolean(process.env.ELANOUS_TEST_HOME?.trim())
     || (explicitTestRoot !== undefined && resolve(explicitTestRoot) === stateRoot)
     || (process.env.NODE_ENV === 'test' && basename(stateRoot) === '.elanous-test')
-    || (process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'derived' && Boolean(process.env.ELANOUS_STATE_DIR?.trim())
+    || ((process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'derived'
+      || (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' && process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'explicit'
+        && !existsSync(join(stateRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH)) && hostOwnerMirrorExists()))
+      && Boolean(process.env.ELANOUS_STATE_DIR?.trim())
       && resolve(process.env.ELANOUS_STATE_DIR!.trim()) === resolve(stateRoot));
   return testUniverse
     && stateRoot !== prodInstanceRoot()

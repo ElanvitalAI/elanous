@@ -164,7 +164,7 @@ const daemon = {
 const actualDaemonProvider = { ...(await import('@/components/providers/DaemonProvider')) };
 mock.module('@/components/providers/DaemonProvider', () => ({ ...actualDaemonProvider, useDaemon: () => daemon }));
 
-const { XtermView } = await import('./XtermView');
+const { XtermView } = await import('./TerminalView');
 
 type Element = { props?: { children?: unknown[]; className?: string; 'aria-live'?: string; 'data-acp-status'?: boolean } };
 

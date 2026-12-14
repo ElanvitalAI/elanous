@@ -32,11 +32,12 @@ export interface CosRevertWorld {
   readonly calibration: { readonly atMin: number; readonly seat: string; readonly knob: string; readonly from: number; readonly to: number };
   readonly verdicts: readonly { readonly atMin: number; readonly lands: number; readonly greens: number }[];
   readonly incidents: readonly { readonly atMin: number; readonly id: string; readonly by: string; readonly why: string }[];
+  readonly unreadableEvidence: 'incident' | 'landing' | undefined;
   readonly ticks: readonly number[];
 }
 
 export function parseCosRevertWorld(w: Record<string, unknown>, maxTicks: number): CosRevertWorld {
-  onlyKeys(w, ['calibration', 'verdicts', 'incidents', 'ticks_min'], 'world');
+  onlyKeys(w, ['calibration', 'verdicts', 'incidents', 'unreadable_evidence', 'ticks_min'], 'world');
   const c = w.calibration;
   if (!isObj(c)) throw new WorldSpecError('world.calibration must be a mapping {at_min, seat, knob, from, to}');
   onlyKeys(c, ['at_min', 'seat', 'knob', 'from', 'to'], 'world.calibration');
@@ -56,11 +57,15 @@ export function parseCosRevertWorld(w: Record<string, unknown>, maxTicks: number
     return { atMin: int(x.at_min, `world.incidents[${i}].at_min`), id: word(x.id, `world.incidents[${i}].id`, /^[a-z0-9][a-z0-9:._-]*$/u),
       by: word(x.by, `world.incidents[${i}].by`, /^[A-Z][A-Z0-9-]*$/u), why: typeof x.why === 'string' ? x.why : '' };
   });
+  const unreadableEvidence = w.unreadable_evidence;
+  if (unreadableEvidence !== undefined && unreadableEvidence !== 'incident' && unreadableEvidence !== 'landing') {
+    throw new WorldSpecError('world.unreadable_evidence must be incident or landing');
+  }
   if (!Array.isArray(w.ticks_min) || !w.ticks_min.length) throw new WorldSpecError('world.ticks_min must be a non-empty list of minutes');
   const ticks = w.ticks_min.map((m, i) => int(m, `world.ticks_min[${i}]`));
   if (ticks.some((m, i) => i > 0 && m <= ticks[i - 1]!)) throw new WorldSpecError('world.ticks_min must increase');
   if (ticks.length > maxTicks) throw new WorldSpecError(`world.ticks_min ${ticks.length} > run.max_ticks ${maxTicks}`);
-  return { calibration, verdicts, incidents, ticks };
+  return { calibration, verdicts, incidents, unreadableEvidence, ticks };
 }
 
 /** The checkout's own live.ts when it carries one (pregate: the PR head — its policy path resolves inside that tree). */
@@ -89,14 +94,16 @@ export async function runCosRevertWorld(scene: ElanSimScene, ctx: WorldContext):
   try {
     setTestStateRoot(root);
     for (const d of ['loops', 'cases', 'land-graph', join('op-phase', 'jobs')]) mkdirSync(join(root, d), { recursive: true });
-    // the fix's evidence sources exist and are empty unless the scene names a fact (an unreadable source would itself defer)
-    writeFileSync(join(root, 'cases', 'incident.jsonl'), '');
-    writeFileSync(join(root, 'land-graph', 'ledger.jsonl'), '');
+    const incidentPath = join(root, 'cases', 'incident.jsonl');
+    const landingPath = join(root, 'land-graph', 'ledger.jsonl');
+    // Malformed JSONL makes the evidence unreadable regardless of filesystem permissions.
+    writeFileSync(incidentPath, world.unreadableEvidence === 'incident' ? '{\n' : '');
+    writeFileSync(landingPath, world.unreadableEvidence === 'landing' ? '{\n' : '');
     const ledgerRows = (): PhaseRow[] => { try { return parseLedger(readFileSync(live.phaseLedgerPath(root), 'utf8')); } catch { return []; } };
     const verdict = (m: number, lands: number, greens: number) =>
       appendFileSync(join(root, 'loops', 'throughput-controller.jsonl'), JSON.stringify({ at: at(m).toISOString(), verdict: 'land-slots', lands, greens }) + '\n');
     const incident = (x: CosRevertWorld['incidents'][number]) =>
-      appendFileSync(join(root, 'cases', 'incident.jsonl'), JSON.stringify({ schema: 'case-ledger/1', domain: 'incident', id: x.id, state: 'detected', at: at(x.atMin).toISOString(), by: x.by, why: x.why || x.id }) + '\n');
+      appendFileSync(incidentPath, JSON.stringify({ schema: 'case-ledger/1', domain: 'incident', id: x.id, state: 'detected', at: at(x.atMin).toISOString(), by: x.by, why: x.why || x.id }) + '\n');
     // history before the calibration: the verdict rows at or before it · the signed resource plan · the dry-run job
     const c = world.calibration;
     const early = world.verdicts.filter(v => v.atMin <= c.atMin);

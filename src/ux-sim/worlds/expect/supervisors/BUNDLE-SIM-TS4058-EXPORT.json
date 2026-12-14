@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BUNDLE-SIM-TS4058-EXPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Both bundle judge declarations emit, and injected transport preserves typed success and schema rejection in an installed universe."
+    }
+  }
+}

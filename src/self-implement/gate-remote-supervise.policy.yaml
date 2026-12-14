@@ -1,0 +1,21 @@
+production:
+  wall_limit_seconds: 6300
+  ready_attempts: 20
+  ready_interval_seconds: 1
+  poll_interval_seconds: 5
+  term_grace_seconds: 2
+  cleanup_margin_seconds: 1
+test:
+  wall_limit_seconds: 10
+  timeout_seconds: 5
+  ready_attempts: 20
+  ready_interval_seconds: 0.01
+  poll_interval_seconds: 0.05
+  term_grace_seconds: 0.05
+  cleanup_margin_seconds: 1.25
+  fake_ps_delay_seconds: 0.01
+  watchdog_ms: 15000
+  seeds: [1, 2, 3]
+  scene_watchdog_ms: 45000
+  expected_tests: 8
+  integration_test_path: src/ux-sim/sim-world/gate-host/gate-remote-supervise-bounded.test.ts

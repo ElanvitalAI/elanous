@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SPOT-EDGE-E
+    module: src/ux-sim/sim-world/fleet/spot-edge-gate.ts
+  - id: SPOT-EDGE-F
+    module: src/ux-sim/sim-world/fleet/spot-edge-gate.ts
+  - id: SPOT-EDGE-H
+    module: src/ux-sim/sim-world/fleet/spot-edge-gate.ts
+  - id: SPOT-EDGE-I
+    module: src/ux-sim/sim-world/fleet/spot-edge-gate.ts
+  - id: SPOT-EDGE-O
+    module: src/ux-sim/sim-world/fleet/spot-edge-gate.ts

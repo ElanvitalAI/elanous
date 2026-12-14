@@ -1,0 +1,9 @@
+sites:
+  # Harness tool-guard behaviour axes (shadow · never changes the boundary verdict). The questions are the tool-guard
+  # recipe's (src/decide/recipe.ts · the recipe file owns its axes and thresholds); this row is the egress rule, the
+  # timeout and the usage site.
+  tool-guard-axis:
+    usageSite: jev-tool-guard-axis
+    audience: hq-seat
+    timeoutSeconds: 5
+    threshold: 0.9

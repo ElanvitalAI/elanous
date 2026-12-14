@@ -105,8 +105,14 @@ phases:
 # (the at_cap rule still stops it at its cap) · after the reset its share is halved until the codex week ends — the lost share
 # goes to the free subscription members (terra · luna on codex) by the effective-mix rule.
 dated:
-  - { until: '2026-12-05T03:51:00+09:00', payers: { zai: 1.25 }, why: 'GLM week ends 12-05 03:51 — burn it before it resets' }
-  - { from: '2026-12-05T03:51:00+09:00', until: '2026-12-09T13:51:00+09:00', payers: { zai: 0.5 }, why: 'after the GLM week, terra · luna carry medium (codex week to 12-09)' }
+  # (the two zai rows of 12-02 expired 12-05 / 12-09 — removed 12-13 · git history)
+  # CLAUDE-PAYER-ZERO-UNTIL-RESET (OP 12-13 14:3x · 대표 14:0x «Claude 한도·유료 크레딧 — 쓰지 말 것» ⊕ 14:1x «codex 가 남는데 claude/agy 를 과하게»):
+  # the claude payer factor read 1.2 while «all models» sat at 100 % — payerFactors takes the BEST account (claude:Fable 0 % → even ×1)
+  # × ACCEL 1.2, so the HQ relay gate never said payer-at-cap (claude served 1769 relayed turns in 24 h · 4 in the last hour, on paid
+  # credits once the window was full). This row zeroes the payer in every mix reader (relay gate · hand/voice draws · body_fallback ·
+  # fleet capsule draw) until the Claude week resets. #45970 stops the review / hand rows; this stops the payer. Structural fix =
+  # a payer whose «all models» row is at_cap is at_cap (cell CLAUDE-PAYER-ALL-MODELS-CAP).
+  - { until: '2026-12-18T09:00:00+09:00', payers: { claude: 0 }, why: 'Claude all-models 100 % until the 12-18 09:00 reset — no Claude turn (paid credits)' }
 
 # Base shares (%) per use × codex subscription phase (roles.yaml phase: subscription = a codex window open). Each row sums to 100.
 #   hand-hard · hand-medium · hand-easy  the eln / codex hand model directive (members = hands.yaml models)
@@ -161,7 +167,10 @@ hq_relay:
   # the pace factor (relayBrainFor), so the roomiest payer goes first by hand: codex (team 1 % · pace 0.2 · reset credits expire
   # 12-13 07:24 KST) 3 → 9 = 3 per account. Revert: agy windows reset → order [agy, codex, claude, grok] · codex 3. Structural fix =
   # the pin skips a factor-0 payer (cell HQ-RELAY-PIN-PACE-AWARE).
-  order: [codex, agy, claude, grok]
+  # CLAUDE-PAYER-ZERO-UNTIL-RESET (OP 12-13 14:3x): claude last (its payer is 0 until 12-18 by `dated` above → refused payer-at-cap).
+  # codex stays first: HQ's in-process codex picks the lowest-pace account (team 0.8 · third 0.93 · default 1.8 hot) — the relay is
+  # the path that fills team ⊕ third. agy (Gemini · reset 12-13 12:46 · pace 0.4) second.
+  order: [codex, agy, grok, claude]
   backends:
     agy:    { route: relay.agy, payer: agy, max_sessions: 20 }             # agy acp (v1 ⊕ v1→v2 shim) · Ultra · first
     codex:  { route: terra, payer: openai-codex, max_sessions: 9 }         # HQ codex subscription · 3-account HQ rotation · 3 per account while agy is capped

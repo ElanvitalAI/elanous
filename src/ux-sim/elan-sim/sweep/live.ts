@@ -17,6 +17,7 @@ import type { LiaisonMap } from '../../../kit/liaison/index.js';
 import { severityOf, type SweepPolicy } from './policy.js';
 import type { Finding } from './findings.js';
 
+const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const MB = 1_048_576;
 
@@ -41,6 +42,8 @@ export interface ElanLedgerReading {
   readonly files: readonly LedgerFile[];
   /** this Elan keeps no cases.jsonl (an organ body · a graph-only loop) — not a tick reader's Elan, not «unreadable» */
   readonly noLedger?: boolean;
+  /** The organ ledger exists but could not be read. */
+  readonly unreadable?: boolean;
 }
 export interface LiveContext {
   /** address → reads mail? (`false` = no reading body: not on the map, or answerable false) */
@@ -121,43 +124,59 @@ export function tailRead(path: string, maxBytes: number): { lines: string[]; tru
   let fd: number | null = null;
   try {
     fd = openSync(path, 'r');
-    const size = fstatSync(fd).size;
-    const len = Math.min(size, maxBytes);
+    const file = fstatSync(fd);
+    if (!file.isFile()) return null;
+    const size = file.size;
+    const len = Math.min(size, Math.floor(maxBytes));
     const buf = Buffer.alloc(len);
-    readSync(fd, buf, 0, len, size - len);
+    let offset = 0;
+    while (offset < len) {
+      const bytes = readSync(fd, buf, offset, len - offset, size - len + offset);
+      if (!bytes) return null;
+      offset += bytes;
+    }
     const lines = buf.toString('utf8').split('\n');
     if (size > len) lines.shift(); // the first line is cut
     return { lines: lines.filter(Boolean), truncated: size > len };
   } catch { return null; } finally { if (fd !== null) closeSync(fd); }
 }
 /** The last `maxBytes` of a file as complete lines (null when unreadable). An organ's prescription counts read this way are lower
- *  bounds (≥ min holds on a partial window); a loop agent's «행동 0» needs the whole window (readLoopReading checks coverage). */
+ *  bounds (≥ min holds on a partial window); a loop agent's «행동 0» requires a complete ledger read. */
 export const tailLines = (path: string, maxBytes: number): string[] | null => tailRead(path, maxBytes)?.lines ?? null;
-const rows = (lines: readonly string[]): Record<string, any>[] => lines.flatMap(l => { try { return [JSON.parse(l) as Record<string, any>]; } catch { return []; } });
+const rows = (lines: readonly string[]): Record<string, any>[] => lines.flatMap(l => { try { const row = JSON.parse(l); return row && typeof row === 'object' && !Array.isArray(row) ? [row as Record<string, any>] : []; } catch { return []; } });
 const jsonlFiles = (home: string): LedgerFile[] => {
-  try { return readdirSync(home).filter(n => /\.jsonl(\.\d+)?$/u.test(n)).sort().map(n => ({ path: join(home, n), bytes: statSync(join(home, n)).size })); } catch { return []; }
+  try { return readdirSync(home).filter(n => /\.jsonl(\.\d+)?$/u.test(n)).sort().map(n => ({ path: join(home, n), stat: statSync(join(home, n)) })).filter(f => f.stat.isFile()).map(f => ({ path: f.path, bytes: f.stat.size })); } catch { return []; }
 };
-const later = (a: string | null, b: string | null): string | null => (!a ? b : !b ? a : a > b ? a : b);
+const timestamp = (value: unknown): number => typeof value === 'string' ? Date.parse(value) : NaN;
+const observedAt = (value: unknown, now: number): number => {
+  const at = timestamp(value);
+  return at <= now ? at : NaN;
+};
 
 /** One loop agent's reading from its home (`<stateRoot>/loop-agents/<id>`). */
 export function readLoopReading(home: string, id: string, address: string, retired: boolean, p: SweepPolicy, now: Date): ElanLedgerReading {
-  const since = new Date(now.getTime() - p.windowH * 3_600_000).toISOString();
-  const casesFile = join(home, 'cases.jsonl');
+  const nowMs = now.getTime();
+  const since = nowMs - p.windowH * HOUR_MS;
+  const casesFile = join(home, p.live.paths.cases);
   const noLedger = !existsSync(casesFile);
   const read = noLedger ? null : tailRead(casesFile, p.live.readTailMb * MB);
-  const lines = read?.lines ?? null;
-  let lastTickAt: string | null = null;
-  try { lastTickAt = (JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8')) as { at?: string }).at ?? null; } catch { /* no snapshot */ }
-  if (!lines) return { id, address, kind: 'loop', retired, lastTickAt, ticks: null, actions: null, breachTicks: null, breachZeroTicks: null, rxActors: {}, edges: [], files: jsonlFiles(home), noLedger };
-  const all = rows(lines);
-  // the tail did not reach back to the window start → counts would miss the window's front (a false «행동 0») → «?»
-  const covered = !read!.truncated || all.some(r => typeof r.at === 'string' && r.at < since);
+  let lastTick = -Infinity;
+  try {
+    const snapshot = JSON.parse(readFileSync(join(home, p.live.paths.last_tick), 'utf8')) as { at?: string };
+    const at = observedAt(snapshot.at, nowMs);
+    if (Number.isFinite(at)) lastTick = at;
+  } catch { /* no snapshot */ }
+  const lastTickAt = () => Number.isFinite(lastTick) ? new Date(lastTick).toISOString() : null;
+  // Appends can carry older timestamps, so a truncated tail cannot prove window coverage.
+  if (!read || read.truncated) return { id, address, kind: 'loop', retired, lastTickAt: noLedger ? lastTickAt() : null, ticks: null, actions: null, breachTicks: null, breachZeroTicks: null, rxActors: {}, edges: [], files: jsonlFiles(home), noLedger };
   const act = new Set(p.live.actionKinds);
   let ticks = 0, actions = 0, breach = 0, breachZero = 0;
   const from = new Map<string, number>();
-  for (const r of all) {
-    if (r.kind === p.live.tickKind && typeof r.at === 'string') lastTickAt = later(lastTickAt, r.at);
-    if (typeof r.at !== 'string' || r.at < since) continue;
+  for (const r of rows(read.lines)) {
+    const at = observedAt(r.at, nowMs);
+    if (!Number.isFinite(at)) continue;
+    if (r.kind === p.live.tickKind && at > lastTick) lastTick = at;
+    if (at < since) continue;
     if (r.kind === p.live.tickKind) {
       ticks += 1;
       const why = String(r.why ?? '');
@@ -170,27 +189,31 @@ export function readLoopReading(home: string, id: string, address: string, retir
     const sender = typeof r.extra?.from === 'string' ? r.extra.from.trim().toUpperCase() : '';
     if (r.kind === 'voice' && sender) from.set(sender, (from.get(sender) ?? 0) + 1);
   }
-  if (!covered) return { id, address, kind: 'loop', retired, lastTickAt, ticks: null, actions: null, breachTicks: null, breachZeroTicks: null, rxActors: {}, edges: [], files: jsonlFiles(home) };
   return {
-    id, address, kind: 'loop', retired, lastTickAt, ticks, actions, breachTicks: breach, breachZeroTicks: breachZero, rxActors: {},
+    id, address, kind: 'loop', retired, lastTickAt: lastTickAt(), ticks, actions, breachTicks: breach, breachZeroTicks: breachZero, rxActors: {},
     edges: [...from.entries()].map(([s, k]) => ({ from: s, to: address, n: k })), files: jsonlFiles(home),
   };
 }
 
 /** One organ's reading from its home (`<stateRoot>/elan/organs/<organ>`): prescriptions by actor ⊕ mail intake edges. */
 export function readOrganReading(home: string, organ: string, p: SweepPolicy, now: Date): ElanLedgerReading | null {
-  const rxFile = join(home, 'prescriptions.jsonl');
+  const rxFile = join(home, p.live.paths.prescriptions);
   if (!existsSync(rxFile)) return null;
-  const since = new Date(now.getTime() - p.windowH * 3_600_000).toISOString();
+  const nowMs = now.getTime();
+  const since = nowMs - p.windowH * HOUR_MS;
   let lastTickAt: string | null = null;
-  try { lastTickAt = (JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')) as { lastTickAt?: string }).lastTickAt ?? null; } catch { /* no state */ }
+  try {
+    const state = JSON.parse(readFileSync(join(home, p.live.paths.organ_state), 'utf8')) as { lastTickAt?: string };
+    const at = observedAt(state.lastTickAt, nowMs);
+    if (Number.isFinite(at)) lastTickAt = new Date(at).toISOString();
+  } catch { /* no state */ }
   const lines = tailLines(rxFile, p.live.readTailMb * MB);
   const address = organ.toUpperCase();
-  const actors: Record<string, number> = {};
+  const actors: Record<string, number> = Object.create(null);
   const from = new Map<string, number>();
   for (const r of rows(lines ?? [])) {
-    const at = typeof r.since === 'string' ? r.since : typeof r.at === 'string' ? r.at : '';
-    if (at < since) continue;
+    const at = observedAt(r.since ?? r.at, nowMs);
+    if (!Number.isFinite(at) || at < since) continue;
     if (typeof r.actor === 'string' && r.actor) actors[r.actor.toUpperCase()] = (actors[r.actor.toUpperCase()] ?? 0) + 1;
     if (typeof r.from === 'string' && r.from && typeof r.mail === 'number') {
       const owner = typeof r.owner === 'string' && r.owner ? r.owner.toUpperCase() : address;
@@ -198,7 +221,7 @@ export function readOrganReading(home: string, organ: string, p: SweepPolicy, no
     }
   }
   return {
-    id: `organ:${organ}`, address, kind: 'organ', retired: false, lastTickAt, ticks: null, actions: null, breachTicks: null, breachZeroTicks: null,
+    id: `organ:${organ}`, address, kind: 'organ', retired: false, lastTickAt: lines ? lastTickAt : null, unreadable: lines === null, ticks: null, actions: null, breachTicks: null, breachZeroTicks: null,
     rxActors: lines ? actors : {},
     edges: [...from.entries()].map(([k, n]) => { const [a, b] = k.split('\u0000') as [string, string]; return { from: a, to: b, n }; }),
     files: jsonlFiles(home),
@@ -208,19 +231,19 @@ export function readOrganReading(home: string, organ: string, p: SweepPolicy, no
 /** Every Elan's reading: loop agents (state homes) ⊕ organs. `repoRoot` = the installed package (agent.yaml · RETIRED.yaml). */
 export function readLive(stateRoot: string, repoRoot: string, p: SweepPolicy, now: Date): ElanLedgerReading[] {
   const out: ElanLedgerReading[] = [];
-  const homes = join(stateRoot, 'loop-agents');
+  const homes = join(stateRoot, p.live.paths.loop_homes);
   for (const id of existsSync(homes) ? readdirSync(homes).sort() : []) {
     const home = join(homes, id);
     try { if (!statSync(home).isDirectory()) continue; } catch { continue; }
-    const pkg = join(repoRoot, 'graphs', 'loop-agents', id);
+    const pkg = join(repoRoot, p.live.paths.loop_packages, id);
     let address = id.toUpperCase();
     try {
-      const y = parseYaml(readFileSync(join(pkg, 'agent.yaml'), 'utf8')) as { identity?: { address?: string } } | null;
+      const y = parseYaml(readFileSync(join(pkg, p.live.paths.agent), 'utf8')) as { identity?: { address?: string } } | null;
       if (typeof y?.identity?.address === 'string' && y.identity.address.trim()) address = y.identity.address.trim().toUpperCase();
     } catch { /* no card (retired · absorbed) — the id is the address */ }
-    out.push(readLoopReading(home, id, address, existsSync(join(pkg, 'RETIRED.yaml')), p, now));
+    out.push(readLoopReading(home, id, address, existsSync(join(pkg, p.live.paths.retired)), p, now));
   }
-  const organs = join(stateRoot, 'elan', 'organs');
+  const organs = join(stateRoot, p.live.paths.organ_homes);
   for (const organ of existsSync(organs) ? readdirSync(organs).filter(n => !n.startsWith('_')).sort() : []) {
     const r = readOrganReading(join(organs, organ), organ, p, now);
     if (r) out.push(r);

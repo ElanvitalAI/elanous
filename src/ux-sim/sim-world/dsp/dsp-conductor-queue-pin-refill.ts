@@ -60,6 +60,8 @@ interface TickOpts {
   bodyWriteFails?: boolean;
   /** another writer adds this many verified rows while the tick reads the board (before the lock) */
   concurrentRows?: number;
+  repairs?: number;
+  concurrentRepairs?: number;
   /** … and the other writer's row pins these files */
   concurrentFiles?: string[];
   /** keep the conductor ledger and pin store of an earlier tick in the same root */
@@ -76,6 +78,7 @@ async function tick(root: string, cells: readonly ChecklistItem[], o: TickOpts):
   if (!o.keep) {
     const goals: Record<string, { status: string }> = {};
     for (let i = 0; i < o.queue; i++) goals[`PRE-${i}`] = { status: 'verified' };
+    for (let i = 0; i < (o.repairs ?? 0); i++) goals[`LAND-REPAIR-${i}`] = { status: 'verified', kind: 'land-repair' } as { status: string };
     writeFileSync(join(conductor, 'ledger.json'), JSON.stringify({ goals }));
   }
   if (o.seedPins) {
@@ -90,9 +93,10 @@ async function tick(root: string, cells: readonly ChecklistItem[], o: TickOpts):
   const { result } = await runSupplyRefill(root, {
     now: () => NOW,
     boards: () => {
-      if (o.concurrentRows) {
+      if (o.concurrentRows || o.concurrentRepairs) {
         const l = JSON.parse(readFileSync(join(conductor, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string }> };
-        for (let i = 0; i < o.concurrentRows; i++) l.goals[`OTHER-WRITER-${i}`] = { status: 'verified', ...(o.concurrentFiles ? { files: o.concurrentFiles } : {}) } as { status: string };
+        for (let i = 0; i < (o.concurrentRows ?? 0); i++) l.goals[`OTHER-WRITER-${i}`] = { status: 'verified', ...(o.concurrentFiles ? { files: o.concurrentFiles } : {}) } as { status: string };
+        for (let i = 0; i < (o.concurrentRepairs ?? 0); i++) l.goals[`LAND-REPAIR-CONCURRENT-${i}`] = { status: 'verified', kind: 'land-repair' } as { status: string };
         writeFileSync(join(conductor, 'ledger.json'), JSON.stringify(l));
       }
       return [{ version: VERSION, items: cells }];
@@ -151,6 +155,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       cell('GHOST-PATH-CELL', 'P1', '본문 경로 src/kit/ghost/missing.ts 는 main 에 없다'),
       cell('VAGUE-CELL', 'P1', '어딘가 느리다'),
     ];
+
+    ctx.recorder.step('REPAIR-QUEUE');
+    const repairs = await tick(join(ctx.universeRoot, 'REPAIR-QUEUE'), pathCells, { queue: 2, idle: 3, repairs: 8 });
+    const expectedFeatures = Math.min(line - 2, pathCells.length);
+    if (repairs.injected.length !== expectedFeatures || repairs.queueAfter !== 10 + expectedFeatures)
+      return { ok: false, diff: `2 features + 8 repairs: expected ${expectedFeatures} injections with all existing rows preserved: ${JSON.stringify(repairs)}` };
+    ctx.recorder.step('REPAIR-LOCK-RACE');
+    const repairRace = await tick(join(ctx.universeRoot, 'REPAIR-LOCK-RACE'), pathCells, { queue: 0, idle: 3, concurrentRepairs: 15 });
+    if (repairRace.injected.length === 0) return { ok: false, diff: `concurrent repairs blocked locked refill: ${JSON.stringify(repairRace)}` };
 
     // C1 — queue 2 · idle 3 · 10 cells (6 with paths · 4 without) → one tick → queue ≥ line, path cells first, every goal pinned + CONTRACT
     ctx.recorder.step('C1');

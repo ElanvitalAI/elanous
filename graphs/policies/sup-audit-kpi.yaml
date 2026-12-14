@@ -35,6 +35,16 @@ tick_run:
 prescription_overdue:
   degraded_at: 1             # Source: RCA A3 table «≥1 → 저하» — the COS «미회신» query (graphs/policies/prescription-mail.yaml overdue)
 
+# Reply debt older than the response window. The 58-mail TC incident must reach sick even with a green KPI.
+unanswered_mail:
+  window_h: 2
+  degraded_at: 1
+  sick_at: 10
+
+# An open homeostasis prescription without a consumption row is backlog even before its deadline.
+prescriptions_unconsumed:
+  degraded_at: 1
+
 outcome_raise_failure:
   # RCA A3 ① — outcome-kpi-breach-unacted failed 12/12 «ledger busy» with no trace but the trigger row. A refused raise now writes
   # one row here and mails the owner directly (src/loops/trigger-nodes.ts outcomeIncident) · the auditor counts the rows per window.

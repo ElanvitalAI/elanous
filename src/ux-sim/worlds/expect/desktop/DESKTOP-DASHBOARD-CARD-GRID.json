@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-DASHBOARD-CARD-GRID": { "expect": "green", "reason": "Dashboard grid places, clamps and links cards.", "greenSince": "2026-12-12" }
+  }
+}
