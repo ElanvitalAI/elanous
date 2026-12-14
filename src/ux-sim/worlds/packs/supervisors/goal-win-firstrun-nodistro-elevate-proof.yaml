@@ -9,3 +9,6 @@ fixtures:
   noWsl: { listCode: null, versionCode: null, listText: '', versionText: '' }
   listError: { listCode: -1, versionCode: 0, listText: '일반 오류', versionText: 'WSL version: 2.0', registryState: unknown }
   listErrorUnsigned: { listCode: 4294967295, versionCode: 0, listText: '일반 오류', versionText: 'WSL version: 2.0', registryState: nonempty }
+  # DESKTOP-WIN-WSL-MISSING-LOCALE (12-14 Korean Windows 11 25H2 rehearsal): the stub exits 1 with no output (its «press any key»
+  # prompt is in Korean) — both services answer sc.exe 1060 and no Store wsl.exe → wsl-missing → the one-UAC kit, without running wsl.exe.
+  noWslLocalized: { listCode: 1, versionCode: 1, listText: '', versionText: '', services: { WslService: 1060, LxssManager: 1060 }, storeExe: false }

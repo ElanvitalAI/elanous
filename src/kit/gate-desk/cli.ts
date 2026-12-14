@@ -1,6 +1,7 @@
 // `eln job` — GATE-DESK's first-class door (내부 문서 `GATE-INTAKE` §7): submit · status · collect · cancel for any
 // requester, dispatch (the gate-desk trigger graph's node) and run (the detached runner the desk launches).
 import type { Command } from 'commander';
+import { inferSeatFromCwdOrEnv } from '../../instance/work-root.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { cancel, collect, submit, TERMINAL, type Job } from './index.js';
 import { liveDeskStore, liveDispatch, loadJobKinds, runJobOnce } from './live.js';
@@ -35,10 +36,14 @@ export function registerJobCommands(program: Command): void {
       const rows = collect(liveDeskStore(effectiveInstanceRoot()), o.by);
       out(o.json, rows, () => rows.length ? rows.map(line).join('\n') : 'nothing to collect');
     });
-  job.command('cancel <key>').option('--json').action((key: string, o: { json?: boolean }) => {
-    const j = cancel(liveDeskStore(effectiveInstanceRoot()), key, Date.now(), (pid) => { process.kill(pid, 'SIGTERM'); });
-    out(o.json, j, () => (j ? line(j) : `no job ${key}`));
-  });
+  job.command('cancel <key>').option('--by <address>', 'Cancellation actor').option('--why <reason>', 'Cancellation reason').option('--json')
+    .action((key: string, o: { by?: string; why?: string; json?: boolean }) => {
+      const by = o.by?.trim() || inferSeatFromCwdOrEnv(process.cwd(), process.env) || 'unknown';
+      if (!/^[A-Za-z0-9._-]+$/u.test(by)) throw new Error('job cancel: invalid actor address');
+      const j = cancel(liveDeskStore(effectiveInstanceRoot()), key, Date.now(), (pid) => { process.kill(pid, 'SIGTERM'); },
+        { by, ...(o.why ? { why: o.why } : {}) });
+      out(o.json, j, () => (j ? line(j) : `no job ${key}`));
+    });
   job.command('dispatch').description('One desk pass: reap lost runs · launch queued jobs inside the guardian room (detached) · gc — never waits on a run').option('--json')
     .action((o: { json?: boolean }) => {
       const r = liveDispatch(effectiveInstanceRoot());

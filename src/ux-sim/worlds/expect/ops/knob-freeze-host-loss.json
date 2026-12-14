@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KNOB-FREEZE-HOST-LOSS": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A land freeze measured on msb1 lifts as host loss once msb1 is down and the up-step runs on the remaining lane; a frozen cap that fell to 0 climbs back to its last working value; hosts still in the lane keep the freeze."
+    }
+  }
+}

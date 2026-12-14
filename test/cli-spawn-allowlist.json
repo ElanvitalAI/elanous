@@ -119,7 +119,7 @@
   "src/hq/fence-audit.test.ts": 2,
   "src/hq/fence-outcomes.test.ts": 2,
   "src/hq/fence-wrapper.test.ts": 17,
-  "src/hq/hq.test.ts": 5,
+  "src/hq/hq.test.ts": 4,
   "src/hq/launch-seat.test.ts": 1,
   "src/hq/move-plan.test.ts": 1,
   "src/hq/promote.test.ts": 13,

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-SERVE-FENCE-DR-DRILL
+    module: src/ux-sim/sim-world/supervisors/train-serve-fence-dr-drill.ts
+  - id: TRAIN-SERVE-FENCE-DR-DRILL-EDGES
+    module: src/ux-sim/sim-world/supervisors/train-serve-fence-dr-drill.ts
+  - id: TRAIN-SERVE-FENCE-DR-DRILL-EVENT
+    module: src/ux-sim/sim-world/supervisors/train-serve-fence-dr-drill.ts

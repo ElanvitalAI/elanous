@@ -1,11 +1,14 @@
 import type { Bottleneck, RiskPolicy, Snapshot } from '../risk-phase/index.js';
 import { distOf, numField } from '../risk-phase/index.js';
+import { assessBinding, assessLandingImpact, evalSignal, selectBindingReds, type Readings, type SelectionSignal, type Signal } from '../pipeline-council/index.js';
 import type { ThroughputTargets } from '../stage-slots/live.js';
 
 export const MINUTE = 60_000;
 export interface Check {
   stage: string;
+  signal?: Signal;
   max?: number;
+  at_least?: number;
   target?: keyof ThroughputTargets;
   liaison?: string;
   risk?: string;
@@ -47,6 +50,15 @@ export interface DoctorPolicy {
   brain_budget_ms?: number;
   checks: Record<string, Check>;
   review: { waiting_max: number; tick_gap_min: number; backoff_sec: number };
+  selection?: {
+    no_improvement_after: number;
+    impact_over_direct_ratio?: number;
+    review_train_waiting_min: number;
+    claim_window_min: number;
+    observation_tail_bytes: number;
+    landing_baseline?: { samples: number; window_min: number };
+    signals: Record<string, SelectionSignal>;
+  };
   /** BOTTLENECK-DOCTOR-FRONT-RED-ORDER: the landing audit class (op-landing-audit.yaml) whose PRs are `review_held_prs` · absent = unread */
   review_hold?: { audit_class: string };
   /** prescription receivers' liveness (tick file under <state>/loop-agents/) · absent = every receiver counts as alive */
@@ -58,6 +70,7 @@ export interface DoctorPolicy {
   land_stage?: LandStagePolicy;
   /** BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: a tick whose `required` metrics are null is «unmeasured», never «clear» ·
    *  a probe slower than `slow_probe_ms` is named in the report */
+  probe_limits?: Partial<Record<'idle' | 'job_kind_zero_success', { timeout_ms: number; ttl_min: number }>>;
   measure?: { required: string[]; slow_probe_ms: number };
 }
 
@@ -73,11 +86,12 @@ export function probeTrouble(facts: Facts, policy: DoctorPolicy): { failed: stri
   return { failed: rows.filter(([, p]) => !p.ok).map(([name]) => name), slow: rows.filter(([, p]) => p.ms > limit).map(([name]) => name) };
 }
 /** one observation source read: elapsed ms · ok · the error when it threw (BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ②) */
-export interface Probe { ms: number; ok: boolean; error?: string }
+export interface Probe { ms: number; ok: boolean; error?: string; cached_at?: string }
 export interface Facts {
   at: number;
   probes?: Record<string, Probe>;
   metrics: Record<string, number | null>;
+  ineffective?: Record<string, number>;
   risk: Snapshot;
   overloadedHosts: string[];
   throughputAt: string | null;
@@ -90,8 +104,23 @@ export interface Candidate {
   metric: string;
   bound: number;
   below: boolean;
+  inclusive?: boolean;
+  cause_reason?: string;
   score: number;
   mail_priority?: number;
+}
+export interface ObservationRx {
+  action: string;
+  owner: string;
+  delivered_to?: string;
+  deadline_at: string;
+  signal: string;
+  evidence: { reading: number | null; bound: number; reason?: string; verify: string };
+}
+export interface NonBindingRed {
+  metric: string;
+  cause: string;
+  reason: string;
 }
 export interface Draft extends Candidate {
   owner: string;
@@ -118,30 +147,99 @@ export function upstreamSupplied(facts: Facts, policy: DoctorPolicy, targets: Th
   return Boolean(land) && value != null && Number.isFinite(value) && value >= land!.upstream_supplied_ratio * targets[land!.upstream_target];
 }
 
-export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, targets: ThroughputTargets, owners: Readonly<Record<string, string>>) {
-  const red = Object.entries(policy.checks).flatMap(([metric, check]) => {
+/** Council can read the ready demand assessment from the doctor's observation. */
+export function readyBinding(metrics: Facts['metrics'], policy: DoctorPolicy, at: number): number | null {
+  const conditions = policy.selection?.signals.ready_to_claim_per_hour?.binding_when;
+  const binding = assessBinding(conditions, { doctor: { ok: true, value: { metrics } } }, at);
+  return binding && !binding.unmeasured ? Number(binding.evidence.length > 0) : null;
+}
+
+export function testRunQueueReason(metrics: Facts['metrics']): string | undefined {
+  if (!Object.hasOwn(metrics, 'test_run_queued') && !Object.hasOwn(metrics, 'test_run_oldest_wait') &&
+    !Object.hasOwn(metrics, 'test_run_queued_not_running')) return undefined;
+  if (metrics.test_run_queued == null) return 'test-run 큐 미측정';
+  if (metrics.test_run_queued === 0) return 'test-run 큐 0';
+  return undefined;
+}
+
+export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, targets: ThroughputTargets, owners: Readonly<Record<string, string>>): {
+  candidates: Candidate[]; ignite: boolean; nonBinding?: NonBindingRed;
+} {
+  const { metrics } = facts;
+  const at = new Date(facts.at).toISOString();
+  // Live observation has already checked the capacity timestamp against the policy window.
+  const readings: Readings = {
+    doctor: { ok: true, value: { at, metrics } },
+    job_capacity: { ok: true, value: { last: { at, lanes: [{
+      lane: 'test-run', oldestAgeMin: metrics.test_run_oldest_wait,
+      queued: metrics.test_run_queued, running: metrics.test_run_running,
+    }] } } },
+  };
+  const measuredRed = Object.entries(policy.checks).flatMap(([metric, check]) => {
     const value = facts.metrics[metric];
-    const bound = check.target ? targets[check.target] : check.max;
+    const bound = check.target ? targets[check.target] : check.at_least ?? check.max;
     if (value == null || bound === undefined || !Number.isFinite(value)) return [];
-    if (check.target ? value >= bound : value <= bound) return [];
+    if (check.signal) {
+      if (evalSignal(check.signal, readings, facts.at).red !== true) return [];
+    } else if (check.target ? value >= bound : check.at_least === undefined ? value <= bound : value < bound) return [];
     const row = risk.bottlenecks.find(row => row.id === check.risk);
-    return [{ stage: check.stage, metric, bound, below: Boolean(check.target),
+    return [{ ...(check.at_least === undefined ? {} : { inclusive: true }), stage: check.stage, metric, bound, below: Boolean(check.target),
       owner: row?.owner ?? (check.liaison ? owners[check.liaison] : undefined) ?? null,
       action: row?.knob ?? check.action, cause_key: row?.id ?? check.cause ?? metric, score: row ? share(row, facts.risk) : 0,
       ...(check.mail_priority === undefined ? {} : { mail_priority: check.mail_priority }) }];
   });
+  const bindingByMetric = new Map(measuredRed.map(({ metric }) => [
+    metric, assessBinding(policy.selection?.signals[metric]?.binding_when, readings, facts.at),
+  ]));
+  const impactByMetric = new Map(measuredRed.map(({ metric }) => [
+    metric, assessLandingImpact(policy.selection?.signals[metric]?.landing_impact, readings, facts.at),
+  ]));
+  const { red, direct, impactOverride, impactRanked, skipped, nonBinding } = selectBindingReds(measuredRed.map(candidate => ({
+    candidate, metric: candidate.metric, binding: bindingByMetric.get(candidate.metric)?.evidence,
+    bindingUnmeasured: bindingByMetric.get(candidate.metric)?.unmeasured,
+    direct: policy.selection?.signals[candidate.metric]?.throughput_direct, landingImpact: impactByMetric.get(candidate.metric), misses: facts.ineffective?.[candidate.metric],
+  })), policy.order, policy.selection?.no_improvement_after, policy.selection?.impact_over_direct_ratio);
+  const reasoned = (candidates: Candidate[], ignite: boolean) => ({
+    candidates: candidates.map(candidate => {
+      const spec = policy.selection?.signals[candidate.metric];
+      const binding = bindingByMetric.get(candidate.metric);
+      const directEvidence = candidate.metric === 'review_tick_health'
+        ? ['review_tick_gap_min', 'review_backoff_sec', 'review_waiting', 'review_train_waiting']
+          .filter(key => facts.metrics[key] != null).map(key => `${key}=${facts.metrics[key]}`)
+        : [];
+      const reasons = [
+        spec?.throughput_direct ? `${candidate.metric}=${facts.metrics[candidate.metric]} directly constrains throughput` : null,
+        binding?.unmeasured ? `${candidate.metric} 수요 조건 미측정`
+          : binding?.evidence.length ? `binding: ${binding.evidence.join(', ')}` : `binding: ${candidate.metric}=${facts.metrics[candidate.metric]} ${candidate.below ? '<' : candidate.inclusive ? '≥' : '>'} ${candidate.bound}`,
+        ...directEvidence, impactByMetric.get(candidate.metric)?.evidence, ...skipped, testRunQueueReason(metrics),
+      ].filter(Boolean);
+      return reasons.length ? { ...candidate, cause_reason: reasons.join(' · ') } : candidate;
+    }), ignite,
+  });
   const land = policy.land_stage;
-  const preempt = red.find(check => policy.checks[check.metric]?.preempt);
-  if (preempt && !red.some(check => (land?.preempt_after ?? []).includes(check.stage))) return { candidates: [preempt], ignite: !preempt.owner };
+  const protectedStage = red.some(check => (land?.preempt_after ?? []).includes(check.stage));
   // upstream supplied ⊕ land red → the upstream stages are not the bottleneck (their own reds stay visible in the metrics)
   const skip = new Set(land && upstreamSupplied(facts, policy, targets) && red.some(check => check.stage === land.stage) ? land.skip_when_supplied : []);
+  const priority = impactOverride && !skip.has(impactOverride.stage) ? impactOverride : direct;
+  if (priority && !protectedStage) return reasoned([priority], !priority.owner);
+  const preempt = red.find(check => policy.checks[check.metric]?.preempt);
+  if (preempt && !protectedStage) return reasoned([preempt], !preempt.owner);
+  const impact = protectedStage ? undefined : impactRanked.find(check => !skip.has(check.stage));
+  if (impact) return reasoned([impact], !impact.owner);
   const stage = policy.order.find(stage => !skip.has(stage) && red.some(check => check.stage === stage));
   const fallback = red.find(check => check.stage === stage);
-  if (!fallback) return { candidates: [], ignite: false };
+  if (!fallback) {
+    const retained = nonBinding[0];
+    return { candidates: [], ignite: false, ...(retained ? {
+      nonBinding: { metric: retained.candidate.metric, cause: retained.candidate.cause_key, reason: retained.reason },
+    } : {}) };
+  }
+  const binding = red.find(check => check.stage === stage && policy.selection?.signals[check.metric]?.binding_when?.length);
+  if (binding) return reasoned([binding], !binding.owner);
   // BOTTLENECK-DOCTOR-FRONT-RED-ORDER: a red check that names its own cause with no risk row of that id (review-hold) is a direct
   // measurement of the cause — it outranks a cause inferred from a refusal share in the same stage (land-pregate-red on review)
   const named = red.filter(check => check.stage === stage && policy.checks[check.metric]?.cause && !risk.bottlenecks.some(row => row.id === check.cause_key));
-  if (named.length) return { candidates: named, ignite: named.length > 1 || !named[0]!.owner };
+  if (named.length) return reasoned(named, named.length > 1 || !named[0]!.owner);
   const ranked = risk.bottlenecks.flatMap(row => {
     if ((policy.stage_aliases[row.stage] ?? row.stage) !== stage) return [];
     const score = share(row, facts.risk);
@@ -155,19 +253,19 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
     return [{ ...match, owner: row.owner, action: row.knob, cause_key: row.id, score }];
   }).sort((a, b) => b.score - a.score || a.cause_key.localeCompare(b.cause_key));
   const candidates = ranked.length ? ranked.filter(row => row.score === ranked[0]!.score) : red.filter(check => check.stage === stage);
-  return { candidates, ignite: candidates.length > 1 || (!ranked.length && fallback.below) || !fallback.owner };
+  return reasoned(candidates, candidates.length > 1 || (!ranked.length && fallback.below) || !fallback.owner);
 }
 
 export function draft(candidate: Candidate | undefined, now: number, policy: DoctorPolicy): Draft | null {
   if (!candidate?.owner || candidate.owner === 'OP') return null;
-  const operator = candidate.below ? '>=' : candidate.bound === 0 ? '==' : '<=';
+  const operator = candidate.below ? '>=' : candidate.inclusive ? '<' : candidate.bound === 0 ? '==' : '<=';
   return { ...candidate, owner: candidate.owner, due_at: new Date(now + policy.due_min * MINUTE).toISOString(),
     verify: `${candidate.metric}${operator}${candidate.bound}` };
 }
 
 export function recovered(row: Candidate, facts: Facts): boolean {
   const value = facts.metrics[row.metric];
-  return value != null && Number.isFinite(value) && (row.below ? value >= row.bound : value <= row.bound);
+  return value != null && Number.isFinite(value) && (row.below ? value >= row.bound : row.inclusive ? value < row.bound : value <= row.bound);
 }
 
 export type BrainVerdict = 'ok' | 'brain-failed';

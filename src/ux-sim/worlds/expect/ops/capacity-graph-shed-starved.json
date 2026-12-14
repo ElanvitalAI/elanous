@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CAPACITY-GRAPH-SHED-STARVED": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Under a full shed total every spot window starts by one forced start, no spot window is coalesced, an ordinary row still waits starved_after windows, and a spent force_max defers the spot window."
+    }
+  }
+}

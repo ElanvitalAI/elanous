@@ -182,8 +182,11 @@ export const REVIEW_AUTH_FAILURE_RE = /authentication required|session (?:has )?
 /** ssh exit codes that mean «this host could not take it» (not a review result): no connection · no install / not runnable. */
 export const hostRefused = (rc: number | null): boolean => rc === null || rc === 255 || rc === 126 || rc === 127;
 
+type SshResult = { rc: number | null; stdout?: Buffer };
+
 export interface PlacementRunDeps {
-  readonly ssh: (host: string, command: string, opts: { input?: Buffer; capture?: boolean; reviewOutput?: boolean }) => { rc: number | null; stdout?: Buffer };
+  // An in-process transport can complete the remote command asynchronously.
+  readonly ssh: (host: string, command: string, opts: { input?: Buffer; capture?: boolean; reviewOutput?: boolean }) => SshResult | Promise<SshResult>;
   /** REVIEW-ON-SPOT-VIA-RELAY: where a captured relayed body's answer goes when the caller took no stdout (absent = dropped). */
   readonly out?: (stdout: Buffer) => void;
   /** `runId` = this review run's identity (the loop's slot token or this call ⊕ the reviewer) — the PR-head bound counts runs. */
@@ -411,7 +414,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     const brainOn = (host: string): PlacedReviewBrain | undefined => {
       const account = accountOn(host);
       const relay = relayOn(host);
-      return reviewer && account ? { reviewer, account, ...(relay && account === RELAY_REVIEW_ACCOUNT ? { relay } : {}), ...(fallback ? { fallback } : {}),
+      return reviewer && account ? { reviewer, account, runId: `${callRun}#${reviewer}`, ...(relay && account === RELAY_REVIEW_ACCOUNT ? { relay } : {}), ...(fallback ? { fallback } : {}),
         ...(expectedHead ? { expectedHead } : {}),
         ...(decision ? { decision: { primary: decision.primary, fingerprint: decision.fingerprint } } : {}) } : undefined;
     };
@@ -454,12 +457,12 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     if (placed.kind === 'remote') {
       for (const host of placed.hosts) {
         const files = prs.length ? d.localFiles(prs) : null;
-        if (files) d.ssh(host, `mkdir -p ${rpath(remoteDir)} && tar -C ${rpath(remoteDir)} -xf - --keep-newer-files 2>/dev/null; true`, { input: files });
+        if (files) await d.ssh(host, `mkdir -p ${rpath(remoteDir)} && tar -C ${rpath(remoteDir)} -xf - --keep-newer-files 2>/dev/null; true`, { input: files });
         const allow = (d.overCapAllow() ?? []).filter(n => prs.includes(n));
         // REVIEW-REMOTE-OUTBOX: a per-call outbox seeded with the caller's rows for these PRs
         const outbox = `${i.policy.remoteConfigDir}/review-outbox/${d.callId()}`;
         const seed = d.seedOutbox(prs);
-        d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}`, seed ? { input: seed } : {});
+        await d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}`, seed ? { input: seed } : {});
         const brain = brainOn(host);
         if (brain) d.log('dispatch', { host, reviewer, account: brain.account, ...(brain.relay ? { relayed: true, relayBackend: brain.relay.backend } : {}), fallback, prs });
         const argv = brain && i.remoteArgv ? i.remoteArgv(brain) : i.reviewArgv;
@@ -470,10 +473,10 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const userJson = argv.includes('--json');
         const wantJson = structured || relayJson;
         const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN);
-        const r = d.ssh(host, command, wantJson || i.takeStdout ? { capture: true, reviewOutput: true } : {});
-        if (hostRefused(r.rc)) { refusals.push(`${host}: ssh ${r.rc ?? 'unavailable'}`); d.log('host-refused', { host, rc: r.rc }); d.ssh(host, `rm -rf ${rpath(outbox)}`, {}); continue; }
+        const r = await d.ssh(host, command, wantJson || i.takeStdout ? { capture: true, reviewOutput: true } : {});
+        if (hostRefused(r.rc)) { refusals.push(`${host}: ssh ${r.rc ?? 'unavailable'}`); d.log('host-refused', { host, rc: r.rc }); await d.ssh(host, `rm -rf ${rpath(outbox)}`, {}); continue; }
         if (prs.length) {
-          const got = d.ssh(host, back, { capture: true });
+          const got = await d.ssh(host, back, { capture: true });
           if (got.stdout && got.stdout.length > 0) {
             try { d.takeFiles(got.stdout); } catch (e) {
               d.log('files-back-failed', { host, error: String(e).slice(0, 160) });
@@ -482,7 +485,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           } else d.fail?.(`no review file came back from ${host} (remote rc ${r.rc})`);
         }
         let rc = r.rc ?? 1;
-        const rows = d.ssh(host, `cd ${rpath(outbox)} 2>/dev/null && tar -cf - . 2>/dev/null; true`, { capture: true });
+        const rows = await d.ssh(host, `cd ${rpath(outbox)} 2>/dev/null && tar -cf - . 2>/dev/null; true`, { capture: true });
         if (rows.stdout && rows.stdout.length > 0) {
           try {
             const m = await d.mergeOutbox(rows.stdout);
@@ -490,7 +493,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
             if (m.jud.some(j => !j.ok)) rc = rc || 1; // a JUD verdict not signed / saved here is a failed save
           } catch (e) { d.log('outbox-merge-failed', { host, error: String(e).slice(0, 160) }); rc = rc || 1; }
         }
-        d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
+        await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
         const results = wantJson && r.stdout ? reviewResultsFromStdout(r.stdout) : [];
         d.log('done', { host, rc, ms: d.now() - t0 });
         // REVIEW-ON-SPOT-VIA-RELAY: the relay refused or dropped the turn — not this reviewer's failure (no failure row · no next

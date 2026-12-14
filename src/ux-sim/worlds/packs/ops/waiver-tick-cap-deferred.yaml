@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WAIVER-TICK-CAP-DEFERRED
+    module: src/ux-sim/sim-world/ops/waiver-tick-cap-deferred.ts
+  - id: WAIVER-TICK-CAP-DEFERRED-EDGES
+    module: src/ux-sim/sim-world/ops/waiver-tick-cap-deferred.ts
+  - id: WAIVER-TICK-CAP-DEFERRED-EVENT
+    module: src/ux-sim/sim-world/ops/waiver-tick-cap-deferred.ts

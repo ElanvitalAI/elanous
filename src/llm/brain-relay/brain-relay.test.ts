@@ -145,7 +145,16 @@ describe('BRAIN-DOOR — one brain door for every body (policy contract)', () =>
   test('the live mix.yaml routes the six remote body kinds through the relay', () => {
     const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
     expect(r.errors).toEqual([]);
+    expect(r.policy.bodySpill).toEqual({ review: 'none' });
     expect(r.policy.bodies).toEqual({ 'spot-capsule': 'remote', 'fleet-capsule': 'remote', 'self-implement': 'remote', 'child-harness': 'remote', 'hand-mission': 'remote', review: 'remote' });
+  });
+  test('the relay policy rejects spill overrides outside review', () => {
+    const { policy, errors } = parseRelayPolicy({ hq_relay: { backends: {}, bodies: {
+      review: { mode: 'remote', spill: 'none' },
+      'spot-capsule': { mode: 'remote', spill: 'none' },
+    } } }, 'mix.yaml');
+    expect(errors).toEqual(['mix.yaml hq_relay.bodies.spot-capsule.spill: only supported for review']);
+    expect(policy.bodySpill).toEqual({ review: 'none' });
   });
   test('relayBrainFor: remote body → hq:<first backend> · on HQ only when `all` · off/unknown kind → its own brain', () => {
     const p = { ...policy({}, { claude: 1, codex: 1 }), bodies: { 'self-implement': 'remote', 'child-harness': 'all', 'hand-mission': 'off' } as const };

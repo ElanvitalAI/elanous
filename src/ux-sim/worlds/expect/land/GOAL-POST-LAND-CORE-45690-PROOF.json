@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45690-PROOF": {
+      "expect": "green",
+      "reason": "The current review adapter is preferred; a missing installed adapter with a stale checkout adapter is rejected by the real review path, recorded by the CLI, and excluded from the next mix.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

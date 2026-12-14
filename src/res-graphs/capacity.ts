@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { isReady, liveLease, loadLeases, loadReservation, READY_MAX_AGE_DAYS, receipt, saveLeases, type Lease } from './burst.js';
 import { resourceFacts, type ReadOptions } from '../kit/resource-facts/facts.js';
 import { readAbsent, withAbsentOverlay } from '../kit/res-organs/index.js';
+import { loadCapacityPolicy as loadFactsCapacityPolicy } from '../kit/resource-facts/capacity.js';
 
 export type HostKind = 'local' | 'lan' | 'cloud';
 export interface HostSpec {
@@ -42,6 +43,9 @@ export interface CapacityPolicy {
   maxLoadPerCpu: number;
   /** Hosts that become release-only while the release reservation is active. */
   releaseReservedHosts: string[];
+  /** RES-CATALOG-REGISTRY-FRESH: a load reading older than this is unknown, never «busy» · absent = the host-fact freshness of
+   *  capacity routing (graphs/policies/land-checks-remote.yaml capacity.max_fact_age_min · kit/resource-facts/capacity). */
+  loadMaxAgeMin?: number;
 }
 export const DEFAULT_POLICY: CapacityPolicy = { cloudBudgetUsd: null, maxLoadPerCpu: 0.8, releaseReservedHosts: ['msb1'] };
 
@@ -57,7 +61,6 @@ export const INSTANCE_SPECS: Record<string, { ramGiB: number; cpu: number }> = {
 export const DEFAULT_HOSTS: HostSpec[] = [
   { host: 'msb1', kind: 'lan', ramGiB: 512, cpu: 32, ratePerHourUsd: 0, source: 'default' },
   { host: 'minim5', kind: 'lan', ramGiB: 64, cpu: 18, ratePerHourUsd: 0, source: 'default' },
-  { host: 'mbp', kind: 'lan', ramGiB: 128, cpu: 18, ratePerHourUsd: 0, leasable: false, notLeasableWhy: 'review/hand host only (CEO 11-23)', source: 'default' },
   { host: 'aws1', kind: 'cloud', type: 'r8g.4xlarge', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.13696, source: 'default' },
   { host: 'aws2', kind: 'cloud', type: 'r8g.4xlarge', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.13696, source: 'default' },
   { host: 'gcp1', kind: 'cloud', type: 'n2-highmem-16', ramGiB: 128, cpu: 16, ratePerHourUsd: 1.345968, source: 'default' },
@@ -109,10 +112,42 @@ function burstCatalogHosts(options: ReadOptions) {
 
 /** The cache and config supply sizing. New cloud aliases require a world registry row. */
 export function loadCatalog(root: string, world?: ReadOptions): HostSpec[] {
-  return loadCatalogWithRegistry(root, burstCatalogHosts(world ?? {}));
+  return loadCatalogWithRegistry(root, burstCatalogHosts(world ?? {}), world?.now?.getTime() ?? Date.now());
 }
 
-function loadCatalogWithRegistry(root: string, { registry, eligible }: ReturnType<typeof burstCatalogHosts>): HostSpec[] {
+/**
+ * RES-CATALOG-REGISTRY-FRESH (OP 12-14 14:2x · `res lease request --dry-run` refused on «mbp: review/hand host only» — sold 12-08,
+ * retired in the world registry — and «msb1: busy (load/cpu 0.83)» — health down since 13:31, the load a 12-01 discovery cache value):
+ * a LAN/local host the world registry knows follows it — retired/removed leaves the catalog · down/unhealthy is unreachable (not
+ * leasable · never «busy») · the guardian's fresh load replaces the cached one · a cached load older than loadMaxAgeMin is unknown.
+ * A host the registry does not know keeps its cache/config row unchanged (tests · a host not registered yet) · discovery never writes
+ * these registry-derived fields into the cache (a host the guardian brings back to ready is leasable on the next read).
+ * 세 얼굴: 관측 = `eln res catalog` (why · load) / 판단 근거 = the registry row (state · registryHealth · load1/loadAt) / 수복과 인계 =
+ * the guardian's health-tick writes the row back to ready → the host is leasable again on the next read.
+ */
+export function withRegistryFacts(h: HostSpec, f: { state?: string; health?: string; registryHealth?: string; load1?: number | null; loadAt?: string | null } | undefined,
+  nowMs: number, loadMaxAgeMin: number): HostSpec | null {
+  if (h.kind === 'cloud') return h;
+  const ageMin = (iso: string | null | undefined) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? (nowMs - t) / 60_000 : null; };
+  const fresh = (iso: string | null | undefined) => { const a = ageMin(iso); return a !== null && a >= 0 && a <= loadMaxAgeMin; };
+  if (!f) return h;
+  if (f.state && f.state !== 'active') return null;
+  const badRegistry = ['down', 'unreachable', 'retired'].includes(f.registryHealth ?? '');
+  const down = f.health === 'unhealthy' || badRegistry;
+  const load1 = typeof f.load1 === 'number' && fresh(f.loadAt) ? f.load1
+    : h.load1 != null && !fresh(h.discoveredAt) ? null : h.load1;
+  const why = badRegistry ? `registry health ${f.registryHealth}` : `health ${f.health}`;
+  return { ...h, load1, ...(down && h.leasable !== false ? { leasable: false, notLeasableWhy: `unreachable (${why})` } : {}) };
+}
+
+/** RES-CATALOG-REGISTRY-FRESH: the load age bound — the host-fact freshness of capacity routing (land-checks-remote.yaml
+ *  capacity.max_fact_age_min) is the ceiling; a host-catalog config may only tighten it · unreadable policy = the config or none. */
+export function catalogLoadMaxAgeMin(configured: number | undefined, policyMax: () => number = () => loadFactsCapacityPolicy().maxFactAgeMin): number {
+  let cap = Infinity; try { cap = policyMax(); } catch { /* the config alone */ }
+  return typeof configured === 'number' && Number.isFinite(configured) && configured >= 0 ? Math.min(configured, cap) : cap;
+}
+
+function loadCatalogWithRegistry(root: string, { registry, eligible }: ReturnType<typeof burstCatalogHosts>, nowMs = Date.now(), facts = true): HostSpec[] {
   const cache = readJson<HostSpec[]>(catalogPath(root), []);
   const cfg = readJson<{ hosts?: Array<Partial<HostSpec> & { host: string }> }>(configPath(root), {});
   const byHost = new Map<string, HostSpec>(DEFAULT_HOSTS.map(h => [h.host, { ...h }]));
@@ -125,8 +160,10 @@ function loadCatalogWithRegistry(root: string, { registry, eligible }: ReturnTyp
   // GUARDIAN-FULL-ELAN: a cloud host its provider no longer lists (kit/res-organs host-absent.json · the guardian's vm sub) is not
   // leasable until it is listed again (12-03: a deleted VM stayed in the catalog and every burst request tried it).
   const legacy = new Set(DEFAULT_HOSTS.map(h => h.host));
+  const maxAge = catalogLoadMaxAgeMin(loadPolicy(root).loadMaxAgeMin);
   const catalog = [...byHost.values()].filter(h => h.kind !== 'cloud'
-    || (registry.has(h.host) ? eligible.has(h.host) : legacy.has(h.host)));
+    || (registry.has(h.host) ? eligible.has(h.host) : legacy.has(h.host)))
+    .flatMap(h => { if (!facts) return [h]; const r = withRegistryFacts(h, registry.get(h.host), nowMs, maxAge); return r ? [r] : []; });
   return withAbsentOverlay(catalog, readAbsent(root)).sort((a, b) => a.host.localeCompare(b.host));
 }
 
@@ -147,7 +184,7 @@ const defaultSh = (cmd: string, args: string[], timeoutMs: number) => {
 export function discoverCatalog(root: string, now: Date, deps: DiscoverDeps = {}): { hosts: HostSpec[]; failed: Rejection[] } {
   const sh = deps.sh ?? defaultSh; const seat = deps.seatState ?? join(process.env.HOME ?? '', 'elanous-hq', 'seat-state');
   const registry = burstCatalogHosts({ ...deps.worldFacts, now });
-  const current = loadCatalogWithRegistry(root, registry); const failed: Rejection[] = []; const out: HostSpec[] = [];
+  const current = loadCatalogWithRegistry(root, registry, now.getTime(), false); const failed: Rejection[] = []; const out: HostSpec[] = [];
   let mapRows: string[][] = []; let rateRows: string[][] = [];
   const map = sh(join(seat, 'OP', 'tools', 'cloud-vm.sh'), ['map'], 15_000);
   if (map.status === 0) mapRows = map.stdout.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t'));
@@ -180,8 +217,10 @@ export function discoverCatalog(root: string, now: Date, deps: DiscoverDeps = {}
     out.push({ ...h, ramGiB: Math.round(mem! / 2 ** 30), cpu: cpu!, load1: Number.isFinite(load) ? load! : null,
       diskGiB: Number.isFinite(disk) ? Math.round(disk! / 2 ** 20) : null, source: 'discovered', discoveredAt: now.toISOString() });
   }
-  writeJson(catalogPath(root), out);
-  return { hosts: withAbsentOverlay(out, readAbsent(root)), failed };
+  writeJson(catalogPath(root), out);   // raw sizing/probe rows only — the registry overlay is applied on read, never persisted
+  const maxAge = catalogLoadMaxAgeMin(loadPolicy(root).loadMaxAgeMin);
+  const shown = out.flatMap(h => { const r = withRegistryFacts(h, registry.registry.get(h.host), now.getTime(), maxAge); return r ? [r] : []; });
+  return { hosts: withAbsentOverlay(shown, readAbsent(root)), failed };
 }
 
 /** The planner: pure over catalog ⊕ lease/ready/reservation state. */

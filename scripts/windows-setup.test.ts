@@ -93,3 +93,82 @@ test.skipIf(!powershell)('actual PowerShell restart path registers resume and sc
   expect(result.stderr.toString()).toBe('');
   expect(result.exitCode).toBe(0);
 }, 20_000);
+
+// DESKTOP-WIN-ENV-AUTOSETUP (대표 12-14 «WSL 설치도 doctor 에서 자동 · 사람 손 1번 · 파워셸 7.X»): the desktop's first run is
+// the only door — the kit also prepares PowerShell 7, stops only on outside causes, and hands the desktop a table + codes.
+test('PowerShell 7 is measured first, installed with winget Microsoft.PowerShell (MSIX, no UAC), retried once, never fatal', () => {
+  expect(kit).toContain("function Find-PowerShell7 {");
+  expect(kit).toContain("Join-Path $env:ProgramFiles 'PowerShell\\7\\pwsh.exe'");
+  expect(kit).toContain("Get-AppxPackage -Name 'Microsoft.PowerShell'");
+  // Windows PowerShell 5.1 hands the package Version over as a string; the MSIX alias reports 0.0.0.0 (both measured 12-14).
+  expect(kit).toContain('(Get-VersionOrNull $package.Version).Major -ge 7');
+  expect(kit).toContain("& $onPath.Source -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'");
+  // id measured 12-14 on a Windows 11 test PC: `winget show --id Microsoft.PowerShell -e --source winget` → 7.7.1 · msixbundle
+  expect(kit).toContain("Install-WithWinget 'Microsoft.PowerShell' @('-s', 'winget')");
+  expect(kit).toMatch(/for \(\$attempt = 1; \$attempt -le 2; \$attempt\+\+\) \{/);
+  expect(kit).toContain("$script:ElanousKitBlocked += $it.winget");
+  expect(kit).toContain("setup goes on without it.");
+  // It runs at the top of step 1 — before any WSL preflight can stop the run — and not as SYSTEM (MSIX is per user).
+  const order = ["Step '1/7 Windows and WSL'", 'if (-not $isSystem) { Install-PowerShell7 }', 'if ($build -lt 19041)'].map((mark) => kit.indexOf(mark));
+  expect(order.every((at) => at >= 0)).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  // The desktop's approval guide leaves on the kit's first PowerShell 7 line too (the elevated run logs it first).
+  const setup = readFileSync(join(import.meta.dir, '../apps/desktop/src/first-run-setup.ts'), 'utf8');
+  expect(setup).toContain('/Installing WSL|WSL is ready|== 2\\/7|PowerShell 7/');
+});
+
+test('outside causes stop the run with a code: low disk space joins build, virtualization, policy, admin, network, restarts', () => {
+  for (const code of ['admin', 'virtualization', 'policy', 'build', 'network', 'restarts', 'disk', 'winget']) expect(kit).toMatch(new RegExp(`\\n    ${code} = '`));
+  expect(kit).toContain("if ($env:ELANOUS_KIT_MIN_FREE_GB -match '^\\d+$') { $minFreeGb = [int]$env:ELANOUS_KIT_MIN_FREE_GB }");
+  // DriveInfo: a nested Windows PowerShell 5.1 read Get-PSDrive's Free as empty («0 GB» → a false stop · 12-14 test PC); unknown (null/negative) = -1 = no stop; a real 0 bytes free still stops.
+  expect(kit).toContain('(New-Object System.IO.DriveInfo -ArgumentList $root).AvailableFreeSpace');
+  expect(kit).not.toContain('Get-PSDrive');
+  expect(kit).toContain('if ($null -eq $free -or $free -lt 0) { return -1 }');
+  // Only when WSL or Ubuntu still has to be installed — a ready PC never stops on disk space.
+  expect(kit).toMatch(/if \(-not \$wslReady\) \{\n    if \(\$freeGb -ge 0 -and \$freeGb -lt \$minFreeGb\) \{ \$script:ElanousKitBlocked \+= \$it\.disk;[^\n]*stopping here\."; Invoke-Check; return \}/);
+  expect(kit).toMatch(/if \(-not \$found\) \{\n    if \(\$freeGb -ge 0 -and \$freeGb -lt \$minFreeGb\) \{ \$script:ElanousKitBlocked \+= \$it\.disk;[^\n]*stopping here\."; Invoke-Check; return \}/);
+  // «stopping here» is already the desktop's fail line (the step fails with the kit's own sentence, not a spinner).
+  const policy = readFileSync(join(import.meta.dir, '../graphs/policies/desktop-first-run.yaml'), 'utf8');
+  expect(policy).toMatch(/fail_match: "stopping here\|/);
+  expect(policy).toContain('{ match: "Installing PowerShell 7", percent: 7, label: "Installing PowerShell 7 (≈1 min)" }');
+});
+
+test('check.json gives the desktop its final table (WSL, Ubuntu, PowerShell, Elanous) and the blocked codes', () => {
+  const check = kit.slice(kit.indexOf('function Invoke-Check {'), kit.indexOf('function Remove-ResumeTask {'));
+  const order = ['$rows.WSL =', '$rows.Ubuntu =', '$rows.PowerShell =', '$rows.Elanous =', '$rows.Tools =', '$rows.SignIn ='].map((row) => check.indexOf(row));
+  expect(order.every((at) => at > 0)).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  expect(check).toContain("$rows.Ubuntu = if ($linux.user -and $linux.user -ne 'root')");
+  expect(check).toContain('$blocked = @($it.Keys | Where-Object { $itLines -contains $it[$_] } | Sort-Object)');
+  expect(check).toContain('blocked = $blocked }');
+  expect(check).toContain("Set-Content -LiteralPath (Join-Path $stateDir 'check.json') -Encoding UTF8");
+});
+
+test.skipIf(!powershell)('actual PowerShell: the real kit with only winget, wsl.exe, the package list and PATH mocked — installs, one retry, PATH runtime version, disk stop, check.json', () => {
+  const result = Bun.spawnSync([
+    powershell!, '-NoProfile', '-NonInteractive', '-File', join(import.meta.dir, 'windows-setup-pwsh.test.ps1'),
+    '-KitPath', join(import.meta.dir, 'windows-setup.ps1'),
+  ]);
+  expect(result.stderr.toString()).toBe('');
+  expect(result.stdout.toString().trim().split(/\r?\n/)).toEqual(['ok missing-then-installed', 'ok winget-fails-twice', 'ok already-installed', 'ok path-file-7-runtime-6', 'ok path-file-6-runtime-7', 'ok path-alias-0-runtime-7']);
+  expect(result.exitCode).toBe(0);
+}, 60_000); // 출처: 12-14 Windows test PC — five kit runs of the PowerShell 7 harness took ~10 s under Windows PowerShell 5.1
+
+test('the disk check reads the volume WSL installs to (the profile), and PATH pwsh is always asked its own version', () => {
+  expect(kit).toContain('if ($env:LOCALAPPDATA) { $root = [IO.Path]::GetPathRoot($env:LOCALAPPDATA) }');
+  const find = kit.slice(kit.indexOf('function Find-PowerShell7 {'), kit.indexOf('function Get-VersionOrNull'));
+  expect(find).not.toContain('$onPath.Version');
+});
+
+// DESKTOP-WIN-RESUME-OPEN-APP (12-14 Korean rehearsal: after the WSL restart the kit resumed but no Elanous window opened — the
+// person had to find the icon, a 4th input; no Run/RunOnce value existed). The app registers its own one-time reopen (HKCU
+// RunOnce, as the signed-in person — the elevated kit may run as another administrator) and stages the restart question in its
+// language beside the kit; the kit (ASCII) reads it from its own folder first and writes no RunOnce itself.
+test('the restart question comes from the app (its language · reopens or «open Elanous»), read from the kit\'s own folder', () => {
+  expect(kit).toContain("$question = Read-StateLine 'restart-prompt.txt'");
+  expect(kit).toContain('if ($kitFile) { $dirs += (Split-Path -Parent $kitFile) }');
+  expect(kit).not.toMatch(/RunOnce'|\\RunOnce/);
+  const host = readFileSync(join(import.meta.dir, '../apps/desktop/src/first-run-win.ts'), 'utf8');
+  expect(host).toContain("export const RESTART_PROMPT_FILE = 'restart-prompt.txt';");
+  expect(host).toContain("export const REOPEN_RUNONCE_VALUE = 'ElanousSetupResume';");
+});

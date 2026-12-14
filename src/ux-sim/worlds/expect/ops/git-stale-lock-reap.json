@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GIT-STALE-LOCK-REAP": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A nine-hour lock is backed up and removed, even while Git runs against a different repository."
+    },
+    "ops/GIT-STALE-LOCK-REAP-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Active ownership, freshness, dry-run and backup failure preserve the lock."
+    },
+    "ops/GIT-STALE-LOCK-REAP-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "One removal emits one complete audit row, and the next tick finds no lock."
+    }
+  }
+}

@@ -84,13 +84,14 @@ test('loop-logs parent replaced by a symlink is rejected before anything escapes
   expect(() => ensureLoopLogsDir(stateRoot)).toThrow(LoopLogTargetError);
 });
 
-test('stateRoot itself replaced by a symlink is rejected by the registration barrier', () => {
+test('a stateRoot symlink to an other-writable directory is rejected by the registration barrier', () => {
   const { root } = stateFixture();
   const real = join(root, 'real-state');
   mkdirSync(real);
+  chmodSync(real, 0o702);
   const linked = join(root, 'linked-state');
   symlinkSync(real, linked);
-  expect(() => ensureLoopLogsDir(linked)).toThrow(LoopLogTargetError);
+  expect(() => ensureLoopLogsDir(linked)).toThrow(/writable by group\/others/);
   expect(existsSync(join(real, 'loop-logs'))).toBe(false);
 });
 

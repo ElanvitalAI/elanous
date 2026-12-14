@@ -51,7 +51,7 @@ export function liveReviewFailureBlocks(stateRoot: string, policy: ReviewMixPoli
  *  blames the reviewer, so the PR itself carries the bound: rows = the review ledger's result rows · the same PR ⊕ head failed for
  *  a non-reviewer reason `pr_head_retry_max` times → spent (the reason line) · fewer / no rule → null · head `*` = any head of
  *  the PR (an upper bound: the cheap pre-check before the head is read). Pure (sims · tests). */
-export function prHeadRetrySpent(rows: ReadonlyArray<unknown>, pr: number, head: string, policy: Pick<ReviewMixPolicy, 'nonReviewerReasons' | 'prHeadRetryMax'>, extra: readonly string[] = []): string | null {
+export function prHeadRetrySpent(rows: ReadonlyArray<unknown>, pr: number, head: string, policy: Pick<ReviewMixPolicy, 'nonReviewerReasons' | 'nonReviewerReasonsAfterHeal' | 'prHeadRetryMax'>, extra: readonly string[] = []): string | null {
   const max = policy.prHeadRetryMax;
   if (!max || !policy.nonReviewerReasons?.length || !head) return null;
   const h = head.toLowerCase();
@@ -59,18 +59,26 @@ export function prHeadRetrySpent(rows: ReadonlyArray<unknown>, pr: number, head:
   // token or placement call ⊕ reviewer) → counted once. A row with no id (written before it) is its own run. Never a time
   // window: separate runs always count, however close (review r2–r4).
   const runs = new Map<string, string>();
+  // Ledger append order keeps legacy pre-heal failures outside the budget even after the head heals.
+  const healed = new Set<string>();
+  const counts = (reason: string, resultHead: string) => {
+    if (reason.endsWith(' [full-review-once]')) healed.add(resultHead);
+    return matchesNonReviewerReason(reason, policy.nonReviewerReasons)
+      && (healed.has(resultHead) || !matchesNonReviewerReason(reason, policy.nonReviewerReasonsAfterHeal));
+  };
   let anon = 0;
   for (const r of rows) {
     const row = r as { phase?: string; reason?: unknown; meta?: { pr?: unknown; head?: unknown; reviewed?: unknown; failureReason?: unknown; runId?: unknown } };
     if (row.phase !== 'result' || Number(row.meta?.pr) !== pr || typeof row.meta?.head !== 'string' || (h !== '*' && row.meta.head.toLowerCase() !== h)) continue;
     if (row.meta.reviewed === true) continue;
     const reason = typeof row.meta.failureReason === 'string' && row.meta.failureReason.trim() ? row.meta.failureReason : typeof row.reason === 'string' ? row.reason : '';
-    if (!matchesNonReviewerReason(reason, policy.nonReviewerReasons)) continue;
-    const id = typeof row.meta.runId === 'string' && row.meta.runId ? `${row.meta.head.toLowerCase()}|${row.meta.runId}` : `anon-${anon++}`;
+    const resultHead = row.meta.head.toLowerCase();
+    if (!counts(reason, resultHead)) continue;
+    const id = typeof row.meta.runId === 'string' && row.meta.runId ? `${resultHead}|${row.meta.runId}` : `anon-${anon++}`;
     runs.set(id, reason.replace(/\s+/gu, ' ').trim());
   }
   const reasons = [...runs.values()];
-  for (const reason of extra) if (matchesNonReviewerReason(reason, policy.nonReviewerReasons)) reasons.push(reason.replace(/\s+/gu, ' ').trim());
+  for (const reason of extra) if (counts(reason, h)) reasons.push(reason.replace(/\s+/gu, ' ').trim());
   if (reasons.length < max) return null;
   return `pr-head-retry-spent: #${pr} @${h === '*' ? 'any head' : h.slice(0, 12)} failed ${reasons.length}× for PR-side reasons (max ${max} · ${[...new Set(reasons)].slice(-3).join(' | ').slice(0, 240)}) — push a new head`;
 }

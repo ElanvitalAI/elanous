@@ -31,9 +31,9 @@ import { prodInstanceRoot } from '../instance/resolve.js';
 import { createHash } from 'node:crypto';
 import { DEFAULT_CODEX_ACCOUNT, codexStoreKey, isValidAccountName, effectiveCodexHome, type CodexAccountResolution } from './codex-account.js';
 import { importCodexAccountFromHome, resolveCodexAccountForRun } from './codex-account-store.js';
-import { decodeJWTPayload } from './jwt.js';
+import { decodeJWTPayload, extractChatGPTClaims } from './jwt.js';
 import { authStorePath, isUnderTestRunner } from './store.js';
-import { codexAccountReadStorePath, codexOwnerMirrorAuthPath, explicitlySelectedUniverse, shouldPreferHostCodexMirror, shouldUseCodexOwnerMirror, readCodexOwnerAccessMirror } from './codex-owner-mirror.js';
+import { codexAccountReadStorePath, codexHomeAccessState, codexOwnerMirrorAuthPath, derivedCodexOwnerStorePath, explicitlySelectedUniverse, shouldPreferHostCodexMirror, shouldUseCodexOwnerMirror, readCodexOwnerAccessMirror } from './codex-owner-mirror.js';
 import { resolveCodexCredentialOwnerHost } from '../nexus/config/secrets/cred-owner.js';
 import { codexHealthCredential, recordCodexUnauthorized } from './codex-account-health.js';
 import { getUserConfig } from '../user-config.js';
@@ -495,9 +495,54 @@ function remainingSeconds(state: ProviderAuthState | null): number | null {
   return Math.round((exp - Date.now()) / 1000);
 }
 
+/** The owner child borrows fresh access from the host store without reconciling or writing either store. */
+function readDerivedOwnerCodexForRun(storePath: string) {
+  const account = resolveCodexAccountForRun(process.env, { storePath });
+  const { storeKey } = account;
+  const readOwned = <T>(path: string, read: () => T): T | null => {
+    try {
+      const stat = lstatSync(path);
+      if (stat.isFile() && !stat.isSymbolicLink() && (!process.getuid || stat.uid === process.getuid())) return read();
+    } catch { /* classified below */ }
+    return null;
+  };
+  let state = readOwned(storePath, () => loadTokens(storeKey, storePath));
+  const fresh = (entry: ProviderAuthState | null): boolean => {
+    const expiry = entry?.tokens?.expiresAt;
+    return entry?.authMode === 'chatgpt' && Boolean(entry.tokens?.accessToken)
+      && typeof expiry === 'number' && Number.isFinite(expiry) && expiry > Date.now() + CODEX_REFRESH_BUFFER_MS;
+  };
+  let source = 'owner-store';
+  if (state && isCodexLeaseEntry(state)) {
+    assertCodexLeaseUsable(state, { storeKey });
+  } else if (state?.authMode === 'chatgpt' && state.source !== 'mirror' && !fresh(state)) {
+    // The CLI can refresh its authoritative home while the elanous row still carries an old or absent expiry.
+    const path = codexMirrorPathFor(account, state);
+    const home = path ? readOwned(path, () => codexHomeAccessState(JSON.parse(readFileSync(path, 'utf8')))) : null;
+    if (home && fresh(home)) {
+      const identity = state.chatGPT?.accountId ?? state.accountUuid;
+      const claims = extractChatGPTClaims(home.tokens.accessToken);
+      if ((!identity || identity === (claims?.accountId ?? home.accountUuid))
+        && (!claims?.accountId || !home.accountUuid || claims.accountId === home.accountUuid)) {
+        state = { ...state, ...home, ...(claims ? { chatGPT: claims } : {}) };
+        source = 'owner-cli-home';
+      }
+    }
+  }
+  if (!state || !fresh(state) || (state.chatGPT?.accountId && state.accountUuid && state.chatGPT.accountId !== state.accountUuid)) {
+    observeCodexAuth('no-credential', { storeKey, source });
+    throw new Error(`Codex owner store has no fresh access (storeKey=${storeKey})`);
+  }
+  const { accessToken, expiresAt, tokenType } = state.tokens;
+  observeCodexAuth('fresh', { storeKey, source, remainingSeconds: remainingSeconds(state), refreshed: false });
+  return { state: { ...state, tokens: { accessToken, expiresAt, tokenType, refreshToken: '' } }, storeKey, storePath };
+}
+
 /** Shared remote consumer for availability probes and every Codex provider request.
  *  `storePath` is the file that supplied `state` (config-dir, default-root, or the mirror). */
 export function readCodexOwnerMirrorForRun(ownerMirrorPath?: string): { state: ProviderAuthState; storeKey: string; storePath: string } {
+  const derivedOwnerStore = ownerMirrorPath ? undefined : derivedCodexOwnerStorePath();
+  if (derivedOwnerStore) return readDerivedOwnerCodexForRun(derivedOwnerStore);
   const mirrorPath = ownerMirrorPath ?? codexOwnerMirrorAuthPath();
   const account = resolveCodexAccountForRun(process.env, {
     storePath: (shouldPreferHostCodexMirror() || ownerMirrorPath || process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH)
@@ -546,6 +591,12 @@ export async function loadFreshCodexAuthState(
   opts: { fetchImpl?: typeof fetch; mirrorCodex?: boolean; ownerMirrorPath?: string;
     onSelectedAccount?: (storeKey: string, storePath: string) => void } = {},
 ): Promise<ProviderAuthState | null> {
+  const derivedOwnerStore = opts.ownerMirrorPath ? undefined : derivedCodexOwnerStorePath();
+  if (derivedOwnerStore) {
+    const { state, storeKey, storePath } = readDerivedOwnerCodexForRun(derivedOwnerStore);
+    opts.onSelectedAccount?.(storeKey, storePath);
+    return state;
+  }
   const accessOnly = process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1';
   const ownerConfig = getUserConfig();
   const testRunner = isUnderTestRunner();

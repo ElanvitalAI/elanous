@@ -264,6 +264,21 @@ test('copy installs the pinned mirror (rows · host config for the redacted one 
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });
 
+test('promotion skips a transient debug/latest symlink and installs the mirror', () => {
+  const home = mirrorHome();
+  const debug = 'land-graph/pregate-cwd/.elanous/debug';
+  try {
+    mkdirSync(join(home.mirror, debug), { recursive: true });
+    symlinkSync('missing-run', join(home.mirror, debug, 'latest'));
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.lines.at(-1)?.measurement, JSON.stringify(result.lines.map(line => line.measurement))).not.toContain('symlinked mirror entry');
+    expect(result.ok).toBe(true);
+    expect(result.lines.find(line => line.step === '③ copy to promotion universe')?.measurement).toContain('skipped symlink 1');
+    expect(existsSync(join(home.dir, '.elanous-hqstate', 'release/features.sqlite'))).toBe(true);
+    expect(existsSync(join(home.dir, '.elanous-hqstate', debug))).toBe(false);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
 test('a mirror replaced after the freshness check, or a symlinked mirror entry, is refused and the previous HQ universe is kept', () => {
   for (const tamper of ['replaced', 'symlink'] as const) {
     const home = mirrorHome(60);
@@ -682,5 +697,93 @@ test('promotion during sync stops before the swap and refuses a stale store afte
     expect(existsSync(join(target, 'secrets.json'))).toBe(true);
     expect(existsSync(join(target, 'release'))).toBe(false);
     expect(existsSync(lock)).toBe(false);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+function standbyUnitPromotion(mode: 'missing' | 'install' | 'ready' | 'incomplete', apply = true) {
+  const { runner } = hostRunner();
+  const installed = new Set<string>();
+  let leaseCalls = 0;
+  let writes = 0;
+  const result = promoteHq('msb1', apply, {
+    lease() {
+      leaseCalls++;
+      return runner.lease();
+    },
+    run(host, script) {
+      const label = script.match(/com\.elanous\.[\w-]+\.service/)?.[0] ?? '';
+      const reply = (status: number, stdout = '', stderr = '') => ({ status, stdout, stderr });
+      if (script.includes('unsupported service platform') || (label && script.startsWith('test -f'))) {
+        return reply(mode === 'ready' || installed.has(label) ? 0 : 1);
+      }
+      if (script.includes('uname -s')) return reply(0, '/tmp/host-b\nLinux');
+      if (script.startsWith('mkdir -p') && label) {
+        writes++;
+        if (mode === 'missing') return reply(1, '', 'read-only filesystem');
+        if (mode !== 'incomplete' || label !== 'com.elanous.telegram.service') installed.add(label);
+        return reply(0);
+      }
+      return runner.run(host, script);
+    },
+  }, { checkStandbyPlists: true });
+  return { result, leaseCalls, writes };
+}
+
+test('a missing standby unit blocks the lease stage when installation fails', () => {
+  const { result, leaseCalls, writes } = standbyUnitPromotion('missing');
+  expect(leaseCalls).toBe(0);
+  expect(writes).toBe(4);
+  expect(result.ok).toBe(false);
+  expect(result.lines).toContainEqual(expect.objectContaining({ step: '⑧a standby service plists', status: 'failed' }));
+});
+
+test('standby units are rechecked before proceeding, and an already complete inventory is left alone', () => {
+  const installed = standbyUnitPromotion('install');
+  expect(installed.result.ok).toBe(true);
+  expect(installed.leaseCalls).toBeGreaterThan(0);
+  expect(installed.writes).toBe(4);
+  expect(installed.result.lines).toContainEqual(expect.objectContaining({ step: '⑧a install standby service plists', status: 'done' }));
+  const ready = standbyUnitPromotion('ready');
+  expect(ready.result.ok).toBe(true);
+  expect(ready.leaseCalls).toBeGreaterThan(0);
+  expect(ready.writes).toBe(0);
+});
+
+test('installer success cannot override incomplete verification, and dry-run does not install', () => {
+  const incomplete = standbyUnitPromotion('incomplete');
+  expect(incomplete.result.ok).toBe(false);
+  expect(incomplete.leaseCalls).toBe(0);
+  expect(incomplete.result.lines).toContainEqual(expect.objectContaining({ step: '⑧a standby service plists', status: 'failed', measurement: expect.stringContaining('plists=3/4') }));
+  const dry = standbyUnitPromotion('missing', false);
+  expect(dry.result.ok).toBe(false);
+  expect(dry.writes).toBe(0);
+  expect(dry.leaseCalls).toBe(0);
+});
+
+test('promotion uses mirrored redacted telegram config when no target config exists', () => {
+  const home = mirrorHome();
+  try {
+    mkdirSync(join(home.dir, '.elanous'));
+    writeFileSync(join(home.mirror, 'config.redacted.json'), JSON.stringify({ telegram: { enabled: true } }));
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.ok, formatPromote(result)).toBe(true);
+    expect(JSON.parse(readFileSync(join(home.dir, '.elanous-hqstate', 'config.json'), 'utf8')).telegram.enabled).toBe(true);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+test('promotion preserves existing target config and fails closed without any config', () => {
+  const home = mirrorHome();
+  try {
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    writeFileSync(join(target, 'config.json'), '{"telegram":{"enabled":true}}');
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.ok, formatPromote(result)).toBe(true);
+    expect(JSON.parse(readFileSync(join(target, 'config.json'), 'utf8')).telegram.enabled).toBe(true);
+    rmSync(join(target, 'config.json'));
+    rmSync(join(home.mirror, 'config.redacted.json'));
+    const missing = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(missing.ok).toBe(false);
+    expect(existsSync(join(target, 'config.json'))).toBe(false);
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });

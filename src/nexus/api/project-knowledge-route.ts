@@ -1,5 +1,6 @@
 // DESKTOP-PROJECT-KNOWLEDGE (0.4.4) — the Project panel's API: instructions + knowledge files of one project.
 //   GET    /v1/projects/:id/knowledge                 → { instructions, entries, totals, limits } (starts a quiet re-check)
+//     ?include=context adds the folder inventory and skips the re-check (chat aside).
 //   PUT    /v1/projects/:id/knowledge/instructions    { text }
 //   POST   /v1/projects/:id/knowledge/files           { name, contentBase64 }  (drag & drop upload)
 //                                                     { path }                   (a file/folder inside the project folder
@@ -12,6 +13,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, relative } from 'node:path';
 import { debug } from '../../debug/log.js';
+import { getProjectContextReceptor } from '../../project/project-context.js';
 import { getProject } from '../../project/project-store.js';
 import { citationLabel, formatBytes, getProjectKnowledge, type ProjectKnowledge } from '../../project/project-knowledge.js';
 
@@ -63,6 +65,10 @@ export async function handleProjectKnowledge(
   const store = deps.store ?? getProjectKnowledge();
   try {
     if (tail === '' && method === 'GET') {
+      if (new URL(req.url).searchParams.get('include') === 'context') {
+        const contextFiles = getProjectContextReceptor().files(projectId).filter(({ kind }) => kind !== 'pinned');
+        return json({ ...view(store, projectId), contextFiles });
+      }
       store.syncSoon(projectId);
       return json(view(store, projectId));
     }

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { healthUrlFor, hqArbiterCheck, hqFenceDecision, hqHeartbeat, hqHostSet, hqLease, hqSeen, readLocal, readSeenGeneration } from './hq.js';
-import { decideArbiterCheck, decideFence, fileLeaseStore, parseLease, probeReachable, serializeLease, serializeLocalLeaseCache, sha, type HostProbe, type LeaseStore, type SshRunner } from './lease.js';
+import { decideArbiterCheck, decideFence, fileLeaseStore, localShellRunner, parseLease, probeReachable, serializeLease, serializeLocalLeaseCache, sha, sshLeaseStore, type HostProbe, type LeaseStore, type SshRunner } from './lease.js';
 
 let dir = '';
 let clock = 1_000_000;
@@ -599,16 +599,13 @@ describe('hq config block is read from config.json (was silently dropped)', () =
   });
 });
 
-test('arbiter «local» runs the same lease script on this host (drill 10-04: gcp has no ssh to itself)', async () => {
-  const { localShellRunner, sshLeaseStore } = await import('./lease.js');
-  const dir = (await import('node:fs')).mkdtempSync((await import('node:path')).join((await import('node:os')).tmpdir(), 'hq-local-'));
-  const prev = process.env.HOME;
-  process.env.HOME = dir;
-  try {
-    const store = sshLeaseStore('local', localShellRunner);
-    expect(store.read().raw).toBeNull();
-    expect(store.cas(null, '{"holder":"mbp","generation":1}')).toBe(true);
-    expect(store.read().raw).toContain('"holder":"mbp"');
-    expect(store.cas(null, '{"holder":"msb1","generation":1}')).toBe(false);
-  } finally { process.env.HOME = prev; }
+test('arbiter «local» runs the same lease script on this host (drill 10-04: gcp has no ssh to itself)', () => {
+  const home = `'${dir.replaceAll("'", "'\\''")}'`;
+  // Set HOME after Bash startup, using the per-test directory cleaned up by afterEach.
+  const store = sshLeaseStore('local', (host, script, input) =>
+    localShellRunner(host, `export HOME=${home}\n${script}`, input));
+  expect(store.read().raw).toBeNull();
+  expect(store.cas(null, '{"holder":"mbp","generation":1}')).toBe(true);
+  expect(store.read().raw).toContain('"holder":"mbp"');
+  expect(store.cas(null, '{"holder":"msb1","generation":1}')).toBe(false);
 });

@@ -28,7 +28,7 @@ import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { readDefinitionYaml } from '../definitions/yaml.js';
-import { currentTriggerRoot, installedTriggerPath, stableTriggerFile } from './trigger-install-paths.js';
+import { currentTriggerRoot, recoverTriggerFile, stableTriggerFile } from './trigger-install-paths.js';
 import { debug } from '../debug/log.js';
 import { nextLoopWindow, previousLoopFire, triggerTickSchedule } from './schedule-due.js';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
@@ -88,6 +88,7 @@ export interface TriggerDecl {
   cron?: string;
   condition?: ConditionDecl;
   timeZone?: string;
+  memoLiveness?: readonly { path: string; freshMin: number }[];
   goal: GoalDecl;
   /** Minutes after dispatch by which the goal must hold, else the window counts as failed. */
   goalDeadlineMin: number;
@@ -376,9 +377,8 @@ function migrateTriggerFiles(db: Database, root: string): void {
   const rows = db.query<{ decl_json: string }, []>('SELECT decl_json FROM graph_trigger_registry').all();
   const updates = rows.flatMap(({ decl_json }) => {
     const decl = JSON.parse(decl_json) as TriggerDecl;
-    const installed = installedTriggerPath(decl.file);
-    if (!installed || installed.root === currentTriggerRoot(installed.root)) return [];
-    return [{ previous: decl_json, decl, file: stableTriggerFile(decl.file, root) }];
+    const file = recoverTriggerFile(decl.file, root, decl.graphId);
+    return file === decl.file ? [] : [{ previous: decl_json, decl, file }];
   });
   if (!updates.length) return;
   db.transaction(() => {
@@ -533,12 +533,25 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
   }
   if (loop.scope !== undefined && loop.scope !== 'hq' && loop.scope !== 'host') throw new Error(`trigger ${doc.graph_id}: loop.scope must be hq | host`);
   if (loop.lane !== undefined && loop.lane !== 'reflex' && loop.lane !== 'think') throw new Error(`trigger ${doc.graph_id}: loop.lane must be reflex | think`);
+  const rawLiveness = trigger.memo_liveness;
+  let memoLiveness: TriggerDecl['memoLiveness'];
+  if (rawLiveness !== undefined) {
+    if (!Array.isArray(rawLiveness) || !rawLiveness.length) throw new Error(`trigger ${doc.graph_id}: memo_liveness needs tick files`);
+    memoLiveness = rawLiveness.map((entry: unknown) => {
+      const tick = entry as { path?: unknown; fresh_min?: unknown } | null;
+      if (typeof tick?.path !== 'string' || !tick.path.startsWith('{stateRoot}/')
+        || typeof tick.fresh_min !== 'number' || !Number.isFinite(tick.fresh_min) || tick.fresh_min <= 0)
+        throw new Error(`trigger ${doc.graph_id}: memo_liveness needs {path: {stateRoot}/..., fresh_min: positive minutes}`);
+      return { path: tick.path, freshMin: tick.fresh_min };
+    });
+  }
   const own = detectorOwner(doc);
   const defaults = triggerDeclDefaults();
   const backoff = Array.isArray(failure.backoff_sec) && failure.backoff_sec.every(v => typeof v === 'number' && v >= 0)
     ? failure.backoff_sec as number[] : [...defaults.backoffSec];
   return {
     graphId: doc.graph_id, file: stableTriggerFile(file, root), owner: loop.owner, ...(loopAgent ? { loopAgent } : {}), ...('agent' in own ? { supervisor: own.agent } : {}), ...(hasCron ? { cron: (trigger.cron as string).trim() } : { condition: condition! }),
+    ...(memoLiveness ? { memoLiveness } : {}),
     ...(typeof trigger.time_zone === 'string' ? { timeZone: trigger.time_zone } : {}),
     goal: goal.kind === 'ledger-line' ? { kind: 'ledger-line', path: goal.path as string, contains: goal.contains as string } : { kind: goal.kind, path: goal.path as string },
     goalDeadlineMin: num(failure.goal_deadline_min, defaults.goalDeadlineMin),
@@ -817,7 +830,20 @@ async function memoAlarm(db: Database, row: TriggerRow, deps: TriggerTickDeps, e
   events.push({ graphId: row.graphId, event: 'outcome-alarm', cause, detail: `${summary} → ${card}${antigen.recorded ? ` · ${antigen.detail}` : ''}` });
 }
 
-function memoSkip(db: Database, row: TriggerRow, deps: TriggerTickDeps, reason: string | null, now: Date, window: string, cause: FireCause): string | null {
+function memoLivenessKey(row: TriggerRow, deps: TriggerTickDeps, now: Date, window: string): string | null {
+  if (!row.memoLiveness) return null;
+  try {
+    return JSON.stringify(row.memoLiveness.map(tick => {
+      const path = expandTemplate(tick.path, deps.vars, window, row.timeZone);
+      const mtime = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? null;
+      const up = mtime !== null && now.getTime() - mtime <= tick.freshMin * 60_000; // not-policy: unit conversion
+      return [tick.path, mtime, up];
+    }));
+  } catch { return null; } // Unreadable input cannot authorize a skip.
+}
+
+function memoSkip(db: Database, row: TriggerRow, deps: TriggerTickDeps, reason: string | null, now: Date, window: string, cause: FireCause, liveness: string | null): string | null {
+  if (row.memoLiveness && liveness === null) return null;
   const memo = memoFor(row, deps, cause);
   if (!memo || !deps.launcher?.root) return null;
   const wakes = reason?.matchAll(/(?:file=)?([^\s=·]+\/wake\.signal)(?=@|\s|$)/g);
@@ -826,7 +852,7 @@ function memoSkip(db: Database, row: TriggerRow, deps: TriggerTickDeps, reason: 
   if (row.condition && !reason?.startsWith('max-wait:')) return null;
   const { caps: { effectiveMaxSkipMs }, next: nextWindow } = memoCaps(row, now, window, deps, cause);
   if (!effectiveMaxSkipMs) return null;
-  const repeated = readMemoStreak(db, row.graphId, memo.k, effectiveMaxSkipMs);
+  const repeated = readMemoStreak(db, row.graphId, memo.k, effectiveMaxSkipMs, liveness ?? undefined);
   // Failures must never hide behind memo-skipped; only identical successful (`done`) runs skip.
   if (!repeated || repeated.last.status !== 'done') return null;
   const { last, streak, interval } = repeated;
@@ -898,7 +924,8 @@ async function dispatch(db: Database, row: TriggerRow, window: string, attempt: 
     'SELECT reason, cause FROM graph_trigger_fires WHERE graph_id = ? AND window = ?').get(row.graphId, window);
   const reason = fire?.reason ?? null;
   const cause = fireCause(row, fire?.cause);
-  const skipped = deps.launcher && !retry ? memoSkip(db, row, deps, reason, now, window, cause) : null;
+  const liveness = deps.launcher ? memoLivenessKey(row, deps, now, window) : null;
+  const skipped = deps.launcher && !retry ? memoSkip(db, row, deps, reason, now, window, cause, liveness) : null;
   if (skipped) {
     const closeWindow = db.transaction(() => {
       const claimed = db.query(`UPDATE graph_trigger_fires SET status = 'memo-skipped', attempt = 0, reason = ?, updated_at = ?, memo_skipped_at = ?
@@ -916,7 +943,7 @@ async function dispatch(db: Database, row: TriggerRow, window: string, attempt: 
     shadowDir: join(deps.vars.stateRoot, 'loops', 'shadow', row.graphId), vars: deps.vars, ...(reason ? { reason } : {}) };
   if (deps.launcher) {
     if (!retry) await memoAlarm(db, row, deps, events, cause);
-    await launch(db, row, window, attempt, input, deps.launcher, deps, events, cause);
+    await launch(db, row, window, attempt, input, deps.launcher, deps, events, cause, liveness);
     return;
   }
   const runId = bindDispatch(db, row, window, attempt, at, deps, events);
@@ -1027,7 +1054,7 @@ function supervisorStarvation(db: Database, rows: readonly TriggerRow[], deps: T
  * a failure). The launch row is claimed first (one open launch per trigger · window · attempt) so a racing tick starts nothing.
  */
 async function launch(db: Database, row: TriggerRow, window: string, attempt: number, input: TriggerRunInput,
-  launcher: TriggerLauncher, deps: TriggerTickDeps, events: TickEvent[], cause: FireCause): Promise<void> {
+  launcher: TriggerLauncher, deps: TriggerTickDeps, events: TickEvent[], cause: FireCause, liveness: string | null): Promise<void> {
   const now = deps.now(); const at = now.toISOString();
   const graphPath = launcher.root ? pinnedGraphPath(launcher.root, row.file) : null;
   const defer = (why: string, retryAt: string, detail = why): void => {
@@ -1048,22 +1075,29 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     // TRIGGER-SUPERVISOR-RESERVED-SLOTS: a supervisor graph (run_concurrency.supervisor_reserve) admits into its own slots.
     // TWO-TIER-CLOCK-REFLEX-THINK: a reflex trigger admits in its own lane; a think trigger counts think holders only.
     // TRIGGER-LAUNCH-CAP: the host already started start_rate.max runs in the window → defer to the next tick (attempt kept).
-    // A supervisor-reserve graph's first attempt admits against the whole max; everything else (ordinary rows · own-process
-    // `--only` children · emit ticks) stops at max − supervisor_max — total ≤ max and nobody can fill a supervisor's share.
+    // First attempts for supervisors and declared capacity graphs can use the reserved start share.
+    // The open-run slot check still applies the graph's own lane and supervisor classification.
     const supervisor = attempt <= 1 && (launcher.timeouts.reserve?.graphs.includes(row.graphId) ?? false);
+    const capacity = attempt <= 1 && (launcher.timeouts.startRate?.capacityReserve?.includes(row.graphId) ?? false);
+    const reservedStart = supervisor || capacity;
     // GATE-DESK-DISPATCH-STARVED: a reflex run (bounded by reflex_lane.max ⊕ its run cap) skips the start gate when the pack says so —
     // in the ordinary share it sat behind every reserve start of the pass (gate-desk 0 passes 02:56Z→03:40Z 12-11).
     const startExempt = lane === 'reflex' && !!launcher.timeouts.reflex?.startRateExempt;
-    let capped = startExempt ? null : deps.launchBudget?.admit(supervisor) ?? null;
+    let capped = startExempt ? null : deps.launchBudget?.admit(reservedStart, capacity) ?? null;
     // TRIGGER-ORDINARY-SHARE-STARVATION C3: an ordinary trigger refused `starved_after` windows in a row since its last start gets one
     // start over the share — while the shared ledger holds fewer than force_max forced starts in the start_rate window (re-read inside
     // the claim transaction · recorded with the claim). Only the start gate is passed over: the lane / hq_max check below still holds.
     forcedRef.v = null;
     const aging = launcher.timeouts.startRate?.aging;
-    if (capped && !supervisor && aging && launcher.timeouts.startRate) {
+    // CAPACITY-GRAPH-SHED-STARVED: a capacity graph (start_rate.capacity_reserve) whose first attempt meets a full total (shed · the
+    // reflex-exempt starts count in it) takes its forced start at once — it adds the hosts whose absence keeps the HQ loaded, so
+    // waiting starved_after whole windows only feeds the load (12-14 04:27–04:57Z: four spot windows coalesced while msb1 dropped
+    // out · the spot door ran 05:14). The same force_max bound holds; supervisors keep their own share and are never forced.
+    if (capped && (!reservedStart || capacity) && aging && launcher.timeouts.startRate) {
       const streak = capDeferredSinceLastStart(db, row.graphId);
-      if (streak >= aging.starvedAfter && recentForcedStarts(db, deps.now().getTime(), launcher.timeouts.startRate.windowSec) < aging.forceMax) {
-        forcedRef.v = { streak, refused: capped, starvedAfter: aging.starvedAfter }; capped = null;
+      const starvedAfter = capacity ? 0 : aging.starvedAfter;
+      if (streak >= starvedAfter && recentForcedStarts(db, deps.now().getTime(), launcher.timeouts.startRate.windowSec) < aging.forceMax) {
+        forcedRef.v = { streak, refused: capped, starvedAfter }; capped = null;
       }
     }
     if (capped) { defer(capped, at); return true; }
@@ -1081,7 +1115,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   const claimed = db.transaction(() => {
     if (atCapacity()) return null;
     const ok = claimLaunch(db, { runId, graphId: row.graphId, window, attempt, launchKey, graphPath,
-      startedAt: at, timeoutSec, inputJson: JSON.stringify(input) });
+      startedAt: at, timeoutSec, inputJson: JSON.stringify(input) }, liveness);
     if (ok) deps.launchBudget?.take();
     if (ok && forcedRef.v) recordForcedStart(db, runId, row.graphId, at);
     return ok;
@@ -1662,7 +1696,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   // trigger keeps its own lane, a batch (run cap > supervisor_reserve.batch_over_sec) runs in the ordinary share under its cap.
   // Classed over EVERY registered trigger (not the `--only` subset) so an isolated child counts the shares exactly like the full pass.
   if (deps.launcher?.timeouts.reserve) {
-    deps.launcher = { ...deps.launcher, timeouts: classifyReserve(deps.launcher.timeouts, listTriggers(db).filter(row => row.stage !== 'retired')) };
+    deps.launcher = { ...deps.launcher, timeouts: classifyReserve(deps.launcher.timeouts, listTriggers(db).filter(row => row.stage !== 'retired'), deps.vars.stateRoot) };
     const out = deps.launcher.timeouts.reserve?.excluded;
     if (out && !options.only) debug.log('loops.trigger-registry', 'reserve-classed', { members: deps.launcher.timeouts.reserve!.graphs.length, inputs: deps.launcher.timeouts.reserve!.inputs?.length ?? 0, excluded: out });
   }
@@ -1676,7 +1710,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   if (startRate) {
     let load: { load1: number | null; ncpu: number } = { load1: null, ncpu: 1 };
     try { load = deps.launcher!.load?.() ?? load; } catch { /* unknown load = no shed */ }
-    const reservedSet = new Set(deps.launcher!.timeouts.reserve?.graphs ?? []);
+    const reservedSet = new Set([...(deps.launcher!.timeouts.reserve?.graphs ?? []), ...(startRate.capacityReserve ?? [])]);
     deps.launchBudget = startRateGate(startRate, load, () => recentLaunchStarts(db, deps.now().getTime(), startRate.windowSec),
       () => recentReservedStarts(db, deps.now().getTime(), startRate.windowSec, reservedSet));
   }

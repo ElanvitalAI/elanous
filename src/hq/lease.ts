@@ -182,18 +182,31 @@ export const localShellRunner: SshRunner = (_host, script, input) => {
 
 const REMOTE_DIR = '$HOME/.elanous-hq';
 /** Remote store over ssh: the remote side only compares a sha and renames under a mkdir lock — all decisions stay here. */
-export function sshLeaseStore(host: string, run: SshRunner = defaultSshRunner): LeaseStore {
+export function sshLeaseStore(host: string, run: SshRunner = defaultSshRunner) {
+  const read = (prefix = '') => {
+    const result = run(host, `${prefix}date +%s && echo ---- && { cat ${REMOTE_DIR}/lease.json 2>/dev/null || true; }`);
+    if (result.status !== 0) throw new Error(`arbiter ${host} unreachable: ${result.stderr.trim().split('\n')[0] ?? result.status}`);
+    return result.stdout;
+  };
+  const parseSnapshot = (stdout: string) => {
+    const [head, ...rest] = stdout.split('----\n');
+    const now = Number.parseInt((head ?? '').trim(), 10);
+    if (!Number.isFinite(now)) throw new Error(`arbiter ${host} gave no clock`);
+    const raw = rest.join('----\n');
+    return { now, raw: raw.length ? raw : null };
+  };
   return {
-    read() {
-      const r = run(host, `date +%s && echo ---- && { cat ${REMOTE_DIR}/lease.json 2>/dev/null || true; }`);
-      if (r.status !== 0) throw new Error(`arbiter ${host} unreachable: ${r.stderr.trim().split('\n')[0] ?? r.status}`);
-      const [head, ...rest] = r.stdout.split('----\n');
-      const now = Number.parseInt((head ?? '').trim(), 10);
-      if (!Number.isFinite(now)) throw new Error(`arbiter ${host} gave no clock`);
-      const raw = rest.join('----\n');
-      return { now, raw: raw.length ? raw : null };
+    read: () => parseSnapshot(read()),
+    readWithFile(path: string) {
+      const quoted = `'${path.replaceAll("'", "'\\''")}'`;
+      // Capture the pending designation first and the current lease generation last, in one arbiter request.
+      const boundary = '\n---- arbiter file ----\n';
+      const stdout = read(`set -e; f="$HOME"/${quoted}; if [ -e "$f" ]; then cat -- "$f"; fi; printf '${boundary}'; `);
+      const separator = stdout.lastIndexOf(boundary);
+      if (separator < 0) throw new Error(`arbiter ${host} gave no file boundary`);
+      return { ...parseSnapshot(stdout.slice(separator + boundary.length)), text: stdout.slice(0, separator) };
     },
-    cas(expected, next) {
+    cas(expected: string | null, next: string) {
       const script = [
         `set -e; d=${REMOTE_DIR}; f=$d/lease.json; mkdir -p "$d"`,
         'i=0; until mkdir "$d/lock" 2>/dev/null; do i=$((i+1)); [ $i -gt 100 ] && { echo BUSY; exit 3; }; sleep 0.05; done',

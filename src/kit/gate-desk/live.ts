@@ -14,14 +14,15 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
 import { pregateLaneDir, writePregateReceipt, type PregateLane } from '../receipt/index.js';
-import { dispatchLaneRoom, dispatchOnce, fileDeskStore, finish, isInfraOutcome, jobKindOutcomes, GATE_DESK_ACTOR, JOB_KIND_ZERO_SUCCESS, launchZeroIncidents, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
+import { dispatchLaneRoom, dispatchOnce, fileDeskStore, finish, isInfraOutcome, jobKindOutcomes, GATE_DESK_ACTOR, JOB_KIND_ZERO_SUCCESS, launchZeroIncidents, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, submit, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
 import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
 
 import { fileAgentMemory, readJsonl, type AgentCase } from '../../loop-agent/memory.js';
 import { appendJournal, readJournal } from '../../loop-agent/journal.js';
 import { butlerHome } from '../../judge-butler/memory.js';
-import { makeInputFp, prFactsJobInput, validPrFactsResult, writeEnvelope, type PrFactsEnvelope } from '../pr-facts/envelope.js';
+import { makeInputFp, prFactsJobInput, prFactsJobParams, prFactsPolicyHash, validPrFactsResult, writeEnvelope, type PrFactsEnvelope } from '../pr-facts/envelope.js';
 import { PR_FACTS_BEGIN, PR_FACTS_END } from '../pr-facts/worker.js';
+import { SHA40 } from '../smart-merge/delta.js';
 import type { RemoteRunOutcome } from '../../self-implement/gate-remote.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
@@ -977,8 +978,15 @@ export function liveClaim(stateRoot: string, key: string, nowMs = Date.now()): D
 }
 
 export function runPrFactsJob(job: Job, runRemote: (build: string, argv: string[]) => RemoteRunOutcome, now: () => number = Date.now):
-    ExecOutcome | { envelope: PrFactsEnvelope } {
+    ExecOutcome | { envelope: PrFactsEnvelope } | { legacyInput: NonNullable<ReturnType<typeof prFactsJobInput>> } {
   const input = prFactsJobInput(job.params);
+  if (!input && job.host) {
+    const { policy, policyHash, main } = job.params;
+    // Before #46090, the token hashed the judging-policy hash and measurement basis.
+    const legacyToken = createHash('sha256').update(JSON.stringify([policyHash, main])).digest('hex');
+    const legacyInput = policy === legacyToken && policyHash && prFactsJobInput({ ...job.params, policy: policyHash });
+    if (legacyInput) return { legacyInput };
+  }
   if (!input || !job.host) return { rc: null, why: 'Invalid PR facts job inputs or missing host', failed: true };
   const remote = runRemote(input.build, ['bun', 'src/kit/pr-facts/worker.ts', JSON.stringify(job.params)]);
   if (remote.kind === 'busy') return { busy: `Host ${job.host} busy` };
@@ -1060,8 +1068,9 @@ export interface RunJobOnceOpts {
 export function runJobOnce(stateRoot: string, key: string, nowMs: () => number = Date.now, opts: RunJobOnceOpts = {}): Job | null {
   const store = liveDeskStore(stateRoot);
   const job = store.read(key);
-  if (!job || job.status !== 'running' || !job.host) return job;
-  const kind = loadJobKinds().kinds.get(job.kind);
+  if (!job || job.status !== 'running' || (!job.host && job.kind !== 'pr-facts')) return job;
+  const kinds = loadJobKinds();
+  const kind = kinds.kinds.get(job.kind);
   if (!kind) { return finish(store, key, job.attempt, { rc: null, why: `kind ${job.kind} not declared`, failed: true }, nowMs()); }
   const timeoutMs = kind.timeoutMin * 60_000; // not-policy: unit conversion of job-kinds.yaml timeout_min
   const scratch = kind.workspace === 'scratch' ? openJobScratch(store, key) : null;
@@ -1079,6 +1088,30 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
       : { rc: null, why: `no executor for kind ${job.kind} (wired: pregate-light · pr-facts · land-facts · e4-evidence · sim-scene · land-run · land-finisher · risk-dryrun · offload-run)`, failed: true };
   } catch (e) { out = { rc: null, why: `executor threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, failed: true }; }
   finally { scratch?.close(); }
+  if ('legacyInput' in out) {
+    const { installedBuildSha } = require('../../fed-observe/sources-live.js') as typeof import('../../fed-observe/sources-live.js');
+    const root = repoRoot();
+    const build = installedBuildSha(root);
+    if (!build || !SHA40.test(build)) {
+      requeueBusy(store, key, job.attempt, 'PR facts token migration is waiting for the installed build', nowMs());
+      return store.read(key);
+    }
+    // The old build can still require the old token. Pair the replacement with the installed worker and its rules.
+    const params = { ...job.params, ...prFactsJobParams({ ...out.legacyInput, build, policyHash: prFactsPolicyHash(root) }) };
+    const now = nowMs();
+    const replacement = store.withLock(key, () => {
+      const cur = store.read(key);
+      if (!cur || cur.status !== 'running' || cur.attempt !== job.attempt) return cur;
+      const { job: next } = submit(store, kinds, { kind: job.kind, by: job.by, params }, now);
+      const at = new Date(now).toISOString();
+      const superseded = { ...cur, status: 'cancelled' as const, updatedAt: at, endedAt: at };
+      store.write(superseded);
+      store.event({ ev: 'cancelled', key, why: 'pr-facts-token-superseded', replacementKey: next.key });
+      return superseded;
+    });
+    ringDone(stateRoot, job.by);
+    return replacement;
+  }
   if ('envelope' in out) {
     const { envelope } = out;
     const done = finish(store, key, job.attempt, { rc: 0 }, nowMs(), () => writeEnvelope(butlerHome(stateRoot), envelope));

@@ -81,6 +81,7 @@ export interface DeskPolicy {
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
 
 export interface JobResult { readonly rc: number | null; readonly why?: string; readonly outTail?: string; readonly receiptPath?: string; readonly simHead?: string }
+export interface JobCancellation { readonly by: string; readonly why?: string }
 export interface Job {
   readonly schema: number;
   readonly key: string;
@@ -97,6 +98,7 @@ export interface Job {
   readonly runner?: { readonly host: string; readonly pid: number | null };
   readonly startedAt?: string;
   readonly endedAt?: string;
+  readonly cancellation?: JobCancellation;
   readonly result?: JobResult;
   /** The kind's timeout_min when it was submitted — a desk that does not know the kind (version skew · a retired kind) reaps
    *  by this instead of guessing. Absent on jobs written before 12-07. */
@@ -265,7 +267,7 @@ export interface SubmitOutcome { readonly job: Job; readonly reused: boolean; re
 /** Placement exclusions a requester may change on a still-queued job (they decide WHERE it runs, never WHAT it is — not in the dedupe key). */
 const ROUTING_PARAMS = ['exclude_hq', 'exclude_fleet', 'exclude_roles'] as const;
 
-export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, nowMs: number): SubmitOutcome {
+export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, nowMs: number, refuseExisting?: (job: Job) => string | undefined): SubmitOutcome {
   const kind = kinds.kinds.get(input.kind);
   if (!kind) throw new Error(`job kind ${input.kind} is not declared in graphs/policies/job-kinds.yaml`);
   if (!kind.wired) throw new Error(`job kind ${input.kind} is declared but its executor is not wired yet (graphs/policies/job-kinds.yaml wired: false)`);
@@ -273,6 +275,8 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
   const key = launchKey(kind, input.params);
   return store.withLock(key, () => {
     const cur = store.read(key);
+    const refusal = cur && refuseExisting?.(cur);
+    if (cur && refusal) return { job: cur, reused: true, requeued: false, reason: refusal };
     const now = iso(nowMs);
     if (cur && !TERMINAL.has(cur.status)) {
       // LAND-FACTS-HQ-ONLY: a QUEUED job takes the requester's current placement exclusions (a policy that widened the eligible hosts
@@ -351,13 +355,13 @@ export function collect(store: DeskStore, by: string, beforeAck?: (jobs: readonl
   });
 }
 
-export function cancel(store: DeskStore, key: string, nowMs: number, kill?: (pid: number) => void): Job | null {
+export function cancel(store: DeskStore, key: string, nowMs: number, kill?: (pid: number) => void, cancellation?: JobCancellation): Job | null {
   return store.withLock(key, () => {
     const cur = store.read(key);
     if (!cur || TERMINAL.has(cur.status)) return cur;
     if (cur.status === 'running' && cur.runner?.pid && kill) { try { kill(cur.runner.pid); } catch { /* already gone */ } }
-    const next: Job = { ...cur, status: 'cancelled', updatedAt: iso(nowMs), endedAt: iso(nowMs) };
-    store.write(next); store.event({ ev: 'cancelled', key });
+    const next: Job = { ...cur, status: 'cancelled', updatedAt: iso(nowMs), endedAt: iso(nowMs), ...(cancellation ? { cancellation } : {}) };
+    store.write(next); store.event({ ev: 'cancelled', key, ...cancellation });
     return next;
   });
 }

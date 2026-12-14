@@ -18,7 +18,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { classifyTracedPathToken, linesOutsideFencedCode, parseGoalType } from '../self-implement/goal-author.js';
 import { declaredNewFilePaths } from '../self-implement/goal-new-paths.js';
 import { resolveLogTargets } from '../cli/logs-cli.js';
@@ -29,6 +29,8 @@ setAskMarkerObserver((observation) => debug.log('harness.preflight', 'ask-marker
 export { siblingTestPath, normalizePreexistingFailureObservedAt, interruptedRunObservationFailureCount, renderRepeatedInterruptionReasonNotice, renderLaunchPreflight, parseAskTargetPathHintsResult, parseAskTargetPathHints } from './launch-preflight-text.js';
 export type { AskTargetPathHintRejectionReason, AskTargetPathHintRejection, AskTargetPathHintsParseResult, AskMarkerObservation, LaunchPreflightResult, LaunchPreflightPhase, LaunchPreflightBlocker, LiveRunOverlapPath, PreflightAxisStatus, PreflightPreexistingFailureRecord, PreflightPreexistingFailuresStatus, PreflightUnreadableTarget, PreflightInterruptedRunObservationFailures, PreflightInterruptedRunsStatus, PreflightCompletedRun, PreflightCompletedRunsQuery, PreflightInterruptedRun, PreflightInterruptedRunsQuery } from './launch-preflight-text.js';
 
+import { prRebuildLaunchCommit } from '../autopilot/runner.js';
+import { gitAt } from '../git-fs/smart-run.js';
 import { plannedSelfImplBranch } from '../harness/worktree-branch-prefix.js';
 import { LogStore } from '../mss/logging/log-store.js';
 import { loadSelfDevRun, selfDevRunsDir } from './run-store.js';
@@ -398,6 +400,19 @@ export function renderSiblingContextLines(
   ];
 }
 
+/** Rebuilds inspect their queued baseline even if the working files have changed. */
+function rebuildTreeEntry(root: string | undefined): ((path: string) => string | undefined) | undefined {
+  const commit = root && prRebuildLaunchCommit(root);
+  if (!root || !commit) return undefined;
+  const git = gitAt(root);
+  return path => {
+    const repoPath = relative(root, resolve(root, path));
+    if (!repoPath || repoPath === '..' || repoPath.startsWith(`..${sep}`) || isAbsolute(repoPath)) return undefined;
+    const entry = git(['cat-file', '-t', `${commit}:${repoPath}`]);
+    return entry.status === 0 ? entry.stdout.trim() : undefined;
+  };
+}
+
 export function evaluateLaunchPreflight(input: LaunchPreflightInput): LaunchPreflightResult {
   const paths = [...new Set(input.paths.filter((path) => path.trim().length > 0))];
   const blockers: LaunchPreflightBlocker[] = [];
@@ -718,9 +733,11 @@ export function evaluateLaunchPreflight(input: LaunchPreflightInput): LaunchPref
     });
   }
 
-  const missingDeclaredPathCount = paths.filter((path) => !existsSync(
-    isAbsolute(path) || !input.declaredPathsRoot ? path : resolve(input.declaredPathsRoot, path),
-  )).length;
+  const treeEntry = rebuildTreeEntry(input.declaredPathsRoot);
+  const missingDeclaredPathCount = paths.filter(path => treeEntry
+    ? treeEntry(path) === undefined
+    : !existsSync(isAbsolute(path) || !input.declaredPathsRoot ? path : resolve(input.declaredPathsRoot, path)),
+  ).length;
 
   const result: LaunchPreflightResult = {
     paths, missingDeclaredPathCount, blockers, warnings, openPrs, liveRuns, completedRuns, completedRunMatches, interruptedRuns, interruptedRunMatches,
@@ -837,15 +854,13 @@ function isFileShapedTracedPath(path: string): boolean {
 }
 
 /** Residual, empty-cover, and bare-only twins of an already-declared nested path are not injected into preflight. */
-function isInjectedBareOrResidualTracedPath(path: string, declared: readonly string[], repositoryRoot?: string): boolean {
-  const classification = classifyTracedPathToken(path, repositoryRoot);
+function isInjectedBareOrResidualTracedPath(
+  path: string, declared: readonly string[], repositoryRoot?: string, treeEntry?: (path: string) => string | undefined,
+): boolean {
+  const classification = classifyTracedPathToken(path, treeEntry ? undefined : repositoryRoot);
   if (classification.kind === 'residual' || classification.kind === 'empty-cover') return true;
-  if (classification.kind !== 'bare') return false;
+  if (classification.kind !== 'bare' || treeEntry?.(path) === 'blob') return false;
   return declared.some((candidate) => candidate !== path && (candidate.endsWith(`/${path}`) || candidate.endsWith(`\\${path}`)));
-}
-
-function inspectableAuthoredTracedPaths(paths: readonly string[], repositoryRoot?: string): string[] {
-  return paths.filter((path) => !isInjectedBareOrResidualTracedPath(path, paths, repositoryRoot));
 }
 
 // Keep lexical `..`/`.` segments: resolving them first hides ENOTDIR behind a file parent.
@@ -1178,10 +1193,12 @@ export function decideAskPreflight(
   // ⛔ 골 «판독»(읽기) 실패와 골 «해석» 실패는 고칠 곳이 다르다 — 파서가 던진 예외를 사유 코드로 바꿔
   //   원장에 «어느 검사가» 막았는지 남긴다(AUT-PREFLIGHT-REASON-OPAQUE: 두 갈래가 한 문장으로 뭉개졌다).
   let goalParseFailure: { readonly checkName: string; readonly message: string } | undefined;
+  const treeEntry = rebuildTreeEntry(opts.declaredPathsRoot);
   const authoredTracedPaths = (() => {
     if (goalDocument === null) return [];
     try {
-      return inspectableAuthoredTracedPaths(deps.tracedPaths(goalDocument), inspectionRoot);
+      const paths = deps.tracedPaths(goalDocument);
+      return paths.filter(path => !isInjectedBareOrResidualTracedPath(path, paths, inspectionRoot, treeEntry));
     } catch (error) {
       goalParseFailure = { checkName: 'goal-parse', message: oneLineConfidenceFailureDetail(error) };
       return [];
@@ -1189,7 +1206,8 @@ export function decideAskPreflight(
   })();
   const tracedPathsRaw = opts.pathsOverride ?? authoredTracedPaths;
   const tracedPaths = inspectionRoot && !opts.pathsOverride
-    ? tracedPathsRaw.filter((path) => tracedPathExists(path, inspectionRoot) || isFileShapedTracedPath(path))
+    ? tracedPathsRaw.filter((path) => isFileShapedTracedPath(path)
+      || (treeEntry ? treeEntry(path) === 'blob' : tracedPathExists(path, inspectionRoot)))
     : tracedPathsRaw;
   const declaredNewPaths = (() => {
     if (goalDocument === null) return new Set<string>();
@@ -1202,9 +1220,15 @@ export function decideAskPreflight(
   })();
   const invalidTracedPaths: Array<{ path: string; reason: 'occupied-new' | 'not-file' | 'missing' | 'inaccessible' }> = inspectionRoot
     ? authoredTracedPaths.flatMap<{ path: string; reason: 'occupied-new' | 'not-file' | 'missing' | 'inaccessible' }>((path) => {
+      const isDeclaredNew = declaredNewPaths.has(path.replace(/^\.\//, ''));
+      if (treeEntry) {
+        const type = treeEntry(path);
+        if (isDeclaredNew) return type ? [{ path, reason: 'occupied-new' }] : [];
+        if (type === 'blob' || (!type && !isFileShapedTracedPath(path))) return [];
+        return [{ path, reason: type ? 'not-file' : 'missing' }];
+      }
       const occupation = tracedPathOccupation(path, inspectionRoot);
       if (!isFileShapedTracedPath(path) && occupation !== 'occupied') return [];
-      const isDeclaredNew = declaredNewPaths.has(path.replace(/^\.\//, ''));
       if (isDeclaredNew) return occupation === 'missing' ? [] : [{ path, reason: occupation === 'occupied' ? 'occupied-new' as const : 'inaccessible' as const }];
       if (tracedPathExists(path, inspectionRoot)) return [];
       return [{ path, reason: occupation === 'occupied'
@@ -1401,6 +1425,14 @@ export function decideAskPreflight(
     && goalDocument !== null
     && parseGoalType(goalDocument) === 'research';
   const missingTracedPathBlockers: LaunchPreflightBlocker[] = [
+    ...(treeEntry ? (opts.pathsOverride ?? []).filter(path => treeEntry(path) !== 'blob').map(path => ({
+      kind: 'missing-traced-path' as const,
+      name: `실재하지 않는 rebuild 대상 경로: ${path}`,
+      detail: `발사 기준 ${prRebuildLaunchCommit(opts.declaredPathsRoot!)} 트리에서 대상 파일을 확인할 수 없다`,
+      reasonCode: 'missing-traced-path' as const,
+      checkName: 'missing',
+      targetPath: path,
+    })) : []),
     // ⛔ 해석 실패를 「traced path 0」으로 한 번 더 뭉개지 않는다 — 그건 다른 갈래다.
     ...(hasAuthoredGoal && authoredTracedPaths.length === 0 && goalParseFailure === undefined && !researchGoalMayOmitTracedPaths ? [{
       kind: 'missing-traced-path' as const,

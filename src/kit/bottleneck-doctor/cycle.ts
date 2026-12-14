@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireTickLock } from '../tick-lock/index.js';
-import { MINUTE, missingRequired, probeTrouble, recovered, type Candidate, type DoctorPolicy, type Draft, type Facts } from './index.js';
+import { MINUTE, missingRequired, probeTrouble, recovered, testRunQueueReason, type Candidate, type DoctorPolicy, type Draft, type Facts, type NonBindingRed, type ObservationRx } from './index.js';
 
 export interface Episode extends Draft {
   id: string;
@@ -16,10 +16,11 @@ interface State {
   episodes: Episode[];
   sample: { id: string; first: number; covered: boolean; missed: boolean } | null;
   missed: number;
+  nonBinding?: NonBindingRed & { at: number; reading: number };
   throttles?: Record<string, { since: number; suppressed: number }>;
 }
 export interface Ports {
-  prescribe(row: Episode): void;
+  prescribe(row: Episode): string | void;
   settle(row: Episode): void;
   notice(key: string, to: string, body: string): void;
   /** the due passed and the owner did not close it: the same tick hands it to the stand-in (absent = no succession port) */
@@ -46,7 +47,7 @@ function write(home: string, name: string, value: unknown) {
   renameSync(tmp, path);
 }
 
-export function cycle(root: string, facts: Facts, candidate: Candidate | undefined, draft: Draft | null, policy: DoctorPolicy, ports: Ports) {
+export function cycle(root: string, facts: Facts, candidate: Candidate | undefined, draft: Draft | null, policy: DoctorPolicy, ports: Ports, nonBinding?: NonBindingRed) {
   const home = doctorHome(root);
   mkdirSync(home, { recursive: true });
   const lock = acquireTickLock(home, new Date());
@@ -77,12 +78,16 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
     if (coveredSample && state.sample?.id !== coveredSample) state.sample = { id: coveredSample, first: at, covered: false, missed: false };
 
     let outcome = 'clear';
+    let rx: ObservationRx | undefined;
     let latency: number | null = null;
-    if (candidate && !draft) {
-      ports.notice(`doctor:ownerless:${candidate.cause_key}`, 'ORG-SENSOR', `ownerless · ${candidate.stage} · ${candidate.cause_key}`);
+    const selected = candidate ?? draft;
+    const validDraft = draft?.action.trim() && draft.owner.trim() && draft.metric.trim()
+      && draft.verify.trim() && Number.isFinite(Date.parse(draft.due_at));
+    if (selected && !validDraft) {
+      ports.notice(`doctor:ownerless:${selected.cause_key}`, 'ORG-SENSOR', `ownerless · ${selected.stage} · ${selected.cause_key}`);
       outcome = 'ownerless';
     }
-    if (draft) {
+    if (draft && validDraft) {
       const existing = state.episodes.find(row => row.cause_key === draft.cause_key && row.state !== 'verified');
       if (existing) {
         if (existing.state === 'open') {
@@ -104,7 +109,10 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
       } else {
         const row: Episode = { ...draft, id: `${draft.cause_key}@${new Date(at).toISOString()}`, opened: at,
           failures: 0, checked: null, state: 'open', hosts: facts.overloadedHosts };
-        ports.prescribe(row);
+        const deliveredTo = ports.prescribe(row);
+        rx = { action: row.action, owner: row.owner, deadline_at: row.due_at, signal: row.metric,
+          ...(deliveredTo && deliveredTo !== row.owner ? { delivered_to: deliveredTo } : {}),
+          evidence: { reading: facts.metrics[row.metric] ?? null, bound: row.bound, reason: row.cause_reason, verify: row.verify } };
         state.episodes.push(row);
         latency = state.sample ? (at - state.sample.first) / MINUTE : 0;
         outcome = 'prescribed';
@@ -116,9 +124,27 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
     // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ①: no red is «clear» only when the required KPIs were read — a null lands/greens
     // (12-11 02:00~: throughput row stale 4 h) is «unmeasured» with the missing names, never «병목 없음»
     const missing = missingRequired(facts, policy);
+    // Keep the measured red visible until a later reading shows the queue drain.
+    const previous = state.nonBinding;
+    const retained = selected ? undefined : nonBinding ?? previous;
+    const reading = retained ? facts.metrics[retained.metric] : null;
+    const decreasing = retained?.metric === previous?.metric && previous !== undefined
+      && at > previous.at && at - previous.at <= policy.max_fact_age_min * MINUTE
+      && reading != null && reading < previous.reading;
+    const unresolved = retained && reading !== 0 && !decreasing ? retained : undefined;
+    if (!unresolved) delete state.nonBinding;
+    else {
+      if (reading != null && Number.isFinite(reading) && (!previous || at > previous.at)) {
+        state.nonBinding = { metric: unresolved.metric, cause: unresolved.cause, reason: unresolved.reason, at, reading };
+      }
+      if (outcome === 'clear') outcome = reading == null ? 'unmeasured' : 'non-binding';
+    }
     if (outcome === 'clear' && missing.length) outcome = 'unmeasured';
     const trouble = probeTrouble(facts, policy);
-    const report = { at: new Date(at).toISOString(), outcome, cause: candidate?.cause_key ?? null,
+    const causeReason = selected?.cause_reason ?? unresolved?.reason ?? testRunQueueReason(facts.metrics);
+    const report = { at: new Date(at).toISOString(), outcome, cause: selected?.cause_key ?? unresolved?.cause ?? null,
+      ...(rx ? { rx } : {}),
+      ...(causeReason ? { cause_reason: causeReason } : {}),
       ...(missing.length ? { missing } : {}), ...(trouble.failed.length || trouble.slow.length ? { probe_trouble: trouble } : {}),
       kpi: { bottleneck_detect_to_prescription_min: latency, missed_kpi_drops: state.missed } };
     write(home, 'state.json', state);

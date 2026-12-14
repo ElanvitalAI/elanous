@@ -3,11 +3,12 @@
  * E shape → F destination → G back-pressure. Pure decision ⊕ injected side effects (tests and the sim use the same code).
  * Policy tables: `post-discipline.ts` · side ledgers: `diverted-mail.ts`.
  */
+import { randomUUID } from 'node:crypto';
 import { debug } from '../debug/log.js';
 import { assessSeatSurge, SEAT_SURGE_WINDOW_MS, type SeatSurgeEvent } from './seat-surge-monitor.js';
 import type { MessageEnvelope } from './msg-store.js';
 import {
-  backpressureConfigFrom, backpressureVerdict, proxyLaneEligible, postKindlessWarning, BACKPRESSURE_DEFAULTS, foldedLine, isUrgentPost, isPulseBeat, postDestination, resolvePostShape,
+  backpressureConfigFrom, backpressureVerdict, proxyLaneEligible, postKindlessWarning, BACKPRESSURE_DEFAULTS, foldedLine, isUrgentPost, isPulseBeat, isSelfMail, isChildMail, postDestination, resolvePostShape,
   type BackpressureConfig, type MsgPostKind, type PostEntrance, type PostShapeRule,
 } from './post-discipline.js';
 import { appendDiverted, divertedRoot, divertedSendersSince, pendingDiverted, turnsLastHour, type DivertedEntry, type DivertedLedger } from './diverted-mail.js';
@@ -54,6 +55,7 @@ export interface PostGateInput {
   /** E — the sender's needsReply (CLI --needs-reply/--no-needs-reply · tool needsReply). */
   needsReply?: boolean | null;
   entrance: PostEntrance;
+  childRun?: boolean;
   senderAbove?: boolean;
   /** CLAUDE-OP-PROXY-LANE — the sender's proxy identity: true verified · false checked and not verified · undefined unchecked. */
   proxyVerified?: boolean;
@@ -68,7 +70,7 @@ export type PostGateOutcome =
       laneCancel?: () => void;
       /** CLAUDE-OP-PROXY-LANE — confirm the reserved slot once the row IS written (an uncommitted slot lapses in 30 s). */
       laneCommit?: () => void }
-  | { action: 'divert'; ledger: DivertedLedger; line: string; shape: GateShape; urgent: boolean };
+  | { action: 'divert'; ledger: DivertedLedger; wakeId?: string; line: string; shape: GateShape; urgent: boolean };
 
 const isSeatAddress = (to: string): boolean => to !== 'ALL' && !to.startsWith('group:');
 
@@ -105,10 +107,12 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   const now = (deps.now ?? (() => new Date()))();
   const append = deps.append ?? ((ledger: DivertedLedger, entry: DivertedEntry) => appendDiverted(ledger, entry));
   const entry = (seat: string): DivertedEntry => ({ seat, from: env.from, kind: shape.kind, body: env.body, at: now.toISOString(), ...(env.refs?.length ? { refs: [...env.refs] } : {}) });
-  // F — self-mail / coach injection leave the mailbox (a failed append keeps it as mail: nothing is dropped).
+  // F — reminder self-mail / coach injection leave the mailbox (a failed append keeps it as mail: nothing is dropped).
   const pulseBeat = isPulseBeat({ from: env.from, to: env.to, kind: shape.kind, body: env.body });
   const selfPulseBeat = pulseBeat && env.to.toUpperCase() === 'OP';
-  let dest = selfPulseBeat ? 'mailbox' : postDestination({ ...shapeIn, cls: shape.cls, needsReply: shape.needsReply, ...(answersAsk ? { answersReceiverAsk: true } : {}) });
+  const destinationInput = { ...shapeIn, childRun: input.childRun };
+  const ownMailbox = isSelfMail(destinationInput) || isChildMail(destinationInput);
+  const dest = selfPulseBeat ? 'mailbox' : postDestination({ ...destinationInput, cls: shape.cls, needsReply: shape.needsReply, ...(answersAsk ? { answersReceiverAsk: true } : {}) });
   // CLAUDE-OP-PROXY-LANE ⊕ PROXY-LANE-P0-EXEMPT — a proxy post of a lane kind is never folded by a count: duplicate →
   // refused · info at normal priority → the receiver's next-turn digest (a mail row) · everything else → mail at once.
   let lane: { refs: string[]; line: string; cancel: () => void; commit: () => void } | null = null;
@@ -151,15 +155,16 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
   }
   if (dest !== 'mailbox') {
     try {
-      append(dest, entry(env.to));
-      log('msg.post.diverted', { from: env.from, to: env.to, ledger: dest });
-      return { action: 'divert', ledger: dest, shape, urgent,
+      const wakeRef = dest === 'self-wake' ? { wakeId: randomUUID() } : {};
+      append(dest, { ...entry(env.to), ...wakeRef });
+      log('msg.post.diverted', { from: env.from, to: env.to, ledger: dest, ...wakeRef });
+      return { action: 'divert', ledger: dest, shape, urgent, ...wakeRef,
         line: dest === 'self-wake' ? `self-mail → scheduled wake for ${env.to} (not a mailbox row)`
           : `coach injection → coach note for ${env.to} (coach-note 로 전달됨 · one line per 30 min in its next turn · not mail)` };
     } catch (error) { log('msg.post.divert-failed', { from: env.from, to: env.to, ledger: dest, error: String(error).slice(0, 160) }); }
   }
   // Preserve urgent and actionable messages; fold only passive chatter from a looping pair.
-  if (dest === 'mailbox' && lane === null && !urgent && !pulseBeat && isSeatAddress(env.to) && env.from !== env.to) {
+  if (dest === 'mailbox' && lane === null && !urgent && !pulseBeat && isSeatAddress(env.to) && !ownMailbox) {
     try {
       if (deps.pairLoop?.(env.from, env.to, now.getTime())) {
         append('folded', entry(env.to));
@@ -169,7 +174,7 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     } catch (error) { log('msg.pair-loop.failed', { error: String(error).slice(0, 160) }); }
   }
   // G — back-pressure on a saturated seat receiver (a proxy lane post has its own budget above).
-  if (isSeatAddress(env.to) && !urgent && lane === null && !pulseBeat) {
+  if (isSeatAddress(env.to) && !urgent && lane === null && !pulseBeat && !ownMailbox) {
     let correspondents: number | null = null;
     try { correspondents = deps.correspondentsLastHour ? deps.correspondentsLastHour(env.to) : null; } catch { correspondents = null; }
     const verdict = backpressureVerdict({ urgent, pendingPassive: deps.pendingPassive(env.to), turnsLastHour: deps.turnsLastHour(env.to), correspondentsLastHour: correspondents }, deps.config ?? BACKPRESSURE_DEFAULTS);

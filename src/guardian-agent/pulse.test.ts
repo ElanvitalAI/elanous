@@ -12,11 +12,14 @@ import type { HostProbe } from './hosts.js';
 import type { Proc } from './reaper.js';
 import { accountEntries, annotateRoutes, judgeFuel, type UsageSnapshot } from './fuel.js';
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
-import { openCase } from '../kit/case-ledger/index.js';
+import { openCase, readCases } from '../kit/case-ledger/index.js';
 import { readMemory, recallForSignature, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
 import { fileQueue, guardianPolicyDefaults, memoryQueue, resolveCapacityConflict, resolveGuardianPolicy } from '../kit/guardian-pulse/hardening.js';
 import type { SpawnLedger, SpawnLine } from './subagents.js';
 import { appendFileSync, writeFileSync } from 'node:fs';
+import { parseRemoteProbe, REMOTE_MIRROR_PROBE_PY } from '../kit/credential-keeper/remote-mirror.js';
+import { spawnSync } from 'node:child_process';
+import { gp } from './def.js';
 import { readVaccineEvents } from '../kit/immune/vaccine.js';
 
 const T0 = new Date('2026-11-27T10:00:00.000Z');
@@ -52,6 +55,50 @@ function harness(fuel: { snap?: UsageSnapshot | null; fresh?: UsageSnapshot | nu
   });
   return { root, memory, posts, routes, killed, deps, refreshed: () => refreshed, setProbes: (p: HostProbe[]) => { probes = p; } };
 }
+
+test.each([
+  ['missing account entry', '{"providers":{}}', '항목 없음'],
+  ['read failure', null, '읽기 실패'],
+] as const)('fresh CLI auth with consumer auth.json %s → judgeRemoteMirror requests one repush and opens one case', (_kind, aggregate, reason) => {
+  const account = 'acct-b';
+  const storeKey = `openai-codex:${account}`;
+  const host = 'host-b';
+  const expiry = T0.getTime() + (gp('remote_cred_min_left_h') + gp('key_refresh_before_h')) * H;
+  const h = harness({ creds: [{ provider: storeKey, connected: true, expiresAt: expiry, lastRefresh: T0.toISOString() }] });
+  try {
+    const mirror = join(h.root, '.elanous', 'remote-parent-credentials', 'cli-mirror');
+    const cli = join(mirror, 'codex-accounts', account);
+    mkdirSync(cli, { recursive: true });
+    const jwt = `e30.${Buffer.from(JSON.stringify({ exp: expiry / 1000 })).toString('base64url')}.sig`;
+    writeFileSync(join(cli, 'auth.json'), JSON.stringify({ tokens: { access_token: jwt }, last_refresh: T0.toISOString() }));
+    writeFileSync(join(cli, 'config.toml'), '');
+    const consumerAuth = join(mirror, 'auth.json');
+    if (aggregate === null) mkdirSync(consumerAuth);
+    else writeFileSync(consumerAuth, aggregate);
+    const result = spawnSync('python3', ['-'], {
+      input: REMOTE_MIRROR_PROBE_PY, encoding: 'utf8', env: { ...process.env, HOME: h.root },
+    });
+    expect(result.status).toBe(0);
+    const probe = parseRemoteProbe(result.stdout);
+    expect(probe?.accounts).toMatchObject([{ account, auth: true, config: true, expiresAt: expiry }]);
+    const requests: string[] = [];
+    const report = runResidentPulse({
+      ...h.deps(T0), onlySub: 'keys',
+      remoteHosts: () => [host],
+      remoteProbe: () => probe,
+      mirrorPush: target => { requests.push(target); return { ok: false, line: 'fixture leaves aggregate stale' }; },
+    });
+    expect(requests).toEqual(['host-b']);
+    expect(report.cases?.opened).toEqual(['remote-mirror-fresh:host-b']);
+    expect(readCases(h.root, 'guardian-keys')).toMatchObject([
+      { id: 'remote-mirror-fresh:host-b', history: expect.arrayContaining([
+        expect.objectContaining({ state: 'detected', why: expect.stringContaining(`소비자 미러 ${reason} acct-b`) }),
+      ]) },
+    ]);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
 
 test('live guardian treatment source converges queue cases and exposes graded recall', () => {
   const h = harness();

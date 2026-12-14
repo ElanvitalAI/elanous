@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-PAID-VM-ASK-REPEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "An active OP refusal queues one spot request and records a case without asking OP again."
+    },
+    "supervisors/GUARDIAN-PAID-VM-ASK-REPEAT-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Absent, expired and unreadable decisions retain the hourly request and never-auto. Read errors emit one case and a backdated record preserves the current refusal."
+    },
+    "supervisors/GUARDIAN-PAID-VM-ASK-REPEAT-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The synthetic pulse uses the policy-default validity window and queues one spot request."
+    }
+  }
+}

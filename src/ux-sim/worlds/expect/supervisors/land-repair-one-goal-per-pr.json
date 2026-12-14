@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-ONE-GOAL-PER-PR": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-OWNED-BY-IDLE-CELL",
+      "reason": "A claimed repair cell with recent progress remains the single owner."
+    }
+  }
+}

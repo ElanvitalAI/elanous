@@ -401,6 +401,25 @@ describe('launch memo by fire cause', () => {
     expect(result.rows[0]).toMatchObject({ cause: 'cron', status: 'memo-skipped' });
   });
 
+  for (const change of ['unchanged', 'revived', 'down-again', 'aged-out'] as const) test(`outer memo: ${change}`, async () => {
+    const outer = readTriggerDecl('graphs/triggers/homeostasis-outer-run-doctor.yaml', REPO);
+    const root = join(dir, change);
+    const result = await exerciseMemoFires(root, 'cron', 6, false, minute => {
+      const writeBeat = (path: string, at: string) => {
+        mkdirSync(join(path, '..'), { recursive: true });
+        writeFileSync(path, '{}');
+        utimesSync(path, new Date(at), new Date(at));
+      };
+      const path = join(root, 'state/loop-agents/run-doctor/last-tick.json');
+      if (minute === 0) writeBeat(path, change === 'aged-out' ? '2026-12-06T23:50:30Z' : '2026-12-06T23:00:00Z');
+      if (minute === 5 && (change === 'revived' || change === 'down-again')) {
+        writeBeat(path, change === 'revived' ? '2026-12-07T00:05:00Z' : '2026-12-06T23:50:30Z');
+      }
+    }, outer);
+    expect(result.rows.find(row => row.window === '2026-12-07T00:06:00.000Z')?.status)
+      .toBe(change === 'unchanged' ? 'memo-skipped' : 'dispatched');
+  });
+
   // Review #43832: a graph change breaks the memo when the digest OR the mtime differs (any direction); legacy rows run once.
   // Windows 0/2/4 fire with the same result; window 6 is the first memo-eligible one. Each case edits the world at minute 5.
   const graphChange = (edit: (world: Parameters<MemoBeforeTick>[1]) => void): MemoBeforeTick => (minute, world) => { if (minute === 5) edit(world); };

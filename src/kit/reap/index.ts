@@ -6,10 +6,14 @@
 //   관측 = `planReap` over `ps` snapshot + reaper registry (registered groups past TTL · unregistered test-universe orphans > 2h)
 //   판단 근거 = exact PID + command re-verification (never kills PID-reused process, self/ancestors, or production root)
 //   수복과 인계 = `killExact` + `reapWithReceipt` under shared `withReapLock` + append-only `auditReap` JSONL receipt
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import {
+  appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync,
+  mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { hostname, userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { homedir, hostname, userInfo } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import type { GitHygienePolicy } from '../git-ref-hygiene/host.js';
 
 export const reapTtlMs = 2 * 60 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME` (2h default test-universe TTL)
 export const orphanMinAgeMs = 2 * 60 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME` (2h unregistered orphan threshold)
@@ -278,4 +282,240 @@ export function reapWithReceipt(
       alreadyReaped,
     };
   });
+}
+
+export interface GitLockPolicy {
+  readonly roots: readonly string[];
+  readonly names: readonly string[];
+  readonly worktreeNames: readonly string[];
+  readonly staleMin: number;
+}
+
+interface GitLockInput {
+  readonly stateRoot: string;
+  readonly host: string;
+  readonly by: string;
+  readonly home: string;
+  readonly apply: boolean;
+  readonly nowMs: number;
+  readonly policy: GitLockPolicy;
+}
+
+interface GitLockCandidate {
+  readonly kind: 'git-stale-lock';
+  readonly repo: string;
+  readonly file: string;
+  readonly ageMs: number;
+}
+
+interface GitLockResult {
+  readonly candidates: GitLockCandidate[];
+  readonly removed: (GitLockCandidate & { backupPath: string })[];
+  readonly errors: { file?: string; backupPath?: string; reason: string }[];
+}
+
+/** Reuse the gate mirror and fleet repository inventory from Git hygiene. */
+export function loadGitLockPolicy(): (GitLockPolicy & { transport: GitHygienePolicy['transport'] }) | null {
+  const { parse } = require('yaml') as typeof import('yaml');
+  const doc = parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/git-hygiene.yaml'), 'utf8')) as GitHygienePolicy & {
+    git_lock_stale_min?: number;
+    git_lock_names?: string[];
+    git_lock_worktree_names?: string[];
+  };
+  if (doc.git_lock_stale_min === undefined) return null;
+  const { loadRemoteUniversePolicy } = require('../../worker/remote-universe.js') as typeof import('../../worker/remote-universe.js');
+  return {
+    roots: [...Object.values(doc.repos).flatMap(repo => repo.paths), loadRemoteUniversePolicy().repoDir.replace(/^~\//u, '')],
+    staleMin: doc.git_lock_stale_min,
+    transport: doc.transport,
+    names: doc.git_lock_names ?? [],
+    worktreeNames: doc.git_lock_worktree_names ?? [],
+  };
+}
+
+const gitCommand = (command: string): boolean =>
+  /^(?:[^\s]*\/)?git(?:-[\w-]+)?(?:\s|$)/u.test(command);
+
+interface GitProcess {
+  readonly command: string;
+  readonly cwd?: string;
+}
+
+function listGitProcesses(): GitProcess[] | null {
+  const ps = spawnSync('ps', ['-axww', '-o', 'pid=,ppid=,pgid=,etime=,pcpu=,command='], {
+    encoding: 'utf8', timeout: defaultRunTimeoutMs, maxBuffer: maxPsBufferBytes,
+  });
+  if (ps.status !== 0 || !ps.stdout.trim()) return null;
+  const procs = parsePs(ps.stdout);
+  if (procs.length !== ps.stdout.trim().split('\n').length) return null;
+  const git = procs.filter(p => gitCommand(p.command));
+  if (!git.length) return [];
+  // Git may only identify the repository through its working directory.
+  const cwd = spawnSync('lsof', ['-a', '-p', git.map(p => p.pid).join(','), '-d', 'cwd', '-Fpn'], {
+    encoding: 'utf8', timeout: defaultRunTimeoutMs, maxBuffer: maxPsBufferBytes,
+  });
+  if (cwd.status !== 0) return null;
+  const dirs = new Map<string, string>();
+  let pid = '';
+  for (const line of cwd.stdout.split('\n')) {
+    if (line.startsWith('p')) pid = line.slice(1);
+    if (line.startsWith('n')) dirs.set(pid, line.slice(1));
+  }
+  return git.map(p => ({ command: p.command, cwd: dirs.get(String(p.pid)) }));
+}
+
+const canonicalPath = (path: string): string => {
+  try { return realpathSync(path); } catch { return resolve(path); }
+};
+
+const inside = (root: string, path: string): boolean => {
+  const rel = relative(root, path);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('../'));
+};
+
+function usesRepo(procs: readonly GitProcess[], paths: readonly string[]): boolean {
+  return procs.filter(p => gitCommand(p.command)).some(p => {
+    if ('cwd' in p && (!p.cwd || !isAbsolute(p.cwd))) return true;
+    const args = p.command.match(/"[^"]*"|'[^']*'|[^\s"']+/gu) ?? [];
+    const locations = [p.cwd, ...args.flatMap(arg => {
+      const value = arg.replace(/^(?:--[\w-]+|GIT_[A-Z_]+)=/u, '').replace(/^['"]|['"]$/gu, '');
+      if (isAbsolute(value)) return [value];
+      return p.cwd && (!value.startsWith('-')) ? [resolve(p.cwd, value)] : [];
+    })].filter((path): path is string => Boolean(path));
+    return paths.some(root => locations.some(path => inside(root, canonicalPath(path)))
+      // ps flattens argv, so a path containing whitespace can lose its quoting.
+      || (/\s/u.test(root) && new RegExp(`(?:^|[\\s='"])${root.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?:[\\s/'"]|$)`, 'u').test(p.command)));
+  });
+}
+
+/** Host-local entry point. A fresh process snapshot and unchanged lock are required before unlink. */
+export function reapGitLocks(
+  input: GitLockInput,
+  processes: () => readonly GitProcess[] | null = listGitProcesses,
+  lock = withReapLock,
+): GitLockResult {
+  const run = () => reapGitLocksOnHost(input, processes);
+  return input.apply ? lock(input.stateRoot, run) : run();
+}
+
+function reapGitLocksOnHost(input: GitLockInput, processes: () => readonly GitProcess[] | null): GitLockResult {
+  const { policy, stateRoot, nowMs, host, by, apply, home } = input;
+  const result: GitLockResult = { candidates: [], removed: [], errors: [] };
+  if (!Number.isSafeInteger(policy.staleMin) || policy.staleMin <= 0 ||
+    [...policy.names, ...policy.worktreeNames].some(name => !/^[\w.-]+\.lock$/u.test(name))) {
+    result.errors.push({ reason: 'invalid Git lock policy' });
+    return result;
+  }
+  let snapshot: readonly GitProcess[] | null | undefined;
+  const seen = new Set<string>();
+  for (const configured of policy.roots) {
+    const root = resolve(home, configured);
+    if (!existsSync(root)) continue;
+    const checkout = realpathSync(root);
+    const dotGit = join(checkout, '.git');
+    const repo = existsSync(dotGit) ? dotGit : checkout;
+    if (seen.has(repo) || !lstatSync(repo).isDirectory() ||
+      !['HEAD', 'objects', 'refs'].every(name => existsSync(join(repo, name)))) continue;
+    seen.add(repo);
+    const paths = [checkout, repo];
+    const files = policy.names.map(name => join(repo, name));
+    const worktrees = join(repo, 'worktrees');
+    if (existsSync(worktrees) && lstatSync(worktrees).isDirectory()) {
+      for (const entry of readdirSync(worktrees, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const admin = join(worktrees, entry.name);
+        const gitdir = join(admin, 'gitdir');
+        if (existsSync(gitdir)) paths.push(canonicalPath(dirname(resolve(admin, readFileSync(gitdir, 'utf8').trim()))));
+        files.push(...policy.worktreeNames.map(name => join(admin, name)));
+      }
+    }
+    for (const file of files) {
+      let backupPath: string | undefined;
+      try {
+        const original = lstatSync(file, { throwIfNoEntry: false });
+        if (!original?.isFile() || realpathSync(file) !== file) continue;
+        const ageMs = nowMs - original.mtimeMs;
+        if (ageMs < policy.staleMin * 60_000) continue;
+        if (snapshot === undefined) snapshot = processes();
+        if (!snapshot) {
+          result.errors.push({ reason: 'Git process snapshot unavailable' });
+          return result;
+        }
+        if (usesRepo(snapshot, paths)) break;
+        const candidate: GitLockCandidate = { kind: 'git-stale-lock', repo, file, ageMs };
+        result.candidates.push(candidate);
+        if (!apply) continue;
+        const unchanged = () => {
+          const current = lstatSync(file, { throwIfNoEntry: false });
+          return current?.isFile() && current.dev === original.dev && current.ino === original.ino &&
+            current.ctimeMs === original.ctimeMs && current.mtimeMs === original.mtimeMs && realpathSync(file) === file;
+        };
+        const evidence = join(dirname(reaperAuditPath(stateRoot)), 'git-lock-backups');
+        mkdirSync(evidence, { recursive: true, mode: 0o700 });
+        backupPath = join(mkdtempSync(join(evidence, 'lock-')), basename(file));
+        const source = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const opened = fstatSync(source);
+          if (!opened.isFile() || opened.dev !== original.dev || opened.ino !== original.ino || !unchanged()) {
+            result.errors.push({ file, reason: 'lock changed before backup' });
+            continue;
+          }
+          const backup = openSync(backupPath, 'wx', 0o600);
+          try {
+            writeFileSync(backup, readFileSync(source));
+            fsyncSync(backup);
+          } finally { closeSync(backup); }
+        } finally { closeSync(source); }
+        const audit = openSync(reaperAuditPath(stateRoot), 'a', 0o600);
+        try {
+          const fresh = processes();
+          if (!fresh || usesRepo(fresh, paths) || !unchanged()) {
+            result.errors.push({ file, backupPath, reason: 'lock or process snapshot changed before removal' });
+            continue;
+          }
+          unlinkSync(file);
+          const removed = { ...candidate, backupPath };
+          result.removed.push(removed);
+          appendFileSync(audit, `${JSON.stringify({ ...removed, at: new Date(nowMs).toISOString(), host, by })}\n`);
+          fsyncSync(audit);
+        } finally { closeSync(audit); }
+      } catch (error) {
+        result.errors.push({ file, ...(backupPath ? { backupPath } : {}), reason: (error as NodeJS.ErrnoException).code ?? 'Git lock reap failed' });
+      }
+    }
+  }
+  return result;
+}
+
+/** Run the same filesystem and process checks on the host that owns the repository. */
+export function reapHostGitLocks(host: string, stateRoot: string, by: string, apply: boolean): GitLockResult {
+  const failed = (reason: string): GitLockResult => ({ candidates: [], removed: [], errors: [{ reason }] });
+  try {
+    const { prodInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+    if (stateRoot !== prodInstanceRoot()) return { candidates: [], removed: [], errors: [] };
+    const policy = loadGitLockPolicy();
+    if (!policy) return { candidates: [], removed: [], errors: [] };
+    const input = { host, by, apply, policy };
+    if (host === shortHost()) return reapGitLocks({ ...input, stateRoot, home: homedir(), nowMs: Date.now() });
+    if (!/^[a-z0-9][a-z0-9._-]*$/iu.test(host)) return failed('invalid host alias');
+    const stateDir = relative(homedir(), stateRoot);
+    const lockSource = new Bun.Transpiler({ loader: 'ts' }).transformSync(
+      readFileSync(join(import.meta.dir, '../../storage/file-lock.ts'), 'utf8'),
+    );
+    const lockUrl = 'data:text/javascript;base64,' + Buffer.from(lockSource).toString('base64');
+    const source = `import { withFileLockSync as hostLock } from ${JSON.stringify(lockUrl)};\n`
+      + readFileSync(import.meta.path, 'utf8')
+      + `\nconsole.log(JSON.stringify(reapGitLocks({ ...${JSON.stringify(input)}, stateRoot: join(homedir(), ${JSON.stringify(stateDir)}), home: homedir(), nowMs: Date.now() },
+        listGitProcesses, (root, fn) => {
+          mkdirSync(dirname(reaperLockPath(root)), { recursive: true });
+          return hostLock(reaperLockPath(root), fn, { breakDeadHolder: true, staleMs: lockStaleMs });
+        })));\n`;
+    const transport = policy.transport;
+    const response = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${transport.connect_timeout_sec}`, '--', host, 'bun run -'], {
+      input: source, encoding: 'utf8', timeout: transport.host_timeout_ms, maxBuffer: transport.max_output_bytes,
+    });
+    return response.status === 0 ? JSON.parse(response.stdout) as GitLockResult : failed('remote Git lock reap unavailable');
+  } catch (error) {
+    return failed((error as NodeJS.ErrnoException).code ?? 'Git lock reap unavailable');
+  }
 }

@@ -17,7 +17,19 @@ export const stageKnob = (stage: Stage): string => `stage-slots.${stage}.cap`;
 const queueKpi = (stage: Stage): string => `${stage}.queue`;
 const doneKpi = (stage: Stage): string => `${stage}.done`;
 
-type Row = { cap?: number; prev?: number; delta?: number; why?: string; queueDepth?: number; doneInWindow?: number; wired?: boolean; lastGoodCap?: number | null };
+type LaneRow = { open?: ReadonlyArray<{ host: string }>; closed?: ReadonlyArray<{ host: string; why: string }> };
+type Row = { cap?: number; prev?: number; delta?: number; why?: string; queueDepth?: number; doneInWindow?: number; wired?: boolean; lastGoodCap?: number | null; lane?: LaneRow };
+
+// KNOB-FREEZE-HOST-LOSS: a lane host closed only because the slot count does not need it, or because its room is used up (leases ·
+// load) is still in the lane — not lost. Anything else (not routable: down · unhealthy · reserved · unanswered) or gone = lost.
+const STILL_THERE = /^(?:not needed for the slot count|host-slot leases full|host load )/u;
+/** Pure: the hosts a freeze was measured on that have left the stage's lane since (absent · closed as not routable). */
+export function lostLaneHosts(freeze: Pick<KnobRow, 'hosts'>, lane: LaneRow | undefined): string[] {
+  if (!freeze.hosts?.length || !lane) return [];
+  const open = new Set((lane.open ?? []).map(o => o.host));
+  const closed = new Map((lane.closed ?? []).map(c => [c.host, c.why] as const));
+  return freeze.hosts.filter(h => !open.has(h) && (!closed.has(h) || !STILL_THERE.test(closed.get(h)!)));
+}
 
 export interface StageKnobGate { readonly snapshot: StageSlotsSnapshot; readonly rows: KnobRow[]; readonly escalations: RxRow[]; readonly held: Stage[] }
 
@@ -35,9 +47,21 @@ export function gateStageSlots(o: { snapshot: StageSlotsSnapshot; policy: StageS
     const st = rowOf(s); const p = o.policy.stages[s];
     if (!st || st.wired === false || !p || typeof st.cap !== 'number' || typeof st.prev !== 'number' || st.cap <= st.prev) continue;
     const last = activeFreeze([...o.ledger, ...rows], o.elan, stageKnob(s), o.now, o.elanPolicy.knob.freezeTtlMin);
-    if (last) {
+    // KNOB-FREEZE-HOST-LOSS (12-14 land: 10→29 measured on minim5 ⊕ msb1 · msb1 went dark 04:31Z → «no effect ×2» froze the stage, a
+    // transient room 0 took the cap 10 → 0 and the freeze then held 0 for two hours with 74 slots of lane room): a freeze whose own
+    // hosts left the lane is host loss, not a structure fault — one `kept` row lifts it (the lost hosts named) and this tick's
+    // up-step is recalculated on the lane without them (the normal knob row below).
+    const lost = last ? lostLaneHosts(last, st.lane) : [];
+    if (last && lost.length) {
+      rows.push({ ...last, id: `${o.elan}:${stageKnob(s)}:host-loss:${o.now.toISOString()}`, from: st.prev, to: st.prev, status: 'kept', at: o.now.toISOString(),
+        why: `host loss: ${lost.join(',')} left the lane after the ${last.at} freeze — recalculated without them (not a structure fault)` });
+    } else if (last) {
+      // A freeze is a ceiling at the last value that worked (frozen.from), not a pin: a cap that fell below it (lane room 0 for a tick)
+      // climbs back to it as room returns · above it the up-step stays cancelled.
+      const ceiling = Math.max(st.prev, Math.min(st.cap, last.from));
       held.push(s);
-      stages[s] = { ...st, cap: st.prev, delta: 0, ...(typeof st.lastGoodCap === 'number' ? { lastGoodCap: st.prev } : {}), why: `${st.why ?? ''} · 손잡이 동결(효과 없는 증설 ${o.elanPolicy.knob.freezeAfterNoEffect}회 · ${last.at}) — 그대로 · 구조 처방 대기`.trim() };
+      stages[s] = { ...st, cap: ceiling, delta: ceiling - st.prev, ...(typeof st.lastGoodCap === 'number' ? { lastGoodCap: ceiling } : {}),
+        why: `${st.why ?? ''} · 손잡이 동결(효과 없는 증설 ${o.elanPolicy.knob.freezeAfterNoEffect}회 · ${last.at}) — ${ceiling > st.prev ? `마지막 효과 값 ${last.from} 까지 ${st.prev}→${ceiling}` : '그대로'} · 구조 처방 대기`.trim() };
       continue;
     }
     const q = typeof st.queueDepth === 'number' ? st.queueDepth : null;
@@ -49,7 +73,8 @@ export function gateStageSlots(o: { snapshot: StageSlotsSnapshot; policy: StageS
     const revertIf = d !== null ? `${doneKpi(s)} <= ${d}` : `${queueKpi(s)} >= ${q}`;
     const row = knobChange({ elan: o.elan, knob: stageKnob(s), from: st.prev, to: st.cap, clamp: [p.floor, Number.isFinite(p.ceiling) ? Math.max(p.ceiling, st.cap) : st.cap]   /* land: no ceiling (measured room) → the step itself */, reason: st.why ?? 'stage-slots up-step',
       verify_at: new Date(o.now.getTime() + p.cooldownMin * MIN_MS).toISOString(), revert_if: revertIf }, [...o.ledger, ...rows], o.now, o.elanPolicy.knob.freezeTtlMin);
-    rows.push(row);
+    const hosts = (st.lane?.open ?? []).map(h => h.host);
+    rows.push(hosts.length ? { ...row, hosts } : row);
   }
   const line = held.length ? `${o.snapshot.line} · 동결 ${held.join(',')}` : o.snapshot.line;
   return { snapshot: { ...o.snapshot, stages: stages as StageSlotsSnapshot['stages'], line }, rows, escalations: swept.escalations, held };

@@ -21,12 +21,12 @@ export function extractLlmModeFlag(argv: readonly string[]): LlmModeFlagResult {
   return { mode, argv: remaining };
 }
 
-/** Consume the global flag before Commander parses argv. Isolation pins fake
- *  before dispatch so a session provider or an explicit real flag cannot bypass it. */
-export function applyLlmModeFlagFromArgv(testUniverse = false): LlmModeOverride | undefined {
+/** Consume the global flag before Commander parses argv. When boot requires
+ *  fake, neither a session provider nor an explicit real flag can bypass it. */
+export function applyLlmModeFlagFromArgv(forceFake = false): LlmModeOverride | undefined {
   const result = extractLlmModeFlag(process.argv);
   if (result.mode !== undefined) process.argv = result.argv;
-  const mode = testUniverse || process.env.ELANOUS_TEST_FAKE_LLM === '1' ? 'fake' : result.mode;
+  const mode = forceFake || process.env.ELANOUS_TEST_FAKE_LLM === '1' ? 'fake' : result.mode;
   if (mode !== undefined) process.env.ELANOUS_LLM_MODE = mode;
   return mode;
 }

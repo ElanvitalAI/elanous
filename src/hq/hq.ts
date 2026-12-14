@@ -394,6 +394,20 @@ export function readHqLease(deps: HqDeps = {}) {
   return { record, ageSeconds: record ? now - record.renewedAt : null, expired: record ? leaseExpired(record, now) : null };
 }
 
+/** Read the lease and an optional home-relative file in one authoritative arbiter request. */
+export function readHqLeaseWithFile(path: string, deps: HqDeps = {}) {
+  const { arbiter, ssh } = resolve(deps);
+  const { now, raw, text } = sshLeaseStore(arbiter, arbiter === 'local' ? localShellRunner : ssh).readWithFile(path);
+  const record = parseLease(raw);
+  return {
+    record,
+    ageSeconds: record ? now - record.renewedAt : null,
+    expired: record ? leaseExpired(record, now) : null,
+    text,
+    checkedAt: now * 1000,
+  };
+}
+
 export type LeaseAction = 'acquire' | 'renew' | 'status' | 'release';
 export function hqLease(action: LeaseAction, deps: HqDeps = {}, opts: { host?: string; expectedHolder?: string; expectedGeneration?: number } = {}) {
   const r0 = resolve(deps);

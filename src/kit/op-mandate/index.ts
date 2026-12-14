@@ -16,6 +16,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
+import { loadLiaisonMap } from '../liaison/index.js';
+
 export const MANDATE_PATH = join(import.meta.dir, '../../../graphs/policies/op-mandate.yaml');
 
 export interface Symptom {
@@ -24,11 +26,12 @@ export interface Symptom {
 }
 export interface Mandate {
   readonly accountable: string; readonly from: string; readonly order_due_min: number;
-  readonly inputs: Readonly<Record<string, { readonly fresh_min: number; readonly rank: number; readonly files?: readonly string[]; readonly elans?: Readonly<Record<string, string>> }>>;
+  readonly inputs: Readonly<Record<string, { readonly fresh_min: number; readonly rank: number; readonly files?: readonly string[]; readonly fresh_min_by_elan?: Readonly<Record<string, number>>; readonly elans?: Readonly<Record<string, string>> }>>;
   readonly op_think?: string;
   readonly powers: Readonly<Record<string, { readonly what: string; readonly doors: readonly { readonly id: string; readonly status: 'exists' | 'missing' }[] }>>;
   readonly doors: Readonly<Record<string, readonly string[]>>;
   readonly symptoms: Readonly<Record<string, Symptom>>;
+  readonly rnr_down?: { readonly severity_min: number; readonly owner: string; readonly flap_window_min?: number };
   readonly no_acts: { readonly turns: number; readonly acts_max: number };
   readonly hq_overload: HqOverloadPolicy;
   readonly stage_owners: Readonly<Record<string, string>>;
@@ -152,7 +155,7 @@ export interface CeoFacts {
     /** threaded replies to earlier orders that declined with a reason (decline_match) — the cause is held for decline_hold_min */
     readonly declines?: readonly { readonly cause: string; readonly atMs: number }[];
   };
-  readonly elans: readonly { readonly address: string; readonly tickAgeMin: number | null; readonly freshMin: number }[];
+  readonly elans: readonly { readonly address: string; readonly tickAgeMin: number | null; readonly freshMin: number; readonly failure?: { readonly error: string; readonly at: string } }[];
   readonly kpis: readonly { readonly name: string; readonly stage: string; readonly value: number | null; readonly target: number }[];
   /** org sensor candidates (op.pattern rows) */
   readonly patterns: readonly { readonly kind: 'target-copy-drift' | 'ownerless-signal' | 'elan-zombie'; readonly key: string }[];
@@ -161,9 +164,12 @@ export interface CeoFacts {
   readonly topGoals?: string;
 }
 
-export interface Deviation { readonly symptom: string; readonly key: string; readonly severity: number; readonly detail: string; readonly owner?: string }
+interface Flap { readonly flap: true; readonly revived_at: string; readonly down_again_at: string; readonly cause: string | null }
+export interface Deviation extends Partial<Flap> { readonly symptom: string; readonly key: string; readonly severity: number; readonly detail: string; readonly owner?: string }
 export interface CeoTickRow {
   readonly at: string; readonly accountable: string;
+  readonly organRevivals?: Readonly<Record<string, string>>;
+  readonly flapCards?: readonly { readonly key: string; readonly revived_at: string; readonly argv: readonly string[]; sent?: boolean }[];
   readonly observe: { readonly complete: boolean; readonly missing: readonly string[] };
   readonly deviations: readonly Deviation[];
   readonly cognize: { readonly l4: { readonly symptom: string; readonly repeats: number } | null; readonly l5: string | null; readonly l6: string | null };
@@ -181,8 +187,10 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   const sym = (id: string): Symptom => { const s = m.symptoms[id]; if (!s) throw new Error(`op-mandate: symptom ${id} missing`); return s; };
   const dev: Deviation[] = [];
   /** key = the symptom ⊕ its subject (a KPI · an Elan · a pattern) — a repeat is the same key, not the same symptom */
-  const add = (id: string, detail: string, owner?: string, subject?: string) =>
-    dev.push({ symptom: id, key: subject ? `${id}:${subject}` : id, severity: sym(id).severity, detail, ...(owner ? { owner } : {}) });
+  const organRevivals: Record<string, string> = {};
+  const flapCards: NonNullable<CeoTickRow['flapCards']>[number][] = [];
+  const add = (id: string, detail: string, owner?: string, subject?: string, severity = sym(id).severity, flap?: Flap) =>
+    dev.push({ symptom: id, key: subject ? `${id}:${subject}` : id, severity, detail, ...(owner ? { owner } : {}), ...flap });
 
   // ── observe ──
   const missing: string[] = [];
@@ -197,7 +205,48 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   // ── R2 roll call: any roll-call Elan whose tick is stale is down (the guardian included) ──
   const rollDown = m.revival.roll_call.filter(a => { const e = f.elans.find(x => x.address === a); return !!e && (e.tickAgeMin === null || e.tickAgeMin > e.freshMin); });
   // ── deviations ──
-  if (rollDown.length) add('elans-down', `down: ${rollDown.join(' · ')}`, undefined, rollDown.join(','));
+  const policy = m.rnr_down;
+  const lastRow = i.prev.at(-1);
+  const at = new Date(i.nowMs).toISOString();
+  const watchFlaps = policy?.flap_window_min !== undefined;
+  const liaison = policy && rollDown.length ? loadLiaisonMap(undefined, i.nowMs) : null;
+  const domains = [...(liaison?.rnr.domains.values() ?? [])];
+  const ordinary: string[] = [];
+  for (const address of m.revival.roll_call) {
+    const e = f.elans.find(organ => organ.address === address);
+    if (!e) continue;
+    const key = `elans-down:${address}`;
+    const priorDown = lastRow?.deviations.find(d => d.key === key);
+    const beatMs = e.tickAgeMin === null ? null : i.nowMs - e.tickAgeMin * 60_000; // not-policy: unit conversion
+    const newBeat = priorDown && beatMs !== null && beatMs > Date.parse(lastRow!.at);
+    const revived = watchFlaps
+      ? newBeat ? new Date(Math.round(beatMs)).toISOString() : lastRow?.organRevivals?.[address]
+      : undefined;
+    if (!rollDown.includes(address)) {
+      if (revived) organRevivals[address] = revived;
+      continue;
+    }
+    const accountable = domains.find(d => d.A.includes(address)) ?? domains.find(d => d.R.includes(address));
+    if (!policy || (!accountable && liaison)) {
+      ordinary.push(address);
+      continue;
+    }
+    const owner = accountable?.A.length === 1 ? accountable.A[0]! : policy.owner;
+    const flapWindowMs = (policy.flap_window_min ?? 0) * 60_000; // not-policy: unit conversion
+    const revivedAt = revived ?? priorDown?.revived_at;
+    const downAgainAt = newBeat ? at : priorDown?.down_again_at ?? at;
+    const failure = revivedAt && e.failure && Date.parse(e.failure.at) >= Date.parse(revivedAt) ? e.failure.error : null;
+    const flap: Flap | undefined = revivedAt && Date.parse(downAgainAt) - Date.parse(revivedAt) < flapWindowMs
+      ? { flap: true, revived_at: revivedAt, down_again_at: downAgainAt, cause: failure ?? (newBeat ? null : priorDown?.cause ?? null) }
+      : undefined;
+    add('elans-down', `down: ${address}`, owner, address, Math.max(sym('elans-down').severity, policy.severity_min), flap);
+    if (flap && m.doors['flap-card'] && i.nowMs - Date.parse(flap.revived_at) < flapWindowMs
+      && !i.prev.some(r => r.at >= flap.revived_at && r.flapCards?.some(c => c.key === key && c.revived_at === flap.revived_at && c.sent))) {
+      const body = `${address} · revived_at ${flap.revived_at} · down_again_at ${flap.down_again_at} · ${flap.cause ?? 'trigger error unavailable'}`;
+      flapCards.push({ key, revived_at: flap.revived_at, argv: fill(m.doors['flap-card'], { from: m.from, to: owner, body }) });
+    }
+  }
+  if (ordinary.length) add('elans-down', `down: ${ordinary.join(' · ')}`, undefined, ordinary.join(','));
   if (guardianDown && opDown) add('op-and-guardian-down', `guardian diagnosis ${f.guardianDiagnosisAgeMin ?? '∅'}m · OP think ${f.opThinkAgeMin ?? '∅'}m`);
   else if (guardianDown) add('guardian-diagnosis-missing', `guardian diagnosis ${f.guardianDiagnosisAgeMin ?? 'never'}${f.guardianDiagnosisAgeMin === null ? '' : 'm old'} > ${gFresh}m`);
   if (f.budgetOverrun) add('budget-overrun', f.budgetOverrun);
@@ -285,7 +334,9 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
       standIn: guardianDown ? [...(s.stand_in ?? [])] : [], ...(revive ? { revive } : {}), ...(orders ? { orders } : {}) };
   }
   return {
-    at: new Date(i.nowMs).toISOString(), accountable: m.accountable,
+    at, accountable: m.accountable,
+    ...(Object.keys(organRevivals).length ? { organRevivals } : {}),
+    ...(flapCards.length ? { flapCards } : {}),
     observe: { complete: missing.length === 0, missing }, deviations: dev,
     cognize: { l4, l5: top?.symptom ?? null, l6 }, heal, missingOrgans, verify,
     ...(f.topGoals !== undefined ? { topGoals: f.topGoals } : {}),

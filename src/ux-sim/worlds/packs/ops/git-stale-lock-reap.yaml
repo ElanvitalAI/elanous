@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GIT-STALE-LOCK-REAP
+    module: src/ux-sim/sim-world/ops/git-stale-lock-reap.ts
+  - id: GIT-STALE-LOCK-REAP-EDGES
+    module: src/ux-sim/sim-world/ops/git-stale-lock-reap.ts
+  - id: GIT-STALE-LOCK-REAP-EVENT
+    module: src/ux-sim/sim-world/ops/git-stale-lock-reap.ts

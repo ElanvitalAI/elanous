@@ -303,6 +303,8 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'memory', 'rights', 'absorbs', 'canary', 'doors', 'mail_queue', 'memory_steward', 'obligations', 'phase', 'rights_turn', 'threads',
   // read outside this linter: `contract` (eln federation lint · src/kit/pipeline · #42063) · `receptors` (world guide via nexus · #42092)
   'contract', 'receptors',
+  // Review tick bounds are read by review-loop-kind, outside the fallback card and its phase policies.
+  'review_tick_actions',
   // DSP-TO-ELAN: `elan` (resident Elan organs · src/kit/elan-resident — parsed below)
   'elan', 'workers',
   // CORE-ELAN-DUTY-SLA-RECOVERY: `homeostasis` (duties ⊕ SLA ⊕ self-heal ⊕ deputy · read by src/kit/homeostasis — its own gate

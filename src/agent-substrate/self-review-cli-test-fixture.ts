@@ -2,6 +2,7 @@ import { afterEach, beforeEach } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isInsideOpsRoot } from '../instance/test-write-guard.js';
 import { tierModel } from '../llm/model-defaults.js';
 import type { ReviewResult } from './pr-reviewer.js';
 import type { SelfReviewCliDeps, SelfReviewCliOpts } from './self-review-cli.js';
@@ -11,7 +12,9 @@ export function isolateReviewState(): { root: string } {
   let previousStateRoot: string | undefined;
   beforeEach(() => {
     previousStateRoot = process.env.ELANOUS_STATE_DIR;
-    state.root = mkdtempSync(join(tmpdir(), 'elanous-self-review-test-state-'));
+    const tempRoot = tmpdir();
+    // Mission capsules can set TMPDIR under the operational instance, where ledger writes are refused.
+    state.root = mkdtempSync(join(isInsideOpsRoot(tempRoot) ? '/tmp' : tempRoot, 'elanous-self-review-test-state-'));
     process.env.ELANOUS_STATE_DIR = state.root;
   });
   afterEach(() => {

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-comm/SUBAGENT-MAIL-TO-OP-BECOMES-WAKE": {
+      "expect": "green",
+      "greenSince": "SUBAGENT-MAIL-TO-OP-BECOMES-WAKE",
+      "reason": "All protected self-mail kinds and reply requests remain visible in the CLI list."
+    },
+    "elan-comm/SUBAGENT-MAIL-TO-OP-BECOMES-WAKE-EDGES": {
+      "expect": "green",
+      "greenSince": "SUBAGENT-MAIL-TO-OP-BECOMES-WAKE",
+      "reason": "Reminder wake IDs reconcile with the wake ledger and coach, proxy and crown routes are preserved."
+    },
+    "elan-comm/SUBAGENT-MAIL-TO-OP-BECOMES-WAKE-EVENT": {
+      "expect": "green",
+      "greenSince": "SUBAGENT-MAIL-TO-OP-BECOMES-WAKE",
+      "reason": "The real post and list commands retain a child report and recognize the parent-run environment."
+    }
+  }
+}

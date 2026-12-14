@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
 import { sanitizeSourceTree, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
 import { writeHost } from '../resource-ledger/host-registry.js';
+import { STEP_TIMEOUT_MS } from './res-nodes.js';
 
 export type OnboardStep = 'detect' | 'sanitize' | 'catchup' | 'auth' | 'smoke' | 'register';
 
@@ -114,7 +115,11 @@ export function discoveredCatalogRow(host: string, detection: Detection, at: str
 export function onboardHost(root: string, host: string, input: { requester: string; reason: string }, deps: OnboardDeps = {}): OnboardOutcome {
   const act = deps.actuate ?? ((step, hst, lease) => {
     const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
-    const r = spawnSync(readActuatorPath(), [step, hst, lease], { encoding: 'utf8', timeout: 600_000 });
+    const timeout = step === 'catchup' ? STEP_TIMEOUT_MS.catchup : 600_000;
+    const r = spawnSync(readActuatorPath(), [step, hst, lease], { encoding: 'utf8', timeout });
+    if (step === 'catchup' && r.error && 'code' in r.error && r.error.code === 'ETIMEDOUT') {
+      return { status: null, stdout: r.stdout ?? '', stderr: `budget-kill: catch-up exceeded ${timeout} ms` };
+    }
     return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? (r.error ? String(r.error) : '')) };
   });
   const steps = onboardSteps(root, host, input, deps.now?.() ?? new Date(), process.env.ELANOUS_RES_SMOKE_PR, deps);

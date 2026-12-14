@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625, module: src/ux-sim/sim-world/supervisors/hot-split-sim-world-supervisors.ts }
+# The supervisors world monolith is split into responsibility shards under packs/supervisors/ (prefix below). The scene proves
+# the split is behaviour-preserving: the one-file layout rebuilt from monolith ⊕ split shards loads to the same id → module map.
+fixtures:
+  world: supervisors
+  monolith: sim-world-supervisors.yaml
+  split_prefix: sim-world-supervisors-
+  min_split_modules: 2

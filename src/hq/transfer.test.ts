@@ -8,6 +8,22 @@ import { decideAcquire, fileLeaseStore, parseLease, serializeLease, sshLeaseStor
 import { hqLease } from './hq.js';
 import { returnInstallScript, returnSnapshotScript, sshServiceController, TIER1_PATHS, transferHq, transferHostRunner, type TransferDeps } from './transfer.js';
 
+import { runMirrorTransfer } from '../ux-sim/sim-world/ops/promote-mirror-symlink.js';
+
+test('planned promotion refuses a symlinked core database before release or acquire', () => {
+  const root = mkdtempSync(join(tmpdir(), 'hq-transfer-mirror-'));
+  try {
+    const result = runMirrorTransfer(root, 'forged');
+    expect(result.ok, JSON.stringify(result.steps)).toBe(false);
+    expect(result.copy).toMatchObject({ status: 'failed' });
+    expect(result.copy?.measurement).toContain('symlinked mirror entry: release/features.sqlite');
+    expect(result.mutations).toEqual([]);
+    expect(result.previous).toBe(true);
+    expect(result.holder).toBe('host-a');
+    expect(result.generation).toBe(7);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('planned transfer uses local execution only for its own host', () => {
   const calls: string[] = [];
   const local: SshRunner = (host, command) => { calls.push(`local:${host}:${command}`); return { status: 0, stdout: 'halted', stderr: '' }; };
@@ -267,4 +283,26 @@ test('handback install merges mail written on the home HQ during promotion inste
     expect(r.stdout).toContain('mail-merged=2');
     expect(sql(join(state, 'msg', 'messages.db'), "SELECT group_concat(body) FROM (SELECT body FROM msg_messages ORDER BY id)")).toBe('m1,m2,m3,m4');
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('planned promotion with missing standby units refuses before stopping the source or moving the lease', () => {
+  const f = drill([['host-a', 'host-a'], ['host-b', 'host-b']]);
+  try {
+    const stopped = new Set<string>();
+    const result = transferHq('promote', true, {
+      ...f.deps,
+      services: {
+        plistExists: () => false,
+        isLoaded: (host, label) => host === 'host-a' && !stopped.has(label),
+        bootout: (_host, label) => { stopped.add(label); return { ok: true, detail: 'stopped' }; },
+        retireLegacyTelegram: () => ({ ok: true, detail: 'inactive' }),
+        bootstrap: () => { throw new Error('must not start standby'); },
+      },
+      ensureStandbyPlists: () => ({ ok: false, measurement: 'read-only filesystem' }),
+    });
+    expect(result.ok).toBe(false);
+    expect(f.calls.filter(call => /hq lease (release|acquire)/.test(call))).toEqual([]);
+    expect(stopped.size).toBe(0);
+    expect(result.steps.at(-1)).toMatchObject({ step: '⑧a standby service plists', status: 'failed' });
+  } finally { f.cleanup(); }
 });

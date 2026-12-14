@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/CODEX-OWNER-MIRROR-EXPIRY": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Owner child reads the real store and both expiring accounts refresh before the recorded delivery."
+    },
+    "worker/CODEX-OWNER-MIRROR-EXPIRY-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A hand child reads the fresh mirror without capsule writes. An expired, missing, or unreadable aggregate opens one keeper case and triggers one CLI push. The SSH installer delivers fresh team access."
+    },
+    "worker/CODEX-OWNER-MIRROR-EXPIRY-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A derived owner review child accepts team and third credentials with the test-state marker present."
+    }
+  }
+}

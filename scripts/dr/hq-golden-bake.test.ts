@@ -38,6 +38,7 @@ case "$args" in
       *SSH-OK*) echo SSH-OK ;;
       *chown*) [ "\${FAKE_UID_FAIL:-0}" = 1 ] && exit 1 ;;
       *golden-build-guest.sh*) if [ "\${FAKE_BUILD_FAIL:-0}" = 1 ]; then echo "BUILD-FAIL eln-install rc=1"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; exit 1; fi; echo "STEP eln-install 200 0"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; echo "NODE v26.15.0"; echo BUILD-OK ;;
+      *"hq standby-units --install"*) echo "\${FAKE_UNITS:-units 4/4}" ;;
       *golden-sanitize-live.sh*) if ! echo "$args" | grep -q 'GOLDEN_HQ_DIR=[A-Za-z0-9]'; then echo "GOLDEN_HQ_DIR: unset"; elif [ "\${FAKE_SECRET:-0}" = 1 ]; then echo "SECRET-LEFT:"; echo "/home/u/.codex/auth.json"; else echo "SECRET-LEFT none"; echo "LAYOUT ok"; fi ;;
       */usr/local/bin/hq-cloud-startup.sh*) [ "\${FAKE_G4_STARTUP_MISSING:-0}" = 1 ] && exit 127; [ "\${FAKE_G4_TOOLS_MISSING:-0}" = 1 ] || echo TOOLS-OK; echo '[hq-cloud-startup] {"outcome":"noop-no-decision"}' ;;
       *eln\\ --version*|*"eln --version"*)
@@ -64,6 +65,8 @@ function run(args: string[], env: Record<string, string> = {}) {
       FAKE_LOG: log,
       FAKE_SHA: sha,
       DR_DIR: join(dir, 'dr'),
+      ELANOUS_STATE_DIR: dir,
+      ELANOUS_STATE_DIR_SOURCE: 'explicit',
       DR_HQ_REPO: repo,
       DR_GCP_SA: '',
       DR_GOLDEN_KEEP: '3',
@@ -108,10 +111,15 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('hq-golden-bake.sh', () => {
-  test('dry-run creates and deletes nothing and ends ok', () => {
-    const r = run([]);
-    expect(r.rc).toBe(0);
+  test('dry-run on an empty guest reports the unit plan without a verified inventory', () => {
+    const r = run([], { FAKE_UNITS: 'units 0/4' });
+    expect(r.rc, r.out).toBe(0);
     expect(r.last).toMatchObject({ outcome: 'ok', apply: 0 });
+    expect(r.out).toContain('DRY: install standby units');
+    expect(r.last.units).toBeNull();
+    expect(r.last.unitsPlanned).toBe(4);
+    expect(existsSync(ledger)).toBe(false);
+    expect(r.calls).not.toContain('compute ssh');
     expect(r.calls).not.toContain('instances create');
     expect(r.calls).not.toContain('images create');
     expect(r.calls).not.toContain('instances delete');
@@ -150,6 +158,16 @@ describe('hq-golden-bake.sh', () => {
     const rows = readFileSync(ledger, 'utf8').trim().split('\n');
     expect(rows[0]).toBe('ts_kst\timage\tfamily\tsha\teln_version\tsize_gb\tbake_sec\tsecrets_scan\tboot_test\tnote');
     expect(rows[1]).toContain('\tok\t');
+    expect(rows[1]).toContain('units 4/4');
+    expect(r.last).toMatchObject({ unitsPlanned: 4, units: 'units 4/4' });
+    expect(r.calls.indexOf('hq standby-units --install')).toBeLessThan(r.calls.indexOf('images create'));
+  });
+
+  test('an incomplete standby unit receipt blocks image creation', () => {
+    const r = run(['--apply'], { FAKE_UNITS: 'units 3/4' });
+    expect(r.rc).toBe(1);
+    expect(r.calls).toContain('hq standby-units --install');
+    expect(r.calls).not.toContain('images create');
   });
 
   test('a failed guest build step bakes no image even when eln already reports the sha', () => {

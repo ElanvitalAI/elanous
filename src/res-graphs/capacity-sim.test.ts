@@ -5,10 +5,12 @@
  * start/stop, discovery from a fake ssh/cloud map, and the NL intake schema.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { commitCapacity, discoverCatalog, loadCatalog, planCapacity, parseSize, type CapacityRequest, type HostSpec } from './capacity.js';
+import { catalogLoadMaxAgeMin, commitCapacity, discoverCatalog, loadCatalog, planCapacity, parseSize, withRegistryFacts, type CapacityRequest, type HostSpec } from './capacity.js';
+import { writeHost } from '../resource-ledger/host-registry.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { classifyCapacityRequest, validateIntake } from './capacity-intake.js';
 import { loadLeases, markReady, requestLease } from './burst.js';
 import { runNode, type NodeContext } from './res-nodes.js';
@@ -171,5 +173,75 @@ describe('natural-language intake', () => {
     expect(await classifyCapacityRequest('머신 하나 줘', async () => ({ text: '{"ramGiB":null}' }))).toBeNull();
     expect(validateIntake({ ramGiB: 64 })).toBeNull();
     expect(validateIntake({ ramGiB: 64, ttlMin: 90, count: 20 })).toBeNull();
+  });
+});
+
+// RES-CATALOG-REGISTRY-FRESH (OP 12-14 14:2x · `res lease request --dry-run` refused on a sold host «mbp: review/hand host only» and on a
+// dead one «msb1: busy (load/cpu 0.83)» — both from a 12-01 discovery cache). Scene literals (hosts lan-sold · lan-dead · lan-live).
+describe('RES-CATALOG-REGISTRY-FRESH — LAN rows follow the world registry', () => {
+  const NOW = Date.parse('2026-12-14T05:20:00Z');
+  const OLD = '2026-12-01T12:46:30.372Z';
+  const lan = (host: string, extra: Partial<HostSpec> = {}) => H(host, 'lan', 128, 0, { cpu: 32, load1: 26.65, source: 'discovered', discoveredAt: OLD, ...extra });
+  test('retired in the registry → leaves the catalog', () => {
+    expect(withRegistryFacts(lan('lan-sold'), { state: 'retired', registryHealth: 'retired', health: 'unhealthy' }, NOW, 15)).toBeNull();
+  });
+  test('health down → unreachable, not busy · planCapacity says so', () => {
+    const h = withRegistryFacts(lan('lan-dead'), { state: 'active', health: 'unhealthy', registryHealth: 'down', load1: 9, loadAt: '2026-12-14T05:19:00Z' }, NOW, 15)!;
+    expect([h.leasable, h.notLeasableWhy]).toEqual([false, 'unreachable (registry health down)']);
+    const d = planCapacity(root, req(32), now, [h], policy);
+    expect(d.outcome === 'refused' && d.rejected[0]!.why).toBe('unreachable (registry health down)');
+  });
+  test('the guardian\'s fresh load replaces the cached one · a cached load older than the bound is unknown (never «busy»)', () => {
+    expect(withRegistryFacts(lan('lan-live'), { state: 'active', health: 'healthy', registryHealth: 'ready', load1: 4, loadAt: '2026-12-14T05:15:00Z' }, NOW, 15)!.load1).toBe(4);
+    expect(withRegistryFacts(lan('lan-live'), { state: 'active', health: 'healthy', registryHealth: 'ready', load1: 4, loadAt: '2026-12-14T04:00:00Z' }, NOW, 15)!.load1).toBeNull();
+    const busy = withRegistryFacts(lan('lan-live'), { state: 'active', health: 'healthy', registryHealth: 'ready', load1: 30, loadAt: '2026-12-14T05:18:00Z' }, NOW, 15)!;
+    const d = planCapacity(root, req(32), now, [busy], policy);
+    expect(d.outcome === 'refused' && d.rejected[0]!.why).toContain('busy (load/cpu 0.94');
+  });
+  test('a host the registry does not know keeps its row unchanged (even a stale cache load) · cloud untouched · an earlier not-leasable reason stays', () => {
+    const unknown = lan('lan-new');
+    expect(withRegistryFacts(unknown, undefined, NOW, 15)).toBe(unknown);
+    const cloud = H('c1', 'cloud', 128, 1);
+    expect(withRegistryFacts(cloud, { state: 'retired' }, NOW, 15)).toBe(cloud);
+    const rev = withRegistryFacts(lan('lan-rev', { leasable: false, notLeasableWhy: 'review only' }), { state: 'active', registryHealth: 'down', health: 'unhealthy' }, NOW, 15)!;
+    expect(rev.notLeasableWhy).toBe('review only');
+  });
+});
+
+describe('RES-CATALOG-REGISTRY-FRESH — real loadCatalog ⊕ discovery over an isolated world ledger', () => {
+  const NOW2 = new Date('2026-12-14T05:20:00Z');
+  const OLD2 = '2026-12-01T12:46:30.372Z';
+  test('reason names the failing field · the age bound is the host-fact policy ceiling (a config may only tighten it)', () => {
+    const h = withRegistryFacts(H('lan-x', 'lan', 64, 0, { load1: 1 }), { state: 'active', health: 'unhealthy', registryHealth: 'ready' }, NOW2.getTime(), 15)!;
+    expect(h.notLeasableWhy).toBe('unreachable (health unhealthy)');
+    expect([catalogLoadMaxAgeMin(60, () => 15), catalogLoadMaxAgeMin(5, () => 15), catalogLoadMaxAgeMin(undefined, () => 15)]).toEqual([15, 5, 15]);
+    expect(catalogLoadMaxAgeMin(30, () => { throw new Error('unreadable'); })).toBe(30);
+  });
+  test('sold host leaves · dead host unreachable through loadCatalog → planCapacity · discovery never persists the overlay · ready again = leasable', () => {
+    const ledgerPath = resourceLedgerPath(join(dir, 'world'));
+    const w = (x: Parameters<typeof writeHost>[0]) => expect(writeHost(x, { ledgerPath, now: NOW2 }).result).toBe('applied');
+    w({ op: 'add', host: 'lan-sold', by: 'GUARDIAN', reason: 'fixture', health: 'ready' });
+    w({ op: 'retire', host: 'lan-sold', by: 'GUARDIAN', reason: 'sold 12-08' });
+    w({ op: 'add', host: 'lan-dead', by: 'GUARDIAN', reason: 'fixture', health: 'down' });
+    // the 12-01 discovery cache (sizing ⊕ an old load)
+    writeFileSync(join(root, 'host-catalog.json'), JSON.stringify([
+      { host: 'lan-sold', kind: 'lan', ramGiB: 128, cpu: 18, ratePerHourUsd: 0, load1: 12.9, source: 'discovered', discoveredAt: OLD2 },
+      { host: 'lan-dead', kind: 'lan', ramGiB: 512, cpu: 32, ratePerHourUsd: 0, load1: 26.65, source: 'discovered', discoveredAt: OLD2 },
+    ]));
+    const world = { ledgerPath, now: NOW2 };
+    const cat = loadCatalog(root, world);
+    expect(cat.some(h => h.host === 'lan-sold')).toBe(false);
+    const dead = cat.find(h => h.host === 'lan-dead')!;
+    expect([dead.leasable, dead.notLeasableWhy]).toEqual([false, 'unreachable (registry health down)']);
+    const d = planCapacity(root, req(256, { ttlMin: 60 }), now, cat.filter(h => h.host.startsWith('lan-')), policy);
+    expect(d.outcome === 'refused' && d.rejected.map(r => `${r.host}: ${r.why}`)).toEqual(['lan-dead: unreachable (registry health down)']);
+    // discovery (every ssh probe fails) keeps the raw rows in the cache — no leasable:false · no reason from the registry
+    discoverCatalog(root, NOW2, { sh: () => ({ status: 255, stdout: '' }), seatState: join(dir, 'seat'), worldFacts: world });
+    const cached = JSON.parse(readFileSync(join(root, 'host-catalog.json'), 'utf8')) as HostSpec[];
+    const row = cached.find(h => h.host === 'lan-dead')!;
+    expect([row.leasable, row.notLeasableWhy]).toEqual([undefined, undefined]);
+    // the guardian brings it back → leasable on the next read
+    w({ op: 'set', host: 'lan-dead', by: 'GUARDIAN', reason: 'recovered', health: 'ready' });
+    expect(loadCatalog(root, world).find(h => h.host === 'lan-dead')!.leasable).not.toBe(false);
   });
 });

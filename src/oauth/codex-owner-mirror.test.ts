@@ -6,11 +6,11 @@ import { join, relative } from 'node:path';
 import { loadFreshCodexAuthState } from './codex.js';
 import { _setCodexAccountOutboundSenderForTesting, autoConsumeCodexResetCredit, listCodexAccountsInStore, resolveCodexAccountForRun } from './codex-account-store.js';
 import { debug } from '../debug/log.js';
-import '../llm.js';
+import { _explainAndLogFallbackCandidatesForTest, codexOAuthAvailable, getProvider } from '../llm.js';
 import { collectCodexMirrorCredentials, CODEX_OWNER_MIRROR_RELATIVE_PATH, CODEX_OWNER_MIRROR_REQUIRED, codexAccountReadStorePath, codexOwnerMirrorAuthPath, isCodexTokenOwnerHost, shouldUseCodexOwnerMirror, readCodexOwnerAccessMirror } from './codex-owner-mirror.js';
 import { withFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 import { setUserConfigOverlay } from '../user-config/reader.js';
-import { homedir } from 'node:os';
+import * as instance from '../instance/resolve.js';
 import { detectProviders } from '../llm/provider-detect.js';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 
@@ -31,10 +31,17 @@ const oldEnv = {
   testHome: process.env.ELANOUS_TEST_HOME,
 };
 const roots: string[] = [];
+let restoreHostRoot: (() => void) | undefined;
 const fixture = () => {
   const root = mkdtempSync(join(tmpdir(), 'codex-owner-mirror-'));
   roots.push(root);
+  const hostRoot = instance.prodInstanceRoot(root);
+  const hostRootSpy = spyOn(instance, 'prodInstanceRoot').mockReturnValue(hostRoot);
+  restoreHostRoot = () => hostRootSpy.mockRestore();
   process.env.XDG_CONFIG_HOME = root;
+  process.env.ELANOUS_LLM_MODE = 'real';
+  delete process.env.ELANOUS_TEST_HOME;
+  delete process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH;
   process.env.ELANOUS_STATE_DIR = join(root, 'state');
   delete process.env.ELANOUS_STATE_DIR_SOURCE;
   delete process.env.ELANOUS_CODEX_ACCOUNT;
@@ -42,7 +49,7 @@ const fixture = () => {
   delete process.env.CODEX_HOME;
   process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
   mkdirSync(join(root, 'state', 'remote-parent-credentials', 'cli-mirror'), { recursive: true });
-  return { root, path: join(root, 'state', CODEX_OWNER_MIRROR_RELATIVE_PATH) };
+  return { root, hostRoot, path: join(root, 'state', CODEX_OWNER_MIRROR_RELATIVE_PATH) };
 };
 const jwt = (exp: number) => `e30.${Buffer.from(JSON.stringify({ exp })).toString('base64url')}.sig`;
 const writeMirror = (path: string, accessToken: string, expiresAt: number, refreshToken = '', refreshSnake = '', authMode = 'chatgpt') => writeFileSync(path, JSON.stringify({
@@ -53,6 +60,8 @@ const writeMirror = (path: string, accessToken: string, expiresAt: number, refre
 }));
 
 afterEach(() => {
+  restoreHostRoot?.();
+  restoreHostRoot = undefined;
   setUserConfigOverlay(null);
   _setCodexAccountOutboundSenderForTesting(null);
   for (const [key, value] of Object.entries({ HOME: oldEnv.home, XDG_CONFIG_HOME: oldEnv.xdg, ELANOUS_STATE_DIR: oldEnv.state,
@@ -73,7 +82,7 @@ afterEach(() => {
 
 describe("remote direct Codex uses the owner's access-only mirror", () => {
   test('remote --test child selects the host mirror before expired isolated auth without refresh', async () => {
-    const { root } = fixture();
+    const { root, hostRoot } = fixture();
     delete process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY;
     process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
     process.env.ELANOUS_TEST_HOME = join(root, 'state');
@@ -87,8 +96,8 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     mkdirSync(join(root, 'synthetic-host'), { recursive: true });
     const fresh = Date.now() + 60 * 60_000;
     writeMirror(mirrorPath, jwt(Math.floor(fresh / 1000)), fresh);
-    expect(codexOwnerMirrorAuthPath()).toBe(join(homedir(), '.elanous', CODEX_OWNER_MIRROR_RELATIVE_PATH));
-    expect(codexAccountReadStorePath(stalePath)).toBe(join(homedir(), '.elanous', CODEX_OWNER_MIRROR_RELATIVE_PATH));
+    expect(codexOwnerMirrorAuthPath()).toBe(join(hostRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH));
+    expect(codexAccountReadStorePath(stalePath)).toBe(join(hostRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH));
     const discoveryReads: string[] = [];
     const detected = await detectProviders({ env: { HOME: root, PATH: '' }, home: root,
       readFile: async (file) => {
@@ -131,6 +140,94 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     expect(JSON.parse(result.stdout)).toEqual({ path: own ? path : host, token: jwt(expires / 1000 + (own ? 0 : 1)) });
   });
 
+  test.each([
+    ['derived owner child without test markers reads the owner store', 'unmarked'],
+    ['owner host capsule child with ELANOUS_TEST_HOME and real mode reads the owner store', 'capsule'],
+    ['owner host placed review child with a test-state root reads the owner store', 'review'],
+  ] as const)('%s', (_title, kind) => {
+    const { root } = fixture();
+    const prod = join(root, '.elanous');
+    const mirror = join(prod, CODEX_OWNER_MIRROR_RELATIVE_PATH);
+    const ownerStore = join(prod, 'auth.json');
+    mkdirSync(join(mirror, '..'), { recursive: true });
+    const now = Date.now();
+    const auth = (expiresAt: number) => ({
+      authMode: 'chatgpt', accountUuid: 'fixture-account',
+      tokens: { accessToken: 'fixture-access', refreshToken: '', refresh_token: '', expiresAt },
+    });
+    writeFileSync(mirror, JSON.stringify({ providers: {
+      'openai-codex': auth(now + 86_400_000),
+      'openai-codex:team': auth(now - 86_400_000),
+      'openai-codex:third': auth(now - 86_400_000),
+    } }));
+    const thirdHome = join(root, 'third');
+    mkdirSync(thirdHome);
+    writeFileSync(join(thirdHome, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: {
+      account_id: 'fixture-account', access_token: jwt(Math.floor((now + 86_400_000) / 1000)), refresh_token: 'fixture-refresh',
+    } }));
+    writeFileSync(ownerStore, JSON.stringify({ providers: {
+      'openai-codex:team': { ...auth(now + 86_400_000), codexHome: join(root, 'team') },
+      'openai-codex:third': { ...auth(now + 86_400_000), codexHome: thirdHome, tokens: { ...auth(now).tokens, expiresAt: null } },
+    } }));
+    writeFileSync(join(prod, 'config.json'), JSON.stringify({ hq: { hostName: 'host-a' },
+      llm: { codexTokenOwnerHost: 'host-a' } }));
+    const script = `
+      import { debug } from './src/debug/log.ts';
+      import { codexAccountReadStorePath, derivedCodexOwnerStorePath } from './src/oauth/codex-owner-mirror.ts';
+      import { applyCliUniverseFlags } from './src/cli/universe-flags.ts';
+      import { loadFreshCodexAuthState } from './src/oauth/codex.ts';
+      import { setTestStateRoot } from './src/nexus/paths.ts';
+      debug.setFileEnabled(false);
+      if (process.env.ELANOUS_REVIEW_PLACED === '1') setTestStateRoot(process.env.ELANOUS_STATE_DIR);
+      if (process.env.ELANOUS_HARNESS_ENTRANCE) {
+        process.argv.push('--config-dir', process.env.ELANOUS_STATE_DIR);
+        applyCliUniverseFlags();
+      }
+      if (process.env.FIXTURE_ISOLATED) {
+        if (derivedCodexOwnerStorePath() !== undefined) throw new Error('isolated child discovered host owner store');
+        console.log('isolated');
+        process.exit(0);
+      }
+      if (process.env.ELANOUS_LLM_MODE !== 'real') throw new Error('owner child lost real mode');
+      const ownerStore = derivedCodexOwnerStorePath();
+      const discovery = codexAccountReadStorePath(process.env.ELANOUS_STATE_DIR + '/auth.json');
+      const selected = [];
+      for (const name of ['team', 'third']) {
+        process.env.ELANOUS_CODEX_ACCOUNT = name;
+        const auth = await loadFreshCodexAuthState({
+          onSelectedAccount: (key, path) => selected.push([key, path]),
+          fetchImpl: () => { throw new Error('network forbidden'); },
+        });
+        if (!auth || auth.tokens.refreshToken) throw new Error('missing fixture access-only view');
+      }
+      console.log(JSON.stringify({ ownerStore, discovery, selected }));
+    `;
+    const state = join(root, kind === 'capsule' ? '.elanous-test' : 'state');
+    const env: NodeJS.ProcessEnv = {
+      HOME: root, PATH: process.env.PATH, ELANOUS_STATE_DIR: state,
+      ...(kind === 'capsule' ? {
+        ELANOUS_TEST_HOME: state, ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+      } : {}),
+      ...(kind === 'review' ? { ELANOUS_REVIEW_PLACED: '1' } : {}),
+      ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_LLM_MODE: 'real',
+    };
+    const child = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env });
+    expect([child.status, child.stderr]).toEqual([0, '']);
+    expect(JSON.parse(child.stdout)).toEqual({
+      ownerStore, discovery: ownerStore, selected: [['openai-codex:team', ownerStore], ['openai-codex:third', ownerStore]],
+    });
+    for (const override of [
+      { ELANOUS_STATE_DIR_SOURCE: 'test' },
+      { ELANOUS_LLM_MODE: 'fake' },
+      { ELANOUS_TEST_HOME: state, ELANOUS_HARNESS_ENTRANCE: '', ELANOUS_REVIEW_PLACED: '' },
+    ]) {
+      const isolated = spawnSync(process.execPath, ['-e', script], {
+        encoding: 'utf8', env: { ...env, ...override, FIXTURE_ISOLATED: '1' },
+      });
+      expect([isolated.status, isolated.stdout.trim(), isolated.stderr]).toEqual([0, 'isolated', '']);
+    }
+  });
+
   test('normal fleet remote retains its custom state-root mirror for resolver and discovery', async () => {
     const { root, path } = fixture();
     delete process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY;
@@ -162,7 +259,7 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     expect(detected.some((entry) => entry.provider === 'openai-codex' && entry.auth === 'oauth')).toBe(true);
   });
   test('explicit --test custom root uses the host mirror through the CLI test-state marker', () => {
-    const { root } = fixture();
+    const { root, hostRoot } = fixture();
     delete process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY;
     delete process.env.ELANOUS_TEST_HOME;
     process.env.NODE_ENV = 'production';
@@ -173,7 +270,7 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     const priorTestRoot = getTestStateRoot();
     try {
       setTestStateRoot(join(root, 'state'));
-      expect(codexOwnerMirrorAuthPath()).toBe(join(homedir(), '.elanous', CODEX_OWNER_MIRROR_RELATIVE_PATH));
+      expect(codexOwnerMirrorAuthPath()).toBe(join(hostRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH));
     } finally {
       setTestStateRoot(priorTestRoot ?? null);
     }
@@ -227,13 +324,10 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
       source: 'mirror', authMode: 'chatgpt', accountUuid: 'mirror-account',
       tokens: { accessToken, refreshToken: '', expiresAt: expiresAt * 1000 },
     });
-    const { codexOAuthAvailable, getProvider } = await import('../llm.js');
     expect(codexOAuthAvailable()).toBe(true);
-    process.env.ELANOUS_LLM_MODE = 'real';
     const provider = getProvider('gpt-6.1-terra');
     expect(provider.name).toBe('openai-codex');
     expect(provider.available()).toBe(true);
-    const { loadFreshCodexAuthState } = await import('./codex.js');
     const state = await loadFreshCodexAuthState();
     expect(state?.tokens.accessToken).toBe(accessToken);
     await withFakeFetchDevice([{ url: 'https://chatgpt.com/backend-api/codex/responses', method: 'POST', response: request => {
@@ -318,14 +412,13 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
     expect(state?.tokens.accessToken).toBe(jwt(exp / 1000));
   });
 
-  test('remote Codex provider availability checks the access-only mirror', async () => {
+  test('remote Codex provider availability checks the access-only mirror', () => {
     const { root } = fixture();
     const mirrorPath = join(root, 'pod-home', '.elanous', CODEX_OWNER_MIRROR_RELATIVE_PATH);
     mkdirSync(join(root, 'pod-home', '.elanous', 'remote-parent-credentials', 'cli-mirror'), { recursive: true });
     const exp = Math.floor(Date.now() / 1000 + 3600) * 1000;
     writeMirror(mirrorPath, jwt(exp / 1000), exp);
     process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH = mirrorPath;
-    const { _explainAndLogFallbackCandidatesForTest, codexOAuthAvailable } = await import('../llm.js');
     expect(codexOAuthAvailable()).toBe(true);
     expect(_explainAndLogFallbackCandidatesForTest([], ['codex-rotate'])).toContain('openai-codex');
   });
@@ -454,3 +547,62 @@ describe('collectCodexMirrorCredentials (REMOTE-MIRROR-SKIP-UNUSABLE 11-05)', ()
       .toThrow('default=access-expiring');
   });
 });
+
+for (const [kind, title] of [
+  ['access-only', 'an access-only derived child without real mode reads the host mirror'],
+  ['test-state', 'an unmarked derived child with a test-state root reads the host mirror'],
+  ['explicit-path', 'owner host capsule child with an explicit remote mirror path reads that mirror first'],
+] as const) {
+  test(title, () => {
+    const home = mkdtempSync(join(tmpdir(), 'fleet-capsule-owner-'));
+    roots.push(home);
+    const capsule = join(home, 'capsule', '.elanous-test');
+    const mirror = join(home, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json');
+    mkdirSync(capsule, { recursive: true });
+    mkdirSync(join(mirror, '..'), { recursive: true });
+    const hour = 60 * 60_000;
+    const explicitMirror = join(home, 'remote-auth.json');
+    const expected = kind === 'explicit-path' ? explicitMirror : mirror;
+    writeMirror(expected, 'fixture-access', Date.now() + hour);
+    if (kind === 'explicit-path') {
+      writeMirror(mirror, 'fixture-access', Date.now() - hour);
+      writeMirror(join(home, '.elanous', 'auth.json'), 'fixture-access', Date.now() + hour);
+    }
+    writeFileSync(join(home, '.elanous', 'config.json'), JSON.stringify({
+      hq: { hostName: 'host-a' }, llm: { codexTokenOwnerHost: 'host-a' },
+    }));
+    const script = `
+      import assert from 'node:assert/strict';
+      import { readdirSync } from 'node:fs';
+      import { applyConfigDirFlagFromArgv } from ${JSON.stringify(join(import.meta.dir, '../cli/config-dir-flag.ts'))};
+      import { debug } from ${JSON.stringify(join(import.meta.dir, '../debug/log.ts'))};
+      import { codexOAuthAvailable } from ${JSON.stringify(join(import.meta.dir, '../llm.ts'))};
+      import { codexOwnerMirrorAuthPath, derivedCodexOwnerStorePath } from ${JSON.stringify(join(import.meta.dir, 'codex-owner-mirror.ts'))};
+      import { readCodexOwnerMirrorForRun } from ${JSON.stringify(join(import.meta.dir, 'codex.ts'))};
+      import { setTestStateRoot } from ${JSON.stringify(join(import.meta.dir, '../nexus/paths.ts'))};
+      debug.setFileEnabled(false);
+      applyConfigDirFlagFromArgv();
+      ${kind === 'test-state' ? `setTestStateRoot(${JSON.stringify(capsule)});` : ''}
+      const before = readdirSync(${JSON.stringify(capsule)});
+      assert.equal(derivedCodexOwnerStorePath(), undefined);
+      assert.equal(codexOwnerMirrorAuthPath(), ${JSON.stringify(expected)});
+      assert.equal(readCodexOwnerMirrorForRun().storePath, ${JSON.stringify(expected)});
+      assert.equal(codexOAuthAvailable(), true);
+      assert.deepEqual(readdirSync(${JSON.stringify(capsule)}), before);
+    `;
+    const probe = spawnSync(process.execPath, ['-e', script, '--', '--config-dir', capsule], {
+      cwd: home,
+      env: { HOME: home, TMPDIR: home, PATH: process.env.PATH, NODE_ENV: 'production',
+        ELANOUS_STATE_DIR: capsule, ELANOUS_STATE_DIR_SOURCE: 'derived',
+        ELANOUS_REMOTE_CODEX_ACCESS_ONLY: kind === 'test-state' ? '' : '1',
+        ...(kind === 'explicit-path' ? {
+          ELANOUS_REMOTE_CODEX_MIRROR_PATH: explicitMirror, ELANOUS_LLM_MODE: 'real',
+          ELANOUS_TEST_HOME: capsule, ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+        } : {}),
+        ELANOUS_CODEX_ACCOUNT: 'default',
+      },
+      encoding: 'utf8',
+    });
+    expect(probe.status, probe.stderr).toBe(0);
+  });
+}

@@ -31,9 +31,13 @@ train:
 # TRAIN-VERIFY-RECEIPT-TRANSIENT (12-08 18:15 KST 실측 · train.jsonl): GREEN 7칸 열차(#44054 외 6)가 착지 직전 재검증에서 20초 안에
 # 7대 모두 «Pull request commit could not be verified»(PR·head 읽기 실패 = 일시 장애) → 통째 reboard-wait · 착지 0(12h 8건 전부 이 꼴).
 # 읽기 실패는 차의 사실이 아니다 — 이 횟수·간격으로 다시 읽고 나서야 돌려보낸다(머리가 실제로 바뀐 경우·영수 없음은 즉시).
+# LAND-LOCAL-GIT-REFRESH-TIMEOUT (12-13 00:20·00:53 KST: two GREEN trains — #45758·45765·45752 · #45748 ⊕ 5 — went back at this
+# re-verify, each read failing 3 × 10 s while the shared local-git-latest waited for its next refresh (gh-governor.yaml
+# local_git_latest.refresh_interval_sec 120)): the retries now span one refresh cadence (3 × 45 s = 135 s > 120 s) — a stale read
+# heals inside the window instead of after it. A real head move / missing receipt still goes back at once.
 verify:
   read_retries: 3
-  read_retry_sec: 10
+  read_retry_sec: 45
   # TRAIN-INFRA-OUTAGE-NOT-PR-STRIKE (12-09 23:2x KST HQ Wi-Fi/DNS loss: 299 loop-backoff · 70 cards · landed 0 for 50 min):
   # this many PRs failing a transient read in one pick (or one train's verify) with none readable = ONE outage — no PR strike,
   # no card · the first readable pick releases the transient-read backoffs. Absent = the old per-PR strike.
@@ -204,3 +208,12 @@ decide:
   priority_mode: p0-first
   fail_retries: 1
   budget_scope: distribute-and-collect
+
+# One authoritative JSON row on the lease arbiter, relative to its SSH user's home.
+# The DR adapter atomically installs it before activating the matching lease generation.
+# Fields: drill_run_id, train_host, expires_at (ISO 8601 UTC), generation.
+dr_drill:
+  designation_path: .elanous-hq/train-drill-designation.json
+  snapshot_attempts: 3
+  grace_sec: 1800 # One car's maximum drain window, matching the train check timeout.
+  drain_margin_sec: 300 # Allows deadline cancellation, child termination and queue persistence before takeover.

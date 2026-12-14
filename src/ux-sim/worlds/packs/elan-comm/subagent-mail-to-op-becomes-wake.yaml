@@ -1,0 +1,9 @@
+schema: 1
+world: elan-comm
+scenarios:
+  - id: SUBAGENT-MAIL-TO-OP-BECOMES-WAKE
+    module: src/ux-sim/sim-world/elan-comm/subagent-mail-to-op-becomes-wake.ts
+  - id: SUBAGENT-MAIL-TO-OP-BECOMES-WAKE-EDGES
+    module: src/ux-sim/sim-world/elan-comm/subagent-mail-to-op-becomes-wake.ts
+  - id: SUBAGENT-MAIL-TO-OP-BECOMES-WAKE-EVENT
+    module: src/ux-sim/sim-world/elan-comm/subagent-mail-to-op-becomes-wake.ts

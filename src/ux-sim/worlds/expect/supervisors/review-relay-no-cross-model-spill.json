@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-RELAY-NO-CROSS-MODEL-SPILL": {
+      "expect": "green",
+      "reason": "A saturated agy review is deferred without admitting Terra.",
+      "greenSince": "2026-12-14"
+    },
+    "supervisors/REVIEW-RELAY-NO-CROSS-MODEL-SPILL-EDGES": {
+      "expect": "green",
+      "reason": "Hand and harness turns still spill, an available agy serves reviews, and cooling defers without a reviewer failure.",
+      "greenSince": "2026-12-14"
+    },
+    "supervisors/REVIEW-RELAY-NO-CROSS-MODEL-SPILL-EVENT": {
+      "expect": "green",
+      "reason": "The production relay entry point returns a retryable saturation refusal for a review.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

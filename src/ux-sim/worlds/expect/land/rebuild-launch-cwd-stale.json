@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/REBUILD-LAUNCH-CWD-STALE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The queued rebuild launches from the freshly fetched base."
+    },
+    "land/REBUILD-LAUNCH-CWD-STALE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Pinned checks reject missing paths and failed refreshes leave the queue intact."
+    },
+    "land/REBUILD-LAUNCH-CWD-STALE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Sixteen upstream paths are traced and trigger one fake launch."
+    }
+  }
+}

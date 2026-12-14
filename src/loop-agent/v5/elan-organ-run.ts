@@ -150,7 +150,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   if (organ.spec.level !== 'live') return fail(1, `organ ${id} is level ${organ.spec.level} — only a live organ starts Elans`);
   let units: import('../../kit/elan-organ/live.js').LiveUnit[];
   const heads = new Map<string, string>(); // unit id → the head it was formed on (formed.jsonl)
-  let formed: { reason: string; skipped: readonly { pr: number; why: string }[] } | null = null;
+  let formed: Pick<import('../../kit/elan-organ/form-source.js').FormedUnits, 'reason' | 'skipped' | 'adopted'> | null = null;
   // the repo the land graph works on (config land.graph.repo ⊕ the HQ clone) — the trigger runs from the installed package dir, not a
   // checkout, and a code Elan's body needs one (openTemplateElan refuses a plain folder)
   const repo = unitsFile || mission.line ? { root: null, slug: null } : (await import('../../land-graph/land-repo.js')).liveLandRepo();
@@ -202,32 +202,58 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     const { readLedger } = await import('../../kit/fleet-conductor/graph-nodes.js');
     const { existingLandRepair } = await import('../../kit/fleet-conductor/external-goal.js');
     let repairPolicy: ReturnType<typeof loadRepairCellPolicy>;
-    let boardIds: Set<string>;
+    const cells = new Map<string, import('../../kit/fleet-conductor/external-goal.js').RepairCellActivity>();
     try {
       repairPolicy = loadRepairCellPolicy();
       const version = readBoardPointer();
-      boardIds = new Set(version ? listChecklist(version).items.map(item => item.id) : []);
+      if (version) {
+        const board = listChecklist(version);
+        const owners = new Map(board.items.filter(item => item.id.startsWith(repairPolicy.cell.idPrefix))
+          .map(item => [item.id, item.owner]));
+        for (const id of owners.keys()) cells.set(id, {});
+        for (const event of board.history) {
+          const activity = cells.get(event.id);
+          if (!activity) continue;
+          const owner = owners.get(event.id);
+          if (event.field === 'claim' || event.field === 'owner' || event.field === 'remove' || event.field === 'add') {
+            cells.set(event.id, (event.field === 'claim' || event.field === 'owner') && owner && event.to === owner
+              ? { claimedAt: event.at } : {});
+          } else if ((event.field === 'evidence' || event.field === 'evidence.add') && activity.claimedAt &&
+              event.by === owner && typeof event.to === 'string' && event.to.trim() && event.to !== event.from) {
+            cells.set(event.id, { ...activity, evidenceAt: event.at });
+          }
+        }
+      }
     } catch (e) {
       return fail(1, `repair ownership unreadable: ${String(e)}`);
     }
     const prefix = repairPolicy.cell.idPrefix;
     const goals = readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).goals;
-    const f = await formLandRepairUnits(organ.spec, new Date(), {
+    const now = new Date();
+    const repairProgressMin = organ.spec.form.repairProgressMin;
+    const f = await formLandRepairUnits(organ.spec, now, {
       needsNewHead: (cls) => repairPolicy.reviewClasses?.includes(cls) ?? false,
-      existingRepair: (pr, head) => existingLandRepair(boardIds, goals, prefix, pr, head),
+      existingRepair: (pr, head, current) => existingLandRepair(cells, goals, prefix, pr, head, {
+        now, windowMin: repairProgressMin, headCommittedAt: current.headCommittedAt,
+      }),
+      idleRepair: (pr) => cells.has(`${prefix}${pr}`) ? `${prefix}${pr}` : undefined,
       rows: () => landLedgerRefusedRows(stateRoot),
       laneTouched: (since) => repairLaneTouched(stateRoot, since),
       tried: () => readTried(stateRoot, id),
       greenReceipt: (pr, head) => findPregateReceipt(green, pr, head),
       pr: async (pr) => {
-        const r = await runGhCliWithResultAsync(['pr', 'view', String(pr), ...(repo.slug ? ['-R', repo.slug] : []), '--json', 'state,isDraft,headRefOid']);
+        const fields = cells.get(`${prefix}${pr}`)?.claimedAt ? 'state,isDraft,headRefOid,commits' : 'state,isDraft,headRefOid';
+        const r = await runGhCliWithResultAsync(['pr', 'view', String(pr), ...(repo.slug ? ['-R', repo.slug] : []), '--json', fields]);
         if (!r.ok) throw new Error(r.refused ?? r.stderr.toString('utf8').split('\n')[0]);
-        return JSON.parse(r.stdout.toString('utf8')) as { state: string; isDraft: boolean; headRefOid: string };
+        const { state, isDraft, headRefOid, commits } = JSON.parse(r.stdout.toString('utf8')) as {
+          state: string; isDraft: boolean; headRefOid: string; commits?: { oid: string; committedDate: string }[];
+        };
+        return { state, isDraft, headRefOid, headCommittedAt: commits?.find(commit => commit.oid === headRefOid)?.committedDate };
       },
     });
-    formed = { reason: f.reason, skipped: f.skipped };
-    console.error(`${id}: ${f.form ? 'forms' : 'no run'} — ${f.reason}${f.skipped.length ? ` · skipped ${f.skipped.map(x => `#${x.pr} (${x.why})`).join(' · ')}` : ''}`);
-    if (!f.form) { out({ outcome: f.unreadable ? 'fail' : 'ok', formed: false, reason: f.reason, units: f.units.map(u => u.id), skipped: f.skipped }); return f.unreadable ? 1 : 0; }
+    formed = { reason: f.reason, skipped: f.skipped, adopted: f.adopted };
+    console.error(`${id}: ${f.form ? 'forms' : 'no run'} — ${f.reason}${f.skipped.length ? ` · skipped ${f.skipped.map(x => `#${x.pr} (${x.why})`).join(' · ')}` : ''}${f.adopted.length ? ` · ${f.adopted.map(x => `#${x.pr} (${x.why})`).join(' · ')}` : ''}`);
+    if (!f.form) { out({ outcome: f.unreadable ? 'fail' : 'ok', formed: false, ...formed, units: f.units.map(u => u.id) }); return f.unreadable ? 1 : 0; }
     units = [...f.units];
     for (const u of f.units) heads.set(u.id, u.head);
   }
@@ -293,7 +319,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   const aggregate = r.aggregates.at(-1);
   const line = `${id}: ${r.dissolved ? `dissolved · ${r.note?.reason}` : `not dissolved after ${r.ticks} ticks`} · Elans ${r.elans.map(e => `${e.role}=${e.elan}@${e.brain.route}:${e.end}`).join(' ')} · package ${r.aggregates.at(-1)?.outcome ?? '-'} · ${r.delivered ? 'delivered' : 'not delivered'}`;
   (json ? console.error : console.log)(line + settled.line);
-  out({ outcome: r.delivered ? 'ok' : 'fail', formed: true, ...settled.report, ...(mission.onReport && aggregate ? { package: { title: aggregate.package.title, outcome: aggregate.outcome, checks: aggregate.checks } } : {}), ...(formed ? { reason: formed.reason, skipped: formed.skipped } : {}), units: units.map(u => u.id),
+  out({ outcome: r.delivered ? 'ok' : 'fail', formed: true, ...settled.report, ...(mission.onReport && aggregate ? { package: { title: aggregate.package.title, outcome: aggregate.outcome, checks: aggregate.checks } } : {}), ...formed, units: units.map(u => u.id),
     dissolved: r.dissolved, delivered: r.delivered, dissolveReason: r.note?.reason ?? null, ticks: r.ticks,
     elans: r.elans.map(e => ({ lease: e.lease, role: e.role, elan: e.elan, route: e.brain.route, end: e.end })), released: r.released.length });
   return r.delivered ? 0 : 1;

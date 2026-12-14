@@ -25,6 +25,14 @@ export async function runLatestRefreshTimeout(root: string, retryOutcome: 'timeo
     if (args[0] === 'rev-parse') {
       return { status: 0, stdout: args.at(-1) === 'refs/remotes/origin/main' ? main : liveHeads.get(args.at(-1)!) ?? head, stderr: '' };
     }
+    if (args[0] === 'for-each-ref') {
+      const prefix = args.at(-1)!;
+      const stdout = prNumbers.map(n => {
+        const ref = `${prefix}${n}`;
+        return `${liveHeads.get(ref) ?? head} ${ref}`;
+      }).join('\n');
+      return { status: 0, stdout, stderr: '' };
+    }
     if (args[0] === 'diff') {
       diffRanges.push(args.at(-1)!);
       return { status: 0, stdout: 'src/example.ts', stderr: '' };
@@ -59,9 +67,12 @@ export async function runLatestRefreshTimeout(root: string, retryOutcome: 'timeo
   const paths = { seatState: root, repo: root, tools: root, stateRoot: root, ledgerFile: '', landLock: '', predictorFile: '', knowhowFile: '' };
   const intake = await resolveCars(prNumbers, paths, d, undefined, () => null);
   const heads = prNumbers.map(n => prNow(n)?.head ?? null);
-  const expired = prNow(prNumbers[0]!, now - ageMs + policy.localGitLatest.staleMaxSec * 1000);
+  // LAND-LOCAL-GIT-REFRESH-TIMEOUT: the latest attempt is a retained timeout → the wall is stale_max_sec ⊕ retained_grace_sec.
+  const wallMs = (policy.localGitLatest.staleMaxSec + (policy.localGitLatest.retainedGraceSec ?? 0)) * 1000;
+  const expired = prNow(prNumbers[0]!, now - ageMs + wallMs);
+  const lastInGrace = prNow(prNumbers[0]!, now - ageMs + wallMs - 1);
   const repeat = refreshLocalGitLatest(target, options);
-  return { intake, heads, head, updatedHead, main, diffRanges, attempts, refreshed, seeded, repeat, expired, prNow, now };
+  return { intake, heads, head, updatedHead, main, diffRanges, attempts, refreshed, seeded, repeat, expired, lastInGrace, prNow, now, wallMs, ageMs };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

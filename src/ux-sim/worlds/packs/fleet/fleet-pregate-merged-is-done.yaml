@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-PREGATE-MERGED-IS-DONE
+    module: src/ux-sim/sim-world/fleet/fleet-pregate-merged-is-done.ts

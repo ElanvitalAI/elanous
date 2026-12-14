@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46027-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The 08:17Z replay with two ready spots at 0.02 load per CPU and 218 queued desk jobs makes exactly one fake cloud launch."
+    },
+    "supervisors/GOAL-SPOT-IDLE-GUARD-DESK-AWARE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The launch reservation permits a single cloud call while the desk lane has 218 queued jobs."
+    }
+  }
+}

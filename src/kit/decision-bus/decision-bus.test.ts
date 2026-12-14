@@ -1,10 +1,12 @@
 // DECISION-TO-BUS-AUTO — the pure halves of kit/decision-bus (the full path is the sim scene DECISION-BUS-TWO-SOURCES).
 // Expectations are independent literals (rule 11).
 import { describe, expect, test } from 'bun:test';
+import { Command } from 'commander';
+import { registerBusCommands } from '../../cli/bus-cli.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readBus } from '../../op-context-bus/bus.js';
+import { busAck, busPost, readAcks, readBus } from '../../op-context-bus/bus.js';
 import type { DecisionEntry } from '../../decisions/decision-ledger.js';
 import { changeLogRows, crownRecordInput, decisionBusPolicyOf, decisionPointer, docRowPointer, newChangeLogRows, pointDecisionToBus, unreadDecisionCard } from './index.js';
 
@@ -77,4 +79,58 @@ describe('crown record + policy', () => {
       .toEqual({ space: 'HQ', reader: 'OP', lookbackH: 24, unreadH: 24, maxPerTick: 40, ref: 'origin/main', docs: 'docs/conductor' });
     expect(() => decisionBusPolicyOf({ space: 'HQ', reader: 'OP', lookback_h: 24, max_per_tick: 40, ref: 'origin/main', docs: 'docs/conductor' })).toThrow('unread_h');
   });
+});
+
+describe('OP decision cursor', () => {
+  const input = { space: 'HQ', reader: 'OP', lookback_h: 24, unread_h: 24, max_per_tick: 40, ref: 'origin/main', docs: 'docs/conductor' };
+  const now = Date.parse('2026-12-14T12:00:00Z');
+
+  function withPointers(run: (root: string, ids: string[]) => void): void {
+    const root = mkdtempSync(join(tmpdir(), 'decision-bus-op-cursor-'));
+    try {
+      const ids = Array.from({ length: 10 }, (_, i) => {
+        const result = busPost(root, { from: 'DECISIONS', type: 'decision', body: `Decision pointer ${i}` },
+          { space: 'HQ', now: now - 25 * 3_600_000 + i });
+        if (result.kind !== 'posted') throw new Error('Expected a new decision pointer');
+        return result.entry.id;
+      });
+      run(root, ids);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test('Director ack through the final pointer suppresses all ten overdue decisions', () => withPointers((root, ids) => {
+    const policy = decisionBusPolicyOf({ ...input, reader_aliases: [' claude-op '] });
+    expect(unreadDecisionCard(root, policy, now)?.ids).toHaveLength(10);
+    busAck(root, ids[9]!, 'CLAUDE-OP', { space: 'HQ', now });
+    expect(unreadDecisionCard(root, policy, now)).toBeNull();
+  }));
+
+  test('the furthest declared reader wins and OP still receives the remaining pointers', () => withPointers((root, ids) => {
+    busAck(root, ids[4]!, 'CLAUDE-OP', { space: 'HQ', now });
+    busAck(root, ids[9]!, 'TC', { space: 'HQ', now });
+    const policy = decisionBusPolicyOf({ ...input, reader_aliases: ['CLAUDE-OP'] });
+    const card = unreadDecisionCard(root, policy, now);
+    expect(card?.ids).toEqual([ids[5], ids[6], ids[7], ids[8], ids[9]]);
+    expect(card?.to).toBe('OP');
+    expect(card?.body).toContain('--as OP 또는 Director 세션이면 --as CLAUDE-OP');
+    expect(unreadDecisionCard(root, decisionBusPolicyOf(input), now)?.ids).toHaveLength(10);
+    busAck(root, ids[7]!, 'OP', { space: 'HQ', now });
+    expect(unreadDecisionCard(root, policy, now)?.ids).toEqual([ids[8], ids[9]]);
+  }));
+
+  test('a verified Director session is refused when acking as OP', () => withPointers((root, ids) => {
+    const program = new Command();
+    const errors: string[] = [];
+    const exitCodes: number[] = [];
+    registerBusCommands(program, {
+      callerSeat: () => 'OP', verifyProxy: () => ({ ok: true }), stateRoot: () => root,
+      err: line => errors.push(line), setExitCode: code => exitCodes.push(code),
+    });
+    program.parse(['bus', 'ack', ids[9]!, '--as', 'OP', '--space', 'HQ'], { from: 'user' });
+    expect(errors).toEqual(['bus: this process is the CLAUDE-OP session — it writes as CLAUDE-OP only']);
+    expect(exitCodes).toEqual([2]);
+    expect(readAcks(root, 'HQ')).toEqual([]);
+  }));
 });

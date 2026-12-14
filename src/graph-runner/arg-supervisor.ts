@@ -10,6 +10,7 @@ import { MACROPHAGE_REPAIR_LADDER_LIMITS } from '../release-loop/macrophage-repa
 import { proposeOpenArg, recordOpenArgMemory, validateOpenArgProposal, type ArgOpenDecision, type ArgOpenProposal } from './arg-open-proposal.js';
 import { ArgFeedbackDurabilityError, readArgFeedback, type ArgFeedbackLedgerPort, type ArgFeedbackSignature } from './arg-feedback-consumer.js';
 import { readGraphRun, runGraph, type GraphRunState } from './runner.js';
+import { advanceWeaveBreaker } from './runner/organ-unit.js';
 import { assertReleaseKnownIssueWaiverApproval, T6_WAIVER_DOCUMENT_SHA, T6_WAIVER_TABLE_SHA } from './release-known-issue-waiver.js';
 export {
   freezeRunSupervisorBindings,
@@ -159,6 +160,8 @@ export interface ArgSupervisorTickRequest {
   readonly graphRevision: number;
   readonly operation: ArgOperation;
   readonly mutableState: ArgMutationState;
+  /** Injectable clock for a deterministic half-open simulation. */
+  readonly breakerNow?: () => Date;
   readonly incidentClaim?: {
     readonly store?: IncidentClaimStore;
     readonly ownerOrder?: readonly SupervisorLoopRef[];
@@ -242,6 +245,12 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
   };
   if (!target.template || target.errors.length || target.template.graphId !== request.targetGraphId || !authorized())
     throw new Error('target graph has no matching ARG supervisor declaration');
+  const breaker = advanceWeaveBreaker({ root: request.root, graphId: request.targetGraphId,
+    outcome: 'before', now: request.breakerNow?.() });
+  if (breaker.authority === 'R0') return { resultType: 'complete', graphRevision: request.graphRevision,
+    graphRun: { graphId: request.targetGraphId, runId: request.targetRunId, status: 'done',
+      path: ['R0'], nodes: [], reason: 'weave-breaker-open', executed: 0, dryRun: false,
+      statePath: resolve(request.root, 'graph-runs', request.targetGraphId, `${request.targetRunId}.json`) } };
   const graphPath = resolve(dirname(request.loopPath), graph);
   const ledgerPath = resolve(request.root, 'graph-supervisors/actions.jsonl');
   let initialState = {
@@ -631,6 +640,8 @@ export async function runArgSupervisorTick(request: ArgSupervisorTickRequest): P
       } });
   }
   const terminalNode = graphRun.path.at(-1);
+  advanceWeaveBreaker({ root: request.root, graphId: request.targetGraphId,
+    outcome: terminalNode === 'done' ? 'success' : 'failed', now: request.breakerNow?.() });
   // The legacy tick result has only complete/input_required; never turn its fallback
   // value into a completion event unless the graph actually reached done.
   const resultType = terminalNode === 'needs-human' ? 'input_required' as const : 'complete' as const;

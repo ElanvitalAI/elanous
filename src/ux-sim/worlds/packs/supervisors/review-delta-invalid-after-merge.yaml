@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-DELTA-INVALID-AFTER-MERGE, module: src/ux-sim/sim-world/supervisors/review-delta-invalid-after-merge.ts }
+  - { id: REVIEW-DELTA-INVALID-AFTER-MERGE-EDGES, module: src/ux-sim/sim-world/supervisors/review-delta-invalid-after-merge.ts }
+  - { id: REVIEW-DELTA-INVALID-AFTER-MERGE-EVENT, module: src/ux-sim/sim-world/supervisors/review-delta-invalid-after-merge.ts }

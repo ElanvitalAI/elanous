@@ -9,9 +9,10 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { defaultSshRunner, localShellRunner, parseLease, sshLeaseStore, type LeaseRecord, type LeaseStore, type SshRunner } from './lease.js';
 import { declaredHqHost, declaredStandby } from './declaration.js';
-import { checkPromotionMirror, hostNamesFor, promoteHq, type PromoteResult } from './promote.js';
+import { checkPromotionMirror, hostNamesFor, installStandbyServiceUnits, prepareStandbyServiceUnits, promoteHq, type PlannedPromotionHandoff, type PromoteLine, type PromoteResult } from './promote.js';
 import { cronFenceVerdict, type HostTriggerRef } from './fence-audit.js';
-import { checkStandbyServicePlists, ensureStandbyServicePlists, handoffPromoteNexusToLaunchd } from './standby-services.js';
+import { checkStandbyServicePlists, handoffPromoteNexusToLaunchd } from './standby-services.js';
+export { ensureStandbyServicePlists } from './standby-services.js';
 
 /** HQ-LEASE-DRIVES-SERVICES (0.4.3 P0): launchd services driven strictly by HQ lease ownership (start order; bootout runs in reverse). */
 export const hqLeaseDrivenServices = [
@@ -222,7 +223,9 @@ export interface TransferDeps {
   actor?: string;
   run: SshRunner;
   confirm: (question: string) => boolean;
-  promote: (host: string) => PromoteResult;
+  /** Legacy injected simulation runner whose state is prepared outside the runbook. */
+  promote?: (host: string) => PromoteResult;
+  promotePlanned?: (host: string, handoff: PlannedPromotionHandoff) => PromoteResult;
   journalDir: string;
   reallocatePools: (fromHost: string, toHost: string) => number | null;
   /** Home HQ ssh alias (default = the declared HQ: lease holder ⊕ federation.yaml hq.authorityLocation · CLOUD-HQ-FORMAL). */
@@ -380,7 +383,7 @@ export function defaultTransferDeps(): TransferDeps {
       const count = requireRead(buffer);
       return buffer.toString('utf8', 0, count).trim() === 'TRANSFER';
     },
-    promote: (host) => promoteHq(host, true, undefined, { checkStandbyPlists: true }),
+    promotePlanned: (host, plannedHandoff) => promoteHq(host, true, undefined, { checkStandbyPlists: true, plannedHandoff }),
     journalDir: join(getElanousConfigDir(), 'hq', 'transfers'),
     reallocatePools: (fromHost, toHost) => reallocatePoolsThroughRunner(fromHost, toHost, defaultSshRunner),
     // Tier 1 is ~100 MB (features · mail): the 30 s lease runner is too short for a snapshot and pull.
@@ -388,13 +391,11 @@ export function defaultTransferDeps(): TransferDeps {
       const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `bash -c ${shellQuote(script)}`], { encoding: 'utf8', timeout: 600_000 });
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? String(r.error ?? '') };
     }),
-    services: sshServiceController(run),
-    ensureStandbyPlists: (host) => {
-      const h = defaultSshRunner(host, 'printf "%s\\n%s" "$HOME" "$(uname -s)"');
-      const [home = '', os = ''] = h.stdout.trim().split('\n');
-      if (h.status !== 0 || !home.trim()) return { ok: false, measurement: `home unreadable on ${host}` };
-      return ensureStandbyServicePlists({ host, home: home.trim(), run: defaultSshRunner, platform: os.trim() === 'Linux' ? 'linux' : 'darwin' });
+    services: {
+      ...sshServiceController(run),
+      plistExists: (host, label) => checkStandbyServicePlists({ host, run, services: [label] }).ok,
     },
+    ensureStandbyPlists: (host) => installStandbyServiceUnits(host, run),
     handoffPromoteNexus: (host) => handoffPromoteNexusToLaunchd(host, defaultSshRunner),
   };
 }
@@ -505,66 +506,107 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       return result(false);
     }
     record('⑤ human confirmation', 'done', 'operator typed TRANSFER');
-    const still = lease().current;
-    if (!still || still.holder !== source || still.generation !== before.current.generation || still.renewedAt + still.ttlSeconds < deps.store.read().now) {
-      record('⑥ release old lease', 'failed', 'lease changed before release');
-      return result(false);
+    if (direction === 'promote' && deps.services?.plistExists) {
+      // Repair inactive units before stopping the source or releasing its lease.
+      const installUnits = deps.ensureStandbyPlists;
+      const units = prepareStandbyServiceUnits({ host: to, controller: deps.services }, true,
+        installUnits && (() => installUnits(to)), record);
+      if (!units.ok) return result(false);
     }
-    if (deps.services) {
-      // HQ-LEASE-DRIVES-SERVICES (A3-1 · R-2): bootout source launchd services (telegram first) before releasing lease → 0 double-write, 0 double-poll.
-      const stopped = reconcileHqLeaseServices({
-        host: from,
-        hostNames: [source, ...hostNamesFor(from)],
-        lease: null,
-        now: deps.store.read().now,
-        controller: deps.services,
+    const generation = before.current.generation;
+    const switched: { current?: LeaseRecord; eventRecorded: boolean } = { eventRecorded: true };
+    const switchLease = () => {
+      const still = lease().current;
+      if (!still || still.holder !== source || still.generation !== generation || still.renewedAt + still.ttlSeconds < deps.store.read().now) {
+        record('⑥ release old lease', 'failed', 'lease changed before release');
+        return false;
+      }
+      if (deps.services) {
+        // HQ-LEASE-DRIVES-SERVICES (A3-1 · R-2): bootout source launchd services (telegram first) before releasing lease → 0 double-write, 0 double-poll.
+        const stopped = reconcileHqLeaseServices({
+          host: from,
+          hostNames: [source, ...hostNamesFor(from)],
+          lease: null,
+          now: deps.store.read().now,
+          controller: deps.services,
+        });
+        if (!record('⑤b bootout source services', stopped.ok ? 'done' : 'failed', stopped.measurement)) return false;
+      }
+      let released: { ok?: boolean; record?: { holder?: string; generation?: number } };
+      try { released = JSON.parse(remote(from, leaseCommand('release', { holder: source, generation }))); }
+      catch (error) {
+        record('⑥ release old lease', 'failed', error instanceof Error ? error.message : String(error));
+        return false;
+      }
+      if (released.ok !== true || released.record?.holder !== source || released.record.generation !== generation) {
+        record('⑥ release old lease', 'failed', 'release not confirmed');
+        return false;
+      }
+      record('⑥ release old lease', 'done', `holder=${source} generation=${released.record.generation} released=true`);
+      if (direction === 'handback') {
+        // No holder now: the standby's fenced writers already skip, so the snapshot sees its last write (이중 쓰기 0 · 손실 0).
+        let synced: { ok: boolean; measurement: string };
+        try { synced = (deps.returnSync ?? ((a, b) => returnSyncThroughRunner(a, b, deps.run)))(from, to); }
+        catch (error) { synced = { ok: false, measurement: error instanceof Error ? error.message : String(error) }; }
+        if (!synced.ok) {
+          record('⑥ return sync', 'failed', `${synced.measurement}; no holder — re-acquire on ${from} (\`elanous hq lease acquire\`) to resume there, or retry handback`);
+          return false;
+        }
+        record('⑥ return sync', 'done', synced.measurement);
+      }
+      const acquired = JSON.parse(remote(to, leaseCommand('acquire'))) as { ok?: boolean; record?: { holder?: string; generation?: number } };
+      const { current, now } = lease();
+      if (acquired.ok !== true || acquired.record?.holder !== target || acquired.record.generation !== generation + 1 || current?.holder !== target || current.generation !== acquired.record.generation) {
+        record('⑦ acquire new lease', 'failed', `expected=${target} generation=${generation + 1} observed=${current?.holder ?? 'none'} generation=${current?.generation ?? 'none'}; keep old host fenced, recover manually`);
+        return false;
+      }
+      record('⑦ acquire new lease', 'done', `holder=${target} generation=${current.generation}`);
+      switched.current = current;
+      if (deps.events) {
+        try {
+          deps.events.append({ at: new Date(now * 1000).toISOString(), actor: deps.actor ?? userInfo().username,
+            direction, from: source, to: target, generation: current.generation,
+            reason: direction === 'promote' ? 'Planned standby promotion' : 'Planned return to primary' });
+          record('Arbiter event', 'done', `generation=${current.generation}`);
+        } catch (error) {
+          switched.eventRecorded = record('Arbiter event', 'failed', String(error));
+        }
+      }
+      return true;
+    };
+    const recordPromotion = (lines: readonly PromoteLine[]) => {
+      for (const line of lines) record(`⑧ promotion ${line.step}`, line.status, line.measurement);
+    };
+    if (direction === 'promote' && deps.promotePlanned) {
+      let recorded = 0;
+      const promoted = deps.promotePlanned(to, {
+        source, generation,
+        switchLease(lines) {
+          recordPromotion(lines);
+          recorded = lines.length;
+          return switchLease();
+        },
       });
-      if (!record('⑤b bootout source services', stopped.ok ? 'done' : 'failed', stopped.measurement)) return result(false);
-    }
-    let released: { ok?: boolean; record?: { holder?: string; generation?: number } };
-    try { released = JSON.parse(remote(from, leaseCommand('release', { holder: source, generation: before.current.generation }))); }
-    catch (error) {
-      record('⑥ release old lease', 'failed', error instanceof Error ? error.message : String(error));
-      return result(false);
-    }
-    if (released.ok !== true || released.record?.holder !== source || released.record.generation !== before.current.generation) {
-      record('⑥ release old lease', 'failed', 'release not confirmed');
-      return result(false);
-    }
-    record('⑥ release old lease', 'done', `holder=${source} generation=${released.record.generation} released=true`);
-    if (direction === 'handback') {
-      // No holder now: the standby's fenced writers already skip, so the snapshot sees its last write (이중 쓰기 0 · 손실 0).
-      let synced: { ok: boolean; measurement: string };
-      try { synced = (deps.returnSync ?? ((a, b) => returnSyncThroughRunner(a, b, deps.run)))(from, to); }
-      catch (error) { synced = { ok: false, measurement: error instanceof Error ? error.message : String(error) }; }
-      if (!synced.ok) {
-        record('⑥ return sync', 'failed', `${synced.measurement}; no holder — re-acquire on ${from} (\`elanous hq lease acquire\`) to resume there, or retry handback`);
+      recordPromotion(promoted.lines.slice(recorded));
+      if (!promoted.ok) return result(false);
+    } else {
+      if (direction === 'promote' && !deps.promote) {
+        record('③ copy to promotion universe', 'failed', 'planned promotion runner missing');
         return result(false);
       }
-      record('⑥ return sync', 'done', synced.measurement);
-    }
-    const acquired = JSON.parse(remote(to, leaseCommand('acquire'))) as { ok?: boolean; record?: { holder?: string; generation?: number } };
-    const { current, now } = lease();
-    if (acquired.ok !== true || acquired.record?.holder !== target || acquired.record.generation !== before.current.generation + 1 || current?.holder !== target || current.generation !== acquired.record.generation) {
-      record('⑦ acquire new lease', 'failed', `expected=${target} generation=${before.current.generation + 1} observed=${current?.holder ?? 'none'} generation=${current?.generation ?? 'none'}; keep old host fenced, recover manually`);
-      return result(false);
-    }
-    record('⑦ acquire new lease', 'done', `holder=${target} generation=${current.generation}`);
-    let eventRecorded = true;
-    if (deps.events) {
-      try {
-        deps.events.append({ at: new Date(now * 1000).toISOString(), actor: deps.actor ?? userInfo().username,
-          direction, from: source, to: target, generation: current.generation,
-          reason: direction === 'promote' ? 'Planned standby promotion' : 'Planned return to primary' });
-        record('Arbiter event', 'done', `generation=${current.generation}`);
-      } catch (error) {
-        eventRecorded = record('Arbiter event', 'failed', String(error));
+      if (!switchLease()) return result(false);
+      if (direction === 'promote' && deps.promote) {
+        const promoted = deps.promote(to);
+        recordPromotion(promoted.lines);
+        if (!promoted.ok) return result(false);
       }
     }
+    const current = switched.current;
+    if (!current) {
+      record('⑦ acquire new lease', 'failed', 'promotion did not transfer the lease');
+      return result(false);
+    }
     if (direction === 'promote') {
-      const promoted = deps.promote(to);
-      for (const line of promoted.lines) record(`⑧ promotion ${line.step}`, line.status, line.measurement);
-      if (!promoted.ok) return result(false);
       const reassigned = deps.reallocatePools(from, to);
       if (reassigned === null) {
         record('⑧ resource pool reallocation', 'failed', `pool ledger still references ${from}`);
@@ -573,22 +615,10 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       record('⑧ resource pool reallocation', 'done', `pools=${reassigned} ${from}→${to}`);
     }
     if (deps.services) {
-      // HQ-MOVE-SERVICES-ON-STANDBY: verify standby plists exist (installing inactive plists if wired) and stop any
-      // temporary promote nexus (exact PID) so launchd com.elanous.nexus acquires port 31416 with zero contention.
-      if (direction === 'promote') {
-        if (deps.services.plistExists) {
-          let plistStatus = checkStandbyServicePlists({ host: to, controller: deps.services });
-          if (!plistStatus.ok && deps.ensureStandbyPlists) {
-            const installed = deps.ensureStandbyPlists(to);
-            if (!record('⑧a install standby service plists', installed.ok ? 'done' : 'failed', installed.measurement)) return result(false);
-            plistStatus = checkStandbyServicePlists({ host: to, controller: deps.services });
-          }
-          if (!record('⑧a standby service plists', plistStatus.ok ? 'done' : 'failed', plistStatus.measurement)) return result(false);
-        }
-        if (deps.handoffPromoteNexus) {
-          const handed = deps.handoffPromoteNexus(to);
-          if (!record('⑧a handoff promote nexus', handed.ok ? 'done' : 'failed', handed.measurement)) return result(false);
-        }
+      // Stop the temporary promote nexus before the target services bootstrap.
+      if (direction === 'promote' && deps.handoffPromoteNexus) {
+        const handed = deps.handoffPromoteNexus(to);
+        if (!record('⑧a handoff promote nexus', handed.ok ? 'done' : 'failed', handed.measurement)) return result(false);
       }
       // HQ-LEASE-DRIVES-SERVICES (A3-5 · R-5): confirm zero running services on old holder before bootstrapping target services.
       const sourceStillRunning = hqLeaseDrivenServices.filter((label) => deps.services!.isLoaded(from, label));
@@ -613,7 +643,7 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
       return result(false);
     }
     record('⑨ final fence', 'done', `source=skipped target=allowed generation=${current.generation}`);
-    return result(eventRecorded);
+    return result(switched.eventRecorded);
   } catch (error) {
     record('halt', 'failed', error instanceof Error ? error.message : String(error));
     return result(false);

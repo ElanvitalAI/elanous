@@ -81,3 +81,13 @@ fleet_health_sanitize:
       - id: recreate-from-golden
         destructive: true
         probe: 'echo recreate-from-golden-ok'
+
+host_doctor_tailnet_route:
+  actor: doctor-host
+  max_attempts: 2
+  retry_interval_ms: 300000
+  attempt_window_ms: 3600000
+  reconnect:
+    darwin: 'tailscale down && tailscale up --accept-routes'
+    linux: 'tailscale down && tailscale up --accept-routes'
+    wsl: 'tailscale down && tailscale up --accept-routes'

@@ -1,3 +1,5 @@
+import { codexMirrorExpiryRejected } from '../../oauth/codex-owner-mirror.js';
+
 // kit/credential-keeper/remote-mirror — REMOTE-CRED-MIRROR-FRESH (대표 11-30 05:2x «원격탭은 왜 codex 전체 자격 미러링을 하지 않아서
 // 문제가 생기는데 방치하나 · 수호자 책임인가»).
 // S: remote tab hosts (els/hosts.json · msb1 · minim5 …) run codex on the owner's refresh-free access mirror
@@ -21,6 +23,9 @@ export interface OwnerAccount { readonly account: string; readonly expiresAt: nu
 export interface RemoteAccount {
   readonly account: string; readonly auth: boolean; readonly config: boolean;
   readonly expiresAt: number | null; readonly lastRefresh: string | null; readonly mtimeMs: number | null;
+  /** Aggregate auth.json expiry used by derived children, when that snapshot contains this account. */
+  readonly consumerExpiresAt?: number | null;
+  readonly consumerIssue?: 'missing-entry' | 'unreadable';
   /** a refresh token on a mirror breaks the single-owner rule (it must be access-only) */
   readonly refresh: boolean;
 }
@@ -28,7 +33,7 @@ export interface RemoteAccount {
 export interface RemoteLease { readonly cacheName: string; readonly id: string | null; readonly state: 'live' | 'expired' | 'revoked' | 'invalid'; readonly expiresAt: string | null }
 export interface RemoteProbe { readonly accounts: readonly RemoteAccount[]; readonly leases: readonly RemoteLease[] }
 export interface RemoteMirrorPolicy {
-  /** a mirrored access token with less than this left is stale (push the owner's newer one) */
+  /** a mirrored access token with at most this much time left is stale (push the owner's newer one) */
   readonly minLeftH: number;
   /** the owner's token is newer than the mirror's by more than this → the owner refreshed after the last push */
   readonly lagMin: number;
@@ -50,6 +55,9 @@ export interface RemoteMirrorVerdict {
   /** expired or expiring (not revoked) static leases — the env names `eln secret lease <ENV> --to <host>` takes */
   readonly deadLeases: readonly string[];
   readonly minLeftH: number | null;
+  readonly expiryRejections: readonly string[];
+  readonly consumerIssues: readonly string[];
+  readonly accountExpiries: readonly { account: string; expiresAt: number | null }[];
 }
 
 /** Owner store row → mirror account name (`openai-codex` = default · `openai-codex:<n>` = n · pack seat homes are not owners). */
@@ -63,21 +71,29 @@ const H_MS = 3_600_000; const MIN_MS = 60_000; // 출처: time units (ms per hou
 
 /** Pure: the remote disk vs the owner's homes → one verdict. A null probe = unreachable (not measured). */
 export function judgeRemoteMirror(host: string, probe: RemoteProbe | null, owner: readonly OwnerAccount[], nowMs: number, p: RemoteMirrorPolicy): RemoteMirrorVerdict {
-  const empty = { missing: [], noConfig: [], stale: [], refreshLeak: [], deadLeases: [], minLeftH: null } as const;
+  const empty = { missing: [], noConfig: [], stale: [], refreshLeak: [], deadLeases: [], minLeftH: null, accountExpiries: [], expiryRejections: [], consumerIssues: [] } as const;
   if (!probe) return { host, status: 'unreachable', mirror: 'unreachable', lease: 'unknown', why: 'not reachable (ssh) — not measured', ...empty };
   const expected = owner.filter(o => o.connected).map(o => o.account);
   const byName = new Map(probe.accounts.map(a => [a.account, a] as const));
   const missing = expected.filter(n => !byName.get(n)?.auth);
   const noConfig = expected.filter(n => byName.get(n)?.auth && !byName.get(n)!.config);
   const refreshLeak = probe.accounts.filter(a => a.refresh).map(a => a.account);
-  const stale: string[] = []; let minLeft: number | null = null;
+  const stale: string[] = [];
+  const expiryRejections: string[] = [];
+  const consumerIssues: string[] = [];
+  let minLeft: number | null = null;
   for (const o of owner.filter(x => x.connected)) {
     const r = byName.get(o.account); if (!r?.auth) continue;
-    const left = r.expiresAt === null ? null : (r.expiresAt - nowMs) / H_MS;
+    if (r.consumerIssue) consumerIssues.push(o.account);
+    const consumerExpiry = r.consumerIssue ? null : r.consumerExpiresAt;
+    const rejectsForExpiry = !r.consumerIssue && consumerExpiry !== undefined && codexMirrorExpiryRejected(consumerExpiry, nowMs);
+    if (rejectsForExpiry) expiryRejections.push(o.account);
+    const expiry = r.expiresAt === null || consumerExpiry === null ? null : Math.min(r.expiresAt, consumerExpiry ?? r.expiresAt);
+    const left = expiry === null ? null : (expiry - nowMs) / H_MS;
     if (left !== null) minLeft = minLeft === null ? left : Math.min(minLeft, left);
     const ownerNewer = o.expiresAt !== null && r.expiresAt !== null && o.expiresAt - r.expiresAt > p.lagMin * MIN_MS;
     const ownerRefreshedAfter = !!o.lastRefresh && !!r.lastRefresh && Date.parse(o.lastRefresh) - Date.parse(r.lastRefresh) > p.lagMin * MIN_MS;
-    if (left === null || left < p.minLeftH || ownerNewer || ownerRefreshedAfter) stale.push(o.account);
+    if (left === null || left <= p.minLeftH || ownerNewer || ownerRefreshedAfter) stale.push(o.account);
   }
   // a revoked lease is a decision (tombstone) — left alone · an expired / soon-expiring one is a lapse the remote cannot survive
   const expiring = (l: RemoteLease) => l.state === 'live' && !!l.expiresAt && Date.parse(l.expiresAt) - nowMs < p.leaseRenewBeforeH * H_MS;
@@ -86,26 +102,40 @@ export function judgeRemoteMirror(host: string, probe: RemoteProbe | null, owner
   const lease = deadLeases.length ? 'dead' : 'ok';
   const status = mirror === 'partial' || mirror === 'refresh-leak' || mirror === 'stale' ? mirror : lease === 'dead' ? 'lease-dead' : mirror;
   const why = [
-    missing.length ? `auth 없음 ${missing.join(',')}` : '', stale.length ? `낡음 ${stale.join(',')}` : '',
+    missing.length ? `auth 없음 ${missing.join(',')}` : '',
+    ...(['missing-entry', 'unreadable'] as const).map(issue => {
+      const affected = consumerIssues.filter(account => byName.get(account)?.consumerIssue === issue);
+      return affected.length ? `소비자 미러 ${issue === 'missing-entry' ? '항목 없음' : '읽기 실패'} ${affected.join(',')}` : '';
+    }),
+    expiryRejections.length ? `expiry 거절 ${expiryRejections.join(',')}` : '', stale.length ? `낡음 ${stale.join(',')}` : '',
     noConfig.length ? `config.toml 없음 ${noConfig.join(',')}` : '', deadLeases.length ? `만료·만료 임박 임대 ${deadLeases.join(',')}` : '',
     refreshLeak.length ? `⚠ refresh 토큰 있음 ${refreshLeak.join(',')}` : '',
   ].filter(Boolean).join(' · ') || `미러 ${expected.length} 계정 신선 · 최소 ${minLeft === null ? '?' : Math.floor(minLeft)}h 남음`;
-  return { host, status, mirror, lease, why, missing, noConfig, stale, refreshLeak, deadLeases, minLeftH: minLeft === null ? null : Math.floor(minLeft) };
+  const accountExpiries = probe.accounts.filter(a => a.auth).map(({ account, expiresAt, consumerExpiresAt, consumerIssue }) =>
+    ({ account, expiresAt: consumerIssue ? null : consumerExpiresAt === undefined ? expiresAt : consumerExpiresAt }));
+  return { host, status, mirror, lease, why, missing, noConfig, stale, refreshLeak, deadLeases, accountExpiries, expiryRejections, consumerIssues, minLeftH: minLeft === null ? null : Math.floor(minLeft) };
 }
 
 /** The remote probe (python3 on the remote · stdin) — prints ONE JSON line of metadata. It decodes the access JWT for `exp`
  *  only and never prints a token or key value. Mirror root = the CLI mirror the owner's push installs. */
 export const REMOTE_MIRROR_PROBE_PY = String.raw`
-import json, os, glob, base64
+import json, os, glob, base64, math
 h = os.path.expanduser('~')
 root = os.path.join(h, '.elanous', 'remote-parent-credentials', 'cli-mirror')
 def exp_of(t):
     try:
         s = t.split('.')[1]; s += '=' * (-len(s) % 4)
         e = json.loads(base64.urlsafe_b64decode(s)).get('exp')
-        return int(e) * 1000 if isinstance(e, (int, float)) else None
+        return int(e) * 1000 if type(e) in (int, float) and math.isfinite(e) else None
     except Exception:
         return None
+try:
+    with open(os.path.join(root, 'auth.json')) as f:
+        providers = json.load(f).get('providers', {})
+        if not isinstance(providers, dict):
+            raise ValueError('invalid providers')
+except Exception:
+    providers = None
 def acct(name, d):
     a = os.path.join(d, 'auth.json'); r = {'account': name, 'auth': False, 'config': os.path.isfile(os.path.join(d, 'config.toml')), 'expiresAt': None, 'lastRefresh': None, 'mtimeMs': None, 'refresh': False}
     try:
@@ -118,6 +148,23 @@ def acct(name, d):
         r['mtimeMs'] = int(os.path.getmtime(a) * 1000)
     except Exception:
         pass
+    key = 'openai-codex' if name == 'default' else 'openai-codex:' + name
+    if providers is None:
+        r['consumerIssue'] = 'unreadable'
+        return r
+    if key not in providers:
+        r['consumerIssue'] = 'missing-entry'
+        return r
+    try:
+        entry = providers[key]
+        t = entry.get('tokens') or {}
+        if entry.get('authMode') == 'chatgpt' and t.get('refreshToken') == '' and t.get('refresh_token') == '' and isinstance(t.get('accessToken'), str) and t['accessToken']:
+            exp = t.get('expiresAt')
+            r['consumerExpiresAt'] = exp if type(exp) in (int, float) and math.isfinite(exp) else None
+        else:
+            r['consumerIssue'] = 'unreadable'
+    except Exception:
+        r['consumerIssue'] = 'unreadable'
     return r
 out = {'accounts': [], 'leases': []}
 if os.path.isdir(os.path.join(root, 'codex-default')): out['accounts'].append(acct('default', os.path.join(root, 'codex-default')))
@@ -151,7 +198,9 @@ export function parseRemoteProbe(stdout: string): RemoteProbe | null {
   const accounts: RemoteAccount[] = [];
   for (const a of o.accounts as Array<Record<string, unknown>>) {
     if (!a || typeof a.account !== 'string' || !ACCOUNT.test(a.account)) continue;
-    accounts.push({ account: a.account, auth: a.auth === true, config: a.config === true, expiresAt: num(a.expiresAt), lastRefresh: str(a.lastRefresh), mtimeMs: num(a.mtimeMs), refresh: a.refresh === true });
+    accounts.push({ account: a.account, auth: a.auth === true, config: a.config === true, expiresAt: num(a.expiresAt), lastRefresh: str(a.lastRefresh), mtimeMs: num(a.mtimeMs), refresh: a.refresh === true,
+      ...(a.consumerIssue === 'missing-entry' || a.consumerIssue === 'unreadable' ? { consumerIssue: a.consumerIssue } : {}),
+      ...(Object.hasOwn(a, 'consumerExpiresAt') ? { consumerExpiresAt: num(a.consumerExpiresAt) } : {}) });
   }
   const leases: RemoteLease[] = [];
   for (const l of o.leases as Array<Record<string, unknown>>) {
@@ -202,4 +251,58 @@ export function duplicateOwnerAccounts(rows: ReadonlyArray<{ readonly account: s
   const by = new Map<string, string[]>();
   for (const r of rows) if (r.tag) by.set(r.tag, [...(by.get(r.tag) ?? []), r.account]);
   return [...by.values()].filter(g => g.length > 1).map(g => [...g].sort().join('=')).sort();
+}
+
+type MirrorPayload = { elanousAuth: string; codexAuth: string; ghToken: string };
+type MirrorDelivery = Omit<MirrorPayload, 'ghToken'> & { account: string };
+type MirrorExpiry = { account: string; expiresAt: number };
+type PrerefreshPorts = Parameters<typeof import('../../task-orchestrator/surfaces/self-implement-pod.js').podCodexCredentialWithPrerefresh>[1];
+
+function mirrorExpiry(payload: MirrorPayload): number {
+  const state = JSON.parse(payload.elanousAuth) as { providers?: Record<string, { tokens?: { expiresAt?: number } }> };
+  const expiry = state.providers?.['openai-codex']?.tokens?.expiresAt;
+  if (typeof expiry !== 'number' || !Number.isFinite(expiry)) throw new Error('Codex mirror expiry unavailable');
+  return expiry;
+}
+
+/** Reuse the owner fence and account lock of the existing prerefresh path. The receipt contains metadata only. */
+export async function pushFreshCodexMirrors(accounts: readonly string[], ports: Pick<PrerefreshPorts, 'refresh' | 'isLeaseHolder' | 'lockPath'> & {
+  readonly read: (account: string) => MirrorPayload;
+  readonly deliver: (mirrors: readonly MirrorDelivery[]) => void;
+  readonly minLeftH: number;
+  readonly now?: () => number;
+  readonly allowEmpty?: boolean;
+}): Promise<{ delivered: MirrorExpiry[]; skipped: import('../../oauth/codex-owner-mirror.js').CodexMirrorSkippedAccount[] }> {
+  const { PodCodexExpiringError, podCodexCredentialWithPrerefresh } = await import('../../task-orchestrator/surfaces/self-implement-pod.js');
+  const { collectCodexMirrorCredentials } = await import('../../oauth/codex-owner-mirror.js');
+  const now = ports.now ?? Date.now;
+  const ready = new Map<string, (MirrorDelivery & { expiresAt: number }) | Error>();
+  for (const account of accounts) {
+    try {
+      const credentials = await podCodexCredentialWithPrerefresh(account, {
+        refresh: ports.refresh, isLeaseHolder: ports.isLeaseHolder, lockPath: ports.lockPath,
+        credentials: name => {
+          const payload = ports.read(name);
+          const leftH = (mirrorExpiry(payload) - now()) / H_MS;
+          if (leftH <= ports.minLeftH) throw new PodCodexExpiringError(name, leftH);
+          return payload;
+        },
+      });
+      if (!credentials) throw new PodCodexExpiringError(account, 0);
+      ready.set(account, { account, elanousAuth: credentials.elanousAuth, codexAuth: credentials.codexAuth, expiresAt: mirrorExpiry(credentials) });
+    } catch (error) {
+      ready.set(account, error instanceof Error ? error : new Error('Codex credential unavailable'));
+    }
+  }
+  const { mirrors, skipped } = collectCodexMirrorCredentials(accounts, account => {
+    const entry = ready.get(account);
+    if (!entry || entry instanceof Error) throw entry ?? new Error('Codex credential unavailable');
+    if (entry.expiresAt <= now() + ports.minLeftH * H_MS) throw new PodCodexExpiringError(account, (entry.expiresAt - now()) / H_MS);
+    return entry;
+  }, { allowEmpty: ports.allowEmpty });
+  if (mirrors.length) {
+    if (!await ports.isLeaseHolder()) throw new Error('Codex mirror delivery requires the current owner lease');
+    ports.deliver(mirrors.map(({ account, elanousAuth, codexAuth }) => ({ account, elanousAuth, codexAuth })));
+  }
+  return { delivered: mirrors.map(({ account, expiresAt }) => ({ account, expiresAt })), skipped };
 }

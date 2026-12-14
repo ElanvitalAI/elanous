@@ -92,6 +92,25 @@ test('duplicate declared target IDs refuse delivery before any target starts, th
   expect(listGraphRuns(f.root).runs.filter(run => run.graphId === 'target')).toHaveLength(1);
 });
 
+test('declared targets are reused across events yet a graph added or edited between events is routed next time', async () => {
+  const f = fixture();
+  writeTarget(f.graphs, 'target-a', 'source', 'demo.ready');
+  writeTarget(f.graphs, 'target-b', 'source', 'demo.other');
+  await runSource(f);
+  const options = { graphRoot: f.root, registryRoot: f.root, stateRoot: f.root };
+  expect(listGraphRuns(f.root).runs.filter(run => run.graphId.startsWith('target-')).map(run => run.graphId)).toEqual(['target-a']);
+
+  writeTarget(f.graphs, 'target-c', 'source', 'demo.ready');
+  writeTarget(f.graphs, 'target-b', 'source', 'demo.ready');
+  await dispatchGraphEventToDeclaredTargets(f.emitted[0]!, options);
+  expect(listGraphRuns(f.root).runs.filter(run => run.graphId.startsWith('target-')).map(run => run.graphId).sort())
+    .toEqual(['target-a', 'target-b', 'target-c']);
+
+  rmSync(join(f.graphs, 'target-c.yaml'));
+  const again = await dispatchGraphEventToDeclaredTargets(f.emitted[0]!, options);
+  expect(again.map(result => result.registration.graphId).sort()).toEqual(['target-a', 'target-b']);
+});
+
 test('custom events using lifecycle-like prefixes still route', async () => {
   for (const eventType of ['node-custom', 'release.custom']) {
     const f = fixture(eventType);

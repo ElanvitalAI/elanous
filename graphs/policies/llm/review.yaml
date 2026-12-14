@@ -48,6 +48,10 @@ review:
     # … they are bounded per PR instead: the same PR head failing for one of those reasons this many times → no more reviewer runs on
     # that head (refusal `pr-head-retry-spent` · no model call) until a new head is pushed.
     pr_head_retry_max: 3
+    # These reasons stay exempt from reviewer health and charge the PR budget only after a failed full heal on its head.
+    non_reviewer_reasons_after_heal:
+      - delta-assessment-incomplete
+      - delta-assessment-invalid
   # Claude account pool (accounts from accounts.yaml claude · no second list): reset-nearest first · a sample older than
   # probe_max_age_min is re-read with one cheap CLI call per logged-in account before deciding.
   claude_pool:

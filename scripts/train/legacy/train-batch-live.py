@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import socket
@@ -348,6 +349,21 @@ def select(rows, conflicts, limit=MAX_BATCH):
         else:
             deferred.append({'pr': row.pr, 'reason': 'batch cap'})
     return chosen, deferred
+
+
+def require_train_admission():
+    fence = os.environ.get('ELANOUS_TRAIN_FENCE_CLI')
+    if fence:
+        try:
+            result = subprocess.run(['bun', fence, 'guard'], stdout=subprocess.DEVNULL)
+            if result.returncode == 0:
+                return
+        except OSError as error:
+            print(f'train admission unavailable: {error}', file=sys.stderr)
+        denied = os.environ.get('ELANOUS_TRAIN_FENCE_DENIED')
+        if denied:
+            Path(denied).touch()
+        raise SystemExit(75)
 
 
 def command(argv, cwd=None, timeout=120):
@@ -2083,6 +2099,39 @@ def land_single_command(script, run_id, row, side_main, gate_host, summary):
             side_main[:12], gate_host, str(summary)]
 
 
+def run_land_step(argv, timeout):
+    require_train_admission()
+    if not os.environ.get('ELANOUS_TRAIN_FENCE_CLI'):
+        return command(argv, timeout=timeout)
+    # land-single owns its preflight and merge mutex. Recheck inside it at command
+    # dispatch too, after those potentially long waits.
+    with tempfile.TemporaryDirectory(prefix='train-land-admission-') as root:
+        denied = Path(root) / 'denied'
+        for name in ('gh', 'git'):
+            executable = shutil.which(name)
+            if executable is None:
+                continue
+            shim = Path(root) / name
+            invocation = [sys.executable, str(Path(__file__).resolve()), '--guard-land-command', name, executable]
+            shim.write_text(f'#!/bin/sh\nexec {shlex.join(invocation)} "$@"\n', encoding='utf-8')
+            shim.chmod(stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR)
+        env = {**os.environ, 'PATH': root + os.pathsep + os.environ.get('PATH', os.defpath),
+               'ELANOUS_TRAIN_FENCE_DENIED': str(denied)}
+        result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+        if denied.exists() or result.returncode == 75:
+            raise SystemExit(75)
+        return result
+
+
+def guard_land_command(name, executable, argv):
+    merge = name == 'gh' and (argv[:2] == ['pr', 'merge'] or
+                              (argv[:1] == ['api'] and any('/merge' in arg or arg == 'graphql' for arg in argv[1:])))
+    push = name == 'git' and 'push' in argv
+    if merge or push:
+        require_train_admission()
+    os.execv(executable, [executable, *argv])
+
+
 def remote_worker_setup(remote_art, remote_tmpdir):
     """Keep shared batch artifacts readable while isolating worker temp/state from the host profile."""
     art = shlex.quote(remote_art)
@@ -2531,7 +2580,7 @@ def pr_head_branch(repo, pr, expected_head=None):
     return branch
 
 
-def build_remote_generated_push_command(worktree, pr, old_head, branch, files, run_id):
+def build_remote_generated_push_command(worktree, pr, old_head, branch, files, run_id, *, prepare_only=False):
     if (not str(worktree).startswith('/') or not re.fullmatch(r'[0-9a-f]{40}', old_head)
             or not re.fullmatch(r'[0-9]+', str(pr)) or not re.fullmatch(r'[0-9]+', str(run_id))
             or not files or any(path not in GENERATED_REGEN_OUTPUTS for path in files)):
@@ -2561,7 +2610,10 @@ def build_remote_generated_push_command(worktree, pr, old_head, branch, files, r
         'if git diff --cached --quiet; then echo REGEN_BRANCH_NO_DIFF=1; exit 0; fi',
         'git -c user.name=OP-train -c user.email=op-train@local commit -m "docs: refresh generated outputs for integrated train"',
         'new_head=$(git rev-parse HEAD)',
-        'git push "$pull_remote" "$new_head:$branch_ref"',
+    ])
+    if not prepare_only:
+        lines.append('git push "$pull_remote" "$new_head:$branch_ref"')
+    lines.extend([
         'cd ~/source/elanous-agent',
         'printf "REGEN_PR_HEAD=%s\\n" "$new_head"',
     ])
@@ -2569,7 +2621,10 @@ def build_remote_generated_push_command(worktree, pr, old_head, branch, files, r
 
 
 def push_remote_generated_outputs(host, worktree, row, branch, files, run_id):
-    payload = build_remote_generated_push_command(worktree, row.pr, row.head, branch, files, run_id)
+    require_train_admission()
+    guarded = bool(os.environ.get('ELANOUS_TRAIN_FENCE_CLI'))
+    payload = build_remote_generated_push_command(worktree, row.pr, row.head, branch, files, run_id,
+                                                  prepare_only=guarded)
     result = command(ssh_remote_command(host, payload), timeout=180)
     output = (result.stdout or '') + (result.stderr or '')
     if result.returncode:
@@ -2579,7 +2634,21 @@ def push_remote_generated_outputs(host, worktree, row, branch, files, run_id):
         if re.search(r'^REGEN_BRANCH_NO_DIFF=1$', output, re.M):
             return ''
         raise RuntimeError(f'generated-output candidate update unmeasured #{row.pr}: {output[-700:]}')
-    return match.group(1)
+    new_head = match.group(1)
+    if not guarded:
+        return new_head
+    branch_ref = shlex.quote('refs/heads/' + branch)
+    push = '\n'.join([
+        'set -euo pipefail', 'cd ~/source/elanous-agent',
+        'if git remote get-url github >/dev/null 2>&1; then pull_remote=github; else pull_remote=origin; fi',
+        f'branch_ref={branch_ref}',
+        f'git push "$pull_remote" {new_head}:"$branch_ref"',
+    ])
+    require_train_admission()
+    result = command(ssh_remote_command(host, push), timeout=180)
+    if result.returncode:
+        raise RuntimeError(f'generated-output candidate push failed #{row.pr} on {host}: {(result.stderr or result.stdout)[-1000:]}')
+    return new_head
 
 
 def update_queue_head(queue, pr, old_head, new_head, old_evidence=None, new_evidence=None):
@@ -2622,6 +2691,7 @@ def update_queue_head(queue, pr, old_head, new_head, old_evidence=None, new_evid
             stream.flush()
             os.fsync(stream.fileno())
         os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+        require_train_admission()
         os.replace(temp, path)
         directory_fd = os.open(path.parent, os.O_RDONLY)
         try:
@@ -3571,7 +3641,7 @@ def run_live(args):
             wait_queue_lock_clear(queue, 'before landing')
             landed = []
             for row in retry_rows:
-                result = command(land_single_command(args.land_single, remote_id, row,
+                result = run_land_step(land_single_command(args.land_single, remote_id, row,
                                                      args.side_main, gate_host, summary),
                                  timeout=args.land_timeout)  # OP 10-27 19:4x: land-single 은 main12 를 요구 — 40자를 넘기면 착지 단계에서 거부
                 if result.returncode:
@@ -3656,6 +3726,8 @@ def main(argv=None):
     return 0
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--guard-land-command']:
+        guard_land_command(sys.argv[2], sys.argv[3], sys.argv[4:])
     try: sys.exit(main())
     except Exception as exc:
         print(f'BATCH REFUSED: {exc}', file=sys.stderr)

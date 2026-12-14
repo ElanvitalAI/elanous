@@ -55,14 +55,14 @@
       dialog: 'What the Windows window looks like', s1: '① A Windows window appears in the middle', s2: '② Press the blue [Yes]', s3: '③ The rest continues by itself',
       wait: 'Waiting for your approval… setup continues by itself once approved (you can close this page then).',
       taskbar: 'Don’t see it? Click the flashing shield in the taskbar.',
-      pub: 'It shows publisher «ElanvitalAI». A build before signing may show «Publisher: Unknown» — that is expected.',
+      pub: 'The window says «Windows PowerShell» — verified publisher «Microsoft Windows». That is Elanous asking, through Windows PowerShell, to prepare this PC. Press [Yes].',
       no: 'Pressed [No]? Nothing changed. Run the same setup command again when you are ready.' },
     ko: { prog: '승인 1/1', head: '곧 Windows 가 한 번 묻습니다 — [예] 를 눌러 주세요',
       why: 'Linux 환경(WSL)과 보안 샌드박스를 설치하려면 관리자 승인이 한 번 필요해요. 나머지는 자동으로 진행됩니다.',
       dialog: '실제 Windows 창 모양', s1: '① 화면 가운데에 Windows 창이 떠요', s2: '② 파란 [예] 를 눌러요', s3: '③ 나머지는 저절로 진행돼요',
       wait: '승인을 기다리는 중… 승인되면 설치가 저절로 이어져요(그때 이 페이지는 닫아도 돼요).',
       taskbar: '창이 안 보이면: 작업표시줄에서 깜빡이는 방패 아이콘을 눌러요.',
-      pub: '게시자 «ElanvitalAI» 로 보여요. 서명 전 빌드는 «게시자: 알 수 없음» 으로 보일 수 있어요(정상).',
+      pub: '창에는 «Windows PowerShell» · 확인된 게시자 «Microsoft Windows» 가 보여요. Elanous 가 Windows 의 PowerShell 로 이 PC 를 준비하려고 묻는 거예요 — [예] 를 눌러요.',
       no: '[아니요] 를 눌렀다면 아무것도 바뀌지 않았어요. 준비되면 같은 설치 명령을 다시 실행해요.' },
   };
   const want = (location.hash || '').slice(1) || (navigator.language || 'en').slice(0, 2);

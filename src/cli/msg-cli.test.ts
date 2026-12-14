@@ -1992,7 +1992,7 @@ describe('MSG-FILTERS-RELAX — msg post accepts and stores instead of refusing'
     expect(f.stderr).toEqual(['msg post warning (no --kind): stored as --kind info (passive · needsReply=false · no turn) — add --kind <request|question|decision|alert|info|notice|status|report|announce|coord|ack|receipt|goal|consult|coach> and --needs-reply when you wait for an answer']);
     expect(JSON.parse(f.stdout.at(-1)!)).toMatchObject({ id: 1, kind: 'info', needsAck: false });
     await f.run('post', '⏰ 13:20 check', '--from', 'OP', '--to', 'OP', '--kind', 'notice', '--json');
-    expect(JSON.parse(f.stdout.at(-1)!)).toEqual({ diverted: 'self-wake', to: 'OP', kind: 'notice', needsReply: false, line: 'self-mail → scheduled wake for OP (not a mailbox row)' });
+    expect(JSON.parse(f.stdout.at(-1)!)).toEqual({ diverted: 'self-wake', to: 'OP', kind: 'notice', needsReply: false, wakeId: expect.any(String), line: 'self-mail → scheduled wake for OP (not a mailbox row)' });
     await f.run('post', 'board', '--from', 'CLAUDE-OP', '--to', 'OP', '--kind', 'coach');
     expect(f.stdout.at(-1)).toBe('msg post: coach injection → coach note for OP (coach-note 로 전달됨 · one line per 30 min in its next turn · not mail)');
     await f.run('post', 'decide?', '--from', 'CLAUDE-OP', '--to', 'OP', '--kind', 'decision', '--json');

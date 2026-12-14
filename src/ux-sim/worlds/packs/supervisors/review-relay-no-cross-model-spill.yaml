@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-RELAY-NO-CROSS-MODEL-SPILL, module: src/ux-sim/sim-world/supervisors/review-relay-no-cross-model-spill.ts }
+  - { id: REVIEW-RELAY-NO-CROSS-MODEL-SPILL-EDGES, module: src/ux-sim/sim-world/supervisors/review-relay-no-cross-model-spill.ts }
+  - { id: REVIEW-RELAY-NO-CROSS-MODEL-SPILL-EVENT, module: src/ux-sim/sim-world/supervisors/review-relay-no-cross-model-spill.ts }

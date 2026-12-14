@@ -204,6 +204,8 @@ export interface KnobRow {
   /** `<kpi> <op> <number>` — true at verify_at = no effect → revert (unmeasured counts as no effect) */
   readonly revert_if: string;
   readonly status: KnobStatus; readonly at: string; readonly clamped?: boolean; readonly why?: string;
+  /** KNOB-FREEZE-HOST-LOSS: the hosts the change was measured on (a stage lane's open hosts) — a freeze whose hosts left is host loss */
+  readonly hosts?: readonly string[];
 }
 export type KnobInput = Omit<KnobRow, 'kind' | 'status' | 'at' | 'clamped' | 'id'> & { readonly id?: string };
 /** Build one applied knob row · the new value is clamped (the one write door clamps) · refused while the knob is frozen. */
@@ -225,6 +227,20 @@ export function knobChange(i: KnobInput, ledger: readonly KnobRow[], now: Date, 
   const to = Math.min(hi, Math.max(lo, i.to));
   return { kind: 'knob', id: i.id ?? `${i.elan}:${i.knob}:${now.toISOString()}`, elan: i.elan, knob: i.knob, from: i.from, to, clamp: [lo, hi], reason: i.reason,
     verify_at: new Date(i.verify_at).toISOString(), revert_if: i.revert_if, status: 'applied', at: now.toISOString(), ...(to !== i.to ? { clamped: true } : {}) };
+}
+/** KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x · the door the freeze Rx names — `knob.freeze_door` — had no writer): the parent's decision.
+ *  One `kept` row from someone on the succession tail lifts a live freeze (who · why on the row · the value stays the freeze's last
+ *  working value) · refused when the knob is not frozen, `by` is not on the tail or `why` is empty. Pure. */
+export function knobUnfreeze(ledger: readonly KnobRow[], i: { elan: string; knob: string; by: string; why: string }, now: Date, p: ElanLedgerPolicy): KnobRow {
+  const why = i.why.trim(); const by = i.by.trim().toUpperCase();
+  if (!why) throw new Error(`knob ${i.knob}: --why is required (the decision and its cause)`);
+  const tail = p.rx.successionTail.map(a => a.toUpperCase());
+  if (!tail.includes(by)) throw new Error(`knob ${i.knob}: --by ${i.by || '(none)'} — only the parent chain (${tail.join(' › ')}) decides a frozen knob`);
+  const frozen = activeFreeze(ledger, i.elan, i.knob, now, p.knob.freezeTtlMin);
+  if (!frozen) throw new Error(`knob ${i.knob} of ${i.elan} is not frozen — nothing to decide`);
+  const at = now.toISOString();
+  return { ...frozen, id: `${i.elan}:${i.knob}:parent-decision:${at}`, to: frozen.from, status: 'kept', at,
+    reason: `${p.knob.freezeDoor} · by ${by}`, why: `parent decision (${by}): unfreeze — ${why}` };
 }
 const latestKnobs = (list: readonly KnobRow[]): KnobRow[] => { const m = new Map<string, KnobRow>(); for (const r of list) m.set(r.id, r); return [...m.values()]; };
 export const readKnobs = (path: string): KnobRow[] => rows(path).filter((r): r is KnobRow => isObj(r) && r.kind === 'knob') as KnobRow[];

@@ -40,6 +40,8 @@ const CANON_PREFIX = '정본 ';
 export interface DecisionBusPolicy {
   readonly space: string;
   readonly reader: string;
+  /** Additional ack identities that satisfy the primary reader's unread watch. */
+  readonly readerAliases?: readonly string[];
   /** Ledger decisions / main commits older than this are not swept (the first run never floods history). */
   readonly lookbackH: number;
   /** An item past the reader's cursor for longer than this → one card. */
@@ -56,7 +58,16 @@ export interface DecisionBusPolicy {
 export function decisionBusPolicyOf(input: Record<string, unknown>): DecisionBusPolicy {
   const num = (k: string): number => { const v = input[k]; if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`decision-bus: node input ${k} must be a positive number`); return v; };
   const str = (k: string): string => { const v = input[k]; if (typeof v !== 'string' || !v.trim()) throw new Error(`decision-bus: node input ${k} must be a non-empty string`); return v.trim(); };
-  return { space: str('space').toUpperCase(), reader: str('reader').toUpperCase(), lookbackH: num('lookback_h'), unreadH: num('unread_h'), maxPerTick: Math.floor(num('max_per_tick')), ref: str('ref'), docs: str('docs').replace(/\/+$/u, '') };
+  const reader = str('reader').toUpperCase();
+  const aliases = input.reader_aliases;
+  let readerAliases: string[] = [];
+  if (aliases !== undefined) {
+    if (!Array.isArray(aliases) || !aliases.every((alias): alias is string => typeof alias === 'string' && !!alias.trim())) {
+      throw new Error('decision-bus: node input reader_aliases must be an array of non-empty strings');
+    }
+    readerAliases = [...new Set(aliases.map(alias => alias.trim().toUpperCase()))].filter(alias => alias !== reader);
+  }
+  return { space: str('space').toUpperCase(), reader, ...(readerAliases.length ? { readerAliases } : {}), lookbackH: num('lookback_h'), unreadH: num('unread_h'), maxPerTick: Math.floor(num('max_per_tick')), ref: str('ref'), docs: str('docs').replace(/\/+$/u, '') };
 }
 
 const flat = (s: string): string => s.replace(/\s+/gu, ' ').trim();
@@ -211,15 +222,22 @@ export function directiveInputOf(e: DecisionEntry): { source: string; quote: str
 export interface UnreadCard { readonly to: string; readonly body: string; readonly provenanceKey: string; readonly ids: readonly string[] }
 
 /** Pure over the bus files: the overdue pointers (past the reader's ack cursor · older than unread_h) as ONE card. */
-export function unreadDecisionCard(stateRoot: string, policy: Pick<DecisionBusPolicy, 'space' | 'reader' | 'unreadH'>, nowMs: number): UnreadCard | null {
-  const cursor = ackCursor(readAcks(stateRoot, policy.space), policy.reader);
+export function unreadDecisionCard(stateRoot: string, policy: Pick<DecisionBusPolicy, 'space' | 'reader' | 'readerAliases' | 'unreadH'>, nowMs: number): UnreadCard | null {
+  const acks = readAcks(stateRoot, policy.space);
+  let cursor = ackCursor(acks, policy.reader);
+  for (const alias of policy.readerAliases ?? []) {
+    const aliasCursor = ackCursor(acks, alias);
+    if (aliasCursor !== null && (cursor === null || aliasCursor > cursor)) cursor = aliasCursor;
+  }
   const overdue = readBus(stateRoot, policy.space).filter((i: BusItem) => i.type === 'decision' && i.from === DECISION_BUS_FROM
     && (cursor === null || i.id > cursor) && nowMs - Date.parse(i.at) >= policy.unreadH * 3_600_000);
   if (overdue.length === 0) return null;
   const newest = overdue.at(-1)!;
   const lines = overdue.slice(-5).map((i) => `${i.id} ${clip(i.body, 120)}`);
+  const ackAs = [`--as ${policy.reader}`, ...(policy.readerAliases ?? []).map(alias =>
+    alias === 'CLAUDE-OP' ? `Director 세션이면 --as ${alias}` : `--as ${alias}`)].join(' 또는 ');
   const body = `[결정 버스 · 미읽음 ${policy.unreadH}h] ${policy.space} 버스의 \u{1F451} 결정 포인터 ${overdue.length}건을 ${policy.reader} 가 ${policy.unreadH}시간 넘게 읽지 않았다 — `
-    + `${lines.join(' | ')}${overdue.length > 5 ? ` | … ${overdue.length - 5}건 더` : ''} · 읽기: eln bus digest --for ${policy.reader} --space ${policy.space} 뒤 eln bus ack <id> --as ${policy.reader} --space ${policy.space}`;
+    + `${lines.join(' | ')}${overdue.length > 5 ? ` | … ${overdue.length - 5}건 더` : ''} · 읽기: eln bus digest --for ${policy.reader} --space ${policy.space} 뒤 eln bus ack <id> ${ackAs} --space ${policy.space}`;
   return { to: policy.reader, body, provenanceKey: `decision-bus-unread:${policy.space}:${newest.id}`, ids: overdue.map((i) => i.id) };
 }
 

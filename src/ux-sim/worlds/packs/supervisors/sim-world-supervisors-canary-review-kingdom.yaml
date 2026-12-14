@@ -1,0 +1,32 @@
+# SIM-WORLD supervisors · split from the world monolith (HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625):
+# AUD report · rail canary · admin obligations · review loop · judge kingdom · platform kits · bus role subscription.
+schema: 1
+world: supervisors
+scenarios:
+  # AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x) — the auditor speaks as AUD (SUP 대표): one SUP page ⊕ one OP card per slot · agenda lane
+  - { id: AUD-SUP-REPORT, module: src/ux-sim/sim-world/supervisors/aud-sup-report.ts }
+  - { id: SUP-CANARY-REGRESS, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-HEALTHY, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-FLAP, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-HOLD, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-TIMEOUT, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-TIMEOUT-RETRY, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-DROP, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-FALSE, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-PREINSTALL-STALL, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-RESTART-HEALS, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-CANARY-BAD-TARGET, module: src/ux-sim/sim-world/supervisors/rail-canary.ts }
+  - { id: SUP-ADMIN-LEDGER, module: src/ux-sim/sim-world/supervisors/admin-obligations.ts }
+  - { id: SUP-ADMIN-CALENDAR, module: src/ux-sim/sim-world/supervisors/admin-obligations.ts }
+  - { id: SUP-ADMIN-NO-LEDGER, module: src/ux-sim/sim-world/supervisors/admin-obligations.ts }
+  - { id: SUP-REVIEW-MIX-CAP, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  - { id: SUP-REVIEW-OVERLOAD, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  - { id: SUP-REVIEW-BOTH-BLOCKED, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  - { id: SUP-REVIEW-NO-RESULT, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  - { id: SUP-REVIEW-ADOPT-STALE, module: src/ux-sim/sim-world/supervisors/review-loop.ts }
+  - { id: SUP-REVIEW-HOL-ROUND-CAP, module: src/ux-sim/sim-world/supervisors/review-loop.ts }   # REVIEW-LOOP-HOL-ROUND-CAP
+  # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 «JUD 탭 0»): security-4 judgment ⊕ veto by the judge butler ⊕ the review loop (independent model)
+  - { id: JK-SEC-LOOP, module: src/ux-sim/sim-world/supervisors/jud-kingdom-loop.ts }
+  - { id: SUP-PLATFORM-KITS-TICK-LOCK, module: src/ux-sim/sim-world/supervisors/platform-kits-consolidate.ts }
+  - { id: SUP-RES-OPS-SCRIPTS-ABSORB, module: src/ux-sim/sim-world/supervisors/res-ops-scripts-absorb.ts }
+  - { id: SUP-BUS-ROLE-SUBSCRIPTION, module: src/ux-sim/sim-world/supervisors/bus-role-subscription.ts }

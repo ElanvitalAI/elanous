@@ -16,7 +16,7 @@
 //          dissolve memory note / 수복과 인계 = units left come back on the `needs-human` exit (with the blocked units' owner cards
 //          already raised by the organ); a refused organ is a load error naming the missing block.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -28,6 +28,7 @@ import { shippedVerbCatalog } from '../verb-catalog.js';
 import { parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
 import type { ResolvedGraphUnit } from '../../self-implement/graph-unit-resolver.js';
 import type { InProcessHandler, InProcessHandlerContext } from '../in-process-registry.js';
+import { DecisionLedger } from '../../decisions/decision-ledger.js';
 
 export const ORGAN_CALL_PREFIX = 'organ:';
 
@@ -111,6 +112,71 @@ export function resolveOrganUnit(call: string, callerPath: string): ResolvedOrga
 // ── the handler ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** A run-independent breaker ledger shared by the weave's real ARG supervisor. Policy is repository YAML, never a graph input. */
+const BREAKER_POLICY_PATH = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'weave-breaker.yaml');
+export function loadWeaveBreakerPolicy(path = BREAKER_POLICY_PATH): { consecutiveFailures: number; halfOpenAfterMs: number; fallback: 'R0' } {
+  const raw = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  if (!Number.isSafeInteger(raw.consecutive_failures) || (raw.consecutive_failures as number) < 1 ||
+      typeof raw.half_open_after_hours !== 'number' || !Number.isFinite(raw.half_open_after_hours) || raw.half_open_after_hours <= 0 ||
+      raw.fallback !== 'R0') throw new Error(`weave breaker policy invalid: ${path}`);
+  return { consecutiveFailures: raw.consecutive_failures as number, halfOpenAfterMs: raw.half_open_after_hours * 60 * 60 * 1000, fallback: 'R0' };
+}
+
+export interface WeaveBreakerState {
+  readonly phase: 'closed' | 'open' | 'half-open';
+  readonly authority: 'adaptive' | 'R0';
+  readonly consecutiveFailures: number;
+  readonly cards: number;
+}
+
+/** `before` reserves the sole half-open probe. Outcomes are recorded after a real adaptive run, not inferred from a proposal. */
+export function advanceWeaveBreaker(input: { root: string; graphId: string; outcome: 'before' | 'success' | 'failed'; now?: Date }): WeaveBreakerState {
+  const policy = loadWeaveBreakerPolicy();
+  const at = (input.now ?? new Date()).toISOString();
+  const dir = join(input.root, 'graph-breakers');
+  const file = join(dir, `${createHash('sha256').update(input.graphId).digest('hex')}.jsonl`);
+  type Row = { type: 'graph.breaker'; loopId: string; fallback: 'R0'; at: string; event: 'failed' | 'success' | 'opened' | 'half-open' | 'closed'; failures: number; card?: { graphId: string; fallback: 'R0'; cause: string; decisionId: string } };
+  const rows: Row[] = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Row) : [];
+  const last = rows.at(-1);
+  let phase: WeaveBreakerState['phase'] = last?.event === 'opened' ? 'open' : last?.event === 'half-open' ? 'half-open' : 'closed';
+  // `failed` while already closed is a streak sample; while half-open it reopens the existing outage.
+  if (last?.event === 'failed') phase = 'closed';
+  const opened = rows.slice().reverse().find(row => row.event === 'opened');
+  const cards = rows.filter(row => row.card).length;
+  const failures = last?.failures ?? 0;
+  const record = (row: Omit<Row, 'type' | 'loopId' | 'fallback'>) => { mkdirSync(dir, { recursive: true }); appendFileSync(file, JSON.stringify({ type: 'graph.breaker', loopId: input.graphId, fallback: policy.fallback, ...row }) + '\n'); };
+  if (input.outcome === 'before') {
+    if (phase === 'open' && opened && Date.parse(at) - Date.parse(opened.at) >= policy.halfOpenAfterMs) {
+      record({ at, event: 'half-open', failures });
+      return { phase: 'half-open', authority: 'adaptive', consecutiveFailures: failures, cards };
+    }
+    return { phase, authority: phase === 'closed' ? 'adaptive' : policy.fallback, consecutiveFailures: failures, cards };
+  }
+  if (input.outcome === 'success') {
+    record({ at, event: phase === 'half-open' ? 'closed' : 'success', failures: 0 });
+    return { phase: 'closed', authority: 'adaptive', consecutiveFailures: 0, cards };
+  }
+  const nextFailures = failures + 1;
+  if (phase === 'half-open' || (phase === 'closed' && nextFailures >= policy.consecutiveFailures)) {
+    const card = phase === 'half-open' ? undefined : (() => {
+      const ledger = new DecisionLedger({ stateDir: input.root });
+      const ref = `weave-breaker:${input.graphId}:${at}`;
+      const decision = ledger.list({ status: 'all' }).find(entry => entry.refs?.includes(ref)) ?? ledger.raise({
+        title: `${input.graphId} 적응 경로 차단`, category: 'scope',
+        scqa: { s: `${input.graphId} 적응 경로가 연속 실패했다.`, c: `고정 경로 ${policy.fallback}로 강등하고 반열림 때 한 번만 재시도한다.` },
+        options: [{ key: 'a', label: '확인', consequence: '자동 강등을 확인한다' },
+          { key: 'b', label: '점검', consequence: '실패 원장을 점검한다' }],
+        recommendation: { skipped: true, reason: '자동 강등 알림' }, raisedBy: { agent: 'graph-runner' }, refs: [ref],
+      });
+      return { graphId: input.graphId, fallback: policy.fallback, cause: 'consecutive-adaptation-failures', decisionId: decision.id };
+    })();
+    record({ at, event: 'opened', failures: nextFailures, ...(card ? { card } : {}) });
+    return { phase: 'open', authority: policy.fallback, consecutiveFailures: nextFailures, cards: cards + (card ? 1 : 0) };
+  }
+  record({ at, event: 'failed', failures: nextFailures });
+  return { phase, authority: phase === 'closed' ? 'adaptive' : policy.fallback, consecutiveFailures: nextFailures, cards };
+}
 
 /** The caller's units → live units. A unit is a string (its goal) or a map ({ id?, goal|title, role?, ... }). */
 export function boundaryUnits(spec: OrganSpec, boundary: OrganBoundary, input: unknown): LiveUnit[] | { readonly refused: string } {

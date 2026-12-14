@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CONDUCTOR-PREGATE-FAIL-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The runner follows the pregate timeout to pass, notify and report, releases the lock, and completes the next tick."
+    },
+    "fleet/FLEET-CONDUCTOR-PREGATE-FAIL-EDGE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Pregate reuses the latest version of a duplicate repair cell, saves a partial tick, and handles the deferred repair on the next tick."
+    },
+    "fleet/FLEET-CONDUCTOR-PREGATE-FAIL-EDGE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A synthetic command timeout enters the real graph runner, which advances to pass and publishes the report."
+    }
+  }
+}

@@ -1,0 +1,9 @@
+schema: 1
+world: worker
+scenarios:
+  - id: CODEX-OWNER-MIRROR-EXPIRY
+    module: src/ux-sim/sim-world/worker/codex-owner-mirror-expiry.ts
+  - id: CODEX-OWNER-MIRROR-EXPIRY-EDGES
+    module: src/ux-sim/sim-world/worker/codex-owner-mirror-expiry.ts
+  - id: CODEX-OWNER-MIRROR-EXPIRY-EVENT
+    module: src/ux-sim/sim-world/worker/codex-owner-mirror-expiry.ts

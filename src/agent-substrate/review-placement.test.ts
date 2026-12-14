@@ -338,14 +338,17 @@ describe('REVIEW-CAP-ZERO-1209 explicit reviewer', () => {
     expect(explicitReviewerOf({}, mix, modelOf)).toBeNull();
     expect(explicitReviewerOf({ acp: true, acpBackend: 'nope' }, mix, modelOf)).toBeNull();
   });
-  test('reviewBrainRequest keeps the caller-named gemini-acp for a PR whose mix primary is terra or claude-acp', () => {
+  test('reviewBrainRequest keeps the caller-named gemini-acp even when the mix picks another reviewer', () => {
+    const defaultReviewers = [];
     for (const pr of [44540, 44541]) {
-      const { brain } = reviewBrainRequest(pr, { acp: true, acpBackend: 'agy', acpModel: modelOf('gemini-acp') ?? undefined }, {});
-      expect(brain?.reviewer).toBe('gemini-acp');
       const plain = reviewBrainRequest(pr, {}, {}).brain;
       expect(plain?.reviewer).toBe(plain!.decision.primary);
-      expect(['terra', 'claude-acp', 'grok']).toContain(plain!.reviewer);
+      defaultReviewers.push(plain!.reviewer);
+      const { brain } = reviewBrainRequest(pr, { acp: true, acpBackend: 'agy', acpModel: modelOf('gemini-acp') ?? undefined }, {});
+      expect(brain?.reviewer).toBe('gemini-acp');
     }
+    // At least one fixture must exercise an override, even if the mix also schedules Gemini.
+    expect(defaultReviewers.some(reviewer => reviewer !== 'gemini-acp')).toBe(true);
   });
 });
 

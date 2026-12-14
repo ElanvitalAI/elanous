@@ -2795,13 +2795,18 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
   const firstTriageIndex = path.indexOf('gate-triage');
   const repairNodeId = firstTriageIndex >= 0 ? path[firstTriageIndex + 1] : undefined;
   const adaptiveAppend = state.adaptiveGateNodeAppends?.find(({ request }) => request.node.nodeId === repairNodeId);
-  const adaptiveRepairOk = !adaptiveRepairRequired || (state.status === 'failed'
+  // The release graph parks a still-failing re-gate at the gate-heal-decision HITL (gate-triage fail edge);
+  // older graphs ended at traffic-failed-restore. The scenario's expected status picks which terminal is proven.
+  const parkedAtHealDecision = item.expect.status === 'awaiting-approval';
+  const adaptiveRepairOk = !adaptiveRepairRequired || (state.status === item.expect.status
+    && (state.status === 'failed' || parkedAtHealDecision)
     && path.filter((nodeId) => nodeId === 'gate').length === 2
     && typeof repairNodeId === 'string' && /^gate-repair-[a-f0-9]{12}$/.test(repairNodeId)
     && path[firstTriageIndex + 2] === 'gate'
     && adaptiveAppend?.request.rerunGateAt === 'gate'
     && disposition?.action === 'append-repair-and-resume'
-    && path.includes('traffic-failed-restore') && !path.includes('publish'));
+    && (parkedAtHealDecision ? path.at(-1) === 'gate-heal-decision' : path.includes('traffic-failed-restore'))
+    && !path.includes('publish'));
   const injectedEvidence = { ...(item.fault ? item.fault.evidence ?? {} : {}),
     ...(item.fault?.evidence?.realGateTriage === true ? { actualGateTriage: {
       gate: outputRecord(actualGateOutput),

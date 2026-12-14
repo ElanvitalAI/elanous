@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELANS-DOWN-UNOWNED, module: src/ux-sim/sim-world/supervisors/elans-down-unowned.ts }
+  - { id: ELANS-DOWN-UNOWNED-EDGES, module: src/ux-sim/sim-world/supervisors/elans-down-unowned.ts }
+  - { id: ELANS-DOWN-UNOWNED-EVENT, module: src/ux-sim/sim-world/supervisors/elans-down-unowned.ts }

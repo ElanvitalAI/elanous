@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-CONDUCTOR-PREGATE-FAIL-EDGE
+    module: src/ux-sim/sim-world/fleet/fleet-conductor-pregate-fail-edge.ts
+  - id: FLEET-CONDUCTOR-PREGATE-FAIL-EDGE-EDGES
+    module: src/ux-sim/sim-world/fleet/fleet-conductor-pregate-fail-edge.ts
+  - id: FLEET-CONDUCTOR-PREGATE-FAIL-EDGE-EVENT
+    module: src/ux-sim/sim-world/fleet/fleet-conductor-pregate-fail-edge.ts

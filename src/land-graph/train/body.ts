@@ -5,6 +5,7 @@
 // pool hosts · speculative pipelining (the next train's check starts on «main ⊕ this train» and is reused only when main moved to
 // exactly that tree) · an LLM brain classifies a solo red (v1 heuristic = the deterministic fallback) · autopsy@1 on every refusal
 // or culprit, then one lesson line ⊕ per-car / per-path refusal counts that carRisk reads.
+import type { DepartureLease } from './serve-fence.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -110,9 +111,9 @@ export interface TrainPorts {
   /** base ⊕ cars (in order) into one train commit; a car that conflicts with base ⊕ the cars before it leaves the train. */
   build(base: string, cars: readonly Car[]): Promise<{ commit: string | null; merged: Car[]; conflicts: { car: Car; why: string; /** the car conflicts with main alone (not only with a car before it) */ withMain?: boolean }[] }>;
   /** ONE combined check (ratchet ⊕ tsc ⊕ isolation) of a commit against main · used when no shard ports exist and for main probes. */
-  check(commit: string, main: string, cars: readonly Car[], opts: { isolation: boolean }): Promise<CheckResult>;
+  check(commit: string, main: string, cars: readonly Car[], opts: { isolation: boolean; signal?: AbortSignal }): Promise<CheckResult>;
   /** Land one car with the batch receipt of the passing check (main · commit · pr → head). Never merges anything else. */
-  land(car: Car, receipt: LandReceipt): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean }>;
+  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean }>;
   now(): number;
   /** Run ledger line (one JSON object per event). */
   ledger(event: Record<string, unknown>): void;
@@ -120,7 +121,7 @@ export interface TrainPorts {
   slimLedgerRun?(): { record(event: Record<string, unknown>): void; finish(): void };
   // ── v2 ──
   /** Map-reduce check shards: the pool and one shard run on one host. Absent = the combined check() port. */
-  shards?: { pool(): Promise<PoolHost[]>; run(shard: ShardKind, host: PoolHost, commit: string, main: string, cars: readonly Car[]): Promise<ShardResult> };
+  shards?: { pool(): Promise<PoolHost[]>; run(shard: ShardKind, host: PoolHost, commit: string, main: string, cars: readonly Car[], signal?: AbortSignal): Promise<ShardResult> };
   /** Same tree (speculation is reused only when main moved to exactly the train it was built on). Absent = no speculation. */
   sameTree?(a: string, b: string): Promise<boolean>;
   /** The LLM brain for classify-red (graph runner deps.callLLM). Absent = the deterministic heuristic. */
@@ -199,7 +200,7 @@ type Current = Probe & { id: number; main: string; commit: string | null; sig?: 
 interface Speculation { probe: Probe; base: Current; built: Awaited<ReturnType<TrainPorts['build']>>; result: Promise<CheckResult>; mainAfter?: string }
 
 /** The handlers bound to one run's state (exported for the graph runner registry and tests). */
-export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePolicy: LandTrainPolicy, out: TrainRunResult): Record<string, InProcessHandler> {
+export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePolicy: LandTrainPolicy, out: TrainRunResult, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Record<string, InProcessHandler> {
   let policy = basePolicy;
   const head = (cars: readonly Car[]) => cars.map((c) => c.pr);
   const pending: Probe[] = [];
@@ -302,7 +303,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     ports.ledger({ event: 'train.landed-by-other', pr: car.pr, head: car.head, ...(train !== null ? { train } : {}) });
     return true;
   };
-  const runCheck = createTrainCheck(ports, policy);
+  const runCheck = createTrainCheck(ports, policy, signal);
   const count = (r: CheckResult) => { checks++; if (r.verdict === 'green') greenChecks++; };
 
   /** The speculated next train goes back to the head of the queue (rebuilt on the real main by the next compose). */
@@ -334,7 +335,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     if (!shared) return false;
     let m = mainChecked.get(c.main);
     if (!m) {
-      const r = await ports.check(c.main, c.main, [], { isolation: true });
+      const r = await ports.check(c.main, c.main, [], { isolation: true, ...(signal ? { signal } : {}) });
       count(r);
       m = { verdict: r.verdict, sig: r.signature ?? r.detail };
       mainChecked.set(c.main, m);
@@ -453,9 +454,11 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             let timer: ReturnType<typeof setTimeout> | null = null;
             const wall = new Promise<'timeout'>((res) => { timer = setTimeout(() => { ac.abort(); res('timeout'); }, capMs); });
             let r: ShardResult | 'timeout';
-            try { r = await Promise.race([freshness.pretsc(car, commit, main, ac.signal), wall]); }
+            const pretsc = freshness.pretsc(car, commit, main, signal ? AbortSignal.any([signal, ac.signal]) : ac.signal);
+            try { r = await Promise.race([pretsc, wall]); }
             catch (e) { hold(car, `freshness unavailable · ${String(e).slice(0, 300)}`, false, true); return null; }
             finally { if (timer) clearTimeout(timer); }
+            if (signal?.aborted) { await pretsc; return null; }
             if (r === 'timeout' || (r.verdict !== 'green' && r.verdict !== 'red' && /\brc=124\b/.test(r.detail))) {
               ac.abort();
               const sec = Math.round((ports.now() - startedAt) / 1000);
@@ -671,6 +674,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         }
       }
       const r = await mine;
+      if (signal?.aborted) return ok({ stopped: true });
       count(r);
       c.sig = r.signature ?? r.detail;
       if (r.verdict === 'red' && r.signature) c.measuredRed = { signature: r.signature, hosts: r.redHosts };
@@ -747,7 +751,9 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             return ok({ landed, cars: c.cars.length });
           }
         }
-        const r = await ports.land(car, receipt);
+        if (signal?.aborted || (beforeLand && !beforeLand())) break;
+        const r = await ports.land(car, receipt, signal, beforeLand, drillAdmission);
+        if (signal?.aborted && !r.landed) break;
         if (r.landed) { landed++; out.landed.push({ pr: car.pr, head: car.head, train: c.id, ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) }); }
         else if (r.held) out.sentBack.push({ pr: car.pr, why: `land held (transport): ${r.detail.slice(0, 200)}` });
         else {
@@ -995,6 +1001,9 @@ export interface RunLandTrainOptions {
   /** Graph runner state root (tests · sims: a scratch dir). */
   root?: string;
   graphPath?: string;
+  signal?: AbortSignal;
+  beforeLand?(): boolean;
+  drillAdmission?: DepartureLease;
   runGraph?: typeof import('../../graph-runner/runner.js').runGraph;
   /**
    * TRAIN-CAR-LEFT-FREES-FILES (12-12 03:2x KST · train.jsonl 1 h: 38 «files overlap an in-flight train» skips): called once per PR the
@@ -1036,9 +1045,9 @@ export async function runLandTrain(queue: readonly Car[], ports: TrainPorts, pol
     },
   }) : ports;
   try {
-    const handlers = trainHandlers(queue, runPorts, policy, out);
+    const handlers = trainHandlers(queue, runPorts, policy, out, opts.signal, opts.beforeLand, opts.drillAdmission);
     const run = opts.runGraph ?? (await import('../../graph-runner/runner.js')).runGraph;
-    const state = await run(opts.graphPath ?? LAND_TRAIN_GRAPH, { quiet: true, input: { prs: queue.map((c) => c.pr), ask: 'land train', context: {}, prior: {} },
+    const state = await run(opts.graphPath ?? LAND_TRAIN_GRAPH, { quiet: true, signal: opts.signal, input: { prs: queue.map((c) => c.pr), ask: 'land train', context: {}, prior: {} },
       deps: { ...(opts.root ? { root: opts.root } : {}), inProcessHandlers: handlers, ...(runPorts.brain ? { callLLM: runPorts.brain } : {}) } } as Parameters<typeof run>[1]);
     out.status = state.status; out.path = state.path; out.runId = state.runId;
     return out;

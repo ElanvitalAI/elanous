@@ -1,7 +1,7 @@
 /**
  * MAIL-ANTI-FLOOD F·G — the three side ledgers a diverted post lands in instead of the receiver's mailbox.
  *
- *   self-wake   F · a seat's mail to itself → a scheduled wake the seat's TUI arms (ScheduleWakeup door)
+ *   self-wake   F · a seat's reminder to itself → a scheduled wake the seat's TUI arms (ScheduleWakeup door)
  *   coach-note  F · a coach context injection → one note line per 30 min in the seat's next turn
  *   folded      G · a non-urgent post to a saturated receiver → one digest line in the receiver's next turn
  *   proxy-digest · PROXY-LANE-P0-EXEMPT · a proxy info post at normal priority → ONE digest MAIL ROW (every body · the count)
@@ -31,6 +31,8 @@ export interface DivertedEntry {
   refs?: string[];
   /** self-wake: when the wake should fire (ISO) — absent = as soon as the TUI drains it. */
   dueAt?: string;
+  /** Identifier returned to the sender when a self-wake is appended. */
+  wakeId?: string;
 }
 
 /** Coach notes reach a turn at most once per this window — the default of the shared mail-route policy. */

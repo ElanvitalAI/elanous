@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-TICK-CEILING": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-LOOP-TICK-CEILING",
+      "reason": "Ten waiting heads and eight free review slots start eight actions with no Guardian override."
+    },
+    "supervisors/REVIEW-LOOP-TICK-CEILING-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-LOOP-TICK-CEILING",
+      "reason": "Guardian overrides, YAML bounds, the stage default, slot room and the deadline constrain mixed tick actions."
+    },
+    "supervisors/REVIEW-LOOP-TICK-CEILING-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-LOOP-TICK-CEILING",
+      "reason": "The live land-ledger reader feeds ten review-required events into the supervisor entry and starts eight reviews."
+    }
+  }
+}

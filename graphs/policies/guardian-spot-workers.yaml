@@ -251,7 +251,10 @@ providers:
   ssh_key: ~/.ssh/id_ed25519
   # SPOT-APT-PACKAGES (12-06: the golden-aws-1130 image has no rg — 23 «.rules» disproof commands failed at once on a spot pregate
   # (#42637 · #42648 · #42653)). The boot script installs these before the tailnet join; onboarding's smoke runs after them.
-  apt_packages: [ripgrep]
+  # SPOT-GATE-TOOLS-ZSH (12-14 14:5x: the first spot gate hosts — Ubuntu 24.04 golden-aws, no zsh — failed every pregate that runs a
+  # `#!/bin/zsh` script, e.g. scripts/train/test_serve_watchdog.py → train-auto-loop.sh «FileNotFoundError»): every shell a scripts/
+  # shebang names joins this list (src/res-graphs/spot-workers.test.ts SPOT-GATE-TOOLS-ZSH reads the shebangs).
+  apt_packages: [ripgrep, zsh]
   repo_subdir: repo.git        # the worker checkout under the HQ root segment (golden image) — auth · smoke · tasks run there
   # the tailnet join key's one-time drop (Terra #42562 must-fix 1): a private bucket (public access blocked · SSE) — the key object lives
   # from launch to join (deleted then, on a failed launch and at terminate); the instance gets only a 15-min presigned URL

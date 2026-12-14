@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-PROMOTE-STANDBY-UNITS-GATE
+    module: src/ux-sim/sim-world/ops/hq-promote-standby-units-gate.ts
+  - id: HQ-PROMOTE-STANDBY-UNITS-GATE-EDGES
+    module: src/ux-sim/sim-world/ops/hq-promote-standby-units-gate.ts
+  - id: HQ-PROMOTE-STANDBY-UNITS-GATE-EVENT
+    module: src/ux-sim/sim-world/ops/hq-promote-standby-units-gate.ts

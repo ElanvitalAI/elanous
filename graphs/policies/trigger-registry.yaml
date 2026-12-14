@@ -85,10 +85,15 @@ run_concurrency:
     # 8 of 40 windows (25 «coalesced: cap-deferred · start_rate.max=14 − supervisor_max 8 reached») → mirror 31–38 min behind against
     # a 15 min RPO. It is the tier-1 copy a promotion stands on, ≤ 14 min a run (goal deadline 20 · not a batch) on a 5-min cadence.
     graphs: [op-landing-auditor, op-ceo-tick, op-pulse, cron-latest-refresh-e8f2, homeostasis-outer-guardian, homeostasis-outer-run-doctor,
-      homeostasis-outer-op, supervisor-auditor-agent, cron-hq-survival-backup-t1-d017, fleet-conductor]
+      homeostasis-outer-op, supervisor-auditor-agent, cron-hq-survival-backup-t1-d017, fleet-conductor, judge-butler]
     lag_min: 20
     shed_max: 2
     card_to: GUARDIAN
+    # First attempts of short landing inputs can use this share of the non-supervisor open slots.
+    # GUARDIAN's trigger.landing_critical_slots knob sets the size. Start-rate shares are independent.
+    landing_critical:
+      graphs: [review-waiver, land-stage-organ]
+      slots_range: [0, 4]
   # TRIGGER-LAUNCH-CAP (P0 · LAND-REPAIR-44359 · 대표 12-08 21:4x «본부 부하 외부로 추출»): hq_max bounds the runs OPEN at once, not the
   # bun boots started — short runs refill their slots every tick. 12-11 08:59 KST mshq (18 cores · load1 52): 30 distinct trigger
   # children started inside 60 s with ~16 open. `max` = launch rows started in the window on this registry, whoever ticks it
@@ -131,6 +136,9 @@ run_concurrency:
       # recorded with the launch claim — a burst bound (30 starts / 60 s at load1 52 was the start_rate cause on 12-11). The lane and
       # hq_max admission still apply to a forced start.
       force_max: 2
+    # 12-13 15:07–16:47Z: 6 ordinary-share defers in 10 windows → 0 ordinary-share defers with reserve admission.
+    # A judge first attempt can use the remaining starts even after the supervisor start share fills.
+    capacity_reserve: [guardian-spot-workers, judge-butler]
   # TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «전달과 반응을 다르게 · 클록을 2단계로» · seat-state/OP/TWO-TIER-CLOCK-1209.md):
   # every loop had ONE heavy tick competing for hq_max, so cheap deterministic sensors (the stage-slot allocator · the org-change
   # notifier · the silence readback) sat in «hq_max − reserve reached» behind LLM turns of 45–600 s. A trigger that declares

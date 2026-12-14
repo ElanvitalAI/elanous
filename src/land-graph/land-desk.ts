@@ -90,6 +90,8 @@ export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number
   if (!kind) throw new Error(`job kind ${REHOME_KIND} is not declared in graphs/policies/job-kinds.yaml`);
   const toJob = (j: Job): RehomeJob => ({ key: j.key, pr: Number(j.params.pr), head: j.params.head ?? '', status: j.status,
     rc: typeof j.result?.rc === 'number' ? j.result.rc : null, ...(j.host ? { host: j.host } : {}), ...(j.result?.why ? { why: j.result.why } : {}) });
+  const cancelSkip = (job: Job) => job.status === 'cancelled' && job.cancellation?.by !== REHOME_BY
+    ? `rehome-skip:cancelled-by-${job.cancellation?.by ?? 'unknown'}` : undefined;
   return {
     perTickMax,
     stranded,
@@ -107,13 +109,18 @@ export function rehomeDesk(store: DeskStore, kinds: JobKinds, perTickMax: number
       const id = o?.security ? `${pr}:${head}:security` : `${pr}:${head}`;
       const marks = store.collected(REHOME_IDENTITY_BY);
       const live = store.read(launchKey(kind, { pr: String(pr), head }));
+      // Legacy desk cancellations carry no actor. The job's by field identifies its submitter.
+      const skip = live && cancelSkip(live);
+      if (live && skip) return { key: live.key, reused: true, terminal: true, status: live.status, skip };
       // The security re-gate already ran (done · or failed): spent for EVERY path (security or stranded) — never a desk retry of it.
       if (live && TERMINAL.has(live.status) && live.params.regate === REHOME_SECURITY_TOKEN) return { key: live.key, reused: true, terminal: true, status: live.status };
       if ((!live || o?.security) && marks[id] !== undefined) return { key: `identity:${id}`, reused: true, terminal: true, status: 'identity-spent' };
       // A head whose security re-gate already ran is re-gated by nothing else either (after the desk gc dropped that job too).
       if (!o?.security && !live && marks[`${pr}:${head}:security`] !== undefined) return { key: `identity:${pr}:${head}:security`, reused: true, terminal: true, status: 'identity-spent' };
       const params: Record<string, string> = { pr: String(pr), head, why: why.slice(0, 400), ...(o?.security ? { regate: REHOME_SECURITY_TOKEN } : { regate: REHOME_HOSTGONE_TOKEN }) };
-      const r = submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params }, nowMs());
+      const r = submit(store, kinds, { kind: REHOME_KIND, by: REHOME_BY, params }, nowMs(), cancelSkip);
+      const lockedSkip = cancelSkip(r.job);
+      if (lockedSkip) return { key: r.job.key, reused: true, terminal: true, status: r.job.status, skip: lockedSkip };
       if (!r.reused) {
         const next = Object.entries({ ...marks, [id]: nowMs() }).sort((x, y) => y[1] - x[1]).slice(0, REHOME_IDENTITY_KEEP);
         store.setCollected(REHOME_IDENTITY_BY, Object.fromEntries(next));

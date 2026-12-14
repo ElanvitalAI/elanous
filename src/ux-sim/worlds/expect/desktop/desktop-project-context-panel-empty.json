@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-PROJECT-CONTEXT-PANEL-EMPTY": {
+      "expect": "green",
+      "reason": "The desktop chat panel renders project instruction and context filenames through the authenticated daemon route. Empty, missing, unavailable and unauthorized reads show a reason and leave the knowledge ledger unchanged.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

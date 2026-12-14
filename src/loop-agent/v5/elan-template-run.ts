@@ -324,8 +324,11 @@ export async function openTemplateElan(template: string, req: import('./elan-lif
         // an unreadable repair-cell policy = no repair option (the unit stays an Elan goal with its own planned-scene contract) —
         // never a repair goal that silently lost its class's claim
         const rp = (() => { try { return loadRepairCellPolicy(); } catch { return null; } })();
+        const { loadOrgans } = require('../../kit/elan-organ/spec.js') as typeof import('../../kit/elan-organ/spec.js');
+        const progressMin = loadOrgans(undefined, null, []).find(organ => organ.spec?.form.source === 'land-ledger-refused')
+          ?.spec?.form.repairProgressMin;
         const claim = (pr: number, cls: string): string | null => (rp ? repairClaimOf(rp, pr, cls) : null);
-        const repair = rk && rp ? { prefix: rk.prefix, kind: rk.kind,
+        const repair = rk && rp ? { prefix: rk.prefix, kind: rk.kind, progressMin,
           contract: (id: string, pr: number, cls: string) => repairCellContract(id, pr, cls, claim(pr, cls)),
           done: (pr: number, cls: string) => claim(pr, cls) ?? `#${pr} passes the light pregate at a new head, is no longer refused for ${cls} and leaves draft` } : undefined;
         return conductorOverflowFleet({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor'), staleMin: fc.lock.staleMin, policy: base.policy, world: 'ops', version: 'elan', ...(repair ? { repair } : {}) });

@@ -47,6 +47,9 @@ replication:
   standby_services:
     - els
     - nexus
+  # pathlib matches this relative suffix at any depth. Only symlinks are skipped.
+  transient_mirror_symlinks:
+    - debug/latest
 
 # Tiered failover targets: tier-1 warm standby first, tier-2 emergency cloud VM via golden image.
 tiers:

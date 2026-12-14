@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PRINT-SAVE-PDF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The print tool saves one PDF and returns its path while forwarding the selected page range."
+    }
+  }
+}

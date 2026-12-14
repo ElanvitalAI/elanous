@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DR-SEAT-WRITE-WRAPPER
+    module: src/ux-sim/sim-world/ops/dr-seat-write-wrapper.ts

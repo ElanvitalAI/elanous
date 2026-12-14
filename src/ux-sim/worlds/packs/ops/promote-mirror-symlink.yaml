@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PROMOTE-MIRROR-SYMLINK
+    module: src/ux-sim/sim-world/ops/promote-mirror-symlink.ts
+  - id: PROMOTE-MIRROR-SYMLINK-EDGES
+    module: src/ux-sim/sim-world/ops/promote-mirror-symlink.ts
+  - id: PROMOTE-MIRROR-SYMLINK-EVENT
+    module: src/ux-sim/sim-world/ops/promote-mirror-symlink.ts

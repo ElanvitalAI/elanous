@@ -68,6 +68,9 @@ export const SYNTHESIZED_IDENTITY_ENV_KEYS = [
   'ELANOUS_STATE_DIR_SOURCE',
 ] as const;
 
+/** Credential path overrides must not enter the fleet implement capsule. */
+export const CAPSULE_CODEX_PATH_ENV_KEYS = ['CODEX_HOME', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH'] as const;
+
 export type OriginRoot = 'external-agent' | 'elanous-internal' | 'human-cli' | 'scheduler';
 
 export function deriveChildController(env: NodeJS.ProcessEnv, pid: number): string {
@@ -221,6 +224,11 @@ export function buildPtyEnv(
     if (Object.hasOwn(callerEnv, key) || !Object.hasOwn(result, key)) continue;
     delete result[key];
     unsetApplied.push(key);
+  }
+  if (env.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness'
+      && identity.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1'
+      && callerEnv.ELANOUS_STATE_DIR_SOURCE === 'derived') {
+    for (const key of CAPSULE_CODEX_PATH_ENV_KEYS) delete result[key];
   }
   const stateDirSource: 'env' | 'fallback' | 'absent' = !result.ELANOUS_STATE_DIR
     ? 'absent'

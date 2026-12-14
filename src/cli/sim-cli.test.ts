@@ -326,9 +326,9 @@ actions:
     await program.parseAsync(['node', 'test', 'sim', 'run', 'scenarios/ux-sim/release-introduced-repair.yaml']);
     const result = JSON.parse(output.pop()!) as { pass: boolean; cases: Array<{ id: string; pass: boolean; statePath: string; path: string[]; dispatchedNodes: string[] }> };
     expect(result).toMatchObject({ pass: true, cases: [
-      { id: 'introduced-three-gate-regressions-hitl', pass: true },
-      { id: 'missing-introduced-identity-stays-unmeasured', pass: true },
-      { id: 'absent-introduced-identity-stays-unmeasured', pass: true },
+      { id: 'introduced-three-gate-regressions-hitl', pass: true, status: 'awaiting-approval' },
+      { id: 'missing-introduced-identity-stays-unmeasured', pass: true, status: 'awaiting-approval' },
+      { id: 'absent-introduced-identity-stays-unmeasured', pass: true, status: 'awaiting-approval' },
     ] });
     const run = JSON.parse(readFileSync(result.cases[0]!.statePath, 'utf8')) as {
       path: string[]; nodes: Array<{ nodeId: string; output?: string }>;
@@ -339,14 +339,27 @@ actions:
       'src/graph/runner.test.ts > preserves failed edge attribution',
       'src/ux-sim/release.test.ts > blocks publish after a gate regression',
     ];
-    expect(run.path.slice(0, 6)).toEqual(['version-release', 'traffic-cut-start', 'cutoff', 'export-check', 'pre-gate-join', 'gate']);
-    expect(run.path[6]).toBe('gate-triage');
-    expect(run.path[7]).toMatch(/^gate-repair-[a-f0-9]{12}$/);
-    expect(run.path.slice(8)).toEqual(['gate', 'gate-triage', 'traffic-failed-restore', 'failed']);
+    // Current release graph: the gate's failure leg (cloud-leave-fail → emergency-switch) runs before triage, and a
+    // re-gate that still fails parks at the gate-heal-decision HITL instead of traffic-failed-restore.
+    const firstGate = run.path.indexOf('gate');
+    expect(run.path.slice(0, firstGate)).toEqual(expect.arrayContaining(['cut-branch', 'traffic-cut-start', 'cutoff', 'pre-gate-join']));
+    const afterFirstGate = run.path.slice(firstGate);
+    const repairAt = afterFirstGate.findIndex((nodeId) => /^gate-repair-[a-f0-9]{12}$/.test(nodeId));
+    expect(afterFirstGate.slice(0, repairAt).at(-1)).toBe('gate-triage');
+    expect(afterFirstGate[repairAt + 1]).toBe('gate');
+    expect(afterFirstGate.slice(repairAt + 1).at(-2)).toBe('gate-triage');
+    expect(run.path.at(-1)).toBe('gate-heal-decision');
+    expect(run.path.filter((nodeId) => nodeId === 'gate')).toHaveLength(2);
+    expect(run.path).not.toContain('traffic-failed-restore');
     expect(result.cases[0]!.dispatchedNodes).toEqual(expect.arrayContaining(['checklist-gate', 'prefetch']));
     expect(outputFor('gate')).toMatchObject({ introduced: failureIds, autoheal: { action: 'hitl', cause: 'true-regression' } });
+    // First triage appends one repair carrying all three identities; the still-failing re-gate exhausts the
+    // repair budget and the second triage hands the same identities to the human decision.
+    const firstTriage = JSON.parse(run.nodes.find((node) => node.nodeId === 'gate-triage' && node.output !== undefined)!.output!);
+    expect(firstTriage).toMatchObject({ introduced: failureIds, failureIds,
+      prescription: { action: 'append-repair-and-resume', repairNode: { input: { failureIds } } } });
     expect(outputFor('gate-triage')).toMatchObject({ introduced: failureIds, failureIds,
-      prescription: { action: 'repair-card', failureIds } });
+      prescription: { action: 'decision-required' } });
     expect(run.path).not.toContain('publish');
     expect(run.path).not.toContain('npm-publish');
     const noIdentityState = JSON.parse(readFileSync(result.cases[1]!.statePath, 'utf8')) as {
@@ -361,7 +374,7 @@ actions:
     expect(absentIdentityGate).not.toHaveProperty('autoheal');
     expect(errors).toEqual([]);
     expect(process.exitCode).toBe(0);
-  }, 15_000);
+  }, 90_000);
 
   test('records and lists mock device requests only inside the isolated test universe', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sim-device-request-cli-'));

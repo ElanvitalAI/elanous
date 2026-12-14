@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TRAIN-BATCH-RESTORE-4": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The real batch train scene test suite runs to completion, including all ten original scenarios."
+    }
+  }
+}

@@ -15,9 +15,12 @@ from: OP
 # ── observe: required inputs (a missing or stale input is an incident; the guardian's diagnosis missing is the first one) ──
 inputs:
   guardian_diagnosis: { files: [loop-agents/guardian/last-pulse.json, loop-agents/fed-auditor/homeostasis/latest.md], fresh_min: 30, rank: 0 }
+  # Explicit guardian HQ health sample (JSON: at, status = rebooting | unresponsive | responsive).
+  hq_health: { files: [loop-agents/guardian/hq-health.json], fresh_min: 15, rank: 0 }
   kpi_tree: { source: throughput-targets, fresh_min: 60, rank: 1 }
   elan_reports:
     fresh_min: 30
+    fresh_min_by_elan: { RUN-DOCTOR: 15 }
     rank: 2
     elans:   # address → tick file under <state>/loop-agents/ (the receivers OP orders)
       TRAIN-MANAGER: train-manager/train-supervision.json
@@ -41,11 +44,13 @@ doors:   # argv for the installed eln · placeholders {to} {from} {due_min} {bod
   report-request: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'request', '--body', '[OP · 보고 요청] {body}']
   order: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'request', '--body', '[OP · 오더 · 기한 {due_min}분 · 다음 틱 검증] {body}']   # msg kind vocabulary = src/msg (no «order» kind) — the tag carries «order»
   missing-organ-cell: ['release', 'checklist', 'add', '{cell}', '{title}', '--version', '{version}', '--owner', '{to}', '--body', '{body}']
+  flap-card: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'alert', '--body', '[OP · 기관 재사망] {body}']
   crown-card: ['msg', 'post', '--from', '{from}', '--to', 'CROWN', '--kind', 'decision', '--body', '[OP · 비가역 결정 요청] {body}']
 order_due_min: 30
 # ── cognize: symptom → power → owner (first match per symptom · the largest deviation first) ──
 # severity orders the deviations (lower = first). A symptom seen on the previous tick and not cleared = L4 repeat → the order goes to
 # the next owner in `ladder` (the order's owner itself failing is the structure problem — L6).
+rnr_down: { severity_min: 1, owner: OP, flap_window_min: 30 }
 symptoms:
   elans-down: { severity: 0, power: orders, owner: OP, order: "생존 점호 — 죽은 엘란을 점호 순서대로 되살림(수호자 → COS → 런 닥터 → 나머지) · 부활 문 사다리(revival.revive_ladder)를 다 쓴 뒤에만 런 닥터 → Director", ladder: [OP, OP, RUN-DOCTOR, CLAUDE-OP] }
   guardian-diagnosis-missing: { severity: 0, power: orders, owner: RUN-DOCTOR, order: "수호자 틱 정지 — 재기동(트리거 굶주림·예외 반복 확인) · 그동안 OP 가 호스트 격리·임대만 대행", stand_in: [host-quarantine, lease], ladder: [RUN-DOCTOR, CLAUDE-OP] }

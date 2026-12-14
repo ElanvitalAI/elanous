@@ -1,6 +1,9 @@
 // REMOTE-CRED-MIRROR-FRESH — the pure judge and the probe parser (independent literals · rule 11 · no ssh).
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
-import { codexAccountTag, duplicateOwnerAccounts, judgeRemoteMirror, ownerAccountName, parseRemoteProbe, REMOTE_MIRROR_PROBE_PY, type OwnerAccount, type RemoteAccount } from './remote-mirror.js';
+import { codexAccountTag, duplicateOwnerAccounts, judgeRemoteMirror, ownerAccountName, parseRemoteProbe, pushFreshCodexMirrors, REMOTE_MIRROR_PROBE_PY, type OwnerAccount, type RemoteAccount } from './remote-mirror.js';
 
 const NOW = Date.parse('2026-11-30T00:00:00.000Z');
 const HOUR = 3_600_000; // 출처: R-TST36 — ms per hour (a time unit, not a bound)
@@ -47,6 +50,28 @@ describe('judgeRemoteMirror', () => {
     const o2 = owner.map(o => ({ ...o, expiresAt: NOW + 50 * HOUR }));
     const v = judgeRemoteMirror('h1', { accounts: ['default', A1, A2].map(a => acct(a, { expiresAt: NOW + 50 * HOUR })), leases: [] }, o2, NOW, P);
     expect([v.status, v.stale.join(','), v.minLeftH]).toEqual(['stale', 'default,acct-b,acct-c', 50]);
+  });
+  test('an account at the policy deadline requests a push and records per-account expiry', () => {
+    const expiresAt = NOW + P.minLeftH * HOUR;
+    const ownersAtDeadline = owner.map(entry => entry.account === A1 ? { ...entry, expiresAt } : entry);
+    const verdict = judgeRemoteMirror('host-b', {
+      accounts: [acct('default'), acct(A1, { expiresAt }), acct(A2, { expiresAt: null })],
+      leases: [],
+    }, ownersAtDeadline, NOW, P);
+    expect(verdict.stale).toEqual(['acct-b', 'acct-c']);
+    expect(verdict).toHaveProperty('accountExpiries', [
+      { account: 'default', expiresAt: Date.parse('2026-12-08T08:00:00.000Z') },
+      { account: 'acct-b', expiresAt: Date.parse('2026-12-03T00:00:00.000Z') },
+      { account: 'acct-c', expiresAt: null },
+    ]);
+  });
+  test('a rejected aggregate remains stale even when its CLI home is fresh', () => {
+    const v = judgeRemoteMirror('host-b', {
+      accounts: [acct('default'), acct(A1, { consumerExpiresAt: NOW }), acct(A2)], leases: [],
+    }, owner, NOW, P);
+    expect(v.status).toBe('stale');
+    expect(v.expiryRejections).toEqual(['acct-b']);
+    expect(v.accountExpiries).toContainEqual({ account: 'acct-b', expiresAt: NOW });
   });
   test('a disconnected owner account is not expected on the remote', () => {
     const o2 = owner.map(o => (o.account === A2 ? { ...o, connected: false } : o));
@@ -116,4 +141,34 @@ describe('owner account distinct (OWNER-ACCOUNT-DISTINCT)', () => {
     expect(duplicateOwnerAccounts([{ account: 'default', tag: 'aa' }, { account: A2, tag: 'aa' }, { account: A1, tag: 'bb' }, { account: 'x', tag: null }, { account: 'y', tag: null }])).toEqual(['acct-c=default']);
     expect(duplicateOwnerAccounts([{ account: 'default', tag: 'aa' }, { account: A1, tag: 'bb' }])).toEqual([]);
   });
+});
+
+test('owner refreshes an expiring account once before delivery and only reports expiry metadata', async () => {
+  const expiry = new Map([['team', NOW], ['third', NOW + 200 * HOUR]]);
+  const calls: string[] = [];
+  const root = mkdtempSync(join(tmpdir(), 'mirror-push-fixture-'));
+  try {
+    const receipt = await pushFreshCodexMirrors(['team', 'third'], {
+      now: () => NOW, minLeftH: P.minLeftH, allowEmpty: false,
+      read: account => ({
+        elanousAuth: JSON.stringify({ providers: { 'openai-codex': { tokens: { expiresAt: expiry.get(account) } } } }),
+        codexAuth: 'fixture', ghToken: '',
+      }),
+      refresh: async account => {
+        calls.push(`refresh:${account}`);
+        expiry.set(account, NOW + 200 * HOUR);
+        return { ok: true, beforeH: 0, afterH: 200 };
+      },
+      isLeaseHolder: () => true,
+      lockPath: account => join(root, account),
+      deliver: rows => { calls.push(`push:${rows.map(row => row.account).join(',')}`); },
+    });
+    expect(calls).toEqual(['refresh:team', 'push:team,third']);
+    expect(receipt).toEqual({ delivered: [
+      { account: 'team', expiresAt: Date.parse('2026-12-08T08:00:00.000Z') },
+      { account: 'third', expiresAt: Date.parse('2026-12-08T08:00:00.000Z') },
+    ], skipped: [] });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

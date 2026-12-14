@@ -19,6 +19,11 @@
 // backends.
 
 import type { AcpAgent, AcpUpdateCallback, AcpPromptResult } from '../acp/client.js';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
+import { redactSecretText } from '../debug/secret-redaction.js';
+import { gitAt, type GitRun } from '../git-fs/smart-run.js';
 import type { ContentBlock, SessionId } from '@agentclientprotocol/sdk';
 
 /**
@@ -137,6 +142,53 @@ export function prFilesOnBase(
   return ls.stdout.split('\n').map(l => l.trim()).filter(l => wanted.has(l));
 }
 
+const commitId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const rebuildTreePrefix = 'rebuild-launch-';
+
+/** The queue keeps this commit in its cwd so the child can inspect it independently of HEAD. */
+export function prRebuildLaunchCommit(cwd: string): string | undefined {
+  const repoKeyDir = dirname(cwd);
+  if (basename(dirname(repoKeyDir)) !== 'rebuild-worktrees') return undefined;
+  const name = basename(cwd);
+  const commit = name.slice(rebuildTreePrefix.length);
+  return name.startsWith(rebuildTreePrefix) && commitId.test(commit) ? commit : undefined;
+}
+
+export function refreshPrRebuildBase(git: GitRun, base: string): string {
+  const ref = `refs/remotes/origin/${base}`;
+  const fetched = git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', `+refs/heads/${base}:${ref}`]);
+  if (fetched.status !== 0) throw new Error(`origin/${base} refresh failed: ${redactSecretText(fetched.stderr.trim())}`);
+  const resolved = git(['rev-parse', '--verify', `${ref}^{commit}`]);
+  const commit = resolved.stdout.trim();
+  if (resolved.status !== 0 || !commitId.test(commit)) throw new Error(`origin/${base} refresh failed: commit unavailable`);
+  return commit;
+}
+
+function prRebuildWorktree(repo: string, stateRoot: string, commit: string): string {
+  if (!commitId.test(commit)) throw new Error('rebuild worktree refresh failed: base commit unavailable');
+  const git = gitAt(repo);
+  const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (common.status !== 0) throw new Error(`rebuild worktree refresh failed: ${redactSecretText(common.stderr.trim())}`);
+  const commonDir = common.stdout.trim();
+  const repoKey = createHash('sha256').update(commonDir).digest('hex');
+  const cwd = resolve(stateRoot, 'harness', 'rebuild-worktrees', repoKey, `${rebuildTreePrefix}${commit}`);
+  if (!existsSync(cwd)) {
+    mkdirSync(dirname(cwd), { recursive: true });
+    const added = git(['worktree', 'add', '--quiet', '--detach', cwd, commit]);
+    if (added.status !== 0) throw new Error(`rebuild worktree refresh failed: ${redactSecretText(added.stderr.trim())}`);
+  }
+  // Queue rows can outlive a repair tick. Reuse the exact snapshot without moving an existing checkout.
+  const worktree = gitAt(cwd);
+  const actual = worktree(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', 'HEAD']);
+  const [top, worktreeCommon, head] = actual.stdout.trim().split('\n');
+  const dirty = worktree(['status', '--porcelain', '--untracked-files=no']);
+  if (actual.status !== 0 || top !== realpathSync(cwd) || worktreeCommon !== commonDir || head !== commit
+    || dirty.status !== 0 || dirty.stdout !== '') {
+    throw new Error(`rebuild worktree refresh failed: checkout does not match clean snapshot ${commit}`);
+  }
+  return cwd;
+}
+
 /**
  * Submit through the harness queue. A retained item counts even after the run finishes — unless its launch failed
  * (outcome `retryable`): then a fresh row is queued under the same key (the repair run owns the backoff and the cap).
@@ -146,16 +198,21 @@ export async function queuePrRebuild(
   target: { repo: string; cwd: string },
   policy: PrRebuildPolicy,
   stateRoot: string,
-  opts: { onBase: (paths: readonly string[]) => readonly string[] },
+  opts: { baseCommit: string } | { onBase: (paths: readonly string[]) => readonly string[] },
 ): Promise<{ id: string; existing: boolean }> {
   const { addHarnessQueue, harnessQueueOutcome, listHarnessQueue } = await import('../harness/harness-queue.js');
   const idempotencyKey = `pr-rebuild:${target.repo}#${pr.number}`;
   const existing = listHarnessQueue({ root: stateRoot })
     .find(row => row.idempotencyKey === idempotencyKey && harnessQueueOutcome(row.id, { root: stateRoot }) !== 'retryable');
   if (existing) return { id: existing.id, existing: true };
-  const say = prRebuildSay(pr, policy, opts.onBase);
+  const baseCommit = 'baseCommit' in opts ? opts.baseCommit : undefined;
+  const onBase = 'baseCommit' in opts
+    ? (paths: readonly string[]) => prFilesOnBase(gitAt(target.cwd), opts.baseCommit, paths)
+    : opts.onBase;
+  const say = prRebuildSay(pr, policy, onBase);
+  const launchCwd = baseCommit === undefined ? target.cwd : prRebuildWorktree(target.cwd, stateRoot, baseCommit);
   const item = await addHarnessQueue({
-    seat: policy.seat, say, idempotencyKey, launchCwd: target.cwd,
+    seat: policy.seat, say, idempotencyKey, launchCwd,
     launchArgs: ['harness', 'say', say, '--base', policy.base, '--seat', policy.seat, '--correlation', idempotencyKey, '--no-auto-merge'],
   }, { root: stateRoot });
   return { id: item.id, existing: false };

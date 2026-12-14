@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { brain, livePorts, loadDoctor, observe } from './live.js';
-import { chooseWithin, decide, draft, type BrainVerdict, type Candidate, type Draft, type Facts } from './index.js';
+import { chooseWithin, decide, draft, type BrainVerdict, type Candidate, type Draft, type Facts, type NonBindingRed } from './index.js';
 import { cycle, doctorHome, handoff, ongoingCandidate, verify, type Episode } from './cycle.js';
 
 interface Context {
@@ -10,7 +10,7 @@ interface Context {
   input?: { vars?: { stateRoot?: string } };
   outputs: {
     observe?: { facts: Facts };
-    rank?: { result: { candidates: Candidate[] } };
+    rank?: { result: { candidates: Candidate[]; nonBinding?: NonBindingRed } };
     brain?: { candidate?: Candidate; brain?: BrainVerdict };
     judge?: { candidate?: Candidate; draft: Draft | null };
     act?: { report: ReturnType<typeof cycle> };
@@ -38,7 +38,8 @@ export function stampTick(root: string, now: number) {
   // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ①: a tick in flight (or one that dies before its report) is «unmeasured», never the
   // previous «clear» — 12-11 03:46·04:20 a reader saw `degraded: tick-incomplete · outcome: clear` for the ~2 min a tick runs and read
   // «no bottleneck» at lands 10/h. The previous report stays under `previous` for context.
-  const previous = completed ? { outcome: prev.outcome ?? null, cause: prev.cause ?? null } : (prev.previous as unknown) ?? null;
+  const previous = completed ? { outcome: prev.outcome ?? null, cause: prev.cause ?? null,
+    ...(typeof prev.cause_reason === 'string' ? { cause_reason: prev.cause_reason } : {}) } : prev.previous ?? null;
   writeTick(root, { at: new Date(now).toISOString(), stage: 'observe', degraded: 'tick-incomplete', outcome: 'unmeasured', cause: null,
     missing: ['tick-incomplete'], previous, report_at: reportAt });
 }
@@ -79,7 +80,7 @@ export async function runDoctorNode(context: Context, io = { observe, brain }, c
     case 'act': {
       const judged = context.outputs.judge;
       if (!judged) throw new Error('Prescription judgment is missing');
-      return { outcome: 'ok', report: cycle(root, facts, judged.candidate, judged.draft, policy, ports) };
+      return { outcome: 'ok', report: cycle(root, facts, judged.candidate, judged.draft, policy, ports, context.outputs.rank?.result.nonBinding) };
     }
     case 'verify': {
       // Each registered tick observes again. Due dates do not keep an execution open between ticks.

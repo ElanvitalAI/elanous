@@ -178,7 +178,7 @@ case $step in
       printf 'chown "$U:$U" "$HD/.ssh/authorized_keys"; chmod 600 "$HD/.ssh/authorized_keys"\n'
       # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
       pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
-      [[ -n $pk ]] && printf 'command -v apt-get >/dev/null && { apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq %s || true; }\n' "$pk"
+      [[ -n $pk ]] && printf 'command -v apt-get >/dev/null && { apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq %s || true; }\n' "$pk"
       # SPOT-SIM-USERNS (12-07 P0 · judge queue 21): Ubuntu 24.04 blocks unprivileged user namespaces (AppArmor) — the sim world's
       # network-zero sandbox (unshare -rn / bwrap --unshare-net · src/ux-sim/world.ts) then refuses and every sim-scene / E4 run on a
       # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
@@ -255,10 +255,12 @@ case $step in
       v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
     fi
-    # SPOT-APT-PACKAGES: a worker without the gate tools is not caught up (rg missing = every .rules disproof fails)
+    # SPOT-APT-PACKAGES: a worker without the gate tools is not caught up (rg missing = every .rules disproof fails · zsh missing = every
+    # zsh-script test reads FileNotFoundError). SPOT-GATE-TOOLS-ZSH: a fresh Ubuntu boot runs unattended-upgrades holding the dpkg lock
+    # (12-14: one of 7 spots refused «packages missing» for it) — apt waits for the lock instead of failing the onboarding.
     pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
     if [[ -n $pk ]]; then
-      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "dpkg -s $pk >/dev/null 2>&1 || { sudo -n apt-get update -qq >/dev/null 2>&1; sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pk >/dev/null 2>&1; dpkg -s $pk >/dev/null 2>&1; }" \
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "dpkg -s $pk >/dev/null 2>&1 || { sudo -n apt-get update -qq >/dev/null 2>&1; sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq $pk >/dev/null 2>&1; dpkg -s $pk >/dev/null 2>&1; }" \
         || die 1 "packages missing on $host: $pk"
     fi
     # SPOT-SIM-USERNS: a worker joined before the boot line (or an image that resets it) is fixed here — the sim sandbox probe must pass

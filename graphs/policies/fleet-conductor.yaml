@@ -514,3 +514,9 @@ templates:
     - Do the work in this session yourself — do not hand it to background subagents and end your turn while they run.
     - If your tool calls run out: commit+push what is verified and end with an interim progress line — not «blocked».
     - Pregate is run by the parent; do not run pregate.py here.
+
+# Leave time under the recipe deadline to persist a partial tick and return its receipt.
+pregate_tick_budget_ms: 90000
+pregate_tick_io_timeout_ms: 5000
+# Match the graph node whose failure belongs in the tick report.
+pregate_failure_node_id: pregate

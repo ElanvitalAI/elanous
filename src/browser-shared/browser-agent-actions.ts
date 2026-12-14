@@ -383,6 +383,17 @@ export async function screenshotAction(cdp: Cdp): Promise<{ mediaType: 'image/pn
   return { mediaType: 'image/png', dataB64: res.data };
 }
 
+/** Print the current page without opening the native print dialog. */
+export async function printPdfAction(cdp: Cdp, args: Record<string, unknown>): Promise<{ dataB64: string }> {
+  const range = args.pageRanges;
+  if (range !== undefined && (typeof range !== 'string' || !/^(?:[1-9]\d*(?:-[1-9]\d*)?)(?:\s*,\s*[1-9]\d*(?:-[1-9]\d*)?)*$/.test(range))) {
+    throw new BrowserActionError('bad-request', 'pageRanges must be a comma-separated list of page numbers or ranges, e.g. 1-3,5');
+  }
+  const result = await cdp('Page.printToPDF', { printBackground: true, ...(range ? { pageRanges: range } : {}) });
+  if (typeof result.data !== 'string' || !result.data.startsWith('JVBERi0')) throw new BrowserActionError('eval-error', 'the page returned no valid PDF');
+  return { dataB64: result.data };
+}
+
 /** Function run on the picked node (Runtime.callFunctionOn): a stable-enough CSS selector, an outerHTML snippet, the box. */
 export const PICK_DESCRIBE_FUNCTION = `function (maxHtml) {
   const el = this.nodeType === 1 ? this : this.parentElement;

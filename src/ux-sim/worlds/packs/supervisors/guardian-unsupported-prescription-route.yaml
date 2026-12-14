@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE, module: src/ux-sim/sim-world/supervisors/guardian-unsupported-prescription-route.ts }
+  - { id: GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE-EDGES, module: src/ux-sim/sim-world/supervisors/guardian-unsupported-prescription-route.ts }
+  - { id: GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE-EVENT, module: src/ux-sim/sim-world/supervisors/guardian-unsupported-prescription-route.ts }

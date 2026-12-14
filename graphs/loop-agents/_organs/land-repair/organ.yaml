@@ -18,6 +18,8 @@ form:
   source: land-ledger-refused  # fact adapter (src/kit/elan-organ/sources.ts) — PRs whose latest land-ledger verdict is a refusal · live run = `eln elan organs --run land-repair` (graphs/triggers/land-repair-organ.yaml)
   units_at_least: $policies.surge_min
   window_min: $policies.surge_window_min
+  repair_progress_min: $policies.repair_progress_min
+  aged_fail_min: $policies.aged_fail_min
 dissolve:
   when_all_done: true
   on_budget_exhausted: true
@@ -73,3 +75,5 @@ policies:
   members_down_max: 0
   arg_max_edits: 2
   aggregate_rounds_max: 2
+  repair_progress_min: 30
+  aged_fail_min: 60

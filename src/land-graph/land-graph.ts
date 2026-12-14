@@ -71,7 +71,7 @@ import {
 import { classifyIsolationExit, classifyWaiverExit, guardErrorClass, isolationCause, legacyGuardError, legacyIsolationUnmeasured, legacyWaiverMisclassification, nextAction, redVerdict, TSC_LAND_RETRIES, tscUnmeasured, tscUnmeasuredCause, waiverCause, type NextAction, legacyRatchetUnmeasured, ratchetUnmeasured, ratchetUnmeasuredPolicy, ratchetUnmeasuredReason, gateFixAfter, type GateFix, ratchetTimeoutOnly, ratchetTimeoutRow, RATCHET_TIMEOUT_MARK } from './red-receipt.js';
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner, type IncidentPolicy, type IncidentTick, type Refusal } from './refusal-incident.js';
 import { checkDeclaredOrder } from './declared-order.js';
-import { rehomeOne, type ReceiptRehome, type RehomeJob, type RehomeOutcome } from './receipt-rehome.js';
+import { rehomeCurrent, type ReceiptRehome, type RehomeJob, type RehomeOutcome } from './receipt-rehome.js';
 import { repairCellPass, type RepairCellDeps, type RepairCellTick } from './repair-cell.js';
 import {
   reconcileMergedLandRepairCells,
@@ -2109,25 +2109,28 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
           // same-head receipt: the LAND-30 supply below sits behind the decide, so nobody asked a pregate and the lane idled).
           // A head already budget-parked by an earlier tick, OPEN · ready · base main, with no same-head receipt at all (GREEN or
           // RED) gets its one pregate-light here — the same desk identity (pr ⊕ head · spent after it) and per-tick cap as the supply.
+          let parkedWhy = parked;
           const prevPark = flying ? null : lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision');
           const h12 = `${pr.number}-${pr.head.slice(0, 12)}-`;
           if (rehome && prevPark && (prevPark.why ?? '').startsWith('decide budget ') && pr.state === 'OPEN' && !pr.draft
             && pr.base === 'main' && !pr.crossRepo && receiptFp.startsWith('verified-receipts|')
             && !receiptFp.includes(`g:${h12}`) && !receiptFp.includes(`r:${h12}`)) {
-            const rh = rehomeOne(rehome, pr.number, pr.head, rehomeOut.requested, undefined, 'receipt supply: no same-head receipt · decide budget parked');
+            const rh = await rehomeCurrent(rehome, pr.number, pr.head, rehomeOut.requested,
+              async () => (await d.prNow(pr.number))?.head ?? null, undefined, 'receipt supply: no same-head receipt · decide budget parked');
+            if (rh.action === 'skipped') parkedWhy = `${parked} · ${rh.why}`;
             rehomeOut.outcomes.push(rh);
             if (rh.action === 'requested') rehomeOut.requested++;
           }
           if (inc && prevEntry) nextCacheEntries[String(pr.number)] = prevEntry; // unchanged: the next tick still sees it dirty
           const next: NextAction = { owner: 'land-graph', action: 'retry next tick' };
-          reasons.set(pr.number, `wait · ${parked}`);
-          out.decisions.push({ pr: pr.number, head: pr.head, action: 'wait', why: parked, next });
+          reasons.set(pr.number, `wait · ${parkedWhy}`);
+          out.decisions.push({ pr: pr.number, head: pr.head, action: 'wait', why: parkedWhy, next });
           decideMsByPr.push({ pr: pr.number, ms: Date.now() - prStartedAt, why: `${dirtyReason ?? 'reused'} · parked` });
           // budget-parked PRs write their «wait · re-decide next tick» row too (deduped per head) — the ledger shows the deferral.
           {
             const prevF = lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision');
-            if (!prevF || prevF.action !== 'wait' || prevF.why !== parked || prevF.cls || prevF.next?.owner !== next.owner || prevF.next?.action !== next.action) {
-              row({ pr: pr.number, head: pr.head, event: 'decision', action: 'wait', why: parked, next });
+            if (!prevF || prevF.action !== 'wait' || prevF.why !== parkedWhy || prevF.cls || prevF.next?.owner !== next.owner || prevF.next?.action !== next.action) {
+              row({ pr: pr.number, head: pr.head, event: 'decision', action: 'wait', why: parkedWhy, next });
             }
           }
           continue;
@@ -2383,7 +2386,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
       // nobody else pregates a non-draft PR (pr-triage pregates drafts only), so it waited forever while the pregate lane idled.
       const supply = dec.cls === 'no-receipt' || dec.cls === 'stale-head';
       const rh = rehome && !parkedRepair && (dec.cls === 'focused-unreadable' || dec.cls === 'receipt-security-repair' || supply)
-        ? rehomeOne(rehome, pr.number, pr.head, rehomeOut.requested, dec.cls === 'receipt-security-repair' ? dec.why : undefined,
+        ? await rehomeCurrent(rehome, pr.number, pr.head, rehomeOut.requested, async () => (await d.prNow(pr.number))?.head ?? null,
+          dec.cls === 'receipt-security-repair' ? dec.why : undefined,
           supply ? `receipt supply: ${dec.why}` : undefined) : null;
       if (rh) {
         rehomeOut.outcomes.push(rh);
@@ -2405,7 +2409,8 @@ export async function tickLand(d: LandDeps): Promise<TickResult> {
         closeCandidates.push({ pr: pr.number, head: pr.head, basePr: basePr.number, baseBranch: pr.base, to: dec.card.to, why: dec.why });
       }
       const prev = lastFor(rowsOf(pr.number), pr.number, pr.head, 'decision');
-      if (!prev || prev.action !== dec.action || prev.cls !== dec.cls || prev.next?.owner !== next?.owner || prev.next?.action !== next?.action) {
+      if (!prev || prev.action !== dec.action || prev.cls !== dec.cls || prev.next?.owner !== next?.owner || prev.next?.action !== next?.action
+        || (rh?.action === 'skipped' && prev.why !== dec.why)) {
         row({ pr: pr.number, head: pr.head, event: 'decision', action: dec.action, ...(dec.cls ? { cls: dec.cls } : {}), why: dec.why, ...(dec.action === 'refuse' && gateRefusal?.autoMerge ? { autoMerge: true } : {}), ...(next ? { next } : {}) });
       }
       if (dec.card && dec.cls && !fk && !regating) sendCard(pr.number, pr.head, dec.card, dec.cls);

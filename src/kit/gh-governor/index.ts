@@ -38,6 +38,9 @@ export interface GhGovernorPolicy {
     readonly refreshIntervalSec: number; readonly staleMaxSec: number;
     readonly fetchTimeoutSec: number; readonly prRefPrefix: string;
     readonly retryBatchSize: number; readonly retryTimeoutSec: number;
+    /** LAND-LOCAL-GIT-REFRESH-TIMEOUT: extra seconds the last good heads stay readable past stale_max_sec while the latest refresh
+     *  attempt was a batch timeout that kept them (retainedHeads) — a slow fetch, not a failed one · absent = 0 (old behaviour). */
+    readonly retainedGraceSec?: number;
   };
   /** Reserved lanes: an actor listed here is metered against its lane only — never the seat ceiling or the actor cap. */
   readonly lanes: readonly GhBudgetLane[];
@@ -103,7 +106,14 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
     if (!Number.isSafeInteger(retryBatchSize) || retryTimeoutSec <= fetchTimeoutSec) {
       throw new Error('gh-governor policy: retry_batch_size must be an integer and retry_timeout_sec must exceed fetch_timeout_sec');
     }
-    return { refreshIntervalSec, staleMaxSec, fetchTimeoutSec, retryBatchSize, retryTimeoutSec, prRefPrefix: prRefPrefix() };
+    const rawGrace = v?.local_git_latest?.retained_grace_sec;
+    if (rawGrace !== undefined && (typeof rawGrace !== 'number' || !Number.isFinite(rawGrace) || rawGrace < 0)) {
+      throw new Error('gh-governor policy: invalid local_git_latest.retained_grace_sec');
+    }
+    return {
+      refreshIntervalSec, staleMaxSec, fetchTimeoutSec, retryBatchSize, retryTimeoutSec, prRefPrefix: prRefPrefix(),
+      ...(rawGrace === undefined ? {} : { retainedGraceSec: rawGrace }),
+    };
   };
   return {
     snapshot: {

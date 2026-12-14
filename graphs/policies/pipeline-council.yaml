@@ -29,7 +29,17 @@ meeting:
 # 대표 order «주인 → COS → OP». A step change = one mail to the new holder; the OP step is one first-class card (human node).
 ladder: [owner, COS, OP]
 
-# Pipeline order (대표 12-10 «준비칸→claim→구현→PR→리뷰→pregate→판정→착지») — the front-most red stage is the one prescribed.
+# Selection favors direct throughput constraints. Stage order breaks ties among other binding reds.
+selection:
+  # A measured impact strictly above this multiple of the best direct signal takes precedence.
+  impact_over_direct_ratio: 2
+  landing_baseline: { samples: 24, window_min: 60 } # compare rolling hourly rates from the recent hour
+  observation_tail_bytes: 65536 # enough for the last completed doctor observation
+  no_improvement_after: 3      # consecutive measured follow-ups without improvement
+  claim_window_min: 60         # latest work-next outcome per hand in this window
+  review_train_waiting_min: 4  # empty review supply with at least this many train cars awaiting review
+
+# Pipeline order (대표 12-10 «준비칸→claim→구현→PR→리뷰→pregate→판정→착지»).
 stages:
   - { id: ready,   label: 준비칸 }
   - { id: claim,   label: claim }
@@ -61,7 +71,11 @@ signals:
   - id: ready_to_claim_per_hour
     stage: ready
     domain: Ready to claim
-    all: [{ measure: { source: doctor, path: 'metrics.ready_to_claim_per_hour' }, red: { below_path: 'metrics.target:lands_per_hour' } }]
+    all:
+      - { measure: { source: doctor, path: 'metrics.ready_to_claim_per_hour' }, red: { below_path: 'metrics.target:lands_per_hour' } }
+    binding_when:             # any measured condition is enough
+      - { measure: { source: doctor, path: metrics.idle_with_work }, red: { at_least: 1 } }
+      - { measure: { source: doctor, path: metrics.claim_requests_unanswered }, red: { at_least: 1 } }
     action: Replenish ready-to-claim cells against the throughput target (cell-unblock · cell-move · cell-done)
   # 12-10 scene «배정 굶주림»: hands asked for work 500×/h and got 4 claims — ready cells existed, the pull door handed nothing out
   - id: assign_starvation
@@ -86,18 +100,52 @@ signals:
     stage: review
     domain: 리뷰
     all: [{ measure: { source: doctor, path: metrics.review_tick_health }, red: { at_least: 1 } }]
+    throughput_direct: true
+    landing_impact:
+      weight: 1
+      blocked: &review_blocked
+        - { source: doctor, path: metrics.review_held_prs }
+        - { source: doctor, path: metrics.review_train_waiting }
+      decline: &landing_decline
+        current: { source: doctor, path: metrics.lands_per_hour }
+        baseline: { source: doctor, path: metrics.lands_per_hour_recent_baseline }
+        weight: 1
     action: Recover the review tick and clear backoff
+  - id: review_held_prs
+    stage: review
+    domain: 리뷰
+    all: [{ measure: { source: doctor, path: metrics.review_held_prs }, red: { at_least: 11 } }]
+    landing_impact: { weight: 1, blocked: *review_blocked, decline: *landing_decline }
+    action: Clear review holds at the landing door
   - id: pregate_waiting
     stage: pregate
     domain: pregate
     capacity: true
     all: [{ measure: { source: doctor, path: metrics.pregate_waiting }, red: { at_least: 4 } }]
+    landing_impact:
+      weight: 1
+      blocked: [{ source: doctor, path: metrics.pregate_waiting }]
+      # Queued gates can already be draining. Give a falling rate less weight than a hold at the land door.
+      decline: &pregate_decline
+        current: { source: doctor, path: metrics.lands_per_hour }
+        baseline: { source: doctor, path: metrics.lands_per_hour_recent_baseline }
+        weight: 0.5
+      exclude_when: &pregate_steady
+        - { measure: { source: doctor, path: metrics.pregate_desk_steady }, red: { at_least: 1 } }
+        - { measure: { source: doctor, path: metrics.pregate_desk_room }, red: { at_least: 1 } }
+      exclude_reason: &pregate_low_impact 'pregate 는 desk steady · 영향 작음'
     action: Drain the pregate queue and verify gate progress
   - id: pregate_oldest_wait
     stage: pregate
     domain: pregate
     capacity: true
     all: [{ measure: { source: job_capacity, path: 'last.lanes[lane=pregate].oldestAgeMin' }, red: { at_least: 30 } }]
+    landing_impact:
+      weight: 1
+      blocked: [{ source: doctor, path: metrics.pregate_waiting }]
+      decline: *pregate_decline
+      exclude_when: *pregate_steady
+      exclude_reason: *pregate_low_impact
     action: Dispatch the pregate queue (desk pass · room) — scale request to GUARDIAN only when room is the bound
   # 12-10 scene «손 영수 미도착»: 33 hand PASS lanes · 0 at HQ — HQ PREGATE-GREEN went stale while hands kept claiming
   - id: hand_receipt_missing
@@ -115,6 +163,42 @@ signals:
       - { measure: { source: judge, count: { at: door, where: { reason: no-receipt }, older_than_min: { field: at, min: 60 } } }, red: { at_least: 3 } }
       - { measure: { source: hq_receipts }, red: { at_most: 60 } }
     action: Re-ask the judge for no-receipt cells whose receipt now exists (judge door re-request)
+  - id: test_run_oldest_wait
+    stage: judge
+    domain: 판정
+    capacity: true
+    throughput_direct: true
+    all:
+      - measure:
+          source: job_capacity
+          path: 'last.lanes[lane=test-run].oldestAgeMin'
+          freshness: &test_run_capacity_freshness { path: last.at, max_age_min: &test_run_max_age_min 90 }
+        red: { at_least: 30 }
+      - &test_run_queue_nonempty
+        measure:
+          source: job_capacity
+          path: 'last.lanes[lane=test-run].queued'
+          freshness: *test_run_capacity_freshness
+        red: { at_least: 1 }
+    action: Dispatch the aged test-run backlog and check test-run capacity
+  - id: test_run_queued_not_running
+    stage: judge
+    domain: 판정
+    capacity: true
+    throughput_direct: true
+    all:
+      - measure:
+          source: doctor
+          path: metrics.test_run_queued_not_running
+          freshness: { path: at, max_age_min: *test_run_max_age_min }
+        red: { at_least: 15 }
+      - *test_run_queue_nonempty
+      - measure:
+          source: job_capacity
+          path: 'last.lanes[lane=test-run].running'
+          freshness: *test_run_capacity_freshness
+        red: { at_most: 0 }
+    action: Check test-run dispatch and restore execution while jobs wait
   - id: greens_per_hour
     stage: judge
     domain: 판정

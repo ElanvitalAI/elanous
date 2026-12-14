@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46010-PROOF": {
+      "expect": "green",
+      "reason": "The browser tool writes the requested PDF, and landing admission requires a green receipt for the current head.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

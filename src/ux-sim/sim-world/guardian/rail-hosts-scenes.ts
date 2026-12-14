@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
+import type { SimWorldScenario } from '../types.js';
 
 const scripts = join(import.meta.dir, '../../../../scripts/ops');
 const desired = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -11,10 +11,13 @@ interface RailInput {
   readonly operation: 'catchup' | 'rail';
   readonly host?: string;
   readonly remoteInstallExit?: number;
+  readonly hosts?: string;
+  readonly failHost?: string;
+  readonly wrapperExit?: number;
+  readonly unreachableHost?: string;
 }
 
-function runRail(ctx: SimWorldScenarioContext, input: RailInput) {
-  const root = ctx.universeRoot;
+export function runRail(root: string, input: RailInput) {
   const bin = join(root, 'bin');
   const seatState = join(root, 'seat-state');
   const admissionDir = join(seatState, 'RES-INFRA/rail-admission');
@@ -50,7 +53,11 @@ case "${'$'}{0##*/}:$1" in
       run)
         while [ "$1" != -- ]; do shift; done
         shift
-        ELANOUS_RAIL_LOCK_HELD=1 RAIL_PINNED_SHA="$SIM_DESIRED" exec "$@" ;;
+        export ELANOUS_RAIL_LOCK_HELD=1 RAIL_PINNED_SHA="$SIM_DESIRED"
+        if [ -z "$SIM_WRAPPER_EXIT" ]; then exec "$@"; fi
+        "$@" || :
+        echo 'rail-result {"host":"sim-permanent","installedSha":"cccccccccccccccccccccccccccccccccccccccc","rc":72,"logTail":"unrelated failure"}'
+        exit "$SIM_WRAPPER_EXIT" ;;
       *) exit 98 ;;
     esac ;;
   eln:self-update) cat "$DEVICES/checkout" > "$DEVICES/local.sha" ;;
@@ -59,10 +66,14 @@ case "${'$'}{0##*/}:$1" in
     while [ "$1" = -o ]; do shift 2; done
     host=$1
     case "$2" in
-      true) ;;
+      true) [ "$host" != "$SIM_UNREACHABLE_HOST" ] ;;
       'eln --version') cat "$DEVICES/$host.sha" ;;
       RAIL_SHA=*)
-        [ "$SIM_REMOTE_EXIT" = 0 ] || { echo 'installation failed before cron setup' >&2; exit "$SIM_REMOTE_EXIT"; }
+        if [ "$SIM_REMOTE_EXIT" != 0 ] && { [ -z "$SIM_FAIL_HOST" ] || [ "$host" = "$SIM_FAIL_HOST" ]; }; then
+          echo 'starting installation'
+          echo 'installation failed before cron setup' >&2
+          exit "$SIM_REMOTE_EXIT"
+        fi
         pinned=\${2#RAIL_SHA=}
         pinned=\${pinned%% *}
         [ "$pinned" = "$(cat "$DEVICES/checkout")" ]
@@ -85,6 +96,9 @@ esac
         NODE_ENV: 'test',
         PATH: `${bin}:${process.env.PATH ?? ''}`,
         HOME: root, DEVICES: devices, SIM_DESIRED: desired, SIM_REMOTE_EXIT: String(input.remoteInstallExit ?? 0),
+        SIM_FAIL_HOST: input.failHost ?? '', SIM_WRAPPER_EXIT: input.wrapperExit?.toString() ?? '',
+        SIM_UNREACHABLE_HOST: input.unreachableHost ?? '',
+        ...(input.hosts ? { RAIL_HOSTS: input.hosts } : {}),
         ELANOUS_SEAT_STATE: seatState, ELANOUS_BIN: join(bin, 'eln'),
         RAIL_NOW_SCRIPT: join(scripts, 'rail-now.sh'), RAIL_EDGE_DIR: edge, RAIL_PHASE_PY: join(root, 'phase.py'),
         RAIL_DESIRED_PY: join(root, 'desired.py'), RAIL_SKIP_DEPS: '1', RAIL_SKIP_SERVICES: '1', RAIL_CATCHUP_NO_NOTIFY: '1',
@@ -119,7 +133,7 @@ function scene(id: string, title: string, input: RailInput, expected: Partial<Re
   return {
     id, title,
     async run(ctx) {
-      const { observed, diagnostics } = runRail(ctx, input);
+      const { observed, diagnostics } = runRail(ctx.universeRoot, input);
       ctx.recorder.event('rail-hosts.result', observed);
       const differences = Object.entries(expected).filter(([key, value]) => observed[key as keyof typeof observed] !== value)
         .map(([key, value]) => `${key}: expected ${JSON.stringify(value)}, observed ${JSON.stringify(observed[key as keyof typeof observed])}`);

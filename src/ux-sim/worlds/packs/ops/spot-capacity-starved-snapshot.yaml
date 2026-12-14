@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-CAPACITY-STARVED-SNAPSHOT
+    module: src/ux-sim/sim-world/ops/spot-capacity-starved-snapshot.ts
+  - id: SPOT-CAPACITY-STARVED-SNAPSHOT-EDGES
+    module: src/ux-sim/sim-world/ops/spot-capacity-starved-snapshot.ts
+  - id: SPOT-CAPACITY-STARVED-SNAPSHOT-EVENT
+    module: src/ux-sim/sim-world/ops/spot-capacity-starved-snapshot.ts

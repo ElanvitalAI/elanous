@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: REBUILD-LAUNCH-CWD-STALE
+    module: src/ux-sim/sim-world/land/rebuild-launch-cwd-stale.ts
+  - id: REBUILD-LAUNCH-CWD-STALE-EDGES
+    module: src/ux-sim/sim-world/land/rebuild-launch-cwd-stale.ts
+  - id: REBUILD-LAUNCH-CWD-STALE-EVENT
+    module: src/ux-sim/sim-world/land/rebuild-launch-cwd-stale.ts

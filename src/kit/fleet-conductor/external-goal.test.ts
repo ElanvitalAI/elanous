@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withObservedPlaces } from '../../loop-agent/v5/elan-cli';
-import { loadFleetConductorPolicy, nodePlace, type ConductorPorts } from './graph-nodes.js';
+import { loadFleetConductorPolicy, nodePlace, nodeVerify, nodeWrite, readLedger, type BatchGoalRow, type ConductorPorts } from './graph-nodes.js';
 import { conductorOverflowFleet, elanGoalId, existingLandRepair, goalOutcome, withConductorLock } from './external-goal';
 
 import { formLandRepairUnits } from '../elan-organ/form-source.js';
@@ -79,7 +79,7 @@ test('overflow goals respect measured one-slot capacity', async () => {
 test('repair formation leaves board, conductor and previously started repairs alone', async () => {
   const spec = loadOrgans().find(organ => organ.name === 'land-repair')!.spec!;
   const head = '123456789abc123456789abc123456789abc1234';
-  const board = new Set(['LAND-REPAIR-51']);
+  const board = new Map([['LAND-REPAIR-51', { claimedAt: '2026-12-06T11:58:00Z', evidenceAt: '2026-12-06T11:58:00Z' }]]);
   const goals = { 'LAND-REPAIR-52': { id: 'LAND-REPAIR-52', status: 'placed' } };
   const result = await formLandRepairUnits(spec, now, {
     rows: () => [51, 52, 53, 54, 54, 55, 56].map(pr => ({
@@ -87,7 +87,7 @@ test('repair formation leaves board, conductor and previously started repairs al
     })),
     laneTouched: () => new Set(),
     tried: () => new Set([`53@${head}`]),
-    existingRepair: (pr, oid) => existingLandRepair(board, goals, 'LAND-REPAIR-', pr, oid),
+    existingRepair: (pr, oid) => existingLandRepair(board, goals, 'LAND-REPAIR-', pr, oid, { now: now, windowMin: spec.form.repairProgressMin }),
     greenReceipt: () => null,
     pr: async () => ({ state: 'OPEN', isDraft: false, headRefOid: head }),
   });
@@ -101,7 +101,92 @@ test('repair formation leaves board, conductor and previously started repairs al
   ]);
 });
 
-test('a settled repair is reused on the same head and retains attempts when rewritten for a new head', async () => {
+test.each(['failed', 'carded', 'done'])('a %s repair on the same head can be formed again without a board cell', status => {
+  const id = 'LAND-REPAIR-51';
+  const head = '123456789abc';
+  const goals = { [id]: { id, status, repairHead: head } };
+  expect(existingLandRepair(new Map(), goals, 'LAND-REPAIR-', 51, head, { now })).toBeUndefined();
+});
+
+test('a conductor goal with recent progress owns the repair even beside an idle cell', () => {
+  const spec = loadOrgans().find(organ => organ.name === 'land-repair')!.spec!;
+  const id = 'LAND-REPAIR-51';
+  const goals = { [id]: { id, status: 'verified', at: '2026-12-06T10:45:00Z', progressAt: '2026-12-06T11:58:00Z' } };
+  expect(existingLandRepair(new Map([[id, {}]]), goals, 'LAND-REPAIR-', 51, '123456789abc', {
+    now, windowMin: spec.form.repairProgressMin,
+  })).toBe(id);
+});
+
+test('formation adopts an idle cell and the conductor places its replacement goal', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'stalled-repair-'));
+  try {
+    const spec = loadOrgans().find(organ => organ.name === 'land-repair')!.spec!;
+    const id = 'LAND-REPAIR-51';
+    const head = '123456789abc123456789abc123456789abc1234';
+    const at = '2026-12-06T10:45:00Z';
+    const goals = { [id]: { id, status: 'routed', at, repairHead: head, attempts: 1 } };
+    const path = join(root, 'ledger.json');
+    writeFileSync(path, JSON.stringify({ goals }));
+    const result = await formLandRepairUnits(spec, now, {
+      rows: () => [{ pr: 51, head, at, cls: 'review-must-fix', why: 'review failed', nextOwner: null }],
+      laneTouched: () => new Set(),
+      tried: () => new Set(),
+      existingRepair: (pr, oid) => existingLandRepair(new Map([[id, {}]]), goals, 'LAND-REPAIR-', pr, oid, {
+        now, windowMin: spec.form.repairProgressMin,
+      }),
+      idleRepair: () => id,
+      greenReceipt: () => null,
+      needsNewHead: () => true,
+      pr: async () => ({ state: 'OPEN', isDraft: false, headRefOid: head }),
+    });
+    expect(result).toMatchObject({ form: true, adopted: [{ pr: 51, why: 'adopted from idle LAND-REPAIR-51' }] });
+    const fleet = conductorOverflowFleet({
+      dir: root, staleMin: 30, policy: {} as never, world: 'ops', version: 'elan', now: () => now,
+      repair: {
+        prefix: 'LAND-REPAIR-', kind: 'land-repair', contract: repairCellContract, done: () => 'PR ready',
+        progressMin: spec.form.repairProgressMin,
+      },
+    });
+    const spawned = await fleet.spawn({ target: 'child-harness', owner: 'repair-elan', goal: result.units[0]!.goal });
+    expect(spawned).toMatchObject({ ok: true, selection: { reason: expect.stringContaining('(queued)') } });
+    expect(spawned).toMatchObject({ workerId: 'conductor:LAND-REPAIR-51@1' });
+    expect(JSON.parse(readFileSync(path, 'utf8')).goals[id]).toMatchObject({
+      status: 'routed', at: now.toISOString(), attempts: 1,
+      previousRepairs: [{ status: 'failed', at, why: expect.stringContaining('superseded') }],
+    });
+    expect(await fleet.collect('conductor:LAND-REPAIR-51')).toMatchObject({ final: true, state: 'failed' });
+    await fleet.stop('conductor:LAND-REPAIR-51', 'old owner stopped');
+    expect(await fleet.collect('conductor:LAND-REPAIR-51@1')).toMatchObject({ final: false, state: 'working' });
+    expect(await fleet.spawn({ target: 'child-harness', owner: 'second-elan', goal: result.units[0]!.goal })).toMatchObject({
+      ok: true, workerId: 'conductor:LAND-REPAIR-51@1#second-elan',
+    });
+
+    const launched: Array<{ host: string; goals: readonly BatchGoalRow[] }> = [];
+    const unexpected = () => { throw new Error('unexpected conductor port'); };
+    const ports: ConductorPorts = {
+      boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected,
+      readBatch: unexpected, pregateStart: unexpected, pregatePoll: unexpected, prReady: unexpected, mail: unexpected,
+      brain: async () => null,
+      hosts: () => ['host-a'],
+      batchHost: hostname => ({ hostname, totalRamMb: 65536, freeRamMb: 60000, cpus: 8, load1: 7 }),
+      accountPin: () => ({ account: null, why: 'test' }),
+      prView: pr => pr === 51 ? { state: 'OPEN', isDraft: false, head, branch: 'fleet/land-repair-51', title: 'fleet: repair' } : null,
+      launch: (host, _batch, goals) => { launched.push({ host, goals }); return { ok: true, detail: 'launched' }; },
+    };
+    const conductor = { dir: root, now, runId: 'conductor-test', policy: loadFleetConductorPolicy(), ports };
+    expect(await nodeWrite(conductor)).toMatchObject({ written: ['LAND-REPAIR-51:template'] });
+    expect(nodeVerify(conductor)).toMatchObject({ pass: ['LAND-REPAIR-51'], fail: [] });
+    expect(nodePlace(conductor).outcome).toBe('placed');
+    expect(launched).toMatchObject([{ host: 'host-a', goals: [{ id: 'LAND-REPAIR-51', pr: 51 }] }]);
+    expect(readLedger(conductor).goals[id]).toMatchObject({ status: 'placed', host: 'host-a' });
+    expect(await fleet.collect('conductor:LAND-REPAIR-51@1')).toMatchObject({ state: 'working', tail: 'conductor placed on host-a' });
+    expect(await fleet.collect('conductor:LAND-REPAIR-51')).toMatchObject({
+      final: true, state: 'failed', result: { summary: expect.stringContaining('superseded by a new attempt for LAND-REPAIR-51') },
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a settled repair is queued again on the same head and retains its attempts', async () => {
   const root = mkdtempSync(join(tmpdir(), 'repair-head-'));
   try {
     const fleet = conductorOverflowFleet({
@@ -115,15 +200,10 @@ test('a settled repair is reused on the same head and retains attempts when rewr
     } }));
     const spawn = (goal: string) => fleet.spawn({ target: 'child-harness', goal, owner: 'repair-elan' });
     const same = await spawn('PR #51 @ 123456789abc — refused review-must-fix: another refusal');
-    expect(same).toMatchObject({ ok: true, workerId: 'conductor:LAND-REPAIR-51#repair-elan' });
-    expect(await fleet.collect('conductor:LAND-REPAIR-51#repair-elan')).toMatchObject({ final: true, state: 'done' });
-    expect(JSON.parse(readFileSync(path, 'utf8')).goals['LAND-REPAIR-51']).toMatchObject({ status: 'done', attempts: 3 });
-
-    expect(await spawn('PR #51 @ fedcba987654 — refused review-must-fix: new review')).toMatchObject({
-      ok: true, workerId: 'conductor:LAND-REPAIR-51',
-    });
+    expect(same).toMatchObject({ ok: true, workerId: 'conductor:LAND-REPAIR-51@1' });
+    expect(await fleet.collect('conductor:LAND-REPAIR-51')).toMatchObject({ final: true, state: 'done' });
     const { goals } = JSON.parse(readFileSync(path, 'utf8'));
     expect(Object.keys(goals)).toEqual(['LAND-REPAIR-51']);
-    expect(goals['LAND-REPAIR-51']).toMatchObject({ status: 'routed', attempts: 3, repairHead: 'fedcba987654' });
+    expect(goals['LAND-REPAIR-51']).toMatchObject({ status: 'routed', attempts: 3, repairHead: '123456789abc' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,0 +1,41 @@
+# SIM-WORLD supervisors · split from the world monolith (HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625):
+# loop runtime — WIP · YAML runtime · retire · heartbeat registry · trigger predicates ⊕ absent boundary · v3 smart · KPI owners.
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-WIP1-ACTIVE, module: src/ux-sim/sim-world/supervisors/wip1-active.ts }
+  - { id: SEAT-POOL-IDLE-IGNORES-WIP, module: src/ux-sim/sim-world/supervisors/seat-pool-wip.ts }
+  - { id: SUP-YAML-RUNTIME, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
+  - { id: SUP-YAML-SHIPPED, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
+  - { id: SUP-CHAT-LINE, module: src/ux-sim/sim-world/supervisors/chat.ts }
+  - { id: SUP-RETIRE-ABSORB, module: src/ux-sim/sim-world/supervisors/retire.ts }
+  - { id: SUP-RETIRE-BEAT, module: src/ux-sim/sim-world/supervisors/retire.ts }
+  - { id: SUP-RETIRE-FAULTS, module: src/ux-sim/sim-world/supervisors/retire.ts }
+  - { id: SUP-ROLE-KEPT, module: src/ux-sim/sim-world/supervisors/retire.ts }
+  - { id: SUP-HB-REGISTRY-OWNS, module: src/ux-sim/sim-world/supervisors/heartbeat-registry.ts }
+  - { id: SUP-HB-OUTSIDE-CLOCK, module: src/ux-sim/sim-world/supervisors/heartbeat-registry.ts }
+  - { id: TRIG-ABSENT-LOOP-VOICE, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-ABSENT-LANDING, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-MISMATCH-SEAT-COUNT, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-MISMATCH-SUPPLY, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-NOFIRE-FLAP-COOLDOWN, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-NOFIRE-EQUAL, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-SHIPPED-OP-SILENCE, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-SHIPPED-MIRROR-FRESH, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: LOOP-ABSENT-WINDOW-EQ-PERIOD, module: src/ux-sim/sim-world/supervisors/trigger-pred-ab.ts }
+  - { id: TRIG-ABS-NEVER-GRACE, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: TRIG-ABS-RESTART, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: TRIG-ABS-REARM, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: TRIG-ABS-BOUNDARY, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: TRIG-ABS-UNKNOWN, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: TRIG-ABS-TIME-MIX, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: TRIG-ABS-GUARD-FLICKER, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: TRIG-ABS-CLOCK-JUMP, module: src/ux-sim/sim-world/supervisors/trigger-absent-boundary.ts }
+  - { id: SUP-V3-SMART-LEARN, module: src/ux-sim/sim-world/supervisors/v3-smart.ts }
+  - { id: SUP-V3-RETRO-SOUL, module: src/ux-sim/sim-world/supervisors/v3-smart.ts }
+  - { id: SUP-LOOP-EXCEPTION, module: src/ux-sim/sim-world/supervisors/loop-exceptions.ts }
+  - { id: SUP-LOOP-RETIRED, module: src/ux-sim/sim-world/supervisors/loop-retired.ts }
+  - { id: KPI-OWN-REFUSE, module: src/ux-sim/sim-world/supervisors/kpi-owners.ts }
+  - { id: KPI-OWN-FIRE, module: src/ux-sim/sim-world/supervisors/kpi-owners.ts }
+  - { id: KPI-OWN-BURST, module: src/ux-sim/sim-world/supervisors/kpi-owners.ts }
+  - { id: KPI-OWN-SHIPPED, module: src/ux-sim/sim-world/supervisors/kpi-owners.ts }

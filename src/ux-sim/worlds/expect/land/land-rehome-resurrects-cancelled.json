@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REHOME-RESURRECTS-CANCELLED": {
+      "expect": "green",
+      "reason": "Externally cancelled jobs and obsolete heads stay out of the pregate queue.",
+      "greenSince": "2026-12-14"
+    },
+    "land/LAND-REHOME-RESURRECTS-CANCELLED-EDGES": {
+      "expect": "green",
+      "reason": "A stranded current head submits once and rehome can retry its own cancellation.",
+      "greenSince": "2026-12-14"
+    },
+    "land/LAND-REHOME-RESURRECTS-CANCELLED-EVENT": {
+      "expect": "green",
+      "reason": "The land tick submits zero rehomes for the cancelled old head.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

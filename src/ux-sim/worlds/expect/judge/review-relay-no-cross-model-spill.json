@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-RELAY-NO-CROSS-MODEL-SPILL": {
+      "expect": "green",
+      "reason": "All three relay scenarios pass: review retry wait, spill and availability edges, and retryable server refusal.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-FENCE-DR-DRILL": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Only the designated host boards while the drill is active. At grace the designated host cancels and requeues a long-running car before releasing the holder."
+    },
+    "supervisors/TRAIN-SERVE-FENCE-DR-DRILL-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The holder is fenced during the drill. Generation mismatch and absence restore the usual decision. With no release, a paused peer blocks boarding until termination is confirmed. The Train Manager case survives a serve restart without duplication."
+    },
+    "supervisors/TRAIN-SERVE-FENCE-DR-DRILL-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The real fence reads a synthetic HQ lease and DR designation and correlates the grant with the drill run."
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DELTA-INVALID-AFTER-MERGE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "An oversized merged PR delta can recover with one full review and pre-heal failures leave the PR budget intact."
+    },
+    "supervisors/REVIEW-DELTA-INVALID-AFTER-MERGE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Duplicate OPEN evidence survives, security stays required, an ordinary delta stays on the delta path, and a merge-only delta saves reused evidence at the current head."
+    },
+    "supervisors/REVIEW-DELTA-INVALID-AFTER-MERGE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The self review entry sends an invalid merged delta through one fresh full review."
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import type { Database } from 'bun:sqlite';
+import { Database } from 'bun:sqlite';
 import { join } from 'node:path';
 import type { FireRow, FireStatus, TriggerDecl, TriggerRow, TriggerStage } from './trigger-registry.js';
 
@@ -31,6 +31,24 @@ export function listFires(db: Database, graphId?: string, limit = 50): FireRow[]
     ? db.query('SELECT * FROM graph_trigger_fires WHERE graph_id = ? ORDER BY window DESC LIMIT ?').all(graphId, limit)
     : db.query('SELECT * FROM graph_trigger_fires ORDER BY window DESC LIMIT ?').all(limit)) as Record<string, unknown>[];
   return rows.map(fireFrom);
+}
+
+/** Read the firing ledger without creating or migrating it on an observation path. */
+export function latestTriggerErrors(stateRoot: string, graphIds: readonly string[], through: string): Map<string, { error: string; at: string }> {
+  const errors = new Map<string, { error: string; at: string }>();
+  let db: Database | undefined;
+  try {
+    db = new Database(triggerRegistryPath(stateRoot), { readonly: true });
+    const latest = db.query<{ error: string; at: string }, [string, string]>(`SELECT error, updated_at AS at FROM graph_trigger_fires
+      WHERE graph_id = ? AND updated_at <= ? AND error IS NOT NULL AND error <> ''
+      ORDER BY updated_at DESC, window DESC LIMIT 1`);
+    for (const graphId of graphIds) {
+      const row = latest.get(graphId, through);
+      if (row) errors.set(graphId, row);
+    }
+  } catch { /* no readable trigger error evidence */ }
+  finally { db?.close(); }
+  return errors;
 }
 
 /** Count recorded skips even if the corresponding fire was manually re-armed. */

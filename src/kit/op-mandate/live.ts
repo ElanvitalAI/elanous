@@ -9,7 +9,9 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync
 import { cpus, loadavg } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readHqTickHealth } from '../../hq/tick-gate.js';
 import { inferHqRoot } from '../../instance/work-root.js';
+import { latestTriggerErrors } from '../../loops/trigger-ledger-read.js';
 import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type HqCauseSample, type HqTui, type Mandate } from './index.js';
 
 const REPO = join(import.meta.dir, '../../..');
@@ -68,15 +70,29 @@ export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFa
   const ages = (g.files ?? []).map(f => ageMin(join(root, f), nowMs)).filter((a): a is number => a !== null);
   const targets = (parseYaml(readFileSync(TARGETS, 'utf8')) as { targets: Record<string, number> }).targets;
   const kpi = ports.fedKpi();
-  const elans = Object.entries(m.inputs.elan_reports?.elans ?? {}).map(([address, f]) => ({ address, tickAgeMin: ageMin(join(root, 'loop-agents', f), nowMs), freshMin: m.inputs.elan_reports!.fresh_min }));
+  const reports = m.inputs.elan_reports;
+  const elans = Object.entries(reports?.elans ?? {}).map(([address, f]) => ({
+    address, tickAgeMin: ageMin(join(root, 'loop-agents', f), nowMs),
+    freshMin: reports?.fresh_min_by_elan?.[address] ?? reports!.fresh_min,
+  }));
+  const staleTriggers = elans.flatMap(e => {
+    const trigger = m.revival.triggers?.[e.address];
+    return trigger && (e.tickAgeMin === null || e.tickAgeMin > e.freshMin) ? [trigger] : [];
+  });
+  const errors = m.rnr_down?.flap_window_min && staleTriggers.length
+    ? latestTriggerErrors(root, staleTriggers, new Date(nowMs).toISOString()) : undefined;
   return {
     guardianDiagnosisAgeMin: ages.length ? Math.min(...ages) : null,
     opThinkAgeMin: ageMin(ticksPath(root, m), nowMs) ?? 0, // the first tick ever: OP is the one ticking now
     guardian: { brainExhausted: false, turns: null, acts: null, harmful: null, ledgerSplit: null },
     hq: (() => {
       const loadPerCpu = ports.loadPerCpu ? ports.loadPerCpu() : loadavg()[0]! / Math.max(1, cpus().length);
-      // causes only when over the line (the probe costs) · unresponsive/rebooting are never inferred from load
-      if (loadPerCpu < m.hq_overload.load_per_cpu) return { loadPerCpu, rebooting: false, unresponsive: false };
+      const health = m.inputs.hq_health;
+      const file = health?.files?.[0];
+      const status = health && file ? readHqTickHealth(join(root, file), nowMs, health.fresh_min) : undefined;
+      const observed = { loadPerCpu, rebooting: status === 'rebooting', unresponsive: status === 'unresponsive' };
+      // Explicit failure takes precedence over load. Only overload needs the cause probes.
+      if (observed.rebooting || observed.unresponsive || loadPerCpu < m.hq_overload.load_per_cpu) return observed;
       const causes = ports.hqCauses ? ports.hqCauses(m) : readHqCauses(m, ports.tuis ? ports.tuis() : []);
       // the reissue guard's facts: open cells of the observed causes · declined replies to the orders sent inside the hold window
       const cells = [...new Set(causes.flatMap(c => m.hq_overload.causes[c.cause]?.cell ?? []))];
@@ -91,9 +107,9 @@ export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFa
           .flatMap(r => r.heal?.orders ?? []).filter(o => !o.held && !o.failed && typeof o.msgId === 'number');
         for (const o of sent) for (const r of ports.replies(o.msgId!)) if (re.test(r.body)) declines.push({ cause: o.cause, atMs: r.atMs });
       }
-      return { loadPerCpu, rebooting: false, unresponsive: false, causes, openCells, declines };
+      return { ...observed, causes, openCells, declines };
     })(),
-    elans,
+    elans: elans.map(e => ({ ...e, failure: errors?.get(m.revival.triggers?.[e.address] ?? '') })),
     kpis: [
       { name: 'lands_per_hour', stage: 'land', value: kpi?.landedPerHour ?? null, target: targets.lands_per_hour! },
       { name: 'greens_per_hour', stage: 'judge', value: kpi?.aux?.greens ?? null, target: targets.greens_per_hour! },
@@ -166,6 +182,7 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
   row.unobserved = ['guardian.brainExhausted', 'guardian.harmful', 'guardian.ledgerSplit', 'guardian.turns'].map(k => `${k} (not-landed: guardian world rows #44547)`)
     .concat(['patterns (not-landed: org sensor OP-ELAN-ORG-SENSOR)', 'budgetOverrun (not-landed: quartermaster bill #44547)']);
   if (o.door) {
+    for (const card of row.flapCards ?? []) card.sent = o.door(card.argv).rc === 0;
     if (row.heal) {
       const detach = o.detach;
       let rs: { rc: number | null; out: string }[];

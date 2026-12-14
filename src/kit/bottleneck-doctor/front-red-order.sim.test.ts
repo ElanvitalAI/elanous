@@ -6,10 +6,13 @@
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { decide, draft, type Facts } from './index.js';
+import { dirname, join } from 'node:path';
+import { decide, draft, MINUTE, type Facts } from './index.js';
 import { loadDoctor, observe, reviewHeldPrs } from './live.js';
-import { loadAuditPolicy } from '../landing-audit/index.js';
+import { loadAuditPolicy, WINDOW_MS } from '../landing-audit/index.js';
+import { diagnoseBottleneck } from '../../cli/op-elan-bottleneck-doctor.js';
+import { situationDir } from '../liaison/live.js';
+import { stageLedgerPath } from '../stage-ledger/index.js';
 
 const config = loadDoctor();
 const { policy } = config;
@@ -73,14 +76,15 @@ test('S1b · land red + greens red, review holds under the line → land (TRAIN-
   expect(d.candidates.some(c => c.stage === 'judge')).toBe(false);
 });
 
-test('S1c · a review risk row with refusal share does not hijack the measured review hold (alone or beside a red review tick)', () => {
+test('S1c · a refusal share does not hijack a measured review hold or stopped review tick', () => {
   const land = { ok: true, error: null, raw: null, fields: {}, dists: { refusals: { 'pregate-red': 4, 'merge-conflict': 1 } } };
-  for (const tick of [0, 25]) {
-    const d = pick(facts({ ...replay.metrics, review_held_prs: 18, review_tick_health: tick }, { land }));
-    expect([tick, d.candidates.map(c => [c.cause_key, c.owner]), d.ignite]).toEqual([tick, [['review-hold', 'REVIEW-LOOP']], false]);
+  const held = pick(facts({ ...replay.metrics, review_held_prs: 18, review_tick_health: 0 }, { land }));
+  expect(held.candidates.map(c => [c.cause_key, c.owner])).toEqual([['review-hold', 'REVIEW-LOOP']]);
+  for (const heldPrs of [2, 18]) {
+    const stopped = pick(facts({ ...replay.metrics, review_held_prs: heldPrs, review_tick_health: 25 }, { land }));
+    expect(stopped.candidates.map(c => [c.cause_key, c.owner])).toEqual([['review_tick_health', 'REVIEW-LOOP']]);
+    expect(stopped.ignite).toBe(false);
   }
-  // the review tick alone (no measured hold) still ranks by the refusal share, as before
-  expect(pick(facts({ ...replay.metrics, review_held_prs: 2, review_tick_health: 25 }, { land })).candidates.map(c => [c.cause_key, c.owner])).toEqual([['land-pregate-red', 'TC']]);
 });
 
 test('S2 · land at target, greens red → judge is still named (the downstream stage is not lost)', () => {
@@ -114,4 +118,42 @@ test('S3 · measurement — distinct review-held PRs in the audit window (train 
     }
     expect(reviewHeldPrs(root, now, { ...policy, review_hold: undefined })).toBeNull();
     expect(() => reviewHeldPrs(root, now, { ...policy, review_hold: { audit_class: 'no-such-class' } })).toThrow(/not an op-landing-audit class/);
+  }));
+
+test('r4 MUST 1 · observe restores unresolved pre-boarding holds older than the audit window', () =>
+  scene('old-review-parks', async root => {
+    const old = new Date(now - WINDOW_MS(loadAuditPolicy()) - MINUTE).toISOString();
+    const at = new Date(now).toISOString();
+    const parked = Array.from({ length: policy.selection!.review_train_waiting_min + 3 }, (_, pr) => ({
+      at: old, event: 'train.parked', pr, head: 'abc',
+      why: 'review hold (queued): review pending before boarding',
+    }));
+    ledgers(root, [...parked,
+      { at, event: 'train.unpark', pr: 0 },
+      { at, event: 'train.unpark-drop', pr: 1 },
+      { at, event: 'train.landed', pr: 2 },
+    ], []);
+    mkdirSync(join(root, 'loop-agents', 'review-loop'), { recursive: true });
+    writeFileSync(join(root, 'loop-agents', 'review-loop', 'last-tick.json'), JSON.stringify({ at }));
+    mkdirSync(dirname(stageLedgerPath(root, 'review')), { recursive: true });
+    writeFileSync(stageLedgerPath(root, 'review'), '');
+    const observed = await observe(root, now, config, { idle: async () => null, env: {} });
+    expect(observed.metrics).toMatchObject({ review_waiting: 0, review_tick_gap_min: 0, review_held_prs: 0,
+      review_train_waiting: 4 });
+    expect(pick(observed).candidates[0]?.metric).toBe('review_tick_health');
+  }));
+
+test('r4 MUST 2 · idle and claim source outages retain the ready prescription and disclose missing demand', () =>
+  scene('demand-outage', async root => {
+    mkdirSync(situationDir(root), { recursive: true });
+    writeFileSync(join(situationDir(root), 'situation.json'), JSON.stringify({ at: new Date(now).toISOString(), readyToClaimPerH: 4, awaitingPregate: 8 }));
+    const observed = await observe(root, now, config, {
+      idle: async () => { throw new Error('idle source unavailable'); }, env: {},
+    });
+    expect(observed.probes?.idle.ok).toBe(false);
+    expect(observed.metrics).toMatchObject({ idle_with_work: null, claim_requests_unanswered: null, ready_binding: null });
+    const rx = diagnoseBottleneck(observed, config).prescription;
+    expect(rx?.metric).toBe('ready_to_claim_per_hour');
+    expect(rx?.cause_reason).toContain('미측정');
+    expect(rx?.cause_reason).not.toContain('is not binding');
   }));

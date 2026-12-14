@@ -72,6 +72,56 @@ function world(o: { policy?: Partial<RelayPolicy>; max?: Record<string, number>;
 }
 
 describe('HQ-ACP-RELAY scenes', () => {
+  test('a saturated review refuses instead of admitting the free Terra route', async () => {
+    const terra = scripted('terra', toolThenAnswer('terra'));
+    const w = world({ max: { agy: 1, codex: 1 }, providers: { codex: terra },
+      policy: { bodySpill: { review: 'none' } } });
+    const held = await w.admission.admit('agy', 'holder');
+    if (!held.ok) throw new Error(held.detail);
+    try {
+      const response = await w.relay.handle(new Request('http://hq/v1/brain/relay', {
+        method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+        body: JSON.stringify({ capsule: 'review:host-a', backend: 'agy', messages: [{ role: 'user', content: 'review' }] }),
+      }));
+      const wire = await response.text();
+      expect({ status: response.status, terraCalls: terra.calls, wire }).toMatchObject({
+        status: 429, terraCalls: 0, wire: expect.stringContaining('"code":"saturated"'),
+      });
+      expect(JSON.parse(wire).error.retryable).toBe(true);
+    } finally { held.release(); }
+  });
+
+  test('partial Gemini output is discarded and the same review body can retry on Gemini', async () => {
+    const agy = scripted('agy', async function* (messages, _opts, call) {
+      expect(messages).toEqual([{ role: 'user', content: 'Review this diff' }]);
+      if (call <= 2) {
+        yield { type: 'text', delta: 'partial verdict' };
+        throw new Error('Gemini disconnected');
+      }
+      yield { type: 'text', delta: 'Gemini verdict' };
+      yield { type: 'finish', reason: 'stop' };
+    });
+    const terra = scripted('terra', toolThenAnswer('terra'));
+    const w = world({ max: { agy: 1, codex: 1 }, providers: { agy, codex: terra },
+      policy: { bodySpill: { review: 'none' } } });
+    const provider = w.capsule('agy', 'review:host-a');
+    const body: LLMMessage[] = [{ role: 'user', content: 'Review this diff' }];
+    const collect = async (out: string[]) => {
+      for await (const text of provider.chat(body)) out.push(text);
+    };
+    const refused: string[] = [];
+    await expect(collect(refused)).rejects.toThrow('brain relay upstream-failed');
+    expect(refused).toEqual([]);
+    const recovered: string[] = [];
+    await collect(recovered);
+    expect(recovered).toEqual(['Gemini verdict']);
+    expect(w.audit.map(row => [row.backend, row.outcome])).toEqual([
+      ['agy', 'error'], ['agy', 'error'], ['agy', 'ok'],
+    ]);
+    expect(terra.calls).toBe(0);
+    expect(w.fallbackCalls).toEqual([]);
+  });
+
   test('all capped backends are named in the refusal before fallback', async () => {
     _resetRelayClientForTest();
     const w = world({ max: { agy: 1, codex: 1, claude: 1 }, providers: {}, payerFactor: () => 0 });

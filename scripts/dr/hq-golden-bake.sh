@@ -37,9 +37,9 @@ IMP=${SA:+--impersonate-service-account=$SA}; gcloud auth list --format='value(a
 APPLY=0; BOOT=0; WARM=0; SHA=''
 while [ $# -gt 0 ]; do case $1 in --apply) APPLY=1;; --boot-test) BOOT=1;; --refresh-warm) WARM=1;; --sha) SHA=$2; shift;; *) echo "모르는 인자 $1" >&2; exit 2;; esac; shift; done
 STAMP=$(TZ=Asia/Seoul date +%Y%m%d-%H%M); D=${STAMP%-*}; IMG=$FAMILY-$STAMP; B=$FAMILY-builder-$STAMP; BT=$FAMILY-boottest-$STAMP
-T0=$(date +%s); mkdir -p $W
-[ -f $LEDGER ] || printf 'ts_kst\timage\tfamily\tsha\teln_version\tsize_gb\tbake_sec\tsecrets_scan\tboot_test\tnote\n' > $LEDGER
-row(){ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(TZ=Asia/Seoul date '+%F %T')" "$1" "$FAMILY" "${SHA:0:12}" "${ELNV:-?}" "${2:--}" "$(( $(date +%s)-T0 ))" "$3" "$4" "$5" >> $LEDGER; }
+T0=$(date +%s); [ "$APPLY" = 0 ] || mkdir -p "$W"
+[ "$APPLY" = 0 ] || [ -f "$LEDGER" ] || printf 'ts_kst\timage\tfamily\tsha\teln_version\tsize_gb\tbake_sec\tsecrets_scan\tboot_test\tnote\n' > $LEDGER
+row(){ [ "$APPLY" = 1 ] || return 0; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(TZ=Asia/Seoul date '+%F %T')" "$1" "$FAMILY" "${SHA:0:12}" "${ELNV:-?}" "${2:--}" "$(( $(date +%s)-T0 ))" "$3" "$4" "$5" >> $LEDGER; }
 say(){ echo "[golden $(TZ=Asia/Seoul date +%T)] $*"; }
 run(){ if [ $APPLY = 1 ]; then "$@"; else echo "DRY: $*"; fi; }
 gssh(){ local vm=$1; shift; G compute ssh "$vm" --zone "$ZONE" --tunnel-through-iap --quiet --command "$*" 2>&1 | grep -v -E '^(WARNING|Using private|$)'; return ${PIPESTATUS[0]}; }
@@ -68,7 +68,7 @@ read -r GNODE_V GNODE_P GNODE_SHA GNODE_APT <<<"$GNODE"
 # ② 설치본 sha
 [ -n "$SHA" ] || SHA=$(eln --version 2>/dev/null | awk '{print $3}')
 [ ${#SHA} -ge 12 ] || fail "설치본 sha 를 못 읽음"
-git -C $REPO cat-file -e "$SHA^{commit}" 2>/dev/null || timeout 300 git -C $REPO fetch --quiet --no-tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null
+git -C $REPO cat-file -e "$SHA^{commit}" 2>/dev/null || { [ "$APPLY" = 1 ] && timeout 300 git -C $REPO fetch --quiet --no-tags origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null; }
 git -C $REPO cat-file -e "$SHA^{commit}" 2>/dev/null || fail "repo.git 에 $SHA 없음(fetch 뒤에도)"
 say "src image=$SRCIMG sha=${SHA:0:12} → $IMG (apply=$APPLY)"
 if [ $APPLY = 1 ]; then
@@ -91,7 +91,12 @@ fi
 run G compute instances create $B --zone $ZONE --machine-type $BMT --image $SRCIMG --boot-disk-type pd-balanced \
   --service-account $SA --scopes cloud-platform --labels role=hq-golden-builder,owner=guardian,cell=dr-golden-image --metadata enable-oslogin=FALSE --quiet >/dev/null || fail "빌더 생성"
 [ $APPLY = 1 ] && { waitssh $B || fail "빌더 ssh"; }
-# ④ guest build
+# ④ guest build and standby service units
+UNIT_COUNT=$(cd "$T/../.." && bun -e 'import { standbyHqServiceSpecs } from "./src/hq/standby-services.ts"; import { homedir } from "node:os"; console.log(standbyHqServiceSpecs({ home: homedir(), platform: "linux" }).length)')
+[[ "$UNIT_COUNT" =~ ^[1-9][0-9]*$ ]] || fail "standby unit inventory unavailable"
+EXPECTED_UNITS="units $UNIT_COUNT/$UNIT_COUNT"
+UNITS_JSON=null
+UNIT_COMMAND="sudo -u ${GOLDEN_USER:-user} -H bash -c 'export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln hq standby-units --install'"
 if [ $APPLY = 1 ]; then
   G compute scp $W/src.tar.zst $W/dr-tools.tar $T/golden-build-guest.sh $T/golden-sanitize-live.sh $T/golden-secret-scan.sh $T/hq-cloud-startup.sh $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp src"
   G compute scp $W/repo.bundle $( [ -s $W/repo.shallow ] && echo $W/repo.shallow ) $B:/tmp/ --zone $ZONE --tunnel-through-iap --quiet >/dev/null 2>&1 || fail "scp repo bundle"
@@ -104,6 +109,10 @@ if [ $APPLY = 1 ]; then
   ELNV=$(echo "$out" | awk '/^ELN /{print $2}')
   echo "$out" | grep -q "^NODE $GNODE_V\$" || fail "guest node ≠ $GNODE_V(정책) — $(echo "$out" | awk '/^NODE /{print $2; exit}')"
   echo "$out" | grep '^ELN ' | grep -q "${SHA:0:12}" || fail "설치본이 ${SHA:0:12} 아님"
+  uout=$(stage_ssh "$B" standby-units "$UNIT_COMMAND"); urc=$?
+  printf '%s\n' "$uout"
+  [ "$urc" = 0 ] && grep -Fxq "$EXPECTED_UNITS" <<<"$uout" || fail "standby units installation or verification failed"
+  UNITS_JSON="\"$EXPECTED_UNITS\""
   # ⑤ sanitize
   sout=$(stage_ssh "$B" sanitize "sudo GOLDEN_HQ_DIR=$HQD GOLDEN_CODEX_HOMES='$GCODEX' bash /tmp/golden-sanitize-live.sh"); src=$?; echo "$sout" | sed 's/^/  /'
   [ "$src" = 255 ] && fail "ssh-unreachable (sanitize)" fail
@@ -111,6 +120,8 @@ if [ $APPLY = 1 ]; then
   [ "$src" = 0 ] || fail "sanitize failed rc=$src" fail
   echo "$sout" | grep -q '^SECRET-LEFT none$' || fail "sanitize: no clean scan result" fail
   echo "$sout" | grep -q '^LAYOUT ok' || fail "운영 집 배치(~/.elanous 심볼릭) 실패" fail
+else
+  echo "DRY: install standby units ($UNIT_COUNT planned): $UNIT_COMMAND"
 fi
 # ⑥ 정지 → 이미지
 run G compute instances stop $B --zone $ZONE --quiet >/dev/null || fail "빌더 정지" ok
@@ -183,9 +194,9 @@ if [ $APPLY = 1 ]; then
   fi
 fi
 # ⑩ 원장
-[ $APPLY = 1 ] && row "$IMG" "${SIZE:--}" ok "$BOOTR" "project=$PROJECT builder=$BMT src=$SRCIMG warm=$WARMR promoted=$PROMOTED prune=${PRUNE:-skip}"
+[ $APPLY = 1 ] && row "$IMG" "${SIZE:--}" ok "$BOOTR" "project=$PROJECT builder=$BMT src=$SRCIMG warm=$WARMR promoted=$PROMOTED prune=${PRUNE:-skip} $EXPECTED_UNITS"
 say "done image=$IMG boot=$BOOTR sec=$(( $(date +%s)-T0 ))"
 [ "$BOOTR" = ssh-unreachable ] && { printf '{"outcome":"fail","error":"ssh-unreachable (boot)","image":"%s"}\n' "$IMG"; exit 1; }
 [ "$BOOTR" = fail ] && { printf '{"outcome":"fail","error":"boot test failed","image":"%s"}\n' "$IMG"; exit 1; }
 case $WARMR in fail*) printf '{"outcome":"fail","error":"warm standby refresh %s","image":"%s"}\n' "$WARMR" "$IMG"; exit 1;; esac
-printf '{"outcome":"ok","image":"%s","boot":"%s","apply":%s,"promoted":%s,"warm":"%s","prune":"%s"}\n' "$IMG" "$BOOTR" "$APPLY" "$PROMOTED" "$WARMR" "${PRUNE:-skip}"
+printf '{"outcome":"ok","image":"%s","boot":"%s","apply":%s,"promoted":%s,"warm":"%s","prune":"%s","unitsPlanned":%s,"units":%s}\n' "$IMG" "$BOOTR" "$APPLY" "$PROMOTED" "$WARMR" "${PRUNE:-skip}" "$UNIT_COUNT" "$UNITS_JSON"
