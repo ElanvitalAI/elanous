@@ -144,13 +144,17 @@ describe('ELS-PTY-SNAPSHOT E4', () => {
     }
     const total = fake.allBytes();
     expect(total.length).toBeGreaterThan(cap * 3);
-    expect(statSync(rawFile).size).toBe(cap);
+    // ELS-PTY-BYTES-AMORTIZED: `.raw` is append-only between compactions — it holds the stream's tail, at least the
+    // cap and at most 2×cap (the client window below is still exactly the last `cap` bytes).
+    const rawSize = statSync(rawFile).size;
+    expect(rawSize).toBeGreaterThanOrEqual(cap);
+    expect(rawSize).toBeLessThanOrEqual(cap * 2);
     expect(statSync(rawFile).mode & 0o777).toBe(0o600);
-    expect(readFileSync(rawFile).equals(total.subarray(total.length - cap))).toBe(true);
+    expect(readFileSync(rawFile).equals(total.subarray(total.length - rawSize))).toBe(true);
 
     const meta = JSON.parse(readFileSync(metaFile, 'utf8')) as { baseOffset: number; endOffset: number; maxBytes: number };
     expect(meta.endOffset).toBe(total.length);
-    expect(meta.baseOffset).toBe(total.length - cap);
+    expect(meta.baseOffset).toBe(total.length - rawSize);
     expect(meta.maxBytes).toBe(cap);
 
     // Cold reload from disk preserves exact offsets and bytes; unsafe pane ids are rejected.

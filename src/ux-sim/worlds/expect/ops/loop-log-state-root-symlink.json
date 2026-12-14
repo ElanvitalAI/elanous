@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-LOG-STATE-ROOT-SYMLINK": {
+      "expect": "green",
+      "reason": "An owned state-root symlink creates loop-logs at the resolved private directory.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/LOOP-LOG-STATE-ROOT-SYMLINK-EDGES": {
+      "expect": "green",
+      "reason": "A group-writable target, symlinked loop-logs directory, and symlinked log file are refused.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/LOOP-LOG-STATE-ROOT-SYMLINK-EVENT": {
+      "expect": "green",
+      "reason": "The rail invokes real batch registration, writes a refusal audit through the linked state root, then registers the new board trigger with rc 0.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

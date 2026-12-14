@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BACKUP-CHAIN-TAIL-HOME-LITERAL": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A newly registered backup tail launches from the receiving installation after the source home is removed."
+    },
+    "ops/BACKUP-CHAIN-TAIL-HOME-LITERAL-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Same-host launch and legacy path recovery work, and shipped trigger YAML has no home literals."
+    },
+    "ops/BACKUP-CHAIN-TAIL-HOME-LITERAL-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Opening a mirrored legacy registry rebinds the old absolute path to the matching local graph before tick."
+    }
+  }
+}

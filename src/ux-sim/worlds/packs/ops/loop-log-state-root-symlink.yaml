@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LOOP-LOG-STATE-ROOT-SYMLINK
+    module: src/ux-sim/sim-world/ops/loop-log-state-root-symlink.ts
+  - id: LOOP-LOG-STATE-ROOT-SYMLINK-EDGES
+    module: src/ux-sim/sim-world/ops/loop-log-state-root-symlink.ts
+  - id: LOOP-LOG-STATE-ROOT-SYMLINK-EVENT
+    module: src/ux-sim/sim-world/ops/loop-log-state-root-symlink.ts

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUARDIAN-PAID-VM-ASK-REPEAT
+    module: src/ux-sim/sim-world/supervisors/guardian-paid-vm-ask-repeat.ts
+  - id: GUARDIAN-PAID-VM-ASK-REPEAT-EDGES
+    module: src/ux-sim/sim-world/supervisors/guardian-paid-vm-ask-repeat.ts
+  - id: GUARDIAN-PAID-VM-ASK-REPEAT-EVENT
+    module: src/ux-sim/sim-world/supervisors/guardian-paid-vm-ask-repeat.ts

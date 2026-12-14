@@ -28,6 +28,8 @@ menus:
       # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
       - { action: booth-studio.open, label: Booth Studio }
       - { action: credits.redeem, label: "Settings › Connections & codes…" }
+      # DESKTOP-WIN-UPDATE-404-FIRSTRUN-MODAL — «Update check failed · Try again» after a failed update check, else nothing (features/updates).
+      - { slot: update-status }
       - { separator: true }
       - { slot: show-advanced }
       # An explicit label: the role's default reads the package name («Quit @elanous/desktop»).

@@ -30,7 +30,7 @@ type Rate = { regular: number; spot: number };
 export interface AzureShape {
   adapter: 'azure-cli'; subscription: string; location: string; groupPrefix: string; defaultSize: string; nestedVirtSizePattern: RegExp;
   sizes: Record<string, Record<OsFamily, Rate>>; images: Partial<Record<VmOs, string>>; licenses: Partial<Record<VmOs, string>>; securityType: string; osDiskGb: number;
-  spot: { default: boolean; evictionPolicy: 'Delete' | 'Deallocate'; maxPrice: number };
+  spot: { default: boolean; evictionPolicy: 'Delete' | 'Deallocate'; maxPrice: number; quotaFallbackSizes: Record<string, string> };
   admin: { user: string; passwordLength: number }; adminPorts: Record<OsFamily, number[]>; adminSources: string[]; addRequesterEgressIp: boolean;
 }
 export interface CapacityShape { adapter: 'capacity'; os: VmOs[] }
@@ -83,10 +83,19 @@ export function parseVmPolicy(raw: unknown): VmPolicy {
     const ports = (f: OsFamily) => { const v = p.admin_ports?.[f]; if (!Array.isArray(v) || !v.every((x: unknown) => Number.isInteger(x))) throw E(`providers.${name}.admin_ports.${f} required`); return v as number[]; };
     const defaultSize = s('default_size');
     if (!sizes[defaultSize]) throw E(`providers.${name}.default_size must be one of sizes`);
+    const quotaFallbackSizes = p.spot?.quota_fallback_sizes ?? {};
+    if (!quotaFallbackSizes || typeof quotaFallbackSizes !== 'object' || Array.isArray(quotaFallbackSizes)) throw E(`providers.${name}.spot.quota_fallback_sizes must be a map`);
+    for (const [from, to] of Object.entries(quotaFallbackSizes)) {
+      if (typeof to !== 'string' || !sizes[from] || !sizes[to] || from === to || !pattern.test(to) ||
+          sizes[to]!.linux.spot > sizes[from]!.linux.spot || sizes[to]!.windows.spot > sizes[from]!.windows.spot)
+        throw E(`providers.${name}.spot.quota_fallback_sizes invalid ${from} → ${String(to)}`);
+      // A fallback must terminate and cannot loop through other configured sizes.
+      if (Object.prototype.hasOwnProperty.call(quotaFallbackSizes, to)) throw E(`providers.${name}.spot.quota_fallback_sizes chains are not supported`);
+    }
     providers[name] = {
       adapter: 'azure-cli', subscription: s('subscription'), location: s('location'), groupPrefix: s('group_prefix'), defaultSize,
       nestedVirtSizePattern: pattern, sizes, images, licenses: (p.licenses ?? {}) as Partial<Record<VmOs, string>>, securityType: s('security_type'), osDiskGb: num(p.os_disk_gb, `providers.${name}.os_disk_gb`, 30, 1024), // 출처: Azure OS disk bounds we accept
-      spot: { default: p.spot?.default !== false, evictionPolicy: ev, maxPrice: num(p.spot?.max_price ?? -1, 'spot.max_price', -1, 50) },
+      spot: { default: p.spot?.default !== false, evictionPolicy: ev, maxPrice: num(p.spot?.max_price ?? -1, 'spot.max_price', -1, 50), quotaFallbackSizes },
       admin: { user: s2(p.admin?.user, `providers.${name}.admin.user`, E), passwordLength: num(p.admin?.password_length, 'admin.password_length', 16, 72) }, // 출처: Azure admin password 12..72 · we ask ≥ 16
       adminPorts: { linux: ports('linux'), windows: ports('windows') }, adminSources: sources, addRequesterEgressIp: p.add_requester_egress_ip === true,
     };
@@ -117,7 +126,7 @@ export interface VmLease {
   requestedAt: string; startedAt?: string; expiresAt?: string; stopRequestedAt?: string; stopReason?: string; stoppedAt?: string;
   /** the first billable resource (the VM) was asked for — spend counts from here even when the row never reached active */
   billingFrom?: string; hours?: number; costUsd?: number;
-  resources: VmResources; step?: string; attempts: number; evictions: number; failReason?: string; adopted?: boolean; cardRaisedAt?: string;
+  resources: VmResources; quotaFallbacks?: Array<{ from: string; to: string; reason: string }>; step?: string; attempts: number; evictions: number; failReason?: string; adopted?: boolean; cardRaisedAt?: string;
 }
 export const vmLeasesPath = (root: string) => join(root, 'vm-leases.json');
 const lockPath = (root: string) => join(root, 'vm-reconcile.lock');
@@ -414,6 +423,21 @@ export function tickVmLeases(root: string, deps: VmTickDeps): VmTickRow[] | null
       } catch (e) {
         l.attempts += 1; l.failReason = `${l.step}: ${String((e as Error)?.message ?? e).slice(0, 300)}`; // 출처: one ledger line
         if (!l.stopRequestedAt) l.state = 'failed';
+        // Only a confirmed spot-quota rejection from VM create can select an explicit, cheaper spot size.
+        // Never change the accounting of an already-created/evicted VM; Azure may have left partial resources.
+        const fallback = t.shape.spot.quotaFallbackSizes?.[l.size];
+        if (!l.stopRequestedAt && l.step === 'vm' && l.priority === 'spot' && !l.startedAt && !l.resources.vm &&
+            l.attempts < max && (e as { spotQuota?: boolean })?.spotQuota && fallback) {
+          let absent = false;
+          try { absent = deps.cloud.power(t) === 'absent'; } catch { /* unknown is not absent */ }
+          const rate = t.shape.sizes[fallback]?.[osFamily(l.os)]?.spot;
+          if (absent && rate !== undefined && rate <= l.ratePerHourUsd && rate * l.ttlMin / 60 <= Math.min(l.budgetUsd, deps.policy.caps.budgetUsdPerLease)) {
+            const previous = l.size;
+            (l.quotaFallbacks ??= []).push({ from: previous, to: fallback, reason: l.failReason });
+            l.size = fallback; l.ratePerHourUsd = rate;
+            receipt(root, { kind: 'vm', event: 'quota-fallback', id: l.id, fromSize: previous, toSize: fallback, priority: 'spot', reason: l.failReason }, now());
+          }
+        }
         save();
         // out of attempts on a row that may bill (stop failing · or a VM made but never active) → one card, the row names the step
         if (l.attempts >= max && !l.cardRaisedAt && (l.stopRequestedAt || l.billingFrom)) { deps.card?.(l, [l.failReason]); l.cardRaisedAt = now().toISOString(); save(); }

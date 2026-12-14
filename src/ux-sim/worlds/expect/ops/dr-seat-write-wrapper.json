@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-SEAT-WRITE-WRAPPER": {
+      "expect": "green",
+      "greenSince": "2026-12-13 DR-SEAT-WRITE-WRAPPER",
+      "reason": "After the lease moves, the former headquarters forwards the seat mail through the current holder's .hq-bin wrapper (rejected 0) and a stale-owner ledger write is rejected."
+    }
+  }
+}

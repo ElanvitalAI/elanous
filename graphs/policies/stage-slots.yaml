@@ -113,6 +113,10 @@ stages:
     signal_max_age_min: 12
     conflict_classes: [pregate-timeout, host-overload]
     gh_min_share_left: 0
+    # KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x «값 리터럴 금지»): the ceiling in force = the pregate stage's contract knob GATE-DESK
+    # scale_slots_max (graphs/contracts/pipeline.yaml pregate · COS desired › phase table › policies) — `ceiling: 12` above is only the
+    # fallback when that is unreadable (as review's ceiling_knob). 12-14: 7 spots gave the lane 32 slots and 12 had no door.
+    ceiling_knob: { actor: GATE-DESK, name: scale_slots_max }
     remote_lane:
       route_purpose: pregate
       slots_per_host: 4

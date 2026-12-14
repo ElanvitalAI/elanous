@@ -51,3 +51,9 @@ repair_budget_sec: 60
 repair_lag_target_min: 15
 thread_backlog_ticks: 3
 self_stall_after_min: 15
+# Bound both screen fan-outs independently so a slow question scan leaves room for stall observation.
+hand_question_read_budget_sec: 15
+hand_stall_read_budget_sec: 20
+hand_screen_timeout_sec: 5
+red_receipt_timeout_sec: 10    # Existing single-archive timeout, clipped to the remaining tick budget.
+hand_screen_freshness_min: 15 # Three normal wake intervals for completing a stall census across ticks.

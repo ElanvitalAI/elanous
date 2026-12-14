@@ -60,7 +60,7 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
 }
 
 /** The live tally. `hands` = the hand seats to count (default: the federation hand pool). */
-export async function liveStuckHands(input: { now?: number; hands?: readonly string[] } = {}): Promise<LiveStuckHands> {
+export async function liveStuckHands(input: { now?: number; hands?: readonly string[]; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>> } = {}): Promise<LiveStuckHands> {
   const now = input.now ?? Date.now();
   const policy = readStuckHandsPolicy();
   const signals: StuckSignal[] = [];
@@ -108,6 +108,8 @@ export async function liveStuckHands(input: { now?: number; hands?: readonly str
     const { screenRulesFor } = await import('../../els/runtime-adapters/index.js');
     const rows = (await cli.federationPaneRows()) ?? [];
     const handRows = rows.flatMap(row => { const seat = paneSeatOf(row as { seat?: unknown; cwd?: unknown }); return seat && (!handSeats || handSeats.has(seat)) && typeof row.address === 'string' ? [{ row, seat }] : []; });
+    const screens = await input.readScreens?.(handRows.filter(({ row }) => parsePaneSeatStatus(row.status)?.state !== 'WORKING')
+      .map(({ row }) => String(row.address)), policy.readConcurrency);
     await mapLimit(handRows, policy.readConcurrency, async ({ row, seat }) => {
       const host = typeof row.host === 'string' ? row.host : '';
       const status = parsePaneSeatStatus(row.status);
@@ -116,7 +118,7 @@ export async function liveStuckHands(input: { now?: number; hands?: readonly str
         const kind = blockKindOf({ seatState: status.state, ...(status.reason ? { seatReason: status.reason } : {}), seatSource: status.source, ...(status.detail ? { seatDetail: status.detail } : {}) });
         signals.push({ seat, source: 'status', ...(kind.on ? { owner: kind.on } : {}), sinceMs: status.since, why: `${status.state}${status.reason ? ` ${status.reason}` : ''}` });
       }
-      const screen = await cli.federationReadScreen(row.address as string);
+      const screen = screens ? screens.get(String(row.address)) ?? null : await cli.federationReadScreen(String(row.address));
       if (screen === null) { panes.push({ seat, host, observed: status !== undefined }); return; }
       const kind = typeof row.kind === 'string' ? row.kind : undefined;
       const view = paneStatus({ pane: String(row.address), alive: true, exited: false, screen, lastOutputAt: undefined, now, repromptRules, ...(kind ? { kind } : {}) });

@@ -567,7 +567,7 @@ export function recordReviewResult(
     overload?: boolean;
     failed?: boolean;
     failureReason?: string | null;
-    /** REVIEW-REFUSAL-NOT-REVIEWER: `self review` refused the PR before any model call (its `refusal` class) — not the reviewer's failure. */
+    /** The CLI refusal class, including a relay refusal that leaves the PR waiting for retry. */
     refused?: string | null;
     reason?: string;
     /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: one review run's identity (slot token or placement call ⊕ reviewer) — two writers of
@@ -586,14 +586,15 @@ export function recordReviewResult(
   const disposition: ReviewDisposition = proof.findings
     ? coreProofSettled(proof, securityFindings, reviewScenePass(input.pr, input.head)) ? 'clear' : 'author-card'
     : input.disposition ?? (securityFindings.length > 0 || must.length > 0 ? 'author-card' : 'clear');
-  const outcome: StageOutcome = input.reviewed ? 'done' : 'lost';
+  const outcome: StageOutcome = input.reviewed ? 'done' : input.refused ? 'refused' : 'lost';
   return appendTransition(io, {
     pr: input.pr,
     head: input.head,
     state: 'result',
     actor: input.actor,
     via: input.via,
-    reason: input.reason ?? (input.reviewed ? `verdict=${input.verdict ?? 'unknown'} disposition=${disposition}` : `failed=${failureReason}`),
+    reason: input.reason ?? (input.reviewed ? `verdict=${input.verdict ?? 'unknown'} disposition=${disposition}`
+      : input.refused ? `refused: ${input.refused}` : `failed=${failureReason}`),
     phase: 'result',
     outcome,
     meta: {

@@ -10,7 +10,7 @@
  * 세 얼굴: 관측 = 골 문서의 사전 검토 절 ⊕ ask-launch 관측(goal-precheck) · 판단 근거 = 아래 검사 표(정책 팩 줄과 같은 말) ·
  *          수복과 인계 = 사소한 것 자동 수리 · 나머지는 needs-rewrite 이유로 저작자(사람·저작기)에게.
  */
-import { linesOutsideFencedCode } from '../self-implement/goal-author.js';
+import { declaredTargetPaths, linesOutsideFencedCode } from '../self-implement/goal-author.js';
 import { principlesSplitCriteria } from '../kit/principles-lint/index.js';
 
 export type GoalPrecheckVerdict = 'pass' | 'fixed' | 'needs-rewrite';
@@ -35,11 +35,19 @@ const CELL_KIND_LINE = /^\s*-\s*CellKind\s*:\s*(evidence|implement)\s*$/imu;
 const DUTY_NOTE = '(참고 — GOAL-PRECHECK: 칸 완료선 밖 의무라 요구가 아니다)';
 const BUDGET_LINE = /^\s*(?:-\s*)?검증\s*예산\s*:/u;
 export const BUDGET_NOTE = '(예산은 실행 순서·호스트 안내일 뿐 — 완료선·증거 명령은 모두 실행한다 · 미실행은 완료가 아니다)';
-const TARGET_LINE = /^\s*(?:-\s*)?대상\s*경로\s*:\s*(.+)$/mu;
-
-function targetPaths(document: string): string[] {
-  const line = TARGET_LINE.exec(document)?.[1] ?? '';
-  return line.split(/[·,]/u).map((part) => part.trim().replace(/^`|`$/gu, '')).filter((part) => /[\w-]+\/[\w./-]+|\.[cm]?[jt]sx?$|\.md$/u.test(part));
+/** Collect scope declarations outside fenced examples and the verbatim ask. */
+export function goalDeclaredTargetPaths(document: string): string[] {
+  const paths = declaredTargetPaths(document);
+  let inTargetList = false;
+  for (const { text } of linesOutsideFencedCode(document)) {
+    if (/^#{1,6}\s/u.test(text)) {
+      inTargetList = /^#{2,4}\s+(?:target paths|대상 경로)\s*$/iu.test(text);
+    } else if (inTargetList) {
+      const item = /^\s*(?:[-*]|\d+\.)\s+(`?)(\/?[\p{L}\p{N}_.@+~-]+(?:\/[\p{L}\p{N}_.@+~-]+)*)\1\s*$/u.exec(text);
+      if (item) paths.push(item[2]);
+    }
+  }
+  return [...new Set(paths)];
 }
 
 /** Pure: check a goal document against the policy pack; trivial issues are repaired in the returned document. */
@@ -50,9 +58,10 @@ export function precheckGoalDocument(document: string, input: { readonly targetP
   const outside = linesOutsideFencedCode(document).map((line) => line.text);
   const outsideText = outside.join('\n');
 
-  // The launch preflight already parsed and blocked on missing target paths; reuse its paths when given.
+  // Use launch hints only when the goal has no explicit scope.
   const maxPaths = principlesSplitCriteria().maxTargetPaths;
-  const paths = input.targetPaths ? [...input.targetPaths] : targetPaths(document);
+  const declared = goalDeclaredTargetPaths(document);
+  const paths = declared.length > 0 ? declared : input.targetPaths ?? [];
   if (paths.length === 0 && !input.targetPaths) reasons.push('대상 경로가 없다 — «대상 경로: <파일> · <시험 파일>» 첫 줄이 필요하다');
   else if (paths.length > maxPaths) reasons.push(`대상 경로 ${paths.length}개 > ${maxPaths} — CORE 먼저 한 골로 쪼개고 엣지는 근거 줄로 남긴다(FU 칸 생성 금지)`);
 

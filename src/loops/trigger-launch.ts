@@ -21,6 +21,8 @@ import type { Database } from 'bun:sqlite';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { debug } from '../debug/log.js';
+import { knobPath, loadElanLedgerPolicy, readKnobs } from '../kit/elan-ledger/index.js';
 import { graphDigest, resultFingerprint, warnMemo } from './trigger-memo.js';
 import { stableTriggerFile } from './trigger-install-paths.js';
 
@@ -82,6 +84,12 @@ export function ensureLaunchTable(db: Database): void {
       if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'graph_mtime'").get()) warnMemo(error);
     }
   }
+  if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'memo_liveness'").get()) {
+    try { db.exec('ALTER TABLE graph_trigger_launches ADD COLUMN memo_liveness TEXT'); }
+    catch (error) {
+      if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_launches') WHERE name = 'memo_liveness'").get()) throw error;
+    }
+  }
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_graph ON graph_trigger_launches (graph_id, status)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_recent ON graph_trigger_launches (graph_id, started_at)');
   db.exec('CREATE INDEX IF NOT EXISTS graph_trigger_launches_memo ON graph_trigger_launches (graph_id, started_at) WHERE ended_at IS NOT NULL');
@@ -103,13 +111,13 @@ function launchFrom(r: Record<string, unknown>): LaunchRow {
 export const launchKeyOf = (graphId: string, window: string, attempt: number): string => `${graphId}@${window}#${attempt}`;
 
 /** Idempotent claim of one launch. False = this (trigger, window, attempt) was already launched. */
-export function claimLaunch(db: Database, row: Omit<LaunchRow, 'pid' | 'pidStartedAt' | 'status' | 'endedAt' | 'error'>): boolean {
+export function claimLaunch(db: Database, row: Omit<LaunchRow, 'pid' | 'pidStartedAt' | 'status' | 'endedAt' | 'error'>, memoLiveness: string | null = null): boolean {
   ensureLaunchTable(db);
   const graphHash = graphDigest(row.graphPath);
   const graphMtime = statSync(row.graphPath, { throwIfNoEntry: false })?.mtimeMs ?? null;
-  return db.query(`INSERT OR IGNORE INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json, graph_hash, graph_mtime)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`).run(row.runId, row.graphId, row.window, row.attempt, row.launchKey, row.graphPath, row.startedAt,
-    Math.round(row.timeoutSec), row.inputJson, graphHash, graphMtime).changes === 1;
+  return db.query(`INSERT OR IGNORE INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json, graph_hash, graph_mtime, memo_liveness)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`).run(row.runId, row.graphId, row.window, row.attempt, row.launchKey, row.graphPath, row.startedAt,
+    Math.round(row.timeoutSec), row.inputJson, graphHash, graphMtime, memoLiveness).changes === 1;
 }
 
 export function recordLaunchPid(db: Database, runId: string, pid: number, pidStartedAt: string): void {
@@ -184,6 +192,7 @@ export interface SupervisorReserve {
    *  borrow: reserved first attempts ≤ slots, everything else ≤ hq_max − slots (and the start gate splits the same way) — under
    *  carve the 29 members took all 12 slots (p90 12 · 12-11 02:54–03:38Z ordinary open mean 1.2) and the ordinary floor was 0. */
   mode?: 'carve' | 'additive' | 'partition';
+  landingCritical?: { graphs: readonly string[]; slotsRange: readonly [number, number]; slots: number };
 }
 export interface RunTimeoutPolicy {
   defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number; hqMax: number;
@@ -215,6 +224,8 @@ export interface StartRatePolicy {
   shed?: { load1PerCore: number; max: number };
   /** TRIGGER-ORDINARY-SHARE-STARVATION (policy: start_rate.ordinary_aging · absent = the old order — inputs first, then oldest). */
   aging?: OrdinaryAging;
+  /** First attempts that can use the reserve or spare start capacity without taking supervisor open-run slots. */
+  capacityReserve?: readonly string[];
 }
 
 /**
@@ -242,8 +253,8 @@ export interface OrdinaryAging {
 export interface StartRateGate {
   readonly max: number;
   readonly shedding: boolean;
-  /** null = room for one more start · a reason = defer (counted). `supervisor` = a reserve graph's first attempt (the carve). */
-  admit(supervisor?: boolean): string | null;
+  /** null = room for one more start. Capacity first attempts can use any free start under the active cap. */
+  admit(supervisor?: boolean, capacity?: boolean): string | null;
   /** One start claimed by this tick (summary only — the shared count is the ledger). */
   take(): void;
   summary(): { max: number; shedding: boolean; started: number; deferred: number; recent: number; load1: number | null; ncpu: number };
@@ -258,14 +269,20 @@ export function startRateGate(policy: StartRatePolicy, load: { load1: number | n
   let started = 0; let deferred = 0;
   return {
     max, shedding,
-    admit: (supervisor = false) => {
+    admit: (supervisor = false, capacity = false) => {
       const n = recent();
+      if (capacity) {
+        if (n < max) return null;
+        deferred++;
+        return `run_concurrency.start_rate.${shedding ? 'shed.' : ''}max=${max} reached (${n} started in the window)`;
+      }
       const carve = Math.min(policy.supervisorMax ?? 0, max - 1);
       if (policy.partition && carve) {
-        // two shares of the same minute: the reserve ≤ carve · the rest ≤ max − carve (total ≤ max) — neither can empty the other
-        // each share checks its own count only: reflex-exempt starts sit in n too and must not close the reserve's share
+        // Reflex-exempt starts sit in n too and must not close the supervisor share.
+        // Reserved starts beyond the carve use the ordinary share, including capacity starts that borrow from it.
         const r = recentReserved();
-        const own = supervisor ? r : n - r; const cap = supervisor ? carve : max - carve;
+        const own = supervisor ? r : n - Math.min(r, carve);
+        const cap = supervisor ? carve : max - carve;
         if (own < cap) return null;
         deferred++;
         const what = supervisor ? `supervisor_max=${carve} (reserve share)` : `max=${max} − supervisor_max ${carve}`;
@@ -371,13 +388,18 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
   const carve = supervisorMax !== undefined ? { supervisorMax } : {};
   const aging = parseOrdinaryAging(r.ordinary_aging);
   const withAging = aging ? { aging } : {};
-  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging };
+  const graphs = r.capacity_reserve;
+  if (graphs !== undefined && (!Array.isArray(graphs) || !graphs.every(id => typeof id === 'string' && id.trim()))) {
+    fail('capacity_reserve', 'a list of graph ids');
+  }
+  const capacityReserve = Array.isArray(graphs) ? { capacityReserve: graphs as string[] } : {};
+  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging, ...capacityReserve };
   if (!r.shed || typeof r.shed !== 'object' || Array.isArray(r.shed)) fail('shed', 'a map');
   const sh = r.shed as Record<string, unknown>;
   const perCore = typeof sh.load1_per_core === 'number' && Number.isFinite(sh.load1_per_core) && sh.load1_per_core > 0 ? sh.load1_per_core : fail('shed.load1_per_core', 'a positive number');
   const shedPerMin = int(sh.max, 'shed.max');
   if (shedPerMin > max) fail('shed.max', `≤ start_rate.max (${max})`);
-  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging };
+  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging, ...capacityReserve };
 }
 
 function parseOrdinaryAging(raw: unknown): OrdinaryAging | undefined {
@@ -430,11 +452,7 @@ export function admitLaneLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserv
   return admitLaunch(policy, graphId, holders.filter(h => h.lane !== 'reflex'), attempt);
 }
 
-/**
- * Pure admission (TRIGGER-SUPERVISOR-RESERVED-SLOTS). An ordinary run counts ordinary holders plus any supervisor overflow past
- * the reserve against hq_max. A supervisor run is admitted while the reserve has room, or while the shared cap has room.
- * Total open never exceeds hq_max + reserve.slots.
- */
+/** Pure admission. In partition mode the landing share comes out of the non-supervisor share inside hq_max. */
 export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>, graphId: string, holders: readonly SlotHolder[],
   attempt = 1): { ok: true } | { ok: false; why: string } {
   const reserved = new Set(policy.reserve?.graphs ?? []);
@@ -443,20 +461,31 @@ export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>,
   // still takes the reserve. A holder with no attempt recorded is a first attempt (existing callers and tests).
   const holdsReserve = (h: SlotHolder): boolean => reserved.has(h.graphId) && (h.attempt ?? 1) <= 1;
   const wantsReserve = reserved.has(graphId) && attempt <= 1;
-  let live = 0; let pending = 0; let sup = 0;
+  const landing = policy.reserve?.landingCritical;
+  let live = 0; let pending = 0; let sup = 0; let critical = 0;
   for (const h of holders) {
     if (h.live) live++; else pending++;
     if (holdsReserve(h)) sup++;
+    else if (landing?.graphs.includes(h.graphId) && (h.attempt ?? 1) <= 1) critical++;
   }
   const ordinary = holders.length - sup;
   if (policy.reserve && policy.reserve.mode === 'partition') {
-    // SUPERVISOR-RESERVE-RESHAPE: two fixed shares, no borrowing — the reserve can no longer empty the ordinary floor (nor the reverse).
     const keep = Math.min(slots, policy.hqMax - 1);
+    const nonSupervisorMax = policy.hqMax - keep;
+    const landingSlots = Math.min(landing?.slots ?? 0, nonSupervisorMax - 1);
+    if (landingSlots > 0 && holders.length >= policy.hqMax) {
+      return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached (live=${live}, pending=${pending})` };
+    }
     if (wantsReserve) {
       if (sup < keep) return { ok: true };
       return { ok: false, why: `run_concurrency.supervisor_reserve ${sup}/${keep} full (partition · live=${live}, pending=${pending})` };
     }
-    if (ordinary < policy.hqMax - keep) return { ok: true };
+    if (landingSlots > 0) {
+      if (ordinary < nonSupervisorMax && critical < landingSlots && attempt <= 1 && landing?.graphs.includes(graphId)) return { ok: true };
+      if (ordinary < nonSupervisorMax && ordinary - Math.min(critical, landingSlots) < nonSupervisorMax - landingSlots) return { ok: true };
+      return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} − supervisor reserve ${keep} − landing critical reserve ${landingSlots} reached (live=${live}, pending=${pending}, landing critical=${critical})` };
+    }
+    if (ordinary < nonSupervisorMax) return { ok: true };
     return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} − supervisor reserve ${keep} reached for ordinary runs (partition · live=${live}, pending=${pending})` };
   }
   if (policy.reserve && (policy.reserve.mode ?? 'carve') === 'carve') {
@@ -495,6 +524,40 @@ function parseReflexLane(raw: unknown): ReflexLane | undefined {
   return { max: int('max'), runTimeoutSec: int('run_timeout_sec'), ...(exempt ? { startRateExempt: true } : {}) };
 }
 
+// The missing-knob fallback is part of the landing admission contract.
+const DEFAULT_LANDING_CRITICAL_SLOTS = 1;
+
+function parseLandingCritical(raw: unknown): SupervisorReserve['landingCritical'] {
+  if (raw === undefined) return undefined;
+  const block = raw as { graphs?: unknown; slots_range?: unknown } | null;
+  const graphs = block?.graphs;
+  const range = block?.slots_range;
+  const prefix = 'trigger-registry policy: run_concurrency.supervisor_reserve.landing_critical';
+  if (!Array.isArray(graphs) || !graphs.length || !graphs.every(g => typeof g === 'string' && g.length > 0)) {
+    throw new Error(`${prefix}.graphs must be a non-empty list of graph ids`);
+  }
+  if (!Array.isArray(range) || range.length !== 2 || !range.every(n => Number.isSafeInteger(n) && n >= 0) || range[0] > range[1]) {
+    throw new Error(`${prefix}.slots_range must be an ordered pair of non-negative integers`);
+  }
+  const [lo, hi] = range as [number, number];
+  return { graphs, slotsRange: [lo, hi], slots: Math.min(hi, Math.max(lo, DEFAULT_LANDING_CRITICAL_SLOTS)) };
+}
+
+function readLandingCriticalSlots(stateRoot: string, landing: NonNullable<SupervisorReserve['landingCritical']>): number {
+  try {
+    const ledger = readKnobs(knobPath(stateRoot, 'GUARDIAN', loadElanLedgerPolicy()));
+    // Map order tracks the original change. A later verification of an older change cannot supersede a newer change.
+    const changes = new Map(ledger.filter(r => r.elan === 'GUARDIAN' && r.knob === 'trigger.landing_critical_slots').map(r => [r.id, r]));
+    const row = [...changes.values()].pop();
+    const value = row?.status === 'applied' || row?.status === 'kept' ? row.to : row?.from;
+    const [lo, hi] = landing.slotsRange;
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.min(hi, Math.max(lo, Math.trunc(value)));
+  } catch (error) {
+    debug.log('loops.trigger-registry', 'landing-critical-knob-read-failed', { error: String(error), slots: landing.slots });
+  }
+  return landing.slots;
+}
+
 function parseReserve(raw: unknown): SupervisorReserve | undefined {
   if (raw === undefined) return undefined;
   const fail = (key: string, what: string): never => { throw new Error(`trigger-registry policy: run_concurrency.supervisor_reserve.${key} must be ${what}`); };
@@ -517,9 +580,11 @@ function parseReserve(raw: unknown): SupervisorReserve | undefined {
   if (kpiInputs !== undefined && kpiInputs !== 'primary') fail('derive_kpi_inputs', 'primary');
   if (kpiInputs && !(derive as string[]).length) fail('derive_kpi_inputs', 'used with derive_authority');
   const batch = r.batch_over_sec === undefined ? undefined : int('batch_over_sec');
+  const landingCritical = parseLandingCritical(r.landing_critical);
+  if (landingCritical && mode !== 'partition') fail('landing_critical', 'used with partition mode');
   return { slots: int('slots'), graphs: graphs as string[], lagMin: int('lag_min'), shedMax: int('shed_max'), cardTo: cardTo as string, mode: mode as 'carve' | 'additive' | 'partition',
     ...((derive as string[]).length ? { deriveAuthority: derive as string[] } : {}), ...(kpiInputs ? { deriveKpiInputs: 'primary' as const } : {}),
-    ...(batch !== undefined ? { batchOverSec: batch } : {}) };
+    ...(batch !== undefined ? { batchOverSec: batch } : {}), ...(landingCritical ? { landingCritical } : {}) };
 }
 
 /** Pure: the trigger-registry pack text → its launch policy. Throws on a missing / non-positive value. */
@@ -599,12 +664,12 @@ export function deriveReserveMembers(r: SupervisorReserve, loopAgentsDir: string
 export interface ReserveDecl { graphId: string; lane?: 'reflex'; goalDeadlineMin?: number }
 
 /**
- * SUPERVISOR-RESERVE-RESHAPE — pure: the candidates minus the reflex lane (its own lane already) and minus a batch (run cap — per_graph
+ * SUPERVISOR-RESERVE-RESHAPE — the candidates minus the reflex lane (its own lane already) and minus a batch (run cap — per_graph
  * or the declared goal deadline — above batch_over_sec: it runs in the ordinary share under that cap, never holds the reserve, never
  * sheds for it · res-burst-lease 120 min held the reserve 20–60 min and shed fleet-conductor 23× on 12-11). A candidate with no
  * registered declaration stays (an id not registered yet simply never matches). `excluded` names why, for the roll-up.
  */
-export function classifyReserve(policy: RunTimeoutPolicy, decls: readonly ReserveDecl[]): RunTimeoutPolicy {
+export function classifyReserve(policy: RunTimeoutPolicy, decls: readonly ReserveDecl[], stateRoot?: string): RunTimeoutPolicy {
   const r = policy.reserve;
   if (!r) return policy;
   const byId = new Map(decls.map(d => [d.graphId, d]));
@@ -617,7 +682,14 @@ export function classifyReserve(policy: RunTimeoutPolicy, decls: readonly Reserv
     if (d && r.batchOverSec !== undefined && cap > r.batchOverSec) { excluded[id] = `batch · run cap ${cap}s > ${r.batchOverSec}s`; inputs.add(id); continue; }
     graphs.push(id);
   }
-  return { ...policy, reserve: { ...r, graphs, ...(inputs.size ? { inputs: [...inputs].sort() } : {}), ...(Object.keys(excluded).length ? { excluded } : {}) } };
+  const landing = r.landingCritical;
+  const landingCritical = landing && {
+    ...landing,
+    graphs: landing.graphs.filter(id => !graphs.includes(id) && byId.get(id)?.lane !== 'reflex'),
+    slots: stateRoot === undefined ? landing.slots : readLandingCriticalSlots(stateRoot, landing),
+  };
+  return { ...policy, reserve: { ...r, graphs, ...(inputs.size ? { inputs: [...inputs].sort() } : {}), ...(Object.keys(excluded).length ? { excluded } : {}),
+    ...(landingCritical ? { landingCritical } : {}) } };
 }
 
 /** SUPERVISOR-RESERVE-DERIVED: the wake.registered_as trigger of every graphs/loop-agents/<id>/agent.yaml whose top-level

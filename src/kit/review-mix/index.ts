@@ -65,6 +65,7 @@ export interface ReviewMixPolicy {
   readonly failureStreak?: { readonly runs: number; readonly blockMin: number };
   /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER: failureReason substrings that indicate PR/delta issues, not reviewer health. */
   readonly nonReviewerReasons?: readonly string[];
+  readonly nonReviewerReasonsAfterHeal?: readonly string[];
   /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER: the same PR head failing for a non-reviewer reason this many times → no more runs on it. */
   readonly prHeadRetryMax?: number;
 }
@@ -139,11 +140,14 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     if (typeof blockMin !== 'number' || !Number.isFinite(blockMin) || blockMin <= 0) bad('blocked.failure_streak.block_min');
     return { runs: runs as number, blockMin: blockMin as number };
   })();
-  const nonReviewerReasons = blocked.non_reviewer_reasons === undefined ? undefined : (() => {
-    const arr = blocked.non_reviewer_reasons;
-    if (!Array.isArray(arr) || !arr.every((x) => typeof x === 'string' && x.trim())) bad('blocked.non_reviewer_reasons');
+  const readReasons = (key: string): string[] | undefined => {
+    const arr = blocked[key];
+    if (arr === undefined) return undefined;
+    if (!Array.isArray(arr) || !arr.every((x) => typeof x === 'string' && x.trim())) bad(`blocked.${key}`);
     return (arr as string[]).map((x) => x.trim());
-  })();
+  };
+  const nonReviewerReasons = readReasons('non_reviewer_reasons');
+  const nonReviewerReasonsAfterHeal = readReasons('non_reviewer_reasons_after_heal');
   const grokCapPercent = blocked.grok === undefined ? undefined : (() => {
     const g = isObj(blocked.grok) ? blocked.grok as Obj : bad('blocked.grok');
     const n = g.weekly_cap_percent;
@@ -162,6 +166,7 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
     whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}), ...(failureStreak ? { failureStreak } : {}),
     ...(nonReviewerReasons ? { nonReviewerReasons } : {}), ...(prHeadRetryMax !== undefined ? { prHeadRetryMax } : {}),
+    ...(nonReviewerReasonsAfterHeal ? { nonReviewerReasonsAfterHeal } : {}),
     ...(grokCapPercent !== undefined ? { grokCapPercent } : {}),
     channel: parseChannelPolicy(v.channel, bad),
   };

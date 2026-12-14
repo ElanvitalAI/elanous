@@ -1495,11 +1495,12 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       if (checks.some((check) => check.status !== 'ok')) setExitCode(1);
     });
   doctor.command('host')
-    .description('Check whether a fleet host stands ready (read-only; membership needs a repository checkout and a named remote worker)')
+    .description('Check fleet host readiness (membership needs a repository checkout and a named remote worker)')
     .argument('<host>', "SSH name in fleet intent; an unknown name fails membership; 'local' checks readiness without membership")
     .option('--role <role>', 'host role: worker or hq', 'worker')
+    .option('--fix', 'attempt policy-controlled repair of a broken tailnet route')
     .option('--json', 'structured output')
-    .action(async (host: string, opts: { role: string; json?: boolean }, command: Command) => {
+    .action(async (host: string, opts: { role: string; json?: boolean; fix?: boolean }, command: Command) => {
       if (opts.role !== 'worker' && opts.role !== 'hq') {
         err.error('--role must be worker or hq');
         setExitCode(1);
@@ -1535,7 +1536,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
           return { kind: k.kind, tools: od.onboardSpec(k.kind, d).tools };
         } catch { return undefined; }
       })();
-      const report = await runHostDoctor({ host, role: opts.role, remote: deps.hostDoctorRemote, expected: deps.hostDoctorExpected, membership, ...(onboard ? { onboard } : {}) });
+      const report = await runHostDoctor({ host, role: opts.role, fix: opts.fix, remote: deps.hostDoctorRemote, expected: deps.hostDoctorExpected, membership, ...(onboard ? { onboard } : {}) });
       await out.log(json ? JSON.stringify(report, null, 2) : formatHostDoctorLines(report).join('\n'));
       if (!report.ok) setExitCode(1);
     });

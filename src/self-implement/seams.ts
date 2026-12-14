@@ -37,6 +37,7 @@ import { recordHarnessWorktreeGoalMetadata, recordHarnessWorktreeProvenance, typ
 import { runGitCommand } from '../git-fs/runner.js';
 import { BENCH_LABEL, BENCH_LOG_CATEGORY, benchIdFromBase, parseBenchArmBranch } from '../bench/bench.js';
 import { provisionDerivedUniverse } from '../instance/provision.js';
+import { CAPSULE_CODEX_PATH_ENV_KEYS } from '../agent/identity-env.js';
 import { DEFAULT_GATE_STEPS, runIntegrityGate, type GateResult, type GateStepName } from '../autopilot/build/integrity-gate.js';
 import { androidFilesIn, runAndroidUnitTestGate } from '../../scripts/ci-android-unit-tests.js';
 import { iosFilesIn, runIosUnitTestGate } from '../../scripts/ci-ios-unit-tests.js';
@@ -2087,6 +2088,23 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       //   ⚠️ 스포너가 우주를 명시(configDir/stateDir)했으면 자식은 파생하지 않으므로 건드리지
       //      않는다 — 리졸버의 층 우선순위와 같은 판정(안 쓸 곳에 자격을 뿌리지 않는다).
       provisionDerivedUniverse(cwd, { explicitRoot: o.configDir ?? o.stateDir });
+      // Fleet supplies its derived capsule as --config-dir, which loses provenance
+      // at the flag boundary. Restore it for both implement transports.
+      const capsuleRoot = process.env.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness'
+        && process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1'
+        && o.configDir && basename(o.configDir) === '.elanous-test'
+        && (!o.stateDir || resolve(o.stateDir) === resolve(o.configDir))
+        ? resolve(o.configDir) : undefined;
+      const stateDir = capsuleRoot ?? o.stateDir;
+      const stateDirSource = capsuleRoot ? 'derived' : o.stateDirSource;
+      // PTY launch can rebuild its environment from the login shell. Pass
+      // the capsule entrance and the parent's LLM mode controls explicitly.
+      const ptyChildEnv = capsuleRoot ? {
+        ...o.childEnv,
+        ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+        ...(process.env.ELANOUS_LLM_MODE ? { ELANOUS_LLM_MODE: process.env.ELANOUS_LLM_MODE } : {}),
+        ...(process.env.ELANOUS_TEST_FAKE_LLM === '1' ? { ELANOUS_TEST_FAKE_LLM: '1' } : {}),
+      } : o.childEnv;
       const maxWaitSec = o.implementMaxWaitSec ?? 600;
       const activityGraceSec = o.implementActivityGraceSec;
       const reviewerContext = budgetReviewerContext(o.reviewerContext);
@@ -2154,10 +2172,10 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
             ...(runId ? { runId } : {}),   // ★ K run-identity — 라운드 전부가 호출 1개의 runId 를 공유
             ...(shardIdentity ? { shardIdentity } : {}),
             ...(o.configDir ? { configDir: o.configDir } : {}),
-            ...(o.childEnv ? { childEnv: o.childEnv } : {}),
-            ...(o.stateDir ? { stateDir: o.stateDir } : {}),
+            ...(ptyChildEnv ? { childEnv: ptyChildEnv } : {}),
+            ...(stateDir ? { stateDir } : {}),
             // ⛔⭐ 뿌리를 넘길 땐 «출처»도 같이 — 한 홉이라도 빠지면 자식이 「명시」로 읽는다(`OBS-T121`)
-            ...(o.stateDirSource ? { stateDirSource: o.stateDirSource } : {}),
+            ...(stateDirSource ? { stateDirSource } : {}),
             ...(executionSignal ? { signal: executionSignal } : {}),   // /cancel 또는 구현 timeout → PTY 즉시 kill
             ...(escalateTier && escalateTier !== 'none' ? { escalateTier } : {}),   // #2 — 이중티어(sol/opus)로 자식 스폰
             ...(childLlm ? { childLlm } : {}),
@@ -2224,6 +2242,8 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       args.push(prompt);
       const fallbackSource = `elanous://harness/${encodeURIComponent(runId ?? 'unknown')}/${encodeURIComponent(executionId)}`;
       observeExternalEvent({ origin: 'harness-child', kind: 'started', summary: 'Harness child started (fallback)', source: fallbackSource });
+      const inheritedEnv = { ...process.env };
+      if (capsuleRoot) for (const key of CAPSULE_CODEX_PATH_ENV_KEYS) delete inheritedEnv[key];
       let r: ReturnType<typeof runSpawnSync>;
       try { r = runSpawnSync('bun', args, {
         cwd, encoding: 'utf8', timeout: maxWaitSec * 1000, maxBuffer: 32 * 1024 * 1024,
@@ -2235,11 +2255,11 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
         //   harnessMainTreeReject 가 즉시 no-op(무보호)이 된다(리뷰 must-fix). getHarnessSpace() ?? synthesize
         //   (worktree 이름·PTY 경로와 동형)로 SPACE 를 보장 + boundary(worktree=cwd) 전파.
         env: {
-          ...process.env,
-          ...(o.stateDir ? { ELANOUS_STATE_DIR: o.stateDir } : {}),
+          ...inheritedEnv,
+          ...(stateDir ? { ELANOUS_STATE_DIR: stateDir } : {}),
           // ⛔⭐⭐⭐ **뿌리와 «한 벌»로 간다** — 안 주면 자식이 「파생」을 「사람이 말한 격리」로 읽는다.
           //   ⇒ 실물: 쿼터 신호가 갱신 안 되는 우주를 봐서 전 계정 unknown ⇒ 회전이 100% 계정 선택 ⇒ 429(4회).
-          ...(o.stateDir && o.stateDirSource ? { ELANOUS_STATE_DIR_SOURCE: o.stateDirSource } : {}),
+          ...(stateDir && stateDirSource ? { ELANOUS_STATE_DIR_SOURCE: stateDirSource } : {}),
           ...childNestEnv(),
           ...childLlmSelectionEnv(childLlm ?? (fallbackImplementRole
             ? { provider: fallbackImplementRole.provider, model: fallbackImplementRole.model, source: 'config' }

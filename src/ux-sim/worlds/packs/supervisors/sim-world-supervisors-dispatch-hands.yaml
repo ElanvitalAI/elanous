@@ -1,0 +1,45 @@
+# SIM-WORLD supervisors · split from the world monolith (HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625):
+# execute-not-propose · assign · idle wake · seats · hand pools ⊕ remote hands · dispatcher · review mix · stage slots.
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUP-EXEC-TRAIN-PIN, module: src/ux-sim/sim-world/supervisors/execute-not-propose.ts }
+  - { id: SUP-EXEC-TRAIN-GUARD, module: src/ux-sim/sim-world/supervisors/execute-not-propose.ts }
+  - { id: SUP-EXEC-HAND-CLAIM, module: src/ux-sim/sim-world/supervisors/execute-not-propose.ts }
+  - { id: SUP-EXEC-HAND-GUARD, module: src/ux-sim/sim-world/supervisors/execute-not-propose.ts }
+  - { id: SUP-EXEC-BUTLER-RUN, module: src/ux-sim/sim-world/supervisors/execute-not-propose.ts }
+  - { id: SUP-EXEC-BUTLER-GUARD, module: src/ux-sim/sim-world/supervisors/execute-not-propose.ts }
+  - { id: ASSIGN-ACTIVE-100, module: src/ux-sim/sim-world/supervisors/assign-active.ts }
+  - { id: ASSIGN-ACTIVE-NEXT, module: src/ux-sim/sim-world/supervisors/assign-active.ts }
+  - { id: ASSIGN-ACTIVE-FLOOR, module: src/ux-sim/sim-world/supervisors/assign-active.ts }
+  - { id: VOICE-FOLD-INCIDENT, module: src/ux-sim/sim-world/supervisors/assign-active.ts }
+  - { id: DECISION-BUS-TWO-SOURCES, module: src/ux-sim/sim-world/supervisors/decision-bus.ts }
+  - { id: CROWN-DIRECTIVE-ASSIGN-GUARD, module: src/ux-sim/sim-world/supervisors/crown-directive.ts }
+  - { id: SEAT-IDLE-WITH-WORK-WAKE, module: src/ux-sim/sim-world/supervisors/idle-wake.ts }
+  - { id: OP-ROUTES-WAKE, module: src/ux-sim/sim-world/supervisors/idle-wake.ts }
+  - { id: IDLE-DEFER-CLAIM-FOR, module: src/ux-sim/sim-world/supervisors/idle-wake.ts }
+  - { id: IDLE-MISSING-PARTY-RETURN, module: src/ux-sim/sim-world/supervisors/idle-wake.ts }
+  - { id: IDLE-WAIT-PARK-REACTIVATE, module: src/ux-sim/sim-world/supervisors/idle-wake.ts }
+  - { id: SEAT-NO-FOLDER-BOOT, module: src/ux-sim/sim-world/supervisors/seat-no-folder.ts }
+  - { id: UPDATE-ALL-SEATLESS-STAMP, module: src/ux-sim/sim-world/supervisors/seat-no-folder.ts }
+  - { id: UPDATE-ALL-UNIDENTIFIED, module: src/ux-sim/sim-world/supervisors/seat-no-folder.ts }
+  - { id: MAIL-UNSEEN-INCIDENT, module: src/ux-sim/sim-world/supervisors/seat-no-folder.ts }
+  - { id: JQ-QUEUE-18, module: src/ux-sim/sim-world/supervisors/judge-queue-wake.ts }
+  - { id: JQ-READBACK-NEXT-JUD, module: src/ux-sim/sim-world/supervisors/judge-queue-wake.ts }
+  - { id: JQ-EDGES, module: src/ux-sim/sim-world/supervisors/judge-queue-wake.ts }
+  - { id: HAND-POOL-SCALE, module: src/ux-sim/sim-world/supervisors/hand-pool-scale.ts }
+  - { id: HAND-POOL-DOOR-REUSE, module: src/ux-sim/sim-world/supervisors/hand-pool-scale.ts }
+  - { id: REMOTE-HAND-HQ-STATE, module: src/ux-sim/sim-world/supervisors/remote-hand-hq-state.ts }
+  - { id: REMOTE-HAND-HND-POOL, module: src/ux-sim/sim-world/supervisors/remote-hand-hnd-pool.ts }
+  - { id: CLAUDE-HANDS-PULL, module: src/ux-sim/sim-world/supervisors/claude-hands.ts }
+  - { id: CLAUDE-HANDS-FUEL, module: src/ux-sim/sim-world/supervisors/claude-hands.ts }
+  - { id: HAND-MODEL-MIX, module: src/ux-sim/sim-world/supervisors/hand-model-mix.ts }
+  - { id: DSP-ONE-ASSIGNER, module: src/ux-sim/sim-world/supervisors/dispatcher.ts }
+  - { id: DSP-HAND-MIX-ATTRIBUTION, module: src/ux-sim/sim-world/supervisors/dispatcher.ts }
+  - { id: SUP-LOOP-ADMISSION-GATE, module: src/ux-sim/sim-world/supervisors/loop-admission-gate.ts }
+  - { id: REVIEW-MIX-SPLIT, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
+  - { id: REVIEW-MIX-BLOCKED, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
+  - { id: REVIEW-MIX-CLAUDE-POOL, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
+  - { id: REVIEW-MIX-GEMINI-ACP, module: src/ux-sim/sim-world/supervisors/review-mix.ts }
+  - { id: STAGE-SLOTS, module: src/ux-sim/sim-world/supervisors/stage-slots.ts }
+  - { id: STAGE-SLOTS-WAIT-P50-AUTHOR, module: src/ux-sim/sim-world/supervisors/stage-slots-wait-p50-author.ts }

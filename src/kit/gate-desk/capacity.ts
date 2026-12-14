@@ -27,6 +27,7 @@ export interface CapacityPolicy {
   readonly targetWaitMin: Readonly<Record<string, number>>;
   readonly estDefaultMin: Readonly<Record<string, number>>;
   readonly estWindow: number;
+  readonly runningWindowMin: number;
   readonly scaleUpAfterMin: number;
   readonly scaleDownIdleMin: number;
   readonly minLeaseMin: number;
@@ -55,6 +56,7 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
   if (!f) throw new Error('job-kinds.yaml capacity.flap required');
   return {
     targetWaitMin: numMap(c.target_wait_min, 'target_wait_min'), estDefaultMin: numMap(c.est_default_min, 'est_default_min'),
+    runningWindowMin: num(c.running_window_min, 'running_window_min', 1),
     estWindow: num(c.est_window, 'est_window', 1), scaleUpAfterMin: num(c.scale_up_after_min, 'scale_up_after_min'),
     scaleDownIdleMin: num(c.scale_down_idle_min, 'scale_down_idle_min'), minLeaseMin: num(c.min_lease_min, 'min_lease_min'),
     cooldownMin: num(c.cooldown_min, 'cooldown_min'), stepMaxSlots: num(c.step_max_slots, 'step_max_slots', 1),
@@ -119,6 +121,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
   /** Host room per lane before any lane cap (free host slots less desk runners). */ hostRoom?: Readonly<Record<string, number>>;
   /** Lane cap room per lane (cap − in-flight) · absent/null = no cap (host room alone bounds the lane). */ capRoom?: Readonly<Record<string, number | null>> }): ScalePlan {
   const { policy, nowMs: now } = i;
+  const windowMs = policy.runningWindowMin * MIN;
   const by = i.by ?? 'GATE-DESK';
   const roomRow = latestRoom(i.rows);
   const lanes = [...new Set([...[...i.kinds.kinds.values()].filter((k) => k.wired && k.room !== 'requester').map((k) => k.lane), ...Object.keys(roomRow?.lanes ?? {})])].sort();
@@ -127,8 +130,20 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
   const requests: RequestRow[] = []; const out: LaneDemand[] = []; const mem: Record<string, LaneMemory> = {};
   for (const lane of lanes) {
     const kindsIn = [...i.kinds.kinds.values()].filter((k) => k.lane === lane);
-    const queuedJobs = i.jobs.filter((j) => j.status === 'queued' && kindsIn.some((k) => k.id === j.kind));
-    const running = i.jobs.filter((j) => j.status === 'running' && kindsIn.some((k) => k.id === j.kind)).reduce((s, j) => s + (i.kinds.kinds.get(j.kind)?.slots ?? 1), 0);
+    const queuedJobs: Job[] = [];
+    let activeSlots = 0;
+    let occupiedSlotMs = 0;
+    for (const job of i.jobs) {
+      const kind = i.kinds.kinds.get(job.kind);
+      if (kind?.lane !== lane) continue;
+      if (job.status === 'queued') queuedJobs.push(job);
+      if (job.status === 'running') activeSlots += kind.slots;
+      if (!job.startedAt || !job.endedAt) continue;
+      const start = Math.max(now - windowMs, Date.parse(job.startedAt));
+      const end = Math.min(now, Date.parse(job.endedAt));
+      if (end > start) occupiedSlotMs += (end - start) * kind.slots;
+    }
+    const running = Math.max(activeSlots, occupiedSlotMs / windowMs);
     let load = 0; let estMax = 0; let targetMin = Infinity;
     for (const k of kindsIn) {
       const q = queuedJobs.filter((j) => j.kind === k.id).length;
@@ -158,7 +173,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
       else if (busy) action = 'over · waiting answer';
       else if (!cooled) action = 'over · cooldown';
       else {
-        const slots = Math.min(needSlots, policy.stepMaxSlots, headroom ?? Infinity);
+        const slots = Math.min(Math.ceil(needSlots), policy.stepMaxSlots, headroom ?? Infinity);
         requests.push({ ...base, id: rid('request', now, `${lane}-up`), type: 'request', kind: 'scale-up', slots,
           why: `대기 목표 초과 ${Math.round((now - m.overSince) / MIN)}분 지속 · 줄 ${reason.queued} · 예상 ${reason.estMin}분 · 목표 ${reason.targetMin}분 · room ${room} · 실행 ${running} → +${slots}` });
         action = `scale-up +${slots}`;

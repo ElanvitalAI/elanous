@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, parseAllDocuments } from 'yaml';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -42,10 +42,29 @@ function graphYamlFiles(directory: string): string[] {
   });
 }
 
+// Every routed graph event resolves declared targets. Re-parsing the whole graphs/ tree per event
+// (1000+ YAML files) pinned the CPU for tens of seconds on one release run (SIM-CLI-INTRODUCED-THREE-HANG).
+// Parse once per root and reuse while every file's path · mtime · size is unchanged, so an added, edited,
+// or removed graph is still observed on the very next event. Invalid declarations are never cached.
+const declaredEventTargetCache = new Map<string, { fingerprint: string; targets: readonly DeclaredEventTarget[] }>();
+
 function declaredEventTargets(root: string): DeclaredEventTarget[] {
+  const graphPaths = graphYamlFiles(join(root, 'graphs'));
+  const fingerprint = graphPaths.map((graphPath) => {
+    const stat = statSync(graphPath);
+    return `${graphPath}\0${stat.mtimeMs}\0${stat.size}`;
+  }).join('\n');
+  const cached = declaredEventTargetCache.get(root);
+  if (cached?.fingerprint === fingerprint) return cached.targets.map((target) => ({ ...target }));
+  const targets = parseDeclaredEventTargets(graphPaths);
+  declaredEventTargetCache.set(root, { fingerprint, targets: targets.map((target) => ({ ...target })) });
+  return targets;
+}
+
+function parseDeclaredEventTargets(graphPaths: readonly string[]): DeclaredEventTarget[] {
   const targets: DeclaredEventTarget[] = [];
   const graphIds = new Map<string, string>();
-  for (const graphPath of graphYamlFiles(join(root, 'graphs'))) {
+  for (const graphPath of graphPaths) {
     const documents = parseAllDocuments(readFileSync(graphPath, 'utf8'));
     for (const document of documents) {
       if (document.errors.length > 0) throw document.errors[0];

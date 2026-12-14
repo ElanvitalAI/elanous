@@ -258,6 +258,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           // then the sign (hygiene class) · host «-»/absent = this host
           const open = p.prescriptions(); const done: string[] = []; let anyFailed = false;
           let retiredHosts: ReadonlySet<string> | undefined;
+          let unsupportedRoutes: Obj | undefined;
           for (const rx of open) {
             const fid = String(rx.finding ?? rx.finding_id ?? '?');
             const keys = [rx.action, rx.hygiene_class, rx.sign].filter((k): k is string => typeof k === 'string' && k.length > 0);
@@ -278,9 +279,24 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             const ownerSeat = agent ? loopOwnerSeat(agent) : null;
             const pbPath = node.map[cls];
             if (!pbPath || pbPath === path) {
+              if (agent && /^[a-z0-9][a-z0-9-]*$/iu.test(agent)) {
+                if (!unsupportedRoutes) {
+                  const policy = parse(read('graphs/policies/homeostasis.yaml') ?? '') as unknown;
+                  const prescriptions = isObj(policy) ? policy.prescriptions : null;
+                  const routes = isObj(prescriptions) ? prescriptions.unsupported_route : null;
+                  unsupportedRoutes = isObj(routes) ? routes : {};
+                }
+                const routes = unsupportedRoutes;
+                if (keys.some(key => Object.hasOwn(routes, key) && routes[key] === 'owner-self')) {
+                  const tick = p.retick(agent);
+                  p.consume(rx, { executed: tick.ok, by: 'owner-self', trail: [tick.line], at, ...(ownerSeat ? { owner: ownerSeat } : {}) });
+                  if (!tick.ok) anyFailed = true;
+                  done.push(`${fid}:owner-self${tick.ok ? '' : ':failed'}`);
+                  continue;
+                }
+              }
               p.consume(rx, { executed: false, by: o.by, trail: [`unsupported ${keys.join('/') || '—'}`], at, ...(ownerSeat ? { owner: ownerSeat } : {}) });
-              // unsupported still reaches the owner: fold-backlog (unmapped) is owned by the inner watchdog/ladder — the
-              // readback card tells the windowed owner what was tried; windowless owners get the row only.
+              // Unmapped prescriptions retain the readback for owners with a response window.
               if (ownerSeat && !WINDOWLESS_LOOP_OWNERS.has(ownerSeat))
                 card(`rx-readback:${ownerSeat}:${fid}`, `[homeostasis] 처방 소비 영수 → ${ownerSeat} (${agent} 루프) — 시도: ${cls} · 결과: not executed (unsupported) · 회신 창: 이 카드를 ${ownerSeat} 자리에서 읽어 다음 사이클 검증과 대조`);
               done.push(`${fid}:unsupported`); continue;

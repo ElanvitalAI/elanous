@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-14 GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE",
+      "reason": "Policy routes fold-backlog to the existing owner tick and records a successful owner-self receipt."
+    },
+    "supervisors/GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE",
+      "reason": "An unmapped prescription retains its readback and the auditor's no-deputy restart-tick is still executed."
+    },
+    "supervisors/GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 GUARDIAN-UNSUPPORTED-PRESCRIPTION-ROUTE",
+      "reason": "A synthetic DSP responsive fold-backlog prescription in the test ledger invokes one tick and emits zero cards."
+    }
+  }
+}

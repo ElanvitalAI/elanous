@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELANS-DOWN-UNOWNED": {
+      "expect": "green",
+      "greenSince": "2026-12-14 ELANS-DOWN-UNOWNED",
+      "reason": "Owned R&R deviation, bounded doctor tick, and judge admission"
+    },
+    "supervisors/ELANS-DOWN-UNOWNED-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 ELANS-DOWN-UNOWNED",
+      "reason": "Unlisted organ, bounded flap with one owner card, screen carry-over, and hard launch caps"
+    },
+    "supervisors/ELANS-DOWN-UNOWNED-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 ELANS-DOWN-UNOWNED",
+      "reason": "Stale RUN-DOCTOR heartbeat through the CEO tick door"
+    }
+  }
+}

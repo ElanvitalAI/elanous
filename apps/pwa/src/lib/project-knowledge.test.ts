@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import {
   bytesToBase64,
   formatSize,
+  loadKnowledgeAside,
   removeEntry,
   searchKnowledge,
   statusLabel,
@@ -46,4 +47,21 @@ test('server errors surface their English message', async () => {
     return new Response(JSON.stringify({ hits: [{ n: 1, name: 'soup.md', locator: 'line 1', text: 'x', citation: 'soup.md · line 1', matchedBy: 'both' }] }));
   };
   expect((await searchKnowledge(ok, 'p-1', 'soup recipe'))[0]!.citation).toBe('soup.md · line 1');
+});
+
+test('aside requests the read-only inventory for the encoded project and surfaces guard responses', async () => {
+  const view = { instructions: '', entries: [], contextFiles: [] };
+  expect(await loadKnowledgeAside(async (path, init) => {
+    expect(path).toBe('/v1/projects/project%2Fone/knowledge?include=context');
+    expect(init).toBeUndefined();
+    return Response.json(view);
+  }, 'project/one')).toEqual(view);
+
+  await expect(loadKnowledgeAside(async () => Response.json({ error: 'Project not found.' }, { status: 404 }), 'unknown'))
+    .rejects.toThrow('Project not found.');
+  await expect(loadKnowledgeAside(async () => Response.json({ error: 'Unauthorized' }, { status: 401 }), 'private'))
+    .rejects.toThrow('Unauthorized');
+  await expect(loadKnowledgeAside(async () => new Response(null), 'offline')).rejects.toThrow('Unexpected response.');
+  await expect(loadKnowledgeAside(async () => Response.json({ instructions: '', entries: [] }), 'old'))
+    .rejects.toThrow('Unexpected project knowledge response.');
 });

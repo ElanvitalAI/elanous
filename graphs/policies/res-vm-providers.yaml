@@ -8,6 +8,8 @@
 # Q: which provider, OS image, size, priority and cost — and how does a stop leave nothing behind?
 # A: this file (one source). A lease = ONE resource group named from the lease id and tagged owner=guardian-lease; request creates the
 #    VM inside it; stop deletes the group and reads `az resource list -g` back — only «0 resources and no group» closes the row.
+# 전환 행: Azure spot QuotaExceeded + 후행 «content already consumed» → quota 코드와 한도 숫자를 failReason/failed receipt에 보존;
+# VM 부재가 확인된 신규 임대만 아래 명시된 더 저렴한 spot 크기로 재시도한다. 할당량·공급자·regular 우선순위는 바꾸지 않는다.
 # 세 얼굴: 관측 = `eln res lease list` (vm rows: provider · subscription · RG · VM id · image · NSG · IP · priority · cost) ⊕ receipts.jsonl
 #          ⊕ `eln res spend` / 판단 근거 = this file (images · sizes · prices · caps) ⊕ vm-leases.json / 수복과 인계 = every step «ensure»
 #          (resume from the ledger) · spot eviction → evicted → retry (auto up to caps.max_attempts) · expiry → the guardian tick stops it ·
@@ -40,6 +42,7 @@ providers:
     security_type: Standard
     os_disk_gb: 128                  # Windows images need ≥ 127 GB; one size for all keeps the price estimate simple
     spot:
+      quota_fallback_sizes: { Standard_D4s_v5: Standard_D2s_v5 } # spot quota only; never upgrade to regular
       default: true                  # 대표 스팟 기본 — `--regular` asks for pay-as-you-go
       eviction_policy: Delete        # Delete = an evicted VM bills nothing (its disk goes too); retry makes a fresh one
       max_price: -1                  # -1 = pay up to the regular price, never evicted for price (only for capacity)

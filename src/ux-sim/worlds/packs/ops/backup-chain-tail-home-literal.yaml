@@ -1,0 +1,11 @@
+schema: 1
+world: ops
+scenarios:
+  - { id: BACKUP-CHAIN-TAIL-HOME-LITERAL, module: src/ux-sim/sim-world/ops/backup-chain-tail-home-literal.ts }
+  - { id: BACKUP-CHAIN-TAIL-HOME-LITERAL-EDGES, module: src/ux-sim/sim-world/ops/backup-chain-tail-home-literal.ts }
+  - { id: BACKUP-CHAIN-TAIL-HOME-LITERAL-EVENT, module: src/ux-sim/sim-world/ops/backup-chain-tail-home-literal.ts }
+fixture:
+  registeredAt: '2026-12-14T03:45:00Z'
+  clock: '2026-12-14T04:00:00Z'
+  sourceHome: Users/host-a
+  targetHome: home/host-b

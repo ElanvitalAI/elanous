@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import { prodInstanceRoot } from '../instance/resolve.js';
+import { prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -7,6 +7,7 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getTestStateRoot } from '../nexus/paths.js';
 import { debug } from '../debug/log.js';
 import { getUserConfig } from '../user-config/reader.js';
+import { readUserConfigObject } from '../user-config/read.js';
 import { CODEX_CREDENTIAL_SLOT, credentialOwnerLedgerPath, normalizeCredentialHost, readCredentialOwner, recordCredentialMirror, resolveCodexCredentialOwnerHost, type CredentialOwnerRecord } from '../nexus/config/secrets/cred-owner.js';
 import { loadTokens, type ProviderAuthState } from './store.js';
 import { decodeJWTPayload } from './jwt.js';
@@ -30,7 +31,14 @@ export function hostOwnerMirrorExists(root: string = prodInstanceRoot()): boolea
  *  HARNESS-CHILD-PROVIDER-BLOCKED (12-04 aws1 · `harness orchestrate --concurrency 8` → 10/12 children «openai-codex not
  *  configured»): the host mirror counts when the config names an owner host OR the host's own mirror file exists. */
 export function shouldPreferHostCodexMirror(): boolean {
-  return process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1' && isHostMirrorTestChild();
+  if (!isHostMirrorTestChild()) return false;
+  if (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1') return true;
+  // A derived access-only capsule must discover accounts in the fresh host
+  // snapshot before examining any fallback store. Keep the existing ladder
+  // when the snapshot is absent or unusable.
+  if (process.env.ELANOUS_STATE_DIR_SOURCE?.trim() !== 'derived'
+      || process.env.CODEX_HOME?.trim() || process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH?.trim()) return false;
+  return usableOwnerMirror(join(prodInstanceRoot(), CODEX_OWNER_MIRROR_RELATIVE_PATH));
 }
 
 /** The test-child half of shouldPreferHostCodexMirror, without the access-only exclusion. FLEET-CHILD-ACCESS-ONLY-MIRROR
@@ -38,6 +46,11 @@ export function shouldPreferHostCodexMirror(): boolean {
  *  access-only host (ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1 in its shell profile) passes neither CODEX_HOME nor
  *  ELANOUS_REMOTE_CODEX_MIRROR_PATH to a capsule child, so the child looked for the mirror inside its own isolated root. */
 function isHostMirrorTestChild(): boolean {
+  return isIsolatedCodexChild() && !derivedCodexOwnerStorePath()
+    && (shouldUseCodexOwnerMirror() || hostOwnerMirrorExists());
+}
+
+function isIsolatedCodexChild(): boolean {
   if (
     process.env.ELANOUS_LLM_MODE !== 'real'
     && (
@@ -48,18 +61,48 @@ function isHostMirrorTestChild(): boolean {
     )
   ) return false;
   const stateRoot = getElanousConfigDir();
-  const explicitTestRoot = getTestStateRoot();
-  const testUniverse = Boolean(process.env.ELANOUS_TEST_HOME?.trim())
-    || (explicitTestRoot !== undefined && resolve(explicitTestRoot) === stateRoot)
+  const testUniverse = hasExplicitCodexTestRoot(stateRoot)
     || (process.env.NODE_ENV === 'test' && basename(stateRoot) === '.elanous-test')
     || ((process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'derived'
       || (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' && process.env.ELANOUS_STATE_DIR_SOURCE?.trim() === 'explicit'
         && !existsSync(join(stateRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH)) && hostOwnerMirrorExists()))
       && Boolean(process.env.ELANOUS_STATE_DIR?.trim())
       && resolve(process.env.ELANOUS_STATE_DIR!.trim()) === resolve(stateRoot));
-  return testUniverse
-    && stateRoot !== prodInstanceRoot()
-    && (shouldUseCodexOwnerMirror() || hostOwnerMirrorExists());
+  return testUniverse && !sameInstanceRoot(stateRoot, prodInstanceRoot());
+}
+
+function hasExplicitCodexTestRoot(stateRoot: string): boolean {
+  const explicitTestRoot = getTestStateRoot();
+  return Boolean(process.env.ELANOUS_TEST_HOME?.trim())
+    || (explicitTestRoot !== undefined && resolve(explicitTestRoot) === stateRoot);
+}
+
+/** A real derived capsule or placed review can read the owner store with ELANOUS_TEST_HOME or
+ *  a test-state root. Explicit remote bindings (CODEX_HOME or ELANOUS_REMOTE_CODEX_MIRROR_PATH)
+ *  take precedence, including on the owner host. Fake and simulated children stay isolated. */
+export function derivedCodexOwnerStorePath(): string | undefined {
+  const state = process.env.ELANOUS_STATE_DIR?.trim();
+  const stateRoot = getElanousConfigDir();
+  const capsule = process.env.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness'
+    && basename(stateRoot) === '.elanous-test';
+  const realExecutionChild = process.env.ELANOUS_LLM_MODE === 'real'
+    && process.env.ELANOUS_TEST_FAKE_LLM !== '1'
+    && process.env.ELANOUS_SIM_UNIVERSE !== '1' && !process.env.ELANOUS_UX_SIM_RUN_ID?.trim()
+    && (capsule || process.env.ELANOUS_REVIEW_PLACED === '1');
+  if (process.env.ELANOUS_STATE_DIR_SOURCE?.trim() !== 'derived'
+      || !state || !sameInstanceRoot(state, stateRoot)
+      || (!realExecutionChild && (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' || hasExplicitCodexTestRoot(stateRoot)))
+      || process.env.CODEX_HOME?.trim() || process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH?.trim()
+      || !isIsolatedCodexChild()) return undefined;
+  const root = prodInstanceRoot();
+  // The capsule config can omit the owner or inherit another host's identity.
+  const config = readUserConfigObject(join(root, 'config.json'));
+  const llm = config?.llm as { codexTokenOwnerHost?: unknown } | undefined;
+  const hq = config?.hq as { hostName?: unknown } | undefined;
+  if (typeof llm?.codexTokenOwnerHost !== 'string') return undefined;
+  const ownerConfig = { llm: { codexTokenOwnerHost: llm.codexTokenOwnerHost },
+    hq: { hostName: typeof hq?.hostName === 'string' ? hq.hostName : undefined } };
+  return isCodexTokenOwnerHost(ownerConfig) ? join(root, 'auth.json') : undefined;
 }
 
 export function codexOwnerMirrorAuthPath(): string {
@@ -68,7 +111,7 @@ export function codexOwnerMirrorAuthPath(): string {
   // host, so a fleet nonowner must resolve it outside that isolated universe.
   // An access-only test child with no explicit path below falls back to the host root too (FLEET-CHILD-ACCESS-ONLY-MIRROR).
   const accessOnly = process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1';
-  const mirrorRoot = shouldPreferHostCodexMirror() || (accessOnly && isHostMirrorTestChild()) ? prodInstanceRoot() : stateRoot;
+  const mirrorRoot = isHostMirrorTestChild() ? prodInstanceRoot() : stateRoot;
   const derivedPath = join(mirrorRoot, CODEX_OWNER_MIRROR_RELATIVE_PATH);
   const explicitCodexHome = accessOnly ? process.env.CODEX_HOME?.trim() : undefined;
   const codexHomePath = explicitCodexHome ? join(resolve(explicitCodexHome), 'auth.json') : undefined;
@@ -94,7 +137,10 @@ function rootFingerprint(root: string): string {
 }
 
 /** The HQ-configured machine identity is compared to the configured fleet owner. */
-export function isCodexTokenOwnerHost(config = getUserConfig(), machine = hostname()): boolean {
+export function isCodexTokenOwnerHost(
+  config: { llm?: { codexTokenOwnerHost?: string }; hq?: { hostName?: string } } = getUserConfig(),
+  machine = hostname(),
+): boolean {
   try {
     const owner = resolveCodexCredentialOwnerHost(config);
     if (!owner) return false;
@@ -175,6 +221,8 @@ export function explicitlySelectedUniverse(): boolean {
 export function codexAccountReadStorePath(ownerStorePath: string): string {
   // Never inspect an isolated universe's stale auth before a fleet mirror.
   // The caller validates the access-only snapshot at the point of use.
+  const ownerHostStore = derivedCodexOwnerStorePath();
+  if (ownerHostStore) return ownerHostStore;
   if (shouldPreferHostCodexMirror()) return codexOwnerMirrorAuthPath();
   // ⛔⭐ 명시적으로 선택된 비운영 우주는 운영 default-root 로 «탈출하지 않는다» (2026-11-22 · #126554).
   //   bun 의 homedir() 은 $HOME 이 아니라 OS 사용자를 따르므로, 격리 우주의 후보 탐색이
@@ -193,13 +241,7 @@ export function codexAccountReadStorePath(ownerStorePath: string): string {
       const stat = lstatSync(path);
       if (!stat.isFile() || stat.isSymbolicLink() || (process.getuid && stat.uid !== process.getuid())) continue;
       if (source === 'owner-mirror') {
-        const parsed = JSON.parse(readFileSync(path, 'utf8')) as { providers?: Record<string, unknown> };
-        const keys = Object.keys(parsed.providers ?? {});
-        if (keys.length === 0) keys.push('openai-codex');
-        if (!keys.some(key => {
-          if (key !== 'openai-codex' && !key.startsWith('openai-codex:')) return false;
-          try { readCodexOwnerAccessMirror(key, { path }); return true; } catch { return false; }
-        })) continue;
+        if (!usableOwnerMirror(path)) continue;
       } else {
         const keys = Object.keys((JSON.parse(readFileSync(path, 'utf8')) as { providers?: Record<string, unknown> }).providers ?? {});
         if (!keys.some(key => {
@@ -208,7 +250,7 @@ export function codexAccountReadStorePath(ownerStorePath: string): string {
           const expiry = state?.tokens.expiresAt;
           const accountId = state?.chatGPT?.accountId ?? state?.accountUuid;
           return Boolean(state?.authMode === 'chatgpt' && state.tokens.accessToken
-            && typeof expiry === 'number' && expiry > Date.now() + 120_000
+            && typeof expiry === 'number' && !codexMirrorExpiryRejected(expiry, Date.now())
             && (source === 'config-dir' || accountId)
             && (!state.chatGPT?.accountId || !state.accountUuid || state.chatGPT.accountId === state.accountUuid));
         })) continue;
@@ -219,6 +261,25 @@ export function codexAccountReadStorePath(ownerStorePath: string): string {
     } catch { continue; }
   }
   return ownerStorePath;
+}
+
+function usableOwnerMirror(path: string): boolean {
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || (process.getuid && stat.uid !== process.getuid())) return false;
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { providers?: Record<string, unknown> };
+    const keys = Object.keys(parsed.providers ?? {});
+    if (keys.length === 0) keys.push('openai-codex'); // native Codex CLI snapshot
+    return keys.some(key => {
+      if (key !== 'openai-codex' && !key.startsWith('openai-codex:')) return false;
+      try { readCodexOwnerAccessMirror(key, { path }); return true; } catch { return false; }
+    });
+  } catch { return false; }
+}
+
+/** Shared consumer cutoff for the access snapshot and the keeper's metadata probe. */
+export function codexMirrorExpiryRejected(expiresAt: unknown, now: number): boolean {
+  return typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= now + 120_000;
 }
 
 /** Read only a fresh, access-only HQ snapshot. This helper never performs OAuth refresh. */
@@ -249,7 +310,7 @@ export function readCodexOwnerAccessMirror(
       : !state.tokens.accessToken ? 'no-access'
       : typeof tokenFields?.refreshToken !== 'string' || typeof tokenFields?.refresh_token !== 'string' ? 'refresh-missing'
       : tokenFields.refreshToken !== '' || tokenFields.refresh_token !== '' ? 'refresh-not-empty'
-      : typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= now + 120_000 ? 'expiry'
+      : codexMirrorExpiryRejected(expiresAt, now) ? 'expiry'
       : undefined);
   if (reason) {
     const root = dirname(dirname(dirname(path)));
@@ -260,7 +321,7 @@ export function readCodexOwnerAccessMirror(
 }
 
 /** Convert the Codex CLI's native access-only mirror into the shared provider shape. */
-function codexHomeAccessState(value: unknown): ProviderAuthState | null {
+export function codexHomeAccessState(value: unknown): ProviderAuthState | null {
   if (!value || typeof value !== 'object') return null;
   const record = value as { auth_mode?: unknown; last_refresh?: unknown; tokens?: Record<string, unknown> };
   const tokens = record.tokens;

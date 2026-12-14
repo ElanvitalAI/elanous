@@ -18,6 +18,7 @@ import { greenPregateSteps, loadReceiptDeltaPolicy, type PregateDeltaLink } from
 import type { Receipt } from '../../land-graph/land-graph.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { contractFromDocument } from '../goal-contract/index.js';
+import { appendWithPrIndex, isValidPr, lookupPrCard, type ReceiptPrCard } from './pr-index.js';
 
 export type PregateLane = 'PREGATE-GREEN' | 'PREGATE-RED';
 
@@ -419,6 +420,21 @@ export function appendReceiptRow(ledgerPath: string, row: Record<string, unknown
   appendReceiptRowInternal(ledgerPath, row);
 }
 
+/** Read the latest materialized card for a PR in the life-chain receipt ledger. */
+export function readReceiptPrCard(ledgerPath: string, pr: number): ReceiptPrCard | null {
+  if (!isValidPr(pr) || !existsSync(ledgerPath)) return null;
+  return withFileLockSync(`${ledgerPath}.lock`, () => lookupPrCard(ledgerPath, pr, () => readReceiptRows(ledgerPath)));
+}
+
+function appendLedgerRecord(ledgerPath: string, row: Record<string, unknown>): void {
+  const append = () => appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
+  if (basename(ledgerPath) === 'receipts.jsonl') {
+    appendWithPrIndex(ledgerPath, row, append, () => readReceiptRows(ledgerPath));
+  } else {
+    append();
+  }
+}
+
 /** Inside the ledger lock, before the row is written: `skip` = an equal row already holds this receipt (its id is returned);
  *  extra fields are merged into the row. */
 type ReceiptDecision = { readonly skip: string } | { readonly extra: Record<string, unknown> } | undefined;
@@ -426,16 +442,17 @@ type ReceiptDecision = { readonly skip: string } | { readonly extra: Record<stri
 function appendReceiptRowInternal(ledgerPath: string, row: Record<string, unknown>,
   decide?: (previous: readonly Record<string, unknown>[]) => ReceiptDecision): { id?: string; written: boolean; dupOf?: number[] } {
   mkdirSync(dirname(ledgerPath), { recursive: true });
-  if (row.odi === undefined) {
-    appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
-    return { written: true };
-  }
   // goal = the contract's goal id, or null for a PR without a contract (its rows still chain on {pr, odi}) — never absent or blank
-  if (!(row.goal === null || (typeof row.goal === 'string' && row.goal.trim())) || typeof row.odi !== 'string' || !/^[a-f0-9]{40}$/u.test(row.odi) ||
-      !Number.isSafeInteger(row.pr) || (row.pr as number) <= 0 || typeof row.kind !== 'string' || !/^[a-z][a-z0-9.-]*$/u.test(row.kind)) {
+  if (row.odi !== undefined && (!(row.goal === null || (typeof row.goal === 'string' && row.goal.trim())) || typeof row.odi !== 'string' || !/^[a-f0-9]{40}$/u.test(row.odi) ||
+      !Number.isSafeInteger(row.pr) || (row.pr as number) <= 0 || typeof row.kind !== 'string' || !/^[a-z][a-z0-9.-]*$/u.test(row.kind))) {
     throw new Error('receipt life-chain row requires goal (id or null), positive pr, 40-hex odi and kind');
   }
   return withFileLockSync(`${ledgerPath}.lock`, () => {
+    // Legacy rows share the same serialization boundary as life-chain rows.
+    if (row.odi === undefined) {
+      appendLedgerRecord(ledgerPath, row);
+      return { written: true };
+    }
     const prefix = `${row.kind}:${(row.odi as string).slice(0, 8)}:`;
     const previous = readReceiptRows<Record<string, unknown>>(ledgerPath).filter(item => item !== null && typeof item === 'object');
     const decision = decide?.(previous);
@@ -449,7 +466,7 @@ function appendReceiptRowInternal(ledgerPath: string, row: Record<string, unknow
       return Number.isSafeInteger(n) ? Math.max(max, n) : max;
     }, 0) + 1;
     const id = `${prefix}${seq}`;
-    appendFileSync(ledgerPath, `${JSON.stringify({ ...row, ...(decision?.extra ?? {}), ...(dupOf.length ? { dupOf } : {}), id })}\n`);
+    appendLedgerRecord(ledgerPath, { ...row, ...(decision?.extra ?? {}), ...(dupOf.length ? { dupOf } : {}), id });
     return { id, written: true, dupOf };
   });
 }

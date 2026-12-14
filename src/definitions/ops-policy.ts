@@ -5,7 +5,7 @@ import { validAllocBudgetPolicy, type AllocBudgetPolicy } from '../allocation/al
 /** The two independent operating policy consumers, validated as one atomic document. */
 export interface OpsPolicyPack {
   apiVersion: 'elanous.ai/ops-policy-v1';
-  mailRoute: { windowMinutes: number; foldedWindowMinutes: number };
+  mailRoute: { windowMinutes: number; foldedWindowMinutes: number; selfMailMailboxKinds?: readonly string[] };
   /** MSG-LEDGER-LOCK-CONTENTION — optional; absent = the ledger-lock fallback (src/msg/ledger-lock.ts). */
   msgLedgerLock?: { walSwitchBusyMs: number; writeRetries: number; retryBaseMs: number };
   allocationBudget: AllocBudgetPolicy;

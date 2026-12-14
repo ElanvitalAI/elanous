@@ -11,6 +11,8 @@ import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/worker/fleet-conductor-spot-goal-contract.js';
 import { simWorldScenarios as skipContractlessCells } from '../../ux-sim/sim-world/fleet/conductor-skip-contractless-cells.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
+import { simWorldScenarios as mergedDoneScene } from '../../ux-sim/sim-world/fleet/fleet-pregate-merged-is-done.js';
+import { pregateVerdict } from './index.js';
 
 test('manual ship batch is registered once and harvested through the HQ ship port', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-manual-'));
@@ -447,4 +449,22 @@ test('scene fleet/CONDUCTOR-SKIP-CONTRACTLESS-CELLS: skipped board cells spend n
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }
+});
+
+test('PREGATE_PR_NOT_OPEN state=MERGED closes as done, never requeues (#42746)', async () => {
+  const policy = loadFleetConductorPolicy();
+  const line = 'PREGATE_PR_NOT_OPEN pr=42746 state=MERGED';
+  expect(policy.pregate.notOpen.exec(line)?.[1]).toBe('MERGED');
+  expect(policy.pregate.doneStates).toContain('MERGED');
+  expect(policy.pregate.requeueExits).toContain(3);
+  expect(pregateVerdict(3, line, policy).verdict).toBe('merged');
+  expect(pregateVerdict(3, 'PREGATE_PR_NOT_OPEN pr=42747 state=CLOSED', policy).verdict).toBe('closed');
+  const root = mkdtempSync(join(tmpdir(), 'fleet-pregate-merged-'));
+  try {
+    const events: Array<{ ok: boolean; reason: string }> = [];
+    const ctx = { universeRoot: root, scenarioId: 'FLEET-PREGATE-MERGED-IS-DONE', recorder: { step: () => undefined, event: (_k: string, v: unknown) => { events.push(v as { ok: boolean; reason: string }); } } } as unknown as SimWorldScenarioContext;
+    const out = await mergedDoneScene[0]!.run(ctx);
+    expect(events.filter(e => !e.ok).map(e => e.reason)).toEqual([]);
+    expect(out).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

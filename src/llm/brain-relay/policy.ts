@@ -45,7 +45,11 @@ export interface RelayPolicy {
   /** BRAIN-DOOR (대표 12-06 15:1x «모든 몸의 단일 두뇌 문»): per body kind, where its brain is the relay — `off` · `remote` (a body on a
    *  host that is not HQ) · `all` (on HQ too: an HQ process reaches the relay at its own tailnet address — no loopback door) */
   readonly bodies: Readonly<Record<string, RelayBodyMode>>;
+  /** Review can disable spill. Other bodies use the relay's spill order. */
+  readonly bodySpill?: Readonly<{ review?: 'none' }>;
 }
+
+export const REVIEW_RELAY_CAPSULE_PREFIX = 'review:';
 
 /** Where a body kind thinks through the relay. */
 export type RelayBodyMode = 'off' | 'remote' | 'all';
@@ -53,7 +57,7 @@ export const RELAY_BODY_MODES: readonly RelayBodyMode[] = ['off', 'remote', 'all
 
 export const RELAY_OFF: RelayPolicy = Object.freeze({
   enabled: false, order: [], backends: {}, queueWaitSec: 60, turnTimeoutSec: 900, toolResultWaitSec: 300, cooldownSec: 300,
-  perCapsuleMax: 1, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, fallbackProvider: 'openrouter', bodies: {},
+  perCapsuleMax: 1, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
 });
 
 type Obj = Record<string, unknown>;
@@ -87,11 +91,20 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: Rel
   const order = Array.isArray(raw.order) ? raw.order.filter((x): x is string => typeof x === 'string') : Object.keys(backends);
   for (const id of order) if (!backends[id]) errors.push(`${file} hq_relay.order: «${id}» is not a declared backend`);
   const bodies: Record<string, RelayBodyMode> = {};
+  const bodySpill: { review?: 'none' } = {};
   if (raw.bodies !== undefined) {
     if (!isObj(raw.bodies)) errors.push(`${file} hq_relay.bodies: a mapping of body kind → ${RELAY_BODY_MODES.join(' | ')}`);
-    else for (const [kind, mode] of Object.entries(raw.bodies)) {
+    else for (const [kind, entry] of Object.entries(raw.bodies)) {
+      const mode = isObj(entry) ? entry.mode : entry;
+      if (isObj(entry) && entry.spill !== undefined) {
+        if (kind !== 'review') errors.push(`${file} hq_relay.bodies.${kind}.spill: only supported for review`);
+        else if (entry.spill !== 'none') errors.push(`${file} hq_relay.bodies.review.spill: none`);
+      }
       if (!ID.test(kind) || !(RELAY_BODY_MODES as readonly unknown[]).includes(mode)) errors.push(`${file} hq_relay.bodies.${kind}: one of ${RELAY_BODY_MODES.join(' | ')}`);
-      else bodies[kind] = mode as RelayBodyMode;
+      else {
+        bodies[kind] = mode as RelayBodyMode;
+        if (kind === 'review' && isObj(entry) && entry.spill === 'none') bodySpill.review = entry.spill;
+      }
     }
   }
   const fallbackProvider = typeof raw.fallback_provider === 'string' && raw.fallback_provider.trim() ? raw.fallback_provider.trim() : RELAY_OFF.fallbackProvider;
@@ -108,6 +121,7 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml'): { policy: Rel
     maxRequestBytes: Math.round(n('max_request_mb', RELAY_OFF.maxRequestBytes / (1024 * 1024), 0.1) * 1024 * 1024),
     fallbackProvider,
     bodies,
+    bodySpill,
   };
   return { policy, errors };
 }

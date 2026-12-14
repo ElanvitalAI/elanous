@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, writeSync, type Stats } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, writeSync, type Stats } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 
 export function loopCronLogPath(id: string, stateRoot = effectiveInstanceRoot()): string {
@@ -43,17 +43,22 @@ function assertSafeExistingLogFile(path: string, stats: Stats): void {
   assertOwnerOnlyWritable(stats, path);
 }
 
-/** Create `stateRoot/loop-logs` behind a barrier: existing components must be real directories we own. */
+/** Create `loop-logs` under an owned state root, resolving an owned root alias before checking its target. */
 export function ensureLoopLogsDir(stateRoot: string): string {
-  const dir = join(stateRoot, 'loop-logs');
-  for (const path of [stateRoot, dir]) {
-    let stats: Stats;
-    try { stats = lstatSync(path); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw error;
-    }
-    assertSafeDirectory(path, stats);
+  // A trailing slash would make lstat follow the root link before we can check its owner.
+  stateRoot = join(stateRoot, '.');
+  const rootStats = lstatSync(stateRoot, { throwIfNoEntry: false });
+  if (rootStats?.isSymbolicLink()) {
+    assertOwnedByCurrentUser(rootStats, stateRoot);
+    stateRoot = realpathSync(stateRoot);
+    assertSafeDirectory(stateRoot, lstatSync(stateRoot));
+  } else if (rootStats) {
+    assertSafeDirectory(stateRoot, rootStats);
   }
+
+  const dir = join(stateRoot, 'loop-logs');
+  const dirStats = lstatSync(dir, { throwIfNoEntry: false });
+  if (dirStats) assertSafeDirectory(dir, dirStats);
   mkdirSync(dir, { recursive: true });
   assertSafeDirectory(dir, lstatSync(dir)); // what we actually have now — mkdir follows a symlink planted mid-call
   return dir;
@@ -90,8 +95,8 @@ export function openLoopLogFile(logPath: string): number {
 /** Append one chunk to a loop's cron log through the open-time barrier. Returns the log path. */
 export function appendLoopLog(id: string, text: string, stateRoot = effectiveInstanceRoot()): string {
   const logPath = loopCronLogPath(id, stateRoot);
-  ensureLoopLogsDir(stateRoot);
-  const fd = openLoopLogFile(logPath);
+  const dir = ensureLoopLogsDir(stateRoot);
+  const fd = openLoopLogFile(join(dir, basename(logPath)));
   try { writeSync(fd, text); } finally { closeSync(fd); }
   return logPath;
 }

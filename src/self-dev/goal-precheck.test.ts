@@ -93,3 +93,35 @@ test('context-paths in authored prose do not inflate the declared target line', 
   const doc = `${GOOD}\n## TRACED PATHS\n${Array.from({ length: 13 }, (_, i) => `- src/context${i}.ts — reference`).join('\n')}`;
   expect(precheckGoalDocument(doc).verdict).toBe('pass');
 });
+
+test('precheck prefers authored target lists to fallback paths and enforces the policy cap', () => {
+  const fallback = Array.from({ length: 9 }, (_, index) => `src/context/f${index}.ts`);
+  const section = '## 대상 경로\n- `src/loops/a.ts`\n- src/loops/a.test.ts';
+  expect(precheckGoalDocument(section, { targetPaths: fallback }).verdict).toBe('pass');
+  expect(precheckGoalDocument(GOOD, { targetPaths: fallback }).verdict).toBe('pass');
+  expect(precheckGoalDocument('## PROBLEM\nNo declared paths', { targetPaths: fallback }).reasons[0]).toContain('대상 경로 9개 > 8');
+  expect(precheckGoalDocument(`## 대상 경로\n${fallback.map((path) => `- ${path}`).join('\n')}`, {
+    targetPaths: ['src/one.ts'],
+  }).reasons[0]).toContain('대상 경로 9개 > 8');
+});
+
+test('precheck counts extensionless root files alongside a first-line declaration', () => {
+  const files = ['Dockerfile', 'Makefile', 'a.yaml', 'b.json', 'c.toml', 'd.yml', 'e.ini', 'f.css', 'g.html'];
+  const document = [
+    '대상 경로: src/one.ts',
+    '## 대상 경로',
+    ...files.map((file, index) => index % 2 === 0 ? `- \`${file}\`` : `- ${file}`),
+    '- src/context.ts — reference only',
+  ].join('\n');
+  const result = precheckGoalDocument(document);
+  expect(result.verdict).toBe('needs-rewrite');
+  expect(result.reasons[0]).toContain('대상 경로 10개 > 8');
+});
+
+test('precheck counts nine root-level files alongside a first-line declaration', () => {
+  const files = ['a.yaml', 'b.json', 'c.toml', 'd.yml', 'e.ini', 'f.css', 'g.html', 'h.lock', 'i.txt'];
+  const document = ['대상 경로: src/one.ts', '## 대상 경로', ...files.map((file) => `- \`${file}\``)].join('\n');
+  const result = precheckGoalDocument(document);
+  expect(result.verdict).toBe('needs-rewrite');
+  expect(result.reasons[0]).toContain('대상 경로 10개 > 8');
+});

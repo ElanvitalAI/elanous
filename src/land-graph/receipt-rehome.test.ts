@@ -3,9 +3,9 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileDeskStore, parseJobKinds } from '../kit/gate-desk/index.js';
+import { cancel, fileDeskStore, parseJobKinds, submit } from '../kit/gate-desk/index.js';
 import { rehomeDesk } from './land-desk.js';
-import { tickLand, type LandDeps } from './land-graph.js';
+import { readLedger, tickLand, type LandDeps } from './land-graph.js';
 import { hostUnavailable, rehomeOne, strandedReceipts, type ReceiptRehome } from './receipt-rehome.js';
 
 const LEDGER = [
@@ -86,6 +86,28 @@ function world(o: { hostOf: Record<number, string>; cap: number }) {
 }
 
 describe('tickLand · LAND-RECEIPT-REHOME', () => {
+  test('an explicitly cancelled job stays cancelled and the decision names the skip', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
+    await tickLand({ ...deps, rehome: undefined });
+    const now = deps.now().getTime();
+    const { job } = submit(store, KINDS, { kind: 'pregate-light', by: 'judge-butler', params: { pr: '41001', head: HEAD_A } }, now);
+    cancel(store, job.key, now, undefined, { by: 'OP', why: 'replacing the head' });
+    const tick = await tickLand(deps);
+    expect(store.read(job.key)).toMatchObject({ status: 'cancelled', attempt: 1 });
+    expect(tick.rehome?.requested).toBe(0);
+    expect(tick.decisions[0]?.why).toContain('rehome-skip:cancelled-by-OP');
+    expect(readLedger(deps.stateRoot).filter(row => row.event === 'decision').at(-1)?.why).toContain('rehome-skip:cancelled-by-OP');
+    expect(store.read(job.key)?.cancellation).toEqual({ by: 'OP', why: 'replacing the head' });
+  });
+
+  test('a stale snapshot head is rejected against current PR facts', async () => {
+    const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
+    const tick = await tickLand({ ...deps, prNow: async () => prOf(41001, HEAD_B) });
+    expect(store.list().map(j => ({ head: j.params.head, status: j.status }))).toEqual([]);
+    expect(tick.rehome?.requested).toBe(0);
+    expect(tick.decisions[0]?.why).toContain('rehome-skip:stale-head');
+  });
+
   test('receipts only on an unavailable host → ONE pregate-light job · the second tick submits no duplicate', async () => {
     const { store, deps } = world({ hostOf: { 41001: 'office-a' }, cap: 4 });
     const t1 = await tickLand(deps);

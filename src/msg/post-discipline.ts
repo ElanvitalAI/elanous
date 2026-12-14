@@ -10,7 +10,7 @@
  *    E  structured post — `kind` from a closed set ⊕ `needsReply` (bool). The CLI refuses a kind-less post with a
  *       one-line fix; the tool path auto-tags from sender role ⊕ replyTo ⊕ structured refs (never the body); any other
  *       (programmatic) caller is read as kind=info · needsReply=false — passive, not a turn.
- *    F  self-mail and coach injections leave the mailbox — a seat's mail to itself becomes a scheduled wake
+ *    F  reminder self-mail and coach injections leave the mailbox — a seat's reminder becomes a scheduled wake
  *       (`self-wakes.ts`); a coach mail without needsReply/crown becomes a coach note (`coach-notes.ts`, one line per
  *       30 min into the next turn). Coach mail with needsReply, a crown flag, or that answers the receiver's own ask
  *       (replyTo a mail the receiver sent) stays mail.
@@ -27,6 +27,7 @@
  *          a note or a fold ledger the receiver reads on its next turn.
  */
 
+import { loadOpsPolicyPack, OPS_POLICY_DEFAULT_PATH } from '../definitions/ops-policy.js';
 import { onProxyLane } from './proxy-lane.js';
 
 /** E — the closed set of canonical kinds a sender picks from. */
@@ -73,6 +74,8 @@ export function canonicalPostKind(kind: string | null | undefined): MsgPostKind 
 export interface PostShapeInput {
   readonly from: string;
   readonly to: string;
+  /** The posting process has a parent run. */
+  readonly childRun?: boolean;
   readonly kind?: string | null;
   readonly needsReply?: boolean | null;
   readonly intent?: string | null;
@@ -178,17 +181,47 @@ export function isPulseBeat(input: { from: string; to: string; kind: string; bod
     && input.kind === 'beat' && /\[pulse [^\]\s]+\]/.test(input.body);
 }
 
+type DestinationInput = PostShapeInput & { cls?: MsgPostKind | null };
+
+export function isSelfMail(input: Pick<PostShapeInput, 'from' | 'to'>): boolean {
+  return input.from.toUpperCase() === input.to.toUpperCase();
+}
+
+/** A child posting under its parent seat or from a subordinate address is sending to the parent mailbox. */
+export function isChildMail(input: PostShapeInput): boolean {
+  const from = input.from.toUpperCase();
+  const to = input.to.toUpperCase();
+  return (input.childRun === true && from === to)
+    || (from.startsWith(`${to}/`) && from.length > to.length + 1)
+    || (from.startsWith(`${to}-`) && from.length > to.length + 1);
+}
+
+function selfMailMailboxKinds(path?: string): readonly string[] | undefined {
+  try {
+    const kinds = loadOpsPolicyPack(path).mailRoute.selfMailMailboxKinds;
+    if (Array.isArray(kinds) && kinds.every((kind) => MSG_POST_KINDS.includes(kind as MsgPostKind))) return kinds;
+  } catch { /* use the shipped policy if an override is unavailable */ }
+  return undefined;
+}
+
 export type PostDestination = 'mailbox' | 'self-wake' | 'coach-note';
 
 /**
- * F — where a post goes. A seat's mail to itself is a scheduled wake (a human's or a crown relay stays mail); a coach
+ * F — where a post goes. A seat's reminder to itself is a scheduled wake; a coach
  * mail is a coach note unless it needs a reply or carries a crown flag.
  */
-export function postDestination(input: PostShapeInput & { needsReply?: boolean | null; answersReceiverAsk?: boolean; cls?: MsgPostKind | null }): PostDestination {
+export function postDestination(input: DestinationInput): PostDestination {
   const from = input.from.toUpperCase();
-  const to = input.to.toUpperCase();
   const keepsMail = Boolean(input.crownDirective) || lower(input.origin?.kind) === 'human' || hasRef(input.refs, 'telegram-message:');
-  if (from === to && !keepsMail) return 'self-wake';
+  if (isChildMail(input)) return 'mailbox';
+  if (isSelfMail(input) && !keepsMail) {
+    if (input.needsReply === true) return 'mailbox';
+    const cls = input.cls ?? canonicalPostKind(input.kind) ?? 'info';
+    const mailboxKinds = selfMailMailboxKinds() ?? selfMailMailboxKinds(OPS_POLICY_DEFAULT_PATH);
+    // If both policies are unavailable, preserve structured mail.
+    if (mailboxKinds ? mailboxKinds.includes(cls) : cls !== 'info' && cls !== 'notice') return 'mailbox';
+    return 'self-wake';
+  }
   // COACH-REPLY-AS-MAIL (OP #180740 re-ask loop · 11-26) — a coach post answering the receiver's own ask (replyTo a mail
   // the receiver sent, explicit or auto-threaded) is an answer, not an injection: it stays mail so the receiver's
   // reply-watch (`mail-from:<coach>` · `mail-reply:<id>`) closes, and it is outside the 30-min coach budget.

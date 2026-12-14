@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LAND-REPAIR-OWNED-BY-IDLE-CELL, module: src/ux-sim/sim-world/supervisors/land-repair-owned-by-idle-cell.ts }
+  - { id: LAND-REPAIR-OWNED-BY-IDLE-CELL-EDGES, module: src/ux-sim/sim-world/supervisors/land-repair-owned-by-idle-cell.ts }
+  - { id: LAND-REPAIR-OWNED-BY-IDLE-CELL-EVENT, module: src/ux-sim/sim-world/supervisors/land-repair-owned-by-idle-cell.ts }

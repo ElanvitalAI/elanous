@@ -9,9 +9,10 @@
 //    host to `<state>/res/route.json` (pregate · self gate --remote read it) ③ hand-scale — when ready cells ≥ 2 × idle hands and
 //    a local host has headroom, propose remote hand tabs there (sanitize → one real task PASS → enroll · tier by difficulty) to
 //    RES; idle hands > 4 h → propose scale-down; no local headroom → escalate a paid VM start to OP (never started here).
+import { dirname } from 'node:path';
 import { pickHost, ratio, isPaid, type HostProbe } from './hosts.js';
 import { gp } from './def.js';
-import { planReap, type Proc, type ReapCandidate, type Registration } from '../kit/reap/index.js';
+import { planReap, type reapHostGitLocks, type Proc, type ReapCandidate, type Registration } from '../kit/reap/index.js';
 import { guardianPolicyDefaults, resolveCapacityConflict, type GuardianPolicy } from '../kit/guardian-pulse/hardening.js';
 import { fixed, kpiBreached, type KpiTarget } from '../kit/kpi/index.js';
 import type { ButlerLevel, ButlerMemory, Case } from '../judge-butler/memory.js';
@@ -52,6 +53,7 @@ export interface GuardianView {
 export interface GuardianPorts {
   readonly memory: ButlerMemory;
   kill(host: string, cands: readonly ReapCandidate[]): { killed: number[]; skipped: number[] };
+  reapGitLocks?(host: string): ReturnType<typeof reapHostGitLocks>;
   writeRoute(route: { host: string | null; why: string; ranked: Array<{ host: string; ratio: number }>; at: string }): void;
   /** number = mail id · `bus:<id>` = a notice that went to the bus (kit/bus-post) · null = already sent. */
   post(key: string, to: string, body: string, kind?: string): number | string | null;
@@ -115,6 +117,7 @@ export interface GuardianReport {
   readonly at: string;
   readonly reaped: Record<string, number>;
   readonly skipped: Record<string, number>;
+  readonly gitLocks?: Record<string, ReturnType<typeof reapHostGitLocks>>;
   readonly route: string | null;
   readonly proposals: string[];
   readonly escalations: string[];
@@ -151,6 +154,17 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
     report.reaped[host] = res.killed.length; report.skipped[host] = res.skipped.length;
     mem.appendCase(kase('reap', host, `killed ${res.killed.length} · skipped ${res.skipped.length} (changed/gone${already ? ` · ${already} already reaped by another actor` : ''}) of ${cands.length}: ${[...new Set(cands.map(c => c.why.split(' ').slice(0, 2).join(' ')))].join(', ')}`, now, res.killed.slice(0, 20).map(p => `pid:${host}:${p}`)));
   }
+  if (steps.has('sanitize') && ports.reapGitLocks) {
+    const results = Object.fromEntries([...plan.reap.keys()].map(host => [host, ports.reapGitLocks!(host)]));
+    Object.assign(report, { gitLocks: results });
+    for (const [host, result] of Object.entries(results)) {
+      if (result.removed.length || result.errors.length) {
+        mem.appendCase(kase('reap', host,
+          `Git locks removed ${result.removed.length} of ${result.candidates.length} · errors ${result.errors.length}`,
+          now, undefined, { ...result }));
+      }
+    }
+  }
   // ② route
   if (steps.has('route')) ports.writeRoute({ ...plan.route, at: now.toISOString() });
   if (steps.has('route') && plan.route.host) mem.appendCase(kase('route', plan.route.host, plan.route.why, now));
@@ -171,9 +185,39 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
     const id = ports.post(`scale-down:${now.toISOString().slice(0, 13)}`, GUARDIAN_SUPERVISOR, `[수호자 · 손 줄이기 제안] ${IDLE_H}h 넘게 유휴: ${plan.scaleDown.slice(0, 12).join(', ')} — 닫기 전 몫 이관(seat-close-needs-ownership-handoff).`, 'request');
     if (id !== null) { state.sent['scale-down'] = now.toISOString(); report.proposals.push(`scale-down#${id}`); mem.appendCase(kase('hand-scale-down', plan.scaleDown.join(','), `idle > ${IDLE_H}h`, now, [`msg:${id}`])); }
   }
-  if (steps.has('scale') && plan.paidEscalation && hourly('paid')) {
-    const id = ports.post(`paid-vm:${now.toISOString().slice(0, 13)}`, 'OP', `[수호자 → OP · 유료 VM 판단] ${plan.paidEscalation}. 수호자는 유료 VM 을 켜지 않는다 — eln res lease request --host <vm> 은 OP 결정.`, 'request');
-    if (id !== null) { state.sent['paid'] = now.toISOString(); report.escalations.push(`paid#${id}`); mem.appendCase(kase('paid-escalate', 'OP', plan.paidEscalation, now, [`msg:${id}`])); }
+  if (steps.has('scale') && plan.paidEscalation) {
+    // fileMemory lives at <stateRoot>/loop-agents/<agent>; both ledgers share that instance root.
+    const stateRoot = dirname(dirname(mem.root));
+    const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
+    const ledger = new DecisionLedger({ stateDir: stateRoot });
+    const defaultHours = gp('paid_vm_standing_default_h');
+    let standing: ReturnType<typeof ledger.paidVmStanding> = null;
+    try {
+      standing = ledger.paidVmStanding(now, defaultHours);
+    } catch (error) {
+      if (hourly('paid-standing-read-error')) {
+        const why = error instanceof Error ? error.message : String(error);
+        mem.appendCase(kase('paid-escalate', 'standing-read-error', why, now));
+        state.sent['paid-standing-read-error'] = now.toISOString();
+      }
+    }
+    if (standing) {
+      if (hourly('paid-spot')) {
+        const { openTriggerRegistry, requestFire } = require('../loops/trigger-registry.js') as typeof import('../loops/trigger-registry.js');
+        const graph = 'guardian-spot-workers';
+        const db = openTriggerRegistry(stateRoot);
+        try {
+          const queued = requestFire(db, graph, now, `paid-escalate:standing-no → spot (${standing.ref})`);
+          if (queued) {
+            state.sent['paid-spot'] = now.toISOString();
+            mem.appendCase(kase('paid-escalate', 'standing-no → spot', plan.paidEscalation, now, [standing.ref, `${graph}:${queued.window}`]));
+          }
+        } finally { db.close(); }
+      }
+    } else if (hourly('paid')) {
+      const id = ports.post(`paid-vm:${now.toISOString().slice(0, 13)}`, 'OP', `[수호자 → OP · 유료 VM 판단] ${plan.paidEscalation}. 수호자는 유료 VM 을 켜지 않는다 — eln res lease request --host <vm> 은 OP 결정.`, 'request');
+      if (id !== null) { state.sent['paid'] = now.toISOString(); report.escalations.push(`paid#${id}`); mem.appendCase(kase('paid-escalate', 'OP', plan.paidEscalation, now, [`msg:${id}`])); }
+    }
   }
   // report: RES digest at most every 30 min, only when something moved
   const moved = Object.values(report.reaped).reduce((a, b) => a + b, 0) + report.proposals.length + report.escalations.length;

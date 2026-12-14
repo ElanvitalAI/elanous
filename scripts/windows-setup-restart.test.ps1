@@ -47,8 +47,10 @@ namespace SetupApi {
   public static class MessageBox {
     public static string Answer;
     public static int Calls;
+    public static string Text;
     public static string Show(string text, string title, string buttons, string icon, string defaultButton, string options) {
       Calls++;
+      Text = text;
       if (title != "Elanous Setup" || buttons != "YesNo" || defaultButton != "Button2")
         throw new System.InvalidOperationException("Expected a Yes/No dialog with No selected");
       return Answer;
@@ -79,6 +81,8 @@ function Test-Path($Path, $LiteralPath) {
 }
 function New-ItemProperty($Path, $Name, $Value, $PropertyType, [switch] $Force, $ErrorAction) {
   if ($Path -like 'HKCU:*' -and $Name -eq 'OOBEComplete' -and $Value -eq 1) { $script:welcomeSuppressed = $true }
+  # DESKTOP-WIN-RESUME-OPEN-APP: the app registers its own reopen (not elevated); the kit never writes RunOnce.
+  if ($Path -like '*RunOnce*') { throw 'the kit wrote RunOnce (the app owns it)' }
 }
 function Get-ItemProperty($Path, $Name, $ErrorAction) {
   if ($Name -eq 'AllowWSL') { return @{ AllowWSL = 1 } }
@@ -108,12 +112,19 @@ function Start-Process {
 $env:ELANOUS_KIT_MODE = 'setup'
 $env:ELANOUS_KIT_INSTALL_APPS = ''
 $env:ELANOUS_KIT_NO_RESTART = ''
+# PowerShell 7 is measured and installed by its own test; this harness only follows the WSL restart path.
+$env:ELANOUS_KIT_SKIP_PWSH = '1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 try {
   foreach ($answer in @('No', 'Yes')) {
     $env:LOCALAPPDATA = Join-Path $root $answer
     [SetupApi.MessageBox]::Answer = $answer
     [SetupApi.MessageBox]::Calls = 0
+    # What the desktop stages beside the kit before it runs it: the restart question in its language (UTF-8, one line).
+    $kitState = Join-Path $env:LOCALAPPDATA 'Elanous/setup-kit'
+    New-Item -ItemType Directory -Force -Path $kitState | Out-Null
+    $question = 'Restart now? (staged by the app in its language)'
+    [IO.File]::WriteAllText((Join-Path $kitState 'restart-prompt.txt'), $question + "`n", (New-Object Text.UTF8Encoding $false))
     $script:resumeRegistered = $false
     $script:shutdownCalls = 0
     $script:welcomeSuppressed = $false
@@ -126,6 +137,7 @@ try {
     $log = Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'Elanous/setup-kit/setup.log') -Raw
     $expectedMessage = if ($answer -eq 'Yes') { 'Windows restarts in 60 seconds' } else { 'Restart Windows; setup continues after you sign in.' }
     if (-not $log.Contains($expectedMessage)) { throw "$answer did not log its restart outcome" }
+    if ([SetupApi.MessageBox]::Text -ne $question) { throw "$answer asked '$([SetupApi.MessageBox]::Text)', not the app's staged question" }
   }
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

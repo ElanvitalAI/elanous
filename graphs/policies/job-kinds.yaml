@@ -179,6 +179,7 @@ capacity:
     phase-dryrun: 10
     offload-run: 3
   est_window: 20
+  running_window_min: 10       # lookback for average occupied slots, with instantaneous occupancy as a floor
   scale_up_after_min: 3        # need > 0 must last this long before a scale-up request
   scale_down_idle_min: 30      # no queued and no running this long → scale-down of the leases … (대표 12-02 10:2x: cloud VMs = overflow only · 30 min idle → detach and stop)
   min_lease_min: 30            # … that are at least this old (no start/stop flapping)

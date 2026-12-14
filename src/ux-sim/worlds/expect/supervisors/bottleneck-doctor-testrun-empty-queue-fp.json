@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Empty or unmeasured queues cannot prescribe from leftover wait or dispatch metrics."
+    },
+    "supervisors/BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Both supervisors prescribe a fresh backlog and mark expired capacity unmeasured."
+    },
+    "supervisors/BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "An empty capacity snapshot produces a reason and no prescription in the test universe."
+    }
+  }
+}

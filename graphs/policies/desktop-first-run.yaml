@@ -139,6 +139,7 @@ desktop_first_run:
     # The kit's own step headers (`== n/7 …`).
     progress:
       - { match: "== 1/7", percent: 5, label: "Checking Windows and WSL" }
+      - { match: "Installing PowerShell 7", percent: 7, label: "Installing PowerShell 7 (≈1 min)" }
       - { match: "Installing WSL", percent: 10, label: "Installing WSL (≈4 min)" }
       - { match: "WSL is ready", percent: 25, label: "WSL is ready" }
       - { match: "== 2/7", percent: 30, label: "Installing Ubuntu (≈3 min)" }

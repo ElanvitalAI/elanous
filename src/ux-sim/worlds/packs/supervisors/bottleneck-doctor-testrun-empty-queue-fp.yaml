@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-testrun-empty-queue-fp.ts
+  - id: BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP-EDGES
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-testrun-empty-queue-fp.ts
+  - id: BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP-EVENT
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-testrun-empty-queue-fp.ts

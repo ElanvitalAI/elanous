@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-OWNED-BY-IDLE-CELL": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-OWNED-BY-IDLE-CELL",
+      "reason": "Idle cells are adopted, and an aged review FAIL forms below the floor."
+    },
+    "supervisors/LAND-REPAIR-OWNED-BY-IDLE-CELL-EDGES": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-OWNED-BY-IDLE-CELL",
+      "reason": "A fresh claim with progress retains ownership; the ordinary floor and run budget still apply."
+    },
+    "supervisors/LAND-REPAIR-OWNED-BY-IDLE-CELL-EVENT": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-OWNED-BY-IDLE-CELL",
+      "reason": "Three refusal events and three idle cells produce three repair units in one formation."
+    }
+  }
+}

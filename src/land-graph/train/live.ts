@@ -4,6 +4,7 @@
 // this PR@head, a main that is an ancestor of the current main, and is younger than the policy age). Every other guard of the land
 // command (base · stale-base revert · name diff · waiver · JUD hold at merge · squash --match-head-commit) still runs per car.
 // v2 absorbs the preflight scripts into graph nodes (map-reduce check units on the worker pool).
+import { fileURLToPath } from 'node:url';
 import { recordBatchLandOrder } from '../../task-agent/land-order-ledger.js';
 import { taskAgentStatePath } from '../../task-agent/task-card-state.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -51,7 +52,7 @@ import { loadReviewHoldPolicy, readReviewWaivers, verifyReceiptSecurity } from '
 import { loadInterRoundPolicy, readSavedRounds, triageRound, type RoundTriage } from '../../kit/review-loop/inter-round.js';
 import { greenReceiptIn, type GreenCarries, type GreenPr } from './green-intake.js';
 import type { classifyTrainPregateCarry } from '../../../scripts/release-loop/gate-train-receipts.js';
-import { rehomeOne, type ReceiptRehome } from '../receipt-rehome.js';
+import { rehomeCurrent, type ReceiptRehome } from '../receipt-rehome.js';
 import { liveTrainRepo, portableHostPathLive } from '../../kit/host-paths/live.js';
 
 function greenGitHub(paths: LivePaths, gitTimeoutMs: number) {
@@ -377,7 +378,8 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
     const selection = selectTrainReceipt(d, n, pr.head, paths);
     const verdict = boardingEnvelope(d, paths, pr, selection);
     if (selection.carry?.kind === 'regate' && 'why' in verdict && verdict.lane === 'receipt' && effects) {
-      const outcome = effects.rehome && rehomeOne(effects.rehome, n, pr.head, requested, undefined, selection.carry.why);
+      const outcome = effects.rehome && await rehomeCurrent(effects.rehome, n, pr.head, requested,
+        async () => (await d.prNow(n))?.head ?? null, undefined, selection.carry.why);
       if (outcome?.action === 'requested') requested++;
       effects.ledger({ event: 'train.receipt-regate', pr: n, head: pr.head, from: selection.from,
         queue: 'retained-for-reboard', action: outcome?.action ?? 'desk-unavailable', why: outcome?.why ?? selection.carry.why, job: outcome?.key });
@@ -1106,7 +1108,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       const pr = String(cars[0]?.pr ?? 1);
       const timeoutMs = policy.check.timeoutSec * 1000;
       const env = { ...process.env, LAND_TSC_NO_CACHE: '1', ...(tscHosts ? { LAND_TSC_HOSTS: tscHosts } : {}) };
-      const run = (kind: ShardKind) => { const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, ''); return sh(cmd, args, { env: { ...env, ...extra }, timeoutMs }); };
+      const run = (kind: ShardKind) => { const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, ''); return sh(cmd, args, { env: { ...env, ...extra }, timeoutMs, signal: opts.signal }); };
       const [ratchet, tsc, iso] = await Promise.all([
         run('ratchet'),
         run('tsc'),
@@ -1115,7 +1117,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       log(`LAND_TRAIN check ${commit.slice(0, 12)} on ${main.slice(0, 12)} ${JSON.stringify({ ratchet: ratchet.rc, tsc: tsc.rc, isolation: iso.rc })}`);
       return classifyCheck({ ratchet, tsc, isolation: iso });
     },
-    async land(car, receipt) {
+    async land(car, receipt, signal, beforeLand, drillAdmission) {
       const resolved = patchFor(car, receipt.main);
       if (resolved) {
         const plain = git(paths.repo, ['merge-tree', '--write-tree', receipt.main, car.head]);
@@ -1147,8 +1149,20 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       });
       const landArgv = ['zsh', join(paths.tools, 'op-direct-land-v2.sh'), String(car.pr), car.head, skipLine ? `${why} · ${skipLine}` : why, extra];
       if (!hasFlock) log('LAND_TRAIN flock unavailable — landing without the shared single-writer lock');
-      const r = await sh(hasFlock ? 'flock' : landArgv[0]!, hasFlock ? [paths.landLock, ...landArgv] : landArgv.slice(1),
-        { env: { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train' }, timeoutMs: policy.check.timeoutSec * 1000 });
+      if (beforeLand && !beforeLand()) return { landed: false, held: true, detail: 'DR train admission expired before landing' };
+      let guarded = drillAdmission
+        ? ['sh', '-c', 'bun "$1" guard >/dev/null || exit 75; shift; exec "$@"', 'train-land',
+          fileURLToPath(new URL('./serve-fence.ts', import.meta.url)), ...landArgv]
+        : landArgv;
+      if (hasFlock) guarded = ['flock', paths.landLock, ...guarded];
+      if (drillAdmission?.drillLockPath) {
+        const watchdog = fileURLToPath(new URL('../../../scripts/train/train-serve-watchdog.py', import.meta.url));
+        guarded = ['python3', watchdog, 'assigned-child', drillAdmission.drillLockPath.replace(/\.worker\.lock$/, ''), ...guarded];
+      }
+      const r = await sh(guarded[0]!, guarded.slice(1),
+        { env: { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train',
+          ...(drillAdmission ? { ELANOUS_TRAIN_DR_ADMISSION: JSON.stringify(drillAdmission) } : {}) },
+        timeoutMs: policy.check.timeoutSec * 1000, signal });
       const last = r.out.split('\n').filter((l) => /STOP|REFUSE|OK batch-preflight/.test(l)).slice(-1)[0] ?? r.out.split('\n').filter(Boolean).slice(-1)[0] ?? '';
       // The merge API failing (GitHub transport · rate limit) or our timeout is not a verdict on the car → HOLD and requeue.
       if (r.rc !== 0) return { landed: false, held: landHeld(r.out, r.rc), detail: `rc=${r.rc} ${last}` };
@@ -1183,7 +1197,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         const ranked = capacityHosts().map((host) => ({ host, spot: policy.check.spotHosts.includes(host) }));
         return ranked.length ? ranked : [{ host: '', spot: false }];
       },
-      run: (kind, host, commit, main, cars) => runShard(paths, policy, kind, host, commit, main, cars),
+      run: (kind, host, commit, main, cars, signal) => runShard(paths, policy, kind, host, commit, main, cars, undefined, undefined, { signal }),
     },
     async sameTree(a, b) {
       const ta = git(paths.repo, ['rev-parse', `${a}^{tree}`]); const tb = git(paths.repo, ['rev-parse', `${b}^{tree}`]);

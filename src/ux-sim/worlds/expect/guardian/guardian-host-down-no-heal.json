@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-HOST-DOWN-NO-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Real host doctor detects the LAN route despite successful SSH and online status, reconnects, records the action, and rechecks."
+    }
+  }
+}

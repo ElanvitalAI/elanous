@@ -84,7 +84,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   identity_memo_miss_ttl_min: 10
   priority_p0_first: 1
   priority_train_asks_first: 1
-  # Review starts use the stage-slots ledger. This budget applies to other actions.
+  # The v2 card retains this policy for runtime compatibility. The review body enforces review_tick_actions.
   max_per_tick: 8
   cooldown_min: 1             # targets carry PR@head — the run ledger is the real once-only guard
   escalate_after_min: 60
@@ -113,7 +113,9 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   contract_silence_bus_every_min: 60
   activation_grace_min: 30          # a deploy this process does not run after this long = one repair card
   elan_kpi_max_age_min: &review_capacity_max_age 60          # a KPI file whose `at` is older than this is unobservable (stale), not today's value
-# OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6): non-review action budget and the detached scale-out ceiling follow the phase
+# Total tick actions: GUARDIAN knob review-loop.max_per_tick; absent → stage-slots review ceiling.
+review_tick_actions: { min: 1, max: 16 }
+# OP-PHASE-LEDGER 구독 (내부 문서 `OP-PHASE` §6): the card's compatibility policy and the detached scale-out ceiling follow the phase
 # (kit/op-phase overlay · scale.max_parallel through loop-agent/v3/scale-dispatch phaseScale · per_host never above it ·
 # the guardian's review slot cap stays the binding bound under it · observed ⊕ capacity rows · YAML only).
 phase:

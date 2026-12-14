@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-PREGATE-MERGED-IS-DONE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "PREGATE_PR_NOT_OPEN state=MERGED closes the pregate row as done (cell evidence written, no ready, no requeue). Any other not-open state closes. An empty ledger is refused in one line with zero state change."
+    }
+  }
+}

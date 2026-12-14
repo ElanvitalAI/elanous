@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/RAIL-CATCHUP-HOST-RESULT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 RAIL-CATCHUP-HOST-RESULT",
+      "reason": "The selected host result explains a blocked catch-up, a verified host reaches READY, and a mixed subset exits nonzero."
+    }
+  }
+}

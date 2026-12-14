@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45796-PROOF": {
+      "expect": "green",
+      "reason": "The split pack loads and landing admits only a ready head with matching green fixture evidence.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

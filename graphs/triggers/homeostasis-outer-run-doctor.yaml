@@ -15,6 +15,9 @@ loop:
   owner: RUN-DOCTOR
   trigger:
     cron: '1-59/3 * * * *'
+    memo_liveness:
+      - { path: '{stateRoot}/loop-agents/guardian/last-tick.json', fresh_min: 30 }
+      - { path: '{stateRoot}/loop-agents/run-doctor/last-tick.json', fresh_min: 15 }
   goal:
     kind: file-mtime
     path: '{stateRoot}/homeostasis/outer/RUN-DOCTOR.json'

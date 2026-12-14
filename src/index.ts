@@ -1396,6 +1396,19 @@ hqCmd.command('mail-replay').description('원격 호스트 원장에 갇힌 우�
     }
     if (outcome.stoppedAt !== null || outcome.refused.length > 0) process.exitCode = 2;
   });
+hqCmd.command('standby-units').description('대기 본부 서비스 유닛 설치 및 확인')
+  .requiredOption('--install', '현재 호스트에 비활성 유닛 설치')
+  .action(async () => {
+    const { hostname } = await import('node:os');
+    const { localShellRunner } = await import('./hq/lease.js');
+    const { installStandbyServiceUnits, prepareStandbyServiceUnits } = await import('./hq/promote.js');
+    const host = hostname();
+    const check = prepareStandbyServiceUnits({ host, run: localShellRunner }, true,
+      () => installStandbyServiceUnits(host, localShellRunner),
+      (step, status, measurement) => console.error(`${step} ${status} ${measurement}`));
+    if (!check.ok) process.exitCode = 1;
+    else console.log(`units ${check.present.length}/${check.present.length + check.missing.length}`);
+  });
 hqCmd.command('promote').description('HQ 승격 런북 — 원천 = 대기 본부의 ~/.elanous-hqstate-mirror (기본 dry-run · --apply 일 때만 변경)')
   .option('--to <host>', '임대를 이미 쥔 대상의 승격(비상) · 생략하면 본부 → 대기 본부 계획 전환')
   .option('--partial', '부분 승격: 임대·우편·칸·착지 쓰기 주인만 (자리 탭·federation up 없음 · 전체 승격은 OP 승인 런북 A3)')
@@ -7450,30 +7463,47 @@ codexMirrorCmd.command('push <host>')
         import('./user-config.js'), import('./hq/hq.js'), import('./task-agent/parent-host.js'),
         import('./task-orchestrator/surfaces/self-implement-pod.js'), import('./oauth/store.js'), import('./oauth/codex-account-store.js'),
       ]);
-      const { isCodexTokenOwnerHost, collectCodexMirrorCredentials, deliverCodexMirrorAndRecord } = await import('./oauth/codex-owner-mirror.js');
-      if (!isCodexTokenOwnerHost(getUserConfig())) throw new Error('Codex 토큰 주인 호스트에서만 mirror push 를 실행할 수 있다');
+      const { isCodexTokenOwnerHost, deliverCodexMirrorAndRecord } = await import('./oauth/codex-owner-mirror.js');
+      const config = getUserConfig();
+      if (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1' || !isCodexTokenOwnerHost(config))
+        throw new Error('Codex 토큰 주인 호스트에서만 mirror push 를 실행할 수 있다');
       if (!hqFenceDecision('ledger-cli').run) throw new Error('HQ 주인 임대가 없어 Codex mirror push 를 거부한다');
       const target = parentHost.resolveParentHost({ host, cwd: process.cwd() }, { ...process.env, ELANOUS_TA_PARENT_HOST: undefined });
       if (!target) throw new Error('잘못된 원격 호스트 이름');
+      const { normalizeCredentialHost, resolveCodexCredentialOwnerHost } = await import('./nexus/config/secrets/cred-owner.js');
+      if (normalizeCredentialHost(target.host) === resolveCodexCredentialOwnerHost(config))
+        throw new Error('credential owner cannot be a mirror');
       const { collectProviderAccessMirrorsWithReport, formatProviderMirrorSummary } = await import('./oauth/provider-access-mirror.js');
       const providerReport = collectProviderAccessMirrorsWithReport({ autoRefreshGrok: true });
       const providerMirrors = providerReport.mirrors;
       const accounts = accountsStore.listCodexAccountsInStore();
       if (accounts.length > 16) throw new Error('Codex 계정이 16개를 넘어 미러를 안전하게 교체할 수 없다');
-      // One expiring account must not drop other providers or fresh Codex accounts.
-      const codex = (() => {
-        if (!accounts.length) return { mirrors: [] as Array<{ account: string; elanousAuth: string; codexAuth: string }>, skipped: [] as Array<{ account: string; reason: string }> };
-        return collectCodexMirrorCredentials(accounts.map((account) => account.name), (name) => {
-          const credential = pod.hostCredentials(name, auth.authStorePath(), () => '', { requireExplicitChatgptAuthMode: true });
-          return { elanousAuth: credential.elanousAuth, codexAuth: credential.codexAuth };
-        }, { allowEmpty: providerMirrors.length > 0 });
-      })();
-      if (!codex.mirrors.length && !providerMirrors.length) throw new Error('보낼 수 있는 OAuth 접근 토큰이 없다');
-      if (codex.mirrors.length) deliverCodexMirrorAndRecord(target.host, () => parentHost.installRemoteCodexCliMirror(target, codex.mirrors));
+      if (!accounts.length && !providerMirrors.length) throw new Error('보낼 수 있는 OAuth 접근 토큰이 없다');
+      const { pushFreshCodexMirrors } = await import('./kit/credential-keeper/remote-mirror.js');
+      const { refreshCodexHome } = await import('./kit/credential-keeper/index.js');
+      const { gp } = await import('./guardian-agent/def.js');
+      const { codexStoreKey } = await import('./oauth/codex-account.js');
+      const isLeaseHolder = () => process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY !== '1'
+        && isCodexTokenOwnerHost() && hqFenceDecision('ledger-cli').run;
+      const codex = await pushFreshCodexMirrors(accounts.map(account => account.name), {
+        allowEmpty: providerMirrors.length > 0,
+        minLeftH: gp('remote_cred_min_left_h'),
+        isLeaseHolder,
+        read: name => pod.hostCredentials(name, auth.authStorePath(), () => '', { requireExplicitChatgptAuthMode: true }),
+        refresh: async name => {
+          const home = auth.loadTokens(codexStoreKey(name))?.codexHome ?? (name === 'default' ? auth.defaultCodexHome() : undefined);
+          if (!home) return { ok: false, kind: 'missing-home', message: 'Codex owner home unavailable' };
+          const result = await refreshCodexHome(home, { timeoutMs: gp('key_refresh_timeout_sec') * 1000 });
+          return result.ok ? { ok: true, beforeH: null, afterH: null }
+            : { ok: false, kind: 'refresh-not-advanced', message: 'Codex owner expiry did not advance' };
+        },
+        deliver: mirrors => deliverCodexMirrorAndRecord(target.host, () => parentHost.installRemoteCodexCliMirror(target, mirrors)),
+      });
       parentHost.installRemoteProviderAccessMirrors(target, providerMirrors);
       const skippedText = codex.skipped.length ? ` · 건너뜀=${codex.skipped.map((s) => `${s.account}(${s.reason})`).join(',')}` : '';
       const refreshText = providerReport.grokRefreshOutcome ? ` · grok갱신=${providerReport.grokRefreshOutcome}` : '';
-      console.log(`OAuth 접근 미러 설치 완료 · host=${target.host} · codex=${codex.mirrors.length} · ${formatProviderMirrorSummary(providerReport)}${refreshText}${skippedText} · refresh=미포함`);
+      const expiries = codex.delivered.map(({ account, expiresAt }) => `${account}=${new Date(expiresAt).toISOString()}`).join(',');
+      console.log(`OAuth 접근 미러 설치 완료 · host=${target.host} · codex=${codex.delivered.length} · expiresAt=${expiries || '-'} · ${formatProviderMirrorSummary(providerReport)}${refreshText}${skippedText} · refresh=미포함`);
     } catch (error) {
       console.error(`codex mirror push 실패: ${error instanceof Error ? error.message : String(error)}`);
       process.exitCode = 1;

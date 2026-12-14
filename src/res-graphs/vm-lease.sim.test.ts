@@ -39,6 +39,128 @@ function world(opts: { state?: FakeVmState } = {}) {
 }
 
 describe('LEASE-PROVIDER-ADAPTER-AZURE · vm lease door', () => {
+  test('Azure quota cause survives the CLI consumed-content traceback into failReason and transition', () => {
+    const w = world();
+    w.ask();
+    const run: AzRunner = (args) => {
+      if (args[0] === 'group' && args[1] === 'show') return { status: 1, stdout: '', stderr: 'ResourceGroupNotFound' };
+      // 출처: #46146 — 20 repetitions put quota fields past the diagnostic truncation boundary.
+      return { status: 1, stdout: '', stderr: `ERROR: (QuotaExceeded) Operation could not be completed. ${'Detailed Azure service explanation. '.repeat(20)}\nCurrent Limit: 4\nCurrent Usage: 4\nAdditional Required: 4\nTraceback (most recent call last):\n  File "cli.py", line 42\n    raise RuntimeError()\nRuntimeError: The content for this response was already consumed` };
+    };
+    const moved = tickVmLeases(w.root, { ...w.deps, cloud: azureVmCloud(run, () => null) })!;
+    const reason = w.rows()[0]!.failReason!;
+    expect(reason).toContain('QuotaExceeded');
+    expect(reason).toContain('Current Limit: 4');
+    expect(reason).toContain('Current Usage: 4');
+    expect(reason).toContain('Additional Required: 4');
+    expect(moved[0]!.error).toBe(reason);
+    expect(readFileSync(join(w.root, 'receipts.jsonl'), 'utf8')).toContain('QuotaExceeded');
+  });
+  test('single-line Azure quota diagnostics retain limit numbers after a long explanation', () => {
+    const w = world();
+    w.ask();
+    const run: AzRunner = (args) => args[0] === 'group' && args[1] === 'show'
+      ? { status: 1, stdout: '', stderr: 'ResourceGroupNotFound' }
+      // 출처: #46146 — 20 repetitions put quota fields past the diagnostic truncation boundary.
+      : { status: 1, stdout: '', stderr: `ERROR: (QuotaExceeded) ${'Azure explanation. '.repeat(20)}Current Limit: 12, Current Usage: 10, Additional Required: 4\nTraceback (most recent call last):\nRuntimeError: content already consumed` };
+    const moved = tickVmLeases(w.root, { ...w.deps, cloud: azureVmCloud(run, () => null) })!;
+    const reason = w.rows()[0]!.failReason!;
+    for (const detail of ['QuotaExceeded', 'Current Limit: 12', 'Current Usage: 10', 'Additional Required: 4']) expect(reason).toContain(detail);
+    expect(moved[0]!.error).toBe(reason);
+    expect(readFileSync(join(w.root, 'receipts.jsonl'), 'utf8')).toContain('Current Limit: 12');
+  });
+  test('spot quota failure retries only to policy cap, retains reasons and never falls back to regular', () => {
+    const w = world();
+    w.ask();
+    const lease = w.rows()[0]!;
+    const creates: string[][] = [];
+    const run: AzRunner = (args) => {
+      if (args[0] === 'group' && args[1] === 'show') return { status: 0, stdout: JSON.stringify({ id: 'group-id', tags: { owner: 'guardian-lease', lease: lease.id } }), stderr: '' };
+      if (args[0] === 'vm' && args[1] === 'show') return { status: 1, stdout: '', stderr: 'ResourceNotFound' };
+      if (args[0] === 'vm' && args[1] === 'create') {
+        creates.push([...args]);
+        return { status: 1, stdout: '', stderr: 'ERROR: (QuotaExceeded) Current Limit: 0, Additional Required: 4\nRuntimeError: content already consumed' };
+      }
+      throw new Error(`unexpected az command: ${args.slice(0, 2).join(' ')}`);
+    };
+    const deps = { ...w.deps, cloud: azureVmCloud(run, () => null) };
+    for (let attempt = 1; attempt <= policy.caps.maxAttempts; attempt++) {
+      const moved = tickVmLeases(w.root, deps)!;
+      expect(w.rows()[0]).toMatchObject({ state: 'failed', priority: 'spot', attempts: attempt });
+      expect(w.rows()[0]!.failReason).toContain('Current Limit: 0');
+      expect(w.rows()[0]!.failReason).toContain('Additional Required: 4');
+      expect(moved[0]!.error).toBe(w.rows()[0]!.failReason);
+    }
+    expect(tickVmLeases(w.root, deps)).toEqual([]);
+    expect(creates).toHaveLength(policy.caps.maxAttempts);
+    for (const args of creates) {
+      expect(args[args.indexOf('--priority') + 1]).toBe('Spot');
+      expect(args[args.indexOf('--eviction-policy') + 1]).toBe('Delete');
+    }
+    const failures = readFileSync(join(w.root, 'receipts.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((row) => row.event === 'failed');
+    expect(failures).toHaveLength(policy.caps.maxAttempts);
+    expect(failures.every((row) => row.reason.includes('QuotaExceeded') && row.reason.includes('Additional Required: 4'))).toBe(true);
+  });
+  test('lowPriorityCores quota with consumed traceback selects policy D2 spot and records the decision before retry', () => {
+    const w = world();
+    w.ask();
+    const lease = w.rows()[0]!;
+    const creates: string[][] = [];
+    const run: AzRunner = (args) => {
+      if (args[0] === 'group' && args[1] === 'show') return { status: 0, stdout: JSON.stringify({ id: 'group-id', tags: { owner: 'guardian-lease', lease: lease.id } }), stderr: '' };
+      if (args[0] === 'vm' && args[1] === 'show') return { status: 1, stdout: '', stderr: 'ResourceNotFound' };
+      if (args[0] === 'vm' && args[1] === 'create') {
+        creates.push([...args]);
+        return { status: 1, stdout: 'ERROR: (QuotaExceeded) Quota exceeded for lowPriorityCores. Current Limit: 3, Current Usage: 0, Additional Required: 4', stderr: 'Traceback (most recent call last):\nRuntimeError: The content for this response was already consumed' };
+      }
+      throw new Error(`unexpected az command: ${args.slice(0, 2).join(' ')}`);
+    };
+    const deps = { ...w.deps, cloud: azureVmCloud(run, () => null) };
+    tickVmLeases(w.root, deps);
+    const row = w.rows()[0]!;
+    expect(row).toMatchObject({ state: 'failed', size: 'Standard_D2s_v5', priority: 'spot', ratePerHourUsd: 0.038808,
+      quotaFallbacks: [{ from: 'Standard_D4s_v5', to: 'Standard_D2s_v5', reason: expect.stringContaining('Current Limit: 3') }] });
+    const receipts = readFileSync(join(w.root, 'receipts.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(receipts.filter((r) => r.event === 'quota-fallback')).toEqual([expect.objectContaining({ id: lease.id, fromSize: 'Standard_D4s_v5', toSize: 'Standard_D2s_v5', priority: 'spot', reason: expect.stringContaining('QuotaExceeded') })]);
+    expect(receipts.find((r) => r.event === 'failed').reason).toContain('Current Limit: 3');
+    tickVmLeases(w.root, deps);
+    expect(creates.map((a) => [a[a.indexOf('--size') + 1], a[a.indexOf('--priority') + 1]])).toEqual([['Standard_D4s_v5', 'Spot'], ['Standard_D2s_v5', 'Spot']]);
+    expect(w.rows()[0]!.quotaFallbacks).toHaveLength(1);
+  });
+
+  test.each(['no policy', 'regular', 'evicted', 'vm exists', 'unknown power'] as const)('quota fallback is forbidden for %s', (scenario) => {
+    const w = world();
+    w.ask({ regular: scenario === 'regular' });
+    if (scenario === 'evicted') { w.tick(); w.cloud.evict(w.rows()[0]!.resourceGroup); }
+    const lease = w.rows()[0]!;
+    const testPolicy = structuredClone(policy);
+    // RegExp must remain a RegExp; structuredClone retains it.
+    if (scenario === 'no policy') (testPolicy.providers.azure as { spot: { quotaFallbackSizes: Record<string, string> } }).spot.quotaFallbackSizes = {};
+    let createFailed = false;
+    const creates: string[][] = [];
+    const run: AzRunner = (args) => {
+      if (args[0] === 'group' && args[1] === 'show') return { status: 0, stdout: JSON.stringify({ id: 'group-id', tags: { owner: 'guardian-lease', lease: lease.id } }), stderr: '' };
+      if (args[0] === 'vm' && args[1] === 'show') {
+        if (createFailed && scenario === 'unknown power') return { status: 1, stdout: '', stderr: 'authorization failed' };
+        if (createFailed && scenario === 'vm exists') return { status: 0, stdout: JSON.stringify({ powerState: 'VM running' }), stderr: '' };
+        return { status: 1, stdout: '', stderr: 'ResourceNotFound' };
+      }
+      if (args[0] === 'vm' && args[1] === 'create') {
+        createFailed = true; creates.push([...args]);
+        return { status: 1, stdout: '', stderr: 'ERROR: (QuotaExceeded) lowPriorityCores Current Limit: 3, Current Usage: 0, Additional Required: 4\nRuntimeError: content already consumed' };
+      }
+      throw new Error(`unexpected az command: ${args.slice(0, 2).join(' ')}`);
+    };
+    tickVmLeases(w.root, { ...w.deps, policy: testPolicy, cloud: azureVmCloud(run, () => null) });
+    // An eviction is detected first; the following tick attempts its recreation.
+    if (scenario === 'evicted' && creates.length === 0) tickVmLeases(w.root, { ...w.deps, policy: testPolicy, cloud: azureVmCloud(run, () => null) });
+    expect(creates).toHaveLength(1);
+    expect(w.rows()[0]).toMatchObject({ size: 'Standard_D4s_v5', priority: scenario === 'regular' ? 'regular' : 'spot', state: 'failed' });
+    expect(w.rows()[0]!.quotaFallbacks ?? []).toEqual([]);
+    const receipts = readFileSync(join(w.root, 'receipts.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(receipts.some((r) => r.event === 'quota-fallback')).toBe(false);
+  });
+
   test('policy: the real YAML loads · Windows images ⊕ nested-virt sizes · admin sources never wider than /8', () => {
     expect(policy.providers.azure).toMatchObject({ adapter: 'azure-cli', location: 'koreacentral', spot: { default: true, evictionPolicy: 'Delete' } });
     expect(Object.keys((policy.providers.azure as { images: object }).images).sort()).toEqual(['linux', 'windows-server', 'windows11']);

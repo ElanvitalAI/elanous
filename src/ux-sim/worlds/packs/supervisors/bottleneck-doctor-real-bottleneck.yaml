@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BOTTLENECK-DOCTOR-REAL-BOTTLENECK
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-real-bottleneck.ts
+  - id: BOTTLENECK-DOCTOR-REAL-BOTTLENECK-EDGES
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-real-bottleneck.ts
+  - id: BOTTLENECK-DOCTOR-REAL-BOTTLENECK-EVENT
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-real-bottleneck.ts

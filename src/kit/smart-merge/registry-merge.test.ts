@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { denormalizeJsonCommas, mergeRegistry, mergeValue, normalizeJsonCommas, parseRegistryPolicy, registryFiles } from './registry-merge.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { denormalizeJsonCommas, isRegistryFile, mergeRegistry, mergeValue, normalizeJsonCommas, parseRegistryPolicy, registryFiles } from './registry-merge.js';
+import { classifyConflict, loadSmartMergeV2Policy } from './v2.js';
 
 // 11-30 #41078 shape: compact one-line entries · both sides append a block after the last entry (multi-line on the PR side).
 const BASE = `{
@@ -185,5 +188,33 @@ describe('registry policy', () => {
   });
   test('no registry_files block → no policy', () => {
     expect(parseRegistryPolicy('schema: smart-merge-policy/1\n')).toBeNull();
+  });
+});
+
+// HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625: the supervisors world monolith's rows moved into responsibility shards under
+// packs/supervisors/ — each shard keeps the monolith's merge treatment (registry by id ⊕ append conflict kind).
+describe('supervisors world split shards', () => {
+  const worlds = join(import.meta.dir, '../../ux-sim/worlds');
+  const split = readdirSync(join(worlds, 'packs/supervisors')).filter(name => name.startsWith('sim-world-supervisors-')).sort()
+    .map(name => `src/ux-sim/worlds/packs/supervisors/${name}`);
+  test('every split shard is a registry file and an append-kind conflict file', () => {
+    expect(split.length).toBeGreaterThanOrEqual(2);
+    const policy = loadSmartMergeV2Policy();
+    for (const path of split) {
+      expect(isRegistryFile(path)).toBe(true);
+      expect(classifyConflict([path], policy)).toBe('append');
+    }
+    expect(classifyConflict(['src/ux-sim/worlds/sim-world-supervisors.yaml'], policy)).toBe('append');
+  });
+  test('two PRs adding different ids to one split shard union by id', () => {
+    const path = split[0]!;
+    const base = readFileSync(join(worlds, '../../..', path), 'utf8');
+    const row = (id: string) => `  - { id: ${id}, module: src/ux-sim/sim-world/supervisors/${id.toLowerCase()}.ts }\n`;
+    const r = mergeRegistry(path, base, base + row('SPLIT-PR'), base + row('SPLIT-MAIN'));
+    expect(r.ok).toBe(true);
+    if (!r.ok) throw new Error('want merged');
+    expect(r.text).toContain('id: SPLIT-PR');
+    expect(r.text).toContain('id: SPLIT-MAIN');
+    expect(r.text.startsWith(base)).toBe(true);
   });
 });

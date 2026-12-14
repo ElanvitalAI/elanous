@@ -396,6 +396,8 @@ export interface AcpAgentOpts {
   backendSpec?: AcpBackendSpec;
   /** Resolve Claude review executables afresh for each review. */
   claudeReviewLaunch?: boolean;
+  /** Override the installed package root for isolated resolver fixtures. */
+  packageRoot?: string;
   /** Working directory the agent runs in (cwd argument to spawn).
    *  Affects file-tool resolution. Default: getSessionCwd() so a
    *  Ctrl+W / /wd in the dashboard retargets new ACP agents. */
@@ -481,6 +483,7 @@ export class AcpAgent {
   private readonly hasCustomSpawnChild: boolean;
   private readonly billingEnvScrub: AcpBillingEnvScrubObservation;
   private readonly claudeReviewLaunch: boolean;
+  private readonly packageRoot: string | undefined;
   private readonly log: (msg: string) => void;
   private readonly onCapabilities: ((capabilities: ElanousCapabilities) => void) | undefined;
   private proc: ChildProcessByStdio<Writable, Readable, Readable> | null = null;
@@ -510,6 +513,7 @@ export class AcpAgent {
   constructor(opts: AcpAgentOpts) {
     this.spec = opts.backendSpec ?? getAcpBackend(opts.backendId);
     this.claudeReviewLaunch = opts.claudeReviewLaunch === true && this.spec.id === 'claude';
+    this.packageRoot = opts.packageRoot;
     // WD7 — default to the session working directory; ACP agents
     // inherit the "active project" concept.
     this.cwd = opts.cwd ?? getSessionCwd();
@@ -1307,11 +1311,7 @@ export class AcpAgent {
   private resolveBinPath(): AcpBinResolution {
     const opts = { cwd: this.cwd, env: this.env };
     if (!this.claudeReviewLaunch) return resolveAcpBinPath(this.spec, opts);
-    // A review uses the adapter shipped with this eln, even if a legacy override is still on disk.
-    const discovered = resolveAcpBinPath(this.spec, { ...opts, configuredPath: null, homedir: this.env.HOME });
-    if (discovered.status === 'installed-node-modules') return discovered;
-    const bin = resolveAcpBinPath(this.spec, opts);
-    return bin.status === 'configured-missing' ? discovered : bin;
+    return resolveReviewAcpBinPath(this.spec, { ...opts, homedir: this.env.HOME, packageRoot: this.packageRoot });
   }
 }
 
@@ -1344,8 +1344,21 @@ export interface ResolveAcpBinPathOpts {
   readonly installRoots?: readonly string[];
   /** This package's root (default: the root this file ships in) — searched before cwd. Tests pass a fixture. */
   readonly packageRoot?: string;
+  /** Review launches must not silently use an adapter from the working checkout. */
+  readonly excludeWorkspaceCandidates?: boolean;
   readonly homedir?: string;
   readonly checkExecutable?: (path: string) => 'executable' | 'not-executable' | 'missing';
+}
+
+export function resolveReviewAcpBinPath(
+  spec: Pick<AcpBackendSpec, 'id' | 'command' | 'extraBinCandidates'>,
+  opts: ResolveAcpBinPathOpts = {},
+): AcpBinResolution {
+  const reviewOpts = { ...opts, excludeWorkspaceCandidates: true };
+  const discovered = resolveAcpBinPath(spec, { ...reviewOpts, configuredPath: null });
+  if (discovered.status === 'installed-node-modules') return discovered;
+  const configured = resolveAcpBinPath(spec, reviewOpts);
+  return configured.status === 'configured-missing' ? discovered : configured;
 }
 
 function defaultCheckExecutable(candidate: string): 'executable' | 'not-executable' | 'missing' {
@@ -1468,7 +1481,7 @@ export function resolveAcpBinPath(
     ...(opts.cwd ? [opts.cwd] : []),
     process.cwd(),
   ].filter(root => resolve(root) !== resolve(packageRoot));
-  const fallbackCandidates = opts.installRoots !== undefined
+  const fallbackCandidates = opts.installRoots !== undefined || opts.excludeWorkspaceCandidates
     ? []
     : collectNodeModulesBinCandidates(fallbackRoots, spec.command);
 

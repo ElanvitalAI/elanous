@@ -1,4 +1,5 @@
-import { resolveInstance } from '../instance/resolve.js';
+import { basename } from 'node:path';
+import { normRoot, resolveInstance } from '../instance/resolve.js';
 import { applyConfigDirFlagFromArgv } from './config-dir-flag.js';
 import { applyLlmModeFlagFromArgv } from './llm-mode-flag.js';
 import { applyTestFlagFromArgv } from './test-flag.js';
@@ -16,5 +17,19 @@ export function applyCliUniverseFlags(): void {
     stampedStateDir: process.env.ELANOUS_STATE_DIR,
     installedCopy: false,
   });
-  applyLlmModeFlagFromArgv(testStateRoot !== undefined || testRoot !== undefined || instance.kind === 'test');
+  // Keep the instance isolated for seat identity and memory. Only the LLM
+  // mode follows the parent for a capsule with matching provenance and a live credential source.
+  const stamp = process.env.ELANOUS_STATE_DIR;
+  const liveCapsule = process.env.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness'
+    && process.env.ELANOUS_SIM_UNIVERSE !== '1'
+    && !process.env.ELANOUS_UX_SIM_RUN_ID?.trim()
+    && process.env.ELANOUS_STATE_DIR_SOURCE === 'derived'
+    && basename(instance.root) === '.elanous-test'
+    && !!stamp?.trim() && normRoot(stamp) === instance.root
+    && (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1'
+      || (process.env.ELANOUS_LLM_MODE === 'real'
+        && Boolean((require('../oauth/codex-owner-mirror.js') as typeof import('../oauth/codex-owner-mirror.js'))
+          .derivedCodexOwnerStorePath())));
+  applyLlmModeFlagFromArgv(testStateRoot !== undefined || testRoot !== undefined
+    || (instance.kind === 'test' && !liveCapsule));
 }

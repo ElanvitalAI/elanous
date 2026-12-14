@@ -10,7 +10,7 @@ let tree: ReactTestRenderer | undefined;
 afterEach(async () => { if (tree) await act(async () => { tree!.unmount(); }); tree = undefined; });
 
 // 출처: #44147 — limits are a fixture shape (any positive value), not a bound under test
-const emptyView = { instructions: '', entries: [], totals: { files: 0, chunks: 0, bytes: 0 }, limits: { maxFileBytes: 1, maxFileLabel: '1 B', maxInstructionsChars: 1, topK: 1 } };
+const emptyView = { instructions: '', entries: [], contextFiles: [], totals: { files: 0, chunks: 0, bytes: 0 }, limits: { maxFileBytes: 1, maxFileLabel: '1 B', maxInstructionsChars: 1, topK: 1 } };
 
 async function mount(view: unknown) {
   const calls: string[] = [];
@@ -139,4 +139,19 @@ test('project changes while a save is in flight: the old project\'s save never l
   await act(async () => { read.resolve({ ...emptyView, instructions: 'p2 fact' }); });
   expect(text()).toContain('p2 fact');
   expect(text()).not.toContain('p1 fact');
+});
+
+test('shows folder instructions and context files before any knowledge has been pinned', async () => {
+  await mount({
+    ...emptyView,
+    contextFiles: [
+      { file: 'AGENTS.md', kind: 'instructions', bytes: 12 },
+      { file: 'context/brief.md', kind: 'context', bytes: 24 },
+    ],
+  });
+  await act(async () => { byEl('knowledge-panel-toggle')[0]!.props.onClick(); });
+  const text = JSON.stringify(tree!.toJSON());
+  expect(text).toContain('AGENTS.md');
+  expect(text).toContain('context/brief.md');
+  expect(text).not.toContain('Nothing added yet.');
 });

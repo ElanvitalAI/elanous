@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'fs';
-import { effectiveInstanceRoot, effectiveStateRoot, normRoot, prodInstanceRoot } from './instance/resolve.js';
+import { effectiveInstanceRoot, effectiveStateRoot, normRoot, prodInstanceRoot, sameInstanceRoot } from './instance/resolve.js';
 import { resolveStaticLeaseCopy, StaticLeaseExpiredError, type ActiveStaticLease } from './secret/static-lease-consumer.js';
 import { homedir } from 'os';
 import { dirname, join, resolve } from 'path';
@@ -45,7 +45,7 @@ export function resolveDataDir(
   });
   if (isInstalledPackagePath(root) && !hasGit(root)) return stateData;   // 설치본(설치기 · npm)
   // state 축 뿌리 — 운영 config override 가 격리 스탬프의 data 를 운영으로 끌어오지 않는다(RESEARCH-HARNESS-ISOLATION-STATE-DIR).
-  if (normRoot((deps.instanceRoot ?? effectiveStateRoot)()) === normRoot(join(home, '.elanous'))) return stateData;
+  if (sameInstanceRoot(normRoot((deps.instanceRoot ?? effectiveStateRoot)()), normRoot(join(home, '.elanous')))) return stateData;
   return join(codeRoot, 'data');
 }
 

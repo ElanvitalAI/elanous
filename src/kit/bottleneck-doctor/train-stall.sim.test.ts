@@ -94,7 +94,7 @@ test('E1b · supply ample, land slow but the train still lands → the land stag
 
 test('E2 · supply short — few GREEN arrivals, empty queue → the supply verdict is unchanged', () => scene('short', root => {
   ledger(root, 150, 3);
-  const f = facts(root, 0, { ready_to_claim_per_hour: 14, greens_per_hour: 12, lands_per_hour: 3 });
+  const f = facts(root, 0, { ready_to_claim_per_hour: 14, idle_with_work: 1, greens_per_hour: 12, lands_per_hour: 3 });
   expect(f.metrics.train_stall_min).toBe(0); // E4: nothing waits → not a stall
   expect(upstreamSupplied(f, policy, config.targets)).toBe(false);
   const d = decide(f, policy, config.risk, config.targets, config.owners);
@@ -211,7 +211,7 @@ test('failure and empty queue inputs retain honest observations and tick verdict
       if (mode === 'unreadable') mkdirSync(queue); // EISDIR: a real source read failure
       else writeFileSync(queue, '');
       const observed = await observe(root, now, config, { idle: async () => null, env: {} });
-      const metrics: Facts['metrics'] = { ...observed.metrics, idle_with_work: 0, stalled_hands: 0, pregate_waiting: 0,
+      const metrics: Facts['metrics'] = { ...observed.metrics, idle_with_work: 1, stalled_hands: 0, pregate_waiting: 0,
         main_red_not_car: 0, review_tick_health: 0, ready_to_claim_per_hour: 14, greens_per_hour: 12, lands_per_hour: 3 };
       const d = decide({ ...observed, metrics }, policy, config.risk, config.targets, config.owners);
       expect(metrics.land_queue_depth).toBe(mode === 'empty' ? 0 : null);

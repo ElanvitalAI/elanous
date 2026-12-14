@@ -13,7 +13,10 @@ import { appendSeatRequestRows, listSeatRequests, withSeatRequestLedgerLock } fr
 import { parseLease, sshLeaseStore, defaultSshRunner, localShellRunner } from './lease.js';
 import { holdEventsPath } from '../hold-ledger/hold-ledger.js';
 import { DEVICES_RECONCILE_NODE, parseTemporaryHoldEvents, reconcileTemporaryDevices, type TemporaryDeviceSnapshot } from './temporary-devices.js';
-import { checkStandbyServicePlists } from './standby-services.js';
+import { checkStandbyServicePlists, ensureStandbyServicePlists } from './standby-services.js';
+import type { SshRunner } from './lease.js';
+import { parse } from 'yaml';
+import { hqStandbyPolicyPath } from './standby-policy.js';
 import { hostPath, hostPathShell } from '../worker/host-layout.js';
 
 export interface PromoteRunner {
@@ -131,12 +134,13 @@ except Exception as error:
 print(json.dumps(out))
 PY`],
   ['copy to promotion universe', `python3 - <<'PY'
-import os, pathlib, shutil, sqlite3, tempfile
+import base64, json, os, pathlib, shutil, sqlite3, tempfile
 home = pathlib.Path.home()
 mirror = home / '.elanous-hqstate-mirror'
 target = home / '.elanous-hqstate'
 parent = target.parent
 tag = os.environ['HQ_PROMOTE_MIRROR_TAG']
+transient_symlinks = json.loads(base64.b64decode(os.environ['HQ_PROMOTE_TRANSIENT_SYMLINKS']))
 def mirror_tag():
     parts = (mirror / '.mirror-applied').read_text().split()
     return parts[1] if len(parts) == 2 else None
@@ -151,15 +155,21 @@ try:
     if mirror_tag() != tag:
         raise ValueError('mirror changed after freshness check: expected ' + tag)
     copied = 0
+    skipped_symlinks = 0
     for root, dirs, files in os.walk(mirror, followlinks=False):
         here = pathlib.Path(root)
         rel = here.relative_to(mirror)
         if here == mirror:
             dirs[:] = [name for name in dirs if name not in protected]
             files = [name for name in files if name not in protected]
-        for name in dirs + files:
-            if (here / name).is_symlink():
-                raise ValueError('symlinked mirror entry: ' + str(rel / name))
+        for entries in (dirs, files):
+            for name in entries[:]:
+                if not (here / name).is_symlink():
+                    continue
+                if not any((rel / name).match(pattern) for pattern in transient_symlinks):
+                    raise ValueError('symlinked mirror entry: ' + str(rel / name))
+                entries.remove(name)
+                skipped_symlinks += 1
         for name in files:
             dest = stage / rel / name
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -184,12 +194,20 @@ try:
         raise ValueError('copied database failed quick_check: ' + ','.join(bad[:5]))
     config = stage / 'config.json'
     if not config.is_file():
-        # The mirror carries only a redacted config; the target host's own config supplies real values.
-        host_config = home / '.elanous' / 'config.json'
-        if host_config.is_file() and not host_config.is_symlink():
-            shutil.copy2(host_config, config)
+        # Keep an existing promotion config first. Never overwrite the host house.
+        # A fresh cloud host can bootstrap from the mirror's redacted config;
+        # secrets are restored separately through the secret store.
+        candidates = [target / 'config.json', home / '.elanous' / 'config.json', stage / 'config.redacted.json']
+        for candidate in candidates:
+            if candidate.is_file() and not candidate.is_symlink():
+                with candidate.open() as f:
+                    parsed = json.load(f)
+                if not isinstance(parsed, dict) or not parsed:
+                    raise ValueError('promotion config is empty or invalid')
+                shutil.copy2(candidate, config)
+                break
         else:
-            config.write_text('{}' + chr(10))
+            raise ValueError('promotion config missing')
         os.chmod(config, 0o600)
     if not (stage / 'release/features.sqlite').is_file():
         raise ValueError('core promotion files missing')
@@ -269,7 +287,7 @@ try:
     if backup is not None:
         shutil.rmtree(backup)
         backup = None
-    print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B mirror=' + tag + ' hostLocal=' + str(host_local))
+    print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B mirror=' + tag + ' hostLocal=' + str(host_local) + (' skipped symlink ' + str(skipped_symlinks) if skipped_symlinks else ''))
 finally:
     if lock_stat is not None:
         try:
@@ -455,7 +473,42 @@ export function writeGuardianLintIncident(
   });
 }
 
+export function installStandbyServiceUnits(host: string, run: SshRunner) {
+  const probe = run(host, 'printf "%s\\n%s" "$HOME" "$(uname -s)"');
+  const [home, os] = probe.stdout.trim().split('\n');
+  if (probe.status !== 0 || !home?.startsWith('/') || (os !== 'Linux' && os !== 'Darwin')) {
+    return { ok: false, measurement: `standby home or service platform unreadable on ${host}` };
+  }
+  return ensureStandbyServicePlists({ host, home, run, platform: os === 'Linux' ? 'linux' : 'darwin' });
+}
+
+export function prepareStandbyServiceUnits(
+  input: Parameters<typeof checkStandbyServicePlists>[0],
+  apply: boolean,
+  installUnits: (() => { ok: boolean; measurement: string }) | undefined,
+  record: (step: string, status: PromoteLine['status'], measurement: string) => void,
+) {
+  let check = checkStandbyServicePlists(input);
+  if (!check.ok && apply && installUnits) {
+    let installed;
+    try { installed = installUnits(); }
+    catch (error) { installed = { ok: false, measurement: String(error) }; }
+    record('⑧a install standby service plists', installed.ok ? 'done' : 'failed', installed.measurement);
+    check = checkStandbyServicePlists(input);
+  }
+  record('⑧a standby service plists', check.ok ? 'done' : 'failed', check.measurement);
+  return check;
+}
+
+export interface PlannedPromotionHandoff {
+  source: string;
+  generation: number;
+  switchLease: (lines: readonly PromoteLine[]) => boolean;
+}
+
 export interface PromoteOptions {
+  /** Planned transfer swaps the inactive target under the source lease, then moves ownership under the same lock. */
+  plannedHandoff?: PlannedPromotionHandoff;
   /** Oldest acceptable mirror (seconds). Default = mirrorAgeLimits().planned · emergency callers pass .emergency. */
   maxMirrorAgeSeconds?: number;
   /** HQ-MOVE-SERVICES-ON-STANDBY: verify all 4 standby launchd service plists exist on target host during preflight. */
@@ -543,6 +596,15 @@ export function checkPromotionMirror(
   return evaluateMirror(r, maxMirrorAge, host, options.onLintWarning);
 }
 
+function transientMirrorSymlinks(): string {
+  const policy = parse(readFileSync(hqStandbyPolicyPath(), 'utf8'));
+  const patterns: unknown = policy?.replication?.transient_mirror_symlinks;
+  if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string' && pattern.length > 0)) {
+    throw new Error('invalid replication.transient_mirror_symlinks policy');
+  }
+  return Buffer.from(JSON.stringify(patterns)).toString('base64');
+}
+
 export function promoteHq(host: string, apply = false, runner: PromoteRunner = defaultPromoteRunner(), options: PromoteOptions = {}): PromoteResult {
   const maxMirrorAge = options.maxMirrorAgeSeconds ?? mirrorAgeLimits().planned;
   if (!Number.isSafeInteger(maxMirrorAge) || maxMirrorAge <= 0) throw new Error('hq promote: invalid mirror age limit');
@@ -561,22 +623,30 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     result(`preflight ${name}`, command, ok ? 'done' : 'failed', (r.status === 0 ? r.stdout : r.stderr).trim() || `exit=${r.status}`);
   }
   if (options.checkStandbyPlists) {
-    const plistCheck = checkStandbyServicePlists({ host, run: runner.run });
-    if (!plistCheck.ok) preflightOk = false;
-    result('preflight standby service plists', 'check 4 standby hqstate launchd plists', plistCheck.ok ? 'done' : 'failed', plistCheck.measurement);
+    const command = 'verify standby HQ service declarations';
+    const plistCheck = prepareStandbyServiceUnits({ host, run: runner.run }, apply && preflightOk,
+      () => installStandbyServiceUnits(host, runner.run),
+      (step, status, measurement) => {
+        if (step === '⑧a standby service plists') result('preflight standby service plists', command, status, measurement);
+        if (apply) result(step, command, status, measurement);
+      });
+    if (!plistCheck.ok) return { ok: false, apply, host, lines };
   }
   let lease: ReturnType<PromoteRunner['lease']>;
   try { lease = runner.lease(); } catch (error) {
     result('① lease', 'read arbiter lease', 'failed', String(error));
     return { ok: false, apply, host, lines };
   }
-  if (!acceptedHostNames.includes(lease.holder ?? '') || lease.expired) {
+  const handoff = apply ? options.plannedHandoff : undefined;
+  if (lease.expired || (handoff
+    ? lease.holder !== handoff.source || lease.generation !== handoff.generation || acceptedHostNames.includes(handoff.source)
+    : !acceptedHostNames.includes(lease.holder ?? ''))) {
     result('① lease', 'read arbiter lease', 'failed', `holder=${lease.holder ?? 'none'} generation=${lease.generation ?? 'none'} expired=${lease.expired}`);
     return { ok: false, apply, host, lines };
   }
   result('① lease', 'read arbiter lease', 'done', `holder=${lease.holder} generation=${lease.generation} expired=false`);
   const targetHostName = lines.find(line => line.step === 'preflight installed hq')?.measurement.trim().replace(/^host=/, '') ?? '';
-  if (!acceptedHostNames.includes(targetHostName) || targetHostName !== lease.holder) {
+  if (!acceptedHostNames.includes(targetHostName) || (!handoff && targetHostName !== lease.holder)) {
     result('① lease', 'compare arbiter holder to target hq.hostName', 'failed', `holder=${lease.holder} hq.hostName=${targetHostName}`);
     return { ok: false, apply, host, lines };
   }
@@ -586,13 +656,13 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
   try {
   for (let i = 0; i < stages.length; i++) {
     const [name, script] = stages[i];
-    const command = i === 0 ? `HQ_PROMOTE_MAX_AGE_SECONDS=${maxMirrorAge} ${script}`
+    let command = i === 0 ? `HQ_PROMOTE_MAX_AGE_SECONDS=${maxMirrorAge} ${script}`
       : i === 1 && pinned ? `HQ_PROMOTE_MIRROR_TAG=${pinned.tag} ${script}`
       : i === 2 ? `HQ_PROMOTE_HOST=${targetHostName} ${script}` : script;
     if (apply && i > 0) {
       try {
         const current = runner.lease();
-        if (current.holder !== targetHostName || current.generation !== lease.generation || current.expired) {
+        if (current.holder !== lease.holder || current.generation !== lease.generation || current.expired) {
           result(`${'②③④⑤⑥'[i]} ${name}`, command, 'failed', `lease changed: holder=${current.holder ?? 'none'} generation=${current.generation ?? 'none'} expired=${current.expired}`);
           return { ok: false, apply, host, lines };
         }
@@ -606,6 +676,12 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
       continue;
     }
     if (apply && i === 1) {
+      try {
+        command = command.replace(script, () => `HQ_PROMOTE_TRANSIENT_SYMLINKS=${transientMirrorSymlinks()} ${script}`);
+      } catch (error) {
+        result('③ copy to promotion universe', command, 'failed', String(error));
+        return { ok: false, apply, host, lines };
+      }
       // The host lock and the port probe share one call: the lock is held from before the copy until the finally below.
       const lockedProbe = `${promoteLockAcquire} && ${portProbe}`;
       let probe: ReturnType<PromoteRunner['run']>;
@@ -624,7 +700,7 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     try { r = runner.run(host, command); } catch (error) { r = { status: null, stdout: '', stderr: String(error) }; }
     let measurement = (r.status === 0 ? r.stdout : r.stderr).trim() || `exit=${r.status}`;
     let ok = r.status === 0;
-    if (i === 1 && ok) ok = /promotion files=\d+ bytes=\d+B/.test(r.stdout) && / mirror=(\S+)(?: hostLocal=\d+)?$/.exec(r.stdout.trim())?.[1] === (pinned?.tag ?? '');
+    if (i === 1 && ok) ok = /promotion files=\d+ bytes=\d+B/.test(r.stdout) && / mirror=(\S+)(?: hostLocal=\d+)?(?: skipped symlink \d+)?$/.exec(r.stdout.trim())?.[1] === (pinned?.tag ?? '');
     if (i === 2 && ok) ok = r.stdout.trim() === `hq.hostName=${targetHostName}`;
     if (i === 3 && ok) ok = /health=200 port=31416 pid=\d+ listener_pid=\d+\b/.test(r.stdout);
     if (i === 4 && ok) ok = /"mode"\s*:\s*"rescue"/.test(r.stdout);
@@ -636,6 +712,18 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     }
     result(`${'②③④⑤⑥'[i]} ${name}`, command, ok ? 'done' : 'failed', measurement);
     if (!ok) return { ok: false, apply, host, lines };
+    if (i === 1 && handoff) {
+      if (!handoff.switchLease(lines)) return { ok: false, apply, host, lines };
+      try {
+        lease = runner.lease();
+        if (lease.holder !== targetHostName || lease.generation !== handoff.generation + 1 || lease.expired) {
+          throw new Error(`holder=${lease.holder} generation=${lease.generation} expired=${lease.expired}`);
+        }
+      } catch (error) {
+        result('① lease', 'verify transferred lease', 'failed', String(error));
+        return { ok: false, apply, host, lines };
+      }
+    }
   }
   return { ok: preflightOk, apply, host, lines };
   } finally {

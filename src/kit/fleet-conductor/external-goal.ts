@@ -38,6 +38,8 @@ interface Row {
   contract?: GoalContract;
   /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the Elans that joined this goal (another consumer's stop must not cancel it under them) */
   joiners?: string[];
+  /** Terminal snapshots indexed by the repair attempt in its worker handle. */
+  previousRepairs?: Pick<Row, 'at' | 'status' | 'why' | 'pr' | 'summary' | 'cls' | 'host'>[];
   /** the owner stopped while joiners still waited — the last joiner to leave cancels the goal (when it is not placed yet) */
   ownerLeft?: boolean;
 }
@@ -51,11 +53,12 @@ const SETTLED = ['failed', 'card', 'carded', 'done'];
 export interface OverflowRepair {
   readonly prefix: string;
   readonly kind: string;
+  readonly progressMin?: number;
   contract(id: string, pr: number, cls: string): GoalContract;
   done(pr: number, cls: string): string;
 }
 
-type RepairRowLike = { id: string; status: string; goal?: string; contract?: unknown; why?: string; title?: string; repairHead?: string };
+type RepairRowLike = { id: string; status: string; goal?: string; contract?: unknown; why?: string; title?: string; repairHead?: string; at?: string; progressAt?: string };
 const legacyRepairRows = (goals: Readonly<Record<string, RepairRowLike>>, pr: number): RepairRowLike[] =>
   Object.values(goals).filter(g => g.id.startsWith('ELAN-') && g.id.includes(`-PR-${pr}-`) && !SETTLED.includes(g.status));
 /** The row carries a complete goal-contract@1 (keyed or in its text) — it can pass the verify node and the launch lint. */
@@ -64,20 +67,29 @@ const contracted = (g: RepairRowLike): boolean => {
   return 'value' in r && !r.legacy && !r.incomplete?.length;
 };
 
-/** A live (not settled) goal row that already repairs `pr` and CAN run: the repair kind's own id, or an Elan unit row written for
- *  the PR before ELAN-REPAIR-GOAL-CONTRACT-MISSING (`ELAN-…-PR-<pr>-…`) that carries a complete contract · undefined = none. */
-export function liveRepairRowFor(goals: Readonly<Record<string, RepairRowLike>>, pr: number, prefix: string): RepairRowLike | undefined {
-  const own = goals[`${prefix}${pr}`];
-  if (own && !SETTLED.includes(own.status)) return own;
-  return legacyRepairRows(goals, pr).find(contracted);
+interface RepairProgressWindow { readonly now: Date; readonly windowMin?: number }
+
+function stalledRepair(goal: RepairRowLike, progress?: RepairProgressWindow): boolean {
+  if (!progress || progress.windowMin === undefined || !['routed', 'written', 'verified'].includes(goal.status)) return false;
+  const at = Date.parse(goal.progressAt ?? goal.at ?? '');
+  return progress.now.getTime() - at >= progress.windowMin * 60_000; // not-policy: unit conversion (min → ms)
 }
 
-/** A settled repair still owns the head it was formed for. Older rows may carry the head in their goal line. */
-export function repairGoalForHead(goals: Readonly<Record<string, RepairRowLike>>, pr: number, head: string, prefix: string): RepairRowLike | undefined {
-  const id = `${prefix}${pr}`;
-  return liveRepairRowFor(goals, pr, prefix) ?? Object.values(goals).find(g => {
-    if (g.id !== id && !(g.id.startsWith('ELAN-') && g.id.includes(`-PR-${pr}-`))) return false;
-    if (!SETTLED.includes(g.status) && g.status !== 'placed') return false;
+/** The canonical repair or a contracted legacy Elan goal that can still run. */
+export function liveRepairRowFor(
+  goals: Readonly<Record<string, RepairRowLike>>, pr: number, prefix: string, progress?: RepairProgressWindow,
+): RepairRowLike | undefined {
+  const own = goals[`${prefix}${pr}`];
+  if (own && !SETTLED.includes(own.status) && !stalledRepair(own, progress)) return own;
+  return legacyRepairRows(goals, pr).find(g => !stalledRepair(g, progress) && contracted(g));
+}
+
+/** A live repair owns the PR while it is placed or has recent conductor progress. */
+export function repairGoalForHead(
+  goals: Readonly<Record<string, RepairRowLike>>, pr: number, head: string, prefix: string, progress?: RepairProgressWindow,
+): RepairRowLike | undefined {
+  return liveRepairRowFor(goals, pr, prefix, progress) ?? legacyRepairRows(goals, pr).find(g => {
+    if (g.status !== 'placed') return false;
     const unit = landRepairUnitOf(g.title ?? '') ?? landRepairUnitOf(g.goal ?? '');
     const legacyHead = g.id.match(/-PR-\d+-([0-9A-F]{7,40})-/u)?.[1]?.toLowerCase();
     const recordedHead = g.repairHead ?? (unit?.pr === pr ? unit.head : legacyHead);
@@ -85,10 +97,29 @@ export function repairGoalForHead(goals: Readonly<Record<string, RepairRowLike>>
   });
 }
 
-/** The board owns its canonical repair cell even before the conductor routes it. */
-export function existingLandRepair(boardIds: ReadonlySet<string>, goals: Readonly<Record<string, RepairRowLike>>, prefix: string, pr: number, head: string): string | undefined {
+/** Board claim and progress facts from the current checklist snapshot. */
+export interface RepairCellActivity {
+  readonly claimedAt?: string;
+  readonly evidenceAt?: string;
+}
+
+/** A board cell owns a repair while its current claim has recent evidence or a recent commit on the refused head. */
+export function existingLandRepair(
+  cells: ReadonlyMap<string, RepairCellActivity>, goals: Readonly<Record<string, RepairRowLike>>,
+  prefix: string, pr: number, head: string, progress: { readonly now: Date; readonly windowMin?: number; readonly headCommittedAt?: string },
+): string | undefined {
   const id = `${prefix}${pr}`;
-  return boardIds.has(id) ? id : repairGoalForHead(goals, pr, head, prefix)?.id;
+  const cell = cells.get(id);
+  if (cell?.claimedAt && progress.windowMin !== undefined) {
+    const claimed = Date.parse(cell.claimedAt);
+    const now = progress.now.getTime();
+    const since = now - progress.windowMin * 60_000; // not-policy: unit conversion (min → ms)
+    if ([cell.evidenceAt, progress.headCommittedAt].some(at => {
+      const time = Date.parse(at ?? '');
+      return time >= claimed && time >= since && time <= now;
+    })) return id;
+  }
+  return repairGoalForHead(goals, pr, head, prefix, progress)?.id;
 }
 
 /** ELAN-REPAIR-GOAL-CONTRACT-MISSING (terra r1): a live legacy Elan row for `pr` WITHOUT a contract would be rewritten and refused
@@ -159,8 +190,12 @@ export function goalOutcome(row: { status: string; pr?: number | null; why?: str
 export function conductorOverflowFleet(o: { dir: string; staleMin: number; policy: WorkerFleetPolicy; world: string; version: string; now?: () => Date; runId?: string; repair?: OverflowRepair }): WorkerFleet {
   const now = o.now ?? (() => new Date());
   const runId = o.runId ?? `elan-overflow-${process.pid}`;
-  const mine = new Map<string, string>(); // workerId → goal id
-  const joined = new Map<string, string>(); // workerId → Elan, for workers that joined another owner's goal
+  const mine = new Set<string>();
+  const workerRef = (workerId: string) => {
+    const [, handle, joiner] = /^([^#]+)(?:#(.*))?$/u.exec(workerId.replace(/^conductor:/u, '')) ?? [];
+    const [id, attempt] = (handle ?? '').split('@', 2);
+    return { id: id!, attempt: Number(attempt ?? 0), joiner };
+  };
   const unsupported = (what: string): FleetOpResult => ({ ok: false, refused: `${what}: the capsule runs on a conductor host` });
   return {
     policy: o.policy,
@@ -177,21 +212,36 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       const done = repairUnit ? o.repair!.done(repairUnit.pr, repairUnit.cls) : 'the PR is open, its pregate is green and the train can take it';
       const goal: ExternalGoal = { id, title: text.split('\n')[0]!.slice(0, 160), goal: text, done, priority: 'P0', world: o.world, version: o.version };
       const why = `elan overflow — ${elan}: the world host has no organ slot (ELAN-CODE-BODY-PLACEMENT)`;
-      const w = withConductorLock(o.dir, runId, now(), o.staleMin, (l): { state: string; id: string; joined: boolean } => {
+      const current = now();
+      const w = withConductorLock(o.dir, runId, current, o.staleMin, (l): { state: string; id: string; joined: boolean; attempt?: number } => {
         const prior = l.goals[id];
         const join = (g: Row): void => { g.joiners = [...new Set([...(g.joiners ?? []), elan])]; };
-        if (prior && !SETTLED.includes(prior.status)) { join(prior); return { state: 'kept', id, joined: true }; }
+        if (!repairUnit && prior && !SETTLED.includes(prior.status)) { join(prior); return { state: 'kept', id, joined: true }; }
         if (repairUnit) {
-          // one repair goal per PR: a live one that can run (the board's LAND-REPAIR cell · an earlier contracted row) is joined,
-          // never doubled · a contractless legacy row is ended, the new contracted goal replaces it
-          const twin = repairGoalForHead(l.goals, repairUnit.pr, repairUnit.head, o.repair!.prefix);
-          if (twin) { join(l.goals[twin.id]!); return { state: `kept (${twin.id} repairs #${repairUnit.pr})`, id: twin.id, joined: true }; }
+          const repair = o.repair!;
+          const progress = { now: current, windowMin: repair.progressMin };
+          const twin = repairGoalForHead(l.goals, repairUnit.pr, repairUnit.head, repair.prefix, progress);
+          if (twin) {
+            const row = l.goals[twin.id]!;
+            join(row);
+            return { state: `kept (${twin.id} repairs #${repairUnit.pr})`, id: twin.id, joined: true, attempt: row.previousRepairs?.length };
+          }
+          const contract = repair.contract(id, repairUnit.pr, repairUnit.cls);
+          const superseded = `superseded by a new attempt for ${id} — no conductor progress within the repair window`;
+          for (const row of legacyRepairRows(l.goals, repairUnit.pr)) {
+            if (stalledRepair(row, progress)) { row.status = 'failed'; row.why = superseded; }
+          }
           retireContractlessRepairRows(l.goals, repairUnit.pr, id);
-          l.goals[id] = { id, version: goal.version, kind: o.repair!.kind, world: goal.world, priority: goal.priority, title: goal.title, done, route: 'goal',
-            why: `${why} · repair of #${repairUnit.pr} (${repairUnit.cls})`, status: 'routed', attempts: prior?.attempts ?? 0, at: now().toISOString(), triedHosts: [],
-            repairHead: repairUnit.head,
-            contract: o.repair!.contract(id, repairUnit.pr, repairUnit.cls) };
-          return { state: 'queued', id, joined: false };
+          const wasStalled = prior && stalledRepair(prior, progress);
+          const previousRepairs = prior ? [...(prior.previousRepairs ?? []), {
+            at: prior.at, status: wasStalled ? 'failed' : prior.status,
+            why: wasStalled ? superseded : prior.why,
+            pr: prior.pr, summary: prior.summary, cls: prior.cls, host: prior.host,
+          }] : [];
+          l.goals[id] = { id, version: goal.version, kind: repair.kind, world: goal.world, priority: goal.priority, title: goal.title, done, route: 'goal',
+            why: `${why} · repair of #${repairUnit.pr} (${repairUnit.cls})`, status: 'routed', attempts: prior?.attempts ?? 0, at: current.toISOString(), triedHosts: [],
+            repairHead: repairUnit.head, contract, previousRepairs };
+          return { state: 'queued', id, joined: false, attempt: previousRepairs.length };
         }
         // a conductor goal without its ## CONTRACT is refused at verify — an Elan goal brings the planned-scene contract (an ask
         // brings its own goal text and contract: refused by the conductor when it has none, as before)
@@ -209,26 +259,27 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       });
       if (!w.ok) return { ok: false, refused: `busy: ${w.busy}`, selection: null };
       // a joined goal has another owner: this Elan's worker id is its own (stop must not cancel the owner's goal)
-      const workerId = w.value.joined ? `conductor:${w.value.id}#${elan}` : `conductor:${w.value.id}`;
-      mine.set(workerId, w.value.id);
-      if (w.value.joined) joined.set(workerId, elan);
+      const handle = `conductor:${w.value.id}${w.value.attempt ? `@${w.value.attempt}` : ''}`;
+      const workerId = w.value.joined ? `${handle}#${elan}` : handle;
+      mine.add(workerId);
       return { ok: true, workerId, driver: 'conductor', selection: { target: 'conductor', reason: `the world host has no slot — the fleet conductor places ${w.value.id} (${w.value.state})` } };
     },
     observe(workerId) { return mine.has(workerId) ? { workerId, driver: 'conductor', state: 'working', events: [], lastSeq: 0 } : { refused: 'unknown worker' }; },
     async send() { return unsupported('send'); },
     async steer() { return unsupported('steer'); },
     async collect(workerId): Promise<FleetCollect | { readonly refused: string }> {
-      const id = mine.get(workerId) ?? workerId.replace(/^conductor:/u, '').replace(/#.*$/u, '');
-      const row = readJson<{ goals?: Record<string, Row> }>(join(o.dir, 'ledger.json'), {}).goals?.[id];
+      const { id, attempt } = workerRef(workerId);
+      const active = readJson<{ goals?: Record<string, Row> }>(join(o.dir, 'ledger.json'), {}).goals?.[id];
+      const row = attempt === (active?.previousRepairs?.length ?? 0) ? active : active?.previousRepairs?.[attempt];
       const out = goalOutcome(row);
       if (!out.final) return { workerId, state: 'working', final: false, result: null, tail: `conductor ${row?.status ?? '?'}${row?.host ? ` on ${row.host}` : ''}`, cleanup: null };
       return { workerId, state: out.ok ? 'done' : 'failed', final: true, result: { ok: out.ok, summary: out.summary, ...(out.outputPr ? { outputPr: out.outputPr } : {}) }, tail: null, cleanup: null };
     },
     async stop(workerId, reason): Promise<FleetOpResult> {
-      const id = mine.get(workerId) ?? workerId.replace(/^conductor:/u, '').replace(/#.*$/u, '');
-      const joiner = joined.get(workerId);
+      const { id, attempt, joiner } = workerRef(workerId);
       const w = withConductorLock(o.dir, runId, now(), o.staleMin, (l) => {
         const g = l.goals[id];
+        if (attempt !== (g?.previousRepairs?.length ?? 0)) return 'repair attempt already ended';
         // a joiner leaves (its name off the row) · the owner never cancels a goal others still wait on · the LAST one to leave
         // (owner gone, no joiner left) cancels it like the owner would
         if (joiner) {

@@ -55,7 +55,7 @@ type Out = Record<string, unknown> & { outcome: string };
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ACTUATOR = join(HERE, '..', '..', 'scripts', 'res', 'res-actuator.sh');
 /** Per-step actuator timeout (catchup = rail ≤ 25 min + ssh wait). */
-const STEP_TIMEOUT_MS: Record<string, number> = { start: 600_000, stop: 600_000, 'roster-stop': 600_000, roster: 240_000, map: 10_000, signal: 30_000, sanitize: 300_000, catchup: 1_900_000, auth: 300_000, smoke: 2_700_000, inflight: 60_000 };
+export const STEP_TIMEOUT_MS: Readonly<Record<string, number>> = { start: 600_000, stop: 600_000, 'roster-stop': 600_000, roster: 240_000, map: 10_000, signal: 30_000, sanitize: 300_000, catchup: 1_900_000, auth: 300_000, smoke: 2_700_000, inflight: 60_000 };
 
 function seatState(ctx: NodeContext): string { return ctx.input?.vars?.seatState ?? join(process.env.HOME ?? '', 'elanous-hq', 'seat-state'); }
 // the canonical instance root — never process.cwd() (a node runs with cwd = the installed package · #40570 class)

@@ -31,7 +31,21 @@ export const OWNER_TAG = 'guardian-lease';
 
 export function azureVmCloud(run: AzRunner = azRunner, egress: () => string | null = egressIpRunner): VmCloud {
   const S = (t: VmTarget) => ['--subscription', t.shape.subscription];
-  const err = (args: readonly string[], r: AzResult) => new Error(`az ${args.slice(0, 3).join(' ')}: ${(r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ').slice(0, 240)}`);
+  // Azure CLI may append a Python «content already consumed» traceback after the actual provider error.
+  // Prefer quota diagnostics (including the numerical limits), not the traceback's last two lines.
+  const err = (args: readonly string[], r: AzResult) => {
+    // Azure CLI can emit the ARM response on stdout and its consumed-content traceback on stderr.
+    // Inspect both streams: preferring the non-empty stderr loses the actual quota cause.
+    const text = [r.stdout, r.stderr].filter(Boolean).join('\n').trim();
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const quota = lines.findIndex((line) => /QuotaExceeded/i.test(line));
+    const detail = quota >= 0
+      ? [lines[quota]!.slice(0, 100), ...(lines.slice(quota).join(' ').match(/\b(?:current\s+limit|current\s+usage|additional\s+required|limit|usage|used|required|requested)\s*[:=]\s*\d+(?:\.\d+)?/gi) ?? [])].join(' ')
+      : lines.slice(-2).join(' ');
+    const error = new Error(`az ${args.slice(0, 3).join(' ')}: ${detail.slice(0, 240)}`) as Error & { spotQuota?: boolean };
+    error.spotQuota = args[0] === 'vm' && args[1] === 'create' && args.includes('Spot') && /QuotaExceeded/i.test(text) && /(?:\bspot\b|\blowPriorityCores\b)/i.test(text);
+    return error;
+  };
   const call = (args: string[], timeoutMs?: number): string => { const r = run([...args, '--only-show-errors'], { timeoutMs }); if (r.status !== 0) throw err(args, r); return r.stdout; };
   /** show → parsed JSON, or null when absent (any other error throws) */
   const show = (args: string[]): any => {
@@ -66,6 +80,7 @@ export function azureVmCloud(run: AzRunner = azRunner, egress: () => string | nu
       let vm = read();
       if (vm) {
         if (vm.tags?.lease !== t.lease.id) throw new Error(`vm ${t.vmName} exists but is not this lease's — left untouched`);
+        if (t.lease.quotaFallbacks?.length && (vm.hardwareProfile?.vmSize !== t.lease.size || String(vm.priority ?? 'Regular').toLowerCase() !== t.lease.priority)) throw new Error(`existing vm ${t.vmName} does not match quota fallback size/priority — left untouched`);
         if (/deallocated|stopped/i.test(String(vm.powerState ?? ''))) { call(['vm', 'start', '-g', t.lease.resourceGroup, '-n', t.vmName, ...S(t)]); vm = read(); }
       } else {
         const dir = mkdtempSync(join(tmpdir(), 'vm-lease-'));

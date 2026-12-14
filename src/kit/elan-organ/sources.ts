@@ -16,7 +16,7 @@ import type { MemberStatus, OrganFacts } from './tick.js';
 type Pending = NonNullable<OrganFacts['pending']>;
 
 /** One refused PR as the land ledger last decided it (head · class · reason · whose move is next). */
-export interface RefusedRow { readonly pr: number; readonly head: string | null; readonly at: string; readonly cls: string | null; readonly why: string | null; readonly nextOwner: string | null }
+export interface RefusedRow { readonly pr: number; readonly head: string | null; readonly at: string; readonly since?: string; readonly cls: string | null; readonly why: string | null; readonly nextOwner: string | null }
 
 /** The land graph's VERDICT events (a decision · a land-step refusal · a landing): `noticed` · `card` · `stall` · `receipt.*` …
  *  rows interleave with them and say nothing about whether the PR is refused now (12-06: the latest-of-any-event rule found 0
@@ -37,8 +37,13 @@ export function landLedgerRefusedRows(stateRoot: string): RefusedRow[] | string 
       try { r = JSON.parse(l) as typeof r; } catch { continue; }
       if (r.synthetic || typeof r.pr !== 'number' || typeof r.event !== 'string' || typeof r.at !== 'string' || !VERDICT_EVENTS.has(r.event)) continue;
       const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
-      last.set(r.pr, { pr: r.pr, at: r.at, head: str(r.head), cls: str(r.cls), why: str(r.why), nextOwner: str(r.next?.owner),
-        refused: r.event === 'refused' || (r.event === 'decision' && r.action === 'refuse') });
+      const head = str(r.head);
+      const cls = str(r.cls);
+      const refused = r.event === 'refused' || (r.event === 'decision' && r.action === 'refuse');
+      const prior = last.get(r.pr);
+      const since = refused && prior?.refused && prior.head === head && prior.cls === cls ? prior.since ?? prior.at : r.at;
+      last.set(r.pr, { pr: r.pr, at: r.at, ...(since !== r.at ? { since } : {}), head, cls,
+        why: str(r.why), nextOwner: str(r.next?.owner), refused });
     }
     return [...last.values()].filter(r => r.refused).map(({ refused: _r, ...row }) => row);
   } catch (e) { return `land ledger unreadable: ${String(e).slice(0, 120)}`; }

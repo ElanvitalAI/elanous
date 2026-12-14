@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { harnessQueuePath, harnessQueueReceiptPath, listHarnessQueue, type QueueItem } from '../harness/harness-queue.js';
 import { writeHarnessQueueReceipt } from '../harness/harness-queue-child.js';
+import { evaluateLaunchPreflight, renderLaunchPreflight } from '../self-dev/launch-preflight.js';
 import { parseAskTargetPathHintsResult } from '../self-dev/launch-preflight-text.js';
 import { AcpTurnRunner, prFilesOnBase, prRebuildSay, queuePrRebuild, rebuildRetryPolicy } from './runner.js';
 import type { AcpAgent } from '../acp/client.js';
@@ -211,4 +212,43 @@ describe('PR-REBUILD-SAY-TARGET-PATHS', () => {
     }
     expect(() => rebuildRetryPolicy(undefined)).toThrow('repair_lane.rebuild.');
   });
+});
+
+test('rebuild preflight sees targets added after the local main checkout', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pr-rebuild-stale-main-'));
+  try {
+    const git = (args: string[]) => {
+      const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+      if (result.status !== 0) throw new Error(result.stderr);
+      return result;
+    };
+    git(['init', '-b', 'main']);
+    const commit = (message: string) => git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', message]);
+    writeFileSync(join(root, 'README.md'), 'baseline');
+    git(['add', 'README.md']);
+    commit('old main');
+    const old = git(['rev-parse', 'HEAD']).stdout.trim();
+    git(['switch', '--detach']);
+    writeFileSync(join(root, 'target.ts'), 'export {};');
+    git(['add', 'target.ts']);
+    commit('upstream target');
+    const baseCommit = git(['rev-parse', 'HEAD']).stdout.trim();
+    git(['update-ref', 'refs/remotes/origin/main', baseCommit]);
+    git(['switch', 'main']);
+
+    const opts = { baseCommit };
+    const stateRoot = join(root, 'state');
+    await queuePrRebuild({ number: 1, head: 'fixture', files: ['target.ts'] },
+      { repo: 'fixture/rebuild', cwd: root }, { base: 'main', seat: 'OP' }, stateRoot, opts);
+    const [row] = listHarnessQueue({ root: stateRoot });
+    const result = evaluateLaunchPreflight({
+      paths: parseAskTargetPathHintsResult(row!.input).paths,
+      declaredPathsRoot: row!.launchCwd,
+      openPrs: [], unfinishedRuns: [], liveRunWindowMs: 0,
+    });
+    expect(renderLaunchPreflight(result)).toContain('대상 경로 1개 · 실재하지 않음 0개: target.ts');
+    expect(git(['rev-parse', 'main']).stdout.trim()).toBe(old);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,8 @@
 // DESKTOP-PROJECT-KNOWLEDGE (0.4.4) — client side of the Project panel (src/nexus/api/project-knowledge-route.ts).
 // Pure helpers + typed fetches; the page (app/project/page.tsx) only renders. User-facing text is English.
 
+import type { ContextFileView } from './project-screen';
+
 export type KnowledgeStatus = 'pending' | 'indexed' | 'failed' | 'missing' | 'too-large' | 'unsupported';
 
 export interface KnowledgeEntryView {
@@ -23,6 +25,10 @@ export interface ProjectKnowledgeView {
   entries: KnowledgeEntryView[];
   totals: { files: number; chunks: number; bytes: number };
   limits: { maxFileBytes: number; maxFileLabel: string; maxInstructionsChars: number; topK: number };
+}
+
+export interface ProjectKnowledgeAsideView extends ProjectKnowledgeView {
+  contextFiles: readonly ContextFileView[];
 }
 
 export interface KnowledgeHitView {
@@ -79,6 +85,15 @@ const jsonInit = (method: string, body: unknown): RequestInit => ({
 
 export async function loadKnowledge(fetcher: Fetcher, projectId: string): Promise<ProjectKnowledgeView> {
   return readJson(await fetcher(base(projectId)));
+}
+
+/** Read the folder inventory alongside the editable knowledge without triggering indexing. */
+export async function loadKnowledgeAside(fetcher: Fetcher, projectId: string): Promise<ProjectKnowledgeAsideView> {
+  const view = await readJson<ProjectKnowledgeAsideView>(await fetcher(`${base(projectId)}?include=context`));
+  if (typeof view.instructions !== 'string' || !Array.isArray(view.entries) || !Array.isArray(view.contextFiles)) {
+    throw new Error('Unexpected project knowledge response.');
+  }
+  return view;
 }
 
 export async function saveInstructions(fetcher: Fetcher, projectId: string, text: string): Promise<ProjectKnowledgeView> {

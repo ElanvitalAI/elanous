@@ -688,10 +688,17 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     } } : {}),
     // REMOTE-CRED-MIRROR-FRESH: push the owner's access mirrors → re-probe the host → normal only when the disk says so
     ...(d.mirrorPush && d.remoteProbe ? { 'mirror-push': (row: Row): ActResult => {
+      const before = remote?.get(row.id);
+      if (before && (before.expiryRejections.length || before.consumerIssues.length)) {
+        // Record the outage before a successful push makes this detector normal.
+        ladder('keys', 'remote-mirror-fresh', [{ subject: row.id, normal: false, why: before.why }],
+          { complete: false, ownCard: true });
+      }
       let r: { ok: boolean; line: string };
       try { r = d.mirrorPush!(row.id); } catch (e) { r = { ok: false, line: `mirror push threw (${String(e).slice(0, 80)})` }; }
       const after = judgeHost(row.id); remote?.set(row.id, after);
-      const ok = r.ok && after.mirror !== 'partial' && after.mirror !== 'stale' && after.mirror !== 'unreachable';
+      const ok = r.ok && (after.mirror === 'ok' || after.mirror === 'config-missing');
+      try { debug.log('guardian.keys', 'mirror-push-receipt', { host: row.id, ok, accountExpiries: after.accountExpiries }); } catch { /* diagnostics only */ }
       smart?.record({ action: 'mirror-push', target: row.id, kind: 'credential', ok, line: `${r.line.slice(0, 120)} → ${after.why.slice(0, 80)}`, why: String(row.facts.why) });
       return { ok, line: `${r.line.slice(0, 120)} → ${after.why}`, log: `mirror-push ${row.id} ${ok ? 'ok' : 'failed'}` };
     } } : {}),

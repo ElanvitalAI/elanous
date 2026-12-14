@@ -6,6 +6,7 @@
 // judge = the result's `ok`/`code` (not-found · refused · bad-request · desktop-not-running) · repair/hand-off = a refused
 // password field or a closed app returns a sentence telling the agent to ask the person.
 
+import { randomUUID } from 'node:crypto';
 import { ENV_EVENT_PANE } from '../agent-events/protocol.js';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -23,6 +24,7 @@ export interface DesktopBrowserDeps {
   home: () => string;
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>;
   screenshotDir: () => string;
+  pdfOutputDir: () => string;
   now: () => Date;
   /** The desktop pane this agent runs in (ELANOUS_EVENT_PANE), named to the app as the browser's driver. */
   paneId: () => string | undefined;
@@ -32,6 +34,7 @@ const defaultDeps: DesktopBrowserDeps = {
   home: () => homedir(),
   fetchImpl: (url, init) => fetch(url, init),
   screenshotDir: () => join(tmpdir(), 'elanous-desktop-browser'),
+  pdfOutputDir: () => join(process.cwd(), 'outputs'),
   now: () => new Date(),
   paneId: () => process.env[ENV_EVENT_PANE],
 };
@@ -100,6 +103,7 @@ const ACTION: Record<DesktopBrowserToolName, string> = {
   desktop_browser_state: 'state',
   desktop_browser_snapshot: 'snapshot',
   desktop_browser_screenshot: 'screenshot',
+  desktop_browser_print_pdf: 'printpdf',
   desktop_browser_click: 'click',
   desktop_browser_press_key: 'presskey',
   desktop_browser_hover: 'hover',
@@ -247,6 +251,21 @@ function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>):
 async function run(name: DesktopBrowserToolName, args: Record<string, unknown>): Promise<ToolRunResult> {
   const body = await callDesktopBrowser(name, args);
   if (body.ok !== true) return body;
+  if (name === 'desktop_browser_print_pdf') {
+    if (typeof body.dataB64 !== 'string') return { ok: false, code: 'bad-response', output: 'The browser returned no PDF.' };
+    const bytes = Buffer.from(body.dataB64, 'base64');
+    if (bytes.subarray(0, 5).toString() !== '%PDF-') return { ok: false, code: 'bad-response', output: 'The browser returned an invalid PDF.' };
+    try {
+      const dir = deps.pdfOutputDir();
+      mkdirSync(dir, { recursive: true });
+      const path = join(dir, `page-${randomUUID()}.pdf`);
+      writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 });
+      const { dataB64: _data, ...result } = body;
+      return { ...result, path, output: `PDF saved to ${path}` };
+    } catch (error) {
+      return { ok: false, code: 'write-error', output: `Could not save PDF: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
   if (name === 'desktop_browser_screenshot' && typeof body.dataB64 === 'string') {
     const dir = deps.screenshotDir();
     mkdirSync(dir, { recursive: true });
@@ -283,6 +302,11 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
     name: 'desktop_browser_screenshot',
     description: 'PNG screenshot of the visible desktop browser page. Returns the image and the saved file path. Read-only.',
     parameters: obj({}),
+  },
+  desktop_browser_print_pdf: {
+    name: 'desktop_browser_print_pdf',
+    description: "Print the agent's current page to a single PDF in the server working directory's outputs folder; returns its absolute path. This does not open the native print dialog or send a keyboard shortcut.",
+    parameters: obj({ pageRanges: { type: 'string', description: 'Optional 1-based pages, e.g. 1-3,5. Omit for all pages.' } }),
   },
   desktop_browser_click: {
     name: 'desktop_browser_click',

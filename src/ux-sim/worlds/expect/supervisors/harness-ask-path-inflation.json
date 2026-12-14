@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HARNESS-ASK-PATH-INFLATION": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Five authored targets pass with file-specific read and write limits."
+    },
+    "supervisors/HARNESS-ASK-PATH-INFLATION-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Nine authored or fallback targets exceed the cap, and a request-wide read-only instruction stops before authoring."
+    },
+    "supervisors/HARNESS-ASK-PATH-INFLATION-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The December 14 first-run ask reaches launch precheck with five targets despite eight annotated sibling paths."
+    }
+  }
+}

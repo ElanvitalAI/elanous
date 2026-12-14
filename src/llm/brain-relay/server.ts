@@ -18,7 +18,7 @@ import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types.
 import type { LLMUsage } from '../../prompt-cache/types.js';
 import { redactSecretText } from '../../debug/log.js';
 import { RelayAdmission, type AdmitRefusal } from './admission.js';
-import type { RelayPolicy } from './policy.js';
+import { REVIEW_RELAY_CAPSULE_PREFIX, type RelayPolicy } from './policy.js';
 
 export const BRAIN_RELAY_PATH = '/v1/brain/relay';
 const CAPSULE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/;
@@ -192,9 +192,9 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     const upstream = new AbortController();
     const onGone = () => upstream.abort();
     request.signal.addEventListener('abort', onGone, { once: true });
-    // The asked backend first; refused at once (off · payer at cap · cooling down · full) → the next of hq_relay.order with a free
-    // slot now (a fresh HQ session gets the whole transcript — a miss is slower, never wrong); none free → queue on the asked one.
-    const order = [asked, ...deps.policy().order.filter(id => id !== asked)];
+    // Review model identity is part of verdict validity, so a pinned turn takes only the asked slot.
+    const policy = deps.policy();
+    const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX) && policy.bodySpill?.review === 'none';
     let slot: Awaited<ReturnType<RelayAdmission['admit']>> | null = null;
     let backendNow = asked;
     const spilled: string[] = [];
@@ -205,15 +205,19 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       // re-checked on resume: the backend went off / cooled / its payer reached the cap (or lost its route) while the turn was parked
       // → the parked session ends and its slot goes back; this turn is admitted afresh below (spill · fallback as for any turn)
       const now_ = deps.admission.check(parked.backend);
-      if (now_ || !deps.refOf(parked.backend)) {
+      const wrongBackend = pinned && parked.backend !== asked;
+      if (wrongBackend || now_ || !deps.refOf(parked.backend)) {
         parked.release();
         clearIdle(sessionKey);
         lastBackend.delete(sessionKey);
-        deps.endSession(sessionKey, `The parked turn ended: ${now_?.detail ?? `${parked.backend} has no route now`}.`);
-        spilled.push(`${parked.backend}:${now_?.refusal ?? 'disabled'}(parked)`);
+        const why = wrongBackend ? `review requested ${asked}` : now_?.detail ?? `${parked.backend} has no route now`;
+        deps.endSession(sessionKey, `The parked turn ended: ${why}.`);
+        if (!pinned) spilled.push(`${parked.backend}:${now_?.refusal ?? 'disabled'}(parked)`);
       } else { slot = { ok: true, release: parked.release, waitedMs: 0, queuedAt: null }; backendNow = parked.backend; }
     }
-    if (!slot) for (const id of order) {
+    if (!slot && pinned) slot = await deps.admission.admit(asked, capsuleKey, upstream.signal, { queue: false });
+    // Spill-enabled turns try the asked backend first, then the next free backend in policy order, then queue on the asked one.
+    if (!slot) for (const id of [asked, ...policy.order.filter(id => id !== asked)]) {
       if (!deps.refOf(id)) continue;
       const r = await deps.admission.admit(id, capsuleKey, upstream.signal, { queue: false });
       if (r.ok) { slot = r; backendNow = id; break; }
@@ -225,7 +229,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       request.signal.removeEventListener('abort', onGone);
       deps.record({ ...base, backend: asked, ref: null, outcome: 'refused', code: slot.refusal, ms: now() - started });
       const status = refusalStatus[slot.refusal];
-      return json({ error: { code: slot.refusal, status, retryable: false, detail: `${slot.detail}${spilled.length ? ` · tried ${spilled.join(' ')}` : ''}` } }, status);
+      return json({ error: { code: slot.refusal, status, retryable: pinned && (status === 429 || status === 503), detail: `${slot.detail}${spilled.length ? ` · tried ${spilled.join(' ')}` : ''}` } }, status);
     }
     const lease = slot;
     // the capsule came back: its parked turn continues (a refused ask above left the idle timer running — no orphan)
@@ -241,7 +245,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
       lease.release();
       request.signal.removeEventListener('abort', onGone);
       deps.record({ ...base, backend, ref: null, outcome: 'refused', code: 'disabled', ms: now() - started });
-      return json({ error: { code: 'disabled', status: 503, retryable: false, detail: `${backend} has no route now (policy changed)` } }, 503);
+      return json({ error: { code: 'disabled', status: 503, retryable: pinned, detail: `${backend} has no route now (policy changed)` } }, 503);
     }
     const ref = route.ref;
 
@@ -317,7 +321,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
           if (limit) deps.admission.coolDown(backend, String((e as Error)?.message ?? e).slice(0, 160));
           const status = typeof (e as { status?: unknown })?.status === 'number' ? (e as { status: number }).status : 502;
           // only a message of our own making goes back — a vendor error text could name an account
-          // a limit is retryable: the backend is cooling down now, so the capsule's one retry spills along hq_relay.order
+          // Retry after a limit rechecks admission. A pinned review waits if its backend is cooling down.
           send({ error: { code: limit ? 'limit' : 'upstream-failed', status, retryable: true, detail: limit ? `${backend} answered a usage limit` : `${backend} turn failed (${status})` } });
           end(upstream.signal.aborted ? 'aborted' : 'error', limit ? 'limit' : 'upstream-failed');
         } finally {

@@ -65,7 +65,7 @@ export interface OrganSpec {
   /** A contested hand goes to the lower number first. */
   readonly priority: number;
   readonly members: readonly OrganMember[];
-  readonly form: { readonly source: string; readonly unitsAtLeast: number; readonly windowMin: number };
+  readonly form: { readonly source: string; readonly unitsAtLeast: number; readonly windowMin: number; readonly repairProgressMin?: number; readonly agedFailMin?: number };
   readonly dissolve: { readonly whenAllDone: boolean; readonly onBudgetExhausted: boolean; readonly idleMin: number };
   readonly budget: { readonly elanRunsMax: number; readonly wallMin: number };
   /** A resident member whose last tick is older than this is down. */
@@ -239,7 +239,10 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
   const supervisor = { ref: supRef, arg: { maxEdits: num(argRaw.max_edits, 'supervisor.arg.max_edits'), allowedKinds: list(argRaw.allowed_kinds, 'supervisor.arg.allowed_kinds'), authority: list(argRaw.authority, 'supervisor.arg.authority') } };
   const spec: OrganSpec = {
     id, title: str(doc.title, 'title'), goal: str(doc.goal, 'goal'), level, ...(audience ? { audience } : {}), priority: num(doc.priority, 'priority'), members,
-    form: { source: str(form.source, 'form.source'), unitsAtLeast: num(form.units_at_least, 'form.units_at_least'), windowMin: num(form.window_min, 'form.window_min') },
+    form: { source: str(form.source, 'form.source'), unitsAtLeast: num(form.units_at_least, 'form.units_at_least'), windowMin: num(form.window_min, 'form.window_min'),
+      ...(form.repair_progress_min === undefined ? {} : { repairProgressMin: num(form.repair_progress_min, 'form.repair_progress_min') }),
+      ...(form.aged_fail_min === undefined ? {} : { agedFailMin: num(form.aged_fail_min, 'form.aged_fail_min') }),
+    },
     dissolve: { whenAllDone: bool(dis.when_all_done, 'dissolve.when_all_done'), onBudgetExhausted: bool(dis.on_budget_exhausted, 'dissolve.on_budget_exhausted'), idleMin: num(dis.idle_min, 'dissolve.idle_min') },
     budget: { elanRunsMax: num(bud.elan_runs_max, 'budget.elan_runs_max'), wallMin: num(bud.wall_min, 'budget.wall_min') },
     membersFreshMin: num(doc.members_fresh_min, 'members_fresh_min'),

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: RAIL-CATCHUP-HOST-RESULT
+    module: src/ux-sim/sim-world/guardian/rail-catchup-host-result.ts

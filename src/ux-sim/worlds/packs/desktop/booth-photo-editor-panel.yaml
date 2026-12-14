@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-PHOTO-EDITOR-PANEL
+    module: src/ux-sim/sim-world/desktop/booth-photo-editor-panel.ts
+  - id: BOOTH-PHOTO-EDITOR-PANEL-EDGES
+    module: src/ux-sim/sim-world/desktop/booth-photo-editor-panel.ts
+  - id: BOOTH-PHOTO-EDITOR-PANEL-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-photo-editor-panel.ts

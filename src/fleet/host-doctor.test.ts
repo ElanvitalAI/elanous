@@ -22,6 +22,7 @@ import {
 import { loadMachineLedger, validateMachineLedger } from '../machines/machine-ledger.js';
 import type { ResourceView } from '../control-plane/ledger.js';
 import { debug } from '../debug/log.js';
+import { readResourceLedger, recordWorldEvents } from '../resource-ledger/resource-ledger.js';
 import type { UserConfig } from '../user-config/types.js';
 
 // SPOT-ONBOARD-ONE-DEFINITION: these hosts are permanent hosts (the onboard.done kind the CLI reads) — an unknown kind is unmeasured
@@ -55,6 +56,9 @@ const HEALTHY: Record<string, string> = {
   'cat /proc/version 2>/dev/null || true': 'Linux version 6.1.0 (gcc) #1 SMP',
   [probeOf('ssh.batch')]: 'ok',
   [probeOf('tailnet.online')]: 'online',
+  'tailscale status --json': '{"BackendState":"Running","Peer":{"peer":{"TailscaleIPs":["100.64.1.2"]}}}',
+  'ip route get 100.64.1.2': '100.64.1.2 dev tailscale0 src 100.64.1.3',
+  'route -n get 100.64.1.2': 'interface: utun7',
   'command -v bun; command -v codex': '/usr/local/bin/bun\n/usr/local/bin/codex',
   "docker info --format '{{.ServerVersion}}' 2>/dev/null": '27.0.1',
   [probeOf('k3d.cluster')]: 'present',
@@ -105,7 +109,7 @@ describe('fleet membership: live registry is source, YAML is intent', async () =
     const report = await runHostDoctor({ onboard: PERMANENT, host: 'minih', remote: remoteFrom(HEALTHY), expected: HQ, membership });
     expect(report.ok).toBe(true);
     expect(formatHostDoctorLines(report)).toContainEqual(expect.stringContaining('✓ registry.member'));
-    expect(report.checks).toHaveLength(12);
+    expect(report.checks).toHaveLength(13);
   });
 
   test('missing, expired and role-mismatched machine are fail, not an empty successful registry', async () => {
@@ -178,7 +182,7 @@ describe('host doctor bundles', async () => {
     expect(report.platform).toBe('linux');
     expect(report.checks.map((check) => check.id).sort()).toEqual([
       'docker.engine', 'image.arch', 'image.pin', 'install.version', 'k3d.cluster', 'node.present',
-      'path.noninteractive', 'registry.local', 'ssh.batch', 'tailnet.online',
+      'path.noninteractive', 'registry.local', 'ssh.batch', 'tailnet.online', 'tailnet.route',
     ].sort());
     expect(report.checks.every((check) => check.status === 'pass')).toBe(true);
     expect(report.ok).toBe(true);
@@ -316,7 +320,7 @@ describe('host doctor setup-status shape', async () => {
     expect(parsed.missing).toEqual([]);
     expect(parsed.fixHref).toBeNull();
     expect(parsed.ok).toBe(true);
-    expect(parsed.checks.length).toBe(12);
+    expect(parsed.checks.length).toBe(13);
   });
 
   test('doctor host CLI includes injected Nexus and parent-host membership readings', async () => {
@@ -470,4 +474,100 @@ describe('host doctor unreachable host is short-circuited (review should-fix)', 
     expect(report.checks.every((check) => check.status === 'unmeasured')).toBe(true);
     expect(report.checks.every((check) => !check.expected.includes('2>/dev/null'))).toBe(true);
   });
+});
+
+test('online macOS tailscale with an en0 route fails the route check', async () => {
+  const report = await runHostDoctor({
+    host: 'host-a',
+    remote: remoteFrom({
+      ...HEALTHY,
+      'uname -s': 'Darwin',
+      'tailscale status --json': '{"BackendState":"Running","Peer":{"peer":{"TailscaleIPs":["100.64.1.2"]}}}',
+      'route -n get 100.64.1.2': 'interface: en0',
+    }),
+  });
+  expect(report.checks.find(({ id }) => id === 'tailnet.online')?.status).toBe('pass');
+  expect(report.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'fail', observed: 'en0' });
+});
+
+test('macOS CLI absence is unmeasured and requires a human even with --fix', async () => {
+  const probes: string[] = [];
+  const report = await runHostDoctor({
+    host: 'host-a', fix: true,
+    remote: (host, command) => {
+      probes.push(command);
+      if (command === 'tailscale status --json') return { status: 127, stdout: '', stderr: 'tailscale: command not found' };
+      return remoteFrom({ ...HEALTHY, 'uname -s': 'Darwin' })(host, command);
+    },
+  });
+  expect(report.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'unmeasured', fixKind: 'human' });
+  expect(probes).not.toContain('tailscale down && tailscale up --accept-routes');
+});
+
+test('tailnet timeout uses the registered LAN address and stays unmeasured without one', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-lan-'));
+  try {
+    const ledgerPath = join(root, 'events.jsonl');
+    const at = '2026-12-14T00:00:00Z';
+    recordWorldEvents([{ event: 'world-actor', at, by: 'OP', actor: {
+      id: 'host:host-a', host: 'host-a', kind: 'host', mode: 'owner', registered: true, meta: { lanAddress: '192.168.7.12' },
+    } }], ledgerPath);
+    const calls: string[] = [];
+    const remote: HostDoctorRemote = (host, command) => {
+      calls.push(host);
+      return host === '192.168.7.12' ? remoteFrom(HEALTHY)(host, command)
+        : { status: null, stdout: '', stderr: 'Connection timed out', timedOut: true };
+    };
+    const withLan = await runHostDoctor({ host: 'host-a', remote, ledgerPath });
+    expect(withLan.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'pass', observed: 'tailscale0' });
+    expect(calls[0]).toBe('host-a');
+    expect(calls.slice(1).every((host) => host === '192.168.7.12')).toBe(true);
+    calls.length = 0;
+    const noLan = await runHostDoctor({ host: 'host-b', remote, ledgerPath });
+    expect(noLan.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'unmeasured' });
+    expect(calls).toEqual(['host-b']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('reconnect rechecks the route, audits each act, and enforces the per-host cooldown and cap', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-route-fix-'));
+  try {
+    const ledgerPath = join(root, 'events.jsonl');
+    let iface = 'en0';
+    let fixes = 0;
+    let minutes = 0;
+    const options = {
+      host: 'host-a', fix: true, ledgerPath, by: 'OP', now: () => new Date(Date.UTC(2026, 11, 14, 0, minutes)),
+      remote: (host: string, command: string) => {
+        if (command === 'tailscale down && tailscale up --accept-routes') {
+          fixes++;
+          if (fixes === 1) iface = 'utun7';
+          return { status: fixes === 1 ? 0 : 1, stdout: '', stderr: '' };
+        }
+        return remoteFrom({ ...HEALTHY, 'uname -s': 'Darwin', 'route -n get 100.64.1.2': `interface: ${iface}` })(host, command);
+      },
+    };
+    const healed = await runHostDoctor(options);
+    expect(healed.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'pass', observed: 'utun7' });
+    expect(healed.repairs).toHaveLength(1);
+    expect(readResourceLedger(ledgerPath)).toMatchObject([
+      { event: 'world-host-cognition', by: 'OP', at: '2026-12-14T00:00:00.000Z', host: 'host-a', result: 'acted' },
+    ]);
+    iface = 'en0';
+    expect((await runHostDoctor(options)).checks.find(({ id }) => id === 'tailnet.route')?.fix).toContain('cooldown');
+    expect(fixes).toBe(1);
+    minutes = 5;
+    const failed = await runHostDoctor(options);
+    expect(failed.checks.find(({ id }) => id === 'tailnet.route')?.status).toBe('fail');
+    expect(failed.repairs?.[0]?.result).toBe('failed');
+    minutes = 10;
+    const exhausted = await runHostDoctor(options);
+    expect(exhausted.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'fail', fixKind: 'human' });
+    expect(fixes).toBe(2);
+    expect(readResourceLedger(ledgerPath)).toHaveLength(2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -26,3 +26,14 @@ desktop_daemon_probe:
   # `nexus show --json` is a bun start; 2s was too tight on a loaded machine. Runs off the UI thread.
   nexus_show_timeout_ms: 8000
   wsl_registry_key: 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Lxss'
+  # DESKTOP-WIN-WSL-MISSING-LOCALE (12-14 Korean Windows 11 25H2 rehearsal): is WSL itself installed — read before any wsl.exe run,
+  # from facts that do not change with the Windows language. On a PC without WSL the inbox wsl.exe stub prints a localized
+  # «press any key to install» and exits 1 with no output, so its text and exit code cannot tell «missing» from «broken».
+  # `sc.exe query <service>` exit codes are Win32 codes: 0 = exists · 1060 = ERROR_SERVICE_DOES_NOT_EXIST · else unreadable.
+  # Any service present or the Store package's wsl.exe present = installed · every service 1060 and no wsl.exe = missing
+  # (→ the one-UAC kit) · anything unreadable = unknown (the old list-based path, never a wrong elevation).
+  wsl_presence:
+    services:
+      - WslService     # the Store WSL package (wsl --install)
+      - LxssManager    # the inbox optional feature (Windows 10 / older)
+    store_exe_under_program_files: [WSL, wsl.exe]

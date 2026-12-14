@@ -12,7 +12,7 @@ import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { listLaunches, parseRunTimeoutPolicy, startRateGate, type RunTimeoutPolicy } from './trigger-launch.js';
+import { admitLaunch, dropForcedStart, listLaunches, parseRunTimeoutPolicy, recordForcedStart, startRateGate, type RunTimeoutPolicy } from './trigger-launch.js';
 import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type RowIsolateDeps, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
 import { readIsolation, recordInProcessDurations } from './trigger-row-isolate.js';
 
@@ -202,4 +202,142 @@ test('overlapping full tick and --only tick on two independent connections to on
     expect(listLaunches(w.db).length).toBe(4); // 출처: #44359 — the ledger both connections claim into holds no more than max
     expect(new Set(listLaunches(other).map(l => l.graphId)).size).toBe(4); // 출처: #44359 — no trigger launched twice by the two passes
   } finally { other.close(); w.db.close(); }
+});
+
+test('capacity first attempts can start after the ordinary start share fills, up to the active cap', async () => {
+  const spot = 'guardian-spot-workers';
+  const reserve = { slots: 10, graphs: [SUP], mode: 'partition' as const, lagMin: 20, shedMax: 2, cardTo: 'GUARDIAN' };
+  const startRate = { ...CAPPED.startRate!, supervisorMax: 2, partition: true, capacityReserve: [spot] };
+  for (const { load1, ordinary, filler, total } of [
+    { load1: 1, ordinary: 2, filler: [SUP], total: 4 },
+    { load1: 20, ordinary: 1, filler: [], total: 2 },
+  ]) {
+    const w = world([...ids(4), spot, ...filler], { ...BASE, reserve, startRate }, { load1, ncpu: 4 });
+    try {
+      for (const id of ids(ordinary)) expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+      expect(launchedIn(await tickTriggers(w.db, w.deps, { only: spot }))).toEqual([spot]);
+      for (const id of filler) expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+      expect(launchedIn(await tickTriggers(w.db, w.deps))).toEqual([]);
+      expect(listLaunches(w.db)).toHaveLength(total);
+    } finally { w.db.close(); }
+  }
+});
+
+const SPOT = 'guardian-spot-workers';
+const shippedPolicy = parseRunTimeoutPolicy(readFileSync(join(import.meta.dir, '../../graphs/policies/trigger-registry.yaml'), 'utf8'));
+
+/** The shipped pack with synthetic supervisors filling the carve and `ordinary` ordinary starts on top (shed or not). */
+function filledTotal(shedding: boolean, extraOrdinary = 0) {
+  const rate = shippedPolicy.startRate!;
+  const max = shedding ? rate.shed!.max : rate.max;
+  const supervisors = ids(Math.min(rate.supervisorMax!, max - 1)).map(id => `supervisor-${id}`);
+  const ordinaryIds = ids(max - supervisors.length + extraOrdinary);
+  const reserve = shippedPolicy.reserve!;
+  const policy = {
+    ...shippedPolicy,
+    reserve: { ...reserve, graphs: supervisors },
+    // Keep the synthetic supervisors within the shipped batch cutoff.
+    perGraph: { ...shippedPolicy.perGraph, ...Object.fromEntries(supervisors.map(id => [id, reserve.batchOverSec!])) },
+  };
+  const w = world([...supervisors, ...ordinaryIds, SPOT], policy, { load1: shedding ? rate.shed!.load1PerCore + 1 : 0, ncpu: 1 });
+  return { w, rate, max, supervisors, ordinaryIds };
+}
+
+test.each([
+  { name: '13/14', shedding: false, ordinary: 5, before: 13, forced: false, cap: 'max=14' },
+  { name: '14/14', shedding: false, ordinary: 6, before: 14, forced: true, cap: 'max=14' },
+  { name: '5/6 under shed', shedding: true, ordinary: 0, before: 5, forced: false, cap: 'shed.max=6' },
+  { name: '6/6 under shed', shedding: true, ordinary: 1, before: 6, forced: true, cap: 'shed.max=6' },
+])('capacity first attempt after the reserve fills: $name', async ({ shedding, ordinary, before, forced, cap }) => {
+  const { w, supervisors, ordinaryIds } = filledTotal(shedding);
+  try {
+    for (const id of [...supervisors, ...ordinaryIds.slice(0, ordinary)]) {
+      expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+    }
+    expect(listLaunches(w.db)).toHaveLength(before);
+    // CAPACITY-GRAPH-SHED-STARVED: room under the total → an ordinary start · a full total (shed or not) → one forced start at once
+    // (force_max bound) instead of a deferred window that the next cron window coalesces
+    const events = await tickTriggers(w.db, w.deps, { only: SPOT });
+    expect(launchedIn(events)).toEqual([SPOT]);
+    const force = events.find(e => e.event === 'starved-force-start');
+    if (forced) expect(force?.detail).toContain(`start_rate.${cap} reached`);
+    else expect(force).toBeUndefined();
+    expect(listLaunches(w.db)).toHaveLength(before + 1);
+    expect(launchedIn(await tickTriggers(w.db, w.deps))).toEqual([]);
+    expect(listLaunches(w.db)).toHaveLength(before + 1);
+  } finally { w.db.close(); }
+});
+
+test('capacity force start keeps the bounds: an ordinary row still waits starved_after windows · force_max spent → the capacity graph defers', async () => {
+  const { w, rate, max, supervisors, ordinaryIds } = filledTotal(true, 1);
+  const aging = rate.aging!;
+  try {
+    for (const id of [...supervisors, ordinaryIds[0]!]) expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+    expect(listLaunches(w.db)).toHaveLength(max);
+    // an ordinary row refused at the same full total is not starved yet (starved_after windows are) — unchanged
+    expect(aging.starvedAfter).toBeGreaterThan(0);
+    const ordinaryEvents = await tickTriggers(w.db, w.deps, { only: ordinaryIds[1]! });
+    expect(launchedIn(ordinaryEvents)).toEqual([]);
+    expect(ordinaryEvents.find(e => e.event === 'starved-force-start')).toBeUndefined();
+    // force_max forced starts already in the window → the capacity graph defers like before (the bound is shared)
+    for (let i = 0; i < aging.forceMax; i++) recordForcedStart(w.db, `sim-forced-${i}`, `sim-forced-${i}`, new Date(T0).toISOString());
+    const held = await tickTriggers(w.db, w.deps, { only: SPOT });
+    expect(launchedIn(held)).toEqual([]);
+    expect(held.find(e => e.event === 'deferred')?.detail).toContain(`start_rate.shed.max=${max} reached`);
+    // the forced rows leave the window while the total stays full → the deferred capacity window takes one forced start
+    for (let i = 0; i < aging.forceMax; i++) dropForcedStart(w.db, `sim-forced-${i}`);
+    const forced = await tickTriggers(w.db, w.deps, { only: SPOT });
+    expect(launchedIn(forced)).toEqual([SPOT]);
+    expect(forced.find(e => e.event === 'starved-force-start')?.detail).toContain(`start_rate.shed.max=${max} reached`);
+    expect(listLaunches(w.db)).toHaveLength(max + 1);
+  } finally { w.db.close(); }
+});
+
+test('review-waiver starts while the ordinary open-run share is saturated', async () => {
+  const waiver = 'review-waiver';
+  const reserve = shippedPolicy.reserve!;
+  const fillers = ids(shippedPolicy.hqMax - reserve.slots);
+  // The boot-rate gate is tested separately. Keep the open runs alive across both passes.
+  const w = world([...fillers, waiver], { ...shippedPolicy, startRate: undefined });
+  try {
+    for (const id of fillers) await tickTriggers(w.db, w.deps, { only: id });
+    const events = await tickTriggers(w.db, w.deps, { only: waiver });
+    expect(events.find(event => event.graphId === waiver && event.event === 'deferred')).toBeUndefined();
+    expect(launchedIn(events)).toEqual([waiver]);
+    expect(listLaunches(w.db).length).toBeLessThanOrEqual(shippedPolicy.hqMax);
+  } finally { w.db.close(); }
+});
+
+test('landing critical reserve counts pending first attempts and does not admit retries into the carve', () => {
+  const waiver = 'review-waiver';
+  const landing = 'land-stage-organ';
+  const slots = shippedPolicy.reserve!.landingCritical!.slots;
+  const ordinary = ids(shippedPolicy.hqMax - shippedPolicy.reserve!.slots - slots)
+    .map(graphId => ({ graphId, live: true }));
+  expect(admitLaunch(shippedPolicy, waiver, ordinary, 2).ok).toBe(false);
+  expect(admitLaunch(shippedPolicy, waiver, ordinary).ok).toBe(true);
+  expect(admitLaunch(shippedPolicy, landing, [...ordinary, { graphId: waiver, live: false }]).ok).toBe(false);
+  expect(admitLaunch(shippedPolicy, landing, [...ordinary.slice(1), { graphId: waiver, live: true, attempt: 2 }]).ok).toBe(true);
+});
+
+test('judge-butler starts after the supervisor start share fills, within the global cap', async () => {
+  const rate = shippedPolicy.startRate!;
+  const supervisors = ids(rate.supervisorMax!);
+  const ordinary = ids(rate.max).slice(supervisors.length, -1);
+  const judge = 'judge-butler';
+  const policy = {
+    ...shippedPolicy,
+    reserve: { ...shippedPolicy.reserve!, graphs: [...shippedPolicy.reserve!.graphs, ...supervisors] },
+  };
+  const w = world([...supervisors, ...ordinary, judge], policy);
+  try {
+    for (const id of [...supervisors, judge]) {
+      registerTrigger(w.db, { ...decl(id), goalDeadlineMin: 30 }, { now: new Date(T0 - MIN), update: true });
+    }
+    for (const id of [...supervisors, ...ordinary]) {
+      expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+    }
+    expect(launchedIn(await tickTriggers(w.db, w.deps, { only: judge }))).toEqual([judge]);
+    expect(listLaunches(w.db)).toHaveLength(rate.max);
+  } finally { w.db.close(); }
 });

@@ -89,8 +89,9 @@ test('the review ledger carries the judge request (scope · cell · who asked) a
   // asked again next tick: idempotent (no new row)
   const n = store.rows.length;
   expect([requestReview(io, { pr: 46006, head: H, actor: 'JUDGE-BUTLER', via: 'judge', scope: 'security-4', cell: 'C-1' }, T).ok, store.rows.length]).toEqual([true, n]);
+  // 215dfae33986: standalone judge waits identify the landed head explicitly.
   const waits = judgeRequestWaits(projectReviewLedger(store.rows));
-  expect(waits).toEqual([{ pr: 46006, head: H, since: '2026-12-01T00:00:00.000Z', scope: 'security-4', cell: 'C-1' }]);
+  expect(waits).toEqual([{ pr: 46006, head: H, since: '2026-12-01T00:00:00.000Z', scope: 'security-4', cell: 'C-1', postLand: true }]);
   // a land-graph row for the same PR×head comes first (one review serves both)
   expect(mergeWaits([{ pr: 46006, head: H, since: 'x' }], waits)).toEqual([{ pr: 46006, head: H, since: 'x', scope: 'security-4', cell: 'C-1' }]);
   // a failed result keeps it waiting · a reviewed result ends the wait

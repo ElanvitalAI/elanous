@@ -17,11 +17,10 @@ import { livePrHeadRetrySpent, liveReviewFailureBlocks, prHeadRetrySpent } from 
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../kit/stage-ledger/review.js';
 import { loadReviewPlacementPolicy, placeSelfReview, REVIEW_AUTH_FAILURE_RE, type PlacementRunDeps } from './review-placement.js';
 import { runSelfReviewCliCommand, selfReviewJsonLine } from './self-review-cli.js';
-import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { liveReviewIo } from '../kit/stage-ledger/review-live.js';
 import { HEAD_NORMAL, OPTS, harness, isolateReviewState } from './self-review-cli-test-fixture.js';
 
-isolateReviewState();
+const testState = isolateReviewState();
 
 const PR = 45483; // 출처: 12-11 20:30–21:16Z review ledger — the one PR whose delta failures put the reviewers out
 const OTHER_PR = 45527; // 출처: 12-11 22:18Z review ledger — the next PR, reviewed by terra while the others were out
@@ -75,7 +74,7 @@ test('① one run written by both writers (placement ⊕ review-loop settle · s
   const row = (at: number, reviewer: string, failureReason: string, via: string, runId?: string) => ({ phase: 'result', at: new Date(at).toISOString(),
     meta: { pr: PR, head: HEAD, reviewer, via, failed: true, reviewed: false, failureReason, ...(runId ? { runId } : {}) } });
   // two runs, each written by placement and again by the loop's settle row (same id)
-  const rows: unknown[] = [row(START, 'terra', 'delta-assessment-incomplete', 'self-review', 'tok1#terra'), row(START + 3_000, 'terra', 'failed: delta-assessment-incomplete', 'review-loop', 'tok1#terra'),
+  const rows: unknown[] = [row(START, 'terra', 'delta-assessment-incomplete [full-review-once]', 'self-review', 'tok1#terra'), row(START + 3_000, 'terra', 'failed: delta-assessment-incomplete', 'review-loop', 'tok1#terra'),
     row(START + 2 * MIN, 'claude-acp', 'no-verdict-line', 'self-review', 'tok2#claude-acp'), row(START + 2 * MIN + 1_000, 'claude-acp', 'failed: no-verdict-line', 'review-loop', 'tok2#claude-acp'),
     row(START + 3 * MIN, 'claude-acp', 'failed: reviewer process exit 1', 'self-review', 'tok3#claude-acp')]; // a reviewer fault: not the PR's
   expect(prHeadRetrySpent(rows, PR, HEAD, mix)).toBeNull(); // 2 runs < 3
@@ -112,7 +111,7 @@ test('① placement: a spent head stops the fall-through — the PR\'s failure n
   const runs: Reviewer[] = [];
   const runLocal = async (brain: { reviewer: Reviewer }) => {
     runs.push(brain.reviewer);
-    return { failed: 1, results: [{ pr: PR, reviewed: false, headCommit: HEAD, failureReason: 'delta-assessment-incomplete' }] };
+    return { failed: 1, results: [{ pr: PR, reviewed: false, headCommit: HEAD, failureReason: 'delta-assessment-incomplete [full-review-once]' }] };
   };
   const call = (d: PlacementRunDeps) => placeSelfReview({ localHost: 'mshq', reviewArgv: [String(PR), '--json'], prArgs: [String(PR)], env: {}, policy: placement,
     brain: { reviewer: 'terra', decision: decisionFor(PR) }, runLocal, takeResults: () => {} }, d);
@@ -125,7 +124,7 @@ test('① placement: a spent head stops the fall-through — the PR\'s failure n
   const log: Array<{ event: string; data: Record<string, unknown> }> = [];
   const retryRows: string[] = [];
   const spentAfter = 2; // 출처: scene — two earlier PR-side failures in the ledger (policy pr_head_retry_max 3)
-  expect(await call({ ...deps({ log, retryRows }), prHeadSpent: (pr, head) => prHeadRetrySpent([], pr, head, mix, [...Array(spentAfter).fill('delta-assessment-incomplete'), ...retryRows]) })).toBe(1);
+  expect(await call({ ...deps({ log, retryRows }), prHeadSpent: (pr, head) => prHeadRetrySpent([], pr, head, mix, [...Array(spentAfter).fill('delta-assessment-incomplete [full-review-once]'), ...retryRows]) })).toBe(1);
   expect(runs).toEqual(['terra']);
   expect(log.some(r => r.event === 'fallback')).toBe(false);
   expect(log.find(r => r.event === 'pr-head-retry-spent')?.data.why).toContain('pr-head-retry-spent');
@@ -241,7 +240,7 @@ test('① an explicit reviewer call by PR URL meets the same head bound — refu
 test('① real ledger: three explicit runs on one head fail no-verdict-line → the fourth is refused before any model call', async () => {
   const fail = { verdict: 'fail', reviewed: false, failureReason: 'no-verdict-line', mustFix: [], shouldFix: [] } as never;
   const h = harness({ reviews: Array.from({ length: 40 }, () => fail) }); // the CLI may retry inside one run · every model call fails
-  const root = effectiveInstanceRoot();
+  const root = testState.root;
   const io = liveReviewIo(root)!;
   let k = 0;
   const d: PlacementRunDeps = { ...deps({ log: [] }),
@@ -257,7 +256,7 @@ test('① real ledger: three explicit runs on one head fail no-verdict-line → 
     const before = h.reviewInputs.length;
     await placeSelfReview({ localHost: 'mshq', reviewArgv: ['5505', '--json'], prArgs: ['5505'], env: {}, policy: placement,
       brain: { reviewer: 'terra', decision: { ...decisionFor(5505), order: ['terra'] as Reviewer[], fallback: [] as Reviewer[] } },
-      runLocal: async () => { const out = await runSelfReviewCliCommand(['5505'], { ...OPTS, json: true }, h.deps); runs.push(out.results[0] ?? {}); return { failed: out.failed, results: out.results, final: true }; } }, d);
+      runLocal: async placedBrain => { const out = await runSelfReviewCliCommand(['5505'], { ...OPTS, json: true, placedBrain }, h.deps); runs.push(out.results[0] ?? {}); return { failed: out.failed, results: out.results, final: true }; } }, d);
     modelCalls.push(h.reviewInputs.length - before);
   }
   expect(modelCalls.slice(0, 3).every(n => n > 0)).toBe(true);

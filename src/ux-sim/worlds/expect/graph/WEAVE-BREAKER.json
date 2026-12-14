@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-BREAKER": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Three real ARG supervisor failures open one breaker card; the next run uses R0 and one half-open success restores adaptive authority."
+    }
+  }
+}

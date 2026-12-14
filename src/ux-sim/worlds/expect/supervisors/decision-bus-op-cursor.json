@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DECISION-BUS-OP-CURSOR": {
+      "expect": "green",
+      "greenSince": "2026-12-14 DECISION-BUS-OP-CURSOR",
+      "reason": "Director ack through the last decision clears the OP unread card."
+    },
+    "supervisors/DECISION-BUS-OP-CURSOR-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 DECISION-BUS-OP-CURSOR",
+      "reason": "Partial ack leaves only later pointers. The legacy reader and CLI writer checks retain their behavior."
+    },
+    "supervisors/DECISION-BUS-OP-CURSOR-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 DECISION-BUS-OP-CURSOR",
+      "reason": "The live sweep over synthetic HQ reports zero overdue decisions and no card after Director ack."
+    }
+  }
+}

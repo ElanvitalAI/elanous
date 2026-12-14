@@ -17,9 +17,25 @@ export interface CountSpec {
   older_than_min?: { field: string; min: number };
   window_min?: { field: string; min: number };
 }
-export interface Measure { source: string; path?: string; count?: CountSpec; pending?: { event: string; cleared_by: string[]; field?: string } }
+export interface Measure {
+  source: string; path?: string; count?: CountSpec;
+  pending?: { event: string; cleared_by: string[]; field?: string };
+  freshness?: { path: string; max_age_min: number };
+}
 export interface Condition { measure: Measure; red: Bound }
-export interface Signal { id: string; stage: string; domain: string; all: Condition[]; action: string; capacity?: boolean }
+interface LandingImpact {
+  blocked: Measure[];
+  weight: number;
+  decline?: { current: Measure; baseline: Measure; weight: number };
+  exclude_when?: Condition[];
+  exclude_reason?: string;
+}
+export interface SelectionSignal {
+  binding_when?: Condition[];
+  throughput_direct?: boolean;
+  landing_impact?: LandingImpact;
+}
+export interface Signal extends SelectionSignal { id: string; stage: string; domain: string; all: Condition[]; action: string; capacity?: boolean }
 export interface SourceSpec { kind: 'cli' | 'file' | 'last' | 'jsonl' | 'mtime'; argv?: string[]; path?: string }
 export interface CouncilPolicy {
   meeting: { every_min: number; due_min: number; improve_ratio: number; hold_when_improving: number; autopsy_after_steps: number;
@@ -29,6 +45,7 @@ export interface CouncilPolicy {
   sources: Record<string, SourceSpec>;
   signals: Signal[];
   doctor_stage_map: Record<string, string>;
+  selection?: { no_improvement_after: number; impact_over_direct_ratio?: number };
 }
 
 /** One source read: a JSON value (cli · file · last), tail rows (jsonl) or an age in minutes (mtime) · ok false = unreadable. */
@@ -37,13 +54,17 @@ export type Readings = Record<string, Reading>;
 
 export interface SignalVerdict {
   id: string; stage: string; domain: string;
-  /** true = every condition red · false = some condition green · null = a condition unmeasured (and none green) */
+  /** true = every condition red · false = all conditions measured and some green · null = a condition unmeasured */
   red: boolean | null;
   values: (number | null)[];
   /** how far into red the first condition is (≥ 0 when red) — the «did it go down» yardstick */
   depth: number | null;
+  binding?: string[];
+  bindingUnmeasured?: boolean;
+  misses?: number;
+  landingImpact?: ReturnType<typeof assessLandingImpact>;
 }
-export interface StageRow { id: string; label: string; state: 'red' | 'green' | 'unmeasured' | 'none'; owner: string | null; red: string[]; unmeasured: string[] }
+export interface StageRow { id: string; label: string; state: 'red' | 'green' | 'unmeasured' | 'none'; owner: string | null; red: string[]; unmeasured: string[]; prescription?: { red: string[]; owner: string | null } | null }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -72,8 +93,27 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
     if (!stageIds.has(s?.stage)) errors.push(`signal ${s?.id}: stage ${s?.stage} not declared`);
     if (!s?.domain || (rnrDomains && !rnrDomains.has(s.domain))) errors.push(`signal ${s?.id}: domain ${s?.domain} is not a liaison-map rnr domain`);
     if (!Array.isArray(s?.all) || !s.all.length) errors.push(`signal ${s?.id}: all needs a condition`);
-    for (const c of s?.all ?? []) {
+    if (s?.binding_when !== undefined && !Array.isArray(s.binding_when)) errors.push(`signal ${s.id}: binding_when must be a list`);
+    if (s?.throughput_direct !== undefined && typeof s.throughput_direct !== 'boolean') errors.push(`signal ${s.id}: throughput_direct must be boolean`);
+    const impact = s?.landing_impact;
+    if (impact && (!Array.isArray(impact.blocked) || !impact.blocked.length || !Number.isFinite(impact.weight) || impact.weight <= 0
+      || (impact.decline && (!Number.isFinite(impact.decline.weight) || impact.decline.weight < 0))
+      || (impact.exclude_when !== undefined && (!Array.isArray(impact.exclude_when) || !impact.exclude_reason)))) {
+      errors.push(`signal ${s.id}: invalid landing_impact`);
+    }
+    if (impact) {
+      const measures = [...(Array.isArray(impact.blocked) ? impact.blocked : []),
+        ...(impact.decline ? [impact.decline.current, impact.decline.baseline] : [])];
+      if (measures.some(m => !m?.source || !sources[m.source])) errors.push(`signal ${s.id}: landing_impact source not declared`);
+    }
+    for (const c of [...(Array.isArray(s?.all) ? s.all : []), ...(Array.isArray(s?.binding_when) ? s.binding_when : []),
+      ...(Array.isArray(impact?.exclude_when) ? impact.exclude_when : [])]) {
       if (!c?.measure?.source || !sources[c.measure.source]) errors.push(`signal ${s.id}: source ${c?.measure?.source} not declared`);
+      const fresh = c?.measure?.freshness;
+      if (fresh !== undefined && (typeof fresh?.path !== 'string' || !fresh.path ||
+        !Number.isFinite(fresh.max_age_min) || fresh.max_age_min < 0)) {
+        errors.push(`signal ${s.id}: freshness requires a timestamp path and a nonnegative max_age_min`);
+      }
       const b = c?.red ?? {};
       if ([b.at_least, b.at_most, b.below_path].filter(v => v !== undefined).length !== 1) errors.push(`signal ${s.id}: red needs exactly one of at_least · at_most · below_path`);
     }
@@ -81,8 +121,16 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
   }
   const map = isObj(doc.doctor_stage_map) ? doc.doctor_stage_map as Record<string, string> : {};
   for (const [k, v] of Object.entries(map)) if (!stageIds.has(v)) errors.push(`doctor_stage_map.${k}: ${v} not a stage`);
+  const selection = doc.selection as CouncilPolicy['selection'];
+  if (doc.selection !== undefined && (!selection || !Number.isInteger(selection.no_improvement_after) || selection.no_improvement_after < 1)) {
+    errors.push('selection.no_improvement_after must be a positive integer');
+  }
+  const ratio = selection?.impact_over_direct_ratio;
+  if (ratio !== undefined && (!Number.isFinite(ratio) || ratio < 1)) {
+    errors.push('selection.impact_over_direct_ratio must be a finite number ≥ 1');
+  }
   if (errors.length) return { policy: null, errors };
-  return { policy: { meeting: m as CouncilPolicy['meeting'], ladder, stages, sources, signals, doctor_stage_map: map }, errors };
+  return { policy: { meeting: m as CouncilPolicy['meeting'], ladder, stages, sources, signals, doctor_stage_map: map, selection }, errors };
 }
 
 /** Dotted path · `name[k=v]` picks the first array row whose k equals v. */
@@ -112,9 +160,15 @@ const ageMinOf = (row: Record<string, unknown>, field: string, now: number): num
   return Number.isFinite(t) ? (now - t) / MINUTE : null;
 };
 
+export function isFreshFact(at: unknown, now: number, maxAgeMin: number): boolean {
+  const age = typeof at === 'string' ? (now - Date.parse(at)) / MINUTE : NaN;
+  return age >= 0 && age <= maxAgeMin;
+}
+
 export function measure(m: Measure, readings: Readings, now: number): number | null {
   const r = readings[m.source];
   if (!r?.ok) return null;
+  if (m.freshness && !isFreshFact(pick(r.value, m.freshness.path), now, m.freshness.max_age_min)) return null;
   if (r.ageMin !== undefined && !m.path && !m.count && !m.pending) return r.ageMin;
   if (m.pending) {
     const rows = r.rows ?? [];
@@ -150,6 +204,78 @@ function depthOf(value: number | null, red: Bound, readings: Readings, source: s
   return bound === null ? null : bound - value - Number.EPSILON;
 }
 
+export function assessBinding(conditions: readonly Condition[] | undefined, readings: Readings, now: number) {
+  if (!conditions?.length) return undefined;
+  const evidence: string[] = [];
+  let unmeasured = false;
+  for (const { measure: spec, red } of conditions) {
+    const value = measure(spec, readings, now);
+    const depth = depthOf(value, red, readings, spec.source);
+    if (depth === null) unmeasured = true;
+    else if (depth >= 0) evidence.push(`${spec.path?.replace(/^metrics\./, '') ?? spec.source}=${value}`);
+  }
+  return { evidence, unmeasured: !evidence.length && unmeasured };
+}
+
+/** Use the largest stock reading for overlapping queues. A rate decline adds weight only to measured blockage. */
+export function assessLandingImpact(spec: LandingImpact | undefined, readings: Readings, now: number) {
+  if (!spec) return undefined;
+  if (spec.exclude_when?.length && spec.exclude_when.every(({ measure: m, red }) => {
+    const depth = depthOf(measure(m, readings, now), red, readings, m.source);
+    return depth !== null && depth >= 0;
+  })) return { excluded: spec.exclude_reason, score: 0, evidence: spec.exclude_reason };
+  const stocks = spec.blocked.map(m => measure(m, readings, now)).filter((n): n is number => n !== null);
+  if (!stocks.length) return { score: null };
+  const blocked = Math.max(0, ...stocks);
+  const current = spec.decline ? measure(spec.decline.current, readings, now) : null;
+  const baseline = spec.decline ? measure(spec.decline.baseline, readings, now) : null;
+  const decline = current !== null && baseline !== null ? Math.max(0, baseline - current) : null;
+  return { decline, score: blocked > 0 ? blocked * spec.weight + (decline ?? 0) * (spec.decline?.weight ?? 0) : 0,
+    evidence: blocked > 0 ? `landing impact: blocked=${blocked}${decline === null ? '' : `, recent rate drop=${decline}/h`}` : undefined };
+}
+
+/** Shared prescription rules. Keep the stalled stage eligible when every binding red is stalled. */
+export function selectBindingReds<T extends { stage: string }>(
+  measured: readonly { candidate: T; metric: string; binding?: string[]; bindingUnmeasured?: boolean; direct?: boolean; misses?: number; landingImpact?: ReturnType<typeof assessLandingImpact> }[],
+  order: readonly string[], noImprovementAfter = Infinity, impactOverDirectRatio = Infinity,
+) {
+  const skipped: string[] = [];
+  const nonBinding: { candidate: T; reason: string }[] = [];
+  const binding = measured.filter(row => {
+    if (row.landingImpact?.excluded) {
+      nonBinding.push({ candidate: row.candidate, reason: row.landingImpact.excluded });
+      skipped.push(row.landingImpact.excluded);
+      return false;
+    }
+    if (row.bindingUnmeasured || row.binding?.length !== 0) return true;
+    skipped.push(`${row.metric} is not binding`);
+    return false;
+  });
+  const exhausted = binding.filter(row => (row.misses ?? 0) >= noImprovementAfter);
+  const stages = new Set(exhausted.map(row => row.candidate.stage));
+  const alternatives = binding.filter(row => !stages.has(row.candidate.stage));
+  const eligible = alternatives.length ? alternatives : binding;
+  if (alternatives.length) {
+    for (const row of exhausted) skipped.push(`${row.metric} did not improve in ${row.misses} follow-ups`);
+  }
+  const rank = (a: typeof eligible[number], b: typeof eligible[number]) =>
+    (b.landingImpact?.score ?? 0) - (a.landingImpact?.score ?? 0)
+      || order.indexOf(a.candidate.stage) - order.indexOf(b.candidate.stage);
+  const ranked = [...eligible].sort(rank);
+  const direct = ranked.find(row => row.direct);
+  const directScore = direct?.landingImpact?.score ?? null;
+  const top = ranked[0];
+  const topScore = top?.landingImpact?.score ?? null;
+  const impactOverride = top && !top.direct && directScore !== null && directScore > 0 && topScore !== null
+    && topScore > directScore * impactOverDirectRatio ? top.candidate : undefined;
+  const scored = ranked.filter(row => (row.landingImpact?.score ?? 0) > 0);
+  // A single stock with no corroborating rate decline cannot displace the ordinary stage order.
+  const comparable = new Set(scored.map(row => row.candidate.stage)).size > 1
+    || scored.some(row => (row.landingImpact?.decline ?? 0) > 0);
+  const impactRanked = eligible.length > 1 && comparable ? scored.map(row => row.candidate) : [];
+  return { red: eligible.map(row => row.candidate), direct: direct?.candidate, impactOverride, impactRanked, skipped, nonBinding };
+}
+
 export function evalSignal(s: Signal, readings: Readings, now: number): SignalVerdict {
   const values: (number | null)[] = [];
   const depths: (number | null)[] = [];
@@ -158,25 +284,49 @@ export function evalSignal(s: Signal, readings: Readings, now: number): SignalVe
     values.push(v);
     depths.push(depthOf(v, c.red, readings, c.measure.source));
   }
-  const red = depths.some(d => d !== null && d < 0) ? false : depths.some(d => d === null) ? null : true;
-  return { id: s.id, stage: s.stage, domain: s.domain, red, values, depth: depths[0] ?? null };
+  const red = depths.some(d => d === null) ? null : !depths.some(d => d !== null && d < 0);
+  const binding = assessBinding(s.binding_when, readings, now);
+  const state = readings.doctor_state;
+  const followUps = state?.ok ? pick(state.value, 'followUps') : undefined;
+  const followUp = isObj(followUps) ? followUps[s.id] : undefined;
+  const episodes = state?.ok ? pick(state.value, 'episodes') : undefined;
+  const misses = isObj(followUp) && Array.isArray(episodes)
+    && episodes.some(row => isObj(row) && row.id === followUp.episode && row.metric === s.id && row.state !== 'verified')
+    ? asNumber(followUp.misses) : null;
+  return { id: s.id, stage: s.stage, domain: s.domain, red, values, depth: depths[0] ?? null,
+    landingImpact: assessLandingImpact(s.landing_impact, readings, now),
+    ...(binding ? { binding: binding.evidence, bindingUnmeasured: binding.unmeasured } : {}), ...(misses === null ? {} : { misses }) };
 }
 
 /** The table: every declared stage in order · owner = the rnr A of its first signal's domain. */
 export function foldTable(p: CouncilPolicy, verdicts: readonly SignalVerdict[], owners: Readonly<Record<string, string>>): StageRow[] {
+  const order = p.stages.map(stage => stage.id);
+  const signals = new Map(p.signals.map(signal => [signal.id, signal]));
+  const { red: eligible, direct, impactOverride, impactRanked } = selectBindingReds(verdicts.filter(v => v.red === true).map(candidate => ({
+    candidate, metric: candidate.id, binding: candidate.binding, bindingUnmeasured: candidate.bindingUnmeasured, misses: candidate.misses,
+    direct: signals.get(candidate.id)?.throughput_direct, landingImpact: candidate.landingImpact,
+  })), order, p.selection?.no_improvement_after, p.selection?.impact_over_direct_ratio);
+  const priority = impactOverride ?? direct ?? impactRanked[0];
+  const selectedStage = priority?.stage ?? order.find(stage => eligible.some(v => v.stage === stage));
+  const stageReds = eligible.filter(v => v.stage === selectedStage);
+  const bound = stageReds.find(v => v.binding?.length);
+  const selected = priority ? [priority] : bound ? [bound] : stageReds;
   return p.stages.map(st => {
     const vs = verdicts.filter(v => v.stage === st.id);
     const red = vs.filter(v => v.red === true).map(v => v.id);
     const unmeasured = vs.filter(v => v.red === null).map(v => v.id);
     const domain = (red.length ? vs.find(v => v.red === true) : vs[0])?.domain;
     return { id: st.id, label: st.label, owner: domain ? owners[domain] ?? null : null, red, unmeasured,
+      prescription: st.id === selectedStage && selected[0]
+        ? { red: selected.map(v => v.id), owner: owners[selected[0].domain] ?? null } : null,
       state: !vs.length ? 'none' : red.length ? 'red' : unmeasured.length === vs.length ? 'unmeasured' : 'green' };
   });
 }
 
-/** The front-most red stage and its red signals in declared order (the first = the default cause). */
+/** The stage selected for prescription, with its eligible causes and default owner. */
 export function frontRed(table: readonly StageRow[]): StageRow | null {
-  return table.find(row => row.state === 'red') ?? null;
+  const selected = table.find(row => row.prescription);
+  return selected?.prescription ? { ...selected, ...selected.prescription } : null;
 }
 
 export interface CouncilRx {
@@ -197,12 +347,13 @@ export function reviewRx(state: CouncilState, p: CouncilPolicy, verdicts: readon
     if (r.status !== 'open' || Date.parse(r.due) > now) return r;
     const v = verdicts.find(x => x.id === r.signal);
     const next: CouncilRx = { ...r, history: [...r.history], depthLast: v?.depth ?? r.depthLast };
-    if (v?.red === false) {
+    const red = v?.binding?.length === 0 && v.red !== false ? (v.bindingUnmeasured ? null : false) : v?.red;
+    if (red === false) {
       next.status = 'verified';
-      next.history.push({ at, event: 'verified', depth: v.depth });
+      next.history.push({ at, event: 'verified', depth: v?.depth });
       return next;
     }
-    if (v?.red === null || !v) {
+    if (red == null || !v) {
       next.history.push({ at, event: 'unmeasured' });
       next.due = new Date(now + p.meeting.due_min * MINUTE).toISOString();
       return next;

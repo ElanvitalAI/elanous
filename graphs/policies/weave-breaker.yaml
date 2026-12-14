@@ -1,0 +1,4 @@
+# WEAVE-BREAKER · RFC-adaptive-graph-ops §4⑥. Shared by every adaptive weave supervisor.
+consecutive_failures: 3
+half_open_after_hours: 24
+fallback: R0

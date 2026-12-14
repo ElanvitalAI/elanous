@@ -9,6 +9,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { ghGovernorPolicyPath, parseGhGovernorPolicy } from '../../kit/gh-governor/index.js';
 import { runLandTrain, type TrainPorts } from './body.js';
 import { parseLandTrainPolicy, type Car, type LandTrainPolicy } from './plan.js';
 
@@ -50,7 +51,26 @@ const run = async (w: ReturnType<typeof world>, policy: LandTrainPolicy) => {
 
 describe('TRAIN-VERIFY-RECEIPT-TRANSIENT (shipped policy · real graph)', () => {
   test('the shipped verify block parses · absent = one read', () => {
-    expect([AFTER.verify, BEFORE.verify]).toEqual([{ readRetries: 3, readRetrySec: 10 }, undefined]);
+    expect([AFTER.verify, BEFORE.verify]).toMatchObject([{ readRetries: 3, readRetrySec: 45 }, undefined]);
+  });
+
+  test('LAND-LOCAL-GIT-REFRESH-TIMEOUT: the retries span one local-git-latest refresh cadence (gh-governor.yaml)', () => {
+    const gov = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(ROOT), 'utf8'));
+    const v = AFTER.verify!;
+    expect(v.readRetries * v.readRetrySec).toBeGreaterThan(gov.localGitLatest.refreshIntervalSec);
+  });
+
+  test('LAND-LOCAL-GIT-REFRESH-TIMEOUT scene: a 125-s stale read (one refresh cadence) at the re-verify — 10 s retries lose the GREEN train · 45 s land it', async () => {
+    const STALE_MS = 125_000;
+    const down = (_pr: number, _n: number, now: number, at: number | null) => at !== null && now >= at && now < at + STALE_MS;
+    const old = world(down);
+    await run(old, { ...AFTER, verify: { ...AFTER.verify!, readRetrySec: 10 } });
+    expect(old.lands.length).toBeLessThan(PRS.length);
+    const now = world(down);
+    await run(now, AFTER);
+    expect(now.lands.length).toBe(PRS.length);
+    expect(now.checks.length).toBe(1);
+    expect(now.waits).toEqual([45_000, 45_000, 45_000]);
   });
 
   test('① RED→GREEN: a 20-s read outage at the land re-verify — before 0 land · after 7 land on one check', async () => {

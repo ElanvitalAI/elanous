@@ -4,7 +4,7 @@
 //   1) remote stop on w1 owned by process-b -> pending row in ledger -> process-b acks stopped
 //   2) injected ledger read failure -> fail-open recovery delivers pending stop and records stopped ack
 //   3) injected ledger write failure (unwritable JSONL path + transient store ack failure) -> pending row & ack recover cleanly
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { defaultStopDoors, requestStop } from '../../../agent/stop-request.js';
@@ -16,8 +16,12 @@ import { ackPendingRemoteStops, type StallHolder } from '../../../worker/stall-d
 import type { SimWorldScenario } from '../types.js';
 
 async function runTwoProcessCheck(dir: string, dbPath: string, ledgerPath: string): Promise<{ ok: true } | { ok: false; reason: string; diff: string }> {
+  dir = mkdtempSync(join(dir, 'two-proc-'));
   const readyFile = join(dir, 'two-proc.ready');
   const stopFlag = join(dir, 'two-proc.stopped');
+  const releaseFile = join(dir, 'two-proc.release');
+  // A dedicated ledger makes both process writes observable without unrelated scene rows.
+  ledgerPath = join(dir, 'two-proc-ledger.jsonl');
   const doneFile = join(dir, 'two-proc.done');
   const script = join(dir, 'two-proc-holder.ts');
   const storeUrl = pathToFileURL(resolve(import.meta.dir, '../../../nexus/worker-registry/store.ts')).href;
@@ -30,7 +34,7 @@ async function runTwoProcessCheck(dir: string, dbPath: string, ledgerPath: strin
     import { AgentWorkerBridge, bridgeHolder, registryHolder } from ${JSON.stringify(bridgeUrl)};
     import { WorkerRegistryStore } from ${JSON.stringify(storeUrl)};
     import { ackPendingRemoteStops } from ${JSON.stringify(stallUrl)};
-    const [dbPath, ledgerPath, readyFile, stopFlag, doneFile] = process.argv.slice(2);
+    const [dbPath, ledgerPath, readyFile, stopFlag, doneFile, releaseFile] = process.argv.slice(2);
     const store = new WorkerRegistryStore(dbPath);
     const tabs = createUnifiedWorkerRegistry({ store });
     const bridge = new AgentWorkerBridge({ store, tabs });
@@ -39,7 +43,7 @@ async function runTwoProcessCheck(dir: string, dbPath: string, ledgerPath: strin
       (reason) => { writeFileSync(stopFlag, reason ?? 'stopped'); });
     writeFileSync(readyFile, String(process.pid));
     const timer = setInterval(async () => {
-      if (existsSync(doneFile)) return;
+      if (!existsSync(releaseFile) || existsSync(doneFile)) return;
       const acked = await ackPendingRemoteStops({ holders, store, ledgerPath });
       if (acked.length > 0 || store.remoteStopState('w-proc') === 'stopped') {
         clearInterval(timer);
@@ -47,14 +51,24 @@ async function runTwoProcessCheck(dir: string, dbPath: string, ledgerPath: strin
       }
     }, 25);
   `);
-  const child = Bun.spawn([process.execPath, script, dbPath, ledgerPath, readyFile, stopFlag, doneFile], { stdout: 'ignore', stderr: 'pipe' });
+  const child = Bun.spawn([process.execPath, script, dbPath, ledgerPath, readyFile, stopFlag, doneFile, releaseFile], { stdout: 'ignore', stderr: 'pipe' });
   try {
     for (let i = 0; i < 200 && !existsSync(readyFile); i++) await new Promise((r) => setTimeout(r, 25));
-    if (!existsSync(readyFile)) return { ok: false, reason: 'child holder did not become ready', diff: await new Response(child.stderr).text() };
+    if (!existsSync(readyFile)) {
+      child.kill();
+      await child.exited;
+      return { ok: false, reason: 'child holder did not become ready', diff: await new Response(child.stderr).text() };
+    }
+    if (Number(readFileSync(readyFile, 'utf8')) !== child.pid || child.pid === process.pid) return { ok: false, reason: 'holder is not a separate process', diff: readFileSync(readyFile, 'utf8') };
     const req = await requestStop({ who: 'sim:two-proc-requester', target: 'worker:w-proc', reason: 'cross-process live' }, defaultStopDoors(), { ledgerPath });
-    if (req.outcome.reason !== 'pending') return { ok: false, reason: 'two-proc requester did not receive pending', diff: JSON.stringify(req.outcome) };
+    if (req.outcome.reason !== 'pending' || req.outcome.stopped) return { ok: false, reason: 'two-proc requester did not receive pending', diff: JSON.stringify(req.outcome) };
+    const pendingRows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    if (pendingRows.length !== 1 || pendingRows[0].target !== 'worker:w-proc' || pendingRows[0].stopped !== false) return { ok: false, reason: 'pending ledger row missing', diff: JSON.stringify(pendingRows) };
+    writeFileSync(releaseFile, 'ack');
     for (let i = 0; i < 200 && !existsSync(doneFile); i++) await new Promise((r) => setTimeout(r, 25));
     if (!existsSync(doneFile) || !existsSync(stopFlag)) return { ok: false, reason: 'child holder did not ack remote stop', diff: JSON.stringify({ done: existsSync(doneFile), flag: existsSync(stopFlag) }) };
+    const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    if (readFileSync(doneFile, 'utf8') !== '1' || readFileSync(stopFlag, 'utf8') !== 'cross-process live' || rows.length !== 2 || rows[1].target !== 'worker:w-proc' || rows[1].stopped !== true || rows[1].who !== 'sim:two-proc-requester') return { ok: false, reason: 'child did not append stopped acknowledgement to shared ledger', diff: JSON.stringify(rows) };
     return { ok: true };
   } finally { child.kill(); await child.exited; }
 }

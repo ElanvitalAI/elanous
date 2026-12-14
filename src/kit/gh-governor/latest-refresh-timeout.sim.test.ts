@@ -16,8 +16,11 @@ test('GOAL-LAND-REPAIR-45880: train intake boards a same-head GREEN after a load
   try {
     const result = await runLatestRefreshTimeout(root, 'timeout', 900_000);
     expect(result.attempts.map(attempt => attempt.timeout)).toEqual([180_000, 200_000]);
-    expect(result.prNow(101, result.now + 299_999)?.head).toBe(result.head);
-    expect(result.prNow(101, result.now + 300_000)).toBeNull();
+    // shipped YAML: wall = stale_max_sec 1200 ⊕ retained_grace_sec 300 (the latest attempt kept the heads) · age 900 s now
+    expect(result.wallMs).toBe(1_500_000);
+    const left = result.wallMs - 900_000;
+    expect(result.prNow(101, result.now + left - 1)?.head).toBe(result.head);
+    expect(result.prNow(101, result.now + left)).toBeNull();
 
     const dir = join(root, 'GREEN');
     const name = '101-222222222222-fixture';

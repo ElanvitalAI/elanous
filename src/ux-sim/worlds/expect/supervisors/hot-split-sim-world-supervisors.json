@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625": {
+      "expect": "green",
+      "greenSince": "2026-12-13 HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625",
+      "reason": "HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625 (0.4.13 P2): sim-world-supervisors.yaml split into responsibility shards under packs/supervisors/; the rebuilt one-file layout and the split layout load to the same id → module map under seed-shuffled shard order, split shards reference neither each other nor the monolith"
+    }
+  }
+}

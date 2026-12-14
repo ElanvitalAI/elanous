@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GUARDIAN-HOST-TAILNET-ROUTE-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "An online host with an en0 route fails, reconnects, records the result and verifies utun recovery."
+    },
+    "fleet/GUARDIAN-HOST-TAILNET-ROUTE-HEAL-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A tailnet timeout falls back to the registered LAN address. Missing evidence and retry exhaustion have explicit outcomes."
+    },
+    "fleet/GUARDIAN-HOST-TAILNET-ROUTE-HEAL-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Synthetic transport and route observations enter runHostDoctor and the route is rechecked after the reconnect command."
+    }
+  }
+}

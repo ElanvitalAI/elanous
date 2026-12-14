@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-REHOME-RESURRECTS-CANCELLED
+    module: src/ux-sim/sim-world/land/land-rehome-resurrects-cancelled.ts
+  - id: LAND-REHOME-RESURRECTS-CANCELLED-EDGES
+    module: src/ux-sim/sim-world/land/land-rehome-resurrects-cancelled.ts
+  - id: LAND-REHOME-RESURRECTS-CANCELLED-EVENT
+    module: src/ux-sim/sim-world/land/land-rehome-resurrects-cancelled.ts

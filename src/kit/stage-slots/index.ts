@@ -739,7 +739,12 @@ export function stageSlotsTick(input: {
       lane: { open: lane.open, room: lane.room, roomAll: lane.roomAll, closed: lane.closed, dropped: lane.dropped }, ratchetHosts: ratchetOrder(lane.open, plan.cap) };
     lines.push(`착지 슬롯 ${plan.prev}→${plan.cap}${plan.blocked ? ` [${plan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'} · 원격 레인 ${lane.open.map((o) => `${o.host}:${o.room}`).join(',') || '없음'}${lane.dropped.length ? ` · 닫힘 ${lane.dropped.map((d) => d.host).join(',')}` : ''}${silence.incident ? ` · 신호 끊김 ${silence.min ?? '∞'}분` : ''}`);
   } else lines.push('착지 슬롯 미배선');
-  const tp = input.policy.stages.test;
+  // KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x «값 리터럴 금지»): the test (pregate) ceiling in force = its ceiling_knob (GATE-DESK
+  // scale_slots_max · COS desired › phase table › policies) like review's — the literal ceiling is only the fallback when unreadable.
+  // 12-14: 7 spots gave the pregate lane 32 slots of room and the literal 12 was the only bound with no door to move it.
+  const tp0 = input.policy.stages.test;
+  const tCeil = input.ceilings?.test;
+  const tp = tp0 && typeof tCeil === 'number' && Number.isFinite(tCeil) && tCeil >= tp0.floor ? { ...tp0, ceiling: tCeil } : tp0;
   if (tp) {
     const signals = stageSignals(input.signalRows, 'test');
     const prev = previousStage(input.prev, 'test');

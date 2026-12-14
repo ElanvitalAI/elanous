@@ -42,6 +42,8 @@ import { classifyPregateRed, readPregateRed } from './pregate-red.js';
 import { readTar } from '../../land-graph/autofix.js';
 import { loadRepairCellPolicy, repairCellContract } from '../../land-graph/repair-cell.js';
 import type { ChecklistAddInput } from '../../release-loop/checklist.js';
+import { compareVersions } from '../../directives/version-at.js';
+import { graphRunPath } from '../../graph-runner/runner/state-store.js';
 import { checkpointPass, emptyCheckpointState, liveFetchCheckpoints, liveSeedResume, pruneCheckpoints, resumeFor, resumeGoalText, type CheckpointRow, type CheckpointState, type PulledRef } from './spot-checkpoint-hq.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
 import { hostPathAbsolute } from '../../worker/host-layout.js';
@@ -128,10 +130,10 @@ export interface ConductorPorts {
   pregateStart(pr: number, host: string): { ok: boolean; detail: string };
   /** a finished pregate's exit code ⊕ last output line · null = still running */
   pregatePoll(pr: number): { rc: number; lastLine: string } | null;
-  pregateRedEvidence?(pr: number, host: string, path: string): { receipt: string; focused: string } | null;
-  addPregateRepair?(version: string, cell: ChecklistAddInput): void;
+  pregateRedEvidence?(pr: number, host: string, path: string, timeoutMs?: number): { receipt: string; focused: string } | null;
+  addPregateRepair?(version: string, cell: ChecklistAddInput, checkBudget: () => void): string | void;
   /** `branch` · `title` · `labels` = FLEET-NO-PUSH-FOREIGN-PR: who owns the PR (a view without them is never pushed to) */
-  prView(pr: number): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; labels?: readonly string[] } | null;
+  prView(pr: number, timeoutMs?: number): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; labels?: readonly string[] } | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: the train's hq-lane queue text (policy foreign_pr.hq_lane_queue) · null = unreadable · absent = no lane */
   hqLaneText?(): string | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: one comment on a PR (the proposal note on the owner's PR) · true = posted */
@@ -171,6 +173,8 @@ export interface ConductorDeps {
   readonly runId: string;
   readonly policy: FleetConductorPolicy;
   readonly ports: ConductorPorts;
+  /** Monotonic clock for the pregate tick budget. */
+  readonly pregateClock?: () => number;
   /** SPOT-WORK-CHECKPOINT-TO-HQ: graphs/policies/spot-checkpoint.yaml · absent = no checkpoint pull and no resume */
   readonly checkpoint?: SpotCheckpointPolicy;
   /** FLEET-GOAL-SPLIT-CORE-EDGE: graphs/policies/goal-size.yaml core_edge_split · absent = goals are written whole */
@@ -186,6 +190,7 @@ export interface ShipRow { host: string; branch: string; tries: number; pr?: num
 export interface GoalRow {
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string;
   route: Route; why: string; status: GoalStatus; attempts: number; at: string;
+  progressAt?: string;
   goal?: string; brain?: 'llm' | 'template'; batch?: string; host?: string; triedHosts: string[];
   askRunId?: string; askHost?: string; base?: string; seat?: string; correlation?: string; repairHead?: string;
   pr?: number | null; cls?: string; summary?: string; ship?: ShipRow;
@@ -258,7 +263,7 @@ export interface PregateRow {
 }
 /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a host out of placement until `until` (a host fault seen on it · infra_failure.host_cooldown_min). */
 export interface HostHold { until: string; why: string; at: string }
-export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number>; missionDoors?: { run: string; hosts: Record<string, MissionDoorDecision> } }
+export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; pregateNextPoll?: number; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number>; missionDoors?: { run: string; hosts: Record<string, MissionDoorDecision> } }
 type Out = Record<string, unknown> & { outcome: string };
 
 function readJson<T>(p: string, fb: T): T { if (!existsSync(p)) return fb; try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fb; } }
@@ -266,7 +271,7 @@ function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recurs
 export const ledgerPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'ledger.json');
 export function readLedger(d: Pick<ConductorDeps, 'dir'>): Ledger {
   const l = readJson<Partial<Ledger>>(ledgerPath(d), {});
-  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {}, missionDoors: l.missionDoors };
+  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, pregateNextPoll: l.pregateNextPoll, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {}, missionDoors: l.missionDoors };
 }
 const saveLedger = (d: ConductorDeps, l: Ledger): void => writeJson(ledgerPath(d), l);
 function event(d: ConductorDeps, row: Record<string, unknown>): void {
@@ -296,7 +301,7 @@ function infraRequeue(d: ConductorDeps, l: Ledger, g: GoalRow, host: string | nu
   if (host) { holdHost(d, l, host, `infra: ${pattern}`); g.triedHosts = [...new Set([...g.triedHosts, host])]; }
   g.infraRequeues = (g.infraRequeues ?? 0) + 1;
   g.cls = 'infra';
-  if (g.infraRequeues <= d.policy.infraFailure.requeueMax) { g.status = 'verified'; g.why = `infra on ${host ?? '?'}: ${pattern} — placed again (attempt not counted)`; }
+  if (g.infraRequeues <= d.policy.infraFailure.requeueMax) { g.status = 'verified'; g.progressAt = d.now.toISOString(); g.why = `infra on ${host ?? '?'}: ${pattern} — placed again (attempt not counted)`; }
   else { g.status = 'card'; g.cls = 'infra-persistent'; g.why = `infra failures ${g.infraRequeues}× (last ${host ?? '?'}: ${pattern})`; }
   event(d, { kind: 'infra-requeue', cell: g.id, host, pattern, requeues: g.infraRequeues, status: g.status });
   return g.status;
@@ -336,7 +341,7 @@ export function reviveInfraCarded(d: ConductorDeps): Out {
       g.revived = { at: d.now.toISOString(), attempts: g.attempts, cls: g.cls ?? null, host: g.host ?? null };
       if (g.host) g.triedHosts = [...new Set([...g.triedHosts, g.host])];
       // a revive resets the attempts, never the re-authorings · the text's contract stays on the row (dropGoalText above)
-      g.attempts = 0; g.infraRequeues = 0; g.status = 'routed'; g.cls = 'infra'; g.why = `revived: infra (${pattern})`;
+      g.attempts = 0; g.infraRequeues = 0; g.status = 'routed'; g.progressAt = d.now.toISOString(); g.cls = 'infra'; g.why = `revived: infra (${pattern})`;
       delete g.batch;
       revived.push(g.id);
     }
@@ -646,7 +651,7 @@ export function nodeRoute(d: ConductorDeps): Out {
  *  After that one try it is a card. */
 function splitsWhenSpent(d: ConductorDeps, g: GoalRow, cls: string): boolean {
   if (g.splitTried || !(d.policy.autopsy.splitWhenSpent.includes(cls) || d.policy.autopsy.splitNow.includes(cls)) || repairPrOf(g.id, d.policy)) return false;
-  g.splitTried = d.now.toISOString(); g.cls = cls; g.status = 'verified'; g.why = `${cls} · retries spent → split on the host`;
+  g.splitTried = d.now.toISOString(); g.cls = cls; g.status = 'verified'; g.progressAt = d.now.toISOString(); g.why = `${cls} · retries spent → split on the host`;
   event(d, { kind: 'split-placed', cell: g.id, cls, attempts: g.attempts });
   return true;
 }
@@ -690,7 +695,7 @@ function recardFixed(d: ConductorDeps, l: Ledger): string[] {
     const kept = dropGoalText(d, g, true);
     if (!kept) { g.cls = c.cls; g.why = `${c.cls} · re-authorings spent (autopsy.reauthor_max)`; continue; }
     event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls, contract: kept.contract, reauthors: g.reauthors });
-    g.cls = c.cls; g.attempts += 1; g.status = 'routed'; g.why = `recarded: ${c.cls}`;
+    g.cls = c.cls; g.attempts += 1; g.status = 'routed'; g.progressAt = d.now.toISOString(); g.why = `recarded: ${c.cls}`;
   }
   // an «unclassified» card the current classes name (a person's class · or a retry class with no attempt left): the row says why now,
   // it stays a card (no second mail)
@@ -731,6 +736,7 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
     g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
     g.brain = brain && brain.trim() ? 'llm' : 'template';
     g.status = 'written';
+    g.progressAt = d.now.toISOString();
     saveLedger(d, l);
     written.push(`${g.id}:${g.brain}`);
   };
@@ -788,7 +794,7 @@ export function nodeVerify(d: ConductorDeps): Out {
   const pass: string[] = []; const fail: string[] = [];
   for (const g of Object.values(l.goals).filter(x => x.status === 'written')) {
     const errors = verifyGoal(g.id, g.goal ?? '', d.policy);
-    if (errors.length === 0) { g.status = 'verified'; pass.push(g.id); continue; }
+    if (errors.length === 0) { g.status = 'verified'; g.progressAt = d.now.toISOString(); pass.push(g.id); continue; }
     g.status = 'card'; g.why = `goal contract: ${errors.join(' · ')}`; fail.push(g.id);
     event(d, { kind: 'goal-rejected', id: g.id, errors });
   }
@@ -1270,7 +1276,7 @@ export function nodePlace(d: ConductorDeps): Out {
     };
     const reserve = () => {
       l.batches[batchId] = batch;
-      for (const g of goals) { g.status = 'placed'; g.batch = batchId; g.host = host; }
+      for (const g of goals) { g.status = 'placed'; g.progressAt = d.now.toISOString(); g.batch = batchId; g.host = host; }
     };
     let r: { ok: boolean; detail: string };
     try {
@@ -1720,6 +1726,7 @@ export function nodeAutopsy(d: ConductorDeps): Out {
     if (d.policy.autopsy.splitNow.includes(c.cls) && splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
     if (c.action === 'retry' && g.attempts < d.policy.placement.retryMax) {
       g.attempts += 1;
+      g.progressAt = d.now.toISOString();
       // LAUNCH-REFUSED-REWRITE: the stored text was what the host refused — the write node writes it again (template ⊕ cell contract)
       // REAUTHOR-INHERITS-GOAL-CONTRACT: the refused text's contract stays on the row · re-authorings spent in total → a card
       if (d.policy.autopsyRewriteOnRetry.includes(c.cls)) {
@@ -1752,10 +1759,14 @@ export function nodeCards(d: ConductorDeps): Out {
 }
 
 // ── pregate ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-function routePregateRed(d: ConductorDeps, r: PregateRow, lastLine: string): void {
+class PregateTickExpired extends Error {}
+
+function routePregateRed(
+  d: ConductorDeps, r: PregateRow, lastLine: string, ioTimeout: () => number, checkBudget: () => void,
+): void {
   if (!d.ports.pregateRedEvidence || !d.ports.addPregateRepair || !r.host || r.repairCell) return;
   const ref = readPregateRed(lastLine);
-  const evidence = ref && d.ports.pregateRedEvidence(r.pr, r.host, ref.path);
+  const evidence = ref && d.ports.pregateRedEvidence(r.pr, r.host, ref.path, ioTimeout());
   const kind = ref && evidence && classifyPregateRed(ref.digest, evidence.receipt, evidence.focused, r.pr, r.head);
   if (!ref || !kind || kind === 'unreadable') {
     event(d, { kind: 'pregate-red-evidence-unavailable', pr: r.pr, host: r.host, head: r.head });
@@ -1768,7 +1779,7 @@ function routePregateRed(d: ConductorDeps, r: PregateRow, lastLine: string): voi
     return;
   }
 
-  const pr = d.ports.prView(r.pr);
+  const pr = d.ports.prView(r.pr, ioTimeout());
   if (!pr) return; // Read again next tick before registering work for this head.
   if (pr.state !== 'OPEN') {
     r.state = d.policy.pregate.doneStates.includes(pr.state) ? 'merged' : 'closed';
@@ -1781,35 +1792,81 @@ function routePregateRed(d: ConductorDeps, r: PregateRow, lastLine: string): voi
   }
 
   try {
+    checkBudget();
     const boards = r.version ? [r.version] : d.ports.boards(0);
     const version = Array.isArray(boards) ? boards[0] : null;
     if (!version) throw new Error('No board available for pregate repair');
     const { idPrefix, priority, owner, dispatchKind } = loadRepairCellPolicy().cell;
     const id = `${idPrefix}${r.pr}`;
     const doneCriterion = `Fix the sealed pregate failure on PR #${r.pr} and obtain a green pregate on its new head`;
-    d.ports.addPregateRepair(version, {
+    const repairVersion = d.ports.addPregateRepair(version, {
       id, title: `Repair pregate RED on PR #${r.pr}`, priority, owner, dispatchKind, doneCriterion,
       body: `Sealed RED at ${r.head} on ${r.host}. Receipt: ${ref.path}`,
       source: `PR #${r.pr}`, contract: repairCellContract(id, r.pr, 'pregate-red', doneCriterion),
       doneProof: { universe: 'test', command: `eln sim run supervisors/GOAL-${id}-PROOF --cell ${id}` },
       origin: { by: 'generator', generator: 'fleet-conductor', purpose: 'work' },
-    });
+    }, checkBudget) ?? version;
     r.repairCell = id;
-    event(d, { kind: 'pregate-red-repair', pr: r.pr, head: r.head, cell: id, version });
+    event(d, { kind: 'pregate-red-repair', pr: r.pr, head: r.head, cell: id, version: repairVersion });
   } catch (e) {
+    if (e instanceof PregateTickExpired) throw e;
     event(d, { kind: 'pregate-red-repair-failed', pr: r.pr, detail: String(e).slice(0, 200) });
   }
 }
 
 export function nodePregate(d: ConductorDeps): Out {
+  const clock = d.pregateClock ?? (() => performance.now());
+  const startedAt = clock();
+  const policy = parseYaml(readFileSync(fleetConductorPolicyPath(), 'utf8')) as {
+    pregate_tick_budget_ms: number;
+    pregate_tick_io_timeout_ms: number;
+  };
+  const { pregate_tick_budget_ms: budgetMs, pregate_tick_io_timeout_ms: ioTimeoutMs } = policy;
+  if (!Number.isSafeInteger(budgetMs) || !Number.isSafeInteger(ioTimeoutMs) || ioTimeoutMs <= 0 || budgetMs <= ioTimeoutMs) {
+    throw new Error('Invalid fleet-conductor pregate tick budget');
+  }
+  const deadline = startedAt + budgetMs;
+  const remainingTime = () => {
+    const remaining = Math.ceil(deadline - clock());
+    if (remaining <= 0) throw new PregateTickExpired();
+    return remaining;
+  };
+  const ioTimeout = () => Math.min(ioTimeoutMs, remainingTime());
   const l = readLedger(d);
   const rows = Object.values(l.pregates);
   const finished: Record<string, string> = {};
-  for (const r of rows.filter(x => x.state === 'red' && !x.repairCell)) {
-    const result = d.ports.pregatePoll(r.pr);
-    if (result) routePregateRed(d, r, result.lastLine);
-  }
-  for (const r of rows.filter(x => x.state === 'running')) {
+  const started: Record<string, string> = {};
+  const queued = () => rows.filter(r => r.state === 'queued').sort((a, b) => a.pr - b.pr);
+  const polling = [
+    ...rows.filter(r => r.state === 'red' && !r.repairCell),
+    ...rows.filter(r => r.state === 'running'),
+  ];
+  const resume = polling.findIndex(r => r.pr === l.pregateNextPoll);
+  const polls = resume < 0 ? polling : [...polling.slice(resume), ...polling.slice(0, resume)];
+  const partial = (remaining: PregateRow[], nextPoll?: number): Out => {
+    l.pregateNextPoll = nextPoll;
+    saveLedger(d, l);
+    const deferred = new Set(remaining.map(r => r.pr)).size;
+    const summary = `Pregate budget exhausted; deferred ${deferred} PR(s) to the next tick`;
+    event(d, { kind: 'pregate-tick-deferred', deferred, nextPoll, summary });
+    return { outcome: 'ok', finished, started, deferred, summary };
+  };
+  for (const [index, r] of polls.entries()) {
+    if (clock() >= deadline) return partial([...polls.slice(index), ...queued()], r.pr);
+    const repair = (lastLine: string) => {
+      try { routePregateRed(d, r, lastLine, ioTimeout, remainingTime); }
+      catch (e) {
+        if (!(e instanceof PregateTickExpired)) throw e;
+      }
+    };
+    if (r.state === 'red') {
+      const result = d.ports.pregatePoll(r.pr);
+      if (result) repair(result.lastLine);
+      if (clock() >= deadline && !r.repairCell && r.state === 'red') {
+        return partial([...polls.slice(index), ...queued()], polls[index + 1]?.pr ?? r.pr);
+      }
+      continue;
+    }
     const polled = d.ports.pregatePoll(r.pr);
     // no result past the pregate's own timeout = the run died without one (host reboot) → as a timeout
     const res = polled ?? (minutesSince(d.now, r.startedAt) * 60 > d.policy.pregate.timeoutSec ? { rc: d.policy.pregate.timeoutExit, lastLine: 'no result (lost)' } : null);
@@ -1825,20 +1882,34 @@ export function nodePregate(d: ConductorDeps): Out {
     // same head is redispatched to a different host, bounded by requeue_max — the plain requeue line below handles it.
     else if ((v.verdict === 'timeout' || v.verdict === 'requeue') && r.requeues < d.policy.pregate.requeueMax) { r.state = 'queued'; r.requeues += 1; }
     else r.state = 'error';
-    if (r.state === 'red') routePregateRed(d, r, res.lastLine);
+    if (r.state === 'red') repair(res.lastLine);
     finished[String(r.pr)] = `${v.verdict}→${r.state}`;
     // the verdict's own why (infra red, timeout, …) is the transition's audit trail — it lives on the event, while the
     // row's why is repurposed below by placement to say the current state (which host it now runs on, or the wait reason)
     event(d, { kind: 'pregate-done', pr: r.pr, host: r.host, rc: res.rc, verdict: v.verdict, state: r.state, why: v.why });
+    if (clock() >= deadline && r.state === 'red' && !r.repairCell) {
+      return partial([...polls.slice(index), ...queued()], polls[index + 1]?.pr ?? r.pr);
+    }
   }
+  delete l.pregateNextPoll;
+  const waiting = queued();
+  if (!waiting.length) {
+    saveLedger(d, l);
+    return { outcome: 'ok', finished, started };
+  }
+  if (clock() >= deadline) return partial(waiting);
   const eligible = d.ports.hosts(d.policy.pregate.purpose);
-  const facts = Object.fromEntries(eligible.map(h => [h, d.ports.pregateFacts?.(h) ?? null]));
+  const facts: Record<string, import('./index.js').PregateHostFacts | null> = {};
+  for (const host of eligible) {
+    if (clock() >= deadline) return partial(waiting);
+    facts[host] = d.ports.pregateFacts?.(host) ?? null;
+  }
   // Every running gate stays reserved until it finishes. Host facts cannot tell a gate's own load/RSS from other work on the
   // host, so a fact never releases a reservation (conservative: a gate already in load1 is counted twice, never zero times).
   const running: Record<string, number> = {};
   for (const r of rows.filter(x => x.state === 'running' && x.host)) running[r.host!] = (running[r.host!] ?? 0) + 1;
-  const started: Record<string, string> = {};
-  for (const r of rows.filter(x => x.state === 'queued').sort((a, b) => a.pr - b.pr)) {
+  for (const [index, r] of waiting.entries()) {
+    if (clock() >= deadline) return partial(waiting.slice(index));
     // Once a retry round is spent, reuse earlier hosts while still avoiding the host that just timed out.
     const available = r.timeoutRetry ? eligible.filter(h => h !== r.host) : eligible;
     if (available.length && available.every(h => r.tried.includes(h))) r.tried = [];
@@ -1927,7 +1998,15 @@ export function nodeReport(d: Omit<ConductorDeps, 'ports'>): Out {
     for (const x of xs) { const k = x.status ?? x.state ?? '?'; c[k] = (c[k] ?? 0) + 1; }
     return c;
   };
-  const line = { ts: d.now.toISOString(), run: d.runId, goals: count(Object.values(l.goals)), batches: count(Object.values(l.batches)), pregates: count(Object.values(l.pregates)) };
+  const run = /^[A-Za-z0-9]/.test(d.runId) && SAFE.test(d.runId) && readJson<{ nodes?: Array<{ nodeId: string; ok: boolean; reason?: string }> }>(
+    graphRunPath('fleet-conductor', d.runId, dirname(dirname(d.dir))), {},
+  );
+  const { pregateFailureNodeId } = d.policy;
+  const failedPregate = pregateFailureNodeId && run
+    && run.nodes?.find(node => node.nodeId === pregateFailureNodeId && node.ok === false);
+  const pregateFailure = failedPregate ? (failedPregate.reason?.split(/\r?\n/, 1)[0] || 'Pregate recipe failed') : null;
+  const line = { ts: d.now.toISOString(), run: d.runId, goals: count(Object.values(l.goals)), batches: count(Object.values(l.batches)),
+    pregates: count(Object.values(l.pregates)), ...(pregateFailure ? { pregateFailure } : {}) };
   writeJson(join(d.dir, 'last.json'), line);
   // FLEET-YIELD-KPI: the funnel → the owner's agent home (its agent.yaml kpis read it · a write failure never fails the report)
   try {
@@ -2132,6 +2211,9 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
     return null;
   };
   const pgDir = join(dir, 'pregate');
+  // Each live recipe has its own deps, so these snapshots live for one pregate tick.
+  const pregateBoards = new Map<string, Set<string>>();
+  let pregateVersions: string[] | undefined;
   const ports: ConductorPorts = {
     boards: (lookahead) => {
       try { return fleetBoards(lookahead); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
@@ -2406,7 +2488,7 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       const summary = log.trimEnd().split('\n').reverse().find(line => line.startsWith('{"status":"RED"') && readPregateRed(line));
       return { rc: Number.isFinite(code) ? code : -1, lastLine: summary ?? lastLineOf(log) };
     },
-    pregateRedEvidence: (pr, host, path) => {
+    pregateRedEvidence: (pr, host, path, timeoutMs) => {
       if (!SAFE.test(host)) return null;
       // The direct wrapper archives RED logs before the worker's cleanup removes the checkout.
       try {
@@ -2420,24 +2502,52 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
         }
       } catch { /* read from the worker if the wrapper did not keep an archive */ }
       const raw = join(dirname(path), 'focused.raw');
-      const result = remote(host, `cat -- ${shellQuote(path)} && printf '\\000' && { if test -f ${shellQuote(raw)}; then cat -- ${shellQuote(raw)}; fi; }`, pl.readTimeoutSec);
+      const result = remote(host, `cat -- ${shellQuote(path)} && printf '\\000' && { if test -f ${shellQuote(raw)}; then cat -- ${shellQuote(raw)}; fi; }`, Math.min(pl.readTimeoutSec, (timeoutMs ?? Infinity) / 1000));
       if (result.status !== 0) return null;
       const separator = result.stdout.indexOf('\0');
       return separator < 0 ? null : { receipt: result.stdout.slice(0, separator), focused: result.stdout.slice(separator + 1) };
     },
-    addPregateRepair: (version, cell) => {
+    addPregateRepair: (version, cell, checkBudget) => {
       const { addItem, listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
-      const exists = () => listChecklist(version).items.some(item => item.id === cell.id);
-      if (exists()) return;
-      try { addItem(version, cell); }
-      catch (e) { if (!exists()) throw e; } // Covers another producer winning the add.
+      if (!pregateVersions) {
+        const { assignedVersions } = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
+        const { releaseLedgerRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+        const releaseDir = join(releaseLedgerRoot(), 'release');
+        const legacy = existsSync(releaseDir) ? readdirSync(releaseDir)
+          .filter(v => /^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/.test(v) && existsSync(join(releaseDir, v, 'checklist.json'))) : [];
+        pregateVersions = [...new Set([...assignedVersions(), ...legacy])];
+      }
+      const versions = [...new Set([...pregateVersions, version])].sort((a, b) => compareVersions(b, a));
+      const matches = versions.filter(v => {
+        checkBudget();
+        let ids = pregateBoards.get(v);
+        if (!ids) {
+          ids = new Set(listChecklist(v).items.map(item => item.id));
+          pregateBoards.set(v, ids);
+        }
+        return ids.has(cell.id);
+      });
+      if (matches.length > 1) {
+        console.error(`⚠ 중복 id: ${cell.id} — ${matches.join(' / ')} (pregate: ${matches[0]})`);
+      }
+      if (matches[0]) return matches[0];
+
+      checkBudget();
+      try { addItem(version, cell, { allowDuplicateId: true }); }
+      catch (e) {
+        // A concurrent writer may have added the same cell after this tick read the board.
+        if (!(e instanceof Error) || e.message !== `이미 있는 칸: ${cell.id}`) throw e;
+      }
+      pregateBoards.get(version)!.add(cell.id);
+      if (!pregateVersions.includes(version)) pregateVersions.push(version);
+      return version;
     },
-    prView: (pr) => {
+    prView: (pr, timeoutMs) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
       // FLEET-GH-CWD (12-07): the trigger runs in the installed package dir (no .git) — gh there cannot resolve the repo, every view
       // was null and every mission PR was carded «PR/head could not be verified». gh runs in the HQ checkout (ship.cwd) instead.
-      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid,headRefName,baseRefName,title,labels'], { cwd: at(policy.ship.cwd) });
+      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid,headRefName,baseRefName,title,labels'], { cwd: at(policy.ship.cwd), timeoutMs });
       if (!r.ok) return null;
       try {
         const j = JSON.parse(r.stdout.toString('utf8')) as { state: string; isDraft: boolean; headRefOid: string; headRefName?: string; baseRefName?: string; title?: string; labels?: Array<{ name?: string }> };

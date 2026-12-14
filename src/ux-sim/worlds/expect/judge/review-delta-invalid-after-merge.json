@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-DELTA-INVALID-AFTER-MERGE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The merged PR fixture heals with one full review and pre-heal failures leave the PR retry budget intact."
+    }
+  }
+}

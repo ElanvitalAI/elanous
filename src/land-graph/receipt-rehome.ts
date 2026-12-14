@@ -71,12 +71,12 @@ export interface ReceiptRehome {
   /** The desk job for (pr, head) that is not terminal · null = none. */
   open(pr: number, head: string): RehomeJob | null;
   /** Submit (idempotent by the desk launchKey pr ⊕ head). `security` = the one security re-gate of this head (RECEIPT-SOURCE-REGATE). */
-  submit(pr: number, head: string, why: string, o?: { readonly security?: boolean }): { key: string; reused: boolean; terminal: boolean; status: string };
+  submit(pr: number, head: string, why: string, o?: { readonly security?: boolean }): { key: string; reused: boolean; terminal: boolean; status: string; skip?: string };
   /** This requester's terminal jobs not yet collected (collecting lets the desk gc them after keep_done_min). */
   collect(): RehomeJob[];
 }
 /** spent = the desk kept a terminal job for this head (done · or failed past max_attempts) and will not run it again. */
-export type RehomeAction = 'requested' | 'in-flight' | 'capped' | 'spent' | 'not-stranded' | 'error';
+export type RehomeAction = 'requested' | 'in-flight' | 'capped' | 'spent' | 'skipped' | 'not-stranded' | 'error';
 export interface RehomeOutcome { readonly pr: number; readonly head: string; readonly action: RehomeAction; readonly why: string; readonly key?: string }
 
 /** One head: reuse an open job; security repair explicitly needs a new receipt even if its host is available.
@@ -93,9 +93,22 @@ export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedT
     if (!s.stranded) return { pr, head, action: 'not-stranded', why: s.why };
     if (requestedThisTick >= r.perTickMax) return { pr, head, action: 'capped', why: `${s.why} · re-gate cap ${r.perTickMax}/tick reached · next tick` };
     const sub = securityRepairWhy !== undefined ? r.submit(pr, head, s.why, { security: true }) : r.submit(pr, head, s.why);
+    if (sub.skip) return { pr, head, action: 'skipped', why: sub.skip, key: sub.key };
     if (sub.reused && sub.terminal) return { pr, head, action: 'spent', why: `${s.why} · re-gate ${sub.key} already ${sub.status} (desk retries spent)`, key: sub.key };
     return { pr, head, action: sub.reused ? 'in-flight' : 'requested', why: `${s.why} · re-gate ${sub.key}${sub.reused ? ' (reused)' : ''}`, key: sub.key };
   } catch (e) {
     return { pr, head, action: 'error', why: `re-gate failed: ${String(e instanceof Error ? e.message : e).slice(0, 160)}` };
   }
+}
+
+
+/** Compare against current PR facts before entering the synchronous desk submission. */
+export async function rehomeCurrent(
+  r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, currentHead: () => Promise<string | null>,
+  securityRepairWhy?: string, supplyWhy?: string,
+): Promise<RehomeOutcome> {
+  const current = await currentHead().catch(() => null);
+  if (!current) return { pr, head, action: 'skipped', why: 'rehome-skip:head-unavailable' };
+  if (current !== head) return { pr, head, action: 'skipped', why: 'rehome-skip:stale-head' };
+  return rehomeOne(r, pr, head, requestedThisTick, securityRepairWhy, supplyWhy);
 }

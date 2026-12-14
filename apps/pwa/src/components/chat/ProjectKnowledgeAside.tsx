@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { loadKnowledge, saveInstructions, type ProjectKnowledgeView } from '@/lib/project-knowledge';
+import { loadKnowledgeAside, saveInstructions, type ProjectKnowledgeAsideView } from '@/lib/project-knowledge';
 import { replaceInstructionLine } from '@/lib/project-living';
 
 export function ProjectKnowledgeAside({ projectId }: { projectId: string }) {
   const { client } = useDaemon();
   const fetcher = useCallback((path: string, init?: RequestInit) => client.fetchResponse(path, init), [client]);
-  const [view, setView] = useState<ProjectKnowledgeView | null>(null);
+  const [view, setView] = useState<ProjectKnowledgeAsideView | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -25,8 +25,8 @@ export function ProjectKnowledgeAside({ projectId }: { projectId: string }) {
     let active = true;
     const mine = ++latest.current;
     setView(null); setError(''); setEditing(null);
-    void loadKnowledge(fetcher, projectId).then((v) => { if (active && mine === latest.current) setView(v); })
-      .catch((e: unknown) => { if (active) setError(e instanceof Error ? e.message : 'Could not load project knowledge.'); });
+    void loadKnowledgeAside(fetcher, projectId).then((v) => { if (active && mine === latest.current) setView(v); })
+      .catch((e: unknown) => { if (active && mine === latest.current) setError(e instanceof Error ? e.message : 'Could not load project knowledge.'); });
     return () => { active = false; };
   }, [fetcher, projectId, open]);
   const update = async (index: number, value: string) => {
@@ -38,7 +38,7 @@ export function ProjectKnowledgeAside({ projectId }: { projectId: string }) {
       if (forProject !== current.current) return;
       // The save's answer is the newest truth: any read still in flight (started before this landed) is dropped.
       latest.current += 1;
-      setView(next); setEditing(null);
+      setView({ ...next, contextFiles: view.contextFiles }); setEditing(null);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not save project knowledge.'); }
     finally { setBusy(false); }
   };
@@ -51,7 +51,7 @@ export function ProjectKnowledgeAside({ projectId }: { projectId: string }) {
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!view && !error && <p role="status">Loading…</p>}
-    {view && !view.instructions.trim() && view.entries.length === 0 && <p className="mt-3 text-sm text-muted-foreground">Nothing added yet.</p>}
+    {view && !view.instructions.trim() && view.entries.length === 0 && view.contextFiles.length === 0 && <p className="mt-3 text-sm text-muted-foreground">Nothing added yet.</p>}
     {view?.instructions.split('\n').map((line, index) => line.trim() && <div key={index} className="mt-3 border-b pb-3 text-sm">
       {editing === index ? <><textarea aria-label="Edit knowledge" value={draft} onChange={(e) => setDraft(e.target.value)} className="w-full rounded border bg-background p-2" />
         <button disabled={busy} onClick={() => void update(index, draft)}>Save</button>{' '}
@@ -59,6 +59,9 @@ export function ProjectKnowledgeAside({ projectId }: { projectId: string }) {
         <button disabled={busy} onClick={() => { setEditing(index); setDraft(line); }} className="mr-3 underline">Edit</button>
         <button disabled={busy} onClick={() => void update(index, '')} className="underline">Forget</button></>}
     </div>)}
+    {view && view.contextFiles.length > 0 && <ul aria-label="Project context files" className="mt-3 space-y-1 text-sm">
+      {view.contextFiles.map(({ file }) => <li key={file} className="break-words">{file}</li>)}
+    </ul>}
     {view && view.entries.length > 0 && <p className="mt-4 text-sm"><a className="underline" href={`/app/project/?id=${encodeURIComponent(projectId)}`}>Manage knowledge files ({view.entries.length})</a></p>}
   </aside>;
 }

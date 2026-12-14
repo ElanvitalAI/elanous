@@ -50,18 +50,18 @@ nodes:
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
-  - { from: read, on: outcome, map: { candidates: route, none: route, busy: done, error: route } }   # route also re-cards fixed failures (FLEET-AUTOPSY-RECARD)
+  - { from: read, on: outcome, map: { candidates: route, none: route, busy: done, ok: route, error: route, fail: route } }   # route also re-cards fixed failures (FLEET-AUTOPSY-RECARD)
   # FLEET-HOST-MULTI-BATCH ⊕ CONDUCTOR-HARVEST-BEFORE-PLACE (#43208's intent): harvest runs before execution ⊕ place, so a batch
   # that finished frees its host's batch room (and a retried goal is verified again) in the same tick — not one tick later.
-  - { from: route, on: outcome, map: { goals: write, cards: harvest, none: harvest, error: report } }
-  - { from: write, on: outcome, map: { ok: verify, none: harvest, error: report } }
-  - { from: verify, on: outcome, map: { pass: harvest, fail: harvest, error: report } }
-  - { from: harvest, on: outcome, map: { failures: autopsy, ok: execution, none: execution, error: execution } }
-  - { from: autopsy, on: outcome, map: { ok: execution, error: execution } }
-  - { from: execution, on: outcome, map: { ok: place, error: report } }
-  - { from: place, on: outcome, map: { placed: cards, none: cards, refused: cards, error: cards } }
-  - { from: cards, on: outcome, map: { ok: pregate, error: pregate } }
-  - { from: pregate, on: outcome, map: { ok: pass, error: pass } }
-  - { from: pass, on: outcome, map: { ready: notify, none: report, error: report } }
-  - { from: notify, on: outcome, map: { ok: report, error: report } }
-  - { from: report, on: outcome, map: { ok: done, error: failed } }
+  - { from: route, on: outcome, map: { goals: write, cards: harvest, none: harvest, ok: harvest, error: report, fail: report } }
+  - { from: write, on: outcome, map: { ok: verify, none: harvest, error: report, fail: report } }
+  - { from: verify, on: outcome, map: { pass: harvest, ok: harvest, fail: harvest, error: report } }
+  - { from: harvest, on: outcome, map: { failures: autopsy, ok: execution, none: execution, error: execution, fail: execution } }
+  - { from: autopsy, on: outcome, map: { ok: execution, error: execution, fail: execution } }
+  - { from: execution, on: outcome, map: { ok: place, error: report, fail: report } }
+  - { from: place, on: outcome, map: { placed: cards, none: cards, refused: cards, ok: cards, error: cards, fail: cards } }
+  - { from: cards, on: outcome, map: { ok: pregate, error: pregate, fail: pregate } }
+  - { from: pregate, on: outcome, map: { ok: pass, error: pass, fail: pass } }
+  - { from: pass, on: outcome, map: { ready: notify, none: report, ok: report, error: report, fail: report } }
+  - { from: notify, on: outcome, map: { ok: report, error: report, fail: report } }
+  - { from: report, on: outcome, map: { ok: done, error: failed, fail: failed } }

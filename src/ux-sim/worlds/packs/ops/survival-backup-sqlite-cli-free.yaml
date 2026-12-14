@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SURVIVAL-BACKUP-SQLITE-CLI-FREE
+    module: src/ux-sim/sim-world/ops/survival-backup-sqlite-cli-free.ts
+  - id: SURVIVAL-BACKUP-SQLITE-CLI-FREE-EDGES
+    module: src/ux-sim/sim-world/ops/survival-backup-sqlite-cli-free.ts
+  - id: SURVIVAL-BACKUP-SQLITE-CLI-FREE-EVENT
+    module: src/ux-sim/sim-world/ops/survival-backup-sqlite-cli-free.ts

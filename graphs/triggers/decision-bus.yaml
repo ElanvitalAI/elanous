@@ -37,6 +37,7 @@ nodes:
       # Policy — the only numbers (src/kit/decision-bus decisionBusPolicyOf refuses a missing one).
       space: HQ            # every conversational coordinator's turn digest carries HQ (src/op-context-bus/spaces.ts)
       reader: OP           # whose ack cursor counts as «read»
+      reader_aliases: [CLAUDE-OP] # Director acks under its verified identity
       lookback_h: 24       # ledger decisions / main commits older than this are not swept (the first run never floods)
       unread_h: 24         # a pointer past OP's cursor this long → one OP card
       max_per_tick: 40     # posts per sweep (both sources) — the rest waits for the next tick

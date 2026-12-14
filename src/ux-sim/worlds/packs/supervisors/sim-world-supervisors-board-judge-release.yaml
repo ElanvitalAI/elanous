@@ -1,0 +1,66 @@
+# SIM-WORLD supervisors · split from the world monolith (HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625):
+# current board · release line · judge binding/criterion/receipt/standards · sim receipts · release proof ⊕ preauth.
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BOARD-PUBLISH-FLIP, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-PUBLISH-FAIL, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-DEVBUMP-FAIL, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-WRITE-FAIL, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-RACE, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-READER-STALE, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-ROLLBACK, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-READERS-AGREE, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-SHADOW-HAND, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: BOARD-TIMELINE-1128, module: src/ux-sim/sim-world/supervisors/current-board.ts }
+  - { id: RELEASE-LINE-BUMP, module: src/ux-sim/sim-world/supervisors/release-line-bump.ts }   # RELEASE-LINE-SINGLE-SOURCE (0.4.5 P0)
+  - { id: JB-UNRELATED, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
+  - { id: JB-DECLARED, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
+  - { id: JB-UMBRELLA, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
+  - { id: JB-MISLABEL, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
+  - { id: JB-LEGACY-OWN-EVIDENCE, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
+  - { id: JB-NEGATION, module: src/ux-sim/sim-world/supervisors/judge-binding.ts }
+  - { id: JB-CRIT-UNCERTAIN, module: src/ux-sim/sim-world/supervisors/judge-criterion.ts }
+  - { id: JB-CRIT-LLM-DOWN, module: src/ux-sim/sim-world/supervisors/judge-criterion.ts }
+  - { id: JB-CRIT-MUST-UNMET, module: src/ux-sim/sim-world/supervisors/judge-criterion.ts }
+  - { id: JB-CRIT-EMPTY, module: src/ux-sim/sim-world/supervisors/judge-criterion.ts }
+  - { id: JB-CRIT-RESIGN-NO-FU, module: src/ux-sim/sim-world/supervisors/judge-criterion.ts }
+  - { id: JB-SIM-GREEN, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
+  - { id: JB-SIM-SCENE-MISMATCH, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
+  - { id: JB-SIM-REGRESSION, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
+  - { id: QA-UP-JUDGE-NOT-SIGNED-D7DF77, module: src/ux-sim/sim-world/supervisors/judge-not-signed.ts }
+  - { id: JB-SIM-E4, module: src/ux-sim/sim-world/supervisors/judge-sim-receipt.ts }
+  - { id: JB-SIM-CARRY-MERGE, module: src/ux-sim/sim-world/supervisors/sim-receipt-carry.ts }
+  - { id: JB-SIM-CARRY-OWN-CHANGED, module: src/ux-sim/sim-world/supervisors/sim-receipt-carry.ts }
+  - { id: SUP-EXEC-BUTLER-SQUASH-RUN, module: src/ux-sim/sim-world/supervisors/sim-receipt-carry.ts }
+  - { id: JB-SELF-RUN-SCENE-ROOT, module: src/ux-sim/sim-world/supervisors/sim-receipt-carry.ts }
+  - { id: SUP-EXEC-BUTLER-RETRY-BUILD, module: src/ux-sim/sim-world/supervisors/sim-retry-own-scenes.ts }
+  - { id: JB-SIM-SCENES-OWN-DIFF, module: src/ux-sim/sim-world/supervisors/sim-retry-own-scenes.ts }
+  - { id: JB-SCENE-FROM-PR-DIFF, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
+  - { id: JB-SCENE-NONE-ONE-MAIL, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
+  - { id: JB-SIM-TEST-IN-RECEIPT, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
+  - { id: JB-SCENE-RERUN-ON-BUILD, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
+  - { id: JB-SCENE-FAIL-CLOSED, module: src/ux-sim/sim-world/supervisors/judge-scene-from-pr.ts }
+  - { id: JB-SYNTH-AS-LIVE, module: src/ux-sim/sim-world/supervisors/judge-synthetic-as-live.ts }
+  - { id: JB-E4-OWN-NO-PR, module: src/ux-sim/sim-world/supervisors/judge-synthetic-as-live.ts }
+  - { id: JB-STD-SIGN-RETURN, module: src/ux-sim/sim-world/supervisors/judge-standards.ts }
+  - { id: JB-STD-SEC-VETO, module: src/ux-sim/sim-world/supervisors/judge-standards.ts }
+  - { id: JB-STD-L0-CARD, module: src/ux-sim/sim-world/supervisors/judge-standards.ts }
+  - { id: JB-STD-ONE-YAML-EVIDENCE, module: src/ux-sim/sim-world/supervisors/judge-standard-one-yaml.ts }
+  - { id: JB-STD-ONE-YAML-RECEIPT, module: src/ux-sim/sim-world/supervisors/judge-standard-one-yaml.ts }
+  - { id: RP-S1, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S2, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S3, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S4, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S5, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S6, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S7, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S8, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: RP-S9, module: src/ux-sim/sim-world/supervisors/release-proof.ts }
+  - { id: PA-S1, module: src/ux-sim/sim-world/supervisors/release-preauth.ts }
+  - { id: PA-S2, module: src/ux-sim/sim-world/supervisors/release-preauth.ts }
+  - { id: PA-S3, module: src/ux-sim/sim-world/supervisors/release-preauth.ts }
+  - { id: PA-S4, module: src/ux-sim/sim-world/supervisors/release-preauth.ts }
+  - { id: PA-S5, module: src/ux-sim/sim-world/supervisors/release-preauth.ts }
+  - { id: PA-S6, module: src/ux-sim/sim-world/supervisors/release-preauth.ts }
+  - { id: PA-S7, module: src/ux-sim/sim-world/supervisors/release-preauth.ts }

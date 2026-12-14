@@ -739,7 +739,7 @@ const RX1: DailyRegressionScenario['run'] = async ctx => {
   const after = readFact(duty.observe, u, home(u, 'guardian'), t0, 5);
   x.raw('trail', r.trail.join(' ')); x.raw('consumed', JSON.stringify(kit.consumed));
   x.eq('open rows only (verified brd:alive skipped)', kit.rx.map(r => String(r.finding)), ['infra:host-b:disk', 'dsp:responsive']);
-  x.eq('consumption rows', kit.consumed.map(c => `${String(c.finding)}:${String(c.executed)}`), ['infra:host-b:disk:true', 'dsp:responsive:false']);
+  x.eq('consumption rows', kit.consumed.map(c => `${String(c.finding)}:${String(c.executed)}`), ['infra:host-b:disk:true', 'dsp:responsive:true']);
   x.eq('no verdict field on a consumption row', kit.consumed.some(c => 'verdict' in c || 'resolved' in c), false);
   x.eq('executed on the target host only', kit.doors, ['host-b: hand workspace gc --apply', 'host-b: hand workspace gc --worktrees --apply']);
   x.eq('duty back in SLA', after.atMs, t0);
@@ -753,7 +753,7 @@ const RX4: DailyRegressionScenario['run'] = async ctx => {
   const x = new Expect(ctx);
   const kit = fakeKit(['host-a']);
   const t0 = Date.now();
-  kit.rx.push({ finding: 'f-dsp-fold', kind: 'coord', agent: 'dsp', host: '-', sign: 'responsive', action: 'fold-backlog', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
+  kit.rx.push({ finding: 'f-dsp-wake', kind: 'coord', agent: 'dsp', host: '-', sign: 'wake', action: 'wake-with-outcome', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
   kit.rx.push({ finding: 'f-ms-deputy', kind: 'coord', agent: 'memory-steward', host: '-', sign: 'duty', action: 'hand-duty-to-deputy', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
   kit.rx.push({ finding: 'f-guard-swap', kind: 'coord', agent: 'guardian', host: '-', sign: 'brain', action: 'swap-brain', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
   kit.rx.push({ finding: 'f-land-swap', kind: 'coord', agent: 'land-graph', host: '-', sign: 'brain', action: 'swap-brain', deadline: iso(t0 + 60 * MIN), state: 'open', restorer: 'GUARDIAN' });
@@ -764,8 +764,8 @@ const RX4: DailyRegressionScenario['run'] = async ctx => {
   // owner direct-address: each consumption row carries the OWNING seat, not the raw agent id — including the demoted
   // run-supervisor whose old seat RUN-SUPERVISOR belongs to RUN-DOCTOR
   x.eq('owner seat on every consumption row', kit.consumed.map(c => `${String(c.finding)}→${String(c.owner)}`),
-    ['f-dsp-fold→DSP', 'f-ms-deputy→MEMORY-STEWARD', 'f-guard-swap→GUARDIAN', 'f-land-swap→LAND-GRAPH', 'f-old-seat→RUN-DOCTOR']);
-  // readback: exactly ONE card — the windowed owner (DSP) of the unsupported fold-backlog; the three windowless loops got
+    ['f-dsp-wake→DSP', 'f-ms-deputy→MEMORY-STEWARD', 'f-guard-swap→GUARDIAN', 'f-land-swap→LAND-GRAPH', 'f-old-seat→RUN-DOCTOR']);
+  // readback: exactly ONE card — the windowed owner (DSP) of the unmapped wake-with-outcome; the three windowless loops got
   // none. The kit card() port stores the LINE (not the key), so count the marker «처방 소비 영수»; brain-key's own swap-brain
   // representative card ([homeostasis] GUARDIAN/swap-brain …) is a playbook card, not a readback — the marker excludes it.
   const readback = kit.cards.filter(c => c.includes('처방 소비 영수'));

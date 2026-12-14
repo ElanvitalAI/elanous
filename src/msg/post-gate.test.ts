@@ -173,3 +173,29 @@ test('RAIL30 ① on a real ledger: a reply to the receiver\'s own mail and a rec
   expect(other.action).toBe('divert');
   store.close();
 });
+
+test('actionable OP self-mail stays in the mailbox even when the receiver is saturated', () => {
+  const dir = tmp();
+  const store = new MsgStore(join(dir, 'messages.db'));
+  const root = join(dir, 'diverted');
+  const deps = { ...storeGateDeps(store, root), config: { maxPendingPassive: 0, maxTurnsPerHour: 0 } };
+  try {
+    for (const [kind, needsReply] of [
+      ['report', false], ['decision', false], ['question', false], ['status', false],
+      ['receipt', false], ['alert', false], ['info', true], ['review', false],
+    ] as const) {
+      const result = gatePost({ envelope: { from: 'OP', to: 'OP', body: kind, kind }, entrance: 'cli', needsReply }, deps);
+      expect(result, kind).toMatchObject({ action: 'post' });
+      if (result.action === 'post') expect(store.post(result.envelope).id).toBeGreaterThan(0);
+    }
+    for (const from of ['OP/worker', 'OP-worker']) {
+      const result = gatePost({ envelope: { from, to: 'OP', body: from, kind: 'info' }, entrance: 'cli' }, deps);
+      expect(result, from).toMatchObject({ action: 'post' });
+      if (result.action === 'post') expect(store.post(result.envelope).id).toBeGreaterThan(0);
+    }
+    expect(store.list('OP').map((row) => row.body).sort()).toEqual([
+      'OP-worker', 'OP/worker', 'alert', 'decision', 'info', 'question', 'receipt', 'report', 'review', 'status',
+    ]);
+    expect(pendingDiverted('self-wake', 'OP', root)).toEqual([]);
+  } finally { store.close(); }
+});

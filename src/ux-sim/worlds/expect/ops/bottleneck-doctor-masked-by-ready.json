@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BOTTLENECK-DOCTOR-MASKED-BY-READY": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Replay the review stall and exercise existing binding, backlog, and follow-up scenarios."
+    }
+  }
+}

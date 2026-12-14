@@ -9,7 +9,7 @@
 // A: `formLandRepairUnits` over the land ledger's refused rows: in the window · not the train's own next step (next.owner
 //    land-graph = finisher pregate · the train does it) · not held by the repair lane (TRAIN-MANAGER's churn lane touched it in
 //    the window) · still open, not draft, head unchanged since the refusal · no green pregate receipt on that head (never re-gate
-//    a green head) · the organ has not already run on that PR·head. Fewer than units_at_least → no run. More than the budget →
+//    a green head) · the organ has not already run on that PR·head. An aged review FAIL can form outside the window and below units_at_least. More than the budget →
 //    the oldest elan_runs_max (a unit the budget cannot start is left for the next run, not marked tried).
 //
 // 세 얼굴: 관측 = `<organ>/last-run.json` (formed · skipped with reasons · the run's end) ⊕ `<organ>/formed.jsonl` (pr@head tried) /
@@ -38,7 +38,7 @@ export function landRepairUnitOf(text: string): { pr: number; head: string; cls:
   return m ? { pr: Number(m[1]), head: m[2]!, cls: m[3]!.trim() } : null;
 }
 
-export interface OpenPrFact { readonly state: string; readonly isDraft: boolean; readonly headRefOid: string }
+export interface OpenPrFact { readonly state: string; readonly isDraft: boolean; readonly headRefOid: string; readonly headCommittedAt?: string }
 
 export interface LandRepairFormDeps {
   /** The land ledger's refused rows (sources.ts landLedgerRefusedRows) — a string = unreadable (no run). */
@@ -48,7 +48,9 @@ export interface LandRepairFormDeps {
   /** pr@head the organ already ran on (formed.jsonl). */
   tried(): ReadonlySet<string>;
   /** An existing board cell or conductor goal that owns this repair. */
-  existingRepair?(pr: number, head: string): string | undefined;
+  existingRepair?(pr: number, head: string, current: OpenPrFact): string | undefined;
+  /** Canonical board cell to cite when an eligible repair has no active owner. */
+  idleRepair?(pr: number): string | undefined;
   /** A green pregate receipt for this PR at this head (PREGATE-GREEN lane dir). */
   greenReceipt(pr: number, head: string): string | null;
   /** The PR now (gh pr view) — a thrown error = this PR is unreadable this run (skipped with the reason, never guessed). */
@@ -63,7 +65,8 @@ export interface FormedUnits {
   readonly reason: string;
   readonly units: readonly (LiveUnit & { readonly head: string })[];
   readonly skipped: ReadonlyArray<{ readonly pr: number; readonly why: string }>;
-  /** The source could not be read — not a quiet «no surge» (the run reports fail · its autopsy names it). */
+  readonly adopted: ReadonlyArray<{ readonly pr: number; readonly why: string }>;
+  /** The source could not be read — the run reports failure with the source error. */
   readonly unreadable?: string;
 }
 
@@ -71,35 +74,47 @@ const key = (pr: number, head: string): string => `${pr}@${head}`;
 
 export async function formLandRepairUnits(spec: OrganSpec, now: Date, deps: LandRepairFormDeps): Promise<FormedUnits> {
   const rows = deps.rows();
-  if (typeof rows === 'string') return { form: false, reason: `source ${spec.form.source} unreadable: ${rows}`, units: [], skipped: [], unreadable: rows };
+  if (typeof rows === 'string') return { form: false, reason: `source ${spec.form.source} unreadable: ${rows}`, units: [], skipped: [], adopted: [], unreadable: rows };
   const from = now.getTime() - spec.form.windowMin * 60_000; // not-policy: unit conversion (min → ms)
   const lane = deps.laneTouched(from); const tried = new Set(deps.tried());
   const skipped: { pr: number; why: string }[] = [];
   const units: (LiveUnit & { head: string })[] = [];
+  const adopted: { pr: number; why: string }[] = [];
+  let agedFail = false;
   for (const r of [...rows].sort((a, b) => a.at.localeCompare(b.at) || a.pr - b.pr)) {
-    if (Date.parse(r.at) < from) continue; // outside the formation window — not a skip, just not this surge
+    const refusedAt = Date.parse(r.at);
+    if (!(refusedAt <= now.getTime())) continue;
+    const reviewFail = r.cls !== null && deps.needsNewHead?.(r.cls);
+    const aged = reviewFail && spec.form.agedFailMin !== undefined &&
+      now.getTime() - Date.parse(r.since ?? r.at) >= spec.form.agedFailMin * 60_000; // not-policy: unit conversion (min → ms)
+    const outsideWindow = refusedAt < from;
+    if (outsideWindow && !aged) continue;
     const skip = (why: string): void => { skipped.push({ pr: r.pr, why }); };
     if (!r.head) { skip('the refusal names no head'); continue; }
     if (r.nextOwner === TRAIN_OWN_NEXT) { skip(`the train's own next step (${r.cls ?? 'refused'} → land-graph)`); continue; }
     if (lane.has(r.pr)) { skip('the repair lane holds it (TRAIN-MANAGER)'); continue; }
     if (tried.has(key(r.pr, r.head))) { skip(`the organ already ran on ${r.head.slice(0, 12)}`); continue; }
-    const existing = deps.existingRepair?.(r.pr, r.head);
-    if (existing) { skip(`repair already owned by ${existing}`); continue; }
-    const green = r.cls && deps.needsNewHead?.(r.cls) ? null : deps.greenReceipt(r.pr, r.head);
+    const green = reviewFail ? null : deps.greenReceipt(r.pr, r.head);
     if (green) { skip(`the same head is already green (${green}) — never re-gated`); continue; }
     let cur: OpenPrFact;
     try { cur = await deps.pr(r.pr); } catch (e) { skip(`unreadable: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`); continue; }
     if (cur.state !== 'OPEN') { skip(`not open (${cur.state})`); continue; }
     if (cur.isDraft) { skip('draft — its author is on it'); continue; }
     if (cur.headRefOid !== r.head) { skip('the head moved since the refusal — the train decides the new head'); continue; }
+    const existing = deps.existingRepair?.(r.pr, r.head, cur);
+    if (existing) { skip(`repair already owned by ${existing}`); continue; }
+    const idle = deps.idleRepair?.(r.pr);
+    if (idle) adopted.push({ pr: r.pr, why: `adopted from idle ${idle}` });
+    if (aged) agedFail = true;
     tried.add(key(r.pr, r.head));
     units.push({ id: String(r.pr), head: r.head, goal: landRepairUnitGoal(r.pr, r.head, r.cls ?? '?', r.why ?? ''),
       items: [String(r.pr)], doneWhen: [LAND_REPAIR_DONE_WHEN] });
   }
-  if (units.length < spec.form.unitsAtLeast)
-    return { form: false, reason: `${units.length} repairable unit(s) in ${spec.form.windowMin}m < ${spec.form.unitsAtLeast}`, units, skipped };
+  const belowFloor = units.length < spec.form.unitsAtLeast;
+  const count = `${units.length} repairable unit(s) in ${spec.form.windowMin}m ${belowFloor ? '<' : '≥'} ${spec.form.unitsAtLeast}`;
+  if (belowFloor && !agedFail) return { form: false, reason: count, units, skipped, adopted };
   const take = units.slice(0, spec.budget.elanRunsMax);
-  return { form: true, reason: `${units.length} repairable unit(s) in ${spec.form.windowMin}m ≥ ${spec.form.unitsAtLeast}${take.length < units.length ? ` · the budget takes ${take.length}` : ''}`, units: take, skipped };
+  return { form: true, reason: `${count}${belowFloor ? ' · aged-fail override' : ''}${take.length < units.length ? ` · the budget takes ${take.length}` : ''}`, units: take, skipped, adopted };
 }
 
 /** The live drive's tick limit: an explicit positive limit, else the organ's wall budget (budget.wall_min) ÷ the tick period ⊕ 1 —

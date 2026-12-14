@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ONBOARD-CATCHUP-BUDGET-RAIL": {
+      "expect": "green",
+      "reason": "Onboard waits for rail completion and records a budget-kill on timeout.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

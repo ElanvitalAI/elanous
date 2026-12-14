@@ -53,6 +53,12 @@ describe('fleet conductor verbs', () => {
     expect(c.map(x => [x.id, x.kind, x.world])).toEqual([['LAND-REPAIR-42432', 'land-repair', 'land'], ['X-P0', 'implement', 'ops'], ['X-P1', 'implement', 'ops']]);
   });
 
+  test('goal floor refuses a contract for a different goal', () => {
+    const cand = { id: 'OP-Y', version: '0.4.5', priority: 'P0', title: 'small fix', done: '', kind: 'sim-scene', world: 'ops', contract: { ...simCellContract('OP-Y'), goal: 'OTHER' } };
+    const goal = writeGoal(cand, 'Make it so.', policy);
+    expect(verifyGoal('OP-Y', goal, policy)).toContain('contract: goal OTHER does not match OP-Y');
+  });
+
   test('route: organ live → decompose · RFC → human · else goal', () => {
     expect(routeCandidate({ id: 'ELAN-ORGAN-LIVE-STARTELAN', title: 't', done: '' }, policy).route).toBe('decompose');
     expect(routeCandidate({ id: 'OP-X', title: 'pick the RFC', done: '' }, policy).route).toBe('human');

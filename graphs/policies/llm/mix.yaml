@@ -193,7 +193,9 @@ hq_relay:
     self-implement: remote         # the harness child-implement on a remote host
     child-harness: remote          # a detached child harness run on a remote host
     hand-mission: remote           # an eln mission on a remote hand tab
-    review: remote                 # REVIEW-ON-SPOT-VIA-RELAY (대표 12-11 21:5x): a review body on a spot (no login) — reviewer → backend in review-host-caps.yaml placement.relay
+    review:                        # REVIEW-ON-SPOT-VIA-RELAY: reviewer → backend in review-host-caps.yaml placement.relay
+      mode: remote
+      spill: none                  # Preserve the reviewer model when its HQ backend is busy
 
 # HETERO-BODY-PROBE-WHY · body fallback (대표 12-06 13:2x «워커 통합 + 연합 하니스는 codex 구독을 먼저 쓰면 안정적»). Read by
 # src/graph-runner/body-handler.ts (handler:body): when the asked body cannot run (probe_reasons in graphs/contracts/hetero-body.yaml),

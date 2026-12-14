@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: HOT-FILE-SPLIT-DESKTOP-MENU-TREE-TEST-6AFE9B
+    module: src/ux-sim/sim-world/desktop/hot-file-split-desktop-menu-tree-test-6afe9b.ts

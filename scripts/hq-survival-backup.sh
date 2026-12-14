@@ -66,6 +66,10 @@ resolve_graph_targets() {
   done <<< "$graph_out"
 }
 
+if ! command -v bun >/dev/null 2>&1; then
+  echo "Bun is required to resolve backup targets and provides the SQLite fallback when sqlite3 is unavailable." >&2
+  exit 1
+fi
 resolve_graph_targets || {
   echo "failed to resolve backup targets from guardian graph resolver: $GRAPH_RESOLVER" >&2
   exit 1
@@ -103,11 +107,49 @@ ledger() {
 getst() { cat "$STATE/$1" 2>/dev/null || echo "${2:-}"; }
 setst() { printf '%s\n' "$2" > "$STATE/$1"; }
 
+# The SSH mirror check receives these same functions on stdin.
+bun_sqlite() {
+  if ! command -v bun >/dev/null 2>&1; then
+    echo "SQLite backup requires sqlite3 or Bun with bun:sqlite." >&2
+    return 1
+  fi
+  if ! bun -e '
+    import { Database } from "bun:sqlite";
+    const [file, out] = process.argv.slice(1);
+    const db = new Database(file, { readonly: true });
+    try {
+      db.exec("PRAGMA busy_timeout=20000");
+      if (out) db.query("VACUUM INTO ?").run(out);
+      else if (!db.query("PRAGMA quick_check").values().every(([value]) => value === "ok")) {
+        throw new Error("SQLite quick_check failed");
+      }
+    } finally {
+      db.close();
+    }
+  ' -- "$@"; then
+    echo "sqlite3 unavailable and bun:sqlite failed for $1." >&2
+    return 1
+  fi
+}
+
+sqlite_quick_check() {
+  if command -v sqlite3 >/dev/null 2>&1; then
+    [ "$(sqlite3 "file:$1?mode=ro" 'pragma quick_check' 2>&1 | head -1)" = "ok" ]
+  else
+    bun_sqlite "$1"
+  fi
+}
+
 sqlite_snap() {
   local rel="$1" out_root="$2"
   local out="$out_root/elanous/$rel"
   [ -f "$SRC/$rel" ] || return 0
-  mkdir -p "$(dirname "$out")"
+  mkdir -p "$(dirname "$out")" || return 1
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    bun_sqlite "$SRC/$rel" "$out" && return 0
+    rm -f "$out"
+    return 1
+  fi
   { sqlite3 "$SRC/$rel" ".timeout 20000" ".backup '$out'" 2>/dev/null \
     || { rm -f "$out"; sqlite3 "$SRC/$rel" ".timeout 20000" "VACUUM INTO '$out'" 2>/dev/null; }; } \
     && sqlite3 "$out" "pragma journal_mode=DELETE;" >/dev/null 2>&1
@@ -162,15 +204,20 @@ apply_mirror_body() {
   local next_dir="${mirror_dir}.new-${tag}"
   rm -rf "$next_dir"
   mkdir -p "$next_dir"
-  [ -d "$base_root/t2/latest/elanous" ] && cp -R "$base_root/t2/latest/elanous/." "$next_dir/"
-  [ -d "$base_root/t1/latest/elanous" ] && cp -R "$base_root/t1/latest/elanous/." "$next_dir/"
+  # Skip symlinks entirely: the promotion mirror must contain only real files and directories.
+  if [ -d "$base_root/t2/latest/elanous" ]; then
+    rsync -a --no-links "$base_root/t2/latest/elanous/" "$next_dir/" || return 1
+  fi
+  if [ -d "$base_root/t1/latest/elanous" ]; then
+    rsync -a --no-links "$base_root/t1/latest/elanous/" "$next_dir/" || return 1
+  fi
   if command -v zstd >/dev/null 2>&1; then
     find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \;
   fi
   local ok=0 n=0 f
   for f in $(cd "$next_dir" && find . \( -name '*.db' -o -name '*.sqlite' \) | sort); do
     n=$((n + 1))
-    if [ "$(sqlite3 "file:$next_dir/$f?mode=ro" 'pragma quick_check' 2>&1 | head -1)" = "ok" ]; then
+    if sqlite_quick_check "$next_dir/$f"; then
       ok=$((ok + 1))
     fi
   done
@@ -178,7 +225,7 @@ apply_mirror_body() {
     printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
     if [ -d "$base_root/t2/latest/seat-state" ]; then
       mkdir -p "$next_dir/seat-state-tools"
-      rsync -a "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$next_dir/seat-state-tools/"
+      rsync -a --no-links "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$next_dir/seat-state-tools/" || return 1
       if [ -n "$standby_seat_state" ]; then
         mkdir -p "$standby_seat_state"
         rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$base_root/t2/latest/seat-state/" "$standby_seat_state/"
@@ -200,18 +247,26 @@ apply_mirror() {
     apply_mirror_body "$TS" "$RROOT" "$MIRROR" "${HQ_BACKUP_STANDBY_SEAT_STATE:-}"
   else
     [ -n "$PEER" ] || { echo "mirror=REFUSED(no-peer)"; return 1; }
-    $SSH "$PEER" "bash -s -- $(remote_quote "$TS") $(remote_quote "$RROOT") $(remote_quote "$MIRROR") $(remote_quote "${HQ_BACKUP_STANDBY_SEAT_STATE:-}")" <<'AM'
+    {
+      declare -f bun_sqlite sqlite_quick_check
+      cat <<'AM'
 set -eu
+export PATH="$PATH:$HOME/.bun/bin:$HOME/.local/share/elanous/bin"
 tag="$1"; base_root="$2"; mirror_dir="$3"; standby_seat_state="${4:-}"
 next_dir="${mirror_dir}.new-${tag}"
 rm -rf "$next_dir"; mkdir -p "$next_dir"
-[ -d "$base_root/t2/latest/elanous" ] && cp -R "$base_root/t2/latest/elanous/." "$next_dir/"
-[ -d "$base_root/t1/latest/elanous" ] && cp -R "$base_root/t1/latest/elanous/." "$next_dir/"
+# Match the local mirror policy: skip links without dereferencing them.
+if [ -d "$base_root/t2/latest/elanous" ]; then
+  rsync -a --no-links "$base_root/t2/latest/elanous/" "$next_dir/" || exit 1
+fi
+if [ -d "$base_root/t1/latest/elanous" ]; then
+  rsync -a --no-links "$base_root/t1/latest/elanous/" "$next_dir/" || exit 1
+fi
 command -v zstd >/dev/null 2>&1 && find "$next_dir" -name '*.zst' -exec zstd -d -q -f --rm {} \;
 ok=0; n=0
 for f in $(cd "$next_dir" && find . \( -name '*.db' -o -name '*.sqlite' \) | sort); do
   n=$((n + 1))
-  [ "$(sqlite3 "file:$next_dir/$f?mode=ro" 'pragma quick_check' 2>&1 | head -1)" = "ok" ] && ok=$((ok + 1))
+  sqlite_quick_check "$next_dir/$f" && ok=$((ok + 1))
 done
 if [ "$ok" -eq "$n" ]; then
   printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
@@ -229,6 +284,7 @@ else
   exit 1
 fi
 AM
+    } | $SSH "$PEER" "bash -s -- $(remote_quote "$TS") $(remote_quote "$RROOT") $(remote_quote "$MIRROR") $(remote_quote "${HQ_BACKUP_STANDBY_SEAT_STATE:-}")"
   fi
 }
 
@@ -238,8 +294,10 @@ run_t2() {
   for f in $T2_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
   stage_files "$T2_PATHS" "$st" || fail=$((fail + 1))
   stage_standby_tools "$st" || fail=$((fail + 1))
-  if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t2 "$st" || fail=$((fail + 1))
-  else push_tier_remote t2 "$st" || fail=$((fail + 1)); fi
+  if [ "$fail" -eq 0 ]; then
+    if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t2 "$st" || fail=$((fail + 1))
+    else push_tier_remote t2 "$st" || fail=$((fail + 1)); fi
+  fi
   local res="OK"
   [ "$fail" -eq 0 ] || res="FAIL"
   ledger t2 "$res" "-" "event=${EVENT:--} stage_fail=$fail"
@@ -272,8 +330,10 @@ run_t1() {
     echo "t1 SAME-CONTENT"
     return 0
   fi
-  if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t1 "$st" || fail=$((fail + 1))
-  else push_tier_remote t1 "$st" || fail=$((fail + 1)); fi
+  if [ "$fail" -eq 0 ]; then
+    if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t1 "$st" || fail=$((fail + 1))
+    else push_tier_remote t1 "$st" || fail=$((fail + 1)); fi
+  fi
   if [ "$fail" -eq 0 ]; then
     mir=$(apply_mirror) || fail=$((fail + 1))
   fi

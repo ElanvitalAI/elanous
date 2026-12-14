@@ -162,6 +162,43 @@ export function registerElanCommands(program: Command): void {
       const p = loadSubagentScaleOutPolicy();
       for (const k of kpi.foldSubagentKpi(kpi.readSubagentKpi(kpi.subagentKpiPath(liveStateRoot())), Date.now(), p.kpiWindowMin, p.kpiStaleMin)) console.log(kpi.formatSessionKpiLine(k));
     });
+  // KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x): the knob ledger's read ⊕ the parent's unfreeze door (the freeze Rx names knob.freeze_door ·
+  // until now nothing wrote the decision row and a frozen stage waited out its TTL — land cap 0 for two hours with 74 slots of room).
+  const knob = elan.command('knob').description('Knob ledger ({stateRoot}/elan/<elan>/knobs.jsonl · kit/elan-ledger): ls · unfreeze (the parent decision door)');
+  knob.command('ls')
+    .description('The newest row per knob of one Elan — status · from→to · at · why (frozen ones first)')
+    .option('--elan <elan>', 'Elan ledger to read', 'GUARDIAN')
+    .option('--frozen', 'Only knobs frozen now')
+    .option('--json', 'JSON rows')
+    .action(async (o: { elan: string; frozen?: boolean; json?: boolean }) => {
+      const { liveStateRoot } = await import('../live.js');
+      const el = await import('../../kit/elan-ledger/index.js');
+      const p = el.loadElanLedgerPolicy(); const now = new Date(); const elanId = o.elan.toUpperCase();
+      const rows = el.readKnobs(el.knobPath(liveStateRoot(), elanId, p)).filter(r => r.elan === elanId);
+      const last = new Map<string, (typeof rows)[number]>();
+      for (const r of rows) { const prev = last.get(r.knob); if (!prev || r.at >= prev.at) last.set(r.knob, r); }
+      const out = [...last.values()].map(r => ({ ...r, frozenNow: !!el.activeFreeze(rows, elanId, r.knob, now, p.knob.freezeTtlMin) }))
+        .filter(r => !o.frozen || r.frozenNow).sort((a, b) => Number(b.frozenNow) - Number(a.frozenNow) || a.knob.localeCompare(b.knob));
+      if (o.json) { console.log(JSON.stringify(out)); return; }
+      if (!out.length) { console.log(o.frozen ? `no frozen knob (${elanId})` : `no knob rows (${elanId})`); return; }
+      for (const r of out) console.log(`${r.frozenNow ? '❄' : ' '} ${r.knob} · ${r.status} · ${r.from}→${r.to} · ${r.at} · ${(r.why ?? r.reason).slice(0, 140)}`);
+    });
+  knob.command('unfreeze <elan> <knob>')
+    .description('The parent decision door (knob.freeze_door): one kept row lifts a live freeze — --by (the parent chain) and --why are required')
+    .requiredOption('--by <seat>', 'who decides (the succession tail · elan-ledger.yaml rx)')
+    .requiredOption('--why <text>', 'the decision and its cause (written on the row)')
+    .option('--json', 'JSON row')
+    .action(async (elanId: string, knobName: string, o: { by: string; why: string; json?: boolean }) => {
+      const { liveStateRoot } = await import('../live.js');
+      const el = await import('../../kit/elan-ledger/index.js');
+      const p = el.loadElanLedgerPolicy(); const id = elanId.toUpperCase(); const file = el.knobPath(liveStateRoot(), id, p);
+      let row;
+      try { row = el.knobUnfreeze(el.readKnobs(file), { elan: id, knob: knobName, by: o.by, why: o.why }, new Date(), p); }
+      catch (e) { console.error(`✗ ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; return; }
+      el.appendKnob(file, [row]);
+      if (o.json) console.log(JSON.stringify(row));
+      else console.log(`✓ ${row.knob} of ${id} unfrozen by ${o.by.toUpperCase()} · ${row.at} · ${row.why}`);
+    });
   elan.command('missing-organs')
     .description('ELAN-INTELLIGENCE-CONTRACT: organs the resident Elans needed and did not have (a breached KPI with no organ that could act) — one row per agent × organ, most frequent first; OP turns them into cells')
     .option('--since-h <hours>', 'Only rows newer than this many hours', '24')

@@ -9,7 +9,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm <url>))) check"
 #
 # What it does, every step idempotent (it measures first, then acts only on what is missing):
-#   1 preflight     Windows build, CPU virtualization, WSL policy, administrator rights (only when WSL is missing)
+#   1 preflight     PowerShell 7 (winget Microsoft.PowerShell, measured first), then - only when WSL or Ubuntu is missing -
+#                   free disk space, Windows build, CPU virtualization, WSL policy, administrator rights
 #   2 wsl           wsl --install --no-distribution (admin) -> confirm restart -> a sign-in task resumes this script
 #   3 ubuntu        wsl --install -d Ubuntu --no-launch (registered for the signed-in user, root only)
 #   4 linux-user    a Linux user named after the Windows user, passwordless sudo, systemd, default user
@@ -24,7 +25,8 @@
 #
 # Environment knobs: ELANOUS_KIT_MODE (setup|check) - ELANOUS_KIT_URL (where the resume task re-downloads this script)
 # ELANOUS_WSL_DISTRO (default Ubuntu) - ELANOUS_KIT_NO_RESTART=1 (do not restart; print the instruction instead)
-# ELANOUS_KIT_SKIP_ELANOUS=1 (common base only) - ELANOUS_KIT_INSTALL_APPS=1
+# ELANOUS_KIT_SKIP_ELANOUS=1 (common base only) - ELANOUS_KIT_INSTALL_APPS=1 - ELANOUS_KIT_SKIP_PWSH=1 - ELANOUS_KIT_MIN_FREE_GB (default 8)
+# check.json (beside the log) carries rows WSL/Ubuntu/PowerShell/Elanous/Tools/SignIn and `blocked` codes (keys of $it) for the desktop.
 # The desktop app stages its own release in <state folder>\cli-source.txt (version=, installer=, tarball= as WSL paths;
 # DESKTOP-WIN-BUNDLED-CLI): step 6 installs that package (install.sh --source), raises an older installed CLI to it and
 # leaves a newer one alone. Without that file step 6 installs the latest public release, as before.
@@ -143,7 +145,14 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
     policy = 'Please allow WSL on this PC: the policy HKLM\SOFTWARE\Policies\WSL\AllowWSL is set to 0.'
     build = 'Please update this PC to Windows 11 (or Windows 10 version 2004, build 19041, or later) so WSL 2 can be installed.'
     network = 'Please allow this PC to reach github.com, raw.githubusercontent.com, deb.nodesource.com, registry.npmjs.org and archive.ubuntu.com over HTTPS.'
+    disk = 'Please free up disk space on the drive that holds your user profile: WSL, Ubuntu and the tools need about {0} GB free.'
+    restarts = 'Please check that WSL can be installed on this PC (wsl --install, then wsl --version) - it stayed missing after two restarts.'
+    winget = 'Please allow App Installer (winget) on this PC, or install PowerShell 7 from https://aka.ms/powershell (Microsoft.PowerShell).'
   }
+  # Free space the WSL steps need on the system drive (Ubuntu download and unpack, base tools, Elanous).
+  $minFreeGb = 8
+  if ($env:ELANOUS_KIT_MIN_FREE_GB -match '^\d+$') { $minFreeGb = [int]$env:ELANOUS_KIT_MIN_FREE_GB }
+  $it.disk = $it.disk -f $minFreeGb
 
   # ---- probes -------------------------------------------------------------------------------------------------
   function Get-WslReady {
@@ -230,6 +239,60 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
     return "winget exit $($result.Code)"
   }
 
+  # ---- PowerShell 7 (DESKTOP-WIN-ENV-AUTOSETUP) -------------------------------------------------------------------
+  # Free space in GB on the volume WSL installs to (its disks live under %LOCALAPPDATA%), or -1 when unknown.
+  function Get-FreeGb {
+    # DriveInfo: a nested Windows PowerShell 5.1 read the PS drive's Free as empty, i.e. '0 GB free' (12-14 test PC).
+    try {
+      $root = $null
+      if ($env:LOCALAPPDATA) { $root = [IO.Path]::GetPathRoot($env:LOCALAPPDATA) }
+      if (-not $root) { $root = ([string]$env:SystemDrive).TrimEnd('\') + '\' }
+      $free = (New-Object System.IO.DriveInfo -ArgumentList $root).AvailableFreeSpace
+      if ($null -eq $free -or $free -lt 0) { return -1 }
+      return [math]::Floor($free / 1GB)
+    } catch { return -1 }
+  }
+  # Installed PowerShell 7 as 'PowerShell 7.x.y (where)', or $null. MSI installs land in Program Files; the winget package
+  # Microsoft.PowerShell is an MSIX (measured 12-14: 7.7.1, msixbundle, installs for the signed-in user without UAC).
+  function Find-PowerShell7 {
+    # Guards keep the measure quiet where these do not exist (the restart test harness may run under pwsh off Windows).
+    $msi = if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe' } else { $null }
+    if ($msi -and (Test-Path -LiteralPath $msi)) { return ('PowerShell {0} ({1})' -f (Get-Item -LiteralPath $msi).VersionInfo.ProductVersion, $msi) }
+    # Windows PowerShell 5.1 gives the package Version as a string (12-14 test PC: installed 7.7.1, read as missing).
+    $package = if (-not (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) { $null } else { Get-AppxPackage -Name 'Microsoft.PowerShell' -ErrorAction SilentlyContinue | Where-Object { (Get-VersionOrNull $_.Version) } | Sort-Object { Get-VersionOrNull $_.Version } -Descending | Select-Object -First 1 }
+    if ($package -and (Get-VersionOrNull $package.Version).Major -ge 7) { return ('PowerShell {0} (Microsoft Store package)' -f $package.Version) }
+    $onPath = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    if ($onPath) {
+      # Ask pwsh itself: the MSIX app execution alias reports 0.0.0.0 and a file version need not be the runtime version.
+      $v = $null
+      try { $v = Get-VersionOrNull ([string](& $onPath.Source -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()' 2>$null | Select-Object -Last 1)) } catch { }
+      if ($v -and $v.Major -ge 7) { return ('PowerShell {0} ({1})' -f $v, $onPath.Source) }
+    }
+    return $null
+  }
+  function Get-VersionOrNull([string] $Text) {
+    $m = [regex]::Match([string]$Text, '\d+(\.\d+){1,3}')
+    if ($m.Success) { try { return [version]$m.Value } catch { } }
+    return $null
+  }
+  # Measure first; install only when missing; one retry before the guidance line (the desktop shows it in the check table).
+  function Install-PowerShell7 {
+    $found = Find-PowerShell7
+    if ($found) { Say "PowerShell 7 is ready: $found"; return }
+    if ($env:ELANOUS_KIT_SKIP_PWSH -eq '1') { Say 'PowerShell 7: skipped (ELANOUS_KIT_SKIP_PWSH=1).'; return }
+    Say 'Installing PowerShell 7...'
+    $problem = $null
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+      $problem = Install-WithWinget 'Microsoft.PowerShell' @('-s', 'winget')
+      $found = Find-PowerShell7
+      if ($found) { Say "PowerShell 7 is ready: $found"; return }
+      if (-not $problem) { $problem = 'installed but pwsh.exe was not found' }
+      Log "powershell 7 attempt $attempt failed: $problem"
+    }
+    $script:ElanousKitBlocked += $it.winget
+    Say "PowerShell 7 could not be installed ($problem) - setup goes on without it."
+  }
+
   # ---- check ----------------------------------------------------------------------------------------------------
   function Invoke-Check {
     $script:ElanousKitProgress = $false
@@ -239,7 +302,14 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
     $itLines = @()
     $found = Find-Distro
     $linux = $null
-    if (-not (Get-WslReady)) {
+    $wslNow = Get-WslReady
+    # DESKTOP-WIN-ENV-AUTOSETUP: the environment rows first - the desktop draws WSL, Ubuntu, PowerShell and Elanous as its final table.
+    $rows.WSL = if ($wslNow) { @('OK', 'WSL 2 is installed') } else { @('FAIL', 'WSL 2 is not installed') }
+    $rows.Ubuntu = @('FAIL', "$distro is not installed")
+    $rows.PowerShell = @('FAIL', 'PowerShell 7 is not installed')
+    $pwsh = Find-PowerShell7
+    if ($pwsh) { $rows.PowerShell = @('OK', $pwsh) }
+    if (-not $wslNow) {
       $base += 'WSL 2: missing'
     } elseif (-not $found) {
       $base += "WSL 2: ready, $distro missing"
@@ -271,6 +341,7 @@ echo "systemd=$(systemctl is-system-running 2>/dev/null)"
 '@ 180
       $linux = @{}
       foreach ($line in ($probe.Out -split "`r?`n")) { if ($line -match '^(\w+)=(.*)$') { $linux[$Matches[1]] = $Matches[2].Trim() } }
+      $rows.Ubuntu = if ($linux.user -and $linux.user -ne 'root') { @('OK', ('{0} (WSL {1}), Linux user {2}' -f $found.Name, $found.Version, $linux.user)) } else { @('FAIL', ('{0} has no Linux user yet' -f $found.Name)) }
       $base += ('WSL 2: {0} (WSL {1}), Linux user {2}, systemd {3}' -f $found.Name, $found.Version, $linux.user, $linux.systemd)
       $base += ('git {0} - node {1} - npm {2} - python3-venv {3} - codex CLI {4}' -f (
         $(if ($linux.git) { $linux.git } else { 'MISSING' }), $(if ($linux.node) { $linux.node } else { 'MISSING' }),
@@ -340,7 +411,9 @@ echo "version=$ver"
     }
     Write-Host ''
     Write-Host "Log: $logPath"
-    $summary = [ordered]@{ checkedAt = (Get-Date).ToString('o'); rows = $rows; base = $base; it = $itLines }
+    # Machine codes for the desktop's translated guidance (one per IT line: what, where, how).
+    $blocked = @($it.Keys | Where-Object { $itLines -contains $it[$_] } | Sort-Object)
+    $summary = [ordered]@{ checkedAt = (Get-Date).ToString('o'); rows = $rows; base = $base; it = @($itLines | Select-Object -Unique); blocked = $blocked }
     $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stateDir 'check.json') -Encoding UTF8
   }
 
@@ -388,11 +461,30 @@ echo "version=$ver"
     Log 'resume task registered'
   }
 
+  # DESKTOP-WIN-RESUME-OPEN-APP (12-14 Korean rehearsal: after the restart the kit resumed in the background but no Elanous window
+  # opened - a 4th input). The desktop app registers itself in the signed-in person's HKCU RunOnce before it runs this kit (as that
+  # person, not elevated - an elevated kit may run as another administrator account) and leaves the restart question in its own
+  # language beside this script: restart-prompt.txt (one UTF-8 line; it says whether Elanous reopens by itself). This kit stays ASCII.
+  function Read-StateLine([string] $Name) {
+    $dirs = @()
+    if ($kitFile) { $dirs += (Split-Path -Parent $kitFile) }
+    $dirs += $stateDir
+    foreach ($dir in $dirs) {
+      $path = Join-Path $dir $Name
+      if (-not (Test-Path -LiteralPath $path)) { continue }
+      $line = ([string](Get-Content -LiteralPath $path -Encoding UTF8 -TotalCount 1 -ErrorAction SilentlyContinue)).Trim()
+      if ($line) { return $line }
+    }
+    return $null
+  }
+
   function Confirm-Restart {
     try {
       Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+      $question = Read-StateLine 'restart-prompt.txt'
+      if (-not $question) { $question = 'Windows needs to restart to finish installing WSL. Save your work first. Setup continues after you sign in. Restart in 60 seconds?' }
       $answer = [System.Windows.Forms.MessageBox]::Show(
-        'Windows needs to restart to finish installing WSL. Save your work first. Setup continues after you sign in. Restart in 60 seconds?',
+        $question,
         'Elanous Setup', 'YesNo', 'Question', 'Button2', 'DefaultDesktopOnly')
       return ($answer -eq 'Yes')
     } catch {
@@ -408,7 +500,7 @@ echo "version=$ver"
     if ($count -ge 2) {
       # Two restarts did not finish WSL: stop instead of restarting forever, and say where it stopped.
       Say 'WSL is still not ready after two restarts - stopping here instead of restarting again.'
-      $script:ElanousKitBlocked += 'Please check that WSL can be installed on this PC (wsl --install, then wsl --version) - it stayed missing after two restarts.'
+      $script:ElanousKitBlocked += $it.restarts
       Remove-ResumeTask
       Remove-Item -LiteralPath $countPath -Force -ErrorAction SilentlyContinue
       Invoke-Check
@@ -451,8 +543,12 @@ echo "version=$ver"
 
   Say "Elanous lab setup - log: $logPath"
   Step '1/7 Windows and WSL'
+  # PowerShell 7 first: it needs no restart and no WSL, so a PC whose WSL is blocked (BIOS, policy) still gets it.
+  if (-not $isSystem) { Install-PowerShell7 }
+  $freeGb = Get-FreeGb
   $wslReady = Get-WslReady
   if (-not $wslReady) {
+    if ($freeGb -ge 0 -and $freeGb -lt $minFreeGb) { $script:ElanousKitBlocked += $it.disk; Say "Not enough free disk space for WSL ($freeGb GB free, $minFreeGb GB needed) - stopping here."; Invoke-Check; return }
     $build = [Environment]::OSVersion.Version.Build
     if ($build -lt 19041) { $script:ElanousKitBlocked += $it.build; Say "Windows build $build is too old for WSL 2."; Invoke-Check; return }
     $policy = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\WSL' -Name AllowWSL -ErrorAction SilentlyContinue).AllowWSL
@@ -505,6 +601,7 @@ echo "version=$ver"
   }
   $found = Find-Distro
   if (-not $found) {
+    if ($freeGb -ge 0 -and $freeGb -lt $minFreeGb) { $script:ElanousKitBlocked += $it.disk; Say "Not enough free disk space for $distro ($freeGb GB free, $minFreeGb GB needed) - stopping here."; Invoke-Check; return }
     Say "Installing $distro... this downloads about 1 GB."
     $install = Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch') 3600
     $found = Find-Distro

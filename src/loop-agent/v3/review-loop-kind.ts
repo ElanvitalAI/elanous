@@ -21,6 +21,7 @@ import { readReviewProof, reviewScenePass } from '../../kit/review-loop/proof.js
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import type { ElanObservation } from '../../kit/elan-resident/index.js';
@@ -40,7 +41,11 @@ import { assignReview, recordReviewResult, requestReview, startReviewRun } from 
 import { liveReviewIo } from '../../kit/stage-ledger/review-live.js';
 import { createReceiptIdentity, loadReceiptIdentityPolicy, sharedIdentityStore } from '../../kit/receipt-identity/index.js';
 import { gitAt } from '../../git-fs/smart-run.js';
+import { readTickProgress } from '../../kit/loop-tick-budget/index.js';
 import { budgetWaits, identityMemo } from './review-loop-budget.js';
+import { knobPath, loadElanLedgerPolicy, readKnobs, type KnobRow } from '../../kit/elan-ledger/index.js';
+import { liveStageSlotsPolicy } from '../../kit/stage-slots/live.js';
+import { cardsRoot } from '../card.js';
 
 import { landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
@@ -57,7 +62,39 @@ export function classifyReviewRetry(count: number, lastFailure: string | undefin
     && now.getTime() - failedAt < policy.retryExpireMin * 60_000;
 }
 
+function reviewTickLimit(env: BodyEnv): { count: number; source: string } {
+  const def = parseYaml(readFileSync(join(cardsRoot(), env.card.id, 'agent.yaml'), 'utf8')) as {
+    review_tick_actions?: { min?: unknown; max?: unknown };
+  } | null;
+  const { min, max } = def?.review_tick_actions ?? {};
+  if (typeof min !== 'number' || typeof max !== 'number'
+      || !Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 1 || min > max) {
+    throw new Error('invalid review_tick_actions range in agent.yaml');
+  }
+  const clamp = (value: number) => Math.min(max, Math.max(min, Math.floor(value)));
+  let ledgerError = '';
+  try {
+    const row = readKnobs(knobPath(env.stateRoot, 'GUARDIAN', loadElanLedgerPolicy()))
+      .reverse()
+      .find((r: KnobRow) => r.elan === 'GUARDIAN' && r.knob === 'review-loop.max_per_tick');
+    if (row) {
+      const value = row.status === 'applied' || row.status === 'kept' ? row.to
+        : row.status === 'reverted' || row.status === 'frozen' ? row.from : undefined;
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        const count = clamp(value);
+        return { count, source: `GUARDIAN 원장 ${row.status} ${value}${count === value ? '' : ` → ${count} (범위 ${min}–${max})`}` };
+      }
+    }
+  } catch {
+    ledgerError = ' · GUARDIAN 원장 읽기 실패';
+  }
+  const ceiling = liveStageSlotsPolicy().stages.review?.ceiling;
+  if (ceiling === undefined || !Number.isFinite(ceiling)) throw new Error('review tick requires a finite stage-slots review ceiling');
+  return { count: Math.floor(ceiling), source: `stage-slots review ceiling ${ceiling}${ledgerError}` };
+}
+
 export interface ReviewLoopDeps {
+  nowMs?(): number;
   sameIdentity?(pr: number, oldHead: string, newHead: string, verdict?: string, repo?: string): boolean;
   identityKey?(pr: number, head: string, repo?: string): string | null;
   /** The land graph ledger rows (tail is enough · null = unreadable). */
@@ -84,7 +121,7 @@ export interface ReviewLoopDeps {
   /** JUD-KINGDOM-LOOP-TAKEOVER: the PR author's model families (review-mix.yaml independence.author_signals over the head branch ·
    *  commit messages) · [] = no signal (unknown author) · null = the lookup failed → that PR waits for the next tick (fail closed) ·
    *  absent = independence not read (old deps). */
-  authorFamilies?(pr: number, head: string, trainRepo?: string): readonly string[] | null;
+  authorFamilies?(pr: number, head: string, trainRepo?: string, timeoutMs?: number): readonly string[] | null;
   /** Free review slots now (cap − occupied) · null = cap unknown. */
   freeSlots(): number | null;
   /** Reclaim stuck/orphan review slots (running=0 & free=0 deadlock) returning reclaimed count and updated free slots. */
@@ -108,6 +145,10 @@ export interface ReviewLoopDeps {
 
 export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveReviewLoopDeps(env)): AgentBody {
   const home = agentHome(env.stateRoot, env.card.id);
+  const nowMs = deps.nowMs ?? Date.now;
+  let actionLimit = 0;
+  let attempted = 0;
+  let deadlineMs = Infinity;
   let st: ReviewLoopState = readReviewLoopState(home);
   let steps: Step[] = [];
   const waiverCards = new Map<string, Extract<Step, { action: 'waiver-card' }>>();
@@ -115,7 +156,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   let waits: ReviewWait[] = [];
   const organSettles = new Map<string, Extract<Step, { action: 'settle' }>>();
   let slotReclaimPlan: PlannedAction | null = null;
-  let authorFamiliesOf: (pr: number) => readonly string[] | undefined = () => undefined;
+  let authorFamiliesOf: (wait: Pick<ReviewWait, 'pr' | 'head' | 'trainRepo'>) => readonly string[] | undefined = () => undefined;
   const results = new Map<string, ReviewResultView | null>();
   // REVIEW-LOOP-CLEAR-STALE: a result reader that throws (a corrupt file the reader did not expect) never aborts the tick — the
   // PR×head is held out (neither settled nor reviewed again over it) with the reason in the facts.
@@ -129,9 +170,19 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   };
 
   const observe = async (ctx: { now: Date }): Promise<ElanObservation> => {
+    const startedMs = nowMs();
+    const limit = reviewTickLimit(env);
+    actionLimit = limit.count;
+    attempted = 0;
+    deadlineMs = Infinity;
     const policy = reviewLoopPolicy(pn);
     // LOOP-TICK-BUDGET-INCREMENTAL: identity facts come from the memo (measured inside the tick budget · see review-loop-budget.ts)
-    const memo = identityMemo(join(home, 'identity-memo.json'), deps, { ttlMs: pn('identity_memo_ttl_min') * 60_000, missTtlMs: pn('identity_memo_miss_ttl_min') * 60_000, now: () => Date.now() });
+    const tickId = ctx.now.toISOString();
+    const previousTickId = readTickProgress(join(home, 'tick-progress.json'))?.tickId;
+    const memo = identityMemo(join(home, 'identity-memo.json'), deps, {
+      ttlMs: pn('identity_memo_ttl_min') * 60_000, missTtlMs: pn('identity_memo_miss_ttl_min') * 60_000,
+      now: nowMs, tickId, ...(previousTickId === undefined ? {} : { previousTickId }),
+    });
     const ids = memo.cached;
     st = readReviewLoopState(home); results.clear(); unreadableResults.clear(); steps = []; waiverCards.clear(); organReviews.clear(); organSettles.clear(); slotReclaimPlan = null;
     const rows = deps.landRows();
@@ -171,30 +222,26 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     }
     const overloaded = overloadedNow(st, policy, ctx.now);
     const free = deps.freeSlots();
-    // Independence: the author's families per PR×head · a failed lookup (null) holds that PR out of this tick (fail closed)
-    const familiesOf = new Map<number, readonly string[] | undefined>();
-    const unread: number[] = [];
-    for (const w of waits) {
-      if (familiesOf.has(w.pr)) continue;
-      let f: readonly string[] | null | undefined;
-      try { f = deps.authorFamilies ? deps.authorFamilies(w.pr, w.head, w.trainRepo) : undefined; } catch { f = null; }
-      if (f === null) unread.push(w.pr); else familiesOf.set(w.pr, f);
-    }
-    const families = (pr: number): readonly string[] | undefined => familiesOf.get(pr);
     for (const w of waits) resultOf(w.pr, w.head);
-    const badResult = waits.filter(w => unreadableResults.has(runKey(w.pr, w.head)) && !unread.includes(w.pr));
+    const badResult = waits.filter(w => unreadableResults.has(runKey(w.pr, w.head)));
+    // Author independence gates new starts. Adopting an existing result needs no author lookup.
+    const needsAuthor = (w: ReviewWait) => Boolean(deps.authorFamilies) && !badResult.includes(w) && resultOf(w.pr, w.head) === null;
     const p0First = Boolean(pn('priority_p0_first'));
     const trainFirst = Boolean(pn('priority_train_asks_first'));
     const p0 = p0First ? deps.landQueueP0?.() ?? null : null;
     const queueUnreadable = p0First && p0 === null;
-    // LOOP-TICK-BUDGET-INCREMENTAL: only waits whose identity facts changed are measured (git), inside the YAML budget, P0 → train
-    // asks → oldest · a checkpoint per wait · a wait not measured yet is deferred (counted waiting · never planned on a guessed key).
+    // Measure missing identity and author facts inside the YAML budget, P0 → train asks → oldest.
+    // A wait that has not been measured yet is deferred and still counts as waiting.
     const trainAskedKeys = new Set(trainWaits.map(w => `${w.pr}@${w.head}`));
-    const budget = await budgetWaits({ home, agent: env.card.id, waits, st, memo, now: () => Date.now(), tickId: ctx.now.toISOString(),
+    const budget = await budgetWaits({ home, agent: env.card.id, waits, st, memo, now: nowMs, startedMs, tickId, needsAuthor,
       rank: w => p0?.has(w.pr) ? 0 : trainAskedKeys.has(`${w.pr}@${w.head}`) ? 1 : 2 });
+    deadlineMs = budget.deadlineMs;
     try { memo.save(); } catch { /* the next tick measures again */ }
-    const deferredWaits = budget.deferred.filter(w => !unread.includes(w.pr) && !badResult.includes(w));
-    const eligible = waits.filter(w => !unread.includes(w.pr) && !badResult.includes(w) && !budget.deferred.includes(w));
+    const plannedAt = nowMs();
+    const families = (w: Pick<ReviewWait, 'pr' | 'head' | 'trainRepo'>) => deps.authorFamilies ? memo.families(w, plannedAt) ?? undefined : undefined;
+    const unread = budget.ready.filter(w => needsAuthor(w) && families(w) === undefined);
+    const deferredWaits = budget.deferred.filter(w => !badResult.includes(w));
+    const eligible = budget.ready.filter(w => !unread.includes(w) && !badResult.includes(w));
     if (budget.backPressure) {
       try { deps.post(`${env.card.id}:back-pressure:${new Date().toISOString().slice(0, 13)}`, 'COS', budget.backPressure, 'info'); } catch { /* the facts line still says it */ }
     }
@@ -206,15 +253,14 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const blockedWaits: Array<{ pr: number; head: string; trainRepo?: string; why: string }> = [];
     const plan = planReviewTick({ waits: planWaits, now: ctx.now, state: st, runStates, hasResult: (pr, head) => resultOf(pr, head) !== null, free, sameIdentity: ids.sameIdentity, identityKey: ids.identityKey,
       decide: (pr, wait) => {
-        const pick = pickReviewer(deps.decide(pr, families(pr)), overloaded);
+        const pick = pickReviewer(deps.decide(pr, families(wait)), overloaded);
         if (!pick.reviewer) blockedWaits.push({ pr, head: wait.head, ...(wait.trainRepo ? { trainRepo: wait.trainRepo } : {}), why: pick.line });
         return pick;
       }, policy,
       ...(deps.overCap ? { overCap: (pr: number, head: string) => { try { const why = deps.overCap!(pr, head); if (why) overCapWaits.push({ pr, head, why }); return why; } catch { return null; } } } : {}) });
-    if (unread.length) plan.lines.push(`작성자 계열 조회 실패 → 이번 틱 보류(독립성 fail closed): ${unread.map(n => `#${n}`).join(' ')}`);
+    if (unread.length) plan.lines.push(`작성자 계열 조회 실패 → 이번 틱 보류(독립성 fail closed): ${unread.map(w => `#${w.pr}`).join(' ')}`);
     if (badResult.length) plan.lines.push(`리뷰 결과 읽기 실패 → 정리·재리뷰 보류: ${badResult.map(w => `#${w.pr} @${w.head.slice(0, 12)} (${(unreadableResults.get(runKey(w.pr, w.head)) ?? '').slice(0, 80)})`).join(' · ')}`);
     authorFamiliesOf = families;
-    steps = plan.steps;
     const keyOfWait = (w: { pr: number; head: string; trainRepo?: string }) => runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo));
     const running = [...runStates.values()].filter(s => s === 'running').length;
     const deadWaits = waits.filter(w => {
@@ -223,11 +269,17 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     });
     const deadWaiting = deadWaits.filter(w => {
       const k = runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo));
-      return unread.includes(w.pr) || badResult.includes(w) || plan.held.some(h => h.target === k) || overCapWaits.some(x => x.pr === w.pr && x.head === w.head);
+      return unread.includes(w) || badResult.includes(w) || plan.held.some(h => h.target === k) || overCapWaits.some(x => x.pr === w.pr && x.head === w.head);
     }).length;
-    const reviewWaiting = plan.waiting + unread.length + badResult.length + deferredWaits.length - deadWaiting;
+    const baseWaiting = plan.waiting + unread.length + badResult.length + deferredWaits.length - deadWaiting;
+    const reclaimFirst = free === 0 && running === 0 && baseWaiting > 0 && Boolean(deps.reclaimSlots);
+    const stepLimit = nowMs() >= deadlineMs ? 0 : actionLimit - Number(reclaimFirst);
+    steps = plan.steps.slice(0, stepLimit);
+    const deferredReviews = new Set(plan.steps.slice(stepLimit).filter(s => s.action === 'review').map(s => s.target));
+    const deferredStarts = planWaits.filter(w => deferredReviews.delete(keyOfWait(w)));
+    const reviewWaiting = baseWaiting + deferredStarts.length;
     // REVIEW-WAIT-COUNT-MISMATCH: the ONE wait split the guardian's stage signal reads (supply = reviewable · blocked = held by this loop)
-    const split = reviewWaitSplit(plan, [...deferredWaits, ...badResult, ...waits.filter(w => unread.includes(w.pr))]);
+    const split = reviewWaitSplit(plan, [...deferredWaits, ...deferredStarts, ...badResult, ...unread]);
     const kpi = { review_waiting: reviewWaiting, review_dead_rows: deadWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
     // REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE (12-09 measured: observe ran 20–38 min, then wrote back the WHOLE state it read at its start —
     // the runs another tick had recorded in between (10 reviews started 09:36) vanished, their slots stayed held by a dead pid, and
@@ -260,11 +312,12 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     }
     const subjects: Subject[] = [
       ...steps.map(s => ({ id: s.target, kind: s.action, summary: s.why.slice(0, 160) })),
+      ...deferredStarts.map(w => ({ id: keyOfWait(w), kind: 'hold', summary: '리뷰 틱 예산 — 다음 틱으로 이월' })),
       ...plan.held.map(h => ({ id: h.target, kind: 'hold', summary: h.why.slice(0, 160) })),
       // A previously noted over-cap wait still counts in the KPI, even though it needs no new action.
       ...overCapWaits.filter(w => !steps.some(s => s.action === 'over-cap-note' && s.pr === w.pr && s.head === w.head))
         .map(w => ({ id: runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, waits.find(x => x.pr === w.pr && x.head === w.head)?.trainRepo)), kind: 'hold', summary: w.why.slice(0, 160) })),
-      ...unread.map(pr => ({ id: `#${pr}`, kind: 'hold', summary: `작성자 계열 조회 실패 → 이번 틱 보류` })),
+      ...unread.map(w => ({ id: keyOfWait(w), kind: 'hold', summary: `작성자 계열 조회 실패 → 이번 틱 보류` })),
       ...badResult.map(w => ({ id: runKey(w.pr, w.head), kind: 'hold', summary: `리뷰 결과 읽기 실패 → 정리·재리뷰 보류` })),
     ];
     const choices: PlannedAction[] = steps.map(s => ({ action: s.action, target: s.target, why: s.why }));
@@ -301,7 +354,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         const step: Extract<Step, { action: 'settle' }> = { action: 'settle', target, run, state, why: `${run.reviewer} 리뷰 ${state} 정리` };
         organSettles.set(target, step);
         organChoices.push({ action: 'settle', target, why: step.why });
-        if (organSettles.size >= 4) break;
+        if (organSettles.size >= actionLimit) break;
       }
       if (!organSettles.size) {
         for (const w of planWaits) {
@@ -311,19 +364,19 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           const step: Extract<Step, { action: 'settle' }> = { action: 'settle', target, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 결과 정리 (${res.reviewer || '?'})` };
           organSettles.set(target, step);
           organChoices.push({ action: 'settle', target, why: step.why });
-          if (organSettles.size >= 4) break;
+          if (organSettles.size >= actionLimit) break;
         }
       }
     }
     if (!steps.some(s => s.action === 'review') && (reviewWaiting > 0 || plan.held.length > 0)) {
       const heldByTarget = new Map(plan.held.map(h => [h.target, h.why] as const));
       // REVIEW-POOL-NO-VERDICT: a key held at the same-head cap is never an organ candidate (only a new diff re-opens it)
-      const headRunMax = reviewLoopPolicy(pn).sameHeadRunMax;
+      const headRunMax = policy.sameHeadRunMax;
       const candidates = planWaits.filter(w => heldByTarget.has(keyOfWait(w)) && !sameHeadSpent(st, keyOfWait(w), headRunMax));
-      for (const w of candidates.slice(0, 3)) {
+      for (const w of candidates.slice(0, actionLimit)) {
         const target = keyOfWait(w);
         const heldWhy = heldByTarget.get(target) ?? (free !== null && free <= 0 ? '빈 슬롯 0' : '대기 리뷰');
-        const dec = deps.decide(w.pr, families(w.pr));
+        const dec = deps.decide(w.pr, families(w));
         const pick = pickReviewer(dec, overloaded);
         const reviewer: Reviewer = pick.reviewer ?? dec.reviewer ?? 'terra';
         const why = `#${w.pr} @${w.head.slice(0, 12)} 리뷰 실행/슬롯·계정 복구 (${heldWhy})`;
@@ -342,7 +395,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         why: `진행 ${running} · 빈 슬롯 0 · 대기 ${reviewWaiting}건 — 고착·만료 슬롯 회수 후 리뷰 재개`,
       };
       organChoices.push(actionChoice);
-      if (running === 0 && deps.reclaimSlots) slotReclaimPlan = actionChoice;
+      if (reclaimFirst && nowMs() < deadlineMs) slotReclaimPlan = actionChoice;
     }
     const hasChoice = (action: string) => choices.some(c => c.action === action) || organChoices.some(c => c.action === action);
     const declined: Record<string, string> = {};
@@ -375,6 +428,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       facts: [
         `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${reviewWaiting} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
         budget.line,
+        `틱 행동 상한 ${actionLimit} (${limit.source}) · 예산 이월 ${plan.steps.length - steps.length}`,
         ...(budget.backPressure ? [budget.backPressure] : []),
         ...(queueUnreadable ? ['착지 열차 큐를 읽지 못했다 — 이번 틱은 기존 리뷰 대기 순서를 사용'] : []),
         ...plan.lines.slice(0, 8),
@@ -459,7 +513,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
           if (freeNow !== null && freeNow > 0) {
             mkdirSync(join(home, 'runs'), { recursive: true });
             const log = join(home, 'runs', `${target.replace('@', '-')}-${ctx.now.getTime()}.log`);
-            const fams = authorFamiliesOf(cand.pr);
+            const fams = authorFamiliesOf(cand);
             const full = (readReviewLoopState(home).fullNext ?? []).includes(target);
             const started = deps.start(cand.pr, cand.head, cand.reviewer, log, { ...(cand.trainRepo ? { trainRepo: cand.trainRepo } : {}), ...(cand.scope ? { scope: cand.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) });
             if (started.ok) {
@@ -488,7 +542,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
         }
         mkdirSync(join(home, 'runs'), { recursive: true });
         const log = join(home, 'runs', `${target.replace('@', '-')}-${ctx.now.getTime()}.log`);
-        const fams = authorFamiliesOf(s.pr);
+        const fams = authorFamiliesOf(s);
         // REVIEW-REFUSAL-NOT-REVIEWER: the last run of this head was refused delta-base-invalid → this one runs --full
         const full = (readReviewLoopState(home).fullNext ?? []).includes(target);
         const r = deps.start(s.pr, s.head, s.reviewer, log, { ...(s.trainRepo ? { trainRepo: s.trainRepo } : {}), ...(s.scope ? { scope: s.scope } : {}), ...(fams !== undefined ? { authorFamilies: fams } : {}), ...(full ? { full: true } : {}) });
@@ -668,7 +722,17 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       },
     },
   };
-  return { observe, plan, actions, slotLimitedActions: new Set(['review']) };
+  // Brain picks can be appended after the rule plan. Both paths spend the same tick budget.
+  const boundedActions = Object.fromEntries(Object.entries(actions).map(([name, action]) => [name, {
+    ...action,
+    run(target, ctx) {
+      if (nowMs() >= deadlineMs) return { ok: false, deferred: true, line: '리뷰 틱 시간 예산 소진 — 다음 틱' };
+      if (attempted >= actionLimit) return { ok: false, deferred: true, line: `리뷰 틱 행동 상한 ${actionLimit} — 다음 틱` };
+      attempted += 1;
+      return action.run(target, ctx);
+    },
+  } satisfies typeof action]));
+  return { observe, plan, actions: boundedActions, slotLimitedActions: new Set(Object.keys(boundedActions)) };
 }
 
 function appendVerdict(home: string, row: VerdictRow): void {
@@ -713,7 +777,7 @@ export interface ReviewLoopLiveIo {
   slotRoot?: string;
   reviewCap?: () => number | null;
   resolveRepo?: () => { root: string | null; slug: string | null };
-  runGh?: (args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) => { ok: boolean; stdout: Buffer | string };
+  runGh?: (args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => { ok: boolean; stdout: Buffer | string };
   spawnReview?: (
     args: readonly string[],
     opts: { cwd?: string; detached: boolean; stdio: ['ignore', number, number]; env: NodeJS.ProcessEnv },
@@ -764,6 +828,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
     return identity;
   };
   return {
+    ...(io.now ? { nowMs: io.now } : {}),
     identityKey(_pr, head, trainRepo) {
       try {
         const identity = identityFor(trainRepo)?.of(head);
@@ -895,7 +960,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
       }
       return 'added';
     },
-    authorFamilies(pr, head, trainRepo) {
+    authorFamilies(pr, head, trainRepo, timeoutMs) {
       // One `gh pr view` per PR×head (gh door), cached under the agent home — a later head (another hand's commits) is read again.
       // A failed read or an unreadable policy = null → the loop holds that PR this tick (fail closed), never «unknown author».
       const home = agentHome(env.stateRoot, env.card.id); const cacheFile = join(home, 'pr-authors.json');
@@ -909,6 +974,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
         const inv = ghInvocation(['pr', 'view', String(pr), '--json', 'headRefName,commits'], repo);
         const ghOpts = {
           ...(inv.cwd ? { cwd: inv.cwd } : {}),
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
           ...(repo.slug ? { env: { ...process.env, GH_REPO: repo.slug } } : {}),
         };
         const r = io.runGh

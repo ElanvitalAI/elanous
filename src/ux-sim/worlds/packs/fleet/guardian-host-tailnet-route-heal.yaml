@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GUARDIAN-HOST-TAILNET-ROUTE-HEAL
+    module: src/ux-sim/sim-world/fleet/guardian-host-tailnet-route-heal.ts
+  - id: GUARDIAN-HOST-TAILNET-ROUTE-HEAL-EDGES
+    module: src/ux-sim/sim-world/fleet/guardian-host-tailnet-route-heal.ts
+  - id: GUARDIAN-HOST-TAILNET-ROUTE-HEAL-EVENT
+    module: src/ux-sim/sim-world/fleet/guardian-host-tailnet-route-heal.ts

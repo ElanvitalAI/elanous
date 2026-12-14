@@ -35,6 +35,7 @@ import { parse as parseYaml } from 'yaml';
 import { loadLeases, markReady, resRoot, unregisterBurstHost, type Lease } from './burst.js';
 import { loadLandChecksPolicy, memFloorGb } from '../land-graph/land-checks-remote.js';
 import { readSpotAsk } from './kpi-capacity.js';
+import type { Job } from '../kit/gate-desk/index.js';
 import type { CapRow, RequestRow, ResponseRow } from '../kit/gate-desk/capacity.js';
 import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
@@ -242,6 +243,10 @@ export interface SpotWorker {
   notice?: GoingAwayFact; endedAt?: string; costUsd?: number;
   /** first window this ready worker was seen idle (no load · no lease) — cleared when busy */
   idleSince?: string;
+  /** Expansion clock, independent of the load-based retirement clock. */
+  lastBusyAt?: string;
+  lastDeskObservationAt?: string;
+  deskUnmeasured?: true;
   /** Consecutive running observations during one explicit off declaration. */
   quarantineRunning?: { offAt: string; since: string; seenAt: string };
   /** An initiated retirement owns cleanup, even if the cloud instance has disappeared. */
@@ -339,8 +344,10 @@ export interface SpotFacts {
   worldHosts?: string[] | null;
   /** SPOT-ZOMBIE-BUSY: fleet-conductor batches in state placed per host · null/absent = unread (a zombie is then judged by load only) */
   placed?: Record<string, number> | null;
-  /** SPOT-IDLE-NO-PLACEMENT: gate-desk jobs running per host · null/absent = unread (the idle clock then reads load only) */
+  /** SPOT-IDLE-NO-PLACEMENT: gate-desk jobs running per host · null/absent = unread (retirement can still use load) */
   desk?: Record<string, number> | null;
+  deskCompletedAt?: Record<string, string>;
+  deskQueued?: number;
 }
 export interface SpotCandidate { action: 'launch' | 'retire'; host: string | null; allowed: boolean; deny?: string; why: string; quarantine?: true }
 
@@ -573,8 +580,55 @@ function scaleUpInspection(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, 
   return { want, recentLaunches, launchLimit, reason };
 }
 
-/** Candidates ⊕ guards — pure apart from the clocks it keeps on the ledger (idleSince · massHoldUntil). */
+/** Record each sample once. An unread or missed sample breaks the observed idle window. */
+function observeExpansionWork(fleet: SpotFleet, facts: SpotFacts, policy: SpotPolicy, now: Date): boolean {
+  const at = parseTs(facts.at);
+  if (!at || at > now || minutesBetween(now, at) > policy.launchWhen.maxFactAgeMin) return false;
+  let changed = false;
+  for (const worker of fleet.workers) {
+    if (worker.state !== 'ready') continue;
+    const readyAt = parseTs(worker.stateAt);
+    const previous = parseTs(worker.lastDeskObservationAt);
+    if ((readyAt && at < readyAt) || (previous && at <= previous)) continue;
+    worker.lastDeskObservationAt = facts.at;
+    changed = true;
+    if (facts.desk == null) {
+      worker.deskUnmeasured = true;
+      continue;
+    }
+    const busy = (facts.desk[worker.host] ?? 0) > 0 || activeLease(facts.leases, worker.host, at);
+    if (busy || worker.deskUnmeasured || !previous || (readyAt && previous < readyAt)
+      || minutesBetween(at, previous) > policy.launchWhen.maxFactAgeMin) {
+      worker.lastBusyAt = facts.at;
+    } else {
+      const ended = [
+        parseTs(facts.deskCompletedAt?.[worker.host]),
+        ...facts.leases.filter(lease => lease.host === worker.host && lease.startedAt)
+          .map(lease => parseTs(lease.stoppedAt ?? lease.endsAt)),
+      ];
+      for (const completed of ended) {
+        if (completed && completed <= at && completed > (parseTs(worker.lastBusyAt) ?? previous)) {
+          worker.lastBusyAt = completed.toISOString();
+        }
+      }
+    }
+    delete worker.deskUnmeasured;
+  }
+  return changed;
+}
+
+function idleForExpansion(worker: SpotWorker, facts: SpotFacts, policy: SpotPolicy, now: Date): boolean {
+  if (worker.state !== 'ready' || facts.desk == null || worker.deskUnmeasured || (facts.deskQueued ?? 0) > 0
+    || (facts.desk[worker.host] ?? 0) > 0 || activeLease(facts.leases, worker.host, now)) return false;
+  const at = parseTs(facts.at);
+  const since = parseTs(worker.lastBusyAt);
+  return !!at && !!since && worker.lastDeskObservationAt === facts.at && at <= now
+    && minutesBetween(now, at) <= policy.launchWhen.maxFactAgeMin && minutesBetween(at, since) >= policy.fleet.idleMin;
+}
+
+/** Candidates and guards, with observation clocks persisted on the fleet ledger. */
 export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, now: Date): SpotCandidate[] {
+  observeExpansionWork(fleet, facts, pol, now);
   const out: SpotCandidate[] = [];
   const a0 = facts.autoscale;
   const a0Fresh = !!a0 && !!parseTs(a0.at) && minutesBetween(now, parseTs(a0.at)!) <= pol.launchWhen.maxFactAgeMin;
@@ -645,7 +699,7 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
   }
   // Above the floor a new spot needs every ready one busy (대표 12-04 «idle →
   // don't add more»): an idle ready spot means the demand is not real work yet.
-  const idleSpot = count >= pol.fleet.minWorkers ? fleet.workers.find(w => w.state === 'ready' && !activeLease(facts.leases, w.host, now) && (facts.desk != null ? (facts.desk[w.host] ?? 0) === 0 : typeof facts.load[w.host] === 'number' && facts.load[w.host]! < pol.fleet.idleLoadPerCpuMax)) : undefined;
+  const idleSpot = count >= pol.fleet.minWorkers ? fleet.workers.find(w => idleForExpansion(w, facts, pol, now)) : undefined;
   const why = `spot ${count} → want ${target} (floor ${pol.fleet.minWorkers}${facts.demand ? ` · demand ${facts.demand.extra}: ${facts.demand.why}` : ''}${a0 ? ` · autoscale ${a0.why}` : ''})`;
   let deny: string | null = inspection.reason;
   if (deny) { out.push({ action: 'launch', host: null, allowed: false, deny, why }); return out; }
@@ -670,7 +724,7 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
     : spent >= budgetUsd(pol) ? `budget: $${spent.toFixed(0)} ≥ $${budgetUsd(pol).toFixed(0)} (월 ${pol.budget.monthlyKrw}원)`
     : pace === null && count >= pol.fleet.minWorkers ? 'budget pace unknown (vm-roster snapshot) — no launch on a guessed pace'
     : count < pol.fleet.minWorkers ? (floorDay > pol.fleet.floorDailyCapUsd ? `floor cap: $${floorDay.toFixed(2)}/day > $${pol.fleet.floorDailyCapUsd}/day` : null)
-    : idleSpot ? `spot ${idleSpot.host} idle (${facts.desk != null ? 'no desk job or lease' : `load/cpu ${facts.load[idleSpot.host]!.toFixed(2)}`}) — no add above the floor`
+    : idleSpot ? `spot ${idleSpot.host} idle (${Math.floor(minutesBetween(parseTs(facts.at)!, parseTs(idleSpot.lastBusyAt)!))}/${pol.fleet.idleMin}분 · no desk job or lease) — no add above the floor`
     : null;
   out.push(deny ? { action: 'launch', host: null, allowed: false, deny, why } : { action: 'launch', host: null, allowed: true, why });
   return out;
@@ -761,6 +815,7 @@ export interface SpotDeps {
   /** SPOT-IDLE-BY-DESK-JOBS (12-09): running gate-desk jobs per host — a spot running desk work is busy whatever its load sample says
    *  (pr-facts jobs are gh / network bound: load ≈ 0 while the desk queue holds 332 → «idle spot» denied every scale-up) · absent = load only */
   deskRunning?(): Record<string, number>;
+  deskJobs?(): readonly Pick<Job, 'status' | 'host' | 'runner' | 'endedAt' | 'updatedAt'>[];
   /** $/h of the on-demand VMs running now · null = unknown */
   runRateUsd?(): number | null;
   /** mean gate minutes of recent green pregates · null = none in the window */
@@ -980,10 +1035,30 @@ export async function nodeFacts(d: SpotDeps): Promise<Out> {
     try { rosterPol ??= loadVmRosterPolicy(); const s = parseWorkSignal(r.stdout, rosterPol); if (s?.busy && load[w.host] !== null) load[w.host] = Math.max(load[w.host]!, 1); } catch { /* load only */ }
   }));
   // SPOT-IDLE-BY-DESK-JOBS: a ready spot running desk jobs is busy (load ≥ 1) — the idle rule must not read an I/O-bound job as idle
-  let deskRunning: Record<string, number> = {};
   let deskRead: Record<string, number> | null = null;
-  try { deskRead = d.deskRunning ? d.deskRunning() : null; deskRunning = deskRead ?? {}; } catch { deskRunning = {}; deskRead = null; }
-  for (const host of Object.keys(load)) if ((deskRunning[host] ?? 0) > 0 && load[host] !== null) load[host] = Math.max(load[host]!, 1);
+  const deskCompletedAt: Record<string, string> = {};
+  let deskQueued: number | undefined;
+  try {
+    if (d.deskJobs) {
+      const jobs = d.deskJobs();
+      const running: Record<string, number> = {};
+      deskQueued = 0;
+      for (const job of jobs) {
+        if (job.status === 'queued') deskQueued++;
+        const host = job.runner?.host ?? job.host;
+        if (!host) continue;
+        if (job.status === 'running') running[host] = (running[host] ?? 0) + 1;
+        const ended = parseTs(job.endedAt ?? (job.status === 'done' ? job.updatedAt : undefined));
+        if (ended && ended <= d.now && ended > (parseTs(deskCompletedAt[host]) ?? new Date(0))) {
+          deskCompletedAt[host] = ended.toISOString();
+        }
+      }
+      deskRead = running;
+    } else {
+      deskRead = d.deskRunning?.() ?? null;
+    }
+  } catch { deskRead = null; }
+  for (const host of Object.keys(load)) if ((deskRead?.[host] ?? 0) > 0 && load[host] !== null) load[host] = Math.max(load[host]!, 1);
   const slots = d.stageSlots?.() ?? null;
   if (slots?.at) {
     const at = parseTs(slots.at);
@@ -997,7 +1072,7 @@ export async function nodeFacts(d: SpotDeps): Promise<Out> {
     phase: (() => { const h = d.hqPaid?.(); return h === undefined || h === null ? null : h ? 'hq_on_cloud' : 'hq_local'; })(),
     step: (() => { const l = readJson<StepdownLedger | null>(join(dirOf(d), 'stepdown.json'), null); return l && d.policy.stepdown ? d.policy.stepdown.steps.find(s => s.step === l.step) ?? null : null; })(),
     worldHosts: (() => { try { return d.worldHosts?.() ?? null; } catch { return null; } })(),
-    placed: (() => { try { return d.placedBatches?.() ?? null; } catch { return null; } })(), desk: deskRead };
+    placed: (() => { try { return d.placedBatches?.() ?? null; } catch { return null; } })(), desk: deskRead, deskCompletedAt, deskQueued };
   writeJson(join(dirOf(d), 'facts.json'), facts);
   return { outcome: 'ok', workers: fleet.workers.filter(live).length, pressure: autoscale?.pressureOn ?? null, onDemandReviews };
 }
@@ -1037,13 +1112,19 @@ function dueQuarantine(d: SpotDeps, fleet: SpotFleet): SpotWorker[] {
 export function nodeGuard(d: SpotDeps): Out {
   const facts = readJson<SpotFacts | null>(join(dirOf(d), 'facts.json'), null);
   if (!facts) return { outcome: 'none', why: 'no facts' };
-  const fleet = loadFleet(d.root);
-  const quarantined = dueQuarantine(d, fleet);
-  const candidates: SpotCandidate[] = quarantined.length
-    ? quarantined.map(w => ({ action: 'retire', host: w.host, allowed: true, quarantine: true,
-      why: `declared off and observed running for at least ${d.policy.fleet.quarantineRunningMin} min` }))
-    : guardSpot(fleet, facts, phasePolicy(d.policy, facts.phase, facts.step), d.now);
-  if (!quarantined.length) saveFleet(d, fleet);
+  const candidates = withFleetLock(d, (): SpotCandidate[] => {
+    const fleet = loadFleet(d.root);
+    const quarantined = dueQuarantine(d, fleet);
+    const policy = phasePolicy(d.policy, facts.phase, facts.step);
+    if (quarantined.length) {
+      if (observeExpansionWork(fleet, facts, policy, d.now)) saveFleetLocked(d, fleet);
+      return quarantined.map(w => ({ action: 'retire', host: w.host, allowed: true, quarantine: true,
+        why: `declared off and observed running for at least ${d.policy.fleet.quarantineRunningMin} min` }));
+    }
+    const candidates = guardSpot(fleet, facts, policy, d.now);
+    saveFleetLocked(d, fleet);
+    return candidates;
+  });
   writeJson(join(dirOf(d), 'candidates.json'), { ts: d.now.toISOString(), candidates });
   for (const c of candidates) if (c.deny) {
     event(d, { kind: 'guard-deny', action: c.action, host: c.host, deny: c.deny, why: c.why });
@@ -1094,7 +1175,11 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
   if (!only && facts.demand?.tscDemand && !slots) return { outcome: 'none', why: 'tsc memory floor unavailable' };
   // HOST-KIND-MEM-RESERVE: a new spot is gate-only until its image's capsule proof — the floor an offer must clear is the gate-spot one.
   const tscFloorGb = slots ? Math.max(memFloorGb('tsc', slots, 'gate-spot'), facts.demand?.minMemGb ?? 0) : undefined;
-  const initialFleet = loadFleet(d.root);
+  const initialFleet = only ? loadFleet(d.root) : withFleetLock(d, () => {
+    const fleet = loadFleet(d.root);
+    if (observeExpansionWork(fleet, facts, pol, d.now)) saveFleetLocked(d, fleet);
+    return fleet;
+  });
   const initial = only ? null : guardSpot(initialFleet, facts, pol, d.now).find(c => c.action === 'launch');
   if (!only && !initial?.allowed) {
     if (initial?.deny) event(d, { kind: 'guard-deny', action: 'launch', deny: initial.deny, why: initial.why });
@@ -1190,7 +1275,7 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
             : nextPace > budgetUsd(pol) ? `budget pace: $${nextPace.toFixed(2)} > $${budgetUsd(pol).toFixed(2)}`
             : facts.demand?.stageLocal && spotDaySpendUsd(fleet, d.now) + (liveHourly(fleet) + hourlyUsd) * kstDayHoursLeft(d.now) > pol.budget.stageDailyCapUsd ? `stage daily budget cap $${pol.budget.stageDailyCapUsd}`
             : floor && (liveHourly(fleet) + hourlyUsd) * 24 > pol.fleet.floorDailyCapUsd ? 'floor daily budget cap'
-            : !floor && fleet.workers.some(w => w.state === 'ready' && (facts.load[w.host] ?? Infinity) < pol.fleet.idleLoadPerCpuMax) ? 'ready worker idle'
+            : !floor && fleet.workers.some(w => idleForExpansion(w, facts, pol, d.now)) ? 'ready worker idle'
             : null;
           const key = `${offer.id}/${deny}`;
           if (deny && /budget/i.test(deny) && deny !== 'budget pace unknown') budgetSkip = deny;
@@ -1887,12 +1972,10 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
       const { capacityLedgerPath, readCapRows } = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
       return readCapRows(capacityLedgerPath(stateRoot));
     },
-    deskRunning: () => {
+    deskJobs: () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { liveDeskStore } = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
-      const out: Record<string, number> = {};
-      for (const j of liveDeskStore(stateRoot).list()) if (j.status === 'running') { const h = j.runner?.host ?? j.host; if (h) out[h] = (out[h] ?? 0) + 1; }
-      return out;
+      return liveDeskStore(stateRoot).list();
     },
     stageSlots: () => {
       const snapshot = readJson<StageSlots>(join(stateRoot, 'loop-agents', 'guardian', 'stage-slots.json'), null);

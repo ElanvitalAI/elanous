@@ -2,7 +2,7 @@
 //   eln land train plan <pr…>   the trains the queue would form (cars · p · deferred) — reads only
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
-import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import type { LandTrainPolicy } from '../land-graph/train/plan.js';
 import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
 import type { GreenGitHub, LivePaths } from '../land-graph/train/live.js';
@@ -38,7 +38,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
 ) {
   const { createGreenIntake, watchGreenReceipts } = await import('../land-graph/train/green-intake.js');
   const { liveGreenSource } = await import('../land-graph/train/live.js');
-  const { serveQueue, lastIntakeHolds } = await import('../land-graph/train/queue.js');
+  const { serveQueue, lastIntakeHolds, recordedDrillTakeovers } = await import('../land-graph/train/queue.js');
   const now = deps.now ?? Date.now;
   const source = liveGreenSource(paths, github, env, policy.check.timeoutSec * 1000);
   // TRAIN-STALE-PR-EVICT (graphs/policies/land-train.yaml intake.stale_evict): old PRs refused for one cause N× leave the queue → BRD.
@@ -65,6 +65,9 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   let wake: (() => void) | undefined;
   return serveQueue({
     ...deps,
+    previousDrillTakeovers: deps.previousDrillTakeovers ?? (() => recordedDrillTakeovers(
+      existsSync(paths.ledgerFile) ? readFileSync(paths.ledgerFile, 'utf8') : '',
+    )),
     recentHolds: deps.recentHolds ?? (() => lastIntakeHolds(readLedgerTail(paths.ledgerFile))),
     greenDeparture: intake.departure,
     ...(se && evictMod ? { staleEvict: evictMod.createStaleEvictPort({
@@ -210,7 +213,8 @@ export function registerLandTrainCommand(land: Command, statusIo: {
           // ELAN-HSC-POOL: the pool plan decides first (elan.stem.plan) · the cold child runs until ELAN-HSC-EXEC-PATH (no live cell source yet)
           repair: stemRepair(live.liveRepair(policy.check.timeoutSec * 1000), { body: policy.intake.repairBody, policy: () => loadStemPolicy(),
             cells: () => [], execPath: false, ledger: (e) => ports.ledger(e), now: () => Date.now() }),
-          runTrain: (cars, hooks) => runLandTrain(cars, ports, policy, hooks?.onCarLeft ? { onCarLeft: hooks.onCarLeft } : {}),
+          runTrain: (cars, hooks) => runLandTrain(cars, ports, policy, hooks),
+          rememberDrillCase: ports.rememberLesson,
           ledger: (e) => ports.ledger(e),
           breaker: ns.breaker, card: ns.card, loopOwner: ns.loopOwner,
           handoff,

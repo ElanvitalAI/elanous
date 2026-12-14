@@ -1,3 +1,4 @@
+import { REVIEW_RELAY_CAPSULE_PREFIX } from '../llm/brain-relay/policy.js';
 import { composeReviewMix, loadLlmPack } from '../kit/resource-facts/llm-pack.js';
 import { decideReviewer, loadReviewMixPolicy, parseReviewMixPolicy, reviewerModel, type ReviewDecision, type Reviewer, type ReviewMixPolicy } from '../kit/review-mix/index.js';
 import { accountHome, loadClaudeHandsPolicy } from '../kit/claude-hands/index.js';
@@ -16,6 +17,7 @@ export interface PlacedReviewBrain {
   readonly account: string;
   readonly fallback?: string;
   readonly expectedHead?: string;
+  readonly runId?: string;
   readonly decision?: Pick<ReviewDecision, 'primary' | 'fingerprint'>;
   /** REVIEW-ON-SPOT-VIA-RELAY: a body with no login of its own (a spot) thinks through the HQ relay — `hq:<backend>` at `url`.
    *  The account is then the relay's (RELAY_REVIEW_ACCOUNT), never a login on the body. */
@@ -122,6 +124,8 @@ export async function withPlacedBrainAccount<T>(brain: PlacedReviewBrain | undef
   //   turn must surface as «relay unavailable» → retry wait, never a review by another engine).
   if (brain.relay) {
     patch.ELANOUS_BRAIN_RELAY_URL = brain.relay.url;
+    // HQ scopes capsule IDs by peer. The prefix selects review admission over the existing wire.
+    patch.ELANOUS_BRAIN_RELAY_CAPSULE = `${REVIEW_RELAY_CAPSULE_PREFIX}${process.pid}`;
     patch.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL = undefined;
   }
   // The default home is the CLI's own (no CLAUDE_CONFIG_DIR): naming it explicitly makes the CLI look for a different login (macOS

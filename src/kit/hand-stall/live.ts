@@ -100,7 +100,7 @@ export async function pendingApprovals(nowMs: number, lookbackMin: number): Prom
 }
 
 /** The live hand views — WORKER-UNIFY: the hands are the census' (one liveWorkerCensus call), never a second pool read. */
-export async function liveHandStall(input: { now?: number; lookbackMin: number; readConcurrency?: number }): Promise<HandStallLive> {
+export async function liveHandStall(input: { now?: number; lookbackMin: number; readConcurrency?: number; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>> }): Promise<HandStallLive> {
   const now = input.now ?? Date.now();
   const approvals = await pendingApprovals(now, input.lookbackMin);
   let picked: ReturnType<typeof handStallCandidates> = { candidates: null, unobserved: null };
@@ -212,9 +212,11 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
   for (const cells of heldBySeat.values()) cells.sort((a, b) => Number(p0.has(b)) - Number(p0.has(a)) || a.localeCompare(b));
   const views: HandView[] = [];
   try {
-    await mapLimit(candidates, input.readConcurrency ?? 4, async ({ row, seat, address, host }) => {
+    const concurrency = input.readConcurrency ?? 4;
+    const screens = await input.readScreens?.(candidates.map(c => c.address), concurrency);
+    await mapLimit(candidates, concurrency, async ({ row, seat, address, host }) => {
       const status = row.status && typeof row.status === 'object' ? row.status as { state?: unknown; reason?: unknown; detail?: unknown; since?: unknown } : undefined;
-      const screen = await els.federationReadScreen(address).catch(() => null);
+      const screen = screens ? screens.get(address) ?? null : await els.federationReadScreen(address).catch(() => null);
       const hand = hands.get(seat); const block = blocks.get(seat); const approval = approvals.get(seat);
       const blockMeta = blocksBySeat.get(seat);
       const ledger: { receipt?: LedgerReceiptFact; reply?: NonNullable<HandLedgerFacts['reply']>; cellWho?: LedgerCellWhoFact; heldCells?: readonly string[] } = {};

@@ -1,8 +1,9 @@
 // Observation: source readings and prescription transitions. Decision: canonical targets, liaison and risk policies.
 // Recovery: owner delivery, later remeasurement and a COS handoff when a stage stays red.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { stateDirSourceForChild } from '../../instance/state-dir-source.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { loadElanLedgerPolicy, rxRow, rxStatusOf } from '../elan-ledger/index.js';
 import { CommitmentLedger } from '../../commitment/ledger.js';
@@ -13,6 +14,10 @@ import { Database } from 'bun:sqlite';
 import { listFires, triggerRegistryPath } from '../../loops/trigger-ledger-read.js';
 import { loadIncidentPolicy, readIncidents } from '../incident/index.js';
 import { fileDeskStore, JOB_KIND_ZERO_SUCCESS } from '../gate-desk/index.js';
+import { fedStatePath, readFacts } from '../../fed-state/ledger.js';
+import type { ScaleTickReport } from '../gate-desk/live.js';
+import { readLaunchZero } from '../gate-desk/live.js';
+import { isFreshFact, type Signal } from '../pipeline-council/index.js';
 import { deskRoot } from '../gate-desk/paths.js';
 import { readTailRows } from '../pipeline-check/probes.js';
 import { classOf, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy } from '../landing-audit/index.js';
@@ -29,7 +34,8 @@ import { isRepairParkedNote, landTrainQueuePath, parseQueue } from '../../land-g
 import { liveThroughputTargets, stageSlotsSnapshotPath } from '../stage-slots/live.js';
 import { agentVoiceLlm, loopVoicePolicy } from '../../loop-agent/role-llm.js';
 import { loadBrainFamilies, liveRouteLookup } from '../elan-organ/brain.js';
-import { MINUTE, type Candidate, type DoctorPolicy, type Facts, type Probe } from './index.js';
+import { MINUTE, readyBinding, recovered, type Candidate, type DoctorPolicy, type Facts, type Probe } from './index.js';
+import { acquireTickLock } from '../tick-lock/index.js';
 import { doctorHome, type Episode, type Ports } from './cycle.js';
 
 export const ADDRESS = 'BOTTLENECK-DOCTOR';
@@ -38,7 +44,21 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
   const path = (file: string) => join(root, 'graphs', 'policies', file);
   const read = (file: string) => parse(readFileSync(path(file), 'utf8'));
   const policy = read('cos-capacity.yaml').doctor as DoctorPolicy;
+  for (const limit of Object.values(policy?.probe_limits ?? {})) {
+    if (!Number.isFinite(limit.timeout_ms) || limit.timeout_ms <= 0 || !Number.isFinite(limit.ttl_min) || limit.ttl_min < 0) {
+      throw new Error('Invalid bottleneck doctor probe limit');
+    }
+  }
   if (!policy?.order?.length || !policy.checks || !policy.brain_grades?.length) throw new Error('Invalid cos-capacity doctor policy');
+  const council = read('pipeline-council.yaml') as { selection: Omit<NonNullable<DoctorPolicy['selection']>, 'signals'>; signals: Signal[] };
+  const signalOf = (id: string) => council.signals.find(signal => signal.id === id)!;
+  policy.selection = { ...council.selection, signals: Object.fromEntries(council.signals.map(signal => [signal.id, signal])) };
+  for (const id of ['test_run_oldest_wait', 'test_run_queued_not_running']) {
+    const signal = signalOf(id);
+    const atLeast = signal.all[0]?.red.at_least;
+    if (atLeast === undefined) throw new Error(`Missing at_least bound for ${id}`);
+    policy.checks[id] = { stage: signal.stage, at_least: atLeast, liaison: signal.domain, action: signal.action, signal };
+  }
   const risk = parseRiskPolicy(read('risk-phase.yaml'));
   const map = read('liaison-map.yaml') as { rnr: { domains: Record<string, { A: string }> } };
   const owners = Object.fromEntries(Object.entries(map.rnr.domains).filter(([, row]) => typeof row.A === 'string').map(([key, row]) => [key, row.A]));
@@ -50,11 +70,51 @@ function readJson<T>(path: string): T | null {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return null; }
 }
 
-export function reviewHealth(waiting: number | null, gapMin: number | null, backoff: number | null, policy: DoctorPolicy): number | null {
-  if (waiting === null) return null;
-  if (waiting <= policy.review.waiting_max) return 0;
-  if ((gapMin !== null && gapMin >= policy.review.tick_gap_min) || (backoff !== null && backoff >= policy.review.backoff_sec)) return waiting;
-  return gapMin === null && backoff === null ? null : 0;
+export function reviewHealth(waiting: number | null, gapMin: number | null, backoff: number | null, policy: DoctorPolicy,
+  held: number | null = null, trainWaiting: number | null = null, distinctBlocked: number | null = null): number | null {
+  const gapMeasured = gapMin !== null && Number.isFinite(gapMin);
+  const backoffMeasured = backoff !== null && Number.isFinite(backoff);
+  const stopped = (gapMeasured && gapMin >= policy.review.tick_gap_min) || (backoffMeasured && backoff >= policy.review.backoff_sec);
+  const hidden = waiting === 0 && trainWaiting !== null && trainWaiting >= (policy.selection?.review_train_waiting_min ?? Infinity);
+  if (stopped || hidden) return Math.max(1, waiting ?? 0, distinctBlocked ?? held ?? 0, trainWaiting ?? 0);
+  if (!gapMeasured && !backoffMeasured) return null;
+  return 0;
+}
+
+const unmeasuredTestRun = { test_run_queued: null, test_run_running: null,
+  test_run_oldest_wait: null, test_run_queued_not_running: null };
+
+function testRunFacts(root: string, now: number, maxAgeMin: number, scale: ScaleTickReport | null) {
+  const lane = 'test-run';
+  const fresh = (at: unknown) => isFreshFact(at, now, maxAgeMin);
+  const row = scale && fresh(scale.at) ? scale.lanes.find(item => item.lane === lane) : undefined;
+  if (!row) return unmeasuredTestRun;
+  const measured = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const queued = measured(row.queued);
+  const running = measured(row.running);
+  const oldest = queued === 0 ? 0 : measured(row.oldestAgeMin);
+  const zero = readLaunchZero(root)[lane];
+  // Require a fresh dispatch streak as well as the capacity snapshot; queue age alone cannot prove zero execution.
+  const stalledMin = oldest !== null && zero && fresh(zero.lastAt) && Date.parse(zero.since) <= Date.parse(zero.lastAt)
+    ? Math.min(oldest, (Date.parse(zero.lastAt) - Date.parse(zero.since)) / MINUTE) : null;
+  return {
+    test_run_queued: queued, test_run_running: running,
+    test_run_oldest_wait: oldest,
+    test_run_queued_not_running: queued === null ? null : queued === 0 ? 0
+      : running === null ? null : running > 0 ? 0 : stalledMin,
+  };
+}
+
+function unansweredClaims(root: string, now: number, windowMin: number): number | null {
+  const path = fedStatePath(root);
+  if (!existsSync(path)) return null;
+  const { facts } = readFacts({ path, since: new Date(now - windowMin * MINUTE), until: new Date(now + 1) });
+  const latest = new Map<string, { ts: string; state: string }>();
+  for (const row of facts) {
+    if (!row.seat || row.type !== 'work' || (row.state !== 'empty' && row.state !== 'claimed' && row.state !== 'continue')) continue;
+    if (row.ts >= (latest.get(row.seat)?.ts ?? '')) latest.set(row.seat, { ts: row.ts, state: row.state });
+  }
+  return [...latest.values()].filter(row => row.state === 'empty').length;
 }
 
 function reviewTiming(root: string, now: number) {
@@ -143,14 +203,39 @@ export function landStageFacts(root: string, now: number, policy: DoctorPolicy, 
  *  and the doctor prescribed greens. Null = either land ledger missing (the train holds and the land-graph refusals are each half of
  *  the reading — a partial count is never a measured value) · no policy class · an unknown class throws (a named probe failure). */
 export function reviewHeldPrs(root: string, now: number, policy: DoctorPolicy, audit: AuditPolicy = loadAuditPolicy()): number | null {
+  return auditReviewHolds(root, now, policy, audit)?.size ?? null;
+}
+
+function auditReviewHolds(root: string, now: number, policy: DoctorPolicy, audit: AuditPolicy) {
   const cls = policy.review_hold?.audit_class;
-  if (!cls) return null;
-  if (!audit.classes.some(rule => rule.id === cls)) throw new Error(`review_hold.audit_class ${cls} is not an op-landing-audit class`);
-  const paths = ['train.jsonl', 'ledger.jsonl'].map(file => join(root, 'land-graph', file));
-  if (!paths.every(path => existsSync(path))) return null;
-  const [train, ledger] = paths.map(path => readTailRows(path, audit.tail_bytes));
-  const rows = refusalRows(train!, ledger!, now - WINDOW_MS(audit), now + 1);
-  return new Set(rows.flatMap(row => (row.pr !== null && classOf(row, audit) === cls ? [row.pr] : []))).size;
+  if (cls && !audit.classes.some(rule => rule.id === cls)) throw new Error(`review_hold.audit_class ${cls} is not an op-landing-audit class`);
+  const trainPath = join(root, 'land-graph', 'train.jsonl');
+  const ledgerPath = join(root, 'land-graph', 'ledger.jsonl');
+  if (!cls || !existsSync(trainPath) || !existsSync(ledgerPath)) return null;
+  const train = readTailRows(trainPath, audit.tail_bytes);
+  const ledger = readTailRows(ledgerPath, audit.tail_bytes);
+
+  return new Set(refusalRows(train, ledger, now - WINDOW_MS(audit), now + 1)
+    .flatMap(row => row.pr !== null && classOf(row, audit) === cls ? [row.pr] : []));
+}
+
+function reviewBlocks(root: string, now: number, policy: DoctorPolicy, audit: AuditPolicy = loadAuditPolicy()) {
+  const held = auditReviewHolds(root, now, policy, audit);
+  const trainPath = join(root, 'land-graph', 'train.jsonl');
+  if (!existsSync(trainPath)) return { held: null, trainWaiting: null, distinctBlocked: null };
+  const waiting = new Set<number>();
+  // Standing holds can outlive both the refusal window and the audit's byte tail.
+  for (const row of readTailRows(trainPath, Infinity)) {
+    const at = Date.parse(String(row.at ?? ''));
+    if (!Number.isFinite(at) || at > now || typeof row.pr !== 'number') continue;
+    if (row.event === 'train.parked' || row.event === 'train.park-renew') {
+      if (String(row.why).startsWith('review hold (queued): review pending before boarding')) waiting.add(row.pr);
+      else waiting.delete(row.pr);
+    }
+    if (row.event === 'train.landed' || row.event === 'train.unpark' || row.event === 'train.unpark-drop') waiting.delete(row.pr);
+  }
+  return { held: held?.size ?? null, trainWaiting: waiting.size,
+    distinctBlocked: new Set([...(held ?? []), ...waiting]).size };
 }
 
 /** The live receiver of a prescription: the owner when its tick is fresh, else the stand-in (ELAN-DETOUR-BY-ROLE minimum). */
@@ -191,9 +276,108 @@ function deskZeroSuccessInput(stateRoot: string) {
   return readIncidents({ stateRoot, policy }).filter(row => row.state !== 'resolved' && row.key.startsWith(`${JOB_KIND_ZERO_SUCCESS}:`));
 }
 
+interface FollowUp {
+  episode: string;
+  value: number;
+  misses: number;
+  after: number;
+  at: number;
+}
+
+/** Update from the previous completed prescription and today's reading under the cycle's state lock. */
+function prescriptionFollowUps(root: string, facts: Facts, policy: DoctorPolicy): Facts['ineffective'] {
+  const selection = policy.selection;
+  if (!selection) return undefined;
+  const home = doctorHome(root);
+  const path = join(home, 'state.json');
+  if (!existsSync(path)) return undefined;
+  const lock = acquireTickLock(home);
+  if (lock.held) throw new Error('Doctor state is locked by another tick');
+  try {
+    const state = JSON.parse(readFileSync(path, 'utf8')) as { episodes: Episode[]; followUps?: Record<string, FollowUp> };
+    const previous = readTailRows(join(home, 'observations.jsonl'), selection.observation_tail_bytes).at(-1);
+    if (!previous || typeof previous.at !== 'string') return undefined;
+    const priorAt = Date.parse(previous.at);
+    if (!Number.isFinite(priorAt) || priorAt >= facts.at) return undefined;
+    const priorMetrics = previous.metrics as Facts['metrics'] | undefined;
+    const selected = previous.outcome === 'prescribed' || previous.outcome === 'ongoing' ? previous.cause : null;
+    const next: Record<string, FollowUp> = {};
+    const ineffective: Record<string, number> = {};
+    for (const episode of state.episodes) {
+      const metric = episode.metric;
+      if (episode.state === 'verified' || recovered(episode, facts)) continue;
+      const past = state.followUps?.[metric];
+      const value = facts.metrics[metric];
+      const prior = priorMetrics?.[metric];
+      const wasExhausted = past?.episode === episode.id && past.misses >= selection.no_improvement_after;
+      if (value == null || !Number.isFinite(value)) {
+        if (wasExhausted) next[metric] = past;
+        continue;
+      }
+      if (past?.episode === episode.id && (past.at >= facts.at || past.after === priorAt)) {
+        next[metric] = past;
+      } else if (wasExhausted) {
+        const improved = episode.below ? value > past.value : value < past.value;
+        if (!improved) next[metric] = { ...past, value, after: priorAt, at: facts.at };
+      } else if (episode.cause_key === selected && prior != null && Number.isFinite(prior) && priorAt >= episode.opened
+        && facts.at - priorAt <= policy.max_fact_age_min * MINUTE) {
+        const improved = episode.below ? value > prior : value < prior;
+        const consecutive = past?.episode === episode.id && past.after < priorAt ? past.misses : 0;
+        next[metric] = { episode: episode.id, value, misses: improved ? 0 : consecutive + 1, after: priorAt, at: facts.at };
+      }
+      const misses = next[metric]?.misses ?? 0;
+      if (misses >= selection.no_improvement_after) ineffective[metric] = misses;
+    }
+    if (Object.keys(next).length || state.followUps) {
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ ...state, followUps: next }));
+      renameSync(tmp, path);
+    }
+    return ineffective;
+  } finally { lock.release(); }
+}
+
+type SlowProbe = 'idle' | 'job_kind_zero_success';
+type ProbeValue = {
+  idle: Awaited<ReturnType<typeof observeIdleKpi>>;
+  job_kind_zero_success: ReturnType<typeof deskZeroSuccessInput>;
+};
+
+/** Give synchronous ledger reads a process boundary so a timeout can interrupt them too. */
+async function readSlowProbe<K extends SlowProbe>(name: K, root: string, now: number, signal: AbortSignal): Promise<ProbeValue[K]> {
+  const child = Bun.spawn([process.execPath, import.meta.path, name, root, String(now)], {
+    env: { ...process.env, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) }, stdout: 'pipe', stderr: 'ignore', signal,
+  });
+  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (code !== 0) throw new Error(`${name} probe process exited ${code}`);
+  return JSON.parse(output) as ProbeValue[K];
+}
+
+if (import.meta.main) {
+  const [, , name, root, at] = process.argv;
+  if (!root || !Number.isFinite(Number(at))) throw new Error('Doctor probe requires state root and observation time');
+  switch (name) {
+    case 'idle':
+      console.log(JSON.stringify(await observeIdleKpi(new Date(Number(at)))));
+      break;
+    case 'job_kind_zero_success':
+      console.log(JSON.stringify(deskZeroSuccessInput(root)));
+      break;
+    default:
+      throw new Error('Unknown doctor probe');
+  }
+}
+
+interface ObserveIo {
+  idle?: typeof observeIdleKpi;
+  jobKindZeroSuccess?: (root: string) => Promise<ProbeValue['job_kind_zero_success']>;
+  env?: NodeJS.ProcessEnv;
+  clock?: () => number;
+}
+
 /** `io.idle` is the federation idle reader (a network call) — a sim passes a stub; `io.env` names the train queue override
  *  (LAND_TRAIN_QUEUE · default process.env); every other source is a file under `root`. */
-export async function observe(root: string, now: number, config: Config, io: { idle?: typeof observeIdleKpi; env?: NodeJS.ProcessEnv; clock?: () => number } = {}): Promise<Facts> {
+export async function observe(root: string, now: number, config: Config, io: ObserveIo = {}): Promise<Facts> {
   const { policy, risk, targets } = config;
   const fresh = (at: string | undefined) => at !== undefined && now >= Date.parse(at) && now - Date.parse(at) <= policy.max_fact_age_min * MINUTE;
   // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ②: every source read is one probe row (ms · ok · error) — a source that throws becomes its
@@ -205,11 +389,60 @@ export async function observe(root: string, now: number, config: Config, io: { i
     try { const value = read(); probes[name] = { ms: Math.round(clock() - t0), ok: true }; return value; }
     catch (error) { probes[name] = { ms: Math.round(clock() - t0), ok: false, error: String(error).slice(0, 200) }; return fallback; }
   };
-  const throughput = probe('throughput', undefined, () => readTpRows(root, 1).at(-1));
-  const tp = fresh(throughput?.at) ? throughput : undefined;
-  const t0 = clock();
-  const idle = await (io.idle ?? observeIdleKpi)(new Date(now)).then(value => { probes.idle = { ms: Math.round(clock() - t0), ok: true }; return value; },
-    error => { probes.idle = { ms: Math.round(clock() - t0), ok: false, error: String(error).slice(0, 200) }; return null; });
+  const boundedProbe = async <T>(name: SlowProbe, read: (signal: AbortSignal) => Promise<T | null>): Promise<T | null> => {
+    const started = clock();
+    const elapsed = () => Math.round(clock() - started);
+    const limit = policy.probe_limits?.[name];
+    const cache = join(doctorHome(root), `probe-${name}.json`);
+    const prior = limit ? readJson<{ at: string; value: T }>(cache) : null;
+    if (prior?.value != null && limit && isFreshFact(prior.at, now, limit.ttl_min)) {
+      probes[name] = { ms: elapsed(), ok: true, cached_at: prior.at };
+      return prior.value;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pending = Promise.resolve().then(() => read(controller.signal));
+      const value = limit ? await Promise.race([pending, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`timed out after ${limit.timeout_ms} ms`));
+          controller.abort();
+        }, limit.timeout_ms);
+      })]) : await pending;
+      if (value === null) {
+        probes[name] = { ms: elapsed(), ok: false, error: 'source unmeasured' };
+        return null;
+      }
+      probes[name] = { ms: elapsed(), ok: true };
+      if (limit) {
+        const tmp = `${cache}.${crypto.randomUUID()}.tmp`;
+        try {
+          mkdirSync(doctorHome(root), { recursive: true });
+          writeFileSync(tmp, JSON.stringify({ at: new Date(now).toISOString(), value }));
+          renameSync(tmp, cache);
+        } catch (error) {
+          try { unlinkSync(tmp); } catch { /* no cache temp file to clean up */ }
+          probes[name].error = `cache write: ${String(error).slice(0, 200)}`;
+        }
+      }
+      return value;
+    } catch (error) {
+      probes[name] = { ms: elapsed(), ok: false, error: String(error).slice(0, 200) };
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const idleRead = boundedProbe('idle', signal => io.idle ? io.idle(new Date(now)) : readSlowProbe('idle', root, now, signal));
+  const zeroRead = boundedProbe('job_kind_zero_success', signal => io.jobKindZeroSuccess
+    ? io.jobKindZeroSuccess(root) : readSlowProbe('job_kind_zero_success', root, now, signal));
+  const history = policy.selection?.landing_baseline;
+  const throughput = probe('throughput', [], () => readTpRows(root, history?.samples ?? 1));
+  const latest = throughput.at(-1);
+  const tp = fresh(latest?.at) ? latest : undefined;
+  const baseline = tp && history ? throughput.find(row => row.lands != null
+    && Date.parse(row.at) < Date.parse(tp.at) && isFreshFact(row.at, now, history.window_min))?.lands ?? null : null;
+  const [idle, zeroSuccess] = await Promise.all([idleRead, zeroRead]);
   const snapshot = probe('stage_slots', null, () => readJson<{ at?: string }>(stageSlotsSnapshotPath(root)));
   const slots = fresh(snapshot?.at) ? snapshot : null;
   const landQueue = (slots as { stages?: { land?: { queueDepth?: unknown } } } | null)?.stages?.land?.queueDepth;
@@ -243,7 +476,6 @@ export async function observe(root: string, now: number, config: Config, io: { i
     for (const row of refusals) counts[row.cls] = (counts[row.cls] ?? 0) + 1;
     sources.land = { ...source({}), dists: { refusals: counts } };
   }
-  const zeroSuccess = probe('job_kind_zero_success', null, () => deskZeroSuccessInput(root));
   if (zeroSuccess?.length) {
     sources.job_kind_zero_success = { ...source({ kinds: zeroSuccess.length }), raw: JSON.stringify(zeroSuccess.map(row =>
       ({ kind: row.key.slice(JOB_KIND_ZERO_SUCCESS.length + 1), owner: row.owner, detail: row.meta.detail, evidence: row.meta.evidence, since: row.detectedAt }))) };
@@ -254,18 +486,33 @@ export async function observe(root: string, now: number, config: Config, io: { i
   const landQueueDepth = probe('land_queue', null, () => boardableQueue(root, io.env) ?? (typeof landQueue === 'number' && Number.isFinite(landQueue) ? landQueue : null));
   const landStage = probe('land_stage', landStageFacts(root, now, { ...policy, land_stage: undefined }, landQueueDepth, null),
     () => landStageFacts(root, now, policy, landQueueDepth, tp?.lands ?? null));
-  const reviewHeld = probe('review_hold', null, () => reviewHeldPrs(root, now, policy));
-  return {
+  const review = probe('review_hold', { held: null, trainWaiting: null, distinctBlocked: null }, () => reviewBlocks(root, now, policy));
+  const waiting = probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min));
+  const testRunMaxAge = policy.checks.test_run_oldest_wait?.signal?.all[0]?.measure.freshness?.max_age_min ?? policy.max_fact_age_min;
+  const capacity = probe('capacity_desk', null, () => readJson<ScaleTickReport>(join(deskRoot(root), 'last-scale.json')));
+  const pregateLane = fresh(capacity?.at) ? capacity?.lanes?.find(row => row.lane === 'pregate') : undefined;
+  const testRun = probe('test_run', unmeasuredTestRun, () => testRunFacts(root, now, testRunMaxAge, capacity));
+  const claimWindow = policy.selection?.claim_window_min;
+  const claimUnanswered = claimWindow === undefined ? null : probe('claim_requests', null, () => unansweredClaims(root, now, claimWindow));
+  const facts: Facts = {
     at: now, throughputAt: tp?.at ?? null, probes,
     overloadedHosts: hosts.filter(host => host.ratio > (policy.checks.host_load_per_cpu?.max ?? Infinity)).map(host => host.id),
     risk: { at: new Date(now).toISOString(), schema: risk.schema, phase: 'doctor', sources },
     metrics: {
       idle_with_work: idle?.idleWithWork.length ?? null, stalled_hands: idle?.stalledHolders.length ?? null,
       ready_to_claim_per_hour: fed?.readyToClaimPerH ?? null, pregate_waiting: pregate,
+      pregate_desk_steady: pregateLane ? Number(pregateLane.action === 'steady') : null,
+      pregate_desk_room: pregateLane?.room ?? null, pregate_desk_need: pregateLane?.needSlots ?? null,
+      lands_per_hour_recent_baseline: baseline,
       main_red_not_car: mainRed,
-      ...(zeroSuccess?.length ? { job_kind_zero_success: zeroSuccess.length } : {}),
-      review_tick_health: reviewHealth(probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min)), gap, backoff, policy),
-      review_held_prs: reviewHeld,
+      job_kind_zero_success: zeroSuccess?.length ?? null,
+      claim_requests_unanswered: claimUnanswered,
+      ready_binding: readyBinding({ idle_with_work: idle?.idleWithWork.length ?? null,
+        claim_requests_unanswered: claimUnanswered }, policy, now),
+      review_tick_health: reviewHealth(waiting, gap, backoff, policy, review.held, review.trainWaiting, review.distinctBlocked),
+      review_held_prs: review.held, review_train_waiting: review.trainWaiting, review_waiting: waiting,
+      review_tick_gap_min: gap, review_backoff_sec: backoff,
+      ...testRun,
       // the throughput row first · stale → the train ledger's own landed count (BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: 12-11 02:00~ the
       // throughput controller stopped writing at 14:54Z, lands read null and the doctor said «clear» at 10/h)
       greens_per_hour: tp?.greens ?? judgeKpi.greens, judge_queue_median_wait: judgeKpi.queueWaitMin, lands_per_hour: tp?.lands ?? landStage.landed_per_hour,
@@ -274,6 +521,8 @@ export async function observe(root: string, now: number, config: Config, io: { i
       ...landStage,
     },
   };
+  const ineffective = probe<Facts['ineffective']>('prescription_follow_up', undefined, () => prescriptionFollowUps(root, facts, policy));
+  return { ...facts, ...(ineffective ? { ineffective } : {}) };
 }
 
 export async function brain(config: Config, grade: string, options: readonly Candidate[]): Promise<string | null> {
@@ -370,14 +619,15 @@ export function livePorts(root: string, now: number): Ports {
       persist(row);
       const { to, detour } = liveReceiver(root, row.owner, policyOf(), now);
       const head = detour ? `[detour · ${detour} · stand-in for ${row.owner}]\n` : '';
-      post(`doctor:prescription:${row.id}`, to, `${head}${row.action}\nDue ${row.due_at}\nVerify ${row.verify}\nCause ${row.cause_key}`, 'request', row.mail_priority);
+      post(`doctor:prescription:${row.id}`, to, `${head}${row.action}\nDue ${row.due_at}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, 'request', row.mail_priority);
       if (detour) post(`doctor:detour:${row.id}`, 'COS', `Detour · ${row.cause_key} prescription for ${row.owner} went to ${to} — ${detour}`, 'info');
+      return to;
     },
     settle: persist,
     succeed(row) {
       const p = policyOf();
       const to = p.stand_in ?? 'COS';
-      post(`doctor:succession:${row.id}`, to, `[succession · due ${row.due_at} passed · ${row.owner} did not close it]\n${row.action}\nVerify ${row.verify}\nCause ${row.cause_key}`, 'request', row.mail_priority);
+      post(`doctor:succession:${row.id}`, to, `[succession · due ${row.due_at} passed · ${row.owner} did not close it]\n${row.action}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, 'request', row.mail_priority);
       post(`doctor:succession-note:${row.id}`, 'COS', `Succession · ${row.cause_key}: ${row.owner} missed the due ${row.due_at} → ${to}`, 'info');
     },
     notice(key, to, body) {

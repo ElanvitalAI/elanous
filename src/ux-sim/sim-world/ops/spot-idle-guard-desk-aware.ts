@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { emptyFleet, loadSpotPolicy, runSpotNode, saveFleet, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
+import { emptyFleet, loadFleet, loadSpotPolicy, runSpotNode, saveFleet, type SpotCandidate, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -27,6 +27,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const observed = { desk: facts.desk, demand: facts.demand?.desk?.workers > 0, launch: candidates.find((c: { action: string }) => c.action === 'launch')?.allowed };
     const expected = { desk: { '236a593c': 3, 'spot-b': 3 }, demand: true, launch: true };
     ctx.recorder.event('spot-desk-guard', observed);
-    return JSON.stringify(observed) === JSON.stringify(expected) ? { ok: true } : { ok: false, diff: `expected ${JSON.stringify(expected)}, got ${JSON.stringify(observed)}` };
+    if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+      return { ok: false, diff: `expected ${JSON.stringify(expected)}, got ${JSON.stringify(observed)}` };
+    }
+
+    const sample = async (minutes: number, deskJobs: NonNullable<SpotDeps['deskJobs']>) => {
+      const tick = new Date(now.getTime() + minutes * 60_000);
+      const deps: SpotDeps = {
+        ...d, now: tick, deskJobs,
+        deskRows: () => d.deskRows!().map(row => row.type === 'request' ? { ...row, at: tick.toISOString() } : row),
+      };
+      await runSpotNode('facts', deps);
+      await runSpotNode('guard', deps);
+      const snapshot = JSON.parse(readFileSync(join(root, 'spot-workers/candidates.json'), 'utf8')) as { candidates: SpotCandidate[] };
+      return snapshot.candidates.find(candidate => candidate.action === 'launch');
+    };
+    const idleMin = policy.fleet.idleMin;
+    const empty = () => [];
+    const interval = Math.min(idleMin, policy.launchWhen.maxFactAgeMin);
+    for (let elapsed = interval; elapsed < idleMin - 1; elapsed += interval) await sample(elapsed, empty);
+    const before = await sample(idleMin - 1, empty);
+    const mature = await sample(idleMin, empty);
+    const queued = await sample(idleMin + 1, () => [{ status: 'queued', updatedAt: now.toISOString() }]);
+    const unread = await sample(idleMin + 2, () => { throw new Error('desk unavailable'); });
+    const busy = await sample(idleMin + 3, () => workers.map(({ host }) => ({ host, status: 'running', updatedAt: now.toISOString() })));
+    const busyAt = new Date(now.getTime() + (idleMin + 3) * 60_000).toISOString();
+    const edges = {
+      before: before?.allowed,
+      idleDenied: mature?.allowed === false && mature.deny?.includes('no add above the floor'),
+      queued: queued?.allowed,
+      unread: unread?.allowed,
+      busy: busy?.allowed,
+      busyClockReset: loadFleet(root).workers.every(worker => worker.lastBusyAt === busyAt),
+    };
+    ctx.recorder.event('spot-desk-idle-window', edges);
+    return Object.values(edges).every(value => value === true)
+      ? { ok: true }
+      : { ok: false, diff: `expected every idle edge to hold, got ${JSON.stringify(edges)}` };
   },
 }];

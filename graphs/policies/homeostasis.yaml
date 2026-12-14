@@ -147,6 +147,10 @@ prescriptions:
   file: '{state}/coord-homeostasis/prescriptions.jsonl'
   consumed: '{state}/coord-homeostasis/prescriptions-consumed.jsonl'
   id: finding
+  # Unsupported action or sign → run the affected loop through the existing restart-tick door.
+  unsupported_route:
+    fold-backlog: owner-self
+    responsive: owner-self
 
 # Learning (대표 08:35): every rung that fires writes a lesson row (lessons.jsonl · pattern homeostasis:<duty>:<rung>). The same
 # pattern this many times → one learned.md item (automatic) ⊕ one seed-update proposal card to the agent's L0 (the seed knowhow.md

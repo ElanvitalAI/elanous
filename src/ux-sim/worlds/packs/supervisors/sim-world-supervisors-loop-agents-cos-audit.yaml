@@ -1,0 +1,54 @@
+# SIM-WORLD supervisors · split from the world monolith (HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625):
+# loop agents — loop view · tab/TA normalize · QA retro · chief of staff ⊕ COS parity · org change · plugins · fleet auditor.
+schema: 1
+world: supervisors
+scenarios:
+  # LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십을 볼 수 있는 기능») — agent.yaml space: · eln loop view · els ls loop rows
+  - { id: LOOP-VIEW-SPACE, module: src/ux-sim/sim-world/supervisors/loop-view.ts }
+  - { id: LOOP-VIEW-RECENT, module: src/ux-sim/sim-world/supervisors/loop-view.ts }
+  - { id: LOOP-VIEW-STALL, module: src/ux-sim/sim-world/supervisors/loop-view.ts }
+  # HAND-TAB-NORMALIZE ⊕ TA-LAND-NORMALIZE (대표 11-30 05:2x) — hand tab health (owner dsp) · TA land rate (owner run-doctor)
+  - { id: TAB-OLD-BUILD, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
+  - { id: TAB-QUEUE-STUCK, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
+  - { id: TA-LAND-REPEAT, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
+  - { id: TAB-TA-OWNERS, module: src/ux-sim/sim-world/supervisors/tab-ta-normalize.ts }
+  # QA-LEDGER-3H-RETRO (대표 11-30 09:3x · 10:0x 4h · 09:5x 21:00 daily) — the question retro (kind qa-retro.observe · owner steward-mail = COS)
+  - { id: QA-RETRO-60, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
+  # QA-RETRO-APPLY (대표 12-01 09:1x) — E4 처방 → 규칙 적용 → 다음 창 꼴 감소 · OP 결정 대기열 ⊕ 2창 지연 신호
+  - { id: QA-RETRO-APPLY, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
+  - { id: QA-RETRO-OP-DUE, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
+  - { id: QA-RETRO-QUIET, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
+  - { id: QA-RETRO-DAILY, module: src/ux-sim/sim-world/supervisors/qa-retro.ts }
+  # OP-CHIEF-OF-STAFF (대표 11-30 06:1x) — the mail steward as a judging loop agent (kind mail-queue.observe · pack steward-mail-queue)
+  - { id: SUP-CHIEF-55, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-JEV-DOWN, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-AUTHORITY, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-PLAN-LIMIT, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-ARRIVAL, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-CROWN, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-BATCH, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-OWNERS, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-CHIEF-COS-ALIAS, module: src/ux-sim/sim-world/supervisors/op-chief-of-staff.ts }
+  - { id: SUP-COS-INBOX, module: src/ux-sim/sim-world/supervisors/cos-parity.ts }
+  - { id: SUP-COS-DOOR, module: src/ux-sim/sim-world/supervisors/cos-parity.ts }
+  - { id: SUP-COS-DEPENDENCY-WAIT, module: src/ux-sim/sim-world/supervisors/cos-parity.ts }
+  - { id: SUP-ORG-CHANGE-LAND, module: src/ux-sim/sim-world/supervisors/org-change.ts }
+  - { id: SUP-ORG-CHANGE-UNSEEN, module: src/ux-sim/sim-world/supervisors/org-change.ts }
+  - { id: SUP-ORG-CHANGE-LAYOUT, module: src/ux-sim/sim-world/supervisors/org-change.ts }
+  - { id: SUP-LOOP-TAB-PARITY, module: src/ux-sim/sim-world/supervisors/loop-tab-parity.ts }
+  - { id: SUP-LOOP-INBOX-FOLD, module: src/ux-sim/sim-world/supervisors/loop-tab-parity.ts }
+  - { id: SUP-HAND-DONE-REPORT, module: src/ux-sim/sim-world/supervisors/hand-done-report.ts }
+  - { id: SUP-WIP-AUTOPARK, module: src/ux-sim/sim-world/supervisors/wip-autopark.ts }
+  - { id: SUP-HAND-SWITCH-KPI, module: src/ux-sim/sim-world/supervisors/wip-autopark.ts }
+  - { id: SUP-V3-LISTED, module: src/ux-sim/sim-world/supervisors/v3-listed.ts }
+  - { id: SUP-STEWARD-CAPS-NORMAL, module: src/ux-sim/sim-world/supervisors/steward-caps.ts }
+  - { id: SUP-STEWARD-CAPS-EDGE, module: src/ux-sim/sim-world/supervisors/steward-caps.ts }
+  - { id: SUP-PLUGIN-GUARDIAN, module: src/ux-sim/sim-world/supervisors/plugin-install.ts }
+  - { id: SUP-PLUGIN-FAULTS, module: src/ux-sim/sim-world/supervisors/plugin-install.ts }
+  - { id: SUP-PLUGIN-ALL, module: src/ux-sim/sim-world/supervisors/plugin-install.ts }
+  - { id: AUD-OWNER-REPLY-LOOP, module: src/ux-sim/sim-world/supervisors/audit-owner-reply-loop.ts }
+  - { id: SUP-AUDITOR-HEALTHY, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }
+  - { id: SUP-AUDITOR-STALE, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }
+  - { id: SUP-AUDITOR-WATCH-ONLY, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }
+  - { id: SUP-AUDITOR-FALSE-GREEN, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }
+  - { id: SUP-AUDITOR-RED, module: src/ux-sim/sim-world/supervisors/fleet-audit.ts }

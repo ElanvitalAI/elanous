@@ -113,6 +113,19 @@ def version():
     return m.group(0) if m else None
 
 
+def host_result(stdout):
+    for line in reversed(stdout.splitlines()):
+        if not line.startswith('rail-result '):
+            continue
+        try:
+            row = json.loads(line.removeprefix('rail-result '))
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get('host') == host and type(row.get('rc')) is int:
+            return row
+    return None
+
+
 def wanted():
     if desired_py.is_file():
         r = run([sys.executable, str(desired_py), 'get', host], 15)
@@ -214,11 +227,21 @@ try:
         1500,
         env=env,
     )
-    if r.returncode:
-        raise RuntimeError(f'rail exit {r.returncode}')
     installed = version()
     if installed != sha:
-        raise RuntimeError('installed SHA mismatch')
+        row = host_result(r.stdout)
+        if row is not None:
+            reason = (f"installed SHA mismatch: installedSha={row.get('installedSha') or 'unavailable'} "
+                      f"rc={row['rc']} logTail={row.get('logTail', '')}")
+            event('BLOCKED', reason, sha, installed)
+            notify(reason)
+            sys.exit(1)
+        raise RuntimeError(f'installed SHA mismatch: installedSha={installed or "unavailable"} '
+                           f'rail rc={r.returncode}; host result unavailable')
+    if r.returncode:
+        row = host_result(r.stdout)
+        if row is None or row['rc'] != 0:
+            raise RuntimeError(f'rail exit {r.returncode}')
     if wanted() != sha:
         raise RuntimeError('desired changed during rail')
     event('READY', 'verified', sha, installed)

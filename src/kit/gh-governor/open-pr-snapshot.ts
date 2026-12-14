@@ -394,7 +394,13 @@ export type LocalGitFreshness =
   | { readonly ok: true; readonly ageSec: number; readonly state: LocalGitLatestState }
   | { readonly ok: false; readonly status: 'absent' | 'failed' | 'stale'; readonly reason: string; readonly ageSec: number | null; readonly state: LocalGitLatestState | null };
 
-/** A successful or retained snapshot can be read until stale_max_sec. */
+/** stale_max_sec · plus retained_grace_sec while the latest refresh attempt was a batch timeout that kept the last good heads. */
+export function staleLimitSec(state: LocalGitLatestState, policy: GhGovernorPolicy): number {
+  const grace = policy.localGitLatest.retainedGraceSec ?? 0;
+  return policy.localGitLatest.staleMaxSec + (grace > 0 && retainedAfterTimeout(state) ? grace : 0);
+}
+
+/** A successful or retained snapshot can be read until stale_max_sec (⊕ retained_grace_sec after a retained batch timeout). */
 export function assessLocalGitLatest(stateRoot: string, t: SnapshotTarget, policy: GhGovernorPolicy, nowMs: number): LocalGitFreshness {
   const state = readLocalGitLatestState(stateRoot, t);
   if (!state) return { ok: false, status: 'absent', reason: 'local-git-latest absent — run latest-refresh', ageSec: null, state: null };
@@ -408,8 +414,12 @@ export function assessLocalGitLatest(stateRoot: string, t: SnapshotTarget, polic
   if (isFutureClock(state.lastOkAt, nowMs)) {
     return { ok: false, status: 'stale', reason: `local-git-latest clock skew (${state.lastOkAt} > ${nowMs})`, ageSec, state };
   }
-  if (nowMs - state.lastOkAt >= policy.localGitLatest.staleMaxSec * 1000) {
-    return { ok: false, status: 'stale', reason: `local-git-latest stale (${ageSec}s >= ${policy.localGitLatest.staleMaxSec}s)`, ageSec, state };
+  // LAND-LOCAL-GIT-REFRESH-TIMEOUT (12-13 KST: the batch fetch ran past its timeout on the loaded HQ, kept the last good heads, and
+  // 600 s later every land-train read failed closed although only the fetch was slow): while the latest attempt is a retained
+  // timeout, the heads stay readable for retained_grace_sec more. A reader that acts on a head re-fetches it (train verify).
+  const limitSec = staleLimitSec(state, policy);
+  if (nowMs - state.lastOkAt >= limitSec * 1000) {
+    return { ok: false, status: 'stale', reason: `local-git-latest stale (${ageSec}s >= ${limitSec}s)`, ageSec, state };
   }
   return { ok: true, ageSec: ageSec ?? 0, state };
 }
@@ -543,6 +553,8 @@ function refreshLocalGitLatestLocked(
   const batch = fetch([mainSpec, ...prSpecs], timeoutMs);
   if (batch.status !== 0 && prSpecs.length > 0 && /\bETIMEDOUT\b/.test(batch.stderr)) {
     const { retryBatchSize, retryTimeoutSec, staleMaxSec } = d.policy.localGitLatest;
+    // This attempt retains the heads (a retained timeout), so it keeps them as long as readers may read them (staleLimitSec).
+    const keepSec = staleMaxSec + (d.policy.localGitLatest.retainedGraceSec ?? 0);
     const size = Math.min(retryBatchSize, Math.ceil(prSpecs.length / 2));
     const deadline = d.now() + retryTimeoutSec * 1000;
     for (let offset = 0; offset < prSpecs.length; offset += size) {
@@ -552,11 +564,14 @@ function refreshLocalGitLatestLocked(
       const retry = remaining > 0 ? fetch(specs, remaining) : null;
       if (retry?.status === 0) continue;
       const detail = retry?.stderr.trim() || 'retry failed or deadline elapsed';
+      // LAND-LOCAL-GIT-REFRESH-TIMEOUT (review r2): only a slow fetch keeps the heads. A retry that FAILED (DNS · auth · refused —
+      // not ETIMEDOUT) is a real fetch failure: recorded as one, no retained heads, no grace — readers fail closed.
+      if (retry && !/\bETIMEDOUT\b/.test(retry.stderr)) return recordFail(`batch PR fetch retry failed: ${detail}`);
       const reason = `${timeoutFallbackPrefix}: ETIMEDOUT; ${detail}`.slice(0, 240);
       const failedAt = d.now();
       const ageMs = prev?.lastOkAt == null ? Infinity : failedAt - prev.lastOkAt;
       if (!prev?.mainSha || prev.repo !== d.repo || prev.mainRef !== mainRef || prev.prRefPrefix !== prRefPrefix ||
-          ageMs < 0 || ageMs >= staleMaxSec * 1000) {
+          ageMs < 0 || ageMs >= keepSec * 1000) {
         return recordFail(`batch PR fetch ETIMEDOUT; ${detail}`);
       }
       const kept: LocalGitLatestState = {
@@ -598,11 +613,12 @@ function refreshLocalGitLatestLocked(
   const named = new Set(uniqPrs.map(String));
   const prHeads: Record<string, string> = {};
   if (!d.allOpen && prev) for (const [k, v] of Object.entries(prev.prHeads)) if (!named.has(k)) prHeads[k] = v;
+  // GIT-PR-REFS-FOREACH: every head in ONE for-each-ref (was one rev-parse per open PR — ~600 git children per tick).
+  const synced = readPrRefHeads(git, d.repo, prRefPrefix, timeoutMs);
+  if (!synced) return recordFail('git for-each-ref failed while reading PR heads');
   for (const n of uniqPrs) {
-    if (missingPrs.includes(n)) continue;
-    const rev = git(d.repo, ['rev-parse', '--verify', localPrRef(n, prRefPrefix)], timeoutMs);
-    const sha = rev.status === 0 ? rev.stdout.trim() : '';
-    if (isSha(sha)) prHeads[String(n)] = sha;
+    const sha = synced.get(n);
+    if (sha) prHeads[String(n)] = sha;
     else missingPrs.push(n);
   }
 
@@ -628,6 +644,22 @@ function refreshLocalGitLatestLocked(
   };
   writeAtomic(localGitLatestPath(d.stateRoot, t), `${JSON.stringify(next)}\n`);
   return { ok: true, recovered, missingPrs, state: next };
+}
+
+/** `<prRefPrefix>/<N>` → sha for every numeric PR ref, in one `git for-each-ref` (non-numeric/nested names ignored). */
+function readPrRefHeads(git: LocalGitRunner, repo: string, prRefPrefix: string, timeoutMs: number): Map<number, string> | null {
+  const base = `${prRefPrefix.replace(/\/+$/, '')}/`;
+  const out = new Map<number, string>();
+  const r = git(repo, ['for-each-ref', '--format=%(objectname) %(refname)', base], timeoutMs);
+  if (r.status !== 0) return null;
+  for (const line of r.stdout.split('\n')) {
+    const [sha, ref] = line.trim().split(' ');
+    if (!sha || !ref || !ref.startsWith(base) || !isSha(sha)) continue;
+    const name = ref.slice(base.length);
+    if (!/^[1-9]\d*$/.test(name)) continue;
+    out.set(Number(name), sha);
+  }
+  return out;
 }
 
 export interface LocalGitQueryDeps {

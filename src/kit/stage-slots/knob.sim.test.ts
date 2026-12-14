@@ -4,8 +4,12 @@
 //   FROZEN    two up-steps that left the queue as long → reverted ×2 → frozen ⊕ one Rx to OP · the next up-step is held (cap = prev)
 //   QUIET     no up-step (cap ≤ prev) or no queue read → no row · a manual run never reaches this gate (node.ts live only)
 import { describe, expect, test } from 'bun:test';
-import { loadElanLedgerPolicy, type KnobRow } from '../elan-ledger/index.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { activeFreeze, appendKnob, knobPath, knobUnfreeze, loadElanLedgerPolicy, readKnobs, type KnobRow } from '../elan-ledger/index.js';
 import type { StageSlotsSnapshot } from './index.js';
+import { simCli } from '../../ux-sim/in-process-cli.js';
 import { gateStageSlots } from './knob.js';
 import { liveStageSlotsPolicy } from './live.js';
 
@@ -81,5 +85,99 @@ describe('KNOB-FREEZE-TTL on stage-slots', () => {
     expect([cap(retest.snapshot), retest.rows.map(r => [r.status, r.from, r.to])]).toEqual([7, [['applied', 5, 7]]]);
     const again = tick(snap(7, 9, 9), 20 + TTL + 10);                                // no effect again → re-frozen, its own step held
     expect([again.rows.map(r => r.status), cap(again.snapshot)]).toEqual([['reverted', 'frozen'], 7]);
+  });
+});
+
+// KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x · land 10→29 measured on minim5 ⊕ msb1 · msb1 dark 04:31Z → frozen · cap 10 → 0 on a room-0
+// tick · held at 0 for 2 h with lane room 74). Scene literals (hosts h-a · h-b) — independent of the live registry.
+//   HOSTS     an up-step row records the lane's open hosts it was measured on
+//   LOST      the freeze's own host is closed as not routable (down) on a later up-step → one `kept` host-loss row lifts it · the
+//             up-step goes through as a new knob row on the lane without it · no Rx
+//   STAYS     the freeze's hosts are still in the lane (closed only as not needed / room used up) → frozen as before
+//   CEILING   a frozen stage whose cap fell below the freeze's last working value climbs back to it — never above it
+describe('KNOB-FREEZE-HOST-LOSS on stage-slots', () => {
+  const laneOf = (open: string[], closed: Array<[string, string]> = []) => ({ open: open.map(host => ({ host, room: 4 })), room: 4 * open.length, roomAll: 4 * open.length, closed: closed.map(([host, why]) => ({ host, why })), dropped: [] });
+  const snapL = (prev: number, c: number, queueDepth: number, lane: ReturnType<typeof laneOf>): StageSlotsSnapshot => ({
+    at: T0.toISOString(), line: 'test', stages: { test: { wired: true, prev, cap: c, delta: c - prev, why: `대기 ${queueDepth} ÷ 슬롯 ${prev}`, queueDepth, lastGoodCap: c, lane } } as never,
+  });
+  const freezeOn = (lane: ReturnType<typeof laneOf>) => {
+    const ledger: KnobRow[] = [];
+    const tick = (s: StageSlotsSnapshot, min: number) => { const g = gate(s, ledger, min); ledger.push(...g.rows); return g; };
+    expect(tick(snapL(1, 3, 6, lane), 0).rows.map(r => r.hosts)).toEqual([['h-a', 'h-b']]);
+    tick(snapL(3, 5, 6, lane), 10);
+    const f = tick(snapL(5, 7, 7, lane), 20);
+    expect(f.rows.map(r => r.status)).toEqual(['reverted', 'frozen']);
+    expect(f.rows.find(r => r.status === 'frozen')?.hosts).toEqual(['h-a', 'h-b']);
+    return { ledger, tick };
+  };
+
+  test('LOST: the freeze host went down → host-loss row lifts the freeze · the up-step is a new row without that host · no Rx', () => {
+    const { tick } = freezeOn(laneOf(['h-a', 'h-b']));
+    const g = tick(snapL(5, 9, 8, laneOf(['h-a', 'h-c'], [['h-b', 'unhealthy (registry health down)']])), 30);
+    expect(g.rows.map(r => [r.status, r.from, r.to])).toEqual([['kept', 5, 5], ['applied', 5, 9]]);
+    expect(g.rows[0]!.why).toContain('host loss: h-b');
+    expect(g.rows[1]!.hosts).toEqual(['h-a', 'h-c']);
+    expect([cap(g.snapshot), g.held, g.escalations]).toEqual([9, [], []]);
+  });
+
+  test('STAYS: the freeze hosts are only closed as not needed or busy → frozen as before', () => {
+    const { tick } = freezeOn(laneOf(['h-a', 'h-b']));
+    const g = tick(snapL(5, 9, 8, laneOf(['h-a'], [['h-b', 'not needed for the slot count']])), 30);
+    expect([cap(g.snapshot), g.held, g.rows]).toEqual([5, ['test'], []]);
+    const busy = tick(snapL(5, 9, 8, laneOf(['h-a'], [['h-b', 'host load 30/18 over the headroom']])), 31);
+    expect([cap(busy.snapshot), busy.held, busy.rows]).toEqual([5, ['test'], []]);
+  });
+
+  test('CEILING: a frozen cap that fell to 1 climbs back to the last working value (3) and no higher', () => {
+    const { tick } = freezeOn(laneOf(['h-a', 'h-b']));
+    // a room-0 tick took the cap down (a down-step is not a knob change) — the freeze row says 3 → 5 had no effect
+    const g = tick(snapL(1, 9, 8, laneOf(['h-a', 'h-b'])), 30);
+    expect([cap(g.snapshot), g.held, g.rows]).toEqual([3, ['test'], []]);
+    expect((g.snapshot.stages.test as { why: string }).why).toContain('마지막 효과 값 3 까지 1→3');
+    expect(cap(tick(snapL(3, 9, 8, laneOf(['h-a', 'h-b'])), 35).snapshot)).toBe(3);
+  });
+});
+
+// KNOB-FREEZE-HOST-LOSS: the parent decision door (knob.freeze_door · `eln elan knob unfreeze`) — the freeze Rx named it, nothing wrote it.
+//   DOOR      a live freeze + --by on the succession tail + --why → one kept row (value = the freeze's last working value) → not frozen
+//   REFUSED   not frozen · --by off the tail · empty --why → refused, nothing written
+//   CLI       `eln elan knob unfreeze GUARDIAN stage-slots.test.cap --by OP --why …` in an isolated state root writes that row
+describe('KNOB-FREEZE-HOST-LOSS parent decision door', () => {
+  const frozenLedger = () => {
+    const ledger: KnobRow[] = [];
+    const tick = (s: StageSlotsSnapshot, min: number) => { const g = gate(s, ledger, min); ledger.push(...g.rows); return g; };
+    tick(snap(1, 3, 6), 0); tick(snap(3, 5, 6), 10); tick(snap(5, 7, 7), 20);
+    return ledger;
+  };
+  const parent = EP.rx.successionTail[0]!;
+  test('DOOR: the parent lifts a live freeze with one kept row · the next up-step goes through', () => {
+    const ledger = frozenLedger();
+    const row = knobUnfreeze(ledger, { elan: 'GUARDIAN', knob: 'stage-slots.test.cap', by: parent, why: 'host loss · spots joined' }, at(25), EP);
+    expect([row.status, row.from, row.to, row.reason.includes(EP.knob.freezeDoor), row.why]).toEqual(['kept', 3, 3, true, `parent decision (${parent.toUpperCase()}): unfreeze — host loss · spots joined`]);
+    expect(activeFreeze([...ledger, row], 'GUARDIAN', 'stage-slots.test.cap', at(25), EP.knob.freezeTtlMin)).toBeNull();
+    const next = gate(snap(5, 7, 8), [...ledger, row], 30);
+    expect([cap(next.snapshot), next.rows.map(r => r.status)]).toEqual([7, ['applied']]);
+  });
+  test('REFUSED: not frozen · not on the tail · no why', () => {
+    expect(() => knobUnfreeze([], { elan: 'GUARDIAN', knob: 'stage-slots.test.cap', by: parent, why: 'x' }, at(0), EP)).toThrow('not frozen');
+    expect(() => knobUnfreeze(frozenLedger(), { elan: 'GUARDIAN', knob: 'stage-slots.test.cap', by: 'SIM-NOBODY', why: 'x' }, at(25), EP)).toThrow('only the parent chain');
+    expect(() => knobUnfreeze(frozenLedger(), { elan: 'GUARDIAN', knob: 'stage-slots.test.cap', by: parent, why: '  ' }, at(25), EP)).toThrow('--why is required');
+  });
+  test('CLI: eln elan knob unfreeze writes the decision row in the instance ledger · a second call is refused', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'knob-unfreeze-'));
+    try {
+      const file = knobPath(root, 'GUARDIAN', EP);
+      // the scene clock is 12-09; the CLI decides on the wall clock — the freeze is moved to «just now» (inside freeze_ttl_min)
+      const shift = Date.now() - at(20).getTime();
+      const moved = (iso: string) => new Date(Date.parse(iso) + shift).toISOString();
+      appendKnob(file, frozenLedger().map(r => ({ ...r, at: moved(r.at), verify_at: moved(r.verify_at) })));
+      const run = () => simCli(['elan', 'knob', 'unfreeze', 'GUARDIAN', 'stage-slots.test.cap', '--by', parent, '--why', 'sim decision'],
+        { allowPaths: [['elan', 'knob', 'unfreeze']], stateRoot: root });
+      const first = await run();
+      const written = readKnobs(file).filter(r => r.id.includes(':parent-decision:'));
+      expect([first.exitCode, written.length, written[0]?.status]).toEqual([0, 1, 'kept']);
+      const second = await run();
+      expect([second.exitCode, second.stderr.includes('not frozen')]).toEqual([1, true]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

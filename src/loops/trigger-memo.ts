@@ -88,18 +88,20 @@ interface MemoLaunch {
   graph_path: string;
   graph_hash: string | null;
   graph_mtime: number | null;
+  memo_liveness?: string | null;
 }
 
-export function readMemoStreak(db: Database, graphId: string, k: number, capMs?: number) {
+export function readMemoStreak(db: Database, graphId: string, k: number, capMs?: number, liveness?: string) {
   try {
-    const finished = `SELECT rowid, result_fp, status, started_at, ended_at, graph_path, graph_hash, graph_mtime
+    const finished = `SELECT rowid, result_fp, status, started_at, ended_at, graph_path, graph_hash, graph_mtime${liveness === undefined ? '' : ', memo_liveness'}
       FROM graph_trigger_launches WHERE graph_id = ? AND ended_at IS NOT NULL`;
     const order = 'ORDER BY started_at DESC, rowid DESC LIMIT ?';
     const recent = db.query<MemoLaunch, [string, number]>(`${finished} ${order}`)
       .all(graphId, capMs === undefined ? k : k + 1);
     const last = recent[0];
     if (!last?.result_fp) return null;
-    const matches = (run: MemoLaunch) => run.result_fp === last.result_fp && run.status === last.status;
+    const matches = (run: MemoLaunch) => run.result_fp === last.result_fp && run.status === last.status
+      && (liveness === undefined || run.memo_liveness === liveness);
     const firstChange = recent.findIndex(run => !matches(run));
     let streak = firstChange < 0 ? recent.length : firstChange;
     if (streak < k) return null;

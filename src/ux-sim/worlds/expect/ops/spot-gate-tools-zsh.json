@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-GATE-TOOLS-ZSH": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The spot catch-up offer installs every shell a scripts/ shebang names (zsh), both actuator apt installs wait for the dpkg lock, and a missing package still fails the onboarding."
+    }
+  }
+}

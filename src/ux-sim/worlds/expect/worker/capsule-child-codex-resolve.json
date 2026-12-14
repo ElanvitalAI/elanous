@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/CAPSULE-CHILD-CODEX-RESOLVE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Fleet implement reads the host mirror with zero capsule credential writes."
+    },
+    "worker/CAPSULE-CHILD-CODEX-RESOLVE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Fresh mirror wins over the default store while fallback and isolation remain intact."
+    },
+    "worker/CAPSULE-CHILD-CODEX-RESOLVE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The tree CLI resolves OAuth in the same isolated fleet child scope."
+    }
+  }
+}

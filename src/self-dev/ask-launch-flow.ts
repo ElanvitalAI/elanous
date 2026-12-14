@@ -11,8 +11,8 @@
 // ⛔ 종료(`process.exit`)는 여기가 «안» 한다 — 호출자가 자기 표면에 맞게 끝낸다.
 //   그래서 결과를 «세 값»으로 낸다: 발사 / 저작 전 중단 / 전제 검사 중단.
 import { applyCoreSplit, relaxSecurityOverSpec, renderRubricLines, scoreGoalRubric, type RubricResult } from './goal-rubric.js';
-import { precheckGoalDocument, recordGoalPrecheck } from './goal-precheck.js';
-import { declaredTargetPaths, linesOutsideFencedCode, readGoalAuthorGroundingTimebox, type GoalAuthorGroundingTimebox } from '../self-implement/goal-author.js';
+import { goalDeclaredTargetPaths, precheckGoalDocument, recordGoalPrecheck } from './goal-precheck.js';
+import { linesOutsideFencedCode, readGoalAuthorGroundingTimebox, type GoalAuthorGroundingTimebox } from '../self-implement/goal-author.js';
 import { declaredNewFilePaths } from '../self-implement/goal-new-paths.js';
 import { existsSync } from 'node:fs';
 import { debug } from '../debug/log.js';
@@ -313,12 +313,25 @@ export type AskLaunchFlowResult =
  * either alone is too broad (for example, implementing a read-only feature).
  */
 function isExplicitReadOnlyNoWriteRequest(text: string): boolean {
-  // Parenthetical and quoted references describe their contents, not the entire request.
+  const fileReference = /(?:[\w.~-]+[\/\\])+[\w.-]+|(?:^|[^\w.])[\w-]+(?:\.[\w-]+)*\.[a-z][a-z0-9]*(?=$|[^\w.-])/u;
+  // Keep quoted filenames visible for scope detection, but ignore quoted instructions.
   const normalized = text.normalize('NFKC').toLowerCase()
-    .replace(/\([^()]*\)|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’/gu, ' ');
-  const readOnly = /(?:read[\s-]*only|readonly|읽기\s*전용|읽기만|파일\s*존재\s*여부만|상태만\s*확인)/u.test(normalized);
-  const noWrite = /(?:수정하지\s*마|변경하지\s*마|변경\s*금지|파일을?\s*만들지\s*마|쓰지\s*마|편집하지\s*마|no\s+(?:file\s+)?changes?|do\s+not\s+(?:edit|modify|write|create)|don't\s+(?:edit|modify|write|create)|without\s+(?:editing|modifying|writing)|\bcommit\b.{0,24}(?:하지\s*마|금지)|\bpush\b.{0,24}(?:하지\s*마|금지)|\bpr\b.{0,24}(?:하지\s*마|금지))/u.test(normalized);
-  return readOnly && noWrite;
+    .replace(/\([^()]*\)/gu, ' ')
+    .replace(/"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’/gu, (quote) => {
+      const content = quote.slice(1, -1);
+      return !/\s/u.test(content) && fileReference.test(content) ? content : ' ';
+    });
+  const clauses = normalized.split(/[\r\n·,;]|[.!?](?=\s|$)|살펴보고/u);
+  const requestReadOnly = /(?:(?:이번|이)\s*요청(?:은|이)\s*읽기\s*전용|\bthis request is\s+read[\s-]*only\b)/u;
+  const allFilesNoWrite = /(?:어떤|어느)\s*파일\s*도\s*(?:수정|변경|편집|생성)하지\s*마|(?:모든|일체의)\s*파일(?:을)?\s*(?:수정|변경|편집|생성)하지\s*마|\b(?:do\s+not|don't)\s+(?:edit|modify|write|create)\s+any\s+files?\b/u;
+  // In a clause that names a file, retain only restrictions with explicit request-wide scope.
+  const requestClauses = clauses.map((clause) => {
+    if (!fileReference.test(clause)) return clause;
+    return [clause.match(requestReadOnly)?.[0], clause.match(allFilesNoWrite)?.[0]].join(' ');
+  }).join('\n');
+  const readOnly = /(?:read[\s-]*only|readonly|읽기\s*전용|읽기만|파일\s*존재\s*여부만|상태만\s*확인)/u.test(requestClauses);
+  const noWrite = /(?:수정하지\s*마|변경하지\s*마|변경\s*금지|바꾸지\s*(?:마|말)|파일을?\s*만들지\s*마|쓰지\s*마|편집하지\s*마|no\s+(?:file\s+)?changes?|do\s+not\s+(?:edit|modify|write|create)|don't\s+(?:edit|modify|write|create)|without\s+(?:editing|modifying|writing)|\bcommit\b.{0,24}(?:하지\s*마|금지)|\bpush\b.{0,24}(?:하지\s*마|금지)|\bpr\b.{0,24}(?:하지\s*마|금지))/u.test(requestClauses);
+  return readOnly && (noWrite || allFilesNoWrite.test(requestClauses));
 }
 
 /** ⑴ AUTHOR-TIMEBOX NOT-GROUNDED — 결과 줄을 쓰고 흐름을 끊는 값. */
@@ -623,14 +636,9 @@ export async function recommendLaunchDecomposition(
 }
 
 function scopeTargetPaths(document: string, askTargets: readonly string[], fallback: readonly string[]): readonly string[] {
-  // Explicit authored target lists are scope; TRACED PATHS are mixed evidence, not a target list.
-  const list = /^#{2,4}\s*(?:target paths|대상 경로)\s*\n([\s\S]*?)(?=^#{1,4}\s|$(?![\s\S]))/imu.exec(document)?.[1] ?? '';
-  const authoredList = list.split(/\r?\n/u).flatMap((line) => {
-    const item = /^\s*(?:[-*]|\d+\.)\s+`?([^`\s]+)`?/u.exec(line);
-    return item && /[\w-]+\/[\w./-]+/u.test(item[1]) ? [item[1]] : [];
-  });
-  const declared = [...new Set([...askTargets, ...declaredTargetPaths(document), ...authoredList])];
-  return declared.length > 0 ? declared : fallback;
+  const declared = goalDeclaredTargetPaths(document);
+  if (declared.length > 0) return declared;
+  return askTargets.length > 0 ? [...new Set(askTargets)] : fallback;
 }
 
 type GoalPrecheckGate =
@@ -671,11 +679,13 @@ async function applyGoalPrecheck(
     return { kind: 'read-failed' };
   }
   // Traced paths include grounding references; keep them for conflict checks, not the scope cap.
-  const precheck = precheckGoalDocument(document, { targetPaths: scopeTargetPaths(document, askTargets, targetPaths) });
+  const scopedPaths = scopeTargetPaths(document, askTargets, targetPaths);
+  const precheck = precheckGoalDocument(document, { targetPaths: scopedPaths });
   deps.print(`[ask] ⑶b 골 사전 검토 — ${precheck.verdict}${precheck.fixes.length ? ` · 자동 수리 ${precheck.fixes.length}` : ''}${precheck.reasons.length ? ` · ${precheck.reasons.join(' · ')}` : ''}`);
   deps.log('goal-precheck', {
     goalFile,
     verdict: precheck.verdict,
+    targetPathCount: scopedPaths.length,
     reasons: [...precheck.reasons],
     fixes: [...precheck.fixes],
     path: readFailure === 'precheck' ? 'opt-out' : 'default',

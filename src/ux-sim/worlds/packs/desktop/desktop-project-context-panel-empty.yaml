@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-PROJECT-CONTEXT-PANEL-EMPTY
+    module: src/ux-sim/sim-world/desktop/desktop-project-context-panel-empty.ts

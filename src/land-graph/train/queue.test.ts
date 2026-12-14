@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { reconcileRepairQueue, repairParkedHead, type QueueLine, type RepairQueueUpdate } from './queue.js';
+import { readFileSync } from 'node:fs';
+import { emptyTrainResult } from './body.js';
+import { parseLandTrainPolicy } from './plan.js';
+import { pickTrain, serveQueue, reconcileRepairQueue, repairParkedHead, type QueueLine, type RepairQueueUpdate } from './queue.js';
 
 const MEMO = 'aaaaaaaaaaaa';
 const PARK = 'bbbbbbbbbbbb';
@@ -59,4 +62,54 @@ test('QUEUE-ONE-DOOR: one canonical row, replacement, and legacy refusal', async
     expect(readFileSync(legacy, 'utf8')).toBe('');
     expect(refuseLegacyQueueWrite().ok).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('a designated car stops and retains its original queue line if the arbiter disappears', async () => {
+  const policy = parseLandTrainPolicy(readFileSync(new URL('../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
+  const queue = memoryQueue([{ pr: 1, note: 'waiting' }]);
+  const events: Record<string, unknown>[] = [];
+  let started = false;
+  const result = await serveQueue({
+    queue,
+    departureLease: () => started
+      ? { run: false, reason: 'lease-unavailable' }
+      : { run: true, reason: 'dr-drill-designated', drill_run_id: 'fixture', generation: 13, drillDrainMs: 25 },
+    resolve: async () => ({
+      cars: [{ pr: 1, head: MEMO, files: ['car.ts'], changedLines: 1, priorRefusals: 0, receipt: 'green' }],
+      skipped: [],
+    }),
+    async runTrain(_cars, hooks) {
+      started = true;
+      const signal = hooks?.signal;
+      if (!signal) throw new Error('DR train missing cancellation signal');
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      return emptyTrainResult();
+    },
+    ledger: row => { events.push(row); },
+    wait: () => Bun.sleep(10),
+    stop: () => started,
+  }, policy);
+  expect(result.requeued).toEqual([]);
+  expect(queue.rows).toEqual([{ pr: 1, note: 'waiting' }]);
+  expect(events.map(row => row.event)).toContain('train.dr-drill-drain-abort');
+  expect(events.map(row => row.event)).not.toContain('train.dr-drill-released');
+});
+
+test('a definitive skip after lease transfer leaves the queue intact', async () => {
+  const policy = parseLandTrainPolicy(readFileSync(new URL('../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
+  const queue = memoryQueue([{ pr: 1, note: 'waiting' }]);
+  let transferred = false;
+  await pickTrain({
+    queue,
+    departureLease: () => ({ run: !transferred, reason: transferred ? 'not-holder' : 'holder' }),
+    async resolve() {
+      transferred = true;
+      return { cars: [], skipped: [{ pr: 1, why: 'closed' }] };
+    },
+    runTrain: async () => emptyTrainResult(),
+    ledger: () => {},
+    wait: async () => {},
+  }, policy, new Set(), new Set());
+  expect(queue.rows).toEqual([{ pr: 1, note: 'waiting' }]);
 });

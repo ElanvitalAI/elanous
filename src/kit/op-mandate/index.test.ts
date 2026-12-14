@@ -1,3 +1,4 @@
+import { exerciseOrganFlap } from '../../ux-sim/sim-world/supervisors/elans-down-unowned.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -166,5 +167,30 @@ test('U1: synthetic overload sample in a test-universe root → the tick row rec
     expect(sent.length).toBe(3);
     expect(sent.join('\n')).not.toMatch(PROMOTE);
     expect((row as { rc?: number | null }).rc).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a stopped R&R organ appears as an owned elans-down deviation', () => {
+  const row = ceoTick({
+    facts: { ...healthy, elans: [{ address: 'RUN-DOCTOR', tickAgeMin: 60, freshMin: 15 }] },
+    mandate: loadMandate(), prev: [], nowMs: 0, version: '0.4.10',
+  });
+  expect(row.deviations.find(d => d.key === 'elans-down:RUN-DOCTOR')).toMatchObject({ severity: 1, owner: 'RUN-DOCTOR' });
+});
+
+for (const downAfterMin of [16, 30]) test(`RUN-DOCTOR down again ${downAfterMin} minutes after revival`, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-ceo-flap-'));
+  try {
+    const { row, cards } = await exerciseOrganFlap(root, downAfterMin);
+    expect(row).toMatchObject({ owner: 'RUN-DOCTOR', severity: 1 });
+    if (downAfterMin === 16) {
+      expect(row).toMatchObject({ flap: true, revived_at: '2026-12-14T04:35:00.000Z',
+        down_again_at: '2026-12-14T04:51:00.000Z', cause: 'tick timeout 600000ms SIGTERM' });
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.slice(4, 6)).toEqual(['--to', 'RUN-DOCTOR']);
+    } else {
+      expect(row).not.toHaveProperty('flap');
+      expect(cards).toHaveLength(0);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -2138,7 +2138,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       if (!policy) throw new Error('repair-lane policy unreadable (src/kit/smart-merge/policy.yaml repair_lane:)');
       const { repairRun, cachedBehindByMain, readRebuildLandings } = require('../land-graph/repair-run.js') as typeof import('../land-graph/repair-run.js');
       const { parse } = require('yaml') as typeof import('yaml');
-      const { prFilesOnBase, queuePrRebuild } = await import('../autopilot/runner.js');
+      const { queuePrRebuild, refreshPrRebuildBase } = await import('../autopilot/runner.js');
       const { bindsCell, prCellBinding } = await import('../land-graph/cell-link.js');
       const { readBoardPointer } = await import('../ops-dashboard/current-version.js');
       const { listChecklist } = await import('../release-loop/checklist.js');
@@ -2160,10 +2160,12 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       try {
         const g = gitAt(repo, { timeoutMs: 60_000 });
         const baseRef = `origin/${rebuildPolicy.base}`;
-        const fetch = g(['fetch', '-q', 'origin', rebuildPolicy.base]);
-        const main = g(['rev-parse', '--verify', `${baseRef}^{commit}`]).stdout.trim();
+        let main = '';
+        let baseRefreshFailure: unknown;
+        try { main = refreshPrRebuildBase(g, rebuildPolicy.base); }
+        catch (error) { baseRefreshFailure = error; }
         sweepStaleSmartDirs({ lockDir: smartMergeLockDir(), repo: g, nowMs: now.getTime() });
-        const behindCache = cachedBehindByMain(d.stateRoot, main, head => { const c = g(['rev-list', '--count', `${head}..${baseRef}`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; });
+        const behindCache = cachedBehindByMain(d.stateRoot, main, head => { if (!main) return null; const c = g(['rev-list', '--count', `${head}..${main}`]); const n = Number(c.stdout.trim()); return c.status === 0 && Number.isFinite(n) ? n : null; });
         const hosts = repairFocusedHosts(policy.focusedRoute);
         // SMART-MERGE-REMOTE ①: the whole repair runs on a room host whose installed eln answers `land repair one --here`
         // (probed once per run · `hq` policy or none capable → the HQ rule) — the HQ only waits on ssh and records the outcome.
@@ -2240,12 +2242,10 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
                 return d.closePr?.(pr, body).ok ?? false;
               },
               launch: async pr => {
-                if (fetch.status !== 0 || !main) throw new Error(`${baseRef} refresh failed`);
+                if (!main) throw baseRefreshFailure ?? new Error(`${baseRef} refresh failed`);
                 const current = await d.prNow?.(pr.number);
                 if (current?.state !== 'OPEN' || current.head !== pr.head || current.base !== pr.base) throw new Error('PR head changed or unavailable');
-                // the PR-own file list (open-PR snapshot) split by the base: one `git ls-tree` names the files the base still has
-                const onBase = (paths: readonly string[]) => prFilesOnBase(g, baseRef, paths);
-                return queuePrRebuild(pr, { repo: target.slug ?? repo, cwd: repo }, rebuildPolicy, d.stateRoot, { onBase });
+                return queuePrRebuild(pr, { repo: target.slug ?? repo, cwd: repo }, rebuildPolicy, d.stateRoot, { baseCommit: main });
               },
               outcome: id => harnessQueueOutcome(id, { root: d.stateRoot }),
               retry: rebuildRetry,

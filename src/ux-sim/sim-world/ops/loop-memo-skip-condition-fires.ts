@@ -13,9 +13,9 @@ const stateChangeEveryMin = 2;
 /** beforeTick: a test hook run before each minute's tick (graph edits, legacy rows) — the tick path itself is unchanged. */
 export type MemoBeforeTick = (minute: number, world: { graphPath: string; db: ReturnType<typeof openTriggerRegistry>; graphMtime: Date }) => void;
 
-export async function exerciseMemoFires(root: string, mode: Mode, durationMin: number, useShippedPolicy = false, beforeTick?: MemoBeforeTick) {
+export async function exerciseMemoFires(root: string, mode: Mode, durationMin: number, useShippedPolicy = false, beforeTick?: MemoBeforeTick, override?: TriggerDecl) {
   const stateRoot = join(root, 'state');
-  const file = 'graphs/triggers/sim-memo.yaml';
+  const file = override?.file ?? 'graphs/triggers/sim-memo.yaml';
   mkdirSync(join(root, 'graphs/triggers'), { recursive: true });
   const start = Date.parse('2026-12-07T00:00:00Z');
   const graphId = basename(file, '.yaml');
@@ -41,6 +41,7 @@ export async function exerciseMemoFires(root: string, mode: Mode, durationMin: n
     } }),
     goal: { kind: 'file-mtime', path: goalFile }, goalDeadlineMin: 5,
     maxAttempts: 2, backoffSec: [3600], cutoverAfter: 0, staleAfterMin: 10,
+    ...(override ? { ...override, cron: '*/2 * * * *', timeZone: 'UTC', goal: { kind: 'file-mtime', path: goalFile } } : {}),
   };
   let clock = start;
   const now = () => new Date(clock);

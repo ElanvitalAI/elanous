@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runSimWorldPackInProcess } from '../src/ux-sim/sim-world/kernel.js';
 
+import { runMirrorProducer } from '../src/ux-sim/sim-world/ops/promote-mirror-symlink.js';
+
 const REPO = resolve(import.meta.dir, '..');
 const SCRIPT = join(REPO, 'scripts', 'hq-survival-backup.sh');
 const PACK_ROOT = join(REPO, 'src', 'ux-sim', 'worlds');
@@ -23,6 +25,14 @@ afterEach(() => {
     const dir = cleanupDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the production mirror excludes source and legacy-tier symlinks', () => {
+  const result = runMirrorProducer(scratch('mirror-producer-'));
+  expect(result.status, result.output).toBe(0);
+  expect(result.links).toEqual([]);
+  expect(result.regular).toBe(true);
+  expect(result.core).toBe(true);
 });
 
 describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-3 fingerprint runtime and excluded targets', () => {

@@ -12,7 +12,62 @@ import type { LiveElanEnd, LiveOrganDeps } from '../../kit/elan-organ/live.js';
 import { emptyBoard, organTick, type OrganState } from '../../kit/elan-organ/tick.js';
 import { runAggregate } from '../../kit/elan-organ/aggregate-package.js';
 import type { OrganSpec } from '../../kit/elan-organ/spec.js';
-import { createOrganUnitHandler, resolveOrganUnit } from './organ-unit.js';
+import { createOrganUnitHandler, resolveOrganUnit, advanceWeaveBreaker, loadWeaveBreakerPolicy } from './organ-unit.js';
+import { runArgSupervisorTick, type ArgMutationState } from '../arg-supervisor.js';
+import { resolve } from 'node:path';
+import { DecisionLedger } from '../../decisions/decision-ledger.js';
+
+test('WEAVE-BREAKER: two failed adaptations retain authority; third opens one card; one half-open success restores it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'weave-breaker-'));
+  roots.push(root);
+  const at = (hour: number) => new Date(Date.parse('2026-12-12T00:00:00.000Z') + hour * 3_600_000);
+  const tick = (outcome: 'failed' | 'success' | 'before', hour: number) =>
+    advanceWeaveBreaker({ root, graphId: 'weave-research', outcome, now: at(hour) });
+  expect(tick('failed', 0)).toMatchObject({ authority: 'adaptive', consecutiveFailures: 1, cards: 0 });
+  expect(tick('failed', 1)).toMatchObject({ authority: 'adaptive', consecutiveFailures: 2, cards: 0 });
+  expect(tick('failed', 2)).toMatchObject({ authority: 'R0', consecutiveFailures: 3, cards: 1, phase: 'open' });
+  expect(new DecisionLedger({ stateDir: root }).list({ status: 'all' }).filter(entry => entry.refs?.some(ref => ref.startsWith('weave-breaker:')))).toHaveLength(1);
+  expect(tick('before', 3)).toMatchObject({ authority: 'R0', cards: 1, phase: 'open' });
+  expect(tick('before', 27)).toMatchObject({ authority: 'adaptive', cards: 1, phase: 'half-open' });
+  expect(tick('before', 27)).toMatchObject({ authority: 'R0', cards: 1, phase: 'half-open' });
+  expect(tick('success', 27)).toMatchObject({ authority: 'adaptive', consecutiveFailures: 0, cards: 1, phase: 'closed' });
+  expect(new DecisionLedger({ stateDir: root }).list({ status: 'all' }).filter(entry => entry.refs?.some(ref => ref.startsWith('weave-breaker:')))).toHaveLength(1);
+});
+
+test('WEAVE-BREAKER real ARG supervisor uses R0 after the third failed path and closes on one successful probe', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weave-breaker-arg-'));
+  roots.push(root);
+  const loopPath = resolve(import.meta.dir, '../../../graphs/release/rla/loop.yaml');
+  const now = Date.parse('2026-12-12T00:00:00.000Z');
+  let observed = 0;
+  let probe = false;
+  const ok = () => ({ outcome: 'ok' as const, evidence: 'simulated gate evidence' });
+  const run = (id: string, at: number) => {
+    const mutableState: ArgMutationState = { graphRevision: 1, adaptiveGraphEdges: [], adaptiveGraphVocabulary: [] };
+    return runArgSupervisorTick({ loopPath, root, targetGraphId: 'release-loop', targetRunId: id,
+      gateEventId: `gate-${id}`, graphRevision: 1, operation: 'reroute', mutableState,
+      breakerNow: () => new Date(at), ports: {
+        observe: () => { observed++; return ok(); },
+        propose: () => ({ ...ok(), effect: { kind: 'retry-edge', from: 'gate-triage', to: 'gate',
+          triggerEvent: 'release.gate.failed', rationale: 'simulated retry' } }),
+        validate: ok, verify: () => probe ? ok() : ({ outcome: 'fail', evidence: 'simulated retry failed' }),
+      } });
+  };
+  for (const id of ['first', 'second', 'third']) {
+    const result = await run(id, now);
+    expect(result.graphRun.path.at(-1)).toBe('failed');
+  }
+  const before = observed;
+  const fixed = await run('fixed', now);
+  expect(fixed.graphRun.path).toEqual(['R0']);
+  expect(observed).toBe(before);
+  const afterCooldown = now + loadWeaveBreakerPolicy().halfOpenAfterMs;
+  probe = true;
+  const halfOpen = await run('probe', afterCooldown);
+  expect(halfOpen.graphRun.path.at(-1)).toBe('done');
+  expect(advanceWeaveBreaker({ root, graphId: 'release-loop', outcome: 'before', now: new Date(afterCooldown) }))
+    .toMatchObject({ phase: 'closed', authority: 'adaptive', cards: 1, consecutiveFailures: 0 });
+});
 
 // each scene drives a whole organ generation through a real runGraph — a loaded gate host needs more than the 5s default
 setDefaultTimeout(60_000);

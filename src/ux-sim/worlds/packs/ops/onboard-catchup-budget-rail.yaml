@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ONBOARD-CATCHUP-BUDGET-RAIL
+    module: src/ux-sim/sim-world/ops/onboard-catchup-budget-rail.ts

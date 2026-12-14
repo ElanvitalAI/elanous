@@ -3,7 +3,8 @@ import { infraRedOf, type Car, type LandTrainPolicy } from './plan.js';
 
 export type TrainCheckPorts = Pick<TrainPorts, 'check' | 'shards' | 'shardCarry' | 'ledger' | 'now' | 'history'>;
 
-export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy) {
+export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy, signal?: AbortSignal) {
+  const cancelled: CheckResult & ShardResult = { verdict: 'unmeasured', detail: 'DR drill drain stopped the check' };
   const head = (cars: readonly Car[]) => cars.map((car) => car.pr);
   /** Map-reduce check: one shard per policy check.shards kind (isolation off for an all-scene train), each placed round robin
    *  on the pool hosts the train manager did not move off; fan-in = red if any shard is red · unmeasured if any shard never
@@ -18,7 +19,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
     return mine.length >= n && mine.every((r) => r.verdict === 'red');
   };
   const runCheck = async (commit: string, main: string, cars: readonly Car[], isolation: boolean, offset = 0, allowCarry = true): Promise<CheckResult> => {
-    if (!ports.shards) return ports.check(commit, main, cars, { isolation });
+    if (signal?.aborted) return cancelled;
+    if (!ports.shards) return ports.check(commit, main, cars, { isolation, ...(signal ? { signal } : {}) });
     const kinds = policy.check.shards.filter((k) => k !== 'isolation' || isolation);
     const all = await ports.shards.pool();
     const hosts = all.filter((h) => !policy.check.avoidHosts.includes(h.host));
@@ -35,7 +37,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
       // a moved check (re-check · prefix) whose offset wraps onto the same placement shifts one more host (#43689 review: 3 hosts × 3 shards)
       const shift = offset > 0 && offset % pool.length === 0 ? offset + 1 : offset;
       let host = pool[(i + shift) % pool.length]!;
-      let r = await ports.shards!.run(kind, host, commit, main, cars);
+      let r = await ports.shards!.run(kind, host, commit, main, cars, signal);
+      if (signal?.aborted) return { kind, host, r: cancelled };
       ports.ledger({ event: 'train.shard', shard: kind, host: host.host, spot: host.spot, verdict: r.verdict, commit, detail: r.detail.slice(0, 200) });
       // TRAIN-BUNDLE-FIRST: a red that is a host / infra fact (policy check.infra_red: a signal kill · a timeout · ssh · disk) is no
       // verdict on a car → unmeasured, re-hosted below · a red on a host whose last shards of this kind were all red is confirmed on
@@ -54,7 +57,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
       if (streak && pool.length > 1) {
         const other = pool.find((h) => h.host !== host.host && !hostRedStreak(kind, h.host, (policy.check.hostRedStreak ?? 0))) ?? pool[(i + offset + 1) % pool.length]!;
         if (other.host !== host.host) {
-          const c2 = await ports.shards!.run(kind, other, commit, main, cars);
+          const c2 = await ports.shards!.run(kind, other, commit, main, cars, signal);
+          if (signal?.aborted) return { kind, host: other, r: cancelled };
           shardTrail.push({ shard: kind, host: other.host, verdict: c2.verdict });
           ports.ledger({ event: 'train.shard-confirm', shard: kind, from: host.host, to: other.host, commit, verdict: c2.verdict, cars: head(cars), detail: c2.detail.slice(0, 200) });
           // the other host decides: red again = the cars' red · green = the first host's red was the host's · unmeasured = unmeasured
@@ -71,7 +75,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
         if (other.host !== host.host) {
           ports.ledger({ event: 'train.shard-rehost', shard: kind, from: host.host, to: other.host, commit, why: r.detail.slice(0, 160) });
           host = other;
-          r = await ports.shards!.run(kind, host, commit, main, cars);
+          r = await ports.shards!.run(kind, host, commit, main, cars, signal);
+          if (signal?.aborted) return { kind, host, r: cancelled };
           ports.ledger({ event: 'train.shard', shard: kind, host: host.host, spot: host.spot, verdict: r.verdict, commit, detail: r.detail.slice(0, 200), rehost: true });
         }
       }

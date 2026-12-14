@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BOTTLENECK-DOCTOR-TESTRUN-EMPTY-QUEUE-FP": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Empty or unmeasured queues cannot prescribe from leftover wait or dispatch metrics."
+    }
+  }
+}

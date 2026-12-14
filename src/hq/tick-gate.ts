@@ -7,6 +7,7 @@
 // 세 얼굴: 관측 = `hq.fence` allowed/skipped line (hqFenceDecision) ⊕ the tick's `hq-fenced` event /
 //          판단 근거 = the lease record (decideFence · rules ①③) / 수복과 인계 = none here — the arbiter promotes; a host that
 //          is not the holder simply leaves the HQ share alone.
+import { readFileSync } from 'node:fs';
 import type { HqConfig } from '../user-config/types.js';
 import type { HqTickGate } from '../loops/trigger-registry.js';
 
@@ -28,4 +29,21 @@ export async function liveHqTickGate(): Promise<HqTickGate> {
   const config = getUserConfig().hq;
   const { hqFenceDecision } = await import('./hq.js');
   return tickGateFrom(config, () => hqFenceDecision('cron'));
+}
+
+/** Read an explicit health sample from the tick's own universe. Unavailable or invalid samples stay unknown. */
+export function readHqTickHealth(path: string, nowMs: number, freshMin: number): 'rebooting' | 'unresponsive' | 'responsive' | undefined {
+  let sample;
+  try {
+    sample = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    // Health is optional. An I/O or parse failure must leave the overload path available.
+    return undefined;
+  }
+  if (typeof sample?.at !== 'string') return undefined;
+  const ageMin = (nowMs - Date.parse(sample.at)) / 60_000; // not-policy: unit conversion
+  if (!(ageMin >= 0 && ageMin < freshMin)) return undefined;
+  const status: unknown = sample.status;
+  if (status === 'rebooting' || status === 'unresponsive' || status === 'responsive') return status;
+  return undefined;
 }

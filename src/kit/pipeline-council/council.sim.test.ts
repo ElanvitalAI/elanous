@@ -165,3 +165,50 @@ describe('pipeline council — node ops (in-process io)', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+describe('pipeline council — December throughput replays', () => {
+  const now = Date.parse('2026-12-14T00:16:00Z');
+  test('12-14 00:16Z: stopped review with no waiting entries outranks 1 land/h', () => {
+    const r = base(now);
+    Object.assign((r.doctor!.value as { metrics: object }).metrics, {
+      review_tick_health: 43, review_waiting: 0, review_held_prs: 4, lands_per_hour: 1,
+    });
+    const metrics = (r.doctor!.value as { metrics: Record<string, number> }).metrics;
+    metrics.review_tick_health = 0; // The historical observation misclassified the stopped loop.
+    expect(frontRed(foldTable(policy, verdictsOf(r, now), owners))?.red[0]).toBe('lands_per_hour');
+    metrics.review_tick_health = 43;
+    expect(frontRed(foldTable(policy, verdictsOf(r, now), owners))?.red[0]).toBe('review_tick_health');
+    scenes[0]!.edit(r, now); // A concurrent upstream red must not mask the corrected review signal.
+    expect(frontRed(foldTable(policy, verdictsOf(r, now), owners))?.red[0]).toBe('review_tick_health');
+  });
+
+  test('12-13: always-red ready without demand yields to the stalled test-run queue', () => {
+    const at = Date.parse('2026-12-13T16:30:00Z');
+    const r = base(at);
+    Object.assign((r.doctor!.value as { metrics: object }).metrics, {
+      ready_to_claim_per_hour: 4, idle_with_work: 0, claim_requests_unanswered: 0,
+      test_run_queued_not_running: 21, lands_per_hour: 1,
+    });
+    r.job_capacity = { ok: true, value: { last: { at: iso(at, 0), lanes: [{ lane: 'test-run', oldestAgeMin: 44, queued: 148, running: 0 }] } } };
+    expect(frontRed(foldTable(policy, verdictsOf(r, at), owners))?.red[0]).toBe('test_run_oldest_wait');
+  });
+
+  test('binding ready stays eligible and the council skips a stage after the policy number of doctor follow-ups', () => {
+    const r = base(now);
+    Object.assign((r.doctor!.value as { metrics: object }).metrics, {
+      ready_to_claim_per_hour: 4, idle_with_work: 1, lands_per_hour: 1,
+    });
+    const select = () => frontRed(foldTable(policy, verdictsOf(r, now), owners))?.red[0];
+    const misses = policy.selection!.no_improvement_after;
+    const episode = { id: 'ready-rx', metric: 'ready_to_claim_per_hour', state: 'ongoing' };
+    const doctorState = (count: number) => ({ ok: true, value: {
+      episodes: [episode], followUps: { ready_to_claim_per_hour: { episode: episode.id, misses: count } },
+    } });
+    r.doctor_state = doctorState(misses - 1);
+    expect(select()).toBe('ready_to_claim_per_hour');
+    r.doctor_state = doctorState(misses);
+    expect(select()).toBe('lands_per_hour');
+    (r.doctor!.value as { metrics: Record<string, number> }).metrics.lands_per_hour = 55;
+    expect(select()).toBe('ready_to_claim_per_hour');
+  });
+});

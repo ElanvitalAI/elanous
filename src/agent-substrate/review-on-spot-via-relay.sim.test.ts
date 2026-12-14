@@ -16,7 +16,7 @@ import { EX_TEMPFAIL, loadReviewPlacementPolicy, placeSelfReview, withRelayHosts
 import { runSelfReviewCliCommand, type SelfReviewCliDeps } from './self-review-cli.js';
 import { HEAD_NORMAL, OPTS, harness, isolateReviewState } from './self-review-cli-test-fixture.js';
 
-const reviewState = isolateReviewState();
+const reviewState = isolateReviewState(); // A fresh state root and ledger for each test, even when they share a PR.
 let savedFallback: string | undefined;
 beforeEach(() => { savedFallback = process.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL; });
 afterEach(() => { if (savedFallback === undefined) delete process.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL; else process.env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL = savedFallback; });
@@ -31,6 +31,19 @@ const decisionFor = (pr: number) => decideReviewer({ pr, policy: mixPolicy(), si
   codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false,
 } });
 const placement = () => ({ ...loadReviewPlacementPolicy(), localSlots: {} });
+
+function expectRelayRefusalRow(reviewer: Reviewer, failureReason: string) {
+  const ledger = join(reviewState.root, 'stage-ledger', 'review.jsonl');
+  const results = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(row => row.phase === 'result');
+  expect(results).toEqual([expect.objectContaining({
+    outcome: 'refused',
+    reason: 'refused: review-relay-unavailable',
+    meta: expect.objectContaining({
+      reviewer, reviewed: false, verdict: null, failed: false, refused: 'review-relay-unavailable', failureReason,
+    }),
+  })]);
+}
 
 function scene(o: { hosts: PlacementHost[]; signedIn: Record<string, boolean>; relay?: boolean; remote?: (host: string, brain: PlacedReviewBrain) => { rc: number; stdout?: Buffer } }) {
   const dispatched: Array<{ host: string; brain: PlacedReviewBrain; command: string }> = [];
@@ -159,8 +172,7 @@ test('a cut relay is «retry wait»: refusal on the body · EX_TEMPFAIL on HQ ·
   const outcome = await runSelfReviewCliCommand([String(PR)], { ...OPTS, reviewerMix: undefined, json: true, placedBrain: brain }, relayedDeps(h));
   expect(outcome.results[0]).toMatchObject({ reviewed: false, refusal: RELAY_REVIEW_REFUSAL, relayCode: 'session-lost', relayBackend: 'claude', retryable: true });
   expect(existsSync(join(reviewState.root, 'review-results', `pr-${PR}-${HEAD_NORMAL.slice(0, 12)}.json`))).toBe(false);
-  const ledger = join(reviewState.root, 'stage-ledger', 'review.jsonl');
-  expect(existsSync(ledger) ? readFileSync(ledger, 'utf8') : '').not.toContain('"failed":true');
+  expectRelayRefusalRow('claude-acp', 'brain relay session-lost: the stream ended without a done frame');
 
   // HQ: that answer ends the call EX_TEMPFAIL — the caller places it again; claude-acp gets no failure streak, no fallback reviewer
   const s = scene({ hosts, signedIn: {}, relay: true, remote: () => ({ rc: 1, stdout: Buffer.from(JSON.stringify(outcome.results[0])) }) });
@@ -185,6 +197,20 @@ test('a cut relay is «retry wait»: refusal on the body · EX_TEMPFAIL on HQ ·
   // a saturated relay answered by an older body (no refusal class yet) reads the same from its failure reason
   expect(relayFailureCode('brain relay saturated: no claude slot in 60 s')).toBe('saturated');
   expect(relayFailureCode('Authentication required')).toBeNull();
+});
+
+test('a saturated agy relay is retryable on the review body without a verdict or reviewer failure', async () => {
+  const brain: PlacedReviewBrain = { reviewer: 'gemini-acp', account: RELAY_REVIEW_ACCOUNT, relay: { backend: 'agy', url: RELAY_URL } };
+  const h = harness({ reviews: [{ verdict: 'pass', mustFix: [], shouldFix: [], reviewed: false,
+    failureReason: 'brain relay saturated: agy busy' }] });
+  const outcome = await runSelfReviewCliCommand([String(PR)], { ...OPTS, reviewerMix: undefined, json: true, placedBrain: brain }, h.deps);
+  expect(outcome.results[0]).toMatchObject({
+    reviewed: false, refusal: 'review-relay-unavailable', relayCode: 'saturated', relayBackend: 'agy', retryable: true,
+  });
+  expect(outcome.results[0]!.invalidReason).toBeUndefined();
+  expect(h.apiModels).toEqual(['hq:agy']);
+  expect(existsSync(join(reviewState.root, 'review-results', `pr-${PR}-${HEAD_NORMAL.slice(0, 12)}.json`))).toBe(false);
+  expectRelayRefusalRow('gemini-acp', 'brain relay saturated: agy busy');
 });
 
 test('a permanent host keeps its own login (no relay) · the old code leaves the spot out with «no account»', async () => {

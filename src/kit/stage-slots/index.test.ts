@@ -499,3 +499,28 @@ describe('REVIEW-CAP-ZERO-1209 review room', () => {
     expect((review?.room ?? 0) > 0).toBe(true);
   });
 });
+
+// KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x «값 리터럴 금지»): 7 spot workers gave the pregate lane 32 slots of room and the literal test
+// ceiling 12 had no door. The test stage now reads its contract knob GATE-DESK scale_slots_max (ceiling_knob · phase · COS) like review.
+describe('test ceiling_knob (GATE-DESK scale_slots_max · the pregate contract knob)', () => {
+  const policy = parseStageSlotsPolicy(doc());
+  const host = (h: string): LaneHost => ({ host: h, ok: true, why: 'ok', capacity: 4, active: 0 }); // 출처: R-TST36 장면 리터럴(slots_per_host 4 · graphs/policies/stage-slots.yaml test)
+  const hosts = Array.from({ length: 8 }, (_, i) => host(`gate-${i}`));
+  // a long sustained queue at the current cap 12 (the literal ceiling) — far behind the land target
+  const rows = [0, 5, 10, 15].map((m) => testSignalOf({ waiting: 40, cap: 12, done: 1 }, new Date(T + m * M)));
+  const prev = { at: new Date(T).toISOString(), stages: { test: { cap: 12, prev: 12, changedAt: new Date(T - 30 * M).toISOString(), lastGoodCap: 12 } } } as never;
+  const tick = (ceilings?: Record<string, number>) => stageSlotsTick({ now: T + 15 * M, policy, signalRows: rows, prev, hosts: [], testHosts: hosts, ghShareLeft: 0.8,
+    throughput: { lands_per_hour: { measured: 10, target: 50 } }, ...(ceilings ? { ceilings } : {}) });
+  test('the shipped policy declares the knob', () => {
+    expect(policy.stages.test!.ceilingKnob).toEqual({ actor: 'GATE-DESK', name: 'scale_slots_max' });
+  });
+  test('no knob value → the literal ceiling binds · knob 20 → the cap rises over 12 (lane room 32 still bounds it)', () => {
+    expect((tick().snapshot.stages.test as StageSlotsSnapshotStage).cap).toBeLessThanOrEqual(policy.stages.test!.ceiling);
+    const raised = (tick({ test: 20 }).snapshot.stages.test as StageSlotsSnapshotStage).cap;
+    expect(raised).toBeGreaterThan(policy.stages.test!.ceiling);
+    expect(raised).toBeLessThanOrEqual(20);
+  });
+  test('a knob value under the floor is ignored (the literal ceiling stands)', () => {
+    expect((tick({ test: 1 }).snapshot.stages.test as StageSlotsSnapshotStage).cap).toBe((tick().snapshot.stages.test as StageSlotsSnapshotStage).cap);
+  });
+});

@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getAcpBackend } from '../../../acp/backend-registry.js';
+import { AcpAgent } from '../../../acp/client.js';
 import { makeAcpReviewLLM } from '../../../agent-substrate/acp-reviewer.js';
 import { decideReviewer, loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
 import { liveReviewFailureBlocks } from '../../../kit/review-mix/live.js';
@@ -49,6 +50,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const config = getUserConfig();
   const review = makeAcpReviewLLM({
     backend: 'claude', cwd: install, timeoutMs: 3_000,
+    createAgent: opts => new AcpAgent({ ...opts, packageRoot: install }),
     backendSpec: { ...getAcpBackend('claude'), command, extraBinCandidates: [] },
     env: { HOME: home, PATH: '', CLAUDE_CODE_EXECUTABLE: oldClaude },
   });

@@ -21,21 +21,30 @@ export interface IdentityDoors {
   identityKey?(pr: number, head: string, repo?: string): string | null;
 }
 
-interface MemoFile { v: 1; key: Record<string, { v: string | null; at: number }>; same: Record<string, { v: boolean; at: number }> }
+interface MemoFile {
+  v: 1;
+  key: Record<string, { v: string | null; at: number }>;
+  same: Record<string, { v: boolean; at: number }>;
+  authors?: Record<string, { v: readonly string[] | null; at: number; tickId: string }>;
+}
 const kKey = (head: string, repo?: string) => `${head.toLowerCase()}|${repo ?? ''}`;
 const sKey = (oldHead: string, newHead: string, verdict?: string, repo?: string) => `${oldHead.toLowerCase()}|${newHead.toLowerCase()}|${verdict ?? ''}|${repo ?? ''}`;
 
 /** Identity facts that outlive the tick process. `warm` measures on a miss (live doors) and stores · `cached` never measures. */
-export function identityMemo(file: string, live: IdentityDoors, o: { ttlMs: number; missTtlMs?: number; now: () => number; keep?: number }) {
+export function identityMemo(file: string, live: IdentityDoors & {
+  authorFamilies?(pr: number, head: string, repo?: string, timeoutMs?: number): readonly string[] | null;
+}, o: { ttlMs: number; missTtlMs?: number; now: () => number; keep?: number; tickId?: string; previousTickId?: string }) {
   let m: MemoFile;
   try { const j = JSON.parse(readFileSync(file, 'utf8')) as MemoFile; m = j?.v === 1 && j.key && j.same ? j : { v: 1, key: {}, same: {} }; } catch { m = { v: 1, key: {}, same: {} }; }
   const fresh = (at: number) => o.now() - at < o.ttlMs;
   // an unmeasured head (null · a gone head · a failed read) is kept briefly, then measured again (the plan keys it by head meanwhile)
-  const freshKey = (e: { v: string | null; at: number }) => o.now() - e.at < (e.v === null ? o.missTtlMs ?? o.ttlMs : o.ttlMs);
+  const freshKey = (e: { v: unknown; at: number }, now = o.now()) => now - e.at < (e.v === null ? o.missTtlMs ?? o.ttlMs : o.ttlMs);
   const save = () => {
     const keep = o.keep ?? 5000;
-    const trim = <V>(r: Record<string, V & { at: number }>) => Object.fromEntries(Object.entries(r).filter(([, v]) => fresh(v.at)).sort((a, b) => a[1].at - b[1].at).slice(-keep));
-    m = { v: 1, key: trim(m.key), same: trim(m.same) };
+    const trim = <V extends { at: number }>(r: Record<string, V>, keepEntry: (entry: V) => boolean = entry => fresh(entry.at)) =>
+      Object.fromEntries(Object.entries(r).filter(([, entry]) => keepEntry(entry)).sort((a, b) => a[1].at - b[1].at).slice(-keep));
+    const authors = trim(m.authors ?? {}, entry => fresh(entry.at) || (entry.v === null && entry.tickId === o.previousTickId));
+    m = { v: 1, key: trim(m.key), same: trim(m.same), authors };
     if (!existsSync(dirname(file))) mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(m)); renameSync(tmp, file);
   };
@@ -69,7 +78,20 @@ export function identityMemo(file: string, live: IdentityDoors, o: { ttlMs: numb
     if (live.identityKey) { const hit = m.key[kKey(w.head, w.trainRepo)]; if (!hit || !freshKey(hit)) return false; }
     return !live.sameIdentity || pairs.every(p => p.old.toLowerCase() === w.head.toLowerCase() || (() => { const hit = m.same[sKey(p.old, w.head, p.verdict, w.trainRepo)]; return !!hit && fresh(hit.at); })());
   };
-  return { warm, cached, save, complete };
+  const authorKey = (w: Pick<ReviewWait, 'pr' | 'head' | 'trainRepo'>) => `${w.pr}@${kKey(w.head, w.trainRepo)}`;
+  const families = (w: Pick<ReviewWait, 'pr' | 'head' | 'trainRepo'>, now = o.now()): readonly string[] | null | undefined => {
+    const hit = m.authors?.[authorKey(w)];
+    // Always yield the tick after a failed lookup, even if a delayed wake exceeded the miss TTL.
+    return hit && (freshKey(hit, now) || (hit.v === null && hit.tickId === o.previousTickId)) ? hit.v : undefined;
+  };
+  const warmAuthor = (w: ReviewWait, timeoutMs: number) => {
+    if (!live.authorFamilies || families(w) !== undefined) return;
+    let v: readonly string[] | null;
+    try { v = live.authorFamilies(w.pr, w.head, w.trainRepo, timeoutMs); } catch { v = null; }
+    // Checkpoint failures too: an expensive miss must yield the next tick to the rest of the queue.
+    (m.authors ??= {})[authorKey(w)] = { v, at: o.now(), tickId: o.tickId ?? '' };
+  };
+  return { warm, cached, save, complete, families, warmAuthor };
 }
 
 /** The heads a wait is compared with by the plan: runs ⊕ settled rows ⊕ other waits of the same PR. */
@@ -82,6 +104,7 @@ export function comparePairs(w: ReviewWait, st: Pick<ReviewLoopState, 'runs' | '
 }
 
 export interface BudgetedWaits {
+  readonly deadlineMs: number;
   readonly ready: ReviewWait[];
   readonly deferred: ReviewWait[];
   readonly outcome: TickOutcome | null;
@@ -94,32 +117,44 @@ export async function budgetWaits(o: {
   readonly home: string; readonly agent: string; readonly waits: readonly ReviewWait[]; readonly st: ReviewLoopState;
   readonly memo: ReturnType<typeof identityMemo>; readonly rank: (w: ReviewWait) => number; readonly now: () => number; readonly tickId: string;
   readonly policy?: TickBudgetPolicy;
+  readonly startedMs: number;
+  readonly needsAuthor?: (w: ReviewWait) => boolean;
 }): Promise<BudgetedWaits> {
   let policy: TickBudgetPolicy;
-  try { policy = o.policy ?? loadTickBudgetPolicy(o.agent); } catch (e) { return { ready: [...o.waits], deferred: [], outcome: null, line: `틱 예산 정책 읽기 실패 — 예산 없이 진행 (${String(e).slice(0, 80)})`, backPressure: null }; }
+  try {
+    policy = o.policy ?? loadTickBudgetPolicy(o.agent);
+  } catch (e) {
+    return { deadlineMs: o.startedMs, ready: [], deferred: [...o.waits], outcome: null,
+      line: `틱 예산 정책 읽기 실패 — 다음 틱으로 이월 (${String(e).slice(0, 80)})`, backPressure: null };
+  }
+  const deadlineMs = o.startedMs + policy.budgetMs;
   const pairsOf = new Map(o.waits.map(w => [w, comparePairs(w, o.st, o.waits)] as const));
   // REVIEW-DEFER-MEMO-EXPIRY (12-10 05:2x: 10 waits deferred every tick since 12-07 — their memo facts expired (TTL) while their
   // fingerprint never changed, so the incremental tick never measured them again · review running 0): a wait done with this very
   // fingerprint whose memo is incomplete now is dirty again (one re-measure per expiry · a new wait is dirty anyway).
   const doneBefore = readTickProgress(join(o.home, 'tick-progress.json'))?.done ?? {};
+  const complete = (w: ReviewWait) => o.memo.complete(w, pairsOf.get(w)!)
+    && (!o.needsAuthor?.(w) || o.memo.families(w) !== undefined);
   const items = o.waits.map(w => {
     const key = `${w.pr}@${w.head.toLowerCase()}|${w.trainRepo ?? ''}`;
     const base = pairsOf.get(w)!.map(p => `${p.old.slice(0, 12)}:${p.verdict ?? ''}`).sort().join(',');
-    const expired = doneBefore[key] === base && !o.memo.complete(w, pairsOf.get(w)!);
+    const expired = doneBefore[key] === base && !complete(w);
     return { key, fingerprint: expired ? `${base}|memo-miss@${o.tickId}` : base,
     rank: o.rank(w), since: w.since, wait: w } satisfies TickItem & { wait: ReviewWait };
   });
   const outcome = await runBudgetedTick({
-    items, file: join(o.home, 'tick-progress.json'), policy, tickId: o.tickId, now: o.now,
+    items, file: join(o.home, 'tick-progress.json'), policy: { ...policy, budgetMs: Math.max(0, deadlineMs - o.now()) }, tickId: o.tickId, now: o.now,
     work: (item) => {
       const w = item.wait;
       o.memo.warm.identityKey(w.pr, w.head, w.trainRepo);
       for (const p of pairsOf.get(w)!) o.memo.warm.sameIdentity(w.pr, p.old, w.head, p.verdict, w.trainRepo);
+      const remainingMs = deadlineMs - o.now();
+      if (remainingMs > 0 && o.needsAuthor?.(w)) o.memo.warmAuthor(w, remainingMs);
       o.memo.save(); // checkpoint the measured facts before the kit checkpoints the item
     },
   });
   const ready: ReviewWait[] = []; const deferred: ReviewWait[] = [];
-  for (const w of o.waits) (o.memo.complete(w, pairsOf.get(w)!) ? ready : deferred).push(w);
+  for (const w of o.waits) (complete(w) ? ready : deferred).push(w);
   const line = `틱 예산 ${Math.round(policy.budgetMs / 1000)}s · 변경 ${outcome.dirty}/${o.waits.length} · 이번 틱 측정 ${outcome.processed.length} · 미측정 이월 ${deferred.length}`;
-  return { ready, deferred, outcome, line, backPressure: backPressureLine(o.agent, outcome) };
+  return { deadlineMs, ready, deferred, outcome, line, backPressure: backPressureLine(o.agent, outcome) };
 }

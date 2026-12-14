@@ -1,12 +1,19 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { isIPv4 } from 'node:net';
+import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { gridSshBroker } from '../grid/ssh-broker.js';
 import { debug } from '../debug/log.js';
 import type { ResourceView } from '../control-plane/ledger.js';
 import type { MachineLedger, MachineFleetIntent } from '../machines/machine-ledger.js';
-import { writeHost, type HostWritePlan } from '../resource-ledger/host-registry.js';
+import { isPrivateIpv4 } from '../onboarding/lan-address.js';
+import { readResourceLedgerShared, recordWorldEventsWith, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { foldWorld } from '../resource-ledger/world-registry.js';
+import { validWorldLedgerEvent, type WorldHostCognitionEvent } from '../resource-ledger/world-ledger-events.js';
+import { acquireLockAsync } from '../storage/file-lock.js';
+import { refuseProductionLedgerWriteInTest } from '../harness/ledger-write-guard.js';
 
 /**
  * 호스트 닥터 — 첫 조각(FLEET-DOCTOR-1 · 읽기 전용).
@@ -25,6 +32,7 @@ export interface HostDoctorRun {
   status: number | null;
   stdout: string;
   stderr: string;
+  timedOut?: boolean;
 }
 
 /** 주입 가능한 원격 실행 — 기본 = ssh BatchMode · `<host>=local` 이면 이 기계(bash -c). */
@@ -56,7 +64,7 @@ export interface HostDoctorCheckSpec {
   roles: readonly HostDoctorRole[];
   /** 원격 셸 한 줄. */
   probe: string;
-  expect: (run: HostDoctorRun, ctx: HostDoctorExpectContext) => HostDoctorExpectResult;
+  expect: (run: HostDoctorRun, ctx: HostDoctorExpectContext) => HostDoctorExpectResult & { fixKind?: HostDoctorFixKind };
   fixKind: HostDoctorFixKind;
   fix?: string;
 }
@@ -86,6 +94,7 @@ export interface HostDoctorReport {
   role: HostDoctorRole;
   measuredAt: string;
   checks: HostDoctorCheckResult[];
+  repairs?: WorldHostCognitionEvent[];
 }
 
 /** 빠진 점검이 있을 때의 고치는 길 — 사람 손 처방은 RFC 표, 자동 처방은 node-setup(다음 조각 FLEET-DOCTOR-FIX 가 --fix 로 잇는다). */
@@ -202,6 +211,31 @@ export const HOST_DOCTOR_CHECKS: readonly HostDoctorCheckSpec[] = [
     },
     fixKind: 'human',
     fix: 'run `tailscale up` on the host',
+  },
+  {
+    id: 'tailnet.route',
+    bundle: 'access',
+    platforms: ALL_PLATFORMS,
+    roles: ALL_ROLES,
+    probe: 'tailscale status --json',
+    expect: (run, { platform }) => {
+      const expected = platform === 'darwin' ? 'tailnet peer routes through utun*' : 'tailnet peer routes through tailscale0';
+      if (run.status === 127) {
+        return { status: 'unmeasured', observed: 'tailscale CLI unavailable on the remote PATH', expected, fixKind: 'human' };
+      }
+      const iface = platform === 'darwin'
+        ? /^\s*interface:\s*(\S+)/m.exec(run.stdout)?.[1]
+        : /(?:^|\s)dev\s+(\S+)/.exec(line(run.stdout))?.[1];
+      if (run.status === 0 && iface) {
+        const pass = platform === 'darwin' ? /^utun[0-9]+$/.test(iface) : iface === 'tailscale0';
+        return { status: pass ? 'pass' : 'fail', observed: iface, expected };
+      }
+      if (run.status !== 0 && /not in table|network is unreachable|no route to host/i.test(run.stderr)) {
+        return { status: 'fail', observed: 'no route to tailnet peer', expected };
+      }
+      return { status: 'unmeasured', observed: 'tailnet peer route lookup returned no interface', expected, fixKind: 'human' };
+    },
+    fixKind: 'auto',
   },
   {
     id: 'path.noninteractive',
@@ -363,6 +397,9 @@ export const HOST_DOCTOR_CHECKS: readonly HostDoctorCheckSpec[] = [
 export async function defaultHostDoctorRemote(host: string, probe: string): Promise<HostDoctorRun | null> {
   if (host !== 'local') {
     const result = await gridSshBroker.run(host, probe, 20_000);
+    if (result.error === 'grid-ssh-timeout' || (result.status === 255 && /timed out/i.test(result.stderr))) {
+      return { status: null, stdout: '', stderr: result.stderr, timedOut: true };
+    }
     return hostDoctorRunFromSpawn({ status: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error ? new Error(result.error) : undefined }, true);
   }
   return hostDoctorRunFromSpawn(spawnSync('bash', ['-c', probe], { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] }), false);
@@ -387,6 +424,11 @@ export interface HostDoctorOptions {
   /** SPOT-ONBOARD-ONE-DEFINITION: this host's onboarding kind ⊕ tools (src/kit/onboard-done) · absent = permanent default. */
   onboard?: HostDoctorExpectContext['onboard'];
   now?: () => Date;
+  /** Explicit opt-in to the policy-controlled tailnet reconnect. */
+  fix?: boolean;
+  by?: string;
+  /** World ledger location, including the LAN endpoint and reconnect history. */
+  ledgerPath?: string;
   /** HQ observations: null means the source could not be read; [] means a successful empty reading. */
   membership?: {
     intent: MachineLedger | null;
@@ -451,7 +493,10 @@ export function checkHostMembership(host: string, platform: HostDoctorPlatform |
 
 /** 원격 `uname -s` ⊕ `/proc/version` 의 microsoft 로 darwin|linux|wsl. 못 재면 null. */
 export async function detectHostDoctorPlatform(remote: HostDoctorRemote, host: string): Promise<HostDoctorPlatform | null> {
-  const uname = await remote(host, 'uname -s');
+  return platformFromUname(await remote(host, 'uname -s'), remote, host);
+}
+
+async function platformFromUname(uname: HostDoctorRun | null, remote: HostDoctorRemote, host: string): Promise<HostDoctorPlatform | null> {
   if (!uname || uname.status !== 0) return null;
   const kernel = line(uname.stdout).toLowerCase();
   if (kernel === 'darwin') return 'darwin';
@@ -476,29 +521,168 @@ function unmeasuredBecauseUnreached(spec: HostDoctorCheckSpec, options: { platfo
   return { id: spec.id, fixKind: spec.fixKind, ...(spec.fix !== undefined ? { fix: spec.fix } : {}), status: 'unmeasured', observed: 'remote probe did not run', expected };
 }
 
-/** 점검 하나를 돌린다 — 원격 실패는 «pass 가 아닌» unmeasured 로만 간다. */
-async function runCheck(spec: HostDoctorCheckSpec, options: Required<Pick<HostDoctorOptions, 'host'>> & { remote: HostDoctorRemote; role: HostDoctorRole; platform: HostDoctorPlatform | null; arch: string | null; expected: HostDoctorExpected; onboard?: HostDoctorExpectContext['onboard'] }): Promise<HostDoctorCheckResult> {
-  const run = await options.remote(options.host, spec.probe);
-  const base = { id: spec.id, fixKind: spec.fixKind, ...(spec.fix !== undefined ? { fix: spec.fix } : {}) };
-  if (run === null) return unmeasuredBecauseUnreached(spec, options);
-  const verdict = spec.expect(run, { platform: options.platform, arch: options.arch, expected: options.expected, ...(options.onboard ? { onboard: options.onboard } : {}) });
-  return { ...base, status: verdict.status, observed: verdict.observed, expected: verdict.expected };
+/** Pick one IPv4 peer from the local daemon's tailnet. Never interpolate an unchecked value into a remote shell. */
+function tailnetPeer(stdout: string): string | undefined {
+  try {
+    const status = JSON.parse(stdout);
+    if (status.BackendState !== 'Running') return undefined;
+    return Object.values(status.Peer ?? {}).flatMap((peer) => {
+      const ips = (peer as { TailscaleIPs?: unknown } | null)?.TailscaleIPs;
+      return Array.isArray(ips) ? ips : [];
+    }).find((ip): ip is string => typeof ip === 'string' && isIPv4(ip));
+  } catch {
+    return undefined;
+  }
 }
 
-/** `elanous doctor host <host>` — 읽기 전용. ok 는 fail 0 ⊕ unmeasured 0 일 때만. */
+async function runCheck(spec: HostDoctorCheckSpec, options: {
+  host: string; remote: HostDoctorRemote; platform: HostDoctorPlatform | null; arch: string | null;
+  expected: HostDoctorExpected; onboard?: HostDoctorExpectContext['onboard'];
+}): Promise<HostDoctorCheckResult> {
+  const { host, remote, platform } = options;
+  let run = await remote(host, spec.probe);
+  if (!run || run.status === null) return unmeasuredBecauseUnreached(spec, options);
+  if (spec.id === 'tailnet.route' && run.status !== 127) {
+    const peer = run.status === 0 ? tailnetPeer(run.stdout) : undefined;
+    if (!peer || !platform) {
+      return {
+        id: spec.id, status: 'unmeasured', fixKind: 'human',
+        observed: !platform ? 'host platform unavailable' : 'no IPv4 peer from running tailscale status',
+        expected: spec.expect({ status: 1, stdout: '', stderr: '' }, options).expected,
+      };
+    }
+    run = await remote(host, platform === 'darwin' ? `route -n get ${peer}` : `ip route get ${peer}`);
+    if (!run || run.status === null) return unmeasuredBecauseUnreached(spec, options);
+    if (run.status === 127) run = { ...run, status: 1 }; // Missing route tool, not missing tailscale.
+  }
+  return { id: spec.id, fixKind: spec.fixKind, ...(spec.fix !== undefined ? { fix: spec.fix } : {}), ...spec.expect(run, options) };
+}
+
+function ledgerLanAddress(host: string, path: string, now: Date): string | undefined {
+  const declarations = readResourceLedgerShared(path).filter(event => event.event === 'world-actor'
+    && event.actor.mode === 'owner' && (event.actor.kind === 'host' || event.actor.kind === 'vm'));
+  const actors = foldWorld(declarations, now).actors;
+  const actor = actors.find(row => row.id === `host:${host}`) ?? actors.find(row => row.id === `vm:${host}`);
+  const address = actor?.meta?.lanAddress;
+  return actor?.registered && actor.meta?.registryState !== 'removed'
+    && typeof address === 'string' && isPrivateIpv4(address) ? address : undefined;
+}
+
+function loadReconnectPolicy() {
+  const policy = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/policies/host-liveness.yaml'), 'utf8'))?.host_doctor_tailnet_route;
+  if (!policy || !nonEmpty(policy.actor) || !Number.isSafeInteger(policy.max_attempts) || policy.max_attempts < 0
+    || !Number.isSafeInteger(policy.retry_interval_ms) || policy.retry_interval_ms <= 0
+    || !Number.isSafeInteger(policy.attempt_window_ms) || policy.attempt_window_ms < policy.retry_interval_ms
+    || !ALL_PLATFORMS.every(platform => nonEmpty(policy.reconnect?.[platform]))) {
+    throw new Error('invalid host_doctor_tailnet_route policy');
+  }
+  return policy as { actor: string; max_attempts: number; retry_interval_ms: number; attempt_window_ms: number;
+    reconnect: Record<HostDoctorPlatform, string> };
+}
+
+const RECONNECT_KEY = 'host-doctor:tailnet.route:';
+
+async function repairTailnetRoute(input: {
+  host: string; platform: HostDoctorPlatform; path: string; by?: string; now: () => Date;
+  initial: HostDoctorCheckResult; probe: () => Promise<HostDoctorCheckResult>; reconnect: (command: string) => ReturnType<HostDoctorRemote>;
+}): Promise<{ check: HostDoctorCheckResult; repairs: WorldHostCognitionEvent[] }> {
+  const { host, path, now, initial } = input;
+  const handoff = (fix: string) => ({ check: { ...initial, fixKind: 'human' as const, fix }, repairs: [] });
+  try {
+    const policy = loadReconnectPolicy();
+    if (refuseProductionLedgerWriteInTest(dirname(path), 'host doctor reconnect')) return handoff('reconnect ledger refused');
+    mkdirSync(dirname(path), { recursive: true });
+    const key = createHash('sha256').update(host).digest('hex');
+    const lock = await acquireLockAsync(`${path}.tailnet-route-${key}.lock`, { breakDeadHolder: true, maxTries: 1, retryBusyMs: 0 });
+    try {
+      const at = now();
+      const attempts = readResourceLedgerShared(path).filter((row): row is WorldHostCognitionEvent =>
+        row.event === 'world-host-cognition' && row.host === host && row.changeKey.startsWith(RECONNECT_KEY));
+      const recent = attempts.filter(row => at.getTime() - Date.parse(row.at) < policy.attempt_window_ms);
+      if (recent.length >= policy.max_attempts) return handoff('tailnet reconnect attempt limit reached');
+      if (attempts.some(row => at.getTime() - Date.parse(row.at) < policy.retry_interval_ms)) {
+        return { check: { ...initial, fix: 'tailnet reconnect cooldown is active' }, repairs: [] };
+      }
+      if (!lock.stillHeld()) return handoff('tailnet reconnect lock lost');
+      const command = policy.reconnect[input.platform];
+      const audit: WorldHostCognitionEvent = {
+        event: 'world-host-cognition', at: at.toISOString(), by: input.by ?? policy.actor, host,
+        changeKey: RECONNECT_KEY + randomUUID(), cognition: initial.observed,
+        action: 'tailnet reconnect', result: 'failed',
+      };
+      if (!validWorldLedgerEvent(audit)) return handoff('reconnect audit identifiers are invalid');
+      accessSync(existsSync(path) ? path : dirname(path), constants.W_OK);
+      let run: HostDoctorRun | null = null;
+      try { run = await input.reconnect(command); } catch { /* Verify even if the transport dropped. */ }
+      const verified = await input.probe().catch(() => null);
+      const healed = verified?.status === 'pass';
+      const outcome: WorldHostCognitionEvent = {
+        ...audit, at: now().toISOString(),
+        action: `tailnet reconnect exit ${run?.status ?? 'unknown'}; route ${verified?.status ?? 'unmeasured'}`,
+        result: healed ? 'acted' : 'failed',
+      };
+      const check = verified && (verified.status === 'pass' || verified.status === 'fail') ? verified : initial;
+      try {
+        if (!recordWorldEventsWith(path, () => [outcome]).length) throw new Error('reconnect ledger refused');
+        return { check, repairs: [outcome] };
+      } catch (error) {
+        debug.log('fleet.doctor', 'tailnet-reconnect-audit-failed', { host, error: String(error) });
+        return {
+          check: { ...check, fixKind: 'human', fix: 'reconnect audit write failed' },
+          repairs: [{ ...outcome, action: `${outcome.action} · ledger write failed` }],
+        };
+      }
+    } finally {
+      lock.release();
+    }
+  } catch (error) {
+    debug.log('fleet.doctor', 'tailnet-reconnect-blocked', { host, error: String(error) });
+    return handoff('tailnet reconnect could not be completed with its ledger and lock');
+  }
+}
+
+/** `elanous doctor host <host>` reports readiness and optionally reconnects a measured broken tailnet route. */
 export async function runHostDoctor(options: HostDoctorOptions): Promise<HostDoctorReport> {
   const host = options.host;
   const role: HostDoctorRole = options.role === 'hq' ? 'hq' : 'worker';
   const remote = options.remote ?? defaultHostDoctorRemote;
   const expected = options.expected ?? {};
-  // 첫 발(uname -s)부터 못 쏘면 그 호스트에 «닿지 않는다» — 남은 탐침을 하나씩 기다리지 않고 전부 unmeasured 로 둔다.
-  const reached = await remote(host, 'uname -s') !== null;
-  const platform = reached ? await detectHostDoctorPlatform(remote, host) : null;
-  const arch = reached ? await detectHostDoctorArch(remote, host) : null;
+  const now = options.now ?? (() => new Date());
+  const path = options.ledgerPath ?? resourceLedgerPath();
+  let endpoint = host;
+  let uname = await remote(endpoint, 'uname -s');
+  let lan: string | undefined;
+  if (host !== 'local' && uname?.timedOut) {
+    try { lan = ledgerLanAddress(host, path, now()); }
+    catch (error) { debug.log('fleet.doctor', 'lan-address-unavailable', { host, error: String(error) }); }
+    if (lan) {
+      endpoint = lan;
+      uname = await remote(endpoint, 'uname -s');
+    }
+  }
+  const reached = !!uname && uname.status !== null;
+  const platform = reached ? await platformFromUname(uname, remote, endpoint) : null;
+  const arch = reached ? await detectHostDoctorArch(remote, endpoint) : null;
   const specs = HOST_DOCTOR_CHECKS.filter((spec) => spec.roles.includes(role) && (spec.id !== 'wsl.keepalive-logon-task' || platform === 'wsl'));
+  const context = { host: endpoint, remote, platform, arch, expected, onboard: options.onboard };
   const remoteChecks = reached
-    ? await Promise.all(specs.map((spec) => runCheck(spec, { host, remote, role, platform, arch, expected, ...(options.onboard ? { onboard: options.onboard } : {}) })))
-    : specs.map((spec) => unmeasuredBecauseUnreached(spec, { platform, arch, expected }));
+    ? await Promise.all(specs.map(spec => runCheck(spec, context)))
+    : specs.map(spec => unmeasuredBecauseUnreached(spec, context));
+  const routeIndex = specs.findIndex(spec => spec.id === 'tailnet.route');
+  const initial = remoteChecks[routeIndex];
+  if (!reached && uname?.timedOut && initial) {
+    initial.observed = lan ? 'LAN SSH probe timed out' : 'tailnet SSH timed out and no ledger LAN endpoint was available';
+  }
+  let repairs: WorldHostCognitionEvent[] = [];
+  if (options.fix && platform && initial?.status === 'fail' && initial.fixKind === 'auto') {
+    const repaired = await repairTailnetRoute({
+      host, platform, path, by: options.by, now, initial,
+      probe: () => runCheck(specs[routeIndex]!, context),
+      reconnect: (command) => remote(endpoint, command),
+    });
+    remoteChecks[routeIndex] = repaired.check;
+    repairs = repaired.repairs;
+  }
   const checks = [...remoteChecks, ...(role === 'worker' && options.membership ? checkHostMembership(host, platform, options.membership) : [])];
   const mismatch = checks.filter((check) => (check.id === 'registry.member' || check.id === 'parentHost.member') && check.status === 'fail');
   if (mismatch.length) debug.log('fleet.doctor', 'membership-mismatch', { host, checks: mismatch.map((check) => ({ id: check.id, observed: check.observed, expected: check.expected })) });
@@ -506,8 +690,8 @@ export async function runHostDoctor(options: HostDoctorOptions): Promise<HostDoc
   if (membershipUnmeasured.length) debug.log('fleet.doctor', 'membership-unmeasured', { host, checks: membershipUnmeasured.map((check) => ({ id: check.id, observed: check.observed })) });
   const fail = checks.filter((check) => check.status === 'fail').map((check) => check.id);
   const unmeasured = checks.filter((check) => check.status === 'unmeasured').map((check) => check.id);
-  const measuredAt = (options.now ?? (() => new Date()))().toISOString();
-  debug.log('fleet.doctor', 'host-checked', { host, platform, role, fail, unmeasured });
+  const measuredAt = now().toISOString();
+  debug.log('fleet.doctor', 'host-checked', { host, viaLan: endpoint !== host, platform, role, fail, unmeasured });
   const missing = [...fail, ...unmeasured];
   return {
     id: host,
@@ -519,19 +703,22 @@ export async function runHostDoctor(options: HostDoctorOptions): Promise<HostDoc
     role,
     measuredAt,
     checks,
+    ...(repairs.length ? { repairs } : {}),
   };
 }
 
 /** 사람 출력 한 줄씩 — 기본은 «✓|✗|→ <id> <한 줄>»(node-setup.sh --check),
  *  membership 미측정은 눈에 보이는 «⚠ <id> unmeasured: <원인>»을 쓴다. */
 export function formatHostDoctorLines(report: HostDoctorReport): string[] {
-  return report.checks.map((check) => {
+  const lines = report.checks.map((check) => {
     if ((check.id === 'registry.member' || check.id === 'parentHost.member') && check.status === 'unmeasured') {
       return `⚠ ${check.id} unmeasured: ${check.observed}`;
     }
     const mark = check.status === 'pass' ? '✓' : check.status === 'fail' ? '✗' : '→';
     const detail = check.status === 'fail' ? `${check.observed} (expected: ${check.expected})` : check.observed;
-    const remedy = check.id === 'wsl.keepalive-logon-task' && check.status !== 'pass' && check.fix ? ` · 수동 조치: ${check.fix}` : '';
+    const remedy = (check.id === 'wsl.keepalive-logon-task' || check.id === 'tailnet.route') && check.fix
+      ? ` · ${check.fixKind === 'human' ? '수동 조치: ' : ''}${check.fix}` : '';
     return `${mark} ${check.id} ${detail}${remedy}`;
   });
+  return [...lines, ...(report.repairs ?? []).map(row => `${row.at} ${row.by} ${row.host} ${row.result} · ${row.action}`)];
 }

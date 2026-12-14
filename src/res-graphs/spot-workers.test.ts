@@ -10,6 +10,7 @@ import { emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 import { loadReady, markReady, registerBurstHost } from './burst';
+import { gateInterpreters } from '../ux-sim/sim-world/ops/spot-gate-tools-zsh';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -283,11 +284,11 @@ test('spots are fleet pool workers (CEO 12-04): ready ones = preemptible child-h
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('idle spot = no add above the floor (CEO 12-04 «if idle, don\'t add more») · jobs per spot = its pregate receipts since launch', () => {
+test('load alone does not deny expansion · jobs per spot = its pregate receipts since launch', () => {
   const p = loadSpotPolicy();
   const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z')] };
   const want = { demand: { extra: 3, why: 'test wait 9 > 2' } };
-  expect(guardSpot(two, facts({ ...want, load: { 'spot-a': 1, 'spot-b': 0.05 } }) as never, p, NOW).map(c => c.deny)).toEqual(['spot spot-b idle (load/cpu 0.05) — no add above the floor']);
+  expect(guardSpot(two, facts({ ...want, load: { 'spot-a': 1, 'spot-b': 0.05 } }) as never, p, NOW).map(c => [c.action, c.allowed])).toEqual([['launch', true]]);
   expect(guardSpot(two, facts({ ...want, load: { 'spot-a': 1, 'spot-b': 1 } }) as never, p, NOW).map(c => [c.action, c.allowed])).toEqual([['launch', true]]);
   const at = Date.parse('2026-12-15T00:05:00Z');
   expect(jobsByHost([{ name: '42589-abc-spot-a', mtimeMs: at }, { name: '42590-def-spot-a', mtimeMs: at - 3_600_000 }, { name: '42591-123-gcp4', mtimeMs: at }, { name: '42592-9-spot-b', mtimeMs: at + 600_000 }], two.workers))
@@ -350,10 +351,10 @@ test('SPOT-JOIN-HQ-KEY: the actuator refuses a launch before any cloud call when
 test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commit · no HQ commit = check only', () => {
   const p = loadSpotPolicy();
   const sha = '91b5660089593eec2a6b5974ac8925f20f34b71c';
-  expect(catchupArg(p, sha)).toEqual({ wantSha: sha, sourceDir: 'source/elanous-ready', aptPackages: ['ripgrep'] });
-  expect(catchupArg(p, null)).toEqual({ aptPackages: ['ripgrep'] });
-  expect(catchupArg(p, 'not-a-sha')).toEqual({ aptPackages: ['ripgrep'] });
-  expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual({ aptPackages: ['ripgrep'] });
+  expect(catchupArg(p, sha)).toEqual({ wantSha: sha, sourceDir: 'source/elanous-ready', aptPackages: ['ripgrep', 'zsh'] });
+  expect(catchupArg(p, null)).toEqual({ aptPackages: ['ripgrep', 'zsh'] });
+  expect(catchupArg(p, 'not-a-sha')).toEqual({ aptPackages: ['ripgrep', 'zsh'] });
+  expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual({ aptPackages: ['ripgrep', 'zsh'] });
   // the actuator: a worker already at the commit passes without touching the checkout; an older one runs the update, then must match
   const home = mkdtempSync(join(tmpdir(), 'spot-cu-'));
   try {
@@ -416,7 +417,7 @@ test('SPOT-CATCHUP-NO-ACTOR: the remote self-update names an actor (ACTOR → TR
 
 test('SPOT-GATE-MIRROR: catch-up prepares the remote pregate mirror (bare · HEAD=main) · a bad path is refused', () => {
   const p = loadSpotPolicy();
-  expect(catchupArg(p, null, '~/mirror/elanous-agent.git')).toEqual({ aptPackages: ['ripgrep'], gateMirror: '~/mirror/elanous-agent.git' });
+  expect(catchupArg(p, null, '~/mirror/elanous-agent.git')).toEqual({ aptPackages: ['ripgrep', 'zsh'], gateMirror: '~/mirror/elanous-agent.git' });
   const home = mkdtempSync(join(tmpdir(), 'spot-gm-'));
   try {
     const bin = join(home, '.bun', 'bin'); spawnSync('mkdir', ['-p', bin]);
@@ -1196,4 +1197,47 @@ test('quarantine autostop retires an explicitly off running spot after the grace
   expect(removed).toEqual(['spot-a']);
   expect(stops).toHaveLength(1);
   expect(loadFleet(root).workers.map(w => w.state)).toEqual(['retired', 'ready', 'ready']);
+});
+
+// SPOT-GATE-TOOLS-ZSH (12-14 14:5x): the spot gate hosts (Ubuntu 24.04 golden-aws) had no zsh, so every pregate that runs a `#!/bin/zsh`
+// script (scripts/train/test_serve_watchdog.py → train-auto-loop.sh) read FileNotFoundError — an environment red charged to the PR.
+// Every interpreter a scripts/ shebang names outside the image base must be in providers.apt_packages; the real actuator catch-up
+// installs them with a dpkg-lock wait and fails the onboarding when they stay missing (ssh is the only stubbed boundary).
+test('SPOT-GATE-TOOLS-ZSH: every gate interpreter a scripts/ shebang names is in apt_packages · a new shell is detected', () => {
+  const root = join(import.meta.dir, '..', '..');
+  const files = spawnSync('git', ['ls-files', 'scripts'], { cwd: root, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  const heads = files.map(f => { try { return readFileSync(join(root, f), 'utf8').slice(0, 160).split('\n')[0] ?? ''; } catch { return ''; } });
+  const needed = gateInterpreters(heads);
+  expect(needed).toContain('zsh');   // the 12-14 case is still in the tree (train-auto-loop.sh)
+  const apt = loadSpotPolicy().providers.aptPackages;
+  expect(needed.filter(x => !apt.includes(x))).toEqual([]);
+  expect(gateInterpreters(['#!/usr/bin/env -S fish --login', '#!/bin/bash', '#!/usr/bin/env bun', '#!/usr/bin/env node'])).toEqual(['fish']);
+});
+
+test('SPOT-GATE-TOOLS-ZSH: the actuator catch-up waits for a held dpkg lock and fails «packages missing» when they never install', () => {
+  const home = mkdtempSync(join(tmpdir(), 'spot-apt-'));
+  try {
+    const bin = join(home, '.bun', 'bin'); mkdirSync(bin, { recursive: true });
+    const log = join(home, 'ssh.log');
+    const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
+    const pk = catchupArg(loadSpotPolicy(), null).aptPackages;
+    const run = (aptLine: string) => {
+      rmSync(log, { force: true });
+      writeFileSync(join(bin, 'ssh'), ['#!/bin/bash', 'cmd="${@: -1}"',
+        'if [[ $cmd == "eln --version" ]]; then echo "0.4.15-dev.0 x 91b5660089593eec2a6b5974ac8925f20f34b71c"; exit 0; fi',
+        'if [[ $cmd == "unshare -rn true"* ]]; then exit 0; fi', `echo "$cmd" >> "${log}"`, `if [[ $cmd == *"dpkg -s"* ]]; then ${aptLine}; fi`, 'exit 0', ''].join('\n'));
+      chmodSync(join(bin, 'ssh'), 0o755);
+      return spawnSync('bash', [act, 'version', 'spot-aws-x', JSON.stringify({ aptPackages: pk })], { encoding: 'utf8', env: { ...process.env as Record<string, string>, HOME: home } });
+    };
+    // the dpkg lock is held: an apt that does not wait fails · the actuator's waits → pass, and the line carries every package
+    const locked = run('[[ $cmd == *"DPkg::Lock::Timeout="* ]] && exit 0 || exit 1');
+    expect(locked.status).toBe(0);
+    const line = readFileSync(log, 'utf8').split('\n').find(l => l.includes('dpkg -s')) ?? '';
+    expect(line).toContain('DPkg::Lock::Timeout=');
+    for (const p of pk) expect(line).toContain(p);
+    // the packages never install → the onboarding fails with the package names
+    const missing = run('exit 1');
+    expect(missing.status).toBe(1);
+    expect(missing.stdout + missing.stderr).toContain(`packages missing on spot-aws-x: ${pk.join(' ')}`);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

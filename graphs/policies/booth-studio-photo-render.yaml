@@ -52,3 +52,34 @@ render:
     ready: { en: "Photo render ready", ko: "사진 편집 준비 완료" }
     notes: { en: "Photo render ready with notes", ko: "사진 편집 준비 완료 (참고 사항 있음)" }
     refused: { en: "Photo render refused", ko: "사진 편집 거절" }
+editor:
+  preview_px: 640
+  export_px: 8192
+  panel_dpi: 24
+  metres_per_inch: 0.0254
+  square_px: 1080
+  logo_margin_px: 24
+  crop_ratios: { square: 1, classic: 1.3333333333333333, wide: 1.7777777777777777 }
+  sliders:
+    tilt: { min: -45, max: 45, step: 1, default: 0 }
+    brightness: { min: -100, max: 100, step: 1, default: 0 }
+    contrast: { min: -100, max: 100, step: 1, default: 0 }
+    saturation: { min: -100, max: 100, step: 1, default: 0 }
+    temperature: { min: -100, max: 100, step: 1, default: 0 }
+    exposure: { min: -3, max: 3, step: 0.1, default: 0 }
+    textSize: { min: 8, max: 256, step: 1, default: 48 }
+    logoScale: { min: 1, max: 100, step: 1, default: 20 }
+  filters:
+    original: []
+    vivid:
+      - { id: image.adjustments.hueSaturation, params: { saturation: 25 } }
+      - { id: image.adjustments.brightnessContrast, params: { contrast: 12 } }
+    warm:
+      - { id: image.adjustments.vibrance, params: { temperature: 30 } }
+    cool:
+      - { id: image.adjustments.vibrance, params: { temperature: -30 } }
+    bw:
+      - { id: image.adjustments.blackWhite }
+    soft:
+      - { id: image.adjustments.brightnessContrast, params: { contrast: -15, brightness: 8 } }
+      - { id: image.adjustments.hueSaturation, params: { saturation: -12 } }

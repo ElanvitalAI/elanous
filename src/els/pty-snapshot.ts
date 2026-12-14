@@ -3,7 +3,12 @@
 // (prefix-hash append recovery + 2-phase write-ahead pending commit on cap-trim + raw rollback on meta failure),
 // explicit live & cold discontinuity notification (restart/write-error/legacy-holder), snapshot + ordered
 // post-snapshot byte streaming, and multi-listener PTY output fan-out.
-import { createHash } from 'node:crypto';
+// ELS-PTY-BYTES-AMORTIZED (12-14 · HQ load 45–56 · side serve = 68% of all disk writes, 16 MB/s): the window a client sees
+// is the last maxBytes, but `.raw` on disk grows append-only up to 2×maxBytes and is compacted back to maxBytes (the same
+// 2-phase write-ahead trim) once per ~maxBytes of output — before, a pane at the cap rewrote its whole 512 KB `.raw`
+// (+ three full sha256) for EVERY output chunk, so one spinner TUI (~6.5 KB/s) cost ~10 MB/s of rewrites.
+// The meta sha256 is a running hash (O(chunk) per append) and the per-call dir/file chmods happen once.
+import { createHash, type Hash } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -58,12 +63,17 @@ interface PaneByteMeta {
 }
 
 interface PaneRecord {
+  /** Offset of `buffer[0]` — the first byte of `.raw` on disk (the client window may start later: the last maxBytes). */
   baseOffset: number;
   endOffset: number;
+  /** Mirror of `.raw` on disk (≤ 2×maxBytes between compactions). */
   buffer: Buffer;
   discontinuityAt?: number;
-  /** True when a failed append could not roll back disk `.raw`; next append rewrites `.raw` atomically to re-sync. */
+  /** True when a failed append could not roll back disk `.raw` (or `.raw` on disk is not `buffer`, e.g. a discarded
+   *  corrupt file); next append rewrites `.raw` atomically to re-sync. */
   rawDirty?: boolean;
+  /** Running sha256 over `buffer` — the meta checksum without rehashing the whole window per append. */
+  hash?: Hash;
 }
 
 export interface PtyByteStore {
@@ -96,9 +106,13 @@ function assertSafePaneId(paneId: string): string {
   return paneId;
 }
 
+// Dirs already made 0700 by this process: a chmod per write is one more filesystem event per PTY chunk (fseventsd).
+const ensuredDirs = new Set<string>();
 function ensurePrivateDir(dir: string): void {
+  if (ensuredDirs.has(dir) && existsSync(dir)) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try { chmodSync(dir, 0o700); } catch { /* best-effort on platforms without POSIX chmod */ }
+  ensuredDirs.add(dir);
 }
 
 let tempSeq = 0;
@@ -108,8 +122,7 @@ function writeFilePrivateAtomic(path: string, data: string | Buffer): void {
   try {
     writeFileSync(tmp, data, { mode: 0o600 });
     try { chmodSync(tmp, 0o600); } catch { /* best-effort */ }
-    renameSync(tmp, path);
-    try { chmodSync(path, 0o600); } catch { /* best-effort */ }
+    renameSync(tmp, path); // rename keeps the 0600 the temp file already has
   } catch (err) {
     try { rmSync(tmp, { force: true }); } catch { /* best-effort */ }
     throw err;
@@ -118,8 +131,9 @@ function writeFilePrivateAtomic(path: string, data: string | Buffer): void {
 
 function appendFilePrivate(path: string, data: Buffer): void {
   ensurePrivateDir(dirname(path));
+  const created = !existsSync(path);
   appendFileSync(path, data, { mode: 0o600 });
-  try { chmodSync(path, 0o600); } catch { /* best-effort */ }
+  if (created) try { chmodSync(path, 0o600); } catch { /* best-effort */ }
 }
 
 function isValidPendingTrim(p: unknown): p is PendingTrimMeta {
@@ -141,6 +155,8 @@ export function createPtyByteStore(opts: {
   const maxBytes = opts.maxBytes !== undefined && Number.isFinite(opts.maxBytes) && opts.maxBytes >= 1
     ? Math.floor(opts.maxBytes)
     : defaultMaxBytesPerPane;
+  // ELS-PTY-BYTES-AMORTIZED: `.raw` may hold up to this many bytes before one compaction back to maxBytes.
+  const rawDiskCap = maxBytes * 2;
 
   const records = new Map<string, PaneRecord>();
   const listeners = new Map<string, Set<(ev: PtyByteChunk) => void>>();
@@ -162,13 +178,16 @@ export function createPtyByteStore(opts: {
     paneId: string,
     rec: Pick<PaneRecord, 'baseOffset' | 'endOffset' | 'buffer' | 'discontinuityAt'>,
     pending?: PendingTrimMeta,
+    /** Precomputed sha256 of `rec.buffer` · `null` = `.raw` on disk is NOT `rec.buffer` (rawDirty): write no committed
+     *  checksum, so a cold reload can never vouch for the unverified bytes on disk by a prefix match (an empty buffer's
+     *  sha256('') matches every prefix) — it falls to the length rule and fails closed. */
+    rawSha256?: string | null,
   ): void => {
     const meta: PaneByteMeta = {
       paneId,
       baseOffset: rec.baseOffset,
       endOffset: rec.endOffset,
-      rawBytes: rec.buffer.length,
-      rawSha256: sha256Hex(rec.buffer),
+      ...(rawSha256 === null ? {} : { rawBytes: rec.buffer.length, rawSha256: rawSha256 ?? sha256Hex(rec.buffer) }),
       ...(pending ? { pending } : {}),
       ...(rec.discontinuityAt !== undefined ? { discontinuityAt: rec.discontinuityAt } : {}),
       maxBytes,
@@ -186,8 +205,8 @@ export function createPtyByteStore(opts: {
     let rawOnDisk: Buffer = Buffer.alloc(0);
     if (existsSync(rp)) rawOnDisk = readFileSync(rp);
 
-    let buffer: Buffer = rawOnDisk.length > maxBytes
-      ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - maxBytes))
+    let buffer: Buffer = rawOnDisk.length > rawDiskCap
+      ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - rawDiskCap))
       : Buffer.from(rawOnDisk);
     let baseOffset = rawOnDisk.length - buffer.length;
     let endOffset = rawOnDisk.length;
@@ -219,8 +238,8 @@ export function createPtyByteStore(opts: {
             // Crash occurred after cap-trim .raw replacement and before final meta commit: pending write-ahead record
             // gives the exact monotonic baseOffset and endOffset for the replaced window with zero re-assignment.
             endOffset = meta.pending.endOffset;
-            buffer = rawOnDisk.length > maxBytes
-              ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - maxBytes))
+            buffer = rawOnDisk.length > rawDiskCap
+              ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - rawDiskCap))
               : Buffer.from(rawOnDisk);
             baseOffset = Math.max(meta.pending.baseOffset, endOffset - buffer.length);
             discontinuityAt = metaDiscont;
@@ -233,8 +252,8 @@ export function createPtyByteStore(opts: {
             // before meta was finalized: prefix hash against pending proves exact trailing delta.
             const delta = rawOnDisk.length - meta.pending.rawBytes;
             endOffset = meta.pending.endOffset + delta;
-            buffer = rawOnDisk.length > maxBytes
-              ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - maxBytes))
+            buffer = rawOnDisk.length > rawDiskCap
+              ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - rawDiskCap))
               : Buffer.from(rawOnDisk);
             baseOffset = Math.max(meta.pending.baseOffset, endOffset - buffer.length);
             discontinuityAt = metaDiscont;
@@ -243,8 +262,8 @@ export function createPtyByteStore(opts: {
             if (rawOnDisk.length === committedLen && diskHash === meta.rawSha256) {
               // Exact committed state on disk (including crash before step 2 of a pending cap-trim).
               endOffset = meta.endOffset;
-              buffer = rawOnDisk.length > maxBytes
-                ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - maxBytes))
+              buffer = rawOnDisk.length > rawDiskCap
+                ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - rawDiskCap))
                 : Buffer.from(rawOnDisk);
               baseOffset = Math.max(meta.baseOffset, endOffset - buffer.length);
               discontinuityAt = metaDiscont;
@@ -255,8 +274,8 @@ export function createPtyByteStore(opts: {
               // Crash happened after raw append and before meta update: prefix hash proves trailing delta is exact.
               const delta = rawOnDisk.length - committedLen;
               endOffset = meta.endOffset + delta;
-              buffer = rawOnDisk.length > maxBytes
-                ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - maxBytes))
+              buffer = rawOnDisk.length > rawDiskCap
+                ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - rawDiskCap))
                 : Buffer.from(rawOnDisk);
               baseOffset = endOffset - buffer.length;
               discontinuityAt = metaDiscont;
@@ -273,8 +292,8 @@ export function createPtyByteStore(opts: {
             const expectedLen = meta.endOffset - meta.baseOffset;
             if (rawOnDisk.length === expectedLen) {
               endOffset = meta.endOffset;
-              buffer = rawOnDisk.length > maxBytes
-                ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - maxBytes))
+              buffer = rawOnDisk.length > rawDiskCap
+                ? Buffer.from(rawOnDisk.subarray(rawOnDisk.length - rawDiskCap))
                 : Buffer.from(rawOnDisk);
               baseOffset = endOffset - buffer.length;
               discontinuityAt = metaDiscont;
@@ -295,10 +314,22 @@ export function createPtyByteStore(opts: {
       }
     }
 
-    const rec: PaneRecord = { baseOffset, endOffset, buffer, ...(discontinuityAt !== undefined ? { discontinuityAt } : {}) };
+    const rec: PaneRecord = {
+      baseOffset, endOffset, buffer,
+      hash: createHash('sha256').update(buffer),
+      ...(discontinuityAt !== undefined ? { discontinuityAt } : {}),
+      // `.raw` holds bytes the record does not (an over-cap tail was cut · a corrupt file was discarded): the next append
+      // must rewrite `.raw` instead of appending after bytes the meta checksum cannot cover.
+      ...(rawOnDisk.length !== buffer.length ? { rawDirty: true } : {}),
+    };
     records.set(safeId, rec);
     return rec;
   };
+
+  /** sha256 of `rec.buffer` from the running hash (falls back to a full hash). */
+  const bufferSha = (rec: PaneRecord): string => (rec.hash ? rec.hash.copy().digest('hex') : sha256Hex(rec.buffer));
+  /** The committed checksum a meta write may carry: none while `.raw` on disk is not `rec.buffer` (see persistMeta). */
+  const committedSha = (rec: PaneRecord): string | null => (rec.rawDirty === true ? null : bufferSha(rec));
 
   const markDiscontinuity = (paneId: string, reason = 'discontinuity'): void => {
     const safeId = assertSafePaneId(paneId);
@@ -306,7 +337,7 @@ export function createPtyByteStore(opts: {
     rec.discontinuityAt = Math.max(rec.discontinuityAt ?? 0, rec.endOffset);
     debug.log('els.pty-bytes', 'discontinuity', { paneId: safeId, atOffset: rec.discontinuityAt, reason }, { level: 'warn' });
     try {
-      persistMeta(safeId, rec);
+      persistMeta(safeId, rec, undefined, committedSha(rec));
     } catch (err) {
       debug.log('els.pty-bytes', 'discontinuity-meta-failed', { paneId: safeId, error: String((err as Error)?.message ?? err) }, { level: 'warn' });
     }
@@ -330,9 +361,11 @@ export function createPtyByteStore(opts: {
     }
 
     // Compute the next state locally first; mutate in-memory state ONLY after disk writes succeed.
+    // ELS-PTY-BYTES-AMORTIZED: below 2×maxBytes the chunk is appended; past it `.raw` is compacted ONCE to the last
+    // maxBytes (2-phase below) — so a pane at the cap pays one maxBytes rewrite per ~maxBytes of output, not per chunk.
     const prevRawLen = rec.buffer.length;
     const combinedLen = prevRawLen + chunk.length;
-    const isTrim = combinedLen > maxBytes;
+    const isTrim = combinedLen > rawDiskCap;
     const nextBuffer = !isTrim
       ? Buffer.concat([rec.buffer, chunk], combinedLen)
       : chunk.length >= maxBytes
@@ -343,28 +376,32 @@ export function createPtyByteStore(opts: {
     const needsAtomicRewrite = isTrim || rec.rawDirty === true;
     let rawAppended = false;
     let rawReplaced = false;
+    let nextHash: Hash | undefined;
     try {
       if (!needsAtomicRewrite) {
         appendFilePrivate(rp, chunk);
         rawAppended = true;
+        nextHash = rec.hash ? rec.hash.copy().update(chunk) : createHash('sha256').update(nextBuffer);
         persistMeta(safeId, {
           baseOffset: nextBaseOffset,
           endOffset: nextEndOffset,
           buffer: nextBuffer,
           ...(rec.discontinuityAt !== undefined ? { discontinuityAt: rec.discontinuityAt } : {}),
-        });
+        }, undefined, nextHash.copy().digest('hex'));
       } else {
         // 2-phase write-ahead commit for cap-trim or dirty-raw recovery:
         // 1. Write `pending` target offsets + sha256 into meta.json atomically.
         // 2. Atomically replace .raw with nextBuffer.
         // 3. Finalize meta.json promoting pending to committed.
+        nextHash = createHash('sha256').update(nextBuffer);
+        const nextSha = nextHash.copy().digest('hex');
         const pending: PendingTrimMeta = {
           baseOffset: nextBaseOffset,
           endOffset: nextEndOffset,
           rawBytes: nextBuffer.length,
-          rawSha256: sha256Hex(nextBuffer),
+          rawSha256: nextSha,
         };
-        persistMeta(safeId, rec, pending);
+        persistMeta(safeId, rec, pending, committedSha(rec));
         writeFilePrivateAtomic(rp, nextBuffer);
         rawReplaced = true;
         persistMeta(safeId, {
@@ -372,7 +409,7 @@ export function createPtyByteStore(opts: {
           endOffset: nextEndOffset,
           buffer: nextBuffer,
           ...(rec.discontinuityAt !== undefined ? { discontinuityAt: rec.discontinuityAt } : {}),
-        });
+        }, undefined, nextSha);
       }
     } catch (err) {
       if (rawReplaced) {
@@ -382,6 +419,7 @@ export function createPtyByteStore(opts: {
         rec.baseOffset = nextBaseOffset;
         rec.endOffset = nextEndOffset;
         rec.rawDirty = false;
+        rec.hash = nextHash;
       } else if (rawAppended) {
         // Roll back uncommitted raw append so disk .raw and in-memory rec stay consistent.
         // If rollback itself fails, mark rawDirty so the next append rewrites .raw atomically.
@@ -402,6 +440,7 @@ export function createPtyByteStore(opts: {
     rec.baseOffset = nextBaseOffset;
     rec.endOffset = nextEndOffset;
     rec.rawDirty = false;
+    rec.hash = nextHash;
 
     const ev: PtyByteChunk = { paneId: safeId, offset, endOffset: nextEndOffset, chunk };
     const subs = listeners.get(safeId);
@@ -416,7 +455,10 @@ export function createPtyByteStore(opts: {
   const snapshot = (paneId: string, afterOffset?: number): PtyByteSnapshot => {
     const safeId = assertSafePaneId(paneId);
     const rec = loadRecord(safeId);
-    const { baseOffset, endOffset, buffer, discontinuityAt } = rec;
+    const { endOffset, discontinuityAt } = rec;
+    // The retained window is the last maxBytes — `.raw` may hold up to 2×maxBytes between compactions.
+    const buffer = rec.buffer.length > maxBytes ? rec.buffer.subarray(rec.buffer.length - maxBytes) : rec.buffer;
+    const baseOffset = endOffset - buffer.length;
     if (afterOffset === undefined) {
       return {
         paneId: safeId,

@@ -5,6 +5,8 @@ isolation: test
 input:
   version: '0.3.1'
   previousVersion: '0.3.0'
+# graphs/release/release-loop.yaml routes gate-triage fail/error to the gate-heal-decision HITL, so a
+# measured regression parks the run (awaiting-approval) before traffic-failed-restore and never publishes.
 cases:
   - id: introduced-three-gate-regressions-hitl
     fault:
@@ -17,24 +19,24 @@ cases:
           - 'src/graph/runner.test.ts > preserves failed edge attribution'
           - 'src/ux-sim/release.test.ts > blocks publish after a gate regression'
     expect:
-      status: failed
-      mustVisit: [gate, gate-triage, traffic-failed-restore, failed]
-      mustNotVisit: [publish, npm-publish]
+      status: awaiting-approval
+      mustVisit: [gate, gate-triage, gate-heal-decision]
+      mustNotVisit: [traffic-failed-restore, failed, publish, npm-publish]
   - id: missing-introduced-identity-stays-unmeasured
     fault:
       node: gate
       outcome: fail
       evidence: { realGateTriage: true, introduced: [] }
     expect:
-      status: failed
-      mustVisit: [gate, gate-triage, traffic-failed-restore, failed]
-      mustNotVisit: [publish, npm-publish]
+      status: awaiting-approval
+      mustVisit: [gate, gate-triage, gate-heal-decision]
+      mustNotVisit: [traffic-failed-restore, failed, publish, npm-publish]
   - id: absent-introduced-identity-stays-unmeasured
     fault:
       node: gate
       outcome: fail
       evidence: { realGateTriage: true }
     expect:
-      status: failed
-      mustVisit: [gate, gate-triage, traffic-failed-restore, failed]
-      mustNotVisit: [publish, npm-publish]
+      status: awaiting-approval
+      mustVisit: [gate, gate-triage, gate-heal-decision]
+      mustNotVisit: [traffic-failed-restore, failed, publish, npm-publish]

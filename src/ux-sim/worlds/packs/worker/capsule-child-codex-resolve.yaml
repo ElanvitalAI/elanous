@@ -1,0 +1,9 @@
+schema: 1
+world: worker
+scenarios:
+  - id: CAPSULE-CHILD-CODEX-RESOLVE
+    module: src/ux-sim/sim-world/worker/capsule-child-codex-resolve.ts
+  - id: CAPSULE-CHILD-CODEX-RESOLVE-EDGES
+    module: src/ux-sim/sim-world/worker/capsule-child-codex-resolve.ts
+  - id: CAPSULE-CHILD-CODEX-RESOLVE-EVENT
+    module: src/ux-sim/sim-world/worker/capsule-child-codex-resolve.ts

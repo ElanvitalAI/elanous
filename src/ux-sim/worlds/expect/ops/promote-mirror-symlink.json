@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PROMOTE-MIRROR-SYMLINK": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The target state is installed before release and acquire."
+    },
+    "ops/PROMOTE-MIRROR-SYMLINK-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A forged database link blocks lease mutations and the producer strips links."
+    },
+    "ops/PROMOTE-MIRROR-SYMLINK-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A planned DR retry proceeds after a transient link is skipped."
+    }
+  }
+}

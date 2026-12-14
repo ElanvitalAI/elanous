@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-CAPACITY-STARVED-SNAPSHOT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Ten saturated start windows admit spot capacity; 148 waiting jobs include the migrated PR facts job and 15 recently completed runs remain visible."
+    },
+    "ops/SPOT-CAPACITY-STARVED-SNAPSHOT-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Spot takes the last shed start, a full shed total gives it one forced start within force_max, supervisor and reflex can still start, and a missing host fails with the established reason."
+    },
+    "ops/SPOT-CAPACITY-STARVED-SNAPSHOT-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Synthetic start and job rows drive the trigger tick, desk dispatcher, runner and capacity planner."
+    }
+  }
+}

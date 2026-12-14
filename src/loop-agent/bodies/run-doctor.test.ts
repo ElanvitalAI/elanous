@@ -1,14 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
 import { loadCard } from '../card.js';
 import { lintAgentDir } from '../v3/agent-yaml.js';
-import { fileAgentMemory } from '../memory.js';
+import { agentHome, fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
-import { createBody, diagnoseRed, type DiagnosisRow, type FailedRun, type RedGate, type RetryRow, type RunDoctorDeps } from './run-doctor.js';
-import { admittedPregateHosts } from './run-lifecycle-shared.js';
+import { createBody, diagnoseRed, liveDeps, type DiagnosisRow, type FailedRun, type RedGate, type RetryRow, type RunDoctorDeps } from './run-doctor.js';
+import { runLockedTick } from '../../kit/tick-lock/locked-tick.js';
+import { admittedPregateHosts, pregateLane } from './run-lifecycle-shared.js';
+import { readHandStallPolicy } from "../../kit/hand-stall/index.js";
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const T0 = Date.parse('2026-11-27T10:00:00Z');
@@ -228,4 +230,109 @@ describe('registered execution organs', () => {
     expect(escalations).toHaveLength(1);
     expect(escalations[0]).toMatchObject({ to: 'TC', body: expect.stringContaining('KPI 위반') });
   });
+});
+
+test('slow hand screen fan-out leaves a heartbeat and checkpoints unfinished hands', async () => {
+  const h = harness(23);
+  const handStall = {
+    policy: () => readHandStallPolicy(),
+    async views(_now: Date, read?: Parameters<NonNullable<RunDoctorDeps['handStall']>['views']>[1]) {
+      const addresses = Array.from({ length: 12 }, (_, i) => `host-a:hand-${i}`);
+      if (read) await read(addresses, 4);
+      else await Promise.all(addresses.map(address => h.deps.readHandScreen!(address)));
+      return [];
+    },
+    recheck: async () => ({ ok: false, why: '' }),
+    approve: async () => ({ ok: false, line: '' }),
+    post: () => null,
+    record: () => {},
+  };
+  h.deps.handStall = handStall;
+  h.deps.readHandScreen = async () => { await Bun.sleep(80); return null; };
+  const card = { ...h.card, policies: { ...h.card.policies, hand_stall_read_budget_sec: 0.02 } };
+  const report = await tickAgent(card, createBody({ stateRoot: h.root, card }, h.deps), h.ports, new Date(T0));
+  expect(report.at).toBe(new Date(T0).toISOString());
+  expect(h.memory.readState().marks?.['pending:stall-screens']).toContain('host-a:hand-11');
+});
+
+test('slow RED receipt reads stop within the tick budget, checkpoint, and write last-tick', async () => {
+  const h = harness(24, { allContent: true });
+  const lane = pregateLane('PREGATE-RED', h.root);
+  const at = new Date(T0);
+  for (let i = 0; i < 65; i++) {
+    const dir = join(lane, `${41000 + i}-abcdef123456-host-a`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SUMMARY.json'), JSON.stringify({ stages: ['focused'] }));
+    utimesSync(dir, at, at);
+  }
+  let elapsed = 0;
+  const timeouts: number[] = [];
+  const receipts: string[] = [];
+  h.deps.monotonicNow = () => elapsed;
+  const live = () => liveDeps(h.root, h.card.address, {
+    seatRoot: h.root,
+    spawnReceipt(_cmd, args, { timeout }) {
+      timeouts.push(timeout!);
+      receipts.push(args[1]!);
+      elapsed += timeout!;
+      if (timeout === 5_000) return { status: null, stdout: '', error: Object.assign(new Error('tar timed out'), { code: 'ETIMEDOUT' }) };
+      return { status: 0, stdout: '{"steps":[{"exit":1}]}' };
+    },
+  });
+  const card = { ...h.card, policies: { ...h.card.policies, tick_budget_sec: 25 } };
+  const home = agentHome(h.root, card.id);
+  const tick = (when: Date) => {
+    h.deps.redGates = live().redGates;
+    return runLockedTick(home, () => tickAgent(card, createBody({ stateRoot: h.root, card }, h.deps), h.ports, when), () => when);
+  };
+  await tick(at);
+  expect(elapsed).toBeLessThanOrEqual(25_000);
+  expect(timeouts).toEqual([10_000, 10_000, 5_000]);
+  expect(h.memory.readState().marks?.['pending:red-receipts']).toContain('host-a');
+  expect(JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'))).toMatchObject({ at: at.toISOString(), kpi: null });
+  const next = new Date(T0 + 60_000);
+  await tick(next);
+  expect(elapsed).toBe(50_000);
+  expect(receipts[3]).toBe(receipts[2]);
+  expect(receipts.slice(3)).not.toContain(receipts[0]);
+  expect(receipts.slice(3)).not.toContain(receipts[1]);
+  expect(JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'))).toMatchObject({ at: next.toISOString() });
+});
+
+test('fresh screen results accumulate across three independently constructed ticks and fill the KPI', async () => {
+  const h = harness(25);
+  const addresses = ['host-a:hand-0', 'host-a:hand-1', 'host-a:hand-2'];
+  const visited: string[] = [];
+  const snapshots: Array<Array<[string, string | null]>> = [];
+  const totals: Array<number | null> = [];
+  let elapsed = 0;
+  h.deps.monotonicNow = () => elapsed;
+  h.deps.readHandScreen = async address => {
+    visited.push(address);
+    elapsed += 10;
+    return `screen ${address}`;
+  };
+  h.deps.handStall = {
+    policy: readHandStallPolicy,
+    async views(_now, read) {
+      snapshots.push([...(await read!(addresses))]);
+      return [];
+    },
+    recheck: async () => ({ ok: false, why: '' }),
+    approve: async () => ({ ok: false, line: '' }),
+    post: () => null,
+    record: () => {},
+    recordKpi(row) { totals.push(row.total); return { ok: true, line: '' }; },
+  };
+  const card = { ...h.card, policies: { ...h.card.policies, hand_stall_read_budget_sec: 0.01 } };
+  for (const offset of [0, 60_000, 120_000]) {
+    await tickAgent(card, createBody({ stateRoot: h.root, card }, h.deps), h.ports, new Date(T0 + offset));
+  }
+  expect(visited).toEqual(addresses);
+  expect(snapshots[2]).toEqual([
+    ['host-a:hand-0', 'screen host-a:hand-0'],
+    ['host-a:hand-1', 'screen host-a:hand-1'],
+    ['host-a:hand-2', 'screen host-a:hand-2'],
+  ]);
+  expect(totals).toEqual([null, null, 0]);
 });

@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - { id: DECISION-BUS-OP-CURSOR, module: src/ux-sim/sim-world/ops/decision-bus-op-cursor.ts }
+  - { id: DECISION-BUS-OP-CURSOR-EDGES, module: src/ux-sim/sim-world/ops/decision-bus-op-cursor.ts }
+  - { id: DECISION-BUS-OP-CURSOR-EVENT, module: src/ux-sim/sim-world/ops/decision-bus-op-cursor.ts }

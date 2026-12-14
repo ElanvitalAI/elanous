@@ -65,6 +65,7 @@ export interface RouteRule { readonly route: Route; readonly id?: RegExp; readon
 export interface FailureClassRule { readonly cls: string; readonly match: RegExp; readonly action: FailureAction; readonly organ: string | null }
 
 export interface FleetConductorPolicy {
+  readonly pregateFailureNodeId?: string;
   readonly board: {
     /** future boards read after the working board (release line order · the same walk `eln work next` uses) */
     readonly lookahead: number;
@@ -371,6 +372,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
     })(rec(d.mission_door, 'mission_door')),
     templates,
     foreignPr: parseForeignPrPolicy(d.foreign_pr),
+    ...(d.pregate_failure_node_id === undefined ? {} : { pregateFailureNodeId: str(d, 'pregate_failure_node_id', 'root') }),
   };
 }
 
@@ -601,6 +603,7 @@ export function verifyGoal(id: string, goal: string, p: FleetConductorPolicy): s
   const contract = contractFromDocument(goal);
   if ('error' in contract) errors.push(`contract: ${contract.error} — the cell has no complete goal-contract@1 on the board`);
   else if (contract.legacy || contract.incomplete?.length) errors.push(`contract: incomplete ${(contract.incomplete ?? []).join(', ')}`);
+  else if (contract.value.goal && contract.value.goal !== id) errors.push(`contract: goal ${contract.value.goal} does not match ${id}`);
   return errors;
 }
 

@@ -67,7 +67,6 @@ test('an access-only DERIVED child with no explicit path reads the host mirror Â
   delete process.env.CODEX_HOME;
   delete process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH;
   process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
-  expect(shouldPreferHostCodexMirror()).toBe(false);
   // the host root = the (test-pinned) user home's .elanous â€” never the child's own universe
   const resolved = codexOwnerMirrorAuthPath();
   expect(resolved.endsWith('/.elanous/remote-parent-credentials/cli-mirror/auth.json')).toBe(true);
@@ -75,6 +74,7 @@ test('an access-only DERIVED child with no explicit path reads the host mirror Â
   const explicit = join(tmp(), 'pod-mirror', 'auth.json');
   process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH = explicit;
   expect(codexOwnerMirrorAuthPath()).toBe(explicit);
+  expect(shouldPreferHostCodexMirror()).toBe(false);
 });
 
 test('an access-only process that is not a test child keeps its own root', () => {

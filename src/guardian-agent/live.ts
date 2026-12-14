@@ -12,7 +12,7 @@ import { probeHost, type HostProbe } from './hosts.js';
 import { pulseProbeHosts, resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
 import { liveHandScaleHosts } from '../kit/hand-pool-scale/live.js';
 import { reachableForSweep } from '../kit/resource-facts/route.js';
-import { auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
+import { reapHostGitLocks, auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
 
 export const routePath = (stateRoot: string): string => join(stateRoot, 'res', 'route.json');
 export const ROUTE_FRESH_MS = 15 * 60_000;
@@ -72,6 +72,7 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
   const memory = fileMemory(stateRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   const ports: GuardianPorts = {
     memory,
+    reapGitLocks: host => reapHostGitLocks(host, stateRoot, GUARDIAN_SEAT, true),
     kill: (host, cands) => killExact(host, cands),
     writeRoute: (route) => { try { mkdirSync(dirname(routePath(stateRoot)), { recursive: true }); writeFileSync(routePath(stateRoot), JSON.stringify(route)); } catch { /* fail-open */ } },
     // CONTEXT-BUS-FEDERATION ③ — graphs/loop-agents/guardian/agent.yaml declares `bus-post` (notices: status): the 30-min

@@ -132,4 +132,12 @@ v2:
   append_patterns:
     - src/ux-sim/worlds/expect/supervisors.json
     - src/ux-sim/worlds/sim-world-supervisors.yaml
+    # HOT-FILE-SPLIT-SIM-WORLD-SUPERVISORS-2CF625: the monolith's rows moved into these responsibility shards — same append merge
+    - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-board-judge-release.yaml
+    - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-canary-review-kingdom.yaml
+    - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-core-v2.yaml
+    - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-dispatch-hands.yaml
+    - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-loop-agents-cos-audit.yaml
+    - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-loop-triggers-kpi.yaml
+    - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-work-block-scale-out.yaml
     - docs/changelog/**

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WAIVER-TICK-CAP-DEFERRED": {
+      "expect": "green",
+      "reason": "A waiver starts with the ordinary share saturated and total think runs stay at hq_max.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/WAIVER-TICK-CAP-DEFERRED-EDGES": {
+      "expect": "green",
+      "reason": "The temporary ledger controls the carve within bounds while start-rate, shed, capacity and reflex rules still apply.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/WAIVER-TICK-CAP-DEFERRED-EVENT": {
+      "expect": "green",
+      "reason": "The trigger tick claims a synthetic waiver window once with the ordinary share full.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

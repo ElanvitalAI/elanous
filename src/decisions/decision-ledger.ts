@@ -328,8 +328,12 @@ export class DecisionLedger {
     finally { closeSync(fd); unlinkSync(this.lockPath); }
   }
   private events(): Event[] {
-    if (!existsSync(this.path)) return [];
-    const text = readFileSync(this.path, 'utf8');
+    let text: string;
+    try { text = readFileSync(this.path, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
     if (text && !text.endsWith('\n')) throw new Error('incomplete decision ledger line');
     return text.split('\n').filter(Boolean).map((line, i) => {
       try { return JSON.parse(line) as Event; }
@@ -556,6 +560,31 @@ export class DecisionLedger {
       .map(event => event.entry)
       .filter(entry => (!since || (entry.recordedAt ?? entry.decidedAt ?? '') >= since) && (!filters.seat || entry.seat === filters.seat))
       .sort((a, b) => (b.recordedAt ?? b.decidedAt ?? '').localeCompare(a.recordedAt ?? a.decidedAt ?? '') || a.id.localeCompare(b.id));
+  }
+  /** Read the latest OP record written through decisions record-seat --title paid_vm_standing. */
+  paidVmStanding(now: Date, defaultHours: number): { decision: 'no'; prefer: 'spot'; until: string; ref: string } | null {
+    const nowMs = now.getTime();
+    let entry: SeatDecisionRecord | undefined;
+    let at = -Infinity;
+    // Use recordedAt for older rows without decidedAt. On ties the last appended row wins.
+    for (const event of this.events()) {
+      if (event.type !== 'seat-recorded' || event.entry.seat !== 'OP' || event.entry.title !== 'paid_vm_standing') continue;
+      const recordedAt = Date.parse(event.entry.recordedAt);
+      const decidedAt = Date.parse(event.entry.decidedAt ?? event.entry.recordedAt);
+      if (recordedAt <= nowMs && decidedAt <= nowMs && decidedAt >= at) {
+        entry = event.entry;
+        at = decidedAt;
+      }
+    }
+    if (!entry) return null;
+    try {
+      const value = JSON.parse(entry.decision);
+      if (value?.decision !== 'no' || value.prefer !== 'spot') return null;
+      const until = value.until === undefined
+        ? new Date(at + defaultHours * 3_600_000).toISOString()
+        : utc(value.until);
+      return Date.parse(until) > now.getTime() ? { decision: 'no', prefer: 'spot', until, ref: entry.id } : null;
+    } catch { return null; }
   }
   show(id: string): DecisionEntry { const entry = this.list({ status: 'all' }).find(e => e.id === id); if (!entry) throw new Error(`decision not found: ${id}`); return entry; }
   raise(input: RaiseInput): DecisionEntry {

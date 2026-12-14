@@ -14,7 +14,7 @@ import { hostname } from 'node:os';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types.js';
 import { debug } from '../../debug/log.js';
 import { BRAIN_RELAY_PATH } from './server.js';
-import { parseHqRelayRef } from './policy.js';
+import { parseHqRelayRef, REVIEW_RELAY_CAPSULE_PREFIX } from './policy.js';
 
 export const HQ_RELAY_PROVIDER_NAME = 'acp:hq';
 
@@ -74,6 +74,7 @@ async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayC
   const timer = setTimeout(() => bound.abort(new Error('client-timeout')), (deps.turnTimeoutMs ?? defaultTurnTimeoutMs)());
   (timer as { unref?: () => void }).unref?.();
   const signal = opts.signal ? AbortSignal.any([opts.signal, bound.signal]) : bound.signal;
+  const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX);
   const timedOut = () => bound.signal.aborted && !opts.signal?.aborted;
   try {
   try {
@@ -88,9 +89,10 @@ async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayC
     throw new RelayFailure('unreachable', true, 0, String((e as Error)?.message ?? e).slice(0, 120));
   }
   if (res.status !== 200 || !(res.headers.get('content-type') ?? '').includes('ndjson')) {
-    let err: { code?: string; detail?: string } = {};
+    let err: { code?: string; detail?: string; retryable?: boolean } = {};
     try { err = ((await res.json()) as { error?: typeof err }).error ?? {}; } catch { /* not json */ }
-    throw new RelayFailure(err.code ?? `http-${res.status}`, res.status >= 500 && !['disabled', 'payer-at-cap', 'cooling-down'].includes(err.code ?? ''), res.status, err.detail);
+    throw new RelayFailure(err.code ?? `http-${res.status}`, pinned && err.retryable !== undefined
+      ? err.retryable : res.status >= 500 && !['disabled', 'payer-at-cap', 'cooling-down'].includes(err.code ?? ''), res.status, err.detail);
   }
   const events: LLMStreamEvent[] = [];
   let ref: string | null = null; let waitedMs = 0; let done = false;
@@ -101,9 +103,15 @@ async function relayTurn(deps: Required<Pick<RelayClientDeps, 'fetch'>> & RelayC
   });
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
-    let f: { admitted?: { ref?: string; waitedMs?: number }; event?: LLMStreamEvent; done?: unknown; error?: { code?: string; retryable?: boolean; status?: number; detail?: string } };
+    let f: { admitted?: { backend?: string; ref?: string; waitedMs?: number }; event?: LLMStreamEvent; done?: unknown; error?: { code?: string; retryable?: boolean; status?: number; detail?: string } };
     try { f = JSON.parse(line); } catch { throw new RelayFailure('stream-garbled', true, 0); }
-    if (f.admitted) { ref = f.admitted.ref ?? null; waitedMs = f.admitted.waitedMs ?? 0; }
+    if (f.admitted) {
+      if (pinned && f.admitted.backend !== backend) {
+        throw new RelayFailure('backend-mismatch', true, 0, `review requested ${backend}`);
+      }
+      ref = f.admitted.ref ?? null;
+      waitedMs = f.admitted.waitedMs ?? 0;
+    }
     if (f.event) events.push(f.event);
     if (f.error) throw new RelayFailure(f.error.code ?? 'upstream-failed', f.error.retryable === true, f.error.status ?? 502, f.error.detail);
     if (f.done) done = true;
@@ -134,6 +142,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     const started = now();
     // the capsule = this process (HQ's fairness unit) · the conversation = the parked session on HQ
     const capsule = capsuleBase();
+    const pinned = capsule.startsWith(REVIEW_RELAY_CAPSULE_PREFIX);
     const conversation = opts.sessionId ? short(opts.sessionId) : null;
     const u = url(); const t = token();
     let failure: RelayFailure | null = null;
@@ -157,11 +166,17 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
           if (opts.signal?.aborted) throw e;
           failure = e instanceof RelayFailure ? e : new RelayFailure('client-error', false, 0, String((e as Error)?.message ?? e).slice(0, 120));
           if (failure.code === 'unreachable') relayDownUntil.set(u, now() + downForMs);
-          if (!failure.retryable || attempt === 1 || failure.code === 'unreachable') break;
+          // An admission refusal leaves a review waiting for placement to retry.
+          if (!failure.retryable || attempt === 1 || failure.code === 'unreachable' ||
+              (pinned && ['saturated', 'payer-at-cap', 'cooling-down', 'disabled'].includes(failure.code))) break;
           retried = true;
           log('retry', { backend, capsule, code: failure.code, ms: now() - started }, 'warn');
         }
       }
+    }
+    if (pinned && failure) {
+      log('retry-wait', { backend, capsule, code: failure.code, retried, ms: now() - started }, 'warn');
+      throw failure;
     }
     const fb = await fallback().catch(() => null);
     log('fallback', { backend, capsule, code: failure?.code ?? 'unknown', detail: failure?.message.slice(0, 200), retried, to: fb ? `${fb.provider.name} ${fb.model}` : null, ms: now() - started }, 'warn');

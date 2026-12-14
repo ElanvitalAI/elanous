@@ -4,7 +4,7 @@ import { describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAcpBinPath } from './client.js';
+import { resolveAcpBinPath, resolveReviewAcpBinPath } from './client.js';
 
 const spec = { id: 'claude', command: 'claude-agent-acp' } as const;
 
@@ -49,6 +49,24 @@ describe('resolveAcpBinPath — own package root before cwd', () => {
 
       const pkgBin = fakeBin(join(base, 'install'));
       expect(resolveAdapter()).toMatchObject({ ok: true, path: pkgBin, status: 'installed-node-modules' });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('review does not mistake a checkout adapter for the installed adapter', () => {
+    const base = mkdtempSync(join(tmpdir(), 'acp-review-bin-'));
+    try {
+      const install = join(base, 'install');
+      const checkout = join(base, 'checkout');
+      const empty = join(base, 'empty');
+      mkdirSync(install);
+      mkdirSync(empty);
+      fakeBin(checkout);
+      const opts = { configuredPath: null, packageRoot: install, cwd: checkout, env: { PATH: empty }, homedir: empty };
+      expect(resolveReviewAcpBinPath(spec, opts).ok).toBe(false);
+      const installed = fakeBin(install);
+      expect(resolveReviewAcpBinPath(spec, opts)).toMatchObject({ ok: true, path: installed, status: 'installed-node-modules' });
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

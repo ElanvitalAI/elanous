@@ -65,6 +65,16 @@ for _host in "${HOSTS[@]}"; do
   fi
 done
 
+# One stdout record per remote attempt, scoped to this invocation.
+rail_result() {
+  python3 -c '
+import json, re, sys
+host, version, rc, tail = sys.argv[1:]
+sha = re.search(r"\b[0-9a-f]{40}\b", version)
+print("rail-result " + json.dumps(dict(host=host, installedSha=sha[0] if sha else None, rc=int(rc), logTail=tail[-200:])))
+' "$1" "$2" "$3" "$4"
+}
+
 # Ensure OP-rail-edge exists and knows latest origin/main before wrapping in `eln rail run`.
 [ -d "$RAIL_EDGE" ] || _git -C "$REPO_GIT" worktree add -q --detach "$RAIL_EDGE" refs/remotes/origin/main || { print -u2 "rail-now: OP-rail-edge 만들기 실패"; exit 1; }
 cd "$RAIL_EDGE" && _git fetch -q origin main || { print -u2 "rail-now: origin/main fetch 실패"; exit 1; }
@@ -81,11 +91,17 @@ if [[ ${ELANOUS_RAIL_LOCK_HELD:-0} != 1 ]]; then
 fi
 
 # Skip unreachable hosts cleanly (override with RAIL_SKIP_PROBE=1 in isolated harnesses).
+rail_failed=0
 if [[ ${RAIL_SKIP_PROBE:-0} != 1 ]]; then
   _live=(); _dead=(); _tmp=$(mktemp -d)
   for _h in ${HOSTS[@]}; do [ "$_h" = local ] && continue; ( timeout 6 ssh -o ConnectTimeout=4 -o BatchMode=yes "$_h" true >/dev/null 2>&1 && touch "$_tmp/$_h" ) & done; wait
   for _h in ${HOSTS[@]}; do if [ "$_h" = local ] || [ -e "$_tmp/$_h" ]; then _live+=($_h); else _dead+=($_h); fi; done; rm -rf "$_tmp"
-  if [ ${#_dead[@]} -gt 0 ]; then print "rail-now: 꺼진 호스트 건너뜀 = ${_dead[*]} (live = ${_live[*]})"; HOSTS=(${_live[@]}); RAIL_SUBSET=1; fi
+  if [ ${#_dead[@]} -gt 0 ]; then
+    if [[ -n ${RAIL_HOSTS:-} ]]; then rail_failed=1; fi
+    for _h in "${_dead[@]}"; do rail_result "$_h" "" 1 "SSH probe failed"; done
+    print "rail-now: skipping unreachable hosts = ${_dead[*]} (live = ${_live[*]})"
+    HOSTS=(${_live[@]}); RAIL_SUBSET=1
+  fi
 fi
 if (( ${#HOSTS} == 0 )); then
   print -u2 "rail-now: no reachable rail targets"
@@ -143,7 +159,7 @@ if [[ ${RAIL_SKIP_SERVICES:-0} != 1 ]]; then
   [ -f "$SS/OPS/tools/latest-refresh.sh" ] && zsh "$SS/OPS/tools/latest-refresh.sh"
 fi
 
-CMD='set -e; repo=$HOME/elanous-hq/repo.git; if [ -e "$HOME/source/elanous-agent/.git" ]; then repo=$HOME/source/elanous-agent; fi; if [ -d ~/source/elanous-rail-edge ]; then cd ~/source/elanous-rail-edge; remote=$(git remote | grep -x origin || git remote | grep -x github); git fetch -q "$remote" main; git checkout -q --detach "$RAIL_SHA"; else remote=$(git -C "$repo" remote | grep -x origin || git -C "$repo" remote | grep -x github); git -C "$repo" fetch -q "$remote" main; git -C "$repo" worktree add -q --detach ~/source/elanous-rail-edge "$RAIL_SHA"; cd ~/source/elanous-rail-edge; fi; bun install --frozen-lockfile >/tmp/rail-install.log 2>&1; (cd apps/pwa && bun install --frozen-lockfile >>/tmp/rail-install.log 2>&1); ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true eln self-update --from ~/source/elanous-rail-edge --dev >/tmp/rail-self-update.log 2>&1; installed=$(eln --version); expected=$(git -C ~/source/elanous-rail-edge rev-parse HEAD); [[ "$installed" == *"$expected"* ]] || { tail -20 /tmp/rail-self-update.log; exit 1; }'
+CMD='set -e; repo=$HOME/elanous-hq/repo.git; if [ -e "$HOME/source/elanous-agent/.git" ]; then repo=$HOME/source/elanous-agent; fi; if [ -d ~/source/elanous-rail-edge ]; then cd ~/source/elanous-rail-edge; remote=$(git remote | grep -x origin || git remote | grep -x github); git fetch -q "$remote" main; git checkout -q --detach "$RAIL_SHA"; else remote=$(git -C "$repo" remote | grep -x origin || git -C "$repo" remote | grep -x github); git -C "$repo" fetch -q "$remote" main; git -C "$repo" worktree add -q --detach ~/source/elanous-rail-edge "$RAIL_SHA"; cd ~/source/elanous-rail-edge; fi; bun install --frozen-lockfile >/tmp/rail-install.log 2>&1 || { rc=$?; tail -20 /tmp/rail-install.log; exit "$rc"; }; (cd apps/pwa && bun install --frozen-lockfile >>/tmp/rail-install.log 2>&1) || { rc=$?; tail -20 /tmp/rail-install.log; exit "$rc"; }; ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true eln self-update --from ~/source/elanous-rail-edge --dev >/tmp/rail-self-update.log 2>&1 || { rc=$?; tail -20 /tmp/rail-self-update.log; exit "$rc"; }; installed=$(eln --version); expected=$(git -C ~/source/elanous-rail-edge rev-parse HEAD); [[ "$installed" == *"$expected"* ]] || { tail -20 /tmp/rail-self-update.log; exit 1; }'
 
 rail_pids=()
 for h in ${HOSTS:#local}; do
@@ -151,17 +167,21 @@ for h in ${HOSTS:#local}; do
     rail_out=$(timeout 800 ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" "RAIL_SHA=$_ds RAIL_EXPECTED_SHA=$_ds ELANOUS_ACTOR=${RAIL_ACTOR:-${ELANOUS_ACTOR:-OP}} ELANOUS_WHY=rail-now:$h bash -lc '$CMD'" 2>&1)
     rail_rc=$?
     if (( rail_rc != 0 )); then
-      print "$h: remote-install-rc=$rail_rc $(print -r -- "$rail_out" | tail -1)"
+      installed=$(timeout 30 ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" 'eln --version' 2>/dev/null)
+      log_tail=$(print -r -- "$rail_out" | tail -1)
+      rail_result "$h" "$installed" "$rail_rc" "$log_tail"
+      print "$h: remote-install-rc=$rail_rc $log_tail"
       exit $rail_rc
     fi
-    verify=$(timeout 30 ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" 'installed=$(eln --version); expected=$(git -C ~/source/elanous-rail-edge rev-parse HEAD) || exit 1; case "$installed" in *"$expected"*) printf "installed=%s checkout=%s\n" "$installed" "$expected";; *) printf "installed-mismatch checkout=%s\n" "$expected"; exit 1;; esac' 2>&1)
+    verify=$(timeout 30 ssh -o ConnectTimeout=10 -o BatchMode=yes "$h" 'installed=$(eln --version) || exit 1; printf "installed=%s\n" "$installed"; expected=$(git -C ~/source/elanous-rail-edge rev-parse HEAD) || exit 1; case "$installed" in *"$expected"*) printf "checkout=%s\n" "$expected";; *) printf "installed-mismatch checkout=%s\n" "$expected"; exit 1;; esac' 2>&1)
     verify_rc=$?
+    installed=$(print -r -- "$verify" | sed -n 's/^installed=//p')
+    rail_result "$h" "$installed" "$verify_rc" "$(print -r -- "$verify" | tail -1)"
     print "$h: $verify"
     exit $verify_rc
   ) &
   rail_pids+=($!)
 done
-rail_failed=0
 for rail_pid in ${rail_pids[@]}; do wait $rail_pid || rail_failed=1; done
 if [[ ${RAIL_SKIP_SERVICES:-0} != 1 ]]; then
   for h in ${HOSTS:#local}; do rail_has "$h" && [ -f "$SS/OP/tools/els-refresh.sh" ] && zsh "$SS/OP/tools/els-refresh.sh" "$h"; done

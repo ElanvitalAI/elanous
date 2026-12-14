@@ -271,6 +271,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   host_registry_drift_max: 0   # Source: HOSTS-FROM-REGISTRY-TAGS (대표 12-05 15:45) — 원장과 클라우드는 같아야 한다 · 남은 드리프트 = 안전 수복 못 한 행
   remnant_cost_usd_per_day_max: 0   # Source: 대표 12-05 14:10 «정리된 머신 즉시 삭제» — 퇴역했는데 아직 과금되는 VM 0
   healthy_hosts_ratio_min: 0.9   # Source: 배치 제외(시간 묶음)·회복 복귀 뒤 남는 호스트 — 10대 중 1대 수리 중까지
+  paid_vm_standing_default_h: 24   # OP standing refusal without an explicit until, measured from decision time (or recorded time)
 
 # GUARDIAN-FULL-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i) · brain tier = apex (대표 12-03 «핵심 3 = OP·COS·수호자
 # apex(sol→terra→opus→grok)»). Brain blocked = the rules alone ⊕ «brain blocked» in the contradiction line.

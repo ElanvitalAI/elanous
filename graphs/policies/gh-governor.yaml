@@ -56,6 +56,11 @@ local_git_latest:
   fetch_timeout_sec: 180      # per-fetch git timeout (was 60 · see above)
   retry_batch_size: 32        # maximum PR refs per timeout retry fetch
   retry_timeout_sec: 200      # shared deadline for all smaller retry batches (was 120 · must exceed fetch_timeout_sec)
+  # LAND-LOCAL-GIT-REFRESH-TIMEOUT: while the latest attempt was a batch timeout that KEPT the last good heads (retainedHeads), readers
+  # may read them this much longer past stale_max_sec (a slow fetch is not a failed one) · a real fetch failure (a retry that is not
+  # ETIMEDOUT) gets no grace · absent = 0 (old wall). Shipped walls: 1200 s after a success · 1500 s while refreshes only time out.
+  # The train's verify re-fetches each car's head itself before it lands.
+  retained_grace_sec: 300
   pr_ref_prefix: refs/remotes/origin/pr
 
 # Reserved lanes: an actor listed here (or a run of a listed graph — the graph runner stamps ELANOUS_ACTOR=graph:<id>/<runId> on

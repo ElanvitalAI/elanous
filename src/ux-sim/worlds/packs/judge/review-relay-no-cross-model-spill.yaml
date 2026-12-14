@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-RELAY-NO-CROSS-MODEL-SPILL
+    module: src/ux-sim/sim-world/judge/review-relay-no-cross-model-spill.ts

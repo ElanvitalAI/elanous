@@ -970,7 +970,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       // was not stored. MF4: the `--origin-key` path is idempotent by its provenance key instead (explicit contract:
       // the key names one logical message, so the stored row under it is this message whichever attempt wrote it;
       // the body-hash window does not apply there).
-      // MAIL-ANTI-FLOOD E·F·G — kind ⊕ needsReply (a kind-less post is stored as passive info ⊕ one warning line) · self-mail → scheduled wake ·
+      // MAIL-ANTI-FLOOD E·F·G — kind ⊕ needsReply (a kind-less post is stored as passive info ⊕ one warning line) · reminder self-mail → scheduled wake ·
       // coach injection → coach note · a saturated receiver folds non-urgent posts into its digest. A keyed channel
       // mirror (`--origin-key`) bypasses the CLI gate and goes through the store policy.
       let gate: ReturnType<typeof gatePost> | null = null;
@@ -1007,7 +1007,8 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
           // BEFORE the gate (same order as the MsgPost tool): a reply to the receiver's own ask is judged as one (F keeps a
           // coach answer as mail · G never folds it).
           Object.assign(envelope, threadedEnvelope(store, envelope, noReplyTo || to === 'TA'));
-          gate = gatePost({ envelope, entrance: 'cli', ...(opts.needsReply === undefined ? {} : { needsReply: opts.needsReply }), ...(senderAbove === undefined ? {} : { senderAbove }) },
+          const callerEnv = deps.env ?? (deps.callerSeat === undefined ? process.env : undefined);
+          gate = gatePost({ envelope, entrance: 'cli', childRun: Boolean(callerEnv?.ELANOUS_PARENT_RUN_ID?.trim()), ...(opts.needsReply === undefined ? {} : { needsReply: opts.needsReply }), ...(senderAbove === undefined ? {} : { senderAbove }) },
             storeGateDeps(store, deps.divertedRoot ?? divertedRootForStore(store.storePath)));
           if (gate.action !== 'post') return null;
           // CLAUDE-OP-PROXY-LANE — the gate owns the `lane:proxy` ref (stamped on a lane post · dropped from any other).
@@ -1049,7 +1050,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       if (decided?.action === 'refuse') throw new Error(decided.error);
       if (decided?.action === 'divert') {
         const receipt = decided.ledger === 'coach-note' ? { receipt: 'coach-note 로 전달됨' } : {};
-        emit({ diverted: decided.ledger, to, kind: decided.shape.kind, needsReply: decided.shape.needsReply, line: decided.line, ...receipt }, opts.json, () => out.log(`msg post: ${decided.line}`));
+        emit({ diverted: decided.ledger, to, kind: decided.shape.kind, needsReply: decided.shape.needsReply, line: decided.line, ...(decided.wakeId ? { wakeId: decided.wakeId } : {}), ...receipt }, opts.json, () => out.log(`msg post: ${decided.line}`));
         return;
       }
       if (decided?.action === 'post' && decided.warning) out.error(decided.warning);

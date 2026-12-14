@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SURVIVAL-BACKUP-SQLITE-CLI-FREE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Bun snapshots and mirrors committed WAL data without sqlite3."
+    },
+    "ops/SURVIVAL-BACKUP-SQLITE-CLI-FREE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The CLI stays preferred and a missing runtime is diagnosed."
+    },
+    "ops/SURVIVAL-BACKUP-SQLITE-CLI-FREE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Fingerprint records the target list with sqlite3 off PATH."
+    }
+  }
+}
