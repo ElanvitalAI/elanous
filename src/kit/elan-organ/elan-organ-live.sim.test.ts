@@ -147,6 +147,11 @@ test('LIVE-FOUR: four department Elans start in parallel through the door, each 
   expect(r.note?.unitsDone).toEqual(['requirements', 'booth-image', 'budget', 'teaser']);
   expect(r.elans.map(e => `${e.lease}:${e.elan}:${e.end}`)).toEqual(['slot-1:elan-mice-analyst-1:done', 'slot-2:elan-booth-designer-1:done', 'slot-3:elan-admin-sheet-1:done', 'slot-4:elan-promo-video-1:done']);
   expect(Object.fromEntries(Object.entries(r.outputs).map(([k, v]) => [k, v.map(a => a.id)]))).toEqual({ mice: ['mice.out'], design: ['design.out'], admin: ['admin.out'], promo: ['promo.out'] });
+  expect(r.events.length).toBeGreaterThan(0);
+  for (const event of r.events) {
+    expect(event.say?.trim()).toBeTruthy();
+    expect(event.say).not.toMatch(/[\r\n]/);
+  }
   const first = r.events.filter(e => e.gen === 1).slice(0, 14).map(e => e.type);
   expect(first).toEqual(['goal.received', 'organ.formed', 'member.joined', 'captain.elected',
     'member.joined', 'assign', 'signal.sent', 'member.joined', 'assign', 'signal.sent', 'member.joined', 'assign', 'signal.sent', 'member.joined']);
@@ -271,6 +276,12 @@ test('LIVE-AGGREGATE: the captain merges · a conflict is decided (reassign admi
     expect(r.note?.unitsDone).toEqual(['requirements', 'booth-image', 'budget', 'teaser', 'admin-fix-1']);
     const types = r.events.map(e => e.type);
     expect(types.filter(t => ['aggregate', 'consistency-check', 'conflict-resolved'].includes(t))).toEqual(['aggregate', 'consistency-check', 'aggregate', 'consistency-check', 'conflict-resolved']);
+    expect(r.events.filter(e => e.type === 'aggregate' || e.type === 'consistency-check').map(e => e.say)).toEqual([
+      'Collected 4 parts for Proposal package.',
+      'Booth area check failed.',
+      'Collected 4 parts for Proposal package.',
+      'Booth area check passed.',
+    ]);
     expect(r.events.filter(e => e.type === 'signal.sent' && e.kind === 'fix').map(e => e.to)).toEqual(['admin']);
     const g1 = r.events.filter(e => e.gen === 1).map(e => e.seq);
     expect(g1).toEqual(Array.from({ length: g1.length }, (_, i) => i + 1));

@@ -18,11 +18,11 @@ function policy(over: Partial<RelayPolicy> = {}, max: Record<string, number> = {
 
 describe('policy', () => {
   // HQ-RELAY-SESSIONS-AGY-FIRST (OP 12-11): agy first (Ultra · roomiest) · claude spared → order agy → codex → claude → grok
-  test('the live mix.yaml block parses: codex → agy → claude → grok (agy capped 12-12), every backend a catalog route', () => {
+  test('the live mix.yaml block parses: codex → agy → grok → claude (claude payer 0 until 12-18), every backend a catalog route', () => {
     const r = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
     expect(r.errors).toEqual([]);
     expect(r.policy.enabled).toBe(true);
-    expect(r.policy.order).toEqual(['codex', 'agy', 'claude', 'grok']);
+    expect(r.policy.order).toEqual(['codex', 'agy', 'grok', 'claude']);
     expect(r.policy.fallbackProvider).toBe('openrouter');
     for (const b of Object.values(r.policy.backends)) expect(b.maxSessions).toBeGreaterThan(0);
   });

@@ -91,3 +91,6 @@ export function mayWrite(by: string, owner: string | null): boolean {
   if (!owner) return true;
   return owner.toUpperCase() === who.toUpperCase();
 }
+
+/** Explicit hand brain allowlists by host. An absent host has no brain restriction. */
+export type WorldHostBrains = Readonly<Record<string, readonly string[]>>;

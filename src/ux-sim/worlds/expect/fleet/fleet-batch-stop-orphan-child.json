@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-STOP-ORPHAN-CHILD": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Child harness stop goes through terminateTree: SIGTERM-ignoring children and grandchildren are SIGKILLed after the process-terminate grace, so a SIGINTed batch leaves no tree, no orphan and no worktree."
+    }
+  }
+}

@@ -4,7 +4,7 @@
 // chat that accepts only live keys), the real relay ⊕ store, a fake vault, the real ai-connect.yaml key rows and the real setup check.
 // No shadow mode: these scenes, then the Windows 11 rerun.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, mkdirSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -217,6 +217,110 @@ describe('GRANT-REDEEM-IDEMPOTENT-DEVICE — the same device keeps its one seat'
     const again = await redeemOnDevice(w.code, { relay: RELAY, out: (l) => lines.push(l), seatsPath: w.seatsPath('cli'), fetch: w.fetchRelay, claudeCode: false, codex: async () => ({ ok: true }), brain: w.brain('cli') });
     expect(again.ok).toBe(true);
     expect(lines.join('\n')).toContain('already has a seat on this code');
+    expect(w.seatsTaken()).toBe(1);
+  });
+
+  test('seat file write failure after relay success preserves retry key and retry consumes no duplicate', async () => {
+    const w = world(1);
+    const path = w.seatsPath('pc');
+    const keys: string[] = [];
+    let failWrite = true;
+    const fetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/redeem')) keys.push(JSON.parse(String(init?.body)).redeemKey);
+      const response = await w.fetchRelay(url, init);
+      if (url.endsWith('/redeem') && failWrite) {
+        renameSync(path, `${path}.saved`);
+        mkdirSync(path); // force the final atomic rename to fail, after the relay has allocated the seat
+      }
+      return response;
+    };
+    const join = () => redeemCode(w.code, { relay: RELAY, install: 'install-pc-000001', name: 'pc', seatsPath: path, fetch, onLlm: async () => ({ ok: true }) });
+    const first = await join();
+    expect(first.ok).toBe(false);
+    expect((first as { code: string }).code).toBe('seat-file');
+    rmdirSync(path);
+    renameSync(`${path}.saved`, path);
+    failWrite = false;
+    const pending = JSON.parse(readFileSync(path, 'utf8')).pending;
+    expect(pending[0].key).toBe(keys[0]);
+    const retry = await join();
+    expect(retry.ok).toBe(true);
+    expect(keys[1]).toBe(keys[0]);
+    expect(w.seatsTaken()).toBe(1);
+    expect(readSeats(path)).toHaveLength(1);
+  });
+
+  test('a new client process retries a persisted key after the relay response is lost', async () => {
+    const w = world(1);
+    const keys: string[] = [];
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
+      if (new URL(req.url).pathname.endsWith('/redeem')) {
+        keys.push((await req.clone().json() as { redeemKey: string }).redeemKey);
+      }
+      return w.relay.handle(req);
+    } });
+    const relay = `http://127.0.0.1:${server.port}`;
+    const script = `
+      import { redeemCode } from ${JSON.stringify(new URL('./client.ts', import.meta.url).href)};
+      const [code, relay, seatsPath, drop] = process.argv.slice(1);
+      const transport = async (url, init) => {
+        const response = await fetch(url, init);
+        if (drop === 'yes' && url.endsWith('/redeem')) throw new Error('response lost');
+        return response;
+      };
+      const result = await redeemCode(code, { relay, seatsPath, install: 'install-pc-000001', name: 'pc', fetch: transport, onLlm: async () => ({ ok: true }) });
+      console.log(JSON.stringify({ pid: process.pid, result }));
+    `;
+    const run = async (drop: boolean) => {
+      const proc = Bun.spawn([process.execPath, '-e', script, w.code, relay, w.seatsPath('restart'), drop ? 'yes' : 'no'], { stdout: 'pipe', stderr: 'pipe' });
+      const [out, err, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      if (exit !== 0) throw new Error(`client process ${exit}: ${err}`);
+      return JSON.parse(out) as { pid: number; result: { ok: boolean; seat?: string } };
+    };
+    try {
+      const first = await run(true);
+      expect(first.result.ok).toBe(false);
+      expect(w.seatsTaken()).toBe(1);
+      const pending = JSON.parse(readFileSync(w.seatsPath('restart'), 'utf8')).pending;
+      expect(pending[0].key).toBe(keys[0]);
+      const second = await run(false);
+      expect(second.pid).not.toBe(first.pid);
+      expect(second.result.ok).toBe(true);
+      expect(keys).toHaveLength(2);
+      expect(keys[1]).toBe(keys[0]);
+      expect(w.seatsTaken()).toBe(1);
+      expect(readSeats(w.seatsPath('restart'))).toHaveLength(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('simultaneous same-device requests reuse one key and consume only one seat', async () => {
+    const w = world(1);
+    const keys: string[] = [];
+    let arrive!: () => void;
+    const barrier = new Promise<void>((resolve) => { arrive = resolve; });
+    const fetch = async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/redeem')) {
+        keys.push(JSON.parse(String(init?.body)).redeemKey);
+        if (keys.length === 2) arrive();
+        await barrier;
+      }
+      return w.fetchRelay(url, init);
+    };
+    const join = () => redeemCode(w.code, { relay: RELAY, install: 'install-pc-000001', name: 'pc', seatsPath: w.seatsPath('pc'), fetch, onLlm: async () => ({ ok: true }) });
+    const [a, b] = await Promise.all([join(), join()]);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    expect(w.seatsTaken()).toBe(1);
+    expect(readSeats(w.seatsPath('pc'))).toHaveLength(1);
+    expect(a.ok || b.ok).toBe(true);
+    for (const result of [a, b]) if (!result.ok) expect(result.code).toBe('busy');
+    const retry = await join();
+    expect(retry.ok).toBe(true);
+    expect(keys[2]).toBe(keys[0]);
+    const first = a.ok ? a : b;
+    if (first.ok && retry.ok) expect(first.seat).toBe(retry.seat);
     expect(w.seatsTaken()).toBe(1);
   });
 

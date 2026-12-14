@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ENT-DAEMON-ENTERPRISE-DBPATH
+    module: src/ux-sim/sim-world/enterprise/ent-daemon-enterprise-dbpath.ts

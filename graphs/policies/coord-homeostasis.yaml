@@ -49,6 +49,11 @@ routing:
   escalate_to: OP
   restorer: GUARDIAN
   deputy: RUN-DOCTOR
+  # `hand-duty-to-deputy` runs the TARGET agent's own declared deputy (agent.yaml homeostasis.deputy — today only GUARDIAN → run-doctor).
+  # An agent that declares none gets this action instead: ladder rung ① (judge.ts skips the deputy rung the same way). Before this,
+  # every acting/promises finding on such an agent was «수호자 집행 불가 — <agent>: no deputy declared» by construction (OP-RX-NO-DEPUTY ·
+  # 15 escalated rows 12-05..12-13). A row already written with the deputy action is re-prescribed while its sign still fails.
+  no_deputy_prescribe: restart-tick
   # An owner that resolves to one of these is replaced by digest_to (the crown is never carded by a probe).
   never_card: [CROWN]
 signs:

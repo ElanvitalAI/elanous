@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-EXE-BRANDING": {
+      "expect": "green",
+      "greenSince": "WIN-EXE-BRANDING",
+      "reason": "Both Windows packaging configurations enable executable resource editing with Elanous product and author metadata; mac targets remain unchanged."
+    }
+  }
+}

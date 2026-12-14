@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OP-ELAN-BOTTLENECK-DOCTOR-1-1
+    module: src/ux-sim/sim-world/ops/op-elan-bottleneck-doctor-1-1.ts

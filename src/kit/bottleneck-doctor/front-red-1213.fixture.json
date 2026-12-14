@@ -1,0 +1,850 @@
+{
+"source": "HQ land-graph train.jsonl + ledger.jsonl 2026-12-13 05:19~06:20Z (refusal-relevant rows · hosts pseudonymized · detail dropped) + bottleneck-doctor observations.jsonl 06:20:16Z",
+"at": "2026-12-13T06:20:16.541Z",
+"said": "greens_per_hour",
+"metrics": {
+"idle_with_work": null,
+"stalled_hands": null,
+"ready_to_claim_per_hour": null,
+"pregate_waiting": 0,
+"main_red_not_car": 0,
+"review_tick_health": 0,
+"greens_per_hour": 0,
+"judge_queue_median_wait": null,
+"lands_per_hour": 9,
+"target:greens_per_hour": 10,
+"target:lands_per_hour": 50,
+"host_load_per_cpu": 1.41,
+"train_stall_min": 6,
+"land_queue_depth": 58,
+"cars_per_landing_train": 1,
+"green_receipts_per_hour": 8,
+"land_per_green_ratio": 1.13,
+"landed_per_hour": 3
+},
+"train": [
+{
+"at": "2026-12-13T05:19:57.393Z",
+"event": "train.parked",
+"pr": 45968,
+"head": "02afd908b1437741bb9ae9e29e360dbd369ce506",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:22:06.330Z",
+"event": "train.parked",
+"pr": 45965,
+"head": "ba90add7e0beb7be8ba69e6be5c0febf17058e2d",
+"why": "review hold (queued): claimed by the single-PR land graph (landing in flight)"
+},
+{
+"at": "2026-12-13T05:22:06.330Z",
+"event": "train.parked",
+"pr": 45968,
+"head": "02afd908b1437741bb9ae9e29e360dbd369ce506",
+"why": "review hold (queued): claimed by the single-PR land graph (landing in flight)"
+},
+{
+"at": "2026-12-13T05:22:32.555Z",
+"event": "train.parked",
+"pr": 45962,
+"head": "3c273393fe2cca8736cc667ebf29d7345ae49d4a",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:22:32.555Z",
+"event": "train.parked",
+"pr": 45949,
+"head": "b51c4b082c27bef9aa1cb38a54b490edebd6be23",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:24:14.145Z",
+"event": "train.green-intake",
+"pr": 45966,
+"head": "cb05e224d6a8"
+},
+{
+"at": "2026-12-13T05:24:16.782Z",
+"event": "train.parked",
+"pr": 45966,
+"head": "cb05e224d6a8ac1aa3338e1344ded506db9050d2",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:28:53.821Z",
+"event": "train.green-intake",
+"pr": 45963,
+"head": "129646ea2d58"
+},
+{
+"at": "2026-12-13T05:29:02.123Z",
+"event": "train.parked",
+"pr": 45963,
+"head": "129646ea2d5843d76f20aedc8d4cdaf70997400e",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:30:34.169Z",
+"event": "train.green-intake",
+"pr": 45962,
+"head": "9fea9321ecaa"
+},
+{
+"at": "2026-12-13T05:30:49.221Z",
+"event": "train.parked",
+"pr": 45962,
+"head": "9fea9321ecaaf6ea7753b051e26aec8872026c1b",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:32:12.670Z",
+"event": "train.green-intake",
+"pr": 45972,
+"head": "b8d0f3633b4d"
+},
+{
+"at": "2026-12-13T05:34:49.433Z",
+"event": "train.parked",
+"pr": 45970,
+"head": "de701f40243c493180f13f4e0a2f1b42a000f123",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:34:49.434Z",
+"event": "train.parked",
+"pr": 45949,
+"head": "b51c4b082c27bef9aa1cb38a54b490edebd6be23",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:35:22.677Z",
+"event": "train.parked",
+"pr": 45910,
+"head": "92fc2567d26f69a1c5497e777698f9588eb9b181",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:35:22.677Z",
+"event": "train.parked",
+"pr": 45973,
+"head": "b599480d5b6546c70e41e86bcb5d0bb4e77d19cc",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:35:22.678Z",
+"event": "train.parked",
+"pr": 45972,
+"head": "b8d0f3633b4d30e09473bc7b8732c6d4b68842ad",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:37:01.646Z",
+"event": "train.parked",
+"pr": 45962,
+"head": "9fea9321ecaaf6ea7753b051e26aec8872026c1b",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:38:30.448Z",
+"event": "train.parked",
+"pr": 45966,
+"head": "cb05e224d6a8ac1aa3338e1344ded506db9050d2",
+"why": "review hold (queued): claimed by the single-PR land graph (landing in flight)"
+},
+{
+"at": "2026-12-13T05:38:30.449Z",
+"event": "train.parked",
+"pr": 45963,
+"head": "129646ea2d5843d76f20aedc8d4cdaf70997400e",
+"why": "review hold (queued): claimed by the single-PR land graph (landing in flight)"
+},
+{
+"at": "2026-12-13T05:40:12.883Z",
+"event": "train.parked",
+"pr": 45949,
+"head": "e6ed8af9a40eeb71fed325b4ccfbe470a71edd73",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:40:12.883Z",
+"event": "train.parked",
+"pr": 45910,
+"head": "04d7868d680cc1292546beffeb53384f84a1ae06",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:41:38.047Z",
+"event": "train.parked",
+"pr": 45972,
+"head": "b8d0f3633b4d30e09473bc7b8732c6d4b68842ad",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:41:38.047Z",
+"event": "train.parked",
+"pr": 45949,
+"head": "e6ed8af9a40eeb71fed325b4ccfbe470a71edd73",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:44:54.710Z",
+"event": "train.parked",
+"pr": 45910,
+"head": "04d7868d680cc1292546beffeb53384f84a1ae06",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:45:16.943Z",
+"event": "train.green-intake",
+"pr": 44956,
+"head": "3983a6f9313d"
+},
+{
+"at": "2026-12-13T05:45:20.886Z",
+"event": "train.parked",
+"pr": 45944,
+"head": "e142c2a39e3a2335d0cd247183dec394cae60e23",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:45:20.887Z",
+"event": "train.parked",
+"pr": 45962,
+"head": "1eb3c53c536ca474e932608c17eabe1a7a826308",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:45:20.887Z",
+"event": "train.parked",
+"pr": 44956,
+"head": "3983a6f9313d190480591b4aa520d9ea55386cfe",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:45:24.920Z",
+"event": "train.build",
+"commit": "d9a02713c828d640832fcc813a4e840b36804932",
+"cars": [
+45970
+]
+},
+{
+"at": "2026-12-13T05:45:31.989Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-1",
+"shard": "isolation",
+"commit": "d9a02713c828d640832fcc813a4e840b36804932"
+},
+{
+"at": "2026-12-13T05:46:21.697Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-2",
+"shard": "ratchet",
+"commit": "d9a02713c828d640832fcc813a4e840b36804932"
+},
+{
+"at": "2026-12-13T05:47:28.507Z",
+"event": "train.build",
+"commit": "bfdf282914b9c9686d96b1465377022869574262",
+"cars": [
+45973
+]
+},
+{
+"at": "2026-12-13T05:47:30.379Z",
+"event": "train.shard",
+"verdict": "unmeasured",
+"host": "host-3",
+"shard": "tsc",
+"commit": "d9a02713c828d640832fcc813a4e840b36804932"
+},
+{
+"at": "2026-12-13T05:47:35.874Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-4",
+"shard": "isolation",
+"commit": "bfdf282914b9c9686d96b1465377022869574262"
+},
+{
+"at": "2026-12-13T05:48:48.796Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-1",
+"shard": "tsc",
+"commit": "bfdf282914b9c9686d96b1465377022869574262"
+},
+{
+"at": "2026-12-13T05:48:49.465Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-1",
+"shard": "tsc",
+"commit": "d9a02713c828d640832fcc813a4e840b36804932"
+},
+{
+"at": "2026-12-13T05:48:57.350Z",
+"event": "train.parked",
+"pr": 45962,
+"head": "1eb3c53c536ca474e932608c17eabe1a7a826308",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:48:57.350Z",
+"event": "train.parked",
+"pr": 44956,
+"head": "3983a6f9313d190480591b4aa520d9ea55386cfe",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:49:13.797Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-5",
+"shard": "ratchet",
+"commit": "bfdf282914b9c9686d96b1465377022869574262"
+},
+{
+"at": "2026-12-13T05:49:14.175Z",
+"event": "train.green-intake",
+"pr": 45974,
+"head": "5abaa0e00a02"
+},
+{
+"at": "2026-12-13T05:49:17.263Z",
+"event": "train.parked",
+"pr": 45974,
+"head": "5abaa0e00a0210cb1cb26137ffb8609e2d7950a1",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:49:26.878Z",
+"event": "train.landed",
+"pr": 45973,
+"head": "b599480d5b6546c70e41e86bcb5d0bb4e77d19cc"
+},
+{
+"at": "2026-12-13T05:53:43.537Z",
+"event": "train.parked",
+"pr": 45970,
+"head": "905efe73280b39c5154bf5185c92762150d053d2",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T05:53:47.309Z",
+"event": "train.build",
+"commit": "4949b2a6fdf9e484b7c1b2ca3333e655b6ef2a28",
+"cars": [
+45972
+]
+},
+{
+"at": "2026-12-13T05:55:12.666Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-5",
+"shard": "ratchet",
+"commit": "4949b2a6fdf9e484b7c1b2ca3333e655b6ef2a28"
+},
+{
+"at": "2026-12-13T05:55:21.271Z",
+"event": "train.parked",
+"pr": 45974,
+"head": "5abaa0e00a0210cb1cb26137ffb8609e2d7950a1",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T05:56:05.083Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-6",
+"shard": "tsc",
+"commit": "4949b2a6fdf9e484b7c1b2ca3333e655b6ef2a28"
+},
+{
+"at": "2026-12-13T05:56:18.671Z",
+"event": "train.landed",
+"pr": 45972,
+"head": "b8d0f3633b4d30e09473bc7b8732c6d4b68842ad"
+},
+{
+"at": "2026-12-13T06:01:35.491Z",
+"event": "train.parked",
+"pr": 44956,
+"head": "3983a6f9313d190480591b4aa520d9ea55386cfe",
+"why": "repair-lane: conflict · base 95b7219cda9c · main c99dc7e97478"
+},
+{
+"at": "2026-12-13T06:03:22.520Z",
+"event": "train.parked",
+"pr": 45956,
+"head": "56385b04e49105337b4c67db262ffda8e444adaa",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T06:03:57.215Z",
+"event": "train.parked",
+"pr": 45976,
+"head": "08206190e7203fa9773e2056c0bb739bd794438c",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T06:08:51.707Z",
+"event": "train.green-intake",
+"pr": 45978,
+"head": "a56d779a06e5"
+},
+{
+"at": "2026-12-13T06:09:02.522Z",
+"event": "train.parked",
+"pr": 45956,
+"head": "75f2a3e1a120ed7d163862b8afd5ef2fde166eec",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T06:09:02.522Z",
+"event": "train.parked",
+"pr": 45978,
+"head": "a56d779a06e5fb2a47a874fa925f2d5cfa0eb242",
+"why": "review hold (queued): review pending before boarding: review (absence delegation crown-1103-0200-absence expired 2026-12-12T06:20:00+09:00 — every PR needs a cl"
+},
+{
+"at": "2026-12-13T06:09:06.268Z",
+"event": "train.build",
+"commit": "37c9e938ccef0b427f78eeea917f05d7dc9f8c12",
+"cars": [
+45970
+]
+},
+{
+"at": "2026-12-13T06:09:21.601Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-7",
+"shard": "tsc",
+"commit": "37c9e938ccef0b427f78eeea917f05d7dc9f8c12"
+},
+{
+"at": "2026-12-13T06:09:23.052Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-5",
+"shard": "isolation",
+"commit": "37c9e938ccef0b427f78eeea917f05d7dc9f8c12"
+},
+{
+"at": "2026-12-13T06:10:32.115Z",
+"event": "train.parked",
+"pr": 45976,
+"head": "08206190e7203fa9773e2056c0bb739bd794438c",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T06:10:42.881Z",
+"event": "train.shard",
+"verdict": "green",
+"host": "host-8",
+"shard": "ratchet",
+"commit": "37c9e938ccef0b427f78eeea917f05d7dc9f8c12"
+},
+{
+"at": "2026-12-13T06:11:48.031Z",
+"event": "train.green-intake",
+"pr": 45970,
+"head": "bca11cdefc79"
+},
+{
+"at": "2026-12-13T06:11:54.788Z",
+"event": "train.build",
+"commit": "ad6d4beea50c89db2859c2657fb162c21362cf6a",
+"cars": [
+45970
+]
+},
+{
+"at": "2026-12-13T06:13:02.238Z",
+"event": "train.parked",
+"pr": 45978,
+"head": "a56d779a06e5fb2a47a874fa925f2d5cfa0eb242",
+"why": "review hold (queued): review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0"
+},
+{
+"at": "2026-12-13T06:13:50.582Z",
+"event": "train.build",
+"commit": "393866d235867698fbbae844f2e0c3a41fccd036",
+"cars": [
+45970
+]
+},
+{
+"at": "2026-12-13T06:14:17.548Z",
+"event": "train.landed",
+"pr": 45970,
+"head": "bca11cdefc794a8274c2689320ce24767d5b8d73"
+}
+],
+"ledger": [
+{
+"at": "2026-12-13T05:21:08.363Z",
+"event": "card",
+"pr": 45909,
+"head": "bff8eae4a5eb175858f41d435167a43684717cfd",
+"why": "incident mail (case pr-45909-ratchet-preflight)",
+"cls": "ratchet-preflight",
+"to": []
+},
+{
+"at": "2026-12-13T05:21:20.906Z",
+"event": "decision",
+"pr": 45909,
+"head": "bff8eae4a5eb175858f41d435167a43684717cfd",
+"why": "gate refused this head: STOP preflight rc=1 · ratchet: cli-argv-contract tree > no new eln argv the CLI parser rejects (frozen baseline) | graphs/policies/doors",
+"cls": "ratchet-preflight",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:21:22.513Z",
+"event": "decision",
+"pr": 43010,
+"head": "9265230112a896648ce353fe13ba135f135895b0",
+"why": "repair lane: needs-rebuild — 3 repair attempts failed on this head (rebuild on a new branch from main or close · 1432 behind main · normal · own-file hunks left",
+"cls": "merge-conflict",
+"action": "skip"
+},
+{
+"at": "2026-12-13T05:21:32.765Z",
+"event": "decision",
+"pr": 44062,
+"head": "6f9a3dbecd7de32958578f479f9a4bdd1890857c",
+"why": "pregate RED: rules-and-ratchets=1",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:21:35.064Z",
+"event": "decision",
+"pr": 45966,
+"head": "cb05e224d6a8ac1aa3338e1344ded506db9050d2",
+"why": "receipt 12121e6adf7e ≠ head cb05e224d6a8 · re-gate pregate-light-c0275ea8e3fc9be6 running on host-5",
+"cls": "stale-head",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:21:36.316Z",
+"event": "decision",
+"pr": 45916,
+"head": "f4ac62f6ed26ae55a272a9fdb3f3ebfe0b6b844d",
+"why": "pregate RED: rules-and-ratchets=1",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:21:37.022Z",
+"event": "decision",
+"pr": 45874,
+"head": "83f929e381766eb5e2ab4764fc0f4430da1533b8",
+"why": "pregate RED: rules-and-ratchets=1",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:21:37.155Z",
+"event": "decision",
+"pr": 45410,
+"head": "ee09c93f7397f742ed9f52c2892d46d0084fff7c",
+"why": "pregate RED: rules-and-ratchets=1",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:23:46.571Z",
+"event": "decision",
+"pr": 45966,
+"head": "cb05e224d6a8ac1aa3338e1344ded506db9050d2",
+"why": "empty focused set on a code PR · event: gate-desk-pregate-light",
+"cls": "no-focused-stage",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:29:50.369Z",
+"event": "decision",
+"pr": 45973,
+"head": "b29afe9177ae0311c3f5e16194c72417b1ff4374",
+"why": "pregate RED: ratchet=1 · event: gate-desk-pregate-light",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:37:23.051Z",
+"event": "card",
+"pr": 44185,
+"head": "6ca8de86d99625e082497fc7f19457bd1879cc42",
+"why": "incident mail (case pr-44185-tsc)",
+"cls": "tsc",
+"to": []
+},
+{
+"at": "2026-12-13T05:37:40.137Z",
+"event": "decision",
+"pr": 45970,
+"head": "de701f40243c493180f13f4e0a2f1b42a000f123",
+"why": "review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0200-absence expired 20",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:37:40.137Z",
+"event": "card",
+"pr": 45970,
+"head": "de701f40243c493180f13f4e0a2f1b42a000f123",
+"why": "incident mail (case pr-45970-review-must-fix)",
+"cls": "review-must-fix",
+"to": []
+},
+{
+"at": "2026-12-13T05:37:40.214Z",
+"event": "decision",
+"pr": 45962,
+"head": "9fea9321ecaaf6ea7753b051e26aec8872026c1b",
+"why": "functional mustFix (4 · non-security · auto-waiver forbidden): `golden-sanitize-live.sh`가 SSH 키와 설정을 제거하지만 `hq-cloud-startup.sh`의 기본 pull은 `ssh gcp-dream`에 의존하므",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:37:40.215Z",
+"event": "card",
+"pr": 45962,
+"head": "9fea9321ecaaf6ea7753b051e26aec8872026c1b",
+"why": "incident mail (case pr-45962-review-must-fix)",
+"cls": "review-must-fix",
+"to": []
+},
+{
+"at": "2026-12-13T05:37:42.345Z",
+"event": "decision",
+"pr": 45910,
+"head": "04d7868d680cc1292546beffeb53384f84a1ae06",
+"why": "receipt bfa3c01dd118 ≠ head 04d7868d680c · receipt supply: receipt bfa3c01dd118 ≠ head 04d7868d680c · re-gate pregate-light-56b3ed54e97bbfb5",
+"cls": "stale-head",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:37:43.163Z",
+"event": "decision",
+"pr": 44004,
+"head": "3ec956b53d9883cc40de5b2e3c6dc303fd621f77",
+"why": "gate refused this head: STOP tsc-preflight rc=1 (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지) · src/graph-runner/body-handler.test.ts(5,10): ",
+"cls": "tsc",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:37:43.178Z",
+"event": "decision",
+"pr": 44185,
+"head": "6ca8de86d99625e082497fc7f19457bd1879cc42",
+"why": "gate refused this head: STOP tsc-preflight rc=1 (land-enqueue 와 같은 main-delta 타입검사 · 11-20 #38817 main 빨강 재발 방지) · src/kit/incident/incident-episode-dedupe.test",
+"cls": "tsc",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:40:43.549Z",
+"event": "decision",
+"pr": 45949,
+"head": "e6ed8af9a40eeb71fed325b4ccfbe470a71edd73",
+"why": "review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0200-absence expired 20",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:40:43.795Z",
+"event": "decision",
+"pr": 45972,
+"head": "b8d0f3633b4d30e09473bc7b8732c6d4b68842ad",
+"why": "review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0200-absence expired 20",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T05:44:12.215Z",
+"event": "decision",
+"pr": 45910,
+"head": "04d7868d680cc1292546beffeb53384f84a1ae06",
+"why": "review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0200-absence expired 20",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:01:11.547Z",
+"event": "decision",
+"pr": 45974,
+"head": "5abaa0e00a0210cb1cb26137ffb8609e2d7950a1",
+"why": "review fail by terra on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · review (absence delegation crown-1103-0200-absence expired 20",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:01:11.547Z",
+"event": "card",
+"pr": 45974,
+"head": "5abaa0e00a0210cb1cb26137ffb8609e2d7950a1",
+"why": "incident mail (case pr-45974-review-must-fix)",
+"cls": "review-must-fix",
+"to": []
+},
+{
+"at": "2026-12-13T06:01:11.652Z",
+"event": "decision",
+"pr": 45962,
+"head": "1eb3c53c536ca474e932608c17eabe1a7a826308",
+"why": "functional mustFix (2 · non-security · auto-waiver forbidden): 앞 지적(직전 head must #1): `golden-sanitize-live.sh`가 SSH 키와 설정을 제거하지만 `hq-cloud-startup.sh`의 기본 pull",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:01:11.653Z",
+"event": "card",
+"pr": 45962,
+"head": "1eb3c53c536ca474e932608c17eabe1a7a826308",
+"why": "incident mail (case pr-45962-review-must-fix)",
+"cls": "review-must-fix",
+"to": []
+},
+{
+"at": "2026-12-13T06:01:11.890Z",
+"event": "card",
+"pr": 45910,
+"head": "04d7868d680cc1292546beffeb53384f84a1ae06",
+"why": "incident mail (case pr-45910-review-must-fix)",
+"cls": "review-must-fix",
+"to": []
+},
+{
+"at": "2026-12-13T06:01:12.344Z",
+"event": "decision",
+"pr": 45976,
+"head": "acaa330adaea3f0ce2431164325a6fe37f80fbca",
+"why": "pregate RED: changed-tsc=1",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:01:12.344Z",
+"event": "card",
+"pr": 45976,
+"head": "acaa330adaea3f0ce2431164325a6fe37f80fbca",
+"why": "incident mail (case pr-45976-pregate-red)",
+"cls": "pregate-red",
+"to": []
+},
+{
+"at": "2026-12-13T06:01:12.954Z",
+"event": "decision",
+"pr": 45970,
+"head": "bca11cdefc794a8274c2689320ce24767d5b8d73",
+"why": "receipt de701f40243c ≠ head bca11cdefc79 · re-gate pregate-light-3e0281ea156f3e4f running on host-5",
+"cls": "stale-head",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:01:12.966Z",
+"event": "card",
+"pr": 45949,
+"head": "e6ed8af9a40eeb71fed325b4ccfbe470a71edd73",
+"why": "incident mail (case pr-45949-review-must-fix)",
+"cls": "review-must-fix",
+"to": []
+},
+{
+"at": "2026-12-13T06:01:14.461Z",
+"event": "decision",
+"pr": 43026,
+"head": "8a6ee72c69e683fa915de10da727292da11aafc5",
+"why": "repair lane: needs-rebuild — 3 repair attempts failed on this head (rebuild on a new branch from main or close · 682 behind main · normal · own-file hunks left:",
+"cls": "merge-conflict",
+"action": "skip"
+},
+{
+"at": "2026-12-13T06:01:21.380Z",
+"event": "decision",
+"pr": 45422,
+"head": "cf8033115325608831fb13eef4ed30a3fcbe7de2",
+"why": "focused 47 pass 1 fail",
+"cls": "baseline-failing-focused",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:01:21.381Z",
+"event": "card",
+"pr": 45422,
+"head": "cf8033115325608831fb13eef4ed30a3fcbe7de2",
+"why": "incident mail (case pr-45422-baseline-failing-focused)",
+"cls": "baseline-failing-focused",
+"to": []
+},
+{
+"at": "2026-12-13T06:01:22.848Z",
+"event": "decision",
+"pr": 44131,
+"head": "e63bac62c6e430303fd5a19205cc55bd08cf3c31",
+"why": "pregate RED: merge-main=128",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:01:38.315Z",
+"event": "card",
+"pr": 45410,
+"head": "ee09c93f7397f742ed9f52c2892d46d0084fff7c",
+"why": "incident mail (case pr-45410-pregate-red)",
+"cls": "pregate-red",
+"to": []
+},
+{
+"at": "2026-12-13T06:01:41.772Z",
+"event": "decision",
+"pr": 45970,
+"head": "bca11cdefc794a8274c2689320ce24767d5b8d73",
+"why": "focused 55 pass 1 fail · event: gate-desk-pregate-light",
+"cls": "baseline-failing-focused",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:08:08.245Z",
+"event": "decision",
+"pr": 45975,
+"head": "8ce53e1f7d013d2599a3e31068e596c1e0dc1207",
+"why": "pregate RED: changed-tsc=1, ratchet=1 · event: gate-desk-pregate-light",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:08:23.290Z",
+"event": "decision",
+"pr": 44473,
+"head": "1bccc94646aa98c3bd6c4b58d4196798854e067a",
+"why": "pregate RED: changed-tsc=1 · event: gate-desk-pregate-light",
+"cls": "pregate-red",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:09:10.952Z",
+"event": "decision",
+"pr": 45956,
+"head": "75f2a3e1a120ed7d163862b8afd5ef2fde166eec",
+"why": "functional mustFix (8 · non-security · auto-waiver forbidden): 앞 지적(직전 head must #1): 사본의 I1 복사가 실패한 뒤 같은 full의 I2 복사가 성공하면 `markHeld()`가 I2를 추가하고 `pointerFor()",
+"cls": "review-must-fix",
+"action": "refuse"
+},
+{
+"at": "2026-12-13T06:15:01.162Z",
+"event": "decision",
+"pr": 45979,
+"head": "1c39e5a8f02fa9b6efa0e437d2fc6af4d8feccf7",
+"why": "draft · event: gate-desk-pregate-light",
+"action": "skip"
+}
+]
+}

@@ -129,12 +129,15 @@ export function resolveStaticLeaseItem(raw: string): StaticLeaseItem | { refused
   const entry = SERVICE_KEY_CATALOG.find((e) => e.id === token || e.envNames.includes(token) || (e.storeIds ?? []).includes(token));
   if (!entry) return { refused: 'unknown-item', detail: '카탈로그 밖 이름은 임대하지 않는다(설계 §3.2 거부 목록)' };
   if (entry.kind !== 'api-key') return { refused: 'not-static', detail: `${entry.id} 는 ${entry.kind} — 정적 키가 아니다(OAuth 는 mirror lease · V2)` };
-  const envName = entry.envNames.includes(token) ? token : entry.envNames.length === 1 ? entry.envNames[0]! : undefined;
+  const slotIndex = (entry.storeIds ?? []).indexOf(token);
+  // Multi-slot mappings must be explicit and complete; never guess from a partial catalog.
+  const slotEnv = slotIndex >= 0 && entry.storeIds?.length === entry.envNames.length ? entry.envNames[slotIndex] : undefined;
+  const envName = entry.envNames.includes(token) ? token : entry.envNames.length === 1 ? entry.envNames[0]! : slotEnv;
   if (!envName) return { refused: 'ambiguous-item', detail: `${entry.id} 는 키 캐시 이름이 하나로 정해지지 않는다 — 환경 변수 이름으로 지정하라` };
   const cacheName = envName.toLowerCase();
   if (!CACHE_NAME_PATTERN.test(cacheName)) return { refused: 'unknown-item', detail: 'invalid cache name' };
   // 저장소 ID 는 칸이 하나인 항목에서만 원천으로 본다(다중 칸 항목의 슬롯을 다른 칸 값으로 잘못 짝짓지 않는다).
-  const sourceIds = entry.envNames.length === 1 ? [...(entry.storeIds ?? []), envName, entry.id] : [envName];
+  const sourceIds = entry.envNames.length === 1 ? [...(entry.storeIds ?? []), envName, entry.id] : slotEnv ? [token, envName] : [envName];
   return { id: entry.id, envName, cacheName, sourceIds };
 }
 
@@ -279,7 +282,18 @@ function resolveDeps(deps: StaticLeaseDeps) {
     policy: deps.policy ?? defaultPolicy(configDir),
     tailnetStatus: deps.tailnetStatus ?? defaultTailnetStatus,
     ssh: deps.ssh ?? defaultStaticLeaseSsh,
-    knownConfigRoots: deps.knownConfigRoots ?? defaultKnownConfigRoots,
+    knownConfigRoots: deps.knownConfigRoots ?? (() => {
+      const roots = defaultKnownConfigRoots();
+      // Additional roots are an explicit owner-only lease policy, not an arbitrary target grant.
+      try {
+        const path = join((deps.configDir ?? defaultConfigDir)(), STATIC_LEASE_POLICY_FILE);
+        const st = lstatSync(path);
+        if (!st.isFile() || (process.getuid && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) return roots;
+        const raw = JSON.parse(readFileSync(path, 'utf8'));
+        if (Array.isArray(raw.allowedConfigRoots) && raw.allowedConfigRoots.every((v: unknown) => typeof v === 'string' && v.startsWith('/') && !v.includes('\0'))) roots.push(...raw.allowedConfigRoots);
+      } catch { /* absent or invalid policy adds no roots */ }
+      return roots;
+    }),
     log: deps.log ?? defaultLog,
     sleep: deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))),
   };

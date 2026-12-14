@@ -34,7 +34,8 @@ function basePorts(over: Partial<ConductorPorts>): ConductorPorts {
     readBatch: () => null,
     pregateStart: no,
     pregatePoll: () => null,
-    prView: () => null,
+    // FLEET-NO-PUSH-FOREIGN-PR: the repaired PRs are the fleet's own branches
+    prView: (pr: number) => ({ state: 'OPEN', isDraft: true, head: 'a'.repeat(40), branch: `fleet/land-repair-${pr}`, title: `fleet: repair ${pr}`, labels: [] }),
     prReady: () => false,
     mail: () => false,
     ...over,

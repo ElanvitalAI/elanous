@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-GEN3D-PLACE": { "expect": "green", "reason": "GLB admission, floor placement, edits and shared render transforms.", "greenSince": "2026-12-14" },
+    "desktop/BOOTH-GEN3D-PLACE-EDGES": { "expect": "green", "reason": "Invalid files are refused, heavy models are kept and positions are clamped.", "greenSince": "2026-12-14" },
+    "desktop/BOOTH-GEN3D-PLACE-EVENT": { "expect": "green", "reason": "Synthetic prop requests drive state and status through the production handler.", "greenSince": "2026-12-14" }
+  }
+}

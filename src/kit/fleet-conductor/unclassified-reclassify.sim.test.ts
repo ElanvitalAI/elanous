@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeRoute, readLedger, takeLock, type ConductorPorts } from './graph-nodes.js';
+import { loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, nodeRoute, readLedger, takeLock, type ConductorPorts } from './graph-nodes.js';
 import { classifyEnvelope } from './index.js';
 
 const policy = loadFleetConductorPolicy();
@@ -20,6 +20,25 @@ const row = (id: string, over: Record<string, unknown>) => ({
 const events = (dir: string) => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x) as Record<string, unknown>);
 
 describe('FLEET-UNCLASSIFIED-RECLASSIFY', () => {
+  test('GOAL-LAND-REPAIR-45887-PROOF: autopsy retries a brain supply failure and route recovers an existing card', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fc-brain-supply-'));
+    try {
+      const goals = {
+        fresh: row('fresh', { status: 'autopsy', summary: 'brain supply: no brain supplied for code (fleet-batch · capsule)' }),
+        saved: row('saved', { summary: 'agy:gemini-4-hydrogen-medium — tool calls 0 — the brain answe' }),
+      };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+      const d = { dir, now: NOW, runId: 'brain-supply', policy, ports: {} as ConductorPorts };
+      expect(nodeAutopsy(d).decided).toEqual({ fresh: 'brain-supply-none→verified' });
+      expect(nodeRoute(d).recarded).toEqual(['saved']);
+      const ledger = readLedger(d);
+      expect(ledger.goals.fresh).toMatchObject({ status: 'verified', cls: 'brain-supply-none' });
+      expect(ledger.goals.saved).toMatchObject({ status: 'routed', cls: 'brain-supply-none' });
+      expect(ledger.goals.fresh?.attempts).toBe(1);
+      expect(ledger.goals.saved?.attempts).toBe(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('the live 12-06 summaries each get a class', () => {
     const cases: Array<[string, string, string]> = [
       ['child-harness spawn: repair target #40568 is CLOSED — nothing to repair', 'repair-target-gone', 'next'],

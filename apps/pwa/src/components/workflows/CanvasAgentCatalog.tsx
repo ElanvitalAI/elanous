@@ -7,9 +7,12 @@ import type { NexusClient } from '@/nexus/client';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { DESKTOP_ELAN_CARDS_PATH } from '../../../../../src/nexus/api/rest-route-paths';
 import { CanvasAgentCard } from './CanvasAgentCard';
+import { useDesktopShell } from '@/lib/desktop-menu-tree';
+import { visibleCanvasCards } from './canvas-card-audience';
 import { canvasViewAdapter, type CanvasGraphSource } from './canvas-view-adapter';
 
-type Card = { id: string; canvas?: string; canvasGraphs?: Record<string, CanvasGraphSource>; canvasUnits?: Record<string, CanvasGraphSource> };
+type Card = { id: string; canvas?: string; canvasGraphs?: Record<string, CanvasGraphSource>; canvasUnits?: Record<string, CanvasGraphSource>; audience?: 'product' | 'hq' };
+
 
 function Agent({ card, client }: { card: Card; client: NexusClient }) {
   const yaml = card.canvas!;
@@ -52,6 +55,7 @@ export function CanvasAgentCatalog({ client, agentId }: { client: NexusClient; a
   const daemon = useContext(DaemonContext);
   const [cards, setCards] = useState<Card[]>([]);
   const [error, setError] = useState(false);
+  const { advanced } = useDesktopShell();
   useEffect(() => {
     if (!daemon?.config.baseUrl) return;
     let active = true;
@@ -61,10 +65,11 @@ export function CanvasAgentCatalog({ client, agentId }: { client: NexusClient; a
     }, () => { if (active) { setCards([]); setError(true); } });
     return () => { active = false; };
   }, [daemon?.client, daemon?.config.baseUrl, daemon?.config.token]);
-  if (!cards.length && !error) return null;
+  const shown = visibleCanvasCards(cards, { advanced, ...(agentId ? { agentId } : {}) });
+  if (!shown.length && !error) return null;
   return <aside aria-label="Elans" className="flex flex-col gap-2 overflow-auto p-2">
     {error && <p role="status">Elans unavailable</p>}
-    {cards.filter(card => !agentId || canvasViewAdapter({ yaml: card.canvas!, graphs: {} })?.id === agentId).map(card => <Agent key={card.id} card={card} client={client} />)}
+    {shown.filter(card => !agentId || canvasViewAdapter({ yaml: card.canvas!, graphs: {} })?.id === agentId).map(card => <Agent key={card.id} card={card} client={client} />)}
   </aside>;
 }
 

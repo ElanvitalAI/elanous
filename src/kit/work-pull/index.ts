@@ -321,3 +321,12 @@ export function activateRoster(root: string, version: string): boolean {
   renameSync(`${path}.tmp`, path);
   return true;
 }
+
+/** RELEASE-ROSTER-NEXT-AUTO E2: rank ids of `version` that are not on its board (moved off) — reported, never blocking; the
+ *  rest of the rank still orders work next. An unread board (empty list) names nothing (no false «missing»). */
+export function rosterOffBoard(ledger: RosterLedger | undefined, version: string, board: readonly string[]): string[] {
+  const rank = rosterRank(ledger, version);
+  if (!rank || !board.length) return [];
+  const on = new Set(board);
+  return [...rank.keys()].filter((id) => !on.has(id));
+}

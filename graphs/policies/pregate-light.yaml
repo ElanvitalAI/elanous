@@ -12,6 +12,7 @@
 #    A listed test the checkout lacks = RED ratchet-missing (on_missing: fail) — never a GREEN that skipped a ratchet the train runs.
 #    No ratchet block = the old three steps.
 schema: 1
+failure_tail_chars: 28000 # combined stdout/stderr tail retained for the failing stage
 ratchet:
   timeout_sec: 300
   per_test_timeout_sec: 60      # bun test per-test ceiling (--timeout); prevents loaded-host 5s false RED while timeout_sec caps the whole step

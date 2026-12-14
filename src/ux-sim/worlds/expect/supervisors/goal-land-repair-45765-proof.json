@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45765-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GOAL-LAND-REPAIR-45765-PROOF",
+      "reason": "The production landing review gate rejects stale and failing reviews and accepts a passing review of the repaired head."
+    }
+  }
+}

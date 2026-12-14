@@ -3,7 +3,7 @@
 // the failure paths: map unreadable → judgment-failed receipt · cell write fails → failure receipt, no registered row · an empty
 // map → no registered row. Expected values are literals counted from how the universe is built (rule 11).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseLivenessPolicy } from '../pin-liveness/index.js';
@@ -96,6 +96,8 @@ describe('hot-split — five sets of PRs over seven days on one hot file (test u
     const cell = u.cells[0]!;
     expect([cell.owner, cell.priority, cell.dispatchKind, cell.doneProof.universe, cell.doneProof.command]).toEqual(['TC', 'P2', 'code', 'test', 'bun test src/kit/feature-overlap/hot-split.test.ts']);
     expect(cell.title).toBe(`핫파일 분리 리팩터 — ${HOT} (7일 겹침 무게 3.41 · 3일 · 기능 쌍 3)`);
+    expect(cell.doneCriterion).toContain('책임 단위');
+    expect(cell.doneCriterion).not.toContain('무게가 분리 전');
     expect(cell.body).toContain('겹친 기능 쌍: #101 × #102 · #103 × #104 · #105 × #106');
     const reg = u.rows.filter(r => r.kind === 'registered');
     expect(reg).toEqual([{ kind: 'registered', at: new Date(T0 + 3 * DAY + 10 * HOUR).toISOString(), file: HOT, cell: id, owner: 'TC', weight: 3.41, days: 3, pairs: ['#101 × #102', '#103 × #104', '#105 × #106'] }]);
@@ -201,4 +203,16 @@ describe('hot-split — failure paths', () => {
       expect(hotSplitTick({ ...bad, log: () => {} }, HS, new Date(T0 + 3 * DAY)).map(x => x.event)).toEqual(['judge-failed']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+});
+
+
+test('ELAN design separates world guide and resident contracts into linked responsibility documents', () => {
+  const root = readFileSync('docs/conductor/ELAN.md', 'utf8');
+  const world = readFileSync('docs/conductor/ELAN-WORLD-GUIDE.md', 'utf8');
+  const contracts = readFileSync('docs/conductor/ELAN-RESIDENT-CONTRACTS.md', 'utf8');
+  expect(root).toContain('(ELAN-WORLD-GUIDE.md)');
+  expect(root).toContain('(ELAN-RESIDENT-CONTRACTS.md)');
+  expect(world).toContain('### 0b. 세계 안내');
+  expect(contracts).toContain('### 0i. 상주 엘란 기관 계약');
+  expect(contracts).toContain('### 0j. 엘란 지능 계약');
 });

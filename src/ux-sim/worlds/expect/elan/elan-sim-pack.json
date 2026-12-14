@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-SIMKIT-PACK": {
+      "expect": "green",
+      "reason": "Every registered elan scene is a SimKit pack scene elan/<SCENE>; sim run, the judge evidence argv and the Weave Play node seam share one receipt.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

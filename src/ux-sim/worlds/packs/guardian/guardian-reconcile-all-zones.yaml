@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-RECONCILE-ALL-ZONES
+    module: src/ux-sim/sim-world/guardian/guardian-reconcile-all-zones.ts

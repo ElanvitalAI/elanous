@@ -10,7 +10,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { llmPackView } from '../resource-facts/llm-pack.js';
 
-const policy = loadReviewMixPolicy();
+// CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): the shipped no-subscription column is agy alone now (claude-acp 0) — this file tests the
+// decision logic over the two-ACP pair, so it pins that pair here instead of reading it from the shipped pack.
+const policy = { ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 50, 'gemini-acp': 50 } };
 const ok: ReviewSignals = { codexLevel: 'L0', grokUsable: true, geminiBlocked: null, claude: { account: 'a', home: '/h/a', looked: [], unmeasured: false } };
 
 test('author families: branch patterns read the head branch only · trailers read the commits only (several = all) · nothing = unknown', () => {

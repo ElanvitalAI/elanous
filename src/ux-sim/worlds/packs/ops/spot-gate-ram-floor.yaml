@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-GATE-RAM-FLOOR
+    module: src/ux-sim/sim-world/ops/spot-gate-ram-floor.ts

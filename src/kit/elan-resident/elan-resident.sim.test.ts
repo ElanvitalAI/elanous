@@ -175,7 +175,7 @@ describe('self-check on a toy body (contradiction · budget · fail-safe)', () =
         { sample: () => ({ levels: { sol: 'L0', terra: 'L0', default: 'L0' }, at: T0.toISOString() }), now: () => T0.getTime() },
       );
       expect(routed.grade).toBe('apex-judge');
-      expect(routed.chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'claude-acp', 'grok']);
+      expect(routed.chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'grok', 'claude-acp']);
       const state = { acted: {} as Record<string, string> };
       const body = withElanOrgans(toy(2, 2, ['A', 'B']), { ...spec, brain: { ...spec.brain!, model: 'apex' } },
         { agentId: 'dsp', existence: 'x', brain: () => routed.llm });

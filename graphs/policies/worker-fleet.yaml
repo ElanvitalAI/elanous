@@ -43,6 +43,11 @@ drivers:
       codex: [codex, -p, seat]
       claude: [claude]
       agy: [agy]
+    # Replay the same verb launch only when this runtime exits on the updater's terminal line.
+    startup_restart:
+      runtime: codex
+      exit_line_suffix: 'Update ran successfully! Please restart Codex.'
+      max_restarts: 1
     # collect returns this many last screen lines as the tab's interim answer (a hand tab is a conversation, not a job).
     collect_tail_lines: 40
     cost: { rss_mb: 350, minutes: null, source: 'eln hand tab ~350MB · codex ~100MB (measured 12-02 · TA-POD-MEMORY-DIET)' }

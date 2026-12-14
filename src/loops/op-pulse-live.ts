@@ -155,7 +155,11 @@ async function remotePlaces(now: Date): Promise<{ remoteLive?: ReadonlySet<strin
  *   vm (hosts-start)    eln hosts start <host> for the first registry burst host (paidHostsFor) the burst has not started — planScale reaches this
  *                       only when local/LAN are full, the forecast misses and the cloud budget (or a CEO card) covers it
  */
-export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators {
+export function liveBurstActuators(policy: BurstActuatorPolicy, ports?: {
+  paidHostsFor: typeof import('../kit/resource-facts/route.js').paidHostsFor;
+  newWorkHold: typeof import('../kit/resource-facts/route.js').newWorkHold;
+  start: (host: string, timeoutMs: number) => { status: number | null };
+}): BurstActuators {
   const up: BurstActuators['up'] = {};
   const hands = policy.lanes.hands;
   if (hands.door === 'seat-open' && hands.seatsDir) {
@@ -182,6 +186,11 @@ export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators 
       const { elsSocketPath } = await import('../els/protocol.js');
       const units: BurstUnit[] = []; const failed: string[] = [...skipped]; const opened = new Set<string>();
       for (const p of picks) {
+        if (p.host) {
+          const { newWorkHold } = await import('../kit/resource-facts/route.js');
+          const hold = newWorkHold(p.host);
+          if (hold) { failed.push(`${p.seat}@${p.host} (newWorkHold: ${hold})`); continue; }
+        }
         if (p.mint || p.host) mkdirSync(join(seatsRoot, p.seat), { recursive: true });
         // REMOTE-HAND-TABS — over local_max the hand is a remote els tab: wrapper ⊕ `els new --host` ⊕ the registry row bound there.
         if (p.host && place) {
@@ -217,11 +226,13 @@ export function liveBurstActuators(policy: BurstActuatorPolicy): BurstActuators 
     up.vm = async ({ count, state }) => {
       const started = new Set(state.launches.filter(l => l.lane === 'vm' && !l.closedAt).map(l => l.id));
       const units: BurstUnit[] = []; const failed: string[] = [];
-      const { paidHostsFor } = await import('../kit/resource-facts/route.js');
+      const { paidHostsFor, newWorkHold } = ports ?? await import('../kit/resource-facts/route.js');
       for (const host of paidHostsFor('burst').filter(h => !started.has(h))) {
         if (units.length >= count) break;
+        const hold = newWorkHold(host);
+        if (hold) { failed.push(`${host} (newWorkHold: ${hold})`); continue; }
         const [bin, ...pre] = elanousCliArgv();
-        const r = spawnSync(bin!, [...pre, 'hosts', 'start', host], { encoding: 'utf8', timeout: vm.timeoutSec! * 1000 }); // Source: the cost-ledger VM door · timeout from the policy
+        const r = ports ? ports.start(host, vm.timeoutSec! * 1000) : spawnSync(bin!, [...pre, 'hosts', 'start', host], { encoding: 'utf8', timeout: vm.timeoutSec! * 1000 }); // Source: the cost-ledger VM door · timeout from the policy
         if (r.status === 0) units.push({ id: host, host }); else failed.push(`${host} exit ${r.status}`);
       }
       return { units, ...(failed.length ? { note: `hosts start failed: ${failed.join(', ')}` } : {}) };

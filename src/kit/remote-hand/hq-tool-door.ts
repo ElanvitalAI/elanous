@@ -5,7 +5,7 @@
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ToolRuntime, ToolRuntimeContext } from '../../tool-runtime/types.js';
-import { HQ_ACCOUNT_PACE, HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
+import { HQ_ACCOUNT_PACE, HQ_LLM_STATE, HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HQ_WORK_CELLS, type HqDoorAnswer, type RemoteHandEnv } from './hq-ledger.js';
 
 import { HQ_MAIL_REST, type HqMailRestPort } from './hq-mail-rest-contract.js';
 
@@ -60,6 +60,11 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
     args = parsed as Record<string, unknown>;
   } catch (error) {
     return { answer: { ok: false, error: `hq-tool: --args-b64 is not a JSON object (${error instanceof Error ? error.message : String(error)})` }, exit: 2 };
+  }
+  if (runtimeId === HQ_LLM_STATE) {
+    const { latestState, readLocalLlmPolicyEvents } = require('../resource-facts/llm-decide.js') as typeof import('../resource-facts/llm-decide.js');
+    const { events, warning } = readLocalLlmPolicyEvents();
+    return { answer: warning ? { ok: false, error: warning } : { ok: true, result: latestState(events) }, exit: 0 };
   }
   if (runtimeId === HQ_ACCOUNT_PACE) {
     try {

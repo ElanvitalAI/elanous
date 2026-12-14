@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, u
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { grokUnmeasuredWeeklyReset } from '../../grok/usage.js';
 import type { AccountUsageRow, UnifiedUsageReport } from '../../budget/types.js';
 
 export interface LlmUsageAccount {
@@ -30,6 +31,8 @@ export interface LlmUsageAccount {
   readonly resetsIn?: string;
   /** LLM-SUBSCRIPTION-PACING: the window end (epoch ms) — the pace reader measures from it (resetsIn is rounded for display). */
   readonly resetsAt?: number;
+  /** Start of an active Grok weekly window whose billing response omitted the usage percentage. */
+  readonly unmeasuredWeeklyResetAt?: number;
   readonly status: 'ok' | 'error' | 'unknown';
 }
 
@@ -93,7 +96,12 @@ export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: nu
     const subscriptionEnd = row.subscription.status === 'available' ? row.subscription.resetsAt : Number.NaN;
     const end = Number.isFinite(subscriptionEnd) ? subscriptionEnd : credits.periodEnd ? Date.parse(credits.periodEnd) : Number.NaN;
     const resetsIn = windowResetsIn(end, nowMs);
-    return { ...base, usedPercent: used, ...(resetsIn ? { resetsIn, resetsAt: end } : {}), status: used === null ? 'unknown' : 'ok' };
+    const resetAt = row.provider === 'grok' ? grokUnmeasuredWeeklyReset(credits, nowMs) : undefined;
+    return {
+      ...base, usedPercent: used, ...(resetsIn ? { resetsIn, resetsAt: end } : {}),
+      ...(resetAt !== undefined ? { unmeasuredWeeklyResetAt: resetAt } : {}),
+      status: used === null ? 'unknown' : 'ok',
+    };
   });
   return { ts: nowMs, accounts };
 }

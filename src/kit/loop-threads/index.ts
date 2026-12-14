@@ -76,9 +76,23 @@ export function parseLoopThreads(doc: unknown): { decl: LoopThreadsDecl | null; 
   return { decl: errors.length ? null : { threads, stallAfterMin, backlogTicks, incidentOwner: owner }, errors };
 }
 
+/** `policies: policies.yaml` is a sibling file. Inline mappings stay as they are. Unreadable file = the inline doc. */
+function withPolicyFile(doc: unknown, agentDir: string): unknown {
+  if (!isObj(doc) || typeof doc.policies !== 'string') return doc;
+  const name = doc.policies.trim();
+  if (!/^[A-Za-z0-9._-]+\.yaml$/u.test(name)) return doc;
+  try {
+    const policies = parse(readFileSync(join(agentDir, name), 'utf8'));
+    return isObj(policies) ? { ...doc, policies } : doc;
+  } catch { return doc; }
+}
+
 /** One agent's declaration from graphs/loop-agents/<id>/agent.yaml · null = none / unreadable / refused. */
 export function readLoopThreads(agentId: string, defsRoot: string): LoopThreadsDecl | null {
-  try { return parseLoopThreads(parse(readFileSync(join(defsRoot, agentId, 'agent.yaml'), 'utf8'))).decl; } catch { return null; }
+  try {
+    const agentDir = join(defsRoot, agentId);
+    return parseLoopThreads(withPolicyFile(parse(readFileSync(join(agentDir, 'agent.yaml'), 'utf8')), agentDir)).decl;
+  } catch { return null; }
 }
 
 /** One thread's numbers for one tick (null lag = unknown — never read as 0). */
@@ -153,4 +167,33 @@ export function stalledLoopAgents(stateRoot: string, defsRoot: string, nowMs: nu
 export function stallIncident(s: LoopStall): ThreadIncident {
   return { key: `loop-stalled:${s.agent}`, owner: s.owner, severity: 'P1', refs: [`loop:${s.agent}`],
     detail: `${s.agent} main tick stalled for ${s.ageMin ?? '?'} min (threshold ${s.stallAfterMin} min). Check whether the tick has restarted.` };
+}
+
+/** RUN-DOCTOR cannot open its own stop (the main tick is what stopped). SUP is the independent watcher. */
+export const RUN_DOCTOR_SELF_STALL_OWNER = 'SUP';
+
+export interface RunDoctorWatch {
+  readonly stalled: boolean;
+  readonly ageMin: number | null;
+  readonly stallAfterMin: number;
+  readonly incident: ThreadIncident | null;
+}
+
+/**
+ * Independent of the run-doctor tick. A missing or fresh tick is not a stop. A tick older than the agent's own
+ * stall_after_min opens exactly one incident key (`loop-stalled:run-doctor`) for SUP — callers merge repeats.
+ */
+export function watchRunDoctor(stateRoot: string, defsRoot: string, nowMs: number, ageOf?: (agent: string) => number | null): RunDoctorWatch {
+  const decl = readLoopThreads('run-doctor', defsRoot);
+  const stallAfterMin = decl?.stallAfterMin ?? 15;
+  const age = (ageOf ?? ((agent: string) => loopTickAgeMs(stateRoot, agent, nowMs)))('run-doctor');
+  if (age === null || age < stallAfterMin * 60_000) return { stalled: false, ageMin: age === null ? null : Math.round(age / 60_000), stallAfterMin, incident: null };
+  const ageMin = Math.round(age / 60_000);
+  return {
+    stalled: true, ageMin, stallAfterMin,
+    incident: {
+      key: 'loop-stalled:run-doctor', owner: RUN_DOCTOR_SELF_STALL_OWNER, severity: 'P1', refs: ['loop:run-doctor'],
+      detail: `런 닥터 메인 틱 정지 ${ageMin}분(기준 ${stallAfterMin}분) — 독립 감시. 틱 재기동 확인 · 수리 쓰레드는 그 예산 안에서만 돈다`,
+    },
+  };
 }

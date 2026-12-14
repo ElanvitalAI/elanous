@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CHECKLIST-SEED-THROUGH-CELL-DOOR
+    module: src/ux-sim/sim-world/supervisors/checklist-seed-through-cell-door.ts

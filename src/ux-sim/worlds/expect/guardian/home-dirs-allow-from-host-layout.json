@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOME-DIRS-ALLOW-FROM-HOST-LAYOUT": {
+      "expect": "green",
+      "greenSince": "0.4.13 HOME-DIRS-ALLOW-FROM-HOST-LAYOUT",
+      "reason": "Shipped guardian configuration derives allowed home roots from the host layout and does not unconditionally exempt generic directory names."
+    }
+  }
+}

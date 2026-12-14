@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-PARK-LEDGER-ADDITIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-12 RAIL-PARK-LEDGER-ADDITIVE (this PR)",
+      "reason": "real graphs/ops/rail.yaml on fake shell ports: declared host gets rail-park@1 park=enabled rows per service, undeclared host keeps the legacy fetch→install→trigger-register→ledger-rc→update-all→els-restart calls, rail done (rc 0) with park=unsupported rows; repo policy (no adapters) = legacy path + unsupported rows (3 seeds · legacy+graph)"
+    }
+  }
+}

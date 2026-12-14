@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-DEVICE-FRAMES-UI": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Canvas device switches resize the real frame without changing tokens and unknown devices are refused."
+    }
+  }
+}

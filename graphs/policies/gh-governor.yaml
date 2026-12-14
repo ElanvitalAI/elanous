@@ -40,12 +40,22 @@ budget:
 
 # Local git single source of truth (LATEST-LOCAL-GIT-SOURCE · open-pr-snapshot.ts):
 # latest-refresh fetches origin/main + open PR heads (+refs/pull/<N>/head:refs/remotes/origin/pr/<N>) via git (API 0).
+# LAND-LOCAL-GIT-REFRESH-TIMEOUT (12-13 00:5x–06:5x KST 실측 · 착지 0 1h+): the batch fetch of ~596 open PR heads into repo.git ran
+# past 60 s on the loaded HQ (load 33–44 · 18 k loose refs) → `spawnSync git ETIMEDOUT` → retry batches past 120 s → lastOkAt not
+# advanced → stale at 600 s → every train read failed closed («pr unreadable» 48–50/h · «head ref unreadable» 8–11/h · GREEN trains
+# sent back at verify «Pull request commit could not be verified»). 00:55–06:52: 27 of 102 refresh attempts failed (≈ 26 % ·
+# state file counters failures 403→430 · refreshes (successes) 4 817→4 892).
+# The same full fetch took 9.6 s at a quiet moment (07:0x) — the network is not the wall; on the loaded HQ the client-side
+# negotiation over ~18 k ref tips and the partial-clone connectivity walk (rev-list --objects --not --all) stretch it past 60 s.
+# 되돌림 조건: refresh failures < 5 % of attempts over 6 h for 24 h (Δfailures / (Δfailures + Δrefreshes) from the state file)
+# → fetch 60 · retry 120 · stale 600.
+# retry_timeout_sec must exceed fetch_timeout_sec (parser) · worst refresh = 180 + 200 = 380 s < the train's resolve child bound (600 s).
 local_git_latest:
   refresh_interval_sec: 120   # latest-refresh cadence (2 min)
-  stale_max_sec: 600          # maximum age of successful refs, including after a batch timeout
-  fetch_timeout_sec: 60       # per-fetch git timeout
+  stale_max_sec: 1200         # maximum age of successful refs, including after a batch timeout (was 600 · see above)
+  fetch_timeout_sec: 180      # per-fetch git timeout (was 60 · see above)
   retry_batch_size: 32        # maximum PR refs per timeout retry fetch
-  retry_timeout_sec: 120      # shared deadline for all smaller retry batches
+  retry_timeout_sec: 200      # shared deadline for all smaller retry batches (was 120 · must exceed fetch_timeout_sec)
   pr_ref_prefix: refs/remotes/origin/pr
 
 # Reserved lanes: an actor listed here (or a run of a listed graph — the graph runner stamps ELANOUS_ACTOR=graph:<id>/<runId> on

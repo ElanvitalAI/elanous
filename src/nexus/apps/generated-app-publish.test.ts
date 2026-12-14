@@ -11,6 +11,26 @@ import { emptyGraphCapabilityRegistry, dispatchGraphContract } from '../../graph
 import { registerAbsorbAppSourceProvider } from '../../graph-runner/capability-providers/absorb-app-source.js';
 import { registerAppPublishProvider, createAppPublishTransport } from '../../graph-runner/capability-providers/app-publish.js';
 import { withAppSourceLock } from './app-source-snapshot.js';
+import { readShareSwitch } from '../../cli/share-auto-mount.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
+
+import { observePublishBindings } from '../../ux-sim/sim-world/ops/publish-listener-bind-when-share-off.js';
+
+for (const [mode, publicHost, result, binds, probes] of [
+  ['off', '127.0.0.1', 'done', ['127.0.0.1', '127.0.0.1'], 0],
+  ['on', '100.78.42.9', 'done', ['100.78.42.9', '100.78.42.9'], 2],
+  ['unreadable', null, 'failed', ['127.0.0.1'], 0],
+  ['malformed-path', null, 'failed', ['127.0.0.1'], 0],
+] as const) {
+  test(`approved publish bind with sharing ${mode}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'publish-listener-'));
+    try {
+      expect(await observePublishBindings(root, mode)).toMatchObject({
+        approval: 'awaiting-approval', result, publicHost, binds: [...binds], probes,
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
 
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'generated-app-publish-'));
@@ -844,6 +864,101 @@ test('published listener restores its exact URL and own undo after publisher res
     expect(f.appHost.slugs).not.toContain('generated-app');
   } finally { restored?.close(); f.cleanup(); }
 });
+
+for (const restart of [false, true]) {
+  test(`published listener follows both sharing transitions on ${restart ? 'restart' : 'republish'}`, async () => {
+    const f = await fixture();
+    const serve = Bun.serve;
+    const fetch = globalThis.fetch;
+    const tailnetUrl = 'http://100.78.42.9:32123/';
+    let tailnetHandler: ((request: Request) => Promise<Response>) | undefined;
+    const configRoot = join(f.root, 'config');
+    const previousConfig = getElanousConfigDirOverride();
+    const previousSource = getElanousConfigDirOverrideSource();
+    mkdirSync(configRoot);
+    setElanousConfigDir(configRoot);
+    const setSharing = (pwa: unknown) => writeFileSync(join(configRoot, 'config.json'),
+      JSON.stringify({ global: { nexus: { pwa } } }));
+    setSharing({ shareTailnet: 'enabled' });
+    let owner = true;
+    let revokeDuringProbe = false;
+    const startPublisher = () => createGeneratedAppPublisher({
+      artifactRoot: f.root, appsRoot: f.appsRoot, appHost: f.appHost,
+      databaseDirectory: join(f.root, 'db'), sessionDirectory: join(f.root, 'auth'),
+      previewShareSwitch: () => readShareSwitch('prod', { strict: true }),
+      previewListen: async (host, slug) => listenOnAppHost(host, slug, '127.0.0.1', true),
+      probeTailnet: async () => {
+        await Promise.resolve();
+        if (revokeDuringProbe) owner = false;
+        return { installed: true, alive: true, ips: ['100.78.42.9'] };
+      },
+    });
+    let publisher = startPublisher();
+    Bun.serve = ((options: Parameters<typeof serve>[0]) => {
+      if (options.hostname !== '100.78.42.9') return serve(options);
+      const handle = options.fetch;
+      if (!handle || tailnetHandler) throw new Error('Invalid tailnet bind');
+      const server = { url: new URL(tailnetUrl), stop() { tailnetHandler = undefined; } } as ReturnType<typeof serve>;
+      tailnetHandler = async request => await handle.call(server, request, server) ?? new Response(null, { status: 404 });
+      return server;
+    }) as typeof serve;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      String(input) === tailnetUrl
+        ? tailnetHandler?.(new Request(input, init)) ?? Promise.reject(new Error('Tailnet listener closed'))
+        : fetch(input, init)) as typeof fetch;
+    try {
+      const request = { runId: f.context.runId, artifact: f.artifact };
+      const simulated = await publisher.execute('member-a', { ...request, action: 'simulate' });
+      const publish = () => publisher.execute('member-a', { ...request, action: 'publish', receipt: simulated.receipt },
+        'generated-app', async () => owner);
+      const initial = await publish();
+      expect(initial.publicUrl).toBe('http://100.78.42.9:32123/');
+      const ledger = join(f.root, 'generated-app-deployments', initial.deploymentId + '.json');
+
+      for (const [setting, hostname] of [['disabled', '127.0.0.1'], ['enabled', '100.78.42.9']] as const) {
+        setSharing({ shareTailnet: setting });
+        if (!restart && setting === 'enabled') {
+          revokeDuringProbe = true;
+          await expect(publish()).rejects.toThrow('generated app operation refused');
+          expect(tailnetHandler).toBeUndefined();
+          expect(new URL(JSON.parse(readFileSync(ledger, 'utf8')).url).hostname).toBe('127.0.0.1');
+          revokeDuringProbe = false;
+          owner = true;
+        }
+        if (restart) {
+          publisher.close();
+          publisher = startPublisher();
+          expect(await publisher.restore()).toEqual({ restored: 1, unavailable: 0 });
+          expect(new URL(JSON.parse(readFileSync(ledger, 'utf8')).url).hostname).toBe(hostname);
+        }
+        const published = await publish();
+        const url = String(published.publicUrl);
+        expect(published.deploymentId).toBe(initial.deploymentId);
+        expect(new URL(url).hostname).toBe(hostname);
+        expect(JSON.parse(readFileSync(ledger, 'utf8')).url).toBe(url);
+        expect(await (await globalThis.fetch(url)).text()).toContain('Generated application');
+        if (setting === 'disabled') expect(tailnetHandler).toBeUndefined();
+      }
+
+      setSharing(false);
+      if (restart) {
+        publisher.close();
+        publisher = startPublisher();
+        expect(await publisher.restore()).toEqual({ restored: 0, unavailable: 1 });
+      } else {
+        await expect(publish()).rejects.toThrow('tailnet sharing setting could not be read');
+      }
+      expect(tailnetHandler).toBeUndefined();
+    } finally {
+      publisher.close();
+      Bun.serve = serve;
+      globalThis.fetch = fetch;
+      if (previousConfig) setElanousConfigDir(previousConfig, previousSource);
+      else resetElanousConfigDir();
+      f.cleanup();
+    }
+  });
+}
 
 test('an external listener URL is refused and its mount is rolled back', async () => {
   const f = await fixture();

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: SINGLE-PR-LAND-CLAIM-ORPHAN
+    module: src/ux-sim/sim-world/land/single-pr-land-claim-orphan.ts

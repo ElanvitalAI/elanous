@@ -24,7 +24,7 @@ import type { OrganMemoryNote, OrganMove, OrganNeed, OrganTickDeps, OrganTickRes
 import type { OrganSpec } from './spec.js';
 import { taskMemberFor } from './spec.js';
 import type { ElanBrain } from './brain.js';
-import { elanEvents, organEvents, type ElanFact, type OrganEventLine, type RaisedOrganDecision } from './events.js';
+import { elanEvents, organEvents, organEventSay, type ElanFact, type OrganEventLine, type RaisedOrganDecision } from './events.js';
 import { aggregateEvents, type AggregateResult, type AggregateSpec } from './aggregate-package.js';
 import type { ArtifactEnvelope } from './artifact.js';
 import { createAskDesk, type AskRow, type OrganAskPort } from './ask-desk.js';
@@ -202,7 +202,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   let projectContext: OrganContextReading | null = null;
   if (deps.context) { try { projectContext = await deps.context(); } catch { projectContext = null; } }
   let wake: (() => void) | null = null;
-  const emit = (lines: readonly OrganEventLine[]): void => { for (const l of lines) { events.push(l); deps.emit(l); } seq = lines.at(-1)?.seq ?? seq; };
+  const emit = (lines: readonly OrganEventLine[]): void => { for (const line of lines) { const l = organEventSay(line); events.push(l); deps.emit(l); } seq = lines.at(-1)?.seq ?? seq; };
   const factsQueue: ElanFact[] = [];
   // the organ asks the person once per question (ask-desk.ts) — its lines are flushed with the tick's other events
   const deskLines: { type: string; say: string; [k: string]: unknown }[] = [];

@@ -1,4 +1,6 @@
 // OP-ELAN-BOTTLENECK-DOCTOR — SimKit verification for OP-ELAN-BOTTLENECK-DOCTOR-1:
+// Contract OP-ELAN-BOTTLENECK-DOCTOR-1-1: C1 (S1·S3·S4 green · 0 brain wakeups), E1 (out-of-condition inputs keep the fixed
+// main result) and U1 (synthetic events inside ctx.universeRoot under a temporary --config-dir) are checked against literals.
 // Drives REAL `diagnoseBottleneck`, `loadDoctor`, `cycle`, `verify`, `handoff`, and `CommitmentLedger` against ctx.universeRoot:
 //   1) Baseline reproduction & empty/nonmatching inputs return baseline-equivalent empty selection and null prescription (zero side effects)
 //   2) Multi-red / large deferred batch deterministically picks earliest red stage in policy.order with 0 brain wakeups (`ignite: false`)
@@ -7,6 +9,14 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { CommitmentLedger } from '../../../commitment/ledger.js';
+import { extractConfigDirFlag } from '../../../cli/config-dir-flag.js';
+import {
+  getElanousConfigDir,
+  getElanousConfigDirOverride,
+  getElanousConfigDirOverrideSource,
+  resetElanousConfigDir,
+  setElanousConfigDir,
+} from '../../../elanous-config-dir.js';
 import { diagnoseBottleneck } from '../../../cli/op-elan-bottleneck-doctor.js';
 import type { Facts } from '../../../kit/bottleneck-doctor/index.js';
 import { cycle, doctorHome, handoff, verify } from '../../../kit/bottleneck-doctor/cycle.js';
@@ -18,7 +28,7 @@ const fail = (reason: string, diff: string): SimWorldScenarioOutcome => ({ ok: f
 const readJsonl = <T>(path: string): T[] =>
   existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as T) : [];
 
-async function runSeed(root: string, seed: number): Promise<Record<string, unknown> | SimWorldScenarioOutcome> {
+function runSeed(root: string, seed: number): Record<string, unknown> | SimWorldScenarioOutcome {
   mkdirSync(root, { recursive: true });
   const config = loadDoctor();
   const baseAt = Date.parse('2026-12-07T00:36:00Z') + seed * 60_000;
@@ -185,21 +195,56 @@ async function runSeed(root: string, seed: number): Promise<Record<string, unkno
     s4Owner: drops[0]?.diag.prescription?.owner,
     brainWakeups,
     missedDrops: drops.at(-1)?.report.kpi.missed_kpi_drops,
+    e1: JSON.stringify(unrelatedRes),
   };
 }
 
+// Fixed, main-compatible literals (never read back from the product).
+const E1_OUT_OF_CONDITION = '{"selection":{"candidates":[],"ignite":false},"prescription":null}';
+const C1_ROW = ['supply', false, 'done', 'REVIEW-LOOP', 'land', 'TRAIN-MANAGER', 0, 0] as const;
+
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
-  const rows: Record<string, unknown>[] = [];
-  for (let k = 0; k < 5; k++) {
-    const seed = ctx.seed + k;
-    const dir = join(ctx.universeRoot, `s${seed}`);
-    rmSync(dir, { recursive: true, force: true });
-    const out = await runSeed(dir, seed);
-    if ('ok' in out && out.ok === false) return out as SimWorldScenarioOutcome;
-    rows.push(out as Record<string, unknown>);
+  // U1: temporary --config-dir isolation inside the test universe, parsed through the real flag extractor.
+  const configDir = join(ctx.universeRoot, 'config-dir');
+  mkdirSync(configDir, { recursive: true });
+  const parsed = extractConfigDirFlag(['sim', 'run', '--config-dir', configDir]);
+  if (parsed.dir !== configDir || JSON.stringify(parsed.argv) !== '["sim","run"]') {
+    return fail('U1: --config-dir flag was not extracted', JSON.stringify(parsed));
   }
-  ctx.recorder.event('op-elan-bottleneck-doctor', { rows });
-  return { ok: true };
+  const priorDir = getElanousConfigDirOverride();
+  const priorSource = getElanousConfigDirOverrideSource();
+  setElanousConfigDir(parsed.dir, 'flag');
+  try {
+    if (getElanousConfigDir() !== configDir) {
+      return fail('U1: config dir is not isolated to the universe', JSON.stringify({ configDir, got: getElanousConfigDir() }));
+    }
+    const rows: Record<string, unknown>[] = [];
+    for (let k = 0; k < 5; k++) {
+      const seed = ctx.seed + k;
+      const dir = join(getElanousConfigDir(), `s${seed}`);
+      rmSync(dir, { recursive: true, force: true });
+      const out = runSeed(dir, seed);
+      if ('ok' in out && out.ok === false) return out as SimWorldScenarioOutcome;
+      const row = out as Record<string, unknown>;
+      // C1: S1·S3·S4 GREEN · 0 brain wakeups.
+      const c1 = [row.earliestStage, row.ignite, row.s1Status, row.s3Owner, row.s4Stage, row.s4Owner, row.brainWakeups, row.missedDrops];
+      if (JSON.stringify(c1) !== JSON.stringify(C1_ROW)) return fail('C1: S1/S3/S4 outcome diverged', JSON.stringify({ seed, c1 }));
+      // E1: out-of-condition inputs keep the fixed main result.
+      if (row.e1 !== E1_OUT_OF_CONDITION) return fail('E1: out-of-condition result diverged from main', JSON.stringify({ seed, e1: row.e1 }));
+      // U1: all three doctor cycles persist state under the configured test root.
+      for (const scene of ['s1-supply', 's3-review', 's4-drops']) {
+        const state = join(configDir, `s${seed}`, scene, 'loop-agents', 'bottleneck-doctor', 'state.json');
+        if (!existsSync(state)) return fail('U1: doctor state is missing from the configured directory', state);
+      }
+      rows.push(row);
+    }
+    if (getElanousConfigDir() !== configDir) return fail('U1: config dir drifted during the run', getElanousConfigDir());
+    ctx.recorder.event('op-elan-bottleneck-doctor', { rows, contract: ['C1', 'E1', 'U1'], configDir });
+    return { ok: true };
+  } finally {
+    if (priorDir === undefined) resetElanousConfigDir();
+    else setElanousConfigDir(priorDir, priorSource);
+  }
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

@@ -6,8 +6,10 @@
 // `resolveDesignCheck`, not re-derived here) to the PWA, so the browser panel
 // and the CLI can never drift apart.
 //
-// DESIGN.md comes from the configured harness.defaultRepo when present (no
-// fallback if it is invalid), otherwise the daemon's checkout. The craft and
+// DESIGN.md comes from the Design project — ONE rule for every Design route (DESIGN-PROJECT-SOURCE-ONE-1213):
+// the folder the desktop has open (File → Open Folder as Project… or the Design home's “Open Folder”, both
+// recorded at /v1/desktop/active-project), else the configured harness.defaultRepo (no fallback if it is invalid),
+// otherwise the daemon's checkout. The craft and
 // bundled system directories always come from the elanous installation.
 // A blocked verdict is still a GET result, not an HTTP error. POST writes are
 // authenticated at http-server's /v1 owner-auth gate before this handler runs.
@@ -21,6 +23,9 @@ import { designCheckExitCode, resolveDesignCheck, type DesignCheckDeps } from '.
 import { directionFromDesignMd, listAllDesignDirections, parseDeclaredDirection } from '../../design/design-directions.js';
 import { defaultDesignSystemsDir, listDesignSystems } from '../../design/design-systems.js';
 import { getUserConfig } from '../../user-config/reader.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { getProject } from '../../project/project-store.js';
+import { readActiveProject } from './desktop-active-project.js';
 import { jsonResponse } from './json-response.js';
 import { detectRepoRoot } from './worktrees.js';
 
@@ -28,6 +33,8 @@ export interface DesignCheckRouteDeps extends DesignCheckDeps {
   /** Detect a checkout from the configured path, or from the daemon cwd. */
   repoRoot: (cwd?: string) => string | null;
   defaultRepo?: () => string | undefined;
+  /** The folder of the project the desktop has open (/v1/desktop/active-project) · null = none. Wins over defaultRepo. */
+  activeProjectFolder?: () => string | null;
   /** Absolute path of elanous's vendored craft rulebook directory. */
   craftDirectory: () => string;
 }
@@ -44,8 +51,19 @@ export const designCheckLiveDeps: DesignCheckRouteDeps = {
   readdir: (path) => readdirSync(path),
   repoRoot: (cwd) => detectRepoRoot(cwd === undefined ? {} : { cwd }),
   defaultRepo: () => getUserConfig().harness?.defaultRepo,
+  activeProjectFolder: liveActiveProjectFolder,
   craftDirectory: installedCraftDirectory,
 };
+
+/** The desktop's open folder project (desktop-active-project.json under the instance root) → its folder · null = none. */
+export function liveActiveProjectFolder(): string | null {
+  try {
+    const { projectId } = readActiveProject(effectiveInstanceRoot(), (id) => getProject(id) !== null);
+    return projectId ? getProject(projectId)?.primaryFolder ?? null : null;
+  } catch {
+    return null;
+  }
+}
 
 const liveDeps: DesignCheckRouteDeps = designCheckLiveDeps;
 
@@ -59,10 +77,14 @@ const directionDeps: Pick<DesignDirectionRouteDeps, 'applyDirection' | 'logSelec
   logSelection: (repoRoot, direction) => debug.log('nexus.design-direction', 'selected', { repoRoot, direction }),
 };
 
-export type DesignRepository = { repoRoot: string | null; repoSource: 'config' | 'cwd' | null };
+/** `project` = the desktop's open folder project · `config` = harness.defaultRepo · `cwd` = the daemon checkout. */
+export type DesignRepository = { repoRoot: string | null; repoSource: 'project' | 'config' | 'cwd' | null };
 
-/** Same repository the design-check verdict reads: harness.defaultRepo, else daemon cwd. */
+/** The Design project — every Design route reads it (DESIGN-PROJECT-SOURCE-ONE-1213): the desktop's open folder project,
+ *  else harness.defaultRepo, else the daemon cwd. */
 export function resolveDesignRepository(deps: DesignCheckRouteDeps): DesignRepository {
+  const opened = deps.activeProjectFolder?.() ?? null;
+  if (opened) return { repoRoot: opened, repoSource: 'project' };
   const configured = (deps.defaultRepo ?? (() => getUserConfig().harness?.defaultRepo))();
   if (configured !== undefined) {
     return { repoRoot: isAbsolute(configured) ? deps.repoRoot(configured) : null, repoSource: 'config' };

@@ -58,6 +58,10 @@ export interface LandTrainPolicy {
     unmeasuredKeepBundle?: number;
     /** a solo car re-checked after a red (classify-red retry · «cannot tell» hold) runs on the next pool hosts, not the ones that failed it */
     recheckNextHosts?: boolean;
+    /** TRAIN-POISON-CAR-STOP (a): the N-th solo red of one head sharing a failing test with its last flaky hold = culprit (0/absent = off) */
+    poisonAfterSameRed?: number;
+    /** TRAIN-POISON-CAR-STOP ③: a car whose same head was held as a flaky suspect rides alone (never in a bundle) */
+    suspectRidesAlone?: boolean;
     /** SHARD-HOST-COLD-BENCH: a host whose last `after` attempts of a shard kind (any cars) inside `windowMin` all came back
      *  unmeasured takes no shard of that kind until the window passes (check.host_unmeasured_bench · absent = off). */
     hostUnmeasuredBench?: { after: number; windowMin: number } };
@@ -237,6 +241,8 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
       hostRedStreak: d.check?.host_red_streak === undefined ? 0 : need(d.check?.host_red_streak, 'check.host_red_streak'),
       unmeasuredKeepBundle: d.check?.unmeasured_keep_bundle === undefined ? 0 : need(d.check?.unmeasured_keep_bundle, 'check.unmeasured_keep_bundle'),
       recheckNextHosts: d.check?.recheck_next_hosts === true,
+      poisonAfterSameRed: d.check?.poison_after_same_red === undefined ? 0 : need(d.check.poison_after_same_red, 'check.poison_after_same_red'),
+      suspectRidesAlone: d.check?.suspect_rides_alone === true,
       ...(d.check?.host_unmeasured_bench === undefined ? {} : { hostUnmeasuredBench: {
         after: need(d.check.host_unmeasured_bench?.after, 'check.host_unmeasured_bench.after', 1),
         windowMin: need(d.check.host_unmeasured_bench?.window_min, 'check.host_unmeasured_bench.window_min', 1) } }) },

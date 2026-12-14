@@ -1,0 +1,3 @@
+# DESKTOP-SPLIT-AGENT-PICK (DESKTOP-SHELL-REDESIGN §4b «미로그인은 회색 + Fix»): the pickers show «Not signed in» per agent.
+# The daemon asks provider detection (Claude Code's own `auth status`, up to 5 s) and reuses one answer this long.
+cache_seconds: 60

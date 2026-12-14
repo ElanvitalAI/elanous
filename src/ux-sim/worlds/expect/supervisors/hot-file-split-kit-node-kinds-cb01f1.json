@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-KIT-NODE-KINDS-CB01F1": {
+      "expect": "green",
+      "greenSince": "HOT-FILE-SPLIT-KIT-NODE-KINDS-CB01F1",
+      "reason": "kit:* node dispatcher holds no per-kit branch; every kit resolves through kit-nodes/registry to its own module and kit nodes answer as before."
+    }
+  }
+}

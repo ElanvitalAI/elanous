@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { emptyReviewLoopState, planReviewTick, type ReviewLoopPolicy } from './index.js';
 
-const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
+const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, sameHeadRunMax: 3, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
 const now = new Date('2026-12-07T10:00:00Z');
 const old = 'a'.repeat(40), next = 'b'.repeat(40);
 

@@ -1,4 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { simWorldScenarios } from '../ux-sim/sim-world/graph/weave-human-door-apply-lint.js';
+import { createSimWorldRecorder } from '../ux-sim/sim-world/recorder.js';
+import { applyCanvasEdit } from './author/apply-history.js';
 import { lowerGraphV2 } from './lower.js';
 import {
   checkSchemaParserParity,
@@ -88,4 +94,39 @@ describe('GRAPH-YAML-SCHEMA (GAP row 21)', () => {
       expect(lowerRes.errors.length === 0).toBe(false);
     }
   });
+});
+
+test('apply rejects an unapproved app publish with the effect node id', () => {
+  const yaml = generateSchemaSampleGraphYaml({ id: 'unchecked-publish', layer: 'flow', nodeType: 'app-publish' });
+  const result = applyCanvasEdit({ baseYaml: yaml, nextYaml: yaml, by: 'test', why: 'apply event' });
+  expect(result).toMatchObject({
+    ok: false, error: 'checks_failed',
+    issues: expect.arrayContaining([expect.objectContaining({ path: 'nodes.step_unchecked_publish', message: expect.stringContaining('human approval') })]),
+  });
+});
+
+test('apply scene refuses all six unsafe paths and admits same-head landing across three seeds', async () => {
+  const scenario = simWorldScenarios[0]!;
+  for (const seed of [1, 2, 3]) {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'weave-human-door-'));
+    try {
+      const events: unknown[] = [];
+      const world = 'graph';
+      const engine = 'graph';
+      const recorder = createSimWorldRecorder({ dir: universeRoot, world, scenario: scenario.id, engine, seed });
+      expect(await scenario.run({
+        seed, universeRoot, world, engine, scenarioId: scenario.id,
+        recorder: { ...recorder, event: (_name, row) => { events.push(row); } },
+        random: () => 0.5,
+        device: () => { throw new Error('No devices are registered for this scene'); },
+      })).toEqual({ ok: true });
+      expect(events).toHaveLength(7);
+    } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+  }
+}, 120_000);
+
+// Browser ports are validated at the schema boundary as well as lowering.
+test("schema rejects a default browser profile", () => {
+  const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: x, version: 1.0.0, layer: flow, purpose: test }\nentry: x\nnodes: [{ id: x, type: store, browser: default }]\nedges: [{ from: x, on: outcome, map: { ok: done } }]\nterminal: [done]\n`;
+  expect(validateGraphV2AgainstSchema(source).issues.map(issue => issue.path)).toContain("nodes[0].browser");
 });

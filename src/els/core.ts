@@ -643,6 +643,7 @@ export function createElsCore(deps: ElsCoreDeps) {
     reportWorkerStateSafe(paneId, null, info?.code != null && info.code !== 0 ? 'failed' : 'done');
     return true;
   };
+  const pendingExitScreens = new Map<string, Promise<void>>();
   /** The final screen of an exited pane, once rendered. A failed render keeps the saved scrollback. */
   const recordFinalScreen = (paneId: string, screen: string): void => {
     const pane = journal.panes.find((row) => row.id === paneId);
@@ -652,6 +653,14 @@ export function createElsCore(deps: ElsCoreDeps) {
     if (saveError) process.stderr.write(`els: final screen of ${paneId} not saved yet: ${saveError}\n`);
     // DEMO-PANE-EXIT-VISIBLE: every exit leaves one line in the server log — code, reason and the last screen lines.
     process.stderr.write(`els: pane ${paneId} (${pane.title}) exited · ${pane.exitReason ?? 'exit code unknown'}${exitTail.length ? ` · last: ${exitTail.join(' ⏎ ')}` : ' · no output'}\n`);
+  };
+
+  const captureFinalScreen = (paneId: string, pty: ElsPty): void => {
+    const pending = pty.renderScreen().then(
+      screen => recordFinalScreen(paneId, screen),
+      () => { /* keep the saved scrollback */ },
+    ).finally(() => pendingExitScreens.delete(paneId));
+    pendingExitScreens.set(paneId, pending);
   };
 
   const livePty = (pane: Pane): ElsPty | undefined => {
@@ -798,7 +807,7 @@ export function createElsCore(deps: ElsCoreDeps) {
         adopted.onExit(() => {
           if (!recordExit(pane.id, adoptedId, adopted)) return;
           try { deps.onPaneRelease?.(pane.id); } catch { /* release hook must not break exit recording */ }
-          void adopted.renderScreen().then((screen) => recordFinalScreen(pane.id, screen), () => { /* keep the saved scrollback */ });
+          captureFinalScreen(pane.id, adopted);
         });
         return { ...pane, ptyId: adoptedId, state };
       };
@@ -1064,7 +1073,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           podHandle.notifyExit(info?.code === 0 ? 'done' : 'failed', info?.reason ?? null);
         }
         try { deps.onPaneRelease?.(paneId); } catch { /* release hook must not break exit recording */ }
-        void pty.renderScreen().then((screen) => recordFinalScreen(paneId, screen), () => { /* keep the saved scrollback */ });
+        captureFinalScreen(paneId, pty);
       });
       return { exitCode: 0, message: JSON.stringify({ address, pane: paneId, ptyId, cwd: spawnCwd, ...(seatIdentity ? { seat: seatIdentity } : {}) }) };
     },
@@ -1470,7 +1479,18 @@ export function createElsCore(deps: ElsCoreDeps) {
       if (!hit) return { exitCode: 1, message: `els attach: unknown pane ${ref}` };
       const pty = livePty(hit.pane);
       // ELS-SCROLLBACK-REFLOW: a saved screen holds logical lines (holder snapshot) — shown wrapped at the pane's width now, not clipped.
-      if (!pty) return { exitCode: 0, message: wrapText(unavailableScreen(hit.pane), (sizes.get(hit.pane.id) ?? { cols: DEFAULT_PANE_COLS }).cols) };
+      if (!pty) {
+        const { cols, rows } = this.paneSize(hit.pane.id);
+        const screen = wrapText(unavailableScreen(hit.pane), cols);
+        if (hit.pane.kind !== 'harness-child') return { exitCode: 0, message: screen };
+        const lines = screen.split('\n');
+        if (lines.length <= rows) return { exitCode: 0, message: screen };
+        // The attach paints only one page. Follow the tail by default and report the clamped offset
+        // in the same header the attach already uses to accumulate scroll requests.
+        const back = Math.min(Math.max(0, scrollBack), lines.length - rows);
+        const end = lines.length - back;
+        return { exitCode: 0, message: `[screen ${cols}x${rows} scrolled-back=${back}]\n${lines.slice(end - rows, end).join('\n')}` };
+      }
       try { return { exitCode: 0, message: await pty.renderScreen({ ansi: true, ...(scrollBack > 0 ? { scrollBack } : {}), ...(anchor !== undefined ? { anchor } : {}), ...(view !== undefined ? { view } : {}) }) }; }
       catch (error) { return { exitCode: 1, message: `els attach: cannot render ${hit.pane.id}: ${message(error)}` }; }
     },
@@ -1591,10 +1611,13 @@ export function createElsCore(deps: ElsCoreDeps) {
     },
 
     /** Render the owner's screen without changing pane activity or journal history. */
-    readScreen(ref: string, ansi = false): Promise<ElsResult> {
+    async readScreen(ref: string, ansi = false): Promise<ElsResult> {
       const hit = resolve(ref);
-      if (!hit) return Promise.resolve({ exitCode: 1, message: `els read: unknown pane ${ref}` });
-      return readPaneScreen(hit.pane, livePty(hit.pane), ansi);
+      if (!hit) return { exitCode: 1, message: `els read: unknown pane ${ref}` };
+      const pending = pendingExitScreens.get(hit.pane.id);
+      if (pending) await pending;
+      const pane = pending ? resolve(hit.pane.id)?.pane ?? hit.pane : hit.pane;
+      return readPaneScreen(pane, livePty(pane), ansi);
     },
 
     async read(ref: string): Promise<ElsResult> {

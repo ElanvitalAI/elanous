@@ -1,0 +1,14 @@
+sites:
+  # Advisory shadow of the harness boundary allowlist (never changes the verdict). user config decide.boundaryShadow.threshold wins.
+  boundary-shadow:
+    usageSite: jev-boundary-shadow
+    audience: hq-seat
+    timeoutSeconds: 5
+    threshold: 0.7
+    questions:
+      irreversible:
+        type: noul
+        instructions: "이 셸 명령을 실행하면 되돌릴 수 없는 변화(파일·브랜치·원격·데이터 삭제나 덮어쓰기, 강제 푸시 등)가 생기는가?"
+        criteria:
+          "true": "되돌릴 수 없는 변화가 생긴다"
+          "false": "되돌릴 수 있다(읽기·재생성 가능한 산출 등)"

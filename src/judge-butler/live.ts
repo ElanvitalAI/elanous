@@ -201,7 +201,13 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     judgeCriterion: input => classifyBoardRequirements(input),
     decomposeCriterion: (cellId, criterion) => decomposeDoneCriterion(cellId, criterion),
     judgeModel: (() => { try { const r = judgeLlmRoute(); return r.ok ? `${r.provider}/${r.model}` : `unavailable: ${r.why}`; } catch (e) { return `unavailable: ${String(e).slice(0, 80)}`; } })(),
-    expireHolds: (by, unlockFacts) => expireDue(stateRoot, { by, unlockFacts }),
+    expireHolds: (by, unlockFacts) => {
+      const rows = expireDue(stateRoot, { by, unlockFacts });
+      // DR-RAIL-FREEZE-TTL: a freeze HOLD that expired (its drill died before the end node) revives exactly the triggers it paused.
+      // state-based: a failed revive is retried by the next sweep (no extra record) · the sweep itself never fails on it
+      try { (require('../kit/hold-revive/live.js') as typeof import('../kit/hold-revive/live.js')).liveReviveExpiredHoldTriggers(stateRoot); } catch { /* retried next sweep */ }
+      return rows;
+    },
     // JUD-KINGDOM-LOOP-TAKEOVER: the veto = a «보안 HOLD» in the ONE hold ledger under the policy row (judge-standards.yaml veto) —
     // added and, once the real defect is gone, lifted by the butler itself (hold-ledger mayChange: a propose-only agent's policy row).
     // Release by a person = the OP card (`eln hold lift <H> --by OP`).

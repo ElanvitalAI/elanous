@@ -2,6 +2,7 @@
 // write the ONE `llm-state` fact, hold/clear its own floor overrides, raise a CEO money card for a phase no YAML budget
 // bounds (and carry the CEO's «yes» out as a CEO `mode:` override with the decision id as crown evidence), journal
 // transitions · conflicts · stale consumers. Never touches a CEO/OP/RES override; never throws into the pulse.
+import { remoteHandHqEln } from '../kit/remote-hand/hq-ledger.js';
 import { loadLlmAccountPack, type LlmAccountPack } from '../kit/resource-facts/llm-accounts.js';
 import { foldOverrides, judgeConsumers, latestState, llmAccountDecision, readAppliedReports, readLlmPolicyEvents, resetLlmDecisionCache } from '../kit/resource-facts/llm-decide.js';
 import { evaluateWeeklySubscriptionPacing, type WeeklyPacingSummary } from '../kit/resource-facts/llm-mix.js';
@@ -101,6 +102,7 @@ export function recordObservedCredits(credits: Readonly<Record<string, number | 
 
 /** One 연료관 phase pass. */
 export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
+  if (remoteHandHqEln()) return { kpi: { value: 'LLM guardian state is owned by HQ', ok: null }, actions: [], plan: null };
   const acts: string[] = [];
   const rows: JournalRow[] = [];
   const loaded = loadLlmAccountPack();
@@ -235,6 +237,7 @@ export function runFuelPhase(p: FuelPhasePorts): FuelPhaseResult {
 
 /** Cheap probe for the pulse body (no writes): would a 연료관 pass change anything a consumer reads? */
 export function fuelPhaseDue(p: Pick<FuelPhasePorts, 'now' | 'day' | 'usage' | 'credits' | 'maintenance' | 'sent' | 'decided'>): boolean {
+  if (remoteHandHqEln()) return false;
   try {
     const loaded = loadLlmAccountPack();
     if (!loaded.pack) return false;

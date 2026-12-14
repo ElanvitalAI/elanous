@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/BRD-DENY-LIST": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/BRD-RATE-VS-STOCK": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/BRD-TRIGGER-STARVATION": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/COS-REVERT-CLEAN-WINDOW": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/COS-REVERT-CONFOUNDER": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/DSP-LINT-REFUSED": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/HOLD-PINGPONG-SPLIT1-HAND04": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/MK-MAIL-TO-GOAL": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/SUP-AUDIT-FALSE-NORMAL": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL": {
+      "expect": "red",
+      "reason": "Known defect scene (cell SUP-AUDIT-UNANSWERED-MAIL-FACT): its marked rows stay red until the fix lands; the elan-sim verdict is known-defect.",
+      "redReason": "elan-sim known-defect"
+    },
+    "elan/TC-MAIL-TO-GOAL": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/TRIGGER-SHARE-CADENCE": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    },
+    "elan/UX-MAIL-RECEIPT-NO-LOOP": {
+      "expect": "green",
+      "reason": "Registered elan-sim scene: the elan-sim-receipt@1 verdict is pass on the real tick door (same runner as eln sim elan).",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

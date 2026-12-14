@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-GEN3D-PLACE
+    module: src/ux-sim/sim-world/desktop/booth-gen3d-place.ts
+  - id: BOOTH-GEN3D-PLACE-EDGES
+    module: src/ux-sim/sim-world/desktop/booth-gen3d-place.ts
+  - id: BOOTH-GEN3D-PLACE-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-gen3d-place.ts

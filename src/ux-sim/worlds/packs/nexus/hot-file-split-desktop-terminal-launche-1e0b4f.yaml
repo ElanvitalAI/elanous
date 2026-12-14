@@ -1,0 +1,20 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: HOT-FILE-SPLIT-DESKTOP-TERMINAL-LAUNCHE-1E0B4F
+    module: src/ux-sim/sim-world/nexus/hot-file-split-desktop-terminal-launche-1e0b4f.ts
+fixture:
+  launcherSuite: src/nexus/api/desktop-terminal-launchers-route.test.ts
+  statusSuite: src/nexus/api/desktop-terminal-status-route.test.ts
+  policySuite: src/maturity/desktop-terminal-launchers.test.ts
+  agySuite: src/nexus/api/desktop-terminal-launchers-agy.test.ts
+  url: http://localhost/v1/desktop/terminal-status
+  terminals:
+    - { terminalId: split-a, isAlive: true, lastOutputAt: 1000 }
+    - { terminalId: term-tab-1, isAlive: true, lastOutputAt: 2000 }
+    - { terminalId: split-a, isAlive: false, lastOutputAt: 500 }
+  expected:
+    terminals:
+      - { terminalId: split-a, alive: true, lastOutputAt: 1000 }
+  deniedStatus: 401
+  wrongMethodStatus: 405

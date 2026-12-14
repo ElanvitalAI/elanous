@@ -22,23 +22,41 @@ const yamlWith = (o: { mode?: string; whileV?: string; end?: string | null; line
 ].join('\n');
 
 describe('security-review policy · parse', () => {
-  test('the shipped file parses as advisory with the receipt line and the post-land block', () => {
+  // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-07 21:5x · 12-13 08:0x): post-land is the standing rule — no date, no HQ condition, and the
+  // reader's default for a missing / malformed file. Only an explicit `mode: blocking` brings the pre-land review back.
+  test('the shipped file is the standing post-land rule (no until · no while) with the receipt line and the post-land block', () => {
     const p = loadSecurityReviewPolicy();
-    expect([p.invalid, p.mode, p.while, p.receiptLine]).toEqual([null, 'advisory', 'always', 'security-review: skipped (temp-HQ policy)']);
+    expect([p.invalid, p.mode, p.while, p.standing, p.receiptLine]).toEqual([null, 'advisory', 'always', true, 'security-review: skipped (temp-HQ policy)']);
     expect(p.postLand).toEqual({ scope: 'security-4', readbackMaxH: 48, cc: 'OP' });
-    expect(p.until).toBe('2027-03-31T00:00:00+09:00');
+    expect(p.until).toBeNull();
+    const far = new Date('2099-01-01T00:00:00Z');
+    expect(securityReviewState(p, { now: far, hqTemporary: false }).advisory).toBe(true);
+    expect(securityReviewState(p, { now: far, hqTemporary: null }).advisory).toBe(true);
   });
-  test('missing / empty / garbage / unknown mode → blocking with a reason', () => {
-    expect(parseSecurityReviewPolicy(null).mode).toBe('blocking');
-    expect(parseSecurityReviewPolicy('').invalid).toBe('policy file missing or empty');
-    expect(parseSecurityReviewPolicy('- a\n- b').invalid).toBe('policy is not a mapping');
-    expect(parseSecurityReviewPolicy(yamlWith({ mode: 'off' })).invalid).toBe('mode "off" is not blocking|advisory|post-land');
-    expect(parseSecurityReviewPolicy(yamlWith({ whileV: 'sometimes' })).invalid).toBe('while "sometimes" is not hq-temporary|always');
-    expect(parseSecurityReviewPolicy(yamlWith({ line: null })).invalid).toBe('advisory needs a receipt_line');
+  test('missing / empty / garbage / unknown mode → the standing post-land rule, with the reason', () => {
+    for (const [text, why] of [
+      [null, 'policy file missing or empty'], ['', 'policy file missing or empty'], ['- a\n- b', 'policy is not a mapping'],
+      [yamlWith({ mode: 'off' }), 'mode "off" is not blocking|advisory|post-land'],
+      [yamlWith({ whileV: 'sometimes' }), 'while "sometimes" is not hq-temporary|always'],
+      [yamlWith({ line: null }), 'advisory needs a receipt_line'],
+    ] as const) {
+      const p = parseSecurityReviewPolicy(text);
+      expect([p.mode, p.standing, p.invalid]).toEqual(['advisory', true, why]);
+      const s = securityReviewState(p, { now: NOW, hqTemporary: false });
+      expect(s.advisory).toBe(true);
+      expect(s.receiptLine).toBe('security-review: skipped (temp-HQ policy)');
+      expect(s.why).toBe(`security-review post-land (standing · CEO 12-07) · policy ${why}`);
+    }
+    expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ mode: 'blocking' })), { now: NOW, hqTemporary: true }).advisory).toBe(false);
   });
-  test('a missing policy file reads as blocking', () => {
+  test('post-land ignores until and while (a past date never brings the pre-land review back)', () => {
+    const p = parseSecurityReviewPolicy(yamlWith({ mode: 'post-land', whileV: 'hq-temporary', end: inDays(-30) }));
+    expect([p.standing, p.until, p.invalid]).toEqual([true, null, null]);
+    expect(securityReviewState(p, { now: NOW, hqTemporary: false }).advisory).toBe(true);
+  });
+  test('a missing policy file reads as the standing post-land rule', () => {
     const dir = mkdtempSync(join(tmpdir(), 'secrev-'));
-    expect(loadSecurityReviewPolicy(join(dir, 'none.yaml')).mode).toBe('blocking');
+    expect(loadSecurityReviewPolicy(join(dir, 'none.yaml')).standing).toBe(true);
     const f = join(dir, 'p.yaml'); writeFileSync(f, yamlWith({}));
     expect(loadSecurityReviewPolicy(f).mode).toBe('advisory');
   });
@@ -58,15 +76,16 @@ describe('security-review policy · state', () => {
       expect(securityReviewState(policy, { now: NOW, hqTemporary: false }).advisory).toBe(true);
     }
   });
-  test('HQ back on an office host, or unknown → blocking (the gate returns by itself)', () => {
-    expect(securityReviewState(p, { now: NOW, hqTemporary: false })).toEqual({ advisory: false, why: 'security-review blocking (HQ is not a temporary cloud HQ)', receiptLine: 'security-review: skipped (temp-HQ policy)' });
-    expect(securityReviewState(p, { now: NOW, hqTemporary: null }).why).toBe('security-review blocking (HQ host unknown)');
+  // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-13 08:0x): a legacy advisory whose condition fails falls back to post-land, never blocking.
+  test('HQ back on an office host, or unknown → the standing post-land rule (only mode blocking blocks)', () => {
+    expect(securityReviewState(p, { now: NOW, hqTemporary: false })).toEqual({ advisory: true, why: 'security-review post-land (standing · CEO 12-07 · HQ is not a temporary cloud HQ)', receiptLine: 'security-review: skipped (temp-HQ policy)' });
+    expect(securityReviewState(p, { now: NOW, hqTemporary: null }).why).toBe('security-review post-land (standing · CEO 12-07 · HQ host unknown)');
   });
-  test('past the date → blocking · no date → blocking · while always ignores the HQ', () => {
+  test('past the date → post-land · no date → post-land · while always ignores the HQ · mode blocking blocks', () => {
     const past = parseSecurityReviewPolicy(yamlWith({ end: inDays(-1) }));
-    expect(securityReviewState(past, { now: NOW, hqTemporary: true }).advisory).toBe(false);
-    expect(securityReviewState(past, { now: NOW, hqTemporary: true }).why.startsWith('security-review blocking (advisory period ended ')).toBe(true);
-    expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ end: null })), { now: NOW, hqTemporary: true }).why).toBe('security-review blocking (advisory without a valid until)');
+    expect(securityReviewState(past, { now: NOW, hqTemporary: true }).advisory).toBe(true);
+    expect(securityReviewState(past, { now: NOW, hqTemporary: true }).why.startsWith('security-review post-land (standing · CEO 12-07 · advisory period ended ')).toBe(true);
+    expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ end: null })), { now: NOW, hqTemporary: true }).why).toBe('security-review post-land (standing · CEO 12-07 · advisory without a valid until)');
     expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ whileV: 'always' })), { now: NOW, hqTemporary: false }).advisory).toBe(true);
     expect(securityReviewState(parseSecurityReviewPolicy(yamlWith({ mode: 'blocking' })), { now: NOW, hqTemporary: true }).why).toBe('security-review blocking (mode blocking)');
   });
@@ -137,7 +156,7 @@ describe('planPostLandReviews', () => {
   test('readback: security finding → security FU · other verdict → clear · nothing past the window → overdue (once)', () => {
     const rows = [r({ event: 'landed', why: line }), r({ event: 'post-land-review', why: 'queued rv-1' })];
     const securityFu = planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'FAIL', securityFindings: ['secret-leak:token printed'] }) });
-    expect(securityFu.verdicts).toEqual([{ pr: 50001, head: H, kind: 'security-fu', score: 1 }]);
+    expect(securityFu.verdicts).toEqual([{ pr: 50001, head: H, kind: 'security-fu', score: 1, classes: ['secret'] }]);
     const clear = planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => ({ verdict: 'WARN', securityFindings: [] }) });
     expect(clear.verdicts).toEqual([{ pr: 50001, head: H, kind: 'clear', detail: 'verdict warn · score 0' }]);
     expect(planPostLandReviews(rows, { receiptLine: line, nowMs, readbackMaxH: 48, terra: () => null }).verdicts).toEqual([]);

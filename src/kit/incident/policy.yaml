@@ -94,3 +94,6 @@ mail:
   default_kind: event
   action_required_kind: request
   thread_ref_prefix: 'incident:'
+
+# Ordered newest to oldest; fold older rows before the current ledger.
+ledger_backup_suffixes: [".1", ".2", ".3"]

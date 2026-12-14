@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/INTAKE-SKIP-NAMES-DOOR": {
+      "expect": "green",
+      "reason": "The synthetic 212-row replay reports identity causes and every unmeasured receipt boards after recovery.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

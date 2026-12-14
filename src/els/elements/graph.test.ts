@@ -53,3 +53,9 @@ describe('graph element', () => {
     expect(screen).toContain('template started: Implement loop (implement-loop)');
   });
 });
+
+test('graph props reject malformed node and template entries from untrusted clients', () => {
+  const props = graphProps({ nodes: [null, { id: 'implement', label: 'ok', status: 'running' }, { id: 'unknown', label: 'bad', status: 'running' }], templates: [null, { id: 3, title: 'bad' }, { id: 'safe', title: 'Safe' }] });
+  expect(props?.nodes).toEqual([{ id: 'implement', label: 'ok', status: 'running' }]);
+  expect(props?.templates).toEqual([{ id: 'safe', title: 'Safe' }]);
+});

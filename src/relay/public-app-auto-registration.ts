@@ -686,8 +686,15 @@ export function createRelayAutoAppRegistrar(options: {
       const serverCollision = store.pins.find(
         (item) => item.serverId === pin.serverId,
       );
-      if (serverCollision)
-        throw new Error("auto handle pin server already routes a handle");
+      if (serverCollision) {
+        // A current, independently verified claim may replace a stale pin only
+        // after the policy authority has withdrawn the previous claim.
+        if (serverCollision.ownerId !== authenticatedOwnerId ||
+            staticPolicy.publicHandleClaimOwners?.has(serverCollision.user))
+          throw new Error("auto handle pin server already routes a handle");
+        applyRows(store.apps, false, [...store.pins.filter((item) => item !== serverCollision), pin]);
+        return;
+      }
       applyRows(store.apps, false, [...store.pins, pin]);
     },
     // OP #105017 ⓐ①③ — 인증된 «핀 읽기»: store.pins 에서 이 인증 호스트가

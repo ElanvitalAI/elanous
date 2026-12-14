@@ -13,6 +13,7 @@
 // Literal expectations (OPS-RULES 11) · LLM 0 · no network · ctx.random only (never Math.random).
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stringify } from 'yaml';
 import type { JevResponse } from '../../../decide/jev.js';
 import { debug } from '../../../debug/log.js';
 import { BUILTIN_JEV_SITES_FILE, jevSite, jevSitesOverrideFile, readJevSites, type JevDecideDeps, type JevSitesTable } from '../../../kit/jev-decide/index.js';
@@ -158,14 +159,23 @@ function walk(dir: string, prefix = ''): string[] {
 
 async function legacyShadow(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   return inUniverse(ctx, async ({ memRoot, stateRoot }) => {
-    // the legacy state override = a full copy of the shipped table with the old shadow switch and promotion gate
-    const text = readFileSync(BUILTIN_JEV_SITES_FILE, 'utf8');
-    const legacyRow = '      mode: shadow\n      maxSelect: 5\n      flipAgreement: 0.9\n      flipMinTurns: 500\n';
-    const legacyText = text.replace('      mode: jev\n      maxSelect: 5\n', legacyRow);
-    if (legacyText === text) return fail('legacy-fixture', 'the shipped memory-recall params block changed shape');
+    // Write the legacy override in its original, standalone format.
+    const shippedSite = jevSite(MEMORY_RECALL_SITE, shipped());
     const override = jevSitesOverrideFile(join(stateRoot, 'jev'));
     mkdirSync(join(stateRoot, 'jev'), { recursive: true });
-    writeFileSync(override, legacyText);
+    writeFileSync(override, stringify({
+      version: 1,
+      sites: {
+        [MEMORY_RECALL_SITE]: {
+          usageSite: shippedSite.usageSite,
+          audience: shippedSite.audience,
+          timeoutSeconds: shippedSite.timeoutMs / 1000,
+          threshold: shippedSite.threshold,
+          questions: shippedSite.questions,
+          params: { ...shippedSite.params, mode: 'shadow', flipAgreement: 0.9, flipMinTurns: 500 },
+        },
+      },
+    }));
     const table = readJevSites([override]);
     const site = jevSite(MEMORY_RECALL_SITE, table);
     if (site.params.mode !== 'shadow') return fail('legacy-row', { params: site.params });

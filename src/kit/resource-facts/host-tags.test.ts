@@ -36,6 +36,10 @@ describe('host tag schema', () => {
     expect(tagError('role:codex-mirror', schema)).toBeNull();
     expect(tagError('cloud:aws', schema)).toBeNull();
     expect(tagError('cloud-name:elanous-x1', schema)).toBeNull();
+    expect(tagError('brain:claude', schema)).toBeNull();
+    expect(tagError('brain:codex', schema)).toBeNull();
+    expect(tagError('brain:grok', schema)).toBeNull();
+    expect(tagError('brain:unlisted', schema)).toContain('unknown brain');
     expect(tagError('role:wizard', schema)).toContain('unknown role');
     expect(tagError('colour:red', schema)).toContain('unknown axis');
     expect(tagError('nocolon', schema)).toContain('<axis>:<value>');

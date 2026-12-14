@@ -1,0 +1,68 @@
+# WEB-BUILD-TEMPLATE — the web generation → preview → deployment template (board cell WEB-BUILD-TEMPLATE · 0.4.13).
+# search → make site → build → preview (link sent to the person) → preview person step → app-publish publish → notify.
+# «fix it» at the person step reworks make-site (max 3 visits); past the cap the graph stops deterministically —
+# nothing is published unseen. Same provider vocabulary as the app publish preset: the real app-publish provider
+# (simulate receipt → publish) and the real notify provider; search (search.web@1) and make site
+# (web-build.make-site@1) are the template's own capability contracts (providers are host/sim configuration).
+# No model ids, no host literals, no secret values: the member session that signs publish calls is host
+# configuration (app-publish.ts).
+apiVersion: elanous.dev/graph/v2
+graph: { id: web-build-template, version: 1.0.0, layer: flow, purpose: "Search references, make the site, build it, let a person preview it, then publish and notify." }
+policy: { hitl: [preview-person] }
+entry: search
+nodes:
+  - id: search
+    type: capability
+    requires: search.web@1
+    max_visits: 3
+    with: { query: "$input.request" }
+  - id: make-site
+    type: capability
+    requires: web-build.make-site@1
+    max_visits: 3
+    with: { request: "$input.request", appSlug: "$input.appSlug", references: "$search.result.results" }
+  - id: build
+    type: capability
+    requires: app-publish.source@1
+    max_visits: 3
+    with: { appSlug: "$input.appSlug", draft: "$make-site.result.draft", memberId: "$context.memberId" }
+  - id: preview
+    type: app-publish
+    requires: app-publish.action@1
+    max_visits: 3
+    with: { action: simulate, isolated: true, appSlug: "$input.appSlug", requireOwner: "$context.memberId", artifact: "$build.evidence.artifact" }
+  # The approval card text is static, so the preview link reaches the person on the notify channel right before the
+  # ask (previewNotice = the provider's one line: preview link and expiry).
+  - id: preview-link
+    type: notify
+    requires: notify.channel@1
+    max_visits: 3
+    with: { kind: notify, text: "$preview.result.previewNotice" }
+  - id: preview-person
+    type: hitl
+    max_visits: 3
+    with: { approval: "Preview the built site from the preview link. Approve to publish it, or answer «fix it» to rework the site." }
+    hitl:
+      options:
+        - { key: y, exit: approved }
+        - { key: N, exit: rejected, default: true }
+  - id: app-publish
+    type: app-publish
+    requires: app-publish.action@1
+    max_visits: 3
+    with: { action: publish, isolated: true, appSlug: "$input.appSlug", requireOwner: "$context.memberId", requirePassingReceipt: true, receipt: "$preview.evidence.receipt", artifact: "$build.evidence.artifact", preview: "$preview.result" }
+  - id: notify
+    type: notify
+    requires: notify.channel@1
+    with: { kind: notify, text: "$app-publish.result.publishNotice" }
+edges:
+  - { from: search, on: outcome, map: { done: make-site, failed: failed } }
+  - { from: make-site, on: outcome, map: { done: build, failed: failed } }
+  - { from: build, on: outcome, map: { done: preview, failed: failed } }
+  - { from: preview, on: outcome, map: { done: preview-link, failed: failed } }
+  - { from: preview-link, on: outcome, map: { ok: preview-person, done: preview-person, fail: failed, failed: failed } }
+  - { from: preview-person, on: outcome, map: { approved: app-publish, rejected: make-site } }
+  - { from: app-publish, on: outcome, map: { done: notify, expired: make-site, no-preview: failed, failed: failed } }
+  - { from: notify, on: outcome, map: { ok: done, done: done, fail: failed, failed: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit, app-publish] }

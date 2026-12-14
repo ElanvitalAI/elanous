@@ -9,7 +9,7 @@ import type { ChecklistAddInput } from '../../../release-loop/checklist.js';
 import { SEVERITIES, type Severity, type SweepPolicy } from './policy.js';
 
 export const SWEEP_FINDING_SCHEMA = 'elan-sim-sweep-finding@1';
-export type FindingSource = 'scene' | 'live' | 'tui' | 'replay';
+export type FindingSource = 'scene' | 'live' | 'tui' | 'replay' | 'directive';
 export interface Finding {
   /** the Elan (address) the shape belongs to */
   readonly elan: string;
@@ -33,11 +33,15 @@ export interface FindingRow extends Finding {
   readonly fresh: boolean;
   /** the board cell this key became (once) */
   readonly cell: string | null;
+  /** directive rows only: sweeps in a row that saw this key (a sweep without it — ok or unmeasured — resets it to 1 next time) */
+  readonly streak?: number;
 }
 
 /** The layer that observes a shape (scene-* · tui-* · replay-* · else live). */
-export const layerOfShape = (shape: string): FindingSource => (shape.startsWith('scene-') ? 'scene' : shape.startsWith('tui-') ? 'tui' : shape.startsWith('replay-') ? 'replay' : 'live');
-export const findingKey = (x: Pick<Finding, 'elan' | 'shape'>): string => `${x.elan}|${x.shape}`;
+export const layerOfShape = (shape: string): FindingSource => (shape.startsWith('scene-') ? 'scene' : shape.startsWith('tui-') ? 'tui' : shape.startsWith('replay-') ? 'replay' : shape.startsWith('directive-') ? 'directive' : 'live');
+// a directive breach is keyed per directive (two directives of one owner are two cells, not one folded row)
+export const findingKey = (x: Pick<Finding, 'elan' | 'shape'> & { readonly subject?: string; readonly source?: FindingSource }): string =>
+  x.source === 'directive' && x.subject ? `${x.elan}|${x.shape}|${x.subject}` : `${x.elan}|${x.shape}`;
 const rank = (s: Severity): number => SEVERITIES.indexOf(s);
 
 export const ledgerPaths = (stateRoot: string, p: SweepPolicy) => {
@@ -67,13 +71,16 @@ export function foldSweep(findings: readonly Finding[]): Finding[] {
 }
 
 /** Pure: this sweep's findings ⊕ the ledger so far → the rows to append (seen · firstSeen · fresh · cell carried). */
-export function toRows(findings: readonly Finding[], history: readonly FindingRow[], at: string): FindingRow[] {
+/** `lastDirectiveSweep` = when the directive layer last ran (state.json · ok, partial or skipped) — a directive streak continues only from a
+ *  row of exactly that sweep, so breach → ok → breach or breach → unmeasured → breach starts again at 1. */
+export function toRows(findings: readonly Finding[], history: readonly FindingRow[], at: string, lastDirectiveSweep: string | null = null): FindingRow[] {
   const last = new Map<string, FindingRow>();
   for (const r of history) last.set(r.key, r);
   return foldSweep(findings).map(x => {
     const key = findingKey(x);
     const prev = last.get(key);
-    return { schema: SWEEP_FINDING_SCHEMA, at, sweep: at.slice(0, 16), key, ...x, seen: (prev?.seen ?? 0) + 1, firstSeen: prev?.firstSeen ?? at, fresh: !prev, cell: prev?.cell ?? null };
+    const streak = x.source === 'directive' ? { streak: prev && prev.at === lastDirectiveSweep ? (prev.streak ?? 1) + 1 : 1 } : {};
+    return { schema: SWEEP_FINDING_SCHEMA, at, sweep: at.slice(0, 16), key, ...x, seen: (prev?.seen ?? 0) + 1, firstSeen: prev?.firstSeen ?? at, fresh: !prev, cell: prev?.cell ?? null, ...streak };
   });
 }
 
@@ -82,6 +89,9 @@ export interface CellBoard {
   has(id: string): boolean;
   add(cell: ChecklistAddInput): void;
 }
+/** A directive breach cell: <directives.prefix><OWNER>-<hash of the directive id> (ids like ts:… or memory:… are not cell-safe). */
+export const directiveCellId = (p: SweepPolicy, x: Pick<Finding, 'elan' | 'subject'>): string =>
+  `${p.directives.prefix}${x.elan.toUpperCase().replace(/[^A-Z0-9]+/gu, '-').slice(0, 24)}-${createHash('sha256').update(x.subject).digest('hex').slice(0, 8).toUpperCase()}`;
 export const cellIdOf = (p: SweepPolicy, x: Pick<Finding, 'elan' | 'shape'>): string => {
   const slug = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/gu, '-').replace(/^-+|-+$/gu, '');
   const base = `${p.cells.prefix}${slug(x.elan).slice(0, 24)}-${slug(x.shape).slice(0, 24)}`;
@@ -108,15 +118,17 @@ export function planCells(rows: readonly FindingRow[], p: SweepPolicy, ownerOf: 
   const out: CellPlan[] = [];
   for (const r of rows) {
     if (out.length >= room) break;
-    if (r.cell || r.seen < p.cells.repeatBeforeCell || rank(r.severity) > rank(p.cells.minSeverity)) continue;
-    const id = cellIdOf(p, r);
+    // a directive breach is the directive owner's own cell (not its liaison up) at the directive layer's priority and repeat
+    const directive = r.source === 'directive';
+    if (r.cell || (directive ? (r.streak ?? 1) : r.seen) < (directive ? p.directives.repeatBeforeCell : p.cells.repeatBeforeCell) || rank(r.severity) > rank(p.cells.minSeverity)) continue;
+    const id = directive ? directiveCellId(p, r) : cellIdOf(p, r);
     if (board.has(id)) continue;
-    const owner = ownerOf(r.elan) ?? p.cells.ownerFallback;
+    const owner = directive ? r.elan : ownerOf(r.elan) ?? p.cells.ownerFallback;
     out.push({
       key: r.key, id, owner,
       input: {
-        id, title: `엘란 시뮬 순찰 — ${r.elan}: ${r.shape} (${r.seen}회 · ${r.source})`, owner, dispatchKind: 'code', priority: p.cells.priority as ChecklistAddInput['priority'],
-        refs: ['docs/conductor/ELAN-SIM.md'],
+        id, title: directive ? `지시 위반 — ${r.subject} · ${r.elan} (${r.seen}회 · 순찰)` : `엘란 시뮬 순찰 — ${r.elan}: ${r.shape} (${r.seen}회 · ${r.source})`, owner, dispatchKind: 'code', priority: (directive ? p.directives.priority : p.cells.priority) as ChecklistAddInput['priority'],
+        refs: directive ? ['docs/conductor/ELAN-SIM.md', 'graphs/policies/directive-conformance.yaml'] : ['docs/conductor/ELAN-SIM.md'],
         body: `순찰(ELAN-SIM-FED-SWEEP)이 ${r.firstSeen.slice(0, 16)}Z 부터 ${r.seen}회 본 꼴. 근거: ${r.evidence}\n대상: ${r.elan} 의 선언(agent.yaml · 정책 YAML) 또는 공용 실행기 — 엘란별 TS 금지.\n장면: src/ux-sim/elan-sim/scenes/<agent>/ 에 이 꼴을 재현하는 장면(고치기 전 known_defect) 하나.`,
         doneCriterion: `장면 elan/${id} 가 고친 행동을 단언하고, 착지 뒤 순찰 원장에 ${r.key} 행이 더 생기지 않는다.`,
         source: `elan-sim sweep · ${r.key} · ${r.seen}× · ${r.evidence}`.slice(0, 600),
@@ -157,6 +169,8 @@ export interface SweepState {
   readonly cellsToday: number;
   /** a COS mail the door refused — sent (with the next one) on the next sweep, never dropped */
   readonly mailPending?: string | null;
+  /** when the directive layer last ran (ok, partial or skipped) — the directive streak clock (DIRECTIVE-CONFORMANCE-LEDGER) */
+  readonly directiveSweepAt?: string | null;
 }
 export const emptySweepState = (): SweepState => ({ lastSweepAt: null, sizes: {}, screens: {}, cellsDay: null, cellsToday: 0, mailPending: null });
 export function readSweepState(file: string): SweepState {

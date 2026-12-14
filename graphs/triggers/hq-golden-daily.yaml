@@ -1,0 +1,40 @@
+graph_id: hq-golden-daily
+version: 1
+# DR-GOLDEN-IMAGE (0.4.14 · P0 · 대표 12-13 11:2x «사무실 본부 둘 다 장애 시 2시간 안에 GCP 클라우드 본부 · 골드 이미지 하루 1번»).
+# KPI-OWNERS: graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Observed 12-13: the only HQ golden image was 12 days old · graphs/policies/guardian-daily-golden.yaml had no reader · the old
+# «bake from the running HQ VM» path lost its source when the cloud HQ VM was deleted (12-06). This graph bakes from the latest
+# family image instead (builder VM → rail-installed sha → sanitize → stop → image → builder deleted), so no VM has to stay alive.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: 본부 골든 이미지 하루 1회 — 05:10 · 빌더 VM → 설치본 sha → sanitize → 이미지 · 보존 N · 잔재 0
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Daily 05:10 KST (after the 04:40 full backup, before the 06:00 release): scripts/dr/hq-golden-bake.sh --apply --boot-test --refresh-warm.
+    A builder VM boots from the newest image of the HQ golden family, installs the rail-installed eln sha from the HQ repo
+    (git bundle + checkout · no git credential on the builder), sanitizes (SECRET-LEFT none or no image), stops, and is imaged
+    as elanous-hq-golden-YYYYMMDD-HHMM. The builder and the boot-test VM are deleted on every exit path. Retention keeps
+    graphs/policies/guardian-daily-golden.yaml golden_keep_last_n and never deletes an image a disk was made from. One row per
+    run in the golden ledger. Then the warm standby VM hq-cloud (kept STOPPED · the observer may only start it) is re-provisioned
+    from the new image (--refresh-warm · skipped while RUNNING = maybe the live HQ). A failed run fails the trigger (owner card) —
+    yesterday's image and warm VM stay.
+  owner: GUARDIAN
+  trigger:
+    cron: '10 5 * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/OP/dr-1213/golden-ledger.tsv'
+  failure:
+    goal_deadline_min: 75
+    max_attempts: 1
+    backoff_sec: [300]
+entry_node: bake
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: bake, kind: agent, recipe: 'cmd:hq-golden-bake', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: bake, on: outcome, map: { ok: done, fail: failed, error: failed } }

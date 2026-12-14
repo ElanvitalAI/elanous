@@ -261,6 +261,9 @@ export interface NexusClient {
    *  trigger node across the discovered workflows. Drives the PWA
    *  Active-triggers panel (E2). */
   getTriggersSnapshot(opts?: { signal?: AbortSignal }): Promise<TriggerSnapshot>;
+  /** NEXUS-TRIGGERS-ONE-VIEW — the one Nexus Triggers list (desktop Triggers screen).
+   *  User triggers first; `all` unfolds system loops. Optional for injected clients. */
+  getNexusTriggers?(opts?: { all?: boolean; signal?: AbortSignal }): Promise<NexusTriggerView>;
   /** Surface-unification §F2 (2026-05-11) — starter workflow templates
    *  (raw YAML + parsed metadata) for the "+ New" picker. */
   getWorkflowTemplates(opts?: { signal?: AbortSignal }): Promise<WorkflowTemplateList>;
@@ -435,6 +438,9 @@ export interface GraphKindEntry {
   description: string;
   schema?: Record<string, unknown>;
   core: boolean;
+  /** Who the kind is for · `hq` = the operating organization's machinery (kit:*), shown only with Settings → Advanced
+   *  (WEAVE-PALETTE-NO-HQ-KITS-1213 · src/graph-kinds/audience.ts) · absent (older daemon) = product. */
+  audience?: 'product' | 'hq';
 }
 
 /** Node id → the wizard's library step (label · step · arg · retries). */
@@ -655,6 +661,24 @@ export interface TriggerSnapshotEntry {
 export interface TriggerSnapshot {
   triggers: TriggerSnapshotEntry[];
   workflowsScanned: number;
+}
+
+/** NEXUS-TRIGGERS-ONE-VIEW — one Nexus Triggers row (mirror of src/nexus/api/triggers.ts NexusTrigger). */
+export interface NexusTrigger {
+  id: string;
+  source: 'graph' | 'schedule' | 'chat-schedule' | 'watch';
+  name: string;
+  owner: 'user' | 'system';
+  when: { rule: string; next: string | null };
+  lastResult: { status: string; at: string | null } | null;
+  skipped: number;
+  enabled: boolean;
+  controls: { toggle: string[] | null; runNow: string[] | null };
+}
+export interface NexusTriggerView {
+  triggers: NexusTrigger[];
+  counts: { user: number; system: number };
+  folded: { system: number };
 }
 
 /** Surface-unification §F2 (2026-05-11) — workflow template metadata. */
@@ -1005,8 +1029,8 @@ export interface WorktreesResponse {
 export interface DesignCheckOk {
   ok: true;
   repoRoot: string;
-  /** Where the daemon found the repository: `harness.defaultRepo` or its own cwd. */
-  repoSource?: 'config' | 'cwd' | null;
+  /** Where the daemon found the repository: the desktop's open folder project, `harness.defaultRepo` or its own cwd. */
+  repoSource?: 'project' | 'config' | 'cwd' | null;
   documentPath: string;
   craftDirectory: string;
   /** Every rulebook elanous ships — lets the panel show "available but not
@@ -1134,7 +1158,7 @@ export type SetDesignDirectionResponse = {
   documentPath: string;
   direction: string;
   repoRoot?: string;
-  repoSource?: 'config' | 'cwd' | null;
+  repoSource?: 'project' | 'config' | 'cwd' | null;
 };
 
 /** POST /v1/design-system. Mirrors `handleDesignSystemCreate`. */
@@ -1176,7 +1200,7 @@ export interface DesignPreviewEntry {
 }
 export interface DesignPreviewsResponse {
   repoRoot?: string | null;
-  repoSource?: 'config' | 'cwd' | null;
+  repoSource?: 'project' | 'config' | 'cwd' | null;
   previews: DesignPreviewEntry[];
 }
 /** GET /v1/design-previews/<system>. */
@@ -1591,6 +1615,7 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     generateWorkflow: (body, opts) => request('POST', '/v1/workflows/generate', body, opts),
     synthesizeWorkflow: (body, opts) => request('POST', '/v1/workflows/synth', body, opts),
     getTriggersSnapshot: (opts) => request('GET', '/v1/triggers', undefined, opts),
+    getNexusTriggers: (opts) => request('GET', `/v1/nexus/triggers${opts?.all ? '?all=1' : ''}`, undefined, opts),
     getWorkflowTemplates: (opts) => request('GET', '/v1/workflows/templates', undefined, opts),
     runWorkflow: (name, args, runOpts) =>
       request('POST', `/v1/workflows/${encodeURIComponent(name)}/run`, {

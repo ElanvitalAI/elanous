@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
 import { renderGoalContractSection } from '../../self-implement/goal-contract-fields.js';
+import { prCellIds } from '../cell-busy/index.js';
 
 export interface WatermarkPolicy {
   queue_below: number;
@@ -77,9 +78,10 @@ export function extractOpenPrCellIds(prs: readonly OpenPrRef[]): Set<string> {
   const ids = new Set<string>();
   for (const pr of prs) {
     if (pr.state === 'CLOSED' || pr.state === 'MERGED') continue;
-    if (pr.cell) ids.add(pr.cell.trim());
     for (const m of (pr.body ?? '').matchAll(CELL_BODY_REF_RE)) if (m[1]) ids.add(m[1]);
     for (const m of (pr.title ?? '').matchAll(CELL_TITLE_REF_RE)) if (m[1]) ids.add(m[1]);
+    // OPEN-PR-CELL-DETECT-TITLE-PREFIX — the `[seat] CELL-ID — …` head form, every `칸:` id (src/kit/cell-busy · the fleet's reader)
+    for (const id of prCellIds(pr)) ids.add(id);
   }
   return ids;
 }

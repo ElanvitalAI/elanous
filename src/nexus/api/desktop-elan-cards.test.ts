@@ -32,6 +32,7 @@ wake:
       lastTickAt: '2026-12-04T01:00:00.000Z',
       lastAction: 'act retry checkout (graph)',
       nextCheck: { kind: 'event', maxWaitMinutes: checkMinutes },
+      audience: 'hq', // WEAVE-PALETTE-NO-HQ-KITS-1213 — no `audience:` in agent.yaml = the fleet's own agent
     };
     const request = new Request(new URL(DESKTOP_ELAN_CARDS_PATH, 'http://device'));
     const sources = { stateRoot: root, agentsDir: join(root, 'definitions') };

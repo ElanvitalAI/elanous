@@ -261,7 +261,7 @@ export const defaultDoneWhenJudge: DoneWhenJudge = async (check, ctx) => {
 
 // ---------- the life ----------
 
-const worldCache = new Map<string, ElanWorld>();
+const worldCache = new Map<string, { world: ElanWorld; reason: string }>();
 /** Test seam: forget cached world answers. */
 export function resetElanWorldCache(): void { worldCache.clear(); }
 
@@ -305,13 +305,16 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   // ── wake: the world ──
   const guideReq = { template: t.id, goal, ladder: spec.organs.ladder, secretScope: spec.secretScope, signals: spec.signals, needs: base.needs };
   let world: ElanWorld; let worldReason: string;
-  const cached = worldCache.get(t.id);
-  if (cls().world === 'cached' && cached) { world = cached; worldReason = `cached world (${cached.name})`; }
+  // A cached answer belongs to one universe, never to another test or state root.
+  const fallback = deps.minimalWorld();
+  const cacheKey = JSON.stringify([t.id, fallback.stateRoot, fallback.memory.universe, fallback.memory.root, fallback.memory.tenant]);
+  const cached = worldCache.get(cacheKey);
+  if (cls().world === 'cached' && cached) { world = cached.world; worldReason = `cached: ${cached.reason}`; }
   else {
     devices.world += deps.worldGuide ? 1 : 0;
-    const asked = await askWorld(deps.worldGuide, guideReq, deps.minimalWorld);
+    const asked = await askWorld(deps.worldGuide, guideReq, () => fallback);
     world = asked.world; worldReason = asked.reason;
-    worldCache.set(t.id, world);
+    worldCache.set(cacheKey, asked);
   }
   // An incomplete cached answer must not hide a guide's answer on the next wake.
   const missingPlaces = [...new Set(base.needs.filter(place => !world.locations[place]?.trim()))];
@@ -319,7 +322,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   if (requiresStepReceipt && !guardianReceiptKey(world.locations.guardian_public_key) && !missingPlaces.includes('guardian_public_key')) {
     missingPlaces.push('guardian_public_key');
   }
-  if (missingPlaces.length) worldCache.delete(t.id);
+  if (missingPlaces.length) worldCache.delete(cacheKey);
   // ELAN-LIGHT-BODY-SLOTS: a document/data/media body is counted as what it is (a model's work), not as a code capsule with tests
   const slots = batchSlots(world.host ?? liveBatchHost(), loadFleetBatchPolicy(), null, spec.organs.deliverable ?? 'code');
   // ELAN-CODE-BODY-PLACEMENT: a code Elan on a world host with no slot (the HQ) hands its organs to the fleet conductor's placement
@@ -348,7 +351,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     edges: [{ from: pushApprovalNode, on: 'outcome', map: { ok: workflow.entryNode } }, ...workflow.edges],
   } : workflow;
   const ladder = spec.organs.ladder.filter(r => world.organs.includes(r));
-  if (!ladder.length) return { refused: `world ${world.name} offers none of the ladder rungs (${spec.organs.ladder.join(' · ')})` };
+  if (!ladder.length) { worldCache.delete(cacheKey); return { refused: `world ${world.name} offers none of the ladder rungs (${spec.organs.ladder.join(' · ')}) — ${worldReason}` }; }
 
   const ledger = (deps.ledger ?? ((w: ElanWorld) => createElanLedger(w.ledgerRoot, deps.now)))(world);
   const wallMin = Math.min(spec.budget.wallMin, world.budget.wallMin ?? Infinity);

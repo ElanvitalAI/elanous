@@ -120,7 +120,7 @@ export function renderReviewerContextStatus(loaded: LoadedReviewerContext, decom
   const failures = loaded.failed.map(({ path, kind }) => `- ${path}: ${kind}`).join('\n');
   const budget = budgetReviewerContext(loaded.items);
   const truncation = budget.truncated
-    ? ` Context budget-truncated: ${budget.shownChars}/${budget.totalChars} chars shown; ${budget.fullyIncludedItems} fully included, ${budget.truncatedItems} truncated, ${budget.omittedItems} omitted.`
+    ? ` Context budget-truncated: ${budget.shownChars}/${budget.totalChars} chars shown; ${budget.fullyIncludedItems} fully included, ${budget.truncatedItems} truncated, ${budget.omittedItems} omitted; unseen context is unverified, not evidence of missing files.`
     : '';
   const source = loaded.source === 'pr-diff-files'
     ? ` Source: ${loaded.sourcePaths.length} PR diff file(s) selected because no --context or --context-text was provided: ${loaded.sourcePaths.join(', ') || '(none)'}.`

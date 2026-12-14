@@ -85,12 +85,11 @@ desktop_first_run:
     timeout_ms: 600000
     # One `eln secret backup …` call (the CLI's own request ceiling is 15 s).
     cli_timeout_ms: 60000
-    # DESKTOP-SIGNUP-SOON-IN-APP (Windows zero-base r2 12-11 01:17): the member page's «sign up» link goes to the home page
-    # (`/?from=members#next` · «Free membership opens in December 2026») — a page that leads nowhere inside setup. While
-    # sign-up is not open, that link is held in the built-in browser and the setup page says so in the app: continue without
-    # an account (a special code or a key works now) or back to sign in. Sign-up opens → delete these lines (nothing else).
-    signup_not_ready:
-      - https://elanous.ai/?from=members
+    # DESKTOP-SIGNUP-SOON-IN-APP: `signup_not_ready: [<https page>]` holds a «sign up» link in the built-in browser and the
+    # setup page says «Sign-up opens soon». Free sign-up is open (12-13: elanous.ai home «지금 무료로 시작» → no code → 201 →
+    # Google), so no page is held: the member page's «회원가입» link (`/?from=members#next`) opens the home sign-up form in
+    # the pane, and the session it leaves is the one this step reads (DESKTOP-SIGNUP-OPEN-1213). Add a line only while a
+    # sign-up page leads nowhere again.
   # DESKTOP-FIRST-RUN-ORDER-VAULT: the vault step after the account question reads the `eln secret` store this computer
   # already has (key names only) — keys there or a vault set up before = «Vault ready» with no question.
   vault:
@@ -150,5 +149,6 @@ desktop_first_run:
       - { match: "elanous-ready", percent: 95, label: "Elanous is installed — starting it" }
       - { match: "== 7/7", percent: 97, label: "Final checks" }
     restart_match: "Windows restarts in 60 seconds|Restart Windows; setup continues|Windows still has to restart"
-    fail_match: "stopping here|too old for WSL|turned off by a company policy|virtualization is off|needs an administrator|Elanous step failed"
-    done_match: "elanous-ready"
+    fail_match: "stopping here|too old for WSL|turned off by a company policy|virtualization is off|needs an administrator|Elanous step failed|^check Elanous FAIL"
+    done_match: '^elanous-ready(?:\s|$)'
+    resumed_check_match: '^check Elanous OK\b'

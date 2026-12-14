@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { NexusApiError } from '@/nexus/client';
-import { getWeavePlayAssumptions, playWeave, PLAY_DOOR_MISSING } from '@/lib/weave-play-api';
+import { getWeavePlayAssumptions, playWeave, PLAY_DOOR_MISSING, WEAVE_PLAY_OUTPUT_POLICY } from '@/lib/weave-play-api';
 import type { EdgeReport, PlayOutput } from '../../../../../src/nexus/api/weave-play-wire';
 import { FAKE_ASSUMPTIONS, FAKE_GRAPH, FAKE_GRAPH_ID, fakePlayDoor } from './weave-play-fake';
 import {
   activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, edgeRowsSorted, elanSimUnlinked, emptySession, liveEditDraft, outputTabs,
-  overlayLedgerOf, parseSetYaml, passRateText, phaseOf, pickOutputTab, playOverlay, playRequest, playStatusLine, setDiffLines, setYaml, valueOf,
+  overlayLedgerOf, parseSetYaml, parseWeavePlayOutputPolicy, parseWebPreviewSizes, passRateText, phaseOf, pickOutputTab, playOverlay,
+  playRequest, playStatusLine, renderWebPreview, setDiffLines, setYaml, stripAnsi, terminalView, terminalWorkbenchCell, TERMINAL_EMPTY_LINE,
+  valueOf, WEB_PREVIEW_SIZES, webSandboxFrame,
 } from './weave-play-model';
 
 const intent = { graphId: FAKE_GRAPH_ID, yaml: 'nodes: []', set: '기본' };
@@ -120,6 +122,30 @@ describe('WEAVE-PLAY-CANVAS phase machine ⊕ overlay', () => {
   });
 });
 
+
+describe('WEAVE-PLAY-OUTPUT-WEB sandbox iframe', () => {
+  test('web sizes are the policy three (phone · tablet · desktop) — no size is invented here', () => {
+    expect(WEB_PREVIEW_SIZES.map((s) => s.id)).toEqual(['phone', 'tablet', 'desktop']);
+    expect(parseWebPreviewSizes({ version: 1, sim: { web_sizes: WEB_PREVIEW_SIZES.map((s) => ({ id: s.id, width_px: s.widthPx, height_px: s.heightPx })) } })).toEqual(WEB_PREVIEW_SIZES);
+    expect(() => parseWebPreviewSizes({ version: 1, sim: { web_sizes: [{ id: 'phone', width_px: 1, height_px: 1 }] } })).toThrow(/phone, tablet and desktop/);
+  });
+
+  test('a script tag is stripped (실행 0) and the same static document is the srcdoc at every size', () => {
+    const html = '<h1>Release</h1><script>window.ran = 1</script><p>notes</p><script src="x.js"></script>';
+    const frame = webSandboxFrame(html);
+    expect(frame.sandbox).toBe('');
+    expect(frame.scriptsRemoved).toBe(2);
+    expect(frame.srcdoc).toBe('<h1>Release</h1><p>notes</p>');
+    expect(frame.srcdoc.toLowerCase()).not.toContain('<script');
+    expect(frame.sizes).toBe(WEB_PREVIEW_SIZES);
+    expect(frame.sizes).toHaveLength(3);
+    const again = webSandboxFrame(html);
+    expect(again.srcdoc).toBe(frame.srcdoc);
+    expect(renderWebPreview(frame, 40)).toEqual(renderWebPreview(again, 40));
+    expect(renderWebPreview(frame, 20).every((line) => line.length <= 20)).toBe(true);
+  });
+});
+
 describe('WEAVE-PLAY-CANVAS tables ⊕ tabs ⊕ sets', () => {
   test('edge rows: failures first, then axis; pass rate «11/12 · 92%»', async () => {
     const door = fakePlayDoor(1);
@@ -165,5 +191,62 @@ describe('WEAVE-PLAY-CANVAS tables ⊕ tabs ⊕ sets', () => {
     expect(elanSimUnlinked(graph, 'elanish')).toBe(false);
     expect(elanSimUnlinked(graph, 'draft')).toBe(false);
     expect(elanSimUnlinked(null, 'crew')).toBe(false);
+  });
+});
+
+describe('WEAVE-PLAY-OUTPUT-TERMINAL terminal output (ANSI stripped · monospace tail · [전체] · Workbench cell adapter)', () => {
+  const tail = WEAVE_PLAY_OUTPUT_POLICY.terminalTailLines;
+  const out = (body: string): PlayOutput => ({ kind: 'terminal', node: 'build', title: 'bun test', body });
+
+  test('the tail length is read from graphs/policies/weave-play.yaml (text or parsed) — malformed fails closed', () => {
+    expect(tail).toBe(20);
+    expect(parseWeavePlayOutputPolicy('version: 1\nsim:\n  terminal_tail_lines: 7\n').terminalTailLines).toBe(7);
+    expect(() => parseWeavePlayOutputPolicy({ version: 1, sim: { terminal_tail_lines: 0 } })).toThrow();
+    expect(() => parseWeavePlayOutputPolicy({ version: 1, sim: {} })).toThrow();
+  });
+
+  test('ANSI colour / cursor / OSC sequences are stripped · CRLF and lone CR collapse to the visible line', () => {
+    expect(stripAnsi('\u001b[32mok\u001b[0m \u001b[1;31mFAIL\u001b[m')).toBe('ok FAIL');
+    expect(stripAnsi('\u001b]0;title\u0007a\u001b[2Kb\u001b[?25l')).toBe('ab');
+    expect(stripAnsi('x\r\ny')).toBe('x\ny');
+    expect(stripAnsi('10%\r50%\r100%')).toBe('100%');
+  });
+
+  test('a long output shows only the last N lines · [전체] opens every line', () => {
+    const body = Array.from({ length: tail + 5 }, (_, i) => `\u001b[33mline ${i + 1}\u001b[0m`).join('\n') + '\n';
+    const view = terminalView(body, tail);
+    expect(view.total).toBe(tail + 5);
+    expect(view.lines).toHaveLength(tail);
+    expect(view.lines[0]).toBe('line 6');
+    expect(view.lines.at(-1)).toBe(`line ${tail + 5}`);
+    expect(view.hidden).toBe(5);
+    expect(view.canExpand).toBe(true);
+    expect(view.full).toEndWith('line 25\n');
+    expect(view.full).not.toContain('\u001b');
+    const open = terminalView(body, tail, true);
+    expect(open.lines).toHaveLength(tail + 5);
+    expect(open.hidden).toBe(0);
+    expect(open.canExpand).toBe(true);
+  });
+
+  test('a short output shows whole with no [전체]', () => {
+    const view = terminalView('a\nb', tail);
+    expect(view).toMatchObject({ lines: ['a', 'b'], total: 2, hidden: 0, canExpand: false, empty: false });
+  });
+
+  test('E1 an empty (or ANSI-only / blank) output is one «No output» line', () => {
+    for (const body of ['', '\n\n', '\u001b[0m', '   \n\t']) {
+      expect(terminalView(body, tail)).toMatchObject({ lines: [TERMINAL_EMPTY_LINE], total: 0, hidden: 0, canExpand: false, empty: true });
+    }
+    expect(TERMINAL_EMPTY_LINE).toBe('No output');
+  });
+
+  test('the Workbench terminal cell gets the same view through one adapter (no new widget contract)', () => {
+    const body = Array.from({ length: tail + 1 }, (_, i) => `l${i}`).join('\n');
+    const cell = terminalWorkbenchCell(out(body), tail);
+    expect(cell).toMatchObject({ surface: 'workbench.terminal', node: 'build', title: 'bun test', monospace: true });
+    expect(cell.view).toEqual(terminalView(body, tail));
+    expect(terminalWorkbenchCell(out(body), tail, true).view.lines).toHaveLength(tail + 1);
+    expect(terminalWorkbenchCell(out(''), tail).view.lines).toEqual(['No output']);
   });
 });

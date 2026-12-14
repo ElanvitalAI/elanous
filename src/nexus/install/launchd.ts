@@ -31,6 +31,7 @@ import { PROVIDER_ENV_SPEC, summarizeAuxiliaryAiEnv, type AuxiliaryAiEnvVar } fr
 import { elanousBinDir, elanousHomeDir, elanousStateDir } from '../../instance/cli-bin.js';
 import { stateDirSourceForChild } from '../../agent/identity-env.js';
 import { installedDesktopBundleIds } from './desktop-app.js';
+import { launchdTimeoutArguments } from '../../auth/launchd.js';
 
 export const LAUNCHD_LABEL = 'com.elanous.nexus';
 export const LAUNCHD_DEFAULT_THROTTLE_SECONDS = 10;
@@ -54,7 +55,7 @@ export interface RenderLaunchdPlistOpts {
 export function renderLaunchdPlist(opts: RenderLaunchdPlistOpts): string {
   const label = opts.label ?? LAUNCHD_LABEL;
   const throttle = opts.throttleSeconds ?? LAUNCHD_DEFAULT_THROTTLE_SECONDS;
-  const args = opts.command.map((a) => `    <string>${escapeXml(a)}</string>`).join('\n');
+  const args = launchdTimeoutArguments(opts.command).map((a) => `    <string>${escapeXml(a)}</string>`).join('\n');
   const envEntries = Object.entries(opts.env ?? {});
   const envBlock = envEntries.length === 0
     ? ''

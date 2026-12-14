@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-LOOP-TICK-WATCH-TIMEOUT
+    module: src/ux-sim/sim-world/judge/review-loop-tick-watch-timeout.ts

@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1120,6 +1120,30 @@ describe('원격 스크립트 — 실제 셸', () => {
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
+  test('장면 1 (12-13 owner-host seat-team copy): a refresh-bearing copy on the mirror is rewritten access-only by the owner push · the symlinked seat home follows', () => {
+    const { home } = fakeHome('true');
+    const teamDir = join(home, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'codex-accounts', 'team');
+    mkdirSync(teamDir, { recursive: true });
+    // the leaked state: a `codex login` through the seat home's symlink left a full login (refresh token) on the mirror copy
+    writeFileSync(join(teamDir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', last_refresh: '2026-12-08T14:33:16Z', tokens: { access_token: 'old-access', refresh_token: 'fixture-leaked-refresh', id_token: 'fixture-id' } }));
+    const seatHome = join(home, '.codex-seat-team');
+    mkdirSync(seatHome, { recursive: true });
+    symlinkSync(join(teamDir, 'auth.json'), join(seatHome, 'auth.json'));
+    const mirror = (account: string) => ({
+      account,
+      elanousAuth: JSON.stringify({ version: 1, providers: { 'openai-codex': { authMode: 'chatgpt', tokens: { accessToken: `access-${account}`, refreshToken: '', refresh_token: '', expiresAt: Date.now() + 4 * 60 * 60_000 } } } }),
+      codexAuth: JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: `access-${account}`, refresh_token: '', refreshToken: '' } }),
+    });
+    try {
+      installRemoteCodexCliMirror({ host: 'h', cwd: '/repo' }, [mirror('default'), mirror('team')], localShell(home));
+      const copy = JSON.parse(readFileSync(join(teamDir, 'auth.json'), 'utf8'));
+      expect(copy.tokens).toMatchObject({ access_token: 'access-team', refresh_token: '', refreshToken: '' });
+      expect(JSON.stringify(copy)).not.toContain('fixture-leaked-refresh');
+      expect(JSON.parse(readFileSync(join(seatHome, 'auth.json'), 'utf8')).tokens.refresh_token).toBe('');
+      expect(statSync(join(teamDir, 'auth.json')).mode & 0o777).toBe(0o600);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
   test('HQ의 세 access 미러를 한 스냅샷으로 설치하고 원격에는 refresh 권한이 없다', () => {
     const { home } = fakeHome('true');
     const mirror = (account: string) => ({
@@ -1155,7 +1179,7 @@ describe('원격 스크립트 — 실제 셸', () => {
       expect(JSON.parse(readFileSync(join(firstParent.configDir, 'auth.json'), 'utf8')).providers['openai-codex:third']).toBeDefined();
       expect(existsSync(join(firstParent.configDir, 'codex-accounts', 'third', 'auth.json'))).toBe(true);
       expect(JSON.parse(readFileSync(join(secondParent.configDir, 'auth.json'), 'utf8')).providers['openai-codex:third']).toBeUndefined();
-      const parentEntry = spawnSync('bun', [join(process.cwd(), 'bin', 'elanous.mjs'), '--config-dir', join(home, '.elanous'), 'provider', 'codex', 'account', 'list'], {
+      const parentEntry = spawnSync('bun', [join(process.cwd(), 'bin', 'elanous.mjs'), '--config-dir', firstParent.configDir, 'provider', 'codex', 'account', 'list'], {
         cwd: process.cwd(), encoding: 'utf8', timeout: 15_000,
         env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, 'parent-a'), CODEX_HOME: join(firstParent.configDir, 'codex-default') },
       });

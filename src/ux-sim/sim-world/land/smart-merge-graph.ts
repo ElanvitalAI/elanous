@@ -139,7 +139,7 @@ function boundaries(w: World, prs: Record<number, string>, opts: {
 
 function envOf(w: World): SmartMergeEnv {
   const { known, generators } = kitKnownPatterns();
-  return { repo: w.land, remote: 'origin', mainBranch: 'main', landDir: join(w.root, 'land-graph'), known, generators };
+  return { repo: w.land, remote: 'origin', mainBranch: 'main', landDir: join(w.root, 'land-graph'), known, generators, pushToPr: true };
 }
 
 async function run(ctx: SimWorldScenarioContext, w: World, pr: number, b: SmartMergeBoundaries): Promise<SmartMergeRunResult> {

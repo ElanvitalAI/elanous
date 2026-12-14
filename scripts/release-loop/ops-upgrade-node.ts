@@ -6,6 +6,7 @@ import { debug } from '../../src/debug/log.js';
 import { errorResult, finishNode, lastResult, nodeOutput, readGraphContext, runCommand, type CommandResult, type CommandRunner } from './node-verdict.js';
 import { prereleaseKind } from './release-version.js';
 import { releaseCutRecord } from './release-cut-record.js';
+import { resolvePortablePathLive } from '../../src/kit/host-paths/live.js';
 
 interface HostResult { host: string; ok: boolean; before: string; after: string; error?: string; skipped?: string; hooks?: string; restart?: 'no-service' }
 /** Where the internal feed is packed from: a checkout of the release tag, never the run's working tree. */
@@ -103,7 +104,8 @@ export function runOpsUpgrade(run: CommandRunner = runCommand, deps: OpsUpgradeD
   if (internalDist !== undefined && (typeof internalDist !== 'string' || !internalDist.trim())) throw new Error('input.internalDist must be a path string');
   const defaultFeed = join(homedir(), '.local/share/elanous-ops/internal-dist');
   const feedPath = typeof internalDist === 'string'
-    ? internalDist.startsWith('~/') ? `${homedir()}/${internalDist.slice(2)}` : internalDist
+    // HOST-PATH-LITERALS-TO-CFG: `~/…` · `${hq.root}/…` · a restored config's other-host literal all resolve on THIS host.
+    ? resolvePortablePathLive(internalDist)
     : (deps.exists ?? existsSync)(defaultFeed) ? defaultFeed : undefined;
   let feedError = '';
   if (feedPath !== undefined) {

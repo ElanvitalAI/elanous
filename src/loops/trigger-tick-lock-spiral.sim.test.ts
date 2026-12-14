@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
 import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
-import { acquireTickLock, parseTickGuardPolicy, pruneTriggerLedger, tickGuardPolicy, tickHolderPath, tickLockPath, type TickLockHolder, type TickLockProcess } from './trigger-tick-guard.js';
+import { acquireTickLock, parseTickGuardPolicy, pruneTriggerLedger, tickGuardPolicy, tickHolderPath, tickLockPath, triggerLedgerArchivePath, type TickLockHolder, type TickLockProcess } from './trigger-tick-guard.js';
 import { staleTickFirstAid, TICK_STALE_ANTIGEN } from './trigger-tick-immune.js';
 
 const dirs: string[] = [];
@@ -39,7 +39,7 @@ function deps(stateRoot: string, runGraph: TriggerTickDeps['runGraph'], extra: P
 test('shipped pack: tick_guard reads busy 5000 ms · lock stale 600 s · keep 7 d · batch 5000; a zero is refused', () => {
   const p = tickGuardPolicy();
   expect([p.busyTimeoutMs, p.lockStaleSec, p.stopGraceSec, p.retentionKeepDays, p.retentionBatchRows]).toEqual([5000, 600, 3, 7, 5000]);
-  expect(() => parseTickGuardPolicy('tick_guard: { busy_timeout_ms: 0, lock_stale_sec: 1, stop_grace_sec: 1, retention_keep_days: 1, retention_batch_rows: 1 }'))
+  expect(() => parseTickGuardPolicy('tick_guard: { busy_timeout_ms: 0, lock_stale_sec: 1, stop_grace_sec: 1, retention_keep_days: 1, retention_batch_rows: 1, retention_max_bytes: 250000000 }'))
     .toThrow('tick_guard.busy_timeout_ms must be a positive number');
   expect(() => parseTickGuardPolicy('version: 1\n')).toThrow('tick_guard block is required');
 });
@@ -244,8 +244,17 @@ test('antigen loops.trigger-tick.stale: Treg storm stop (same pid treated 3× in
   if (a.acquired) a.release();
 });
 
-test('TRIGGER-TICK-OVERLAP (real CLI · isolated universe): while another process holds the lock the CLI tick skips with one loop-log line; after release it runs the full pass', async () => {
+test('supervisors/GOAL-LAND-REPAIR-45772-PROOF: the real full tick archives only after it acquires the lock', async () => {
   const state = tmp('ttls-cli-');
+  const db = openTriggerRegistry(state);
+  const archivePath = triggerLedgerArchivePath(db.filename);
+  try {
+    db.exec(`INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at) VALUES
+      ('retention-proof', '2020-01-01', 'live', 'done', 1, '2020-01-01'),
+      ('retention-proof', '2020-01-02', 'live', 'done', 1, '2020-01-02')`);
+  } finally {
+    db.close();
+  }
   const proc = fakeProc(new Map([[process.pid, { start: START, cmd: TICK_CMD }]]), []);
   const held = acquireTickLock(state, { now: new Date(START), self: holderAt(process.pid, NOW.toISOString()), policy: { lockStaleSec: 600 }, proc });
   expect(held.acquired).toBe(true);
@@ -255,9 +264,19 @@ test('TRIGGER-TICK-OVERLAP (real CLI · isolated universe): while another proces
   expect({ code: skipped.exitCode, out: JSON.parse(skipped.stdout).skipped }).toEqual({ code: 0, out: 'overlap' });
   const log = readFileSync(join(state, 'loop-logs', 'elanous-loop-graph-trigger-tick.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   expect(log.map(l => l.skipped)).toEqual(['overlap']);
+  expect(existsSync(archivePath)).toBe(false);
   if (held.acquired) held.release();
   const ran = await tick();
-  expect({ code: ran.exitCode, events: JSON.parse(ran.stdout).events }).toEqual({ code: 0, events: [] });
+  expect(ran.exitCode).toBe(0);
+  const archive = new Database(archivePath, { readonly: true });
+  try {
+    expect(archive.query("SELECT json_extract(row_json, '$.window') AS window FROM trigger_ledger_archive").all())
+      .toEqual([{ window: '2020-01-01' }]);
+  } finally {
+    archive.close();
+  }
+  const fullLog = readFileSync(join(state, 'loop-logs', 'elanous-loop-graph-trigger-tick.log'), 'utf8').trim().split('\n');
+  expect(JSON.parse(fullLog[1]).pruned).toMatchObject({ fires: 1, maxBytes: 250_000_000, sizePressure: false });
 }, 60_000);
 
 test('retention: old terminal history goes in batches · the newest row per trigger and every open row stay', () => {
@@ -278,9 +297,9 @@ test('retention: old terminal history goes in batches · the newest row per trig
     db.query(`INSERT INTO graph_trigger_launches (run_id, graph_id, window, attempt, launch_key, graph_path, started_at, timeout_sec, status, input_json)
       VALUES (?, 'fresh', '2026-12-08T06:00:00.000Z', 1, 'k', 'g', '2026-12-08T06:00:01.000Z', 60, 'done', '{}')`)
       .run((db.query("SELECT run_id FROM graph_trigger_dispatch_leases WHERE dedupe_key = '2026-11-03T00:00:00.000Z#1'").get() as { run_id: string }).run_id);
-    const first = pruneTriggerLedger(db, NOW, { retentionKeepDays: 7, retentionBatchRows: 15 });
+    const first = pruneTriggerLedger(db, NOW, { retentionKeepDays: 7, retentionBatchRows: 15, retentionMaxBytes: 250_000_000 });
     expect([first.fires, first.bindings]).toEqual([15, 1]);
-    const second = pruneTriggerLedger(db, NOW, { retentionKeepDays: 7, retentionBatchRows: 15 });
+    const second = pruneTriggerLedger(db, NOW, { retentionKeepDays: 7, retentionBatchRows: 15, retentionMaxBytes: 250_000_000 });
     expect(second.fires).toBe(5);
     const left = (db.query('SELECT graph_id, status FROM graph_trigger_fires ORDER BY graph_id, window').all() as Array<{ graph_id: string; status: string }>)
       .map(r => `${r.graph_id}:${r.status}`);

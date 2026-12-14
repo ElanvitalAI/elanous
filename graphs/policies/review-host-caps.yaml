@@ -36,7 +36,9 @@ placement:
   # signed in on the HQ only (every review host holds the spent default) · the brain door picks the account (per-account sign-in).
   # REVIEW-POOL-TERRA-WHILE-ACP-DOWN (OP 12-12 16:5x): terra carries every review while claude-acp/gemini-acp are out → HQ terra lane 2 → 6
   # (3 codex accounts × 2 · codex weekly 1–5 %). Revert with the mix (terra 2).
-  acp_local_slots: { claude-acp: 2, terra: 6, gemini-acp: 2 }   # REVIEW-ROOM-ALL-REVIEWERS (12-10 08:1x: `--acp-backend agy` fell through to terra — no HQ lane for agy)
+  # REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED (OP 12-13 03:0x): grok is half the mix → an HQ grok lane 3 (the grok login is on the HQ · the door
+  # resolves it) · terra keeps 6 (12 runs/h used ~14 % of it). Revert with the mix (grok lane 0).
+  acp_local_slots: { claude-acp: 2, terra: 6, gemini-acp: 2, grok: 3 }   # REVIEW-ROOM-ALL-REVIEWERS (12-10 08:1x: `--acp-backend agy` fell through to terra — no HQ lane for agy)
   remote_entry: '$HOME/.local/share/elanous/bin/elanous'   # the remote install (same install layout on every hand host)
   remote_config_dir: '$HOME/.elanous'                      # the remote operating universe (its own LLM sign-ins)
   # the remote checkout the review body diffs in = the host's HQ bare repo (resource-facts DEFAULT_HQ_REPO_SEGMENTS · not here)

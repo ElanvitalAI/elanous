@@ -1,3 +1,4 @@
+import { countFeatureQueue } from './feature-queue.js';
 // kit/pipeline-check probes — the live readings (git · files · ssh only · no GitHub API). Every probe runs in parallel under the
 // policy's probe budget; a probe that throws, times out or finds no file leaves its measures null (unknown) and names the source in
 // `unreadable`. Hosts come from the guardian's resource facts (never a list here) · a host the guardian marks down is never dialled.
@@ -59,12 +60,13 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
   const git = (args: string[]) => ports.exec(['git', '--git-dir', roots.gitDir, ...args], gitMs);
 
   // ── supply: the conductor queue ⊕ placed batches ⊕ host holds ⊕ the goal-file reserve ──
-  type Ledger = { goals?: Record<string, { status?: string }>; batches?: Record<string, { state?: string; host?: string }>; pregates?: Record<string, { state?: string; at?: string; startedAt?: string }>; hostHolds?: Record<string, { until?: string }> };
+  type Ledger = { goals?: Record<string, { status?: string; kind?: string }>; batches?: Record<string, { state?: string; host?: string }>; pregates?: Record<string, { state?: string; at?: string; startedAt?: string }>; hostHolds?: Record<string, { until?: string }> };
   const ledger = guard('conductor', () => JSON.parse(readFileSync(join(src('conductor_dir'), 'ledger.json'), 'utf8')) as Ledger, null);
   const placedHosts = new Set<string>(); const heldHosts = new Set<string>();
   if (ledger) {
     const goals = Object.values(ledger.goals ?? {});
     m.conductor_queue = goals.filter(g => g.status === 'routed' || g.status === 'written' || g.status === 'verified').length;
+    m.conductor_feature_queue = countFeatureQueue(ledger.goals ?? {}, ['routed', 'written', 'verified']);
     for (const b of Object.values(ledger.batches ?? {})) if (b.state === 'placed' && b.host) placedHosts.add(b.host);
     for (const [h, x] of Object.entries(ledger.hostHolds ?? {})) if (typeof x.until === 'string' && Date.parse(x.until) > nowMs) heldHosts.add(h);
     m.placed_batches = placedHosts.size;
@@ -72,7 +74,7 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
     const waiting = Object.values(ledger.pregates ?? {}).filter(x => x.state === 'queued' || x.state === 'running').map(x => minutesAgo(now, x.startedAt ?? x.at)).filter((x): x is number => x !== null);
     m.pregate_waiting = waiting.length;
     m.pregate_wait_p50_min = waiting.length ? median(waiting) : 0;
-  } else { m.conductor_queue = null; m.pregate_wait_p50_min = null; }
+  } else { m.conductor_queue = null; m.conductor_feature_queue = null; m.pregate_wait_p50_min = null; }
   const known = new Set(Object.keys(ledger?.goals ?? {}));
   const goalFileNext = guard('goal_files', () => {
     const dir = src('goal_files_dir');

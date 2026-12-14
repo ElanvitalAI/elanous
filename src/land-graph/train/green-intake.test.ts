@@ -262,11 +262,11 @@ test('SMART-RECEIPT-ONE: GREEN intake asks the identity door — main-merge head
 
     const edited = await run(editedHead, carries);
     expect(edited.queue).toBe('');
-    expect(edited.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head' });
+    expect(edited.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head', identity: 'changed', identityReason: 'PR-own diff changed' });
 
     const noDoor = await run(mergedHead);
     expect(noDoor.queue).toBe('');
-    expect(noDoor.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head' });
+    expect(noDoor.rows).toContainEqual({ event: 'train.green-intake-skip', pr: 9, why: 'stale-head', identity: 'unmeasured', identityReason: 'Identity gate unavailable' });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -294,9 +294,10 @@ test('GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR left is skipped once,
     const reads: number[][] = [];
     let clock = at + 60_000;
     const intake = createGreenIntake({ dir, queue, now: () => clock, ledger: row => rows.push(row), ledgerFile: join(root, 'train.jsonl'),
+      carries: () => ({ same: false, unmeasured: false, reason: 'PR-own diff changed' }),
       readCurrent: () => pr, facts: async (prs) => { reads.push([...prs]); return new Map([[45066, pr]]); } }, limits);
     for (let i = 0; i < 5; i++) { await intake.sweep(); clock += 60_000; }
-    expect(rows.filter(r => r.event === 'train.green-intake-skip')).toEqual([{ event: 'train.green-intake-skip', pr: 45066, why: 'stale-head' }]);
+    expect(rows.filter(r => r.event === 'train.green-intake-skip')).toEqual([{ event: 'train.green-intake-skip', pr: 45066, why: 'stale-head', identity: 'changed', identityReason: 'PR-own diff changed' }]);
     expect(reads).toHaveLength(1);
     const fresh = put(newHead, clock - 1000);
     await intake.sweep();

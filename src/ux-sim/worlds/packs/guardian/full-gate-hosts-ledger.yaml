@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: FULL-GATE-HOSTS-LEDGER
+    module: src/ux-sim/sim-world/guardian/full-gate-hosts-ledger.ts

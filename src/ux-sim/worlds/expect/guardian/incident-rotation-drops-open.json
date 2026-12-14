@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/INCIDENT-ROTATION-DROPS-OPEN": {
+      "expect": "green",
+      "reason": "Rotated open incidents survive and current-only behavior remains unchanged.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

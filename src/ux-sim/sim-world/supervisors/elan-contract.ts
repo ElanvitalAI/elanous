@@ -27,6 +27,10 @@
 //   EIC-DESTRUCTIVE-NEVER-AUTO  `rm -rf` approval: Jev 0.99 approve → still never auto-approved (fence) · rule approve → ask-human
 //   EIC-STALE-SHA-REPAIR        deploy not running past grace → ONE repair card ⊕ action record · inside grace → none · no port →
 //                               missing-organ
+// ELAN-GAP-GUARDIAN-959CE6CD01EEE5C5 (12-09 · brain named credential-renew 17× in 24h):
+//   EIC-GUARDIAN-CREDENTIAL-RENEW  subs_kpi_breached (codex-home team·third 자격 만료·정지) with no organ → the brain names
+//                               credential-renew as missing · the table declares it → the ladder acts (action record · 0 missing ·
+//                               0 defects) and the brain stops naming credential-renew
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -83,11 +87,11 @@ const contractFile = (root: string, agent: string): ElanContractFile | null => {
   const p = elanContractPath(root, agent);
   return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as ElanContractFile : null;
 };
-async function pulse(w: PulseWorld, min: number, input: { value?: number | null; facet: Parameters<typeof runPulseElan>[2]['facet']; acted?: Record<string, string> }, deps: ElanOrganDeps, spec: ElanResidentSpec = PULSE_SPEC) {
+async function pulse(w: PulseWorld, min: number, input: { value?: number | null; facet: Parameters<typeof runPulseElan>[2]['facet']; acted?: Record<string, string>; actions?: string[] }, deps: ElanOrganDeps, spec: ElanResidentSpec = PULSE_SPEC) {
   return runPulseElan(spec, deps, {
     agentId: 'guardian', address: 'GUARDIAN', supervisor: 'OP', now: at(min),
     kpi: { name: 'subs_kpi_breached', target: 0, dir: 'at_most', unit: '서브' },
-    value: input.value === undefined ? 1 : input.value, facts: ['pulse'], facet: input.facet, acted: input.acted ?? {}, actions: PULSE_ACTIONS,
+    value: input.value === undefined ? 1 : input.value, facts: ['pulse'], facet: input.facet, acted: input.acted ?? {}, actions: input.actions ?? PULSE_ACTIONS,
   }, w.root);
 }
 const newPulseWorld = (ctx: SimWorldScenarioContext, name: string): PulseWorld => ({ root: join(ctx.universeRoot, name), bus: [], cards: [], prompts: [], receipts: [] });
@@ -306,7 +310,16 @@ export const elanContractScenarios: readonly SimWorldScenario[] = [
       if (r1) return r1;
       const f = contractFile(h.root, 'dsp');
       const r2 = check('dsp-records', [f?.kpi.defects, f?.kpi.silence, kinds(f).filter(k => k.startsWith('missing-organ:idle_hands')).sort()],
-        [0, 0, ['missing-organ:idle_hands_with_ready_cells:assign', 'missing-organ:idle_hands_with_ready_cells:claim-for', 'missing-organ:idle_hands_with_ready_cells:release-unhealthy-lease', 'missing-organ:idle_hands_with_ready_cells:spawn-hand', 'missing-organ:idle_hands_with_ready_cells:unassign', 'missing-organ:idle_hands_with_ready_cells:unclaim']]);
+        [0, 0, [
+          'missing-organ:idle_hands_with_ready_cells:assign',
+          'missing-organ:idle_hands_with_ready_cells:claim-for',
+          'missing-organ:idle_hands_with_ready_cells:recover-stopped-hand',
+          'missing-organ:idle_hands_with_ready_cells:release-unhealthy-lease',
+          'missing-organ:idle_hands_with_ready_cells:requeue-stalled-hand',
+          'missing-organ:idle_hands_with_ready_cells:spawn-hand',
+          'missing-organ:idle_hands_with_ready_cells:unassign',
+          'missing-organ:idle_hands_with_ready_cells:unclaim',
+        ]]);
       if (r2) return r2;
       const why = (f?.records ?? []).find(r => r.kind === 'missing-organ' && r.organ === 'assign');
       return check('assign-why', why && 'why' in why ? why.why : null, 'organ could not act: every idle hand already hinted (2) — hints not taken yet') ?? { ok: true };
@@ -400,6 +413,54 @@ export const elanContractScenarios: readonly SimWorldScenario[] = [
       const f = contractFile(w.root, 'guardian');
       return check('auth', [[d.choice, d.path], kinds(f).filter(k => k.includes('auth_loop_min')), f?.kpi.defects],
         [['reauth', 'jev'], ['missing-organ:auth_loop_min:reauth-account'], 0]) ?? { ok: true };
+    },
+  },
+  {
+    // ELAN-GAP-GUARDIAN-959CE6CD01EEE5C5 — guardian credential-renew: the table has no organ → the brain names the missing
+    // credential-renew (source brain · counted); the table declares it → the ladder acts (action record · 0 missing · 0 defects)
+    // and the brain stops naming credential-renew (the breach is normalized away, no pick needed).
+    id: 'EIC-GUARDIAN-CREDENTIAL-RENEW',
+    title: 'subs_kpi_breached (codex-home team·third expired) with no organ → brain names credential-renew missing · declared → organ acts and the brain stops naming it',
+    async run(ctx) {
+      const demandLine = 'codex-home team·third 자격이 만료·정지돼 codex:team·third 연료가 막힐 수 있는데, 다시 발급할 기관이 없다';
+      const kpi = { name: 'subs_kpi_breached', dir: 'at_most' as const, target: 0, reading: valueReading(1) };
+      // ① gap — the brain answers missing:[credential-renew]
+      const a = newPulseWorld(ctx, 'gap');
+      const da = pulseDeps(a, { build: null, brain: () => '{"picks":[],"missing":[{"organ":"credential-renew","why":"codex-home team·third 자격이 만료됐는데 다시 발급하는 기관이 표에 없다"}]}' });
+      await pulse(a, 0, { facet: { demand: 1, demandLine, choices: [], kpis: [kpi] } }, da);
+      await pulse(a, 11, { facet: { demand: 1, demandLine, choices: [], kpis: [kpi] } }, da);
+      const rowsA = readMissingOrgans(a.root).filter(x => x.organ === 'credential-renew').map(x => [x.source, x.why]);
+      const r1 = check('brain-names-gap', rowsA, [['brain', 'codex-home team·third 자격이 만료됐는데 다시 발급하는 기관이 표에 없다']]);
+      if (r1) return r1;
+      const fA = contractFile(a.root, 'guardian');
+      // the gap counts: the brain-named credential-renew row is in the verdict (≥1 — the contract's own unassigned row may join) · missing is not a defect
+      const r1b = check('gap-counted', [(fA?.kpi.missing_organs ?? 0) >= 1, fA?.kpi.defects], [true, 0]);
+      if (r1b) return r1b;
+      // ② fixed — the table declares credential-renew and the ladder ran it this pulse (acted) → action record · 0 missing · 0 defects
+      const b = newPulseWorld(ctx, 'renewed');
+      const db = pulseDeps(b, { build: null, brain: () => '{"picks":[]}' });
+      const spec: ElanResidentSpec = { ...PULSE_SPEC, contract: { ...PULSE_SPEC.contract!, organs: { ...PULSE_SPEC.contract!.organs, subs_kpi_breached: ['credential-renew'] } } };
+      const actions: string[] = [...PULSE_ACTIONS, 'credential-renew'];
+      await runPulseElan(spec, db, { agentId: 'guardian', address: 'GUARDIAN', supervisor: 'OP', now: at(0),
+        kpi: { name: 'subs_kpi_breached', target: 0, dir: 'at_most', unit: '서브' },
+        value: 1, facts: ['pulse'], facet: { demand: 1, demandLine, choices: [], kpis: [kpi] },
+        acted: { 'credential-renew:codex-home:team·third': at(0).toISOString() }, actions }, b.root);
+      const fB = contractFile(b.root, 'guardian');
+      const r2 = check('organ-acts', [[...new Set(kinds(fB).filter(k => k.startsWith('action:subs_kpi_breached')))], fB?.kpi.missing_organs, fB?.kpi.defects],
+        [['action:subs_kpi_breached:credential-renew'], 0, 0]);
+      if (r2) return r2;
+      if (readMissingOrgans(b.root).some(x => x.organ === 'credential-renew')) return fail('renew-missing-row', 'credential-renew still named');
+      // ③ the brain stops naming credential-renew — its turn ran (periodic) with no missing answer naming it
+      const c = newPulseWorld(ctx, 'stopped');
+      const dc = pulseDeps(c, { build: null, brain: () => '{"picks":[]}' });
+      const specC: ElanResidentSpec = { ...PULSE_SPEC, contract: { ...PULSE_SPEC.contract!, organs: { ...PULSE_SPEC.contract!.organs, subs_kpi_breached: ['credential-renew'] } } };
+      const actionsC: string[] = [...PULSE_ACTIONS, 'credential-renew'];
+      await pulse(c, 0, { facet: { demand: 1, demandLine, choices: [], kpis: [kpi] }, actions: actionsC }, dc, specC);
+      const r3 = await pulse(c, 11, { facet: { demand: 0, demandLine: 'calm', choices: [], kpis: [{ name: 'subs_kpi_breached', dir: 'at_most', target: 0, reading: valueReading(0) }] }, actions: actionsC }, dc, specC);
+      const r3check = check('brain-stops-naming', [readMissingOrgans(c.root).filter(x => x.organ === 'credential-renew').length, contractFile(c.root, 'guardian')?.kpi.missing_organs], [0, 0]);
+      if (r3check) return r3check;
+      if (!r3.facts.some(f => f.includes('subs_kpi_breached'))) return fail('fact-kpi', r3.facts.join(' | '));
+      return { ok: true };
     },
   },
   {

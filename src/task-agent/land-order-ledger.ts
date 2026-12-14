@@ -93,3 +93,14 @@ export function appendLandOrderRow(statePath: string, row: LandOrderRow): void {
   if (seen) return;
   appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
 }
+
+/** Record a successful train land. Batch receipts do not carry task-card or review-result
+ * evidence, so unknown values remain empty/missing rather than inventing a review. */
+export function recordBatchLandOrder(statePath: string, input: { pr: number; head: string; base: string; at: string }): void {
+  appendLandOrderRow(statePath, joinLandOrderRow({
+    overlapEvidence: { pr: input.pr, head: input.head, cardId: '', gate: { head: input.head, baseCommit: input.base, passed: true } },
+    reviewResult: null,
+    landed: { ok: true },
+    at: input.at,
+  }));
+}

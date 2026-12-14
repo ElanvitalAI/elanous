@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MEMBER-HANDLE-CHANGE-30D": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Member store enforces the cooldown and preserves retired handle ownership."
+    }
+  }
+}

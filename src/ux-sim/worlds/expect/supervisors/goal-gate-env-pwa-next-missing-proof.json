@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-ENV-PWA-NEXT-MISSING-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "PWA import reach triggers the slot build and a stale Next package is reseeded once."
+    }
+  }
+}

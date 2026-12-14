@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WEAVE-PALETTE-NO-HQ-KITS-1213
+    module: src/ux-sim/sim-world/graph/palette-no-hq-kits.ts

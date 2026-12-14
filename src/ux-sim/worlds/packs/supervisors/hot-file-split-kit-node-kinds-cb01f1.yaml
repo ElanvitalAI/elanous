@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-SPLIT-KIT-NODE-KINDS-CB01F1, module: src/ux-sim/sim-world/supervisors/hot-file-split-kit-node-kinds-cb01f1.ts }

@@ -10,7 +10,7 @@
 import { dirname, join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { debug } from '../debug/log.js';
 import { BUILTIN_KIT_KINDS, HARNESS_CORE_KINDS } from './registry.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
@@ -114,7 +114,28 @@ export function parseNodeKindCatalog(text: string, path: string, repoRoot: strin
 export function loadNodeKindCatalog(path: string = defaultNodeKindCatalogPath()): { catalog: NodeKindCatalog | null; errors: string[] } {
   if (!existsSync(path)) return { catalog: null, errors: [`${path}: missing`] };
   const repoRoot = join(dirname(path), '..', '..');
-  const out = parseNodeKindCatalog(readFileSync(path, 'utf8'), path, repoRoot);
+  let text = readFileSync(path, 'utf8');
+  try {
+    const raw: unknown = parseYaml(text);
+    if (isObj(raw) && raw.kind_modules !== undefined) {
+      if (!Array.isArray(raw.kind_modules) || !raw.kind_modules.length || raw.kind_modules.some((m: unknown) => typeof m !== 'string' || !/^[a-zA-Z0-9_-]+\.yaml$/.test(m)))
+        throw new Error('kind_modules must be a nonempty list of local YAML filenames');
+      if (raw.kinds !== undefined) throw new Error('kinds and kind_modules cannot be combined');
+      const kinds: unknown[] = [];
+      for (const module of raw.kind_modules as string[]) {
+        const fragment: unknown = parseYaml(readFileSync(join(dirname(path), module), 'utf8'));
+        if (!isObj(fragment) || !Array.isArray(fragment.kinds) || Object.keys(fragment).some((key) => key !== 'kinds'))
+          throw new Error(`${module}: expected only a kinds list`);
+        kinds.push(...fragment.kinds);
+      }
+      delete raw.kind_modules;
+      raw.kinds = kinds;
+      text = stringifyYaml(raw);
+    }
+  } catch (e) {
+    return { catalog: null, errors: [`${path}: ${e instanceof Error ? e.message : String(e)}`] };
+  }
+  const out = parseNodeKindCatalog(text, path, repoRoot);
   if (!out.catalog) debug.log('graph.kinds', 'catalog-refused', { path, errors: out.errors.slice(0, 10) });
   return out;
 }

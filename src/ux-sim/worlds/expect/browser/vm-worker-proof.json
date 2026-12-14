@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/VM-WORKER-PROOF": {
+      "expect": "green",
+      "reason": "VM shim returns text, screenshot and live preview and terminates on read failure and empty page.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

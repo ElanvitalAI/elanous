@@ -231,6 +231,28 @@ try:
             raise ValueError('local secret generation is missing or stale; final sync required') from None
     if not os.path.samestat(secret_lock.stat(), lock_stat):
         raise ValueError('secret store lock changed during promotion')
+    # DR-STANDBY-UNITS-PROD-UNIVERSE C4 (12-13): entries the vault restore placed before promotion (backup-key · signing ·
+    # acp-token …) are host-local — the mirror never carries them. The restorer names them in host-local.list (one top-level
+    # name per line); only those survive the swap (a stale previous universe still does not). 12-13 cloud HQ: 15 such entries were
+    # lost when ~/.elanous moved onto this folder → backup tail ENOENT · 75 min RPO gap.
+    host_local = 0
+    keep_list = target / 'host-local.list'
+    if keep_list.is_file() and not keep_list.is_symlink():
+        names = [n.strip() for n in keep_list.read_text().splitlines() if n.strip()]
+        for name in sorted(set(names)):
+            entry = target / name
+            if '/' in name or name in ('.', '..') or name in protected or (stage / name).exists() or not (entry.exists() or entry.is_symlink()):
+                continue
+            if entry.is_symlink():
+                os.symlink(os.readlink(entry), stage / name)
+            elif entry.is_dir():
+                shutil.copytree(entry, stage / name, symlinks=True)
+            elif entry.is_file():
+                shutil.copy2(entry, stage / name)
+            else:
+                continue
+            host_local += 1
+        shutil.copy2(keep_list, stage / 'host-local.list')
     if target.exists():
         backup = pathlib.Path(tempfile.mkdtemp(prefix='.elanous-hqstate-old-', dir=parent))
         backup.rmdir()
@@ -247,7 +269,7 @@ try:
     if backup is not None:
         shutil.rmtree(backup)
         backup = None
-    print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B mirror=' + tag)
+    print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B mirror=' + tag + ' hostLocal=' + str(host_local))
 finally:
     if lock_stat is not None:
         try:
@@ -602,7 +624,7 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     try { r = runner.run(host, command); } catch (error) { r = { status: null, stdout: '', stderr: String(error) }; }
     let measurement = (r.status === 0 ? r.stdout : r.stderr).trim() || `exit=${r.status}`;
     let ok = r.status === 0;
-    if (i === 1 && ok) ok = /promotion files=\d+ bytes=\d+B/.test(r.stdout) && r.stdout.trim().endsWith(` mirror=${pinned?.tag ?? ''}`);
+    if (i === 1 && ok) ok = /promotion files=\d+ bytes=\d+B/.test(r.stdout) && / mirror=(\S+)(?: hostLocal=\d+)?$/.exec(r.stdout.trim())?.[1] === (pinned?.tag ?? '');
     if (i === 2 && ok) ok = r.stdout.trim() === `hq.hostName=${targetHostName}`;
     if (i === 3 && ok) ok = /health=200 port=31416 pid=\d+ listener_pid=\d+\b/.test(r.stdout);
     if (i === 4 && ok) ok = /"mode"\s*:\s*"rescue"/.test(r.stdout);

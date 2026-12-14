@@ -20,7 +20,7 @@ import {
   type GraphPublishPolicy,
 } from '../../graph-runner/graph-publish.js';
 import { lowerGraphV2 } from '../lower.js';
-import { validateGraphV2AgainstSchema } from '../schema.js';
+import { lintWeaveHumanDoors, validateGraphV2AgainstSchema } from '../schema.js';
 import { readSpacePolicyLock, spaceLockIssuesForSource, spacePolicyLockPath } from '../space-scope-lock.js';
 
 // ─── v2 diff ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -224,7 +224,12 @@ export function graphV2VersionHash(yaml: string, label = 'graph'): GraphV2Versio
 
 export const SCHEMA_CHECK: ApplyCheck = {
   id: 'schema',
-  run: (ctx) => validateGraphV2AgainstSchema(ctx.nextYaml).issues.map((i) => ({ check: 'schema', path: i.path, message: i.message })),
+  run: ({ nextYaml }) => {
+    const schema = validateGraphV2AgainstSchema(nextYaml);
+    return schema.ok
+      ? lintWeaveHumanDoors(nextYaml).map(issue => ({ ...issue, check: 'human-door' }))
+      : schema.issues.map(issue => ({ ...issue, check: 'schema' }));
+  },
 };
 
 export const LOWER_CHECK: ApplyCheck = {
@@ -235,7 +240,7 @@ export const LOWER_CHECK: ApplyCheck = {
   },
 };
 
-/** Default apply gate: v2 schema ⊕ lowering succeeds. */
+/** Default apply gate: schema and approval paths, followed by lowering. */
 export const DEFAULT_APPLY_CHECKS: readonly ApplyCheck[] = Object.freeze([SCHEMA_CHECK, LOWER_CHECK]);
 
 // ─── ledger ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -414,20 +419,21 @@ export function applyCanvasEdit(edit: CanvasEdit, opts: ApplyHistoryOptions & { 
     try { appendFileSync(historyPath(opts, policy), '', 'utf8'); }
     catch (error) { return { ok: false, error: 'store_failed', detail: `history not writable: ${error instanceof Error ? error.message : String(error)}` }; }
     // First apply of a graph not yet published (or published under a name): store the base under its hash so the row
-    // can be rolled back to it — unless the base itself breaks the space lock (an edit that repairs it must still apply;
-    // going back into a violation is refused, so that base is never stored and its row says so).
+    // can be rolled back to it. A base that fails apply policy may be repaired without storing it.
     const baseUnstored = !active || !active.versions[base.hash];
-    const baseBreaksLock = baseUnstored && spaceLockIssues(edit.baseYaml, graphId, opts, policy).length > 0;
-    if (baseUnstored && !baseBreaksLock) {
+    const baseUnsafe = baseUnstored && (
+      spaceLockIssues(edit.baseYaml, graphId, opts, policy).length > 0 || lintWeaveHumanDoors(edit.baseYaml).length > 0
+    );
+    if (baseUnstored && !baseUnsafe) {
       const seeded = activate(graphId, base.hash, edit.baseYaml, edit.by, `base of canvas edit: ${edit.why}`, opts, policy);
       if (!seeded.ok) return { ok: false, error: 'store_failed', detail: `${seeded.error}: ${seeded.detail}` };
     }
     const rowInput = {
       action: 'apply' as const, graphId, fromHash: base.hash, toHash: next.hash, by: edit.by, what: summarizeV2Diff(diff), diff, why: edit.why,
-      rollback: { toHash: base.hash, command: baseBreaksLock ? `none — base ${base.hash} breaks the space lock and was not stored` : rollbackCommand(graphId, base.hash) },
+      rollback: { toHash: base.hash, command: baseUnsafe ? `none — base ${base.hash} failed apply policy and was not stored` : rollbackCommand(graphId, base.hash) },
       at: (opts.now ?? (() => new Date().toISOString()))(),
     };
-    if (baseBreaksLock) {
+    if (baseUnsafe) {
       // No stored base to fall back to: write the row first, then activate; a failed activation takes the row back.
       const path = historyPath(opts, policy);
       const sizeBefore = existsSync(path) ? statSync(path).size : 0;

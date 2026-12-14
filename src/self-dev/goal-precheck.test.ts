@@ -88,3 +88,8 @@ test('precheck is idempotent — a fixed document passes a second precheck uncha
   expect(second.verdict).toBe('pass');
   expect(second.document).toBe(first.document);
 });
+
+test('context-paths in authored prose do not inflate the declared target line', () => {
+  const doc = `${GOOD}\n## TRACED PATHS\n${Array.from({ length: 13 }, (_, i) => `- src/context${i}.ts — reference`).join('\n')}`;
+  expect(precheckGoalDocument(doc).verdict).toBe('pass');
+});

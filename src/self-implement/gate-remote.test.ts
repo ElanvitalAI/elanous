@@ -3,6 +3,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse } from 'yaml';
+import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import { withFakeBins } from '../ux-sim/fake-bin.js';
 import { debug } from '../debug/log.js';
 import {
@@ -167,6 +169,11 @@ describe('dispatch decision', () => {
     expect(decideGateDispatch({ flags: { local: false }, settings, load1: 25, env: {} })).toMatchObject({ mode: 'remote', host: 'msb1' });
     expect(decideGateDispatch({ flags: { local: false }, settings, load1: 20, env: {} })).toMatchObject({ mode: 'local' });
   });
+  test('the default threshold is the guardian per-cpu line × cores: msb1 32c at load 28 (0.875) stays local, 33 goes remote', () => {
+    const hostSettings = resolveGateRemoteSettings(undefined, {}, 32);
+    expect(decideGateDispatch({ flags: { local: false }, settings: hostSettings, load1: 28, env: {} })).toMatchObject({ mode: 'local' });
+    expect(decideGateDispatch({ flags: { local: false }, settings: hostSettings, load1: 33, env: {} })).toMatchObject({ mode: 'remote' });
+  });
   test('--local always wins; config off stays local; explicit --remote overrides config off', () => {
     expect(decideGateDispatch({ flags: { local: true }, settings, load1: 99, env: {} })).toMatchObject({ mode: 'local', reason: 'flag-local' });
     const off = { ...settings, enabled: false };
@@ -178,9 +185,9 @@ describe('dispatch decision', () => {
     expect(decideGateDispatch({ flags: { local: false }, settings, load1: 99, env: { NODE_ENV: 'test' } })).toMatchObject({ mode: 'local', reason: 'test-env' });
   });
   test('config > env > default', () => {
-    expect(resolveGateRemoteSettings(undefined, {})).toEqual(GATE_REMOTE_DEFAULTS);
+    expect(resolveGateRemoteSettings(undefined, {}, 32)).toEqual({ ...GATE_REMOTE_DEFAULTS, loadThreshold: 32 }); // guardian host_load_per_cpu_max 1.0 × 32 cores
     expect(resolveGateRemoteSettings(undefined, { ELANOUS_GATE_REMOTE: 'off', ELANOUS_GATE_REMOTE_LOAD: '12' })).toMatchObject({ enabled: false, loadThreshold: 12 });
-    expect(resolveGateRemoteSettings(undefined, { ELANOUS_GATE_REMOTE_LOAD: '9'.repeat(400) }).loadThreshold).toBe(20);
+    expect(resolveGateRemoteSettings(undefined, { ELANOUS_GATE_REMOTE_LOAD: '9'.repeat(400) }, 16).loadThreshold).toBe(16);
     expect(resolveGateRemoteSettings({ enabled: true, loadThreshold: 30, host: 'msb9' }, { ELANOUS_GATE_REMOTE: 'off', ELANOUS_GATE_REMOTE_LOAD: '12' }))
       .toMatchObject({ enabled: true, loadThreshold: 30, host: 'msb9' });
     expect(parseGateRemoteConfig({ enabled: false, hostCap: 1, host: ' msb1 ', junk: 1 })).toEqual({ enabled: false, hostCap: 1, host: 'msb1' });
@@ -352,7 +359,7 @@ describe('host lock wiring', () => {
   });
 
   test('production supervisor defaults retain the wall-limit poll and TERM grace', () => {
-    const script = remoteSupervisorScript(1);
+    const script = remoteSupervisorScript();
     expect(script).toContain('  sleep 2');
     expect(script).toContain('  sleep 5');
   });
@@ -1623,3 +1630,17 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     expect(`${bad.stdout}${bad.stderr}`).toContain('invalid --remote host');
   });
 });
+
+test('bounded gate-host supervisor scene is green for policy seeds', async () => {
+  const policy = (parse(readFileSync(join(import.meta.dir, 'gate-remote-supervise.policy.yaml'), 'utf8')) as { test: { seeds: number[] } }).test;
+  const root = mkdtempSync(join(tmpdir(), 'gate-supervise-scene-'));
+  try {
+    for (const seed of policy.seeds) {
+      const result = await runSimWorlds({ worldId: 'gate-host', seed, engine: 'legacy', only: 'GATE-REMOTE-SUPERVISE-BOUNDED',
+        expectBaseFile: null, stateRoot: root, runId: `supervisor-${seed}`, isolate: 'inline' });
+      expect(result.ok, JSON.stringify(result.scenarios)).toBe(true);
+      expect(result.scenarios).toHaveLength(1);
+      expect(result.scenarios[0]).toMatchObject({ scenario: 'GATE-REMOTE-SUPERVISE-BOUNDED', expected: 'green', actual: 'pass', verdict: 'pass' });
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);

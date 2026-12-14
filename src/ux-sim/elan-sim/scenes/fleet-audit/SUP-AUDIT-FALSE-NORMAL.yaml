@@ -13,7 +13,7 @@ world:
   agents:
     - { id: tc-watch, l0: TC, kpi: breach, breach_min: 180, tick_age_min: 5, cadence_min: 15, acted: 0, facts: { op_proxy: 0, tick_run: 1, overdue: 0 } }
     - { id: brd-busy-red, l0: BRD, kpi: breach, breach_min: 300, tick_age_min: 5, cadence_min: 30, acted: 25, facts: { op_proxy: 0, effect_ratio: 1, tick_run: 1, overdue: 0 } }
-    - { id: healthy, l0: OP, kpi: ok, tick_age_min: 5, cadence_min: 15, acted: 5, facts: { op_proxy: 0, effect_ratio: 1, tick_run: 1, overdue: 0 } }
+    - { id: healthy, l0: OP, kpi: ok, tick_age_min: 5, cadence_min: 15, acted: 5, unanswered_mail: 0, prescriptions_unconsumed: 0, facts: { op_proxy: 0, effect_ratio: 1, tick_run: 1, overdue: 0 } }
 expect:
   - { tick: 1, kind: incident, row: tc-watch }
   - { tick: 1, kind: incident, row: brd-busy-red }

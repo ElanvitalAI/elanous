@@ -4,7 +4,8 @@
 //   ①′ (SECURITY-REVIEW-POST-LAND-ALIGN) outside the twice-daily window nothing is requested; inside it the check score
 //      queues the review and writes ONE FU (owner TC · author kept).
 //   ② the review finds a security-4 defect → still one FU with OP in cc · the row closes.
-//   ③ the HQ is back on an office host (switch blocking) → a new security-4 PR waits review-required again.
+//   ③ (SECURITY-PRE-LAND-GATE-REMOVE · 대표 12-13 08:0x) the HQ is back on an office host → the legacy advisory falls back to the
+//      standing post-land rule: a new security-4 PR still lands (only an explicit `mode: blocking` brings the wait back).
 import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ const POLICY = parseSecurityReviewPolicy([
   `receipt_line: "${LINE}"`, 'post_land_review:', '  scope: security-4', '  readback_max_h: 48', '  cc: OP',
 ].join('\n'));
 
-test('temp HQ: security-4 PR lands → post-land review queued → finding → security FU · HQ back → review-required again', async () => {
+test('temp HQ: security-4 PR lands → post-land review queued → finding → security FU · HQ back → still lands (post-land standing)', async () => {
   const root = mkdtempSync(join(tmpdir(), 'temp-hq-secrev-'));
   const org = join(root, 'federation.yaml');
   writeFileSync(org, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
@@ -72,10 +73,10 @@ test('temp HQ: security-4 PR lands → post-land review queued → finding → s
   expect(readSecurityFuQueue(root)).toHaveLength(1);
   expect(readLedger(root).filter(r => r.event === 'post-land-reviewed').map(r => r.why)).toEqual(['security-fu score 1']);
 
-  // ③ the HQ is back on an office host → the gate returns for a new security-4 PR
+  // ③ the HQ is back on an office host → no pre-land security wait (post-land standing)
   hqTemporary = false;
   const next: PrInfo = { ...sec, number: 42300, head: 'd'.repeat(40), author: 'TC' };
   open = [next]; review = null;
   const t3 = await tickLand(d);
-  expect([t3.landed, t3.decisions.find(x => x.pr === 42300)?.cls]).toEqual([[], 'review-required']);
+  expect(t3.landed).toEqual([42300]);
 });

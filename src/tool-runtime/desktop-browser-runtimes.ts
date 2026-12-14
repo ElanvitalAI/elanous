@@ -10,7 +10,7 @@ import { ENV_EVENT_PANE } from '../agent-events/protocol.js';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
-import policyPack from '../../graphs/policies/desktop-browser.yaml';
+import policyPack from '../../graphs/policies/desktop-browser-policy.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import type { ToolRunResult, ToolRuntime } from './types.js';
 import { DESKTOP_BROWSER_TOOL_NAMES, type DesktopBrowserToolName } from './desktop-browser-catalog.js';
@@ -101,6 +101,10 @@ const ACTION: Record<DesktopBrowserToolName, string> = {
   desktop_browser_snapshot: 'snapshot',
   desktop_browser_screenshot: 'screenshot',
   desktop_browser_click: 'click',
+  desktop_browser_press_key: 'presskey',
+  desktop_browser_hover: 'hover',
+  desktop_browser_select_option: 'selectoption',
+  desktop_browser_wait: 'wait',
   desktop_browser_type: 'type',
   desktop_browser_scroll: 'scroll',
   desktop_browser_evaluate: 'evaluate',
@@ -198,6 +202,10 @@ function summarize(name: DesktopBrowserToolName, body: Record<string, unknown>):
       return `${String(body.value)}${body.truncated ? ' … (truncated)' : ''}`;
     case 'desktop_browser_scroll':
       return `scrolled to ${String(body.scrolled)}${where}`;
+    case 'desktop_browser_press_key': return `pressed ${String(body.key)}${where}`;
+    case 'desktop_browser_hover': return `hovered ${String(body.hovered)}${where}`;
+    case 'desktop_browser_select_option': return `selected ${String(body.selected)}${where}`;
+    case 'desktop_browser_wait': return `matched ${String(body.matched)}${where}`;
     case 'desktop_browser_click':
       return `clicked ${String(body.clicked)}${where}`;
     case 'desktop_browser_type':
@@ -281,6 +289,10 @@ const SPECS: Record<DesktopBrowserToolName, LLMToolSpec> = {
     description: 'Click the element matching a CSS selector in the desktop browser page (scrolls it into view, real mouse events). Waits briefly for the element to appear.',
     parameters: obj({ selector: { type: 'string', description: 'CSS selector, e.g. button[type=submit] or a[href="/docs"]' } }, ['selector']),
   },
+  desktop_browser_press_key: { name: 'desktop_browser_press_key', description: 'Press a supported navigation key in the agent tab.', parameters: obj({ key: { type: 'string', enum: ['Tab','Escape','Backspace','Delete','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'] } }, ['key']) },
+  desktop_browser_hover: { name: 'desktop_browser_hover', description: 'Move the pointer over a matching element.', parameters: obj({ selector: { type: 'string' } }, ['selector']) },
+  desktop_browser_select_option: { name: 'desktop_browser_select_option', description: 'Select an enabled option by value.', parameters: obj({ selector: { type: 'string' }, value: { type: 'string' } }, ['selector', 'value']) },
+  desktop_browser_wait: { name: 'desktop_browser_wait', description: 'Wait for a selector and/or text, bounded by the desktop action timeout and 30 seconds.', parameters: obj({ selector: { type: 'string' }, text: { type: 'string' }, timeoutMs: { type: 'number', minimum: 0, maximum: 30000 } }) },
   desktop_browser_scroll: {
     name: 'desktop_browser_scroll',
     description: 'Scroll the element matching a CSS selector into view.',

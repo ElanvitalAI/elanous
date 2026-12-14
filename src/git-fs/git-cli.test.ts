@@ -13,6 +13,7 @@ setDefaultTimeout(60_000);
 const repositoryRoot = process.cwd();
 const entrypoint = [join(repositoryRoot, 'bin/elanous.mjs')];
 // 근거: #35934 bounds child CLIs that exercise real local bare Git remotes.
+const PUSH_FIXTURE_TRAILERS = '\n\nSeat: OPC\nRuntime: eln\nModel: none';
 const GIT_PUSH_TEST_CHILD_TIMEOUT_MS = 60_000;
 
 function findGitExecutable(): string {
@@ -997,7 +998,7 @@ exec '${realGit}' "$@"
     expect(result.status).toBe(7);
     // ⭐ 핵심 회귀: stdout 은 «원 바이트 그대로**(separator 도 안 붙는다)
     expect(result.stdout).toBe('raw-stdout');
-    expect(result.stderr).toBe('[git] fixture FAILED rc=7\n');
+    expect(result.stderr).toBe('[git] Git exited without a diagnostic\n[git] fixture FAILED rc=7\n');
   }, 90_000);
 
   test('separates its status line after newline-free stderr without rewriting that stream', () => {
@@ -1024,7 +1025,7 @@ exec '${realGit}' "$@"
     const result = invokeFakeGit('raw-stdout\r', '', 7);
     expect(result.status).toBe(7);
     expect(result.stdout).toBe('raw-stdout\r');
-    expect(result.stderr).toBe('[git] fixture FAILED rc=7\n');
+    expect(result.stderr).toBe('[git] Git exited without a diagnostic\n[git] fixture FAILED rc=7\n');
   }, 90_000);
 
   test('separates its status line after stderr ending in a lone CR', () => {
@@ -1038,7 +1039,7 @@ exec '${realGit}' "$@"
     const result = invokeFakeGit('raw-stdout\r\n', '', 7);
     expect(result.status).toBe(7);
     expect(result.stdout).toBe('raw-stdout\r\n');
-    expect(result.stderr).toBe('[git] fixture FAILED rc=7\n');
+    expect(result.stderr).toBe('[git] Git exited without a diagnostic\n[git] fixture FAILED rc=7\n');
   }, 90_000);
 
   test('does not add an extra separator after CRLF stderr', () => {
@@ -1107,7 +1108,9 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('confirms a timed-out push by ls-remote and emits a PARTIAL_OUTCOME receipt', () => {
-    const fixture = createTempGitRepo({ branch: 'topic/push-timeout', files: { 'timeout.txt': 'accepted remotely\n' } });
+    const fixture = createTempGitRepo({ branch: 'topic/push-timeout', commits: [{
+      message: 'push fixture' + PUSH_FIXTURE_TRAILERS, files: { 'timeout.txt': 'accepted remotely\n' },
+    }] });
     const binDir = mkdtempSync(join(tmpdir(), 'elanous-git-push-timeout-'));
     const home = mkdtempSync(join(tmpdir(), 'elanous-git-push-timeout-home-'));
     const gitPath = join(binDir, 'git');
@@ -1264,8 +1267,49 @@ exec '${realGit}' "$@"
     }
   }, 90_000);
 
+  test('test-universe push verifies plain, quiet and HEAD branch updates', () => {
+    const branch = 'op/push-shape';
+    const quietBranch = 'op/quiet-push';
+    const fixture = createTempGitRepo({ branch, commits: [{
+      message: 'push shape fixture' + PUSH_FIXTURE_TRAILERS,
+    }] });
+    const run = (args: string[]) => asText(runGitCliInProcess(fixture.repo, args, undefined, fixture.gitEnv));
+    try {
+      const sha = fixture.git(fixture.repo, ['rev-parse', 'HEAD']);
+      fixture.git(fixture.repo, ['branch', quietBranch]);
+      const headTarget = 'refs/heads/op/from-head';
+      const read = (ref: string) => fixture.git(fixture.repo, ['ls-remote', 'origin', ref]).trim();
+      for (const { args, ref } of [
+        { args: ['origin', branch], ref: 'refs/heads/op/push-shape' },
+        { args: ['-q', 'origin', quietBranch], ref: 'refs/heads/op/quiet-push' },
+        { args: ['origin', `HEAD:${headTarget}`], ref: headTarget },
+      ]) {
+        expect(read(ref)).toBe('');
+        const pushed = run(['push', ...args]);
+        expect(pushed.stderr).toContain(`[git] push ok rc=0 verification=ls-remote ref=${ref}`);
+        expect(pushed.status).toBe(0);
+        expect(read(ref)).toBe(`${sha}\t${ref}`);
+      }
+
+      const dryTarget = 'refs/heads/op/preview';
+      const dry = run(['push', '--dry-run', 'origin', `HEAD:${dryTarget}`]);
+      expect(dry.stderr).toContain('[git] push dry-run ok rc=0');
+      expect(dry.stderr).not.toContain('PARTIAL_OUTCOME');
+      expect(dry.status).toBe(0);
+      expect(read(dryTarget)).toBe('');
+
+      const wrongCase = run(['push', '-q', 'origin', 'OP/push-shape']);
+      expect(wrongCase.stderr).toContain('branch name case mismatch: OP/push-shape matches op/push-shape');
+      expect(wrongCase.status).not.toBe(0);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 90_000);
+
   test('test-universe CLI pins packed refs and refuses to change the pre-push hook local-ref contract', () => {
-    const fixture = createTempGitRepo({ branch: 'topic/packed-source', files: { 'packed.txt': 'source\n' } });
+    const fixture = createTempGitRepo({ branch: 'topic/packed-source', commits: [{
+      message: 'push fixture' + PUSH_FIXTURE_TRAILERS, files: { 'packed.txt': 'source\n' },
+    }] });
     const home = mkdtempSync(join(tmpdir(), 'elanous-git-packed-home-'));
     const hookInput = join(fixture.root, 'pre-push-input');
     const hook = join(fixture.repo, '.git', 'hooks', 'pre-push');
@@ -1303,7 +1347,9 @@ exec '${realGit}' "$@"
   }, 90_000);
 
   test('test-universe CLI refuses when a pre-push hook appears after the first pin check', () => {
-    const fixture = createTempGitRepo({ branch: 'topic/hook-race', files: { 'hook-race.txt': 'source\n' } });
+    const fixture = createTempGitRepo({ branch: 'topic/hook-race', commits: [{
+      message: 'push fixture' + PUSH_FIXTURE_TRAILERS, files: { 'hook-race.txt': 'source\n' },
+    }] });
     const home = mkdtempSync(join(tmpdir(), 'elanous-git-hook-race-home-'));
     const binDir = mkdtempSync(join(tmpdir(), 'elanous-git-hook-race-bin-'));
     const gitPath = join(binDir, 'git');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RES-SERVICE-HOST-REGISTRY": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Active service registers a service VM; failed stop names verify and preserves the registry row; verified stop retires it."
+    }
+  }
+}

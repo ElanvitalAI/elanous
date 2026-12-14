@@ -9,6 +9,8 @@ import { ChatLayout } from './ChatLayout';
 import { assertTuiSeatAskRestartContract } from '../../../../../test/seat-ask-tui-restart-contract';
 import { ChatPanel } from './ChatPanel';
 import { ChatHistory } from './ChatHistory';
+import { DashboardCardGrid } from './DashboardCardGrid';
+import { formatChatCard, CHAT_CARD_CONTRACT, type ChatCard } from '../../../../../src/domains/chat-card';
 import { DeployConfirmCard } from './DeployConfirmCard';
 import { ChatMessageView } from './ChatMessage';
 import { ChatInput } from './ChatInput';
@@ -968,6 +970,17 @@ test('DESKTOP-SIMPLE-MODE Running: the turn\'s conversation is running from its 
   await act(async () => { tree!.root.findByProps({ 'data-elanous-action': 'chat-stop' }).props.onClick(); });
   await act(async () => { turns[2]!.reject(new Error('aborted')); });
   expect(ids()).toEqual([]);
+});
+
+test('the chat layout wires assistant dashboard cards into the grid', async () => {
+  await mount({ acp: true });
+  const card = { card: CHAT_CARD_CONTRACT, kind: 'pr-status', version: 1, source: { adapters: ['github'], at: 'now' }, actions: [],
+    data: { number: 1, title: 'Grid card', url: 'https://example.com', state: 'open', head: { sha: '0123456789abcdef' },
+      stages: ['review', 'checks', 'queue', 'merge'].map(id => ({ id, state: 'pending' })), links: [] },
+    placement: { zone: 'dashboard', size: 'm' } } as ChatCard;
+  await act(async () => { window.dispatchEvent(new CustomEvent('elanous:conductor-note', { detail: { id: 'grid-card', text: formatChatCard(card), sessionId: 'session-1' } })); });
+  expect(tree!.root.findByType(DashboardCardGrid).props.messages.some((message: { id: string }) => message.id === 'grid-card')).toBe(true);
+  expect(tree!.root.findByProps({ 'data-dashboard-card': 'pr-status' }).findByType('strong').children).toEqual(['Grid card']);
 });
 
 // DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — a conductor result joins this very conversation (once per id) and stays there.

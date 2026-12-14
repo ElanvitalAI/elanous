@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-TUI-WEDGED-AFTER-ENOSPC": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "After ENOSPC, the real Next TUI logs the write failure, dispatches the queued input and publishes the idle turn state."
+    }
+  }
+}

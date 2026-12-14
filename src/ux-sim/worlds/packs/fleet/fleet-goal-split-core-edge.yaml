@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-GOAL-SPLIT-CORE-EDGE
+    module: src/ux-sim/sim-world/fleet/fleet-goal-split-core-edge.ts
+seeds: [1, 2, 3]

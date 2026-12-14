@@ -16,10 +16,12 @@
 //          path · outcomes) — nothing guessed / 수복과 인계 = a refused ask returns `{ ok:false, error }` (universe ≠ sim · unknown
 //          node · nothing to continue) before any run starts; process.env is never touched.
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { runGraph } from '../../graph-runner/runner.js';
+import { dispatchDeclaredGraphExternalEvent } from '../../graph-runner/graph-events.js';
+import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
 import type { GraphNodeLifecycleEvent, GraphRunOptions, GraphRunState } from '../../graph-runner/runner-types.js';
 import type { RunStep } from '../../self-implement/run-step-types.js';
 import { mergeAssumptions, pickSet } from '../../ux-sim/simkit/assumptions.js';
@@ -101,6 +103,65 @@ function readRecord(root: string, playId: string): PlayRecord | undefined {
   const file = join(playDir(root, playId), 'play.json');
   if (!existsSync(file)) return undefined;
   return JSON.parse(readFileSync(file, 'utf8')) as PlayRecord;
+}
+
+export interface InjectPlayToTestInput {
+  readonly yaml: string;
+  readonly root: string;
+  readonly testRoot: string;
+  readonly playId: string;
+  /** Event type declared by the weave's loop trigger. */
+  readonly triggerId: string;
+  readonly eventId: string;
+}
+
+export type InjectPlayToTestOutcome =
+  | { readonly ok: true; readonly runId: string; readonly status: 'done'; readonly receiptPath: string }
+  | { readonly ok: false; readonly error: string };
+
+/** Deliver a recorded simulation's trigger through the normal test-universe event gate. */
+export async function injectPlayToTest(input: InjectPlayToTestInput): Promise<InjectPlayToTestOutcome> {
+  try {
+    const record = readRecord(input.root, input.playId);
+    if (!record || record.result.universe !== 'sim' || record.result.status !== 'done' || record.result.from
+      || record.result.interventions.length || Object.keys(record.setUsed.vars ?? {}).length) {
+      return { ok: false, error: 'Test injection requires a completed whole simulation of the unchanged weave.' };
+    }
+    if (record.result.graphHash !== sha256(input.yaml)) {
+      return { ok: false, error: 'The weave changed since the simulation.' };
+    }
+    const testRoot = realpathSync(input.testRoot);
+    const prodRoot = prodInstanceRoot();
+    if (testRoot !== realpathSync(effectiveInstanceRoot()) || testRoot === prodRoot
+      || (existsSync(prodRoot) && testRoot === realpathSync(prodRoot))) {
+      return { ok: false, error: 'Test injection requires the active isolated test universe.' };
+    }
+
+    const dir = mkdtempSync(join(testRoot, 'weave-play-inject-'));
+    try {
+      const graphPath = join(dir, 'graph.yaml');
+      writeFileSync(graphPath, input.yaml);
+      const sidecar = join(playDir(input.root, input.playId), 'recipes.yaml');
+      // The IR runner reads a sidecar even when the weave has no command recipes.
+      writeFileSync(join(dir, 'recipes.yaml'), existsSync(sidecar) ? readFileSync(sidecar) : '{}\n');
+      const delivery = await dispatchDeclaredGraphExternalEvent(graphPath, {
+        eventId: input.eventId,
+        type: input.triggerId,
+        dedupeKey: JSON.stringify(['synthetic-play', input.playId, input.eventId]),
+        at: new Date().toISOString(),
+        payload: { ...record.setUsed.trigger, synthetic: true },
+      }, { registryRoot: testRoot, stateRoot: testRoot, graphRunOptions: { quiet: true } });
+      if (delivery.disposition === 'ignored') return { ok: false, error: delivery.reason };
+      if (delivery.state?.status !== 'done') {
+        return { ok: false, error: `Test injection did not finish: ${delivery.state?.status ?? delivery.disposition}.` };
+      }
+      return { ok: true, runId: delivery.runId, status: 'done', receiptPath: delivery.state.statePath };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 function readReceipt(dir: string): { clockStart?: string } | undefined {

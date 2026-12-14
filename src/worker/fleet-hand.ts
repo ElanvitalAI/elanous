@@ -38,6 +38,11 @@ export function screenTail(screen: string, lines: number): string {
   return rows.slice(-lines).join('\n');
 }
 
+/** The final output line of a stopped hand, bounded by the fleet's collection policy. */
+export function handExitScreenReason(screen: string | undefined, policy: FleetDriverPolicy): string | undefined {
+  return screenTail(screen?.trimEnd() ?? '', policy.collectTailLines).split('\n').at(-1)?.trim() || undefined;
+}
+
 /** A hand job passes params.graph and optional params.input. The host supplies the managed hand transport. */
 export interface HandFleetGraphOptions {
   readonly hand: HandMissionCapabilityOptions;

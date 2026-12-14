@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-ELEMENT-MENU-COMPONENT": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The picked-element menu saves one project component and one clipped PNG into the project the app URL shows (not the last opened one), the Design home lists the saved component through GET /v1/design/boards, both stay out of Git, and off-screen or zero-size elements are refused."
+    }
+  }
+}

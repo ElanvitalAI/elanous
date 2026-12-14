@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/DESKTOP-LAYOUT-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "desktop-layout.yaml layout_contract declares chat, terminal, browser-full and design; panels-layout.ts loads each mode's layout and an undeclared mode falls back to the default (chat)."
+    }
+  }
+}

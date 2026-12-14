@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'bun:test';
 import type { GrokCredential } from './credential.js';
-import { describeGrokUsage, mergeGrokUsage, parseGrokBilling, parseMoney, fetchGrokUsage, grokUsageToSubscriptionAxis, grokUsageToCreditAxis } from './usage.js';
+import { grokUnmeasuredWeeklyReset, describeGrokUsage, mergeGrokUsage, parseGrokBilling, parseMoney, fetchGrokUsage, grokUsageToSubscriptionAxis, grokUsageToCreditAxis } from './usage.js';
 
 // ── 실측 픽스처 ──────────────────────────────────────────────────────────────
 const CREDITS_VIEW = {
@@ -270,4 +270,14 @@ describe('Grok billing usage axes — weekly quota and credits remain separate',
       status: 'unavailable', reason: 'query-does-not-supply',
     });
   });
+});
+
+it('recognizes a new weekly window while keeping the raw usage percentage unknown', () => {
+  const now = Date.parse('2026-08-07T13:07:00Z');
+  const usage = parseGrokBilling(CREDITS_VIEW)!;
+  expect(grokUnmeasuredWeeklyReset(usage, now)).toBe(now);
+  expect(usage.usedPercent).toBeNull();
+  expect(grokUnmeasuredWeeklyReset({ ...usage, usedPercent: 0 }, now)).toBeUndefined();
+  expect(grokUnmeasuredWeeklyReset({ ...usage, periodType: null }, now)).toBeUndefined();
+  expect(grokUnmeasuredWeeklyReset({ ...usage, periodEnd: null }, now)).toBeUndefined();
 });

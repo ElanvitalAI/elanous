@@ -5,7 +5,7 @@ import { dryRunWizardGraph, generateGraphFromPrompt, type GraphWizardDeps, type 
 import { lintGraphShape, loadGraphShapePolicy } from '../../graph-wizard/graph-shape.js';
 import { lintFailureReasons, loadFailureReasonPolicy } from '../../graph-wizard/failure-reason-lint.js';
 import { lowerGraphV2 } from '../lower.js';
-import { validateGraphV2AgainstSchema } from '../schema.js';
+import { lintWeaveHumanDoors, validateGraphV2AgainstSchema } from '../schema.js';
 import { checkScope, diffGraph, scopeReason } from './scope-lock.js';
 
 export interface AuthorInput {
@@ -84,10 +84,11 @@ export async function authorGraph(input: AuthorInput | (GraphWizardRequest & { l
           : { nodes: raw.nodes.map(n => ({ ...n, node_id: n.id, kind: n.type })), edges: raw.edges, terminal_nodes: raw.terminal };
         const shape = loadGraphShapePolicy();
         const failure = loadFailureReasonPolicy();
+        const humanDoorIssues = lintWeaveHumanDoors(yaml);
         if (!shape.policy || !failure.policy) checks.lint = fail([...shape.errors, ...failure.errors].join('; '));
         else {
           const warnings = lintGraphShape(stringify(legacy), shape.policy).warnings;
-          const findings = lintFailureReasons(legacy, failure.policy);
+          const findings = [...lintFailureReasons(legacy, failure.policy), ...humanDoorIssues];
           checks.lint = findings.length ? fail(findings.map(f => f.message).join('; ')) :
             warnings.length ? { pass: true, reason: warnings.map(w => w.message).join('; ') } : { pass: true };
         }
@@ -111,6 +112,7 @@ export async function authorGraph(input: AuthorInput | (GraphWizardRequest & { l
           checks.scope = scope.pass ? { pass: true } : fail(scopeReason(scope)!);
         }
         if (!lowered.template || lowered.errors.length) checks.dryRun = fail(lowered.errors.map(e => `${e.path}: ${e.message}`).join('; '));
+        else if (humanDoorIssues.length) checks.dryRun = fail('human approval paths must pass lint before dry-run');
         else {
           const runtimeIssues = runtimeInputIssues(raw.nodes);
           if (runtimeIssues.length) checks.dryRun = fail(runtimeIssues.join('; '));

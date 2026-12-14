@@ -12,7 +12,7 @@ export interface SecretBackupCliDeps extends SecretBackupDeps {
   setExitCode?: (code: number) => void;
 }
 
-type CliOptions = { url?: string; sessionFile: string; identityFile: string; overwrite?: boolean };
+type CliOptions = { url?: string; sessionFile?: string; identityFile: string; overwrite?: boolean };
 
 function safeBackupFailure(error: unknown): { code: string; retry: string } {
   const message = error instanceof Error ? error.message : '';
@@ -36,8 +36,8 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
   const initializeBackend = deps.initializeBackend ?? (() => { selectBackendFromConfig(); });
   const backup = secret.command('backup').description('Client-encrypted member backup of supported static secrets.');
   const options = (command: Command) => command
-    .option('--url <url>', 'HTTPS Nexus origin (or ELANOUS_NEXUS_URL)')
-    .requiredOption('--session-file <path>', 'private file containing the member session token')
+    .option('--url <url>', 'HTTPS Nexus origin or approved gs://bucket?names=NAME[,NAME] scope (or ELANOUS_NEXUS_URL)')
+    .option('--session-file <path>', 'private member session file, required for Nexus')
     .requiredOption('--identity-file <path>', 'private local recovery and sender identity file')
     .allowExcessArguments(false);
   const context = (value: CliOptions): SecretBackupOptions => {
@@ -78,7 +78,7 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
     .allowExcessArguments(false)
     .action((value: { bucket: string; names: string[] }) => {
       try {
-        const card = requestSecretCloudScope(elanousStateRoot(), value.bucket, value.names);
+        const card = requestSecretCloudScope(deps.stateDir ?? elanousStateRoot(), value.bucket, value.names);
         io.log(`cloud-scope\t${card.status}\tdecision=${card.id}`);
         exit(0);
       } catch (error) {

@@ -83,3 +83,36 @@ test('② a main merge on top of a passing head releases the cap (real git)', ()
   expect(greenIntakeReviewOverCap(43813, merged, r, facts)).toBe(false);
   expect(greenIntakeReviewOverCap(43813, merged, r)).toBe(true); // no git → the merge cannot be recognised → the cap binds
 });
+
+// REVIEW-DISPOSITION-CARRY-FORWARD 1차 · REVIEW-ROUND-BY-DIFF (audit 12-11 §3 ⑦): the identity door counts the rounds.
+// `same` stands in for kit/receipt-identity: heads with the same tag are one PR-own change.
+const sameBy = (tag: (h: string) => string) => (a: string, b: string) =>
+  tag(a) === tag(b) ? { same: true as const, via: 'patch-id' as const, patchId: 'p'.repeat(40) } : { same: false as const, unmeasured: false, reason: 'PR-own diff changed' };
+
+test('⑦ five saved rounds on two PR-own changes ⊕ a main-merge head: capped by head count · not capped by the identity door', () => {
+  const r = root();
+  for (let i = 1; i <= REVIEW_CAP_R5_LIMIT; i += 1) round(r, 45970, sha(i), 'fail', i);
+  const tag = (h: string) => (parseInt(h.slice(0, 12), 16) <= 2 ? 'A' : 'B'); // heads 1–2 = change A · 3–5 and 99 = change B
+  expect(greenIntakeReviewOverCap(45970, sha(99), r)).toBe(true);
+  expect(greenIntakeReviewOverCap(45970, sha(99), r, { same: sameBy(tag) })).toBe(false);
+});
+
+test('⑦ five distinct changes still cap a sixth change through the door · its main merge does not (same change as round 5)', () => {
+  const r = root();
+  for (let i = 1; i <= REVIEW_CAP_R5_LIMIT; i += 1) round(r, 45971, sha(i), 'fail', i);
+  const tag = (h: string) => { const n = parseInt(h.slice(0, 12), 16); return n === 98 ? String(REVIEW_CAP_R5_LIMIT) : String(n); };
+  expect(greenIntakeReviewOverCap(45971, sha(99), r, { same: sameBy(tag) })).toBe(true);
+  expect(greenIntakeReviewOverCap(45971, sha(98), r, { same: sameBy(tag) })).toBe(false);
+});
+
+test('⑦ the door replaces the main-merge-only classifier: a delegation / pass on a head of the same change releases the cap', () => {
+  const r = root();
+  for (let i = 1; i <= REVIEW_CAP_R5_LIMIT + 1; i += 1) round(r, 45972, sha(i), 'fail', i);
+  const tag = (h: string) => { const n = parseInt(h.slice(0, 12), 16); return String(n === 99 ? REVIEW_CAP_R5_LIMIT + 1 : n); };
+  const same = sameBy(tag);
+  expect(greenIntakeRoundCapRelease(45972, sha(99), r, { same })).toBeNull();
+  expect(greenIntakeRoundCapRelease(45972, sha(99), r, { same, delegatedHeads: new Set([sha(REVIEW_CAP_R5_LIMIT + 1)]) })).toBe('main-merge-over-delegated');
+  // An unmeasured identity never merges (fail closed): no release.
+  const unmeasured = () => ({ same: false as const, unmeasured: true, reason: 'new: head unreadable' });
+  expect(greenIntakeRoundCapRelease(45972, sha(99), r, { same: unmeasured, delegatedHeads: new Set([sha(REVIEW_CAP_R5_LIMIT + 1)]) })).toBeNull();
+});

@@ -1,5 +1,7 @@
 schema: 1
 world: fleet
+# Each seed exercises model-env propagation and synthetic provider rejections.
+seeds: [1, 2, 3, 4, 5]
 scenarios:
   - id: CHILD-HARNESS-ELN-MODEL-ARGV
     module: src/ux-sim/sim-world/fleet/child-harness-eln-model-argv.ts

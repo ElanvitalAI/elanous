@@ -1736,7 +1736,7 @@ export interface GateRemoteConfig {
   enabled?: boolean;
   /** ssh host (default msb1). */
   host?: string;
-  /** Local 1-min load average above which checks go remote (default 20). */
+  /** Local 1-min load average above which checks go remote (default: guardian host_load_per_cpu_max × local cores). */
   loadThreshold?: number;
   /** Legacy default cap for hosts without an entry in hostCaps (1..2, default 2). */
   hostCap?: number;

@@ -1,0 +1,54 @@
+version: 1
+render:
+  local:
+    - image.crop
+    - image.imageRotation.90cw
+    - image.imageRotation.90ccw
+    - image.imageRotation.180
+    - image.imageRotation.flipCanvasHorizontal
+    - image.imageRotation.flipCanvasVertical
+    - image.rotation.arbitrary
+    - image.adjustments.brightnessContrast
+    - image.adjustments.hueSaturation
+    - image.adjustments.vibrance
+    - image.adjustments.exposure
+    - image.adjustments.desaturate
+    - image.adjustments.blackWhite
+    - image.adjustments.invert
+    - image.adjustments.photoFilter
+    - filter.blur.gaussianBlur
+    - image.imageSize
+    - image.canvasSize
+    - type.create
+    - file.placeEmbedded
+    - layer.removeBackground
+    - file.export.quickExport
+  engine:
+    - select.subject
+    - image.autoTone
+    - image.autoContrast
+    - image.autoColor
+    - filter.sharpen.unsharpMask
+  max_px: 2048
+  tolerance: 18
+  extension_color: transparent
+  font_min_px: 8
+  font_max_px: 256
+  line_height: 1.2
+  filter:
+    brightness: 1
+    contrast: 1
+    saturation: 1
+    hue: 1
+    lightness: 1
+    temperature_sepia: 0.4
+    temperature_hue: -0.3
+    warming_hue: -0.15
+    cooling_hue: 0.8
+    density: 1
+    exposure: 1
+    blur: 1
+  status:
+    ready: { en: "Photo render ready", ko: "사진 편집 준비 완료" }
+    notes: { en: "Photo render ready with notes", ko: "사진 편집 준비 완료 (참고 사항 있음)" }
+    refused: { en: "Photo render refused", ko: "사진 편집 거절" }

@@ -63,7 +63,7 @@ export async function runVaultBoundary(ctx: VaultBoundaryContext): Promise<SimWo
       };
       questions.push(observation);
       ctx.recorder.event('vault.consent-requested', observation);
-      ext.answerConsent(consent.host === approved.hostname && consent.tabId === 1 ? 'always' : 'deny');
+      void ext.answerConsent(consent.requestId, consent.host === approved.hostname && consent.tabId === 1 ? 'always' : 'deny');
     });
     try {
       await ext.connect(code);

@@ -1025,7 +1025,7 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     const mainPath = inside(packageRoot, manifest.main);
     // A skills/graphs-only pack (official `elanous-basics`) declares no `main` — the default `./plugin.ts` is not a promise.
     // …but only a pack that ships something to install (skills or graphs) may omit it.
-    const shipsAssets = hasSkill(join(packageRoot, 'skills')) || (manifest.contributes.graphs?.length ?? 0) > 0 || manifestLoopAgents(packageRoot).length > 0
+    const shipsAssets = hasSkill(join(packageRoot, 'skills')) || Boolean(manifest.contributes.nodeDeclarations?.length) || (manifest.contributes.graphs?.length ?? 0) > 0 || manifestLoopAgents(packageRoot).length > 0
       || manifestOrgans(packageRoot).length > 0; // an organ pack ships its organ and templates (ELAN-ORGAN-PLUGIN-PACK)
     if (existsSync(mainPath) || declaresMain(packageRoot) || !shipsAssets) {
       if (!existsSync(mainPath) || !realpathSync(mainPath).startsWith(`${realpathSync(packageRoot)}${sep}`)) fail('io', `plugin main not found or unsafe: ${manifest.main}`);

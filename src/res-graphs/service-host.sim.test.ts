@@ -5,12 +5,15 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hostRowOf } from '../resource-ledger/host-registry.js';
+import { readResourceLedger, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { foldWorld } from '../resource-ledger/world-registry.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { emptyFakeState, fakeServiceCloud, type FakeCloudState } from './service-host-fake.js';
 import { gcpServiceCloud, type GcloudRunner } from './service-host-gcp.js';
 import {
   SERVICE_POLICY_PATH, loadServicePolicy, loadServices, parseServicePolicy, reconcileServices, requestService, requestServiceStop,
-  serviceLine, serviceNames, serviceSpendRows, requestServiceRetry, type ServiceCloud,
+  serviceLine, serviceNames, serviceSpendRows, requestServiceRetry, servicesPath, type ServiceCloud,
 } from './service-host.js';
 import { monthSpend } from './spend.js';
 import { parse as parseYaml } from 'yaml';
@@ -100,6 +103,23 @@ describe('GUARDIAN-SERVICE-HOST — request → active → stop → 잔재 0', (
     const s = monthSpend(serviceSpendRows(w.rows()) as never, later, null);
     expect(s.estUsd).toBeCloseTo(policy.gcp.estUsdPerHour * 10, 6); // 출처: sim — 10 h × the policy rate
     expect(w.tick()).toEqual([]); // active and not stopping → nothing to do (no TTL, no idle stop)
+  });
+
+  test('an existing active lease backfills its registry row without reprovisioning', () => {
+    const w = world();
+    expect(w.ask().ok).toBe(true);
+    expect(w.tick()?.map(m => m.to)).toEqual(['active']);
+    const [lease] = w.rows();
+    if (!lease) throw new Error('missing active lease');
+    delete lease.hostRegistryActivated;
+    writeFileSync(servicesPath(w.root), JSON.stringify([lease]));
+
+    const ledgerPath = resourceLedgerPath(w.root);
+    writeFileSync(ledgerPath, '');
+    const cloud = { ...w.cloud, preflight: () => { throw new Error('unexpected provisioning'); } };
+    expect(reconcileServices(w.root, { ...w.deps, cloud, ledgerPath })?.map(m => m.to)).toEqual(['active']);
+    expect(hostRowOf(foldWorld(readResourceLedger(ledgerPath), T0).actors, serviceNames(lease.name, lease.project).instance))
+      .toMatchObject({ state: 'active', tags: expect.arrayContaining(['role:service']) });
   });
 
   test('scene: stop → tear down in reverse → verify finds nothing → stopped, resources cleared, the fake cloud is empty', () => {
@@ -497,9 +517,13 @@ describe('GUARDIAN-SERVICE-HOST — request → active → stop → 잔재 0', (
     const run = (...a: string[]) => simCli(['--config-dir', root, 'res', 'lease', ...a, '--root', join(root, 'res')],
       { mode: 'spawn', stateRoot: root, configRoot: root, allowPaths, env, timeoutMs: 60_000 }); // 출처: CLI boot ≤ 60 s on a loaded host
     const req = await run('request', '--kind', 'service', '--name', 'grant-relay', '--dns', 'relay.example.test', '--secret', 'OPENROUTER_API_KEY', '--reason', 'class relay', '--json');
-    expect(req.exitCode).toBe(0);
+    expect({ exitCode: req.exitCode, diagnostic: req.exitCode === 0 ? '' : req.stderr || req.stdout })
+      .toEqual({ exitCode: 0, diagnostic: '' });
     const j = JSON.parse(req.stdout.trim());
     expect(j).toMatchObject({ ok: true, moved: [{ to: 'active' }], lease: { name: 'grant-relay', state: 'active', resources: { dnsName: 'relay.example.test' } } });
+    const host = serviceNames(j.lease.name, j.lease.project).instance;
+    const registryRow = () => hostRowOf(foldWorld(readResourceLedger(resourceLedgerPath(root)), new Date()).actors, host);
+    expect(registryRow()).toMatchObject({ state: 'active', tags: expect.arrayContaining(['role:service']) });
     const dup = await run('request', '--kind', 'service', '--name', 'grant-relay', '--reason', 'again', '--json');
     expect(dup.exitCode).toBe(2);
     expect(JSON.parse(dup.stdout.trim())).toMatchObject({ ok: false, code: 'duplicate' });
@@ -526,6 +550,7 @@ describe('GUARDIAN-SERVICE-HOST — request → active → stop → 잔재 0', (
     expect(JSON.parse(idle.stdout.trim())).toEqual({ busy: false, moved: [], services: [] });
     expect((await run('stop', 'grant-relay')).stdout).toContain('→ stopped');
     expect((await run('list', '--all')).stdout).toMatch(/service grant-relay stopped/);
+    expect(registryRow()).toMatchObject({ state: 'retired', tags: expect.arrayContaining(['role:service']) });
     const cloud = JSON.parse(readFileSync(join(root, 'cloud.json'), 'utf8')) as FakeCloudState;
     expect(empty(cloud)).toBe(0);
   }, 300_000); // 출처: four CLI boots on a loaded host

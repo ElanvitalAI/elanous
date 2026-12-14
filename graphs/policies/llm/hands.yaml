@@ -128,6 +128,7 @@ claude_code:
   route:
     # Cells hinted to an idle Claude hand first: the difficulty tier ⊕ cell id globs the BOARD declares Claude-first. Must match
     # runtimes.tiers (claude-hand first exactly in these tiers — lint).
+    # (CLAUDE-OFF-PAID-CREDITS keeps [hard] — dispatch.yaml route.tiers lint ties them · the Claude hands stop by scale.max 0 below.)
     tiers: [hard]
     cells: []
     # Cells of these dispatch kinds only (a cell without one is a code cell). decision / umbrella cells are never pulled.
@@ -136,15 +137,21 @@ claude_code:
   fuel:
     # utilization (0–1) of a window at or over this → no new Claude cells on that account (대표 11-21 old soft line 85% · 0.95 leaves
     # one cell's run before the hard stop).
-    stop_at: 0.95
+    # CLAUDE-STOP-80 (대표 12-13 14:2x «그냥 심플하게 80% 까지만 쓰게»): 0.95 → 0.80 — the ONE Claude stop line. Readers: Claude Code
+    # hands (kit/claude-hands fuel) · the review Claude pool (kit/review-mix pickClaudeAccount) · llm-allocation · the acp_windows
+    # claude cap (kit/resource-facts/llm-pack acpWindowCaps → guardian fuel caps ⊕ mix pacing). Paid extra usage stays off
+    # (never_overage below · 대표 «유료 크레딧 항상 차단»).
+    stop_at: 0.80
     # status rejected or isUsingOverage true → stop at once: paid extra usage is not the subscription (대표 «구독 소진»).
     never_overage: true
     five_hour_hold: 0.9
     pace_band: 0.25
     sample_min_gap_min: 30
     sample_max_age_min: 90
+  # CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): max 4 → 0 · start 1 → 0 — no Claude Code hand is paced up (the `eln policy override
+  # claude skip` never reached kit/claude-hands). Revert = the Claude weekly reset (12-18) AND 대표 approval → max 4 · start 1.
   scale:
     min: 0
-    max: 4
+    max: 0
     step: 1
-    start: 1
+    start: 0

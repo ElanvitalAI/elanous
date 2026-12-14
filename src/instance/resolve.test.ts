@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { homeTestInstanceRoot, prodInstanceRoot, resolveInstance } from './resolve.js';
+import { homeTestInstanceRoot, prodInstanceRoot, resolveInstance, universeMismatch } from './resolve.js';
 
 const prodRoot = '/tmp/elanous-prod';
 const sourceRoot = '/tmp/elanous-source/.elanous-test';
@@ -14,6 +14,28 @@ describe('leader-independent universe selection', () => {
     expect(resolveInstance({ explicitFlagRoot: sourceRoot, installedCopy: true, prodRoot })).toMatchObject({ kind: 'test', layer: 'explicit-flag' });
     expect(resolveInstance({ stampedStateDir: prodRoot, installedCopy: false, treeTestRoot: sourceRoot, prodRoot })).toMatchObject({ kind: 'prod', layer: 'parent-stamp' });
     expect(resolveInstance({ stampedStateDir: sourceRoot, installedCopy: true, prodRoot })).toMatchObject({ kind: 'test', layer: 'parent-stamp' });
+  });
+
+  test('DR-STANDBY-UNITS-PROD-UNIVERSE C1: the HQ state folder behind the ~/.elanous symlink is the operating house', () => {
+    const base = mkdtempSync(join(tmpdir(), 'prod-root-symlink-'));
+    try {
+      const real = join(base, '.elanous-hqstate');
+      const link = join(base, '.elanous');
+      mkdirSync(real);
+      symlinkSync(real, link);
+      // 12-13: HQ units pass the real folder (--config-dir/ELANOUS_STATE_DIR) while the operating house is the symlink.
+      expect(resolveInstance({ explicitFlagRoot: real, installedCopy: true, prodRoot: link })).toMatchObject({ kind: 'prod', root: real, layer: 'explicit-flag' });
+      expect(resolveInstance({ stampedStateDir: real, installedCopy: true, prodRoot: link })).toMatchObject({ kind: 'prod', root: real, layer: 'parent-stamp' });
+      // A different folder stays a test universe — symlink or not.
+      const other = join(base, '.elanous-test');
+      mkdirSync(other);
+      expect(resolveInstance({ explicitFlagRoot: other, installedCopy: true, prodRoot: link })).toMatchObject({ kind: 'test' });
+      // A root that does not exist yet keeps the string compare (a fresh test root is a test root).
+      expect(resolveInstance({ stampedStateDir: join(base, 'missing'), installedCopy: true, prodRoot: link })).toMatchObject({ kind: 'test' });
+      // The child-scope diagnostic reads the same folder as the same universe (#46086 review r1).
+      expect(universeMismatch(real, link)).toBeNull();
+      expect(universeMismatch(other, link)).not.toBeNull();
+    } finally { rmSync(base, { recursive: true, force: true }); }
   });
 
   test('installed and source CLI select the operating house without an explicit test root', () => {

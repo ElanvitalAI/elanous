@@ -144,6 +144,17 @@ export interface Message extends MessageEnvelope {
   digested?: number;
 }
 
+export type ConsumedDoorPost = { from: string; to: string } & (
+  | { consumed: 'receipt' | 'reply-loop'; originalId: number }
+  | { consumed: 'wake' }
+);
+export type MessagePostResult = Message | ConsumedDoorPost;
+
+type PostOptions = { dedupe?: boolean; attemptToken?: string };
+/** Select the consumption-aware return type. Door policy applies in every call mode. */
+type OutcomeMode = { outcome: true };
+type PostIdentity = { scope: 'provenance' | 'request' | 'attempt'; key: string; payloadSha?: string };
+
 /** ELS-ORCH-TASK-ENVELOPE §2 — a `collect` result: the chain's replies, per-sender receipt states, and the counts. */
 export interface CollectResult {
   /** Reply rows carrying the correlationId (the `reply_to` thread is `listThread`'s, not this). */
@@ -819,6 +830,13 @@ export class MsgStore {
       payload TEXT NOT NULL,
       message_id INTEGER NOT NULL REFERENCES msg_messages(id)
     );
+    CREATE TABLE IF NOT EXISTS msg_consumed_door_posts (
+      scope TEXT NOT NULL,
+      post_key TEXT NOT NULL,
+      payload_sha TEXT,
+      outcome_json TEXT NOT NULL,
+      PRIMARY KEY (scope, post_key)
+    );
     CREATE TABLE IF NOT EXISTS msg_provenance (
       provenance_key TEXT PRIMARY KEY,
       message_id INTEGER NOT NULL REFERENCES msg_messages(id)
@@ -1324,10 +1342,13 @@ export class MsgStore {
     return validateMessageEnvelope({ ...msg, to: v.to });
   }
 
-  append(input: MessageEnvelope): Message { return this.post(input); }
+  append(input: MessageEnvelope): Message;
+  append(input: MessageEnvelope): MessagePostResult { return this.post(input); }
 
   /** Append once for a coordination comment, task failure, or decided notification. */
-  appendWithProvenance(input: MessageEnvelope, provenanceKey: string): Message {
+  appendWithProvenance(input: MessageEnvelope, provenanceKey: string, mode: OutcomeMode): MessagePostResult;
+  appendWithProvenance(input: MessageEnvelope, provenanceKey: string): Message;
+  appendWithProvenance(input: MessageEnvelope, provenanceKey: string, _mode?: OutcomeMode): MessagePostResult {
     // MSG-FILTERS-RELAX: any nonempty key without whitespace names one logical message (no prefix allowlist).
     if (typeof provenanceKey !== 'string' || !/^\S{1,512}$/.test(provenanceKey)) {
       throw new Error('invalid message provenance key');
@@ -1346,6 +1367,8 @@ export class MsgStore {
         FROM msg_provenance p JOIN msg_messages m ON m.id = p.message_id WHERE p.provenance_key = ?`)
         .get(provenanceKey) as MessageRow | null;
       if (existing) return fromRow(existing);
+      const consumed = this.consumeDoorPost(msg, this.clock(), { scope: 'provenance', key: provenanceKey });
+      if (consumed) return consumed;
       if (msg.to.startsWith('group:') && !this.db.query('SELECT 1 FROM msg_groups WHERE address = ?').get(msg.to)) {
         throw new Error(`group not found: ${msg.to}`);
       }
@@ -1614,7 +1637,8 @@ export class MsgStore {
       const sent = this.db.query('SELECT 1 FROM msg_sla_alerts WHERE message_id = ? AND recipient = ? AND stage = ? AND target = ?')
         .get(key.messageId, key.recipient, key.stage, key.target);
       if (sent) return null;
-      const alert = this.post(envelope);
+      const alert = this.post(envelope, { outcome: true });
+      if ('consumed' in alert) return null;
       this.db.query('INSERT INTO msg_sla_alerts (message_id, recipient, stage, target, alert_id, at) VALUES (?, ?, ?, ?, ?, ?)')
         .run(key.messageId, key.recipient, key.stage, key.target, alert.id, this.clock().toISOString());
       return alert;
@@ -1631,8 +1655,10 @@ export class MsgStore {
 
   /** Persist a caller-owned request ID and its normalized payload atomically with the message.
    * Reusing an ID for a different payload is an error, even after a process restart. Unlike
-   * windowed dedupe, this always creates a distinct message for a distinct request ID. */
-  postIdempotent(requestId: string, input: MessageEnvelope): Message {
+   * windowed dedupe, distinct request IDs retain independent post outcomes. */
+  postIdempotent(requestId: string, input: MessageEnvelope, mode: OutcomeMode): MessagePostResult;
+  postIdempotent(requestId: string, input: MessageEnvelope): Message;
+  postIdempotent(requestId: string, input: MessageEnvelope, _mode?: OutcomeMode): MessagePostResult {
     if (typeof requestId !== 'string' || !requestId.trim()) throw new Error('requestId must be nonempty');
     const message = validateMessageEnvelope(input);
     const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
@@ -1659,6 +1685,8 @@ export class MsgStore {
           return { id: 0, ...message, createdAt: this.clock().toISOString(), digested: held.id };
         }
       }
+      const consumed = this.consumeDoorPost(message, this.clock(), { scope: 'request', key: requestId, payloadSha });
+      if (consumed) return consumed;
       if (message.to.startsWith('group:') && !this.db.query('SELECT 1 FROM msg_groups WHERE address = ?').get(message.to)) throw new Error(`group not found: ${message.to}`);
       // MAIL-READER-REGISTRY-ONE — the idempotent entrance reads the registry too (held once per requestId · a turn is forwarded).
       if (message.to !== 'ALL' && !message.to.startsWith('group:')) {
@@ -1681,8 +1709,8 @@ export class MsgStore {
       throw new Error('dormant guardian requires a direct original request');
     return this.withPostedEvents(() => {
       installDormantGuardianOutbox(this.db);
-      const posted = this.post(message, options);
-      if (posted.to !== message.to) throw new Error('dormant request was redirected');
+      const posted = this.post(message, { ...options, outcome: true });
+      if ('consumed' in posted || posted.to !== message.to) throw new Error('dormant request was redirected');
       enqueueDormantGuardian(this.db, posted.id, posted.to, Date.parse(posted.createdAt));
       return posted;
     });
@@ -1729,14 +1757,43 @@ export class MsgStore {
       return false;
     }
   }
+  private findConsumedDoorPost(identity: PostIdentity): { payload_sha: string | null; outcome: ConsumedDoorPost } | null {
+    if (!this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'msg_consumed_door_posts'").get()) return null;
+    const row = this.db.query('SELECT payload_sha, outcome_json FROM msg_consumed_door_posts WHERE scope = ? AND post_key = ?')
+      .get(identity.scope, identity.key) as { payload_sha: string | null; outcome_json: string } | null;
+    return row && { payload_sha: row.payload_sha, outcome: JSON.parse(row.outcome_json) as ConsumedDoorPost };
+  }
+
   /**
    * MAIL-AUTO-REPLY-INVARIANT — consume door responses before they reach any mail insert. The kinds are the policy table's
    * (graphs/policies/mail-auto-reply.yaml · never literals here); a door's non-ask self mail is a bell (scheduled wake), not a row.
    * First-class mail (kit/first-class-lane) and the registry's urgent body prefix are never consumed.
    */
-  private consumeDoorResponse(message: MessageEnvelope, now: Date): Message | null {
+  private consumeDoorPost(
+    message: MessageEnvelope,
+    now: Date,
+    identity?: PostIdentity,
+  ): ConsumedDoorPost | null {
+    if (identity) {
+      const prior = this.findConsumedDoorPost(identity);
+      if (prior) {
+        if (identity.scope === 'request' && prior.payload_sha !== identity.payloadSha) {
+          throw new Error(`requestId payload conflict: ${identity.key}`);
+        }
+        return prior.outcome;
+      }
+    }
+    const outcome = this.consumeDoorResponse(message, now);
+    if (outcome && identity) {
+      this.db.query('INSERT INTO msg_consumed_door_posts(scope, post_key, payload_sha, outcome_json) VALUES (?, ?, ?, ?)')
+        .run(identity.scope, identity.key, identity.payloadSha ?? null, JSON.stringify(outcome));
+    }
+    return outcome;
+  }
+
+  private consumeDoorResponse(message: MessageEnvelope, now: Date): ConsumedDoorPost | null {
     const door = mailDoorOf(message.door);
-    if (!door || message.origin?.kind === 'human' || deriveMessageFromKind(message.from) === 'human') return null;
+    if (!door || message.result || message.origin?.kind === 'human' || deriveMessageFromKind(message.from) === 'human') return null;
     let policy: ReturnType<typeof readAutoReplyPolicy>;
     try { policy = this.autoReplyOption ?? readAutoReplyPolicy(); } catch { return null; }
     // an empty / unreadable table consumes nothing (fail toward «deliver as written»)
@@ -1763,9 +1820,11 @@ export class MsgStore {
       const originalVerb = verbFromKindIntent(original);
       const originalKind = (original.kind ?? '').toLowerCase();
       if ((policy.replyKinds.has(originalKind) || policy.rejectionKinds.has(originalKind))
-        && originalVerb !== 'ask' && originalVerb !== 'propose') return original;
-      // The receipt ledger references live mail rows. Let existing archive and task-result handling keep their payloads.
-      if (!live || message.result) return null;
+        && originalVerb !== 'ask' && originalVerb !== 'propose') {
+        return { consumed: 'reply-loop', from: message.from, to: message.to, originalId: original.id };
+      }
+      // The receipt ledger references live mail rows. Archived requests retain their normal reply path.
+      if (!live) return null;
       const body = redactSecretText(message.body);
       const receipt = recordReceiptOn(this.db, {
         messageId: live.id, recipient: message.from, source: 'ledger',
@@ -1773,14 +1832,16 @@ export class MsgStore {
           : { state: 'accepted', evidence: body }),
       }, () => now, { deferEvent: emit => { this.pendingPostedEvents.push(emit); } });
       if (receipt.recorded) this.pendingPostedEvents.push(() => this.emitLedgerEvent('receipt'));
-      return live;
+      return { consumed: 'receipt', from: message.from, to: message.to, originalId: live.id };
     }
     if (!self || message.replyTo !== undefined) return null;
     // a self mail is a wake: ring the seat's bell (scheduled wake) instead of storing a row
-    this.queueBell(canonicalMessageAddress(message.to), 0);
-    this.pendingPostedEvents.push(() => this.flushBells());   // rung after the commit, even when no other write follows
+    this.pendingPostedEvents.push(() => {
+      this.queueBell(message.to, 0);
+      this.flushBells();
+    });
     try { debug.log('msg', 'msg.auto-reply.self-wake', { from: message.from, door, kind: kind || null }); } catch { /* fail-open */ }
-    return { ...message, body: redactSecretText(message.body), door, createdAt: now.toISOString(), id: 0 };
+    return { consumed: 'wake', from: message.from, to: message.to };
   }
 
   /** First-class by the lane policy, or the reader registry's urgent body prefix (first characters only) — never folded. */
@@ -1796,7 +1857,10 @@ export class MsgStore {
   }
 
   /** `dedupe: true` = the sender idempotency key applies (see {@link MSG_DEDUPE_WINDOW_MS}). */
-  post(input: MessageEnvelope, options: { dedupe?: boolean; attemptToken?: string } = {}): Message {
+  // Generic sender surfaces use the outcome overload because the process door can be inherited.
+  post(input: MessageEnvelope, options: PostOptions & OutcomeMode): MessagePostResult;
+  post(input: MessageEnvelope, options?: PostOptions): Message;
+  post(input: MessageEnvelope, options: PostOptions & Partial<OutcomeMode> = {}): MessagePostResult {
     if (this.dbPath !== ':memory:' && hqWriteFrozen(dirname(dirname(this.dbPath)))) {
       throw new Error('HQ write freeze is active; retry posting mail after it is lifted');
     }
@@ -1838,13 +1902,10 @@ export class MsgStore {
       return this.findRecentPost(message, new Date(now.getTime() - windowMs).toISOString());
     };
     const insert = (envelope: MessageEnvelope): Message => this.insertMessage(envelope, options.attemptToken);
-    let handledByDoor = false;
-    let posted: Message = this.withPostedEvents((): Message => {
-      const handled = this.consumeDoorResponse(message, now);
-      if (handled) {
-        handledByDoor = true;
-        return handled;
-      }
+    let posted = this.withPostedEvents((): MessagePostResult => {
+      const handled = this.consumeDoorPost(message, now,
+        options.attemptToken === undefined ? undefined : { scope: 'attempt', key: options.attemptToken });
+      if (handled) return handled;
       const eventCause = explicitCauseKey(message);
       if (eventCause) this.recordCauseEvent(message, eventCause, now.toISOString());
       if (message.to.startsWith('group:')) {
@@ -1880,7 +1941,7 @@ export class MsgStore {
       // Every broadcast is stored now; the budget table stays only so older binaries keep opening the ledger.
       return insert(message);
     });
-    if (handledByDoor) return posted;
+    if ('consumed' in posted) return posted;
     if (posted.deduped) {
       try { debug.log('msg', 'msg.post.deduped', { msgId: posted.id, from: posted.from, to: posted.to, windowMs, repeatCount: posted.repeatCount }, { level: 'warn' }); }
       catch { /* observability is fail-open */ }
@@ -1925,8 +1986,9 @@ export class MsgStore {
    * stored row under the key is this send only if it is the same sender → recipient; otherwise null (the caller reports
    * the original write error — never another recipient's row as this send's success).
    */
-  findByProvenanceKeyFor(provenanceKey: string, input: Pick<MessageEnvelope, 'from' | 'to'>): Message | null {
-    const found = this.findByProvenanceKey(provenanceKey);
+  findByProvenanceKeyFor(provenanceKey: string, input: Pick<MessageEnvelope, 'from' | 'to'>): MessagePostResult | null {
+    const found = this.findByProvenanceKey(provenanceKey)
+      ?? this.findConsumedDoorPost({ scope: 'provenance', key: provenanceKey })?.outcome ?? null;
     if (found === null) return null;
     return found.from === canonicalSeatId(input.from) && found.to === canonicalSeatId(input.to) ? found : null;
   }
@@ -1936,7 +1998,13 @@ export class MsgStore {
    * an ambiguous write error only claims success through this: an older identical row never stands in for a send that
    * was not stored.
    */
-  findPostByAttempt(attemptToken: string): Message | null {
+  findPostByAttempt(attemptToken: string, mode: OutcomeMode): MessagePostResult | null;
+  findPostByAttempt(attemptToken: string): Message | null;
+  findPostByAttempt(attemptToken: string, mode?: OutcomeMode): MessagePostResult | null {
+    if (mode) {
+      const consumed = this.findConsumedDoorPost({ scope: 'attempt', key: attemptToken });
+      if (consumed) return consumed.outcome;
+    }
     const columns = new Set((this.db.query('PRAGMA table_info(msg_messages)').all() as { name: string }[]).map(row => row.name));
     if (!columns.has('post_attempt')) return null;
     const row = this.db.query('SELECT id FROM msg_messages WHERE post_attempt = ? ORDER BY id DESC LIMIT 1').get(attemptToken) as { id: number } | null;

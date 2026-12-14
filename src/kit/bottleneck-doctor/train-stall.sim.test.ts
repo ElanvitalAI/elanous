@@ -175,6 +175,7 @@ test('E1r · real replay 12-10 20:00~23:10 KST — the recorded HQ ledgers throu
     expect(rows[first]?.at.slice(0, 16)).toBe('2026-12-10T12:00');
     expect(rows.slice(first).every(r => r.now === 'train-stall')).toBe(true);
     expect(rows.length - first).toBe(26);
+    console.log(JSON.stringify({ scenario: 'recorded-replay-first-five-stalled-ticks', ticks: rows.slice(first, first + 5) }));
     // before the stall line, with GREEN intake ≥ 0.4 × target, the land stage (TRAIN-MANAGER) — not supply — while lands are measured
     expect(rows.slice(0, first).filter(r => r.now === 'lands_per_hour').length).toBeGreaterThan(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -198,3 +199,26 @@ test('the boardable queue = the train queue file minus repair-lane parked lines 
   ].join('\n') + '\n');
   expect(boardableQueue(root, {})).toBe(2);
 }));
+
+
+test('failure and empty queue inputs retain honest observations and tick verdicts', async () => {
+  for (const mode of ['unreadable', 'empty'] as const) {
+    const root = mkdtempSync(join(tmpdir(), `doctor-input-${mode}-`));
+    try {
+      ledger(root, 140, 3);
+      const queue = join(root, 'land-graph', 'train', 'hq-lane.queue');
+      mkdirSync(dirname(queue), { recursive: true });
+      if (mode === 'unreadable') mkdirSync(queue); // EISDIR: a real source read failure
+      else writeFileSync(queue, '');
+      const observed = await observe(root, now, config, { idle: async () => null, env: {} });
+      const metrics: Facts['metrics'] = { ...observed.metrics, idle_with_work: 0, stalled_hands: 0, pregate_waiting: 0,
+        main_red_not_car: 0, review_tick_health: 0, ready_to_claim_per_hour: 14, greens_per_hour: 12, lands_per_hour: 3 };
+      const d = decide({ ...observed, metrics }, policy, config.risk, config.targets, config.owners);
+      expect(metrics.land_queue_depth).toBe(mode === 'empty' ? 0 : null);
+      expect(metrics.train_stall_min).toBe(mode === 'empty' ? 0 : null);
+      expect(d.candidates.map(c => [c.stage, c.cause_key])).toEqual([['supply', 'ready_to_claim_per_hour']]);
+      console.log(JSON.stringify({ scenario: mode, queue: metrics.land_queue_depth, stall: metrics.train_stall_min,
+        verdict: d.candidates.map(c => ({ stage: c.stage, cause: c.cause_key, owner: c.owner })) }));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});

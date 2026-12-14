@@ -101,7 +101,10 @@ export function createPrFactsPort(d: {
     const now0 = d.inputs();
     if (!now0 || !SHA40.test(now0.build) || !SHA40.test(head) || (old && !SHA40.test(old))) return undefined;
     const current = { ...now0, main: basisOf(now0, pr, head, old) };
-    const result = readVerifiedEnvelope(d.home, { ...current, pr, head, old });
+    // Verify against the recorded basis first; a stale but authentic result must not
+    // trigger a new job under the same key. The collector reads current facts locally.
+    const recordedMain = readEnvelopeMain(d.home, { pr, head, old, policyHash: current.policyHash });
+    const result = readVerifiedEnvelope(d.home, { ...current, main: recordedMain ?? current.main, pr, head, old });
     if (result.status === 'hit') {
       try {
         const { store, kinds } = d.desk();
@@ -110,6 +113,10 @@ export function createPrFactsPort(d: {
         const job = key && store.read(key);
         if (job && job.key === result.envelope.jobKey && job.kind === 'pr-facts' && job.status === 'done' &&
             job.result?.rc === 0 && job.attempt === result.envelope.attempt && job.host === result.envelope.host) {
+          if (current.main !== result.envelope.main) {
+            d.log('stale:local-read', { pr, head, old });
+            return undefined;
+          }
           d.log('hit', { pr, head, old });
           return result.envelope.result;
         }

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HAND-CODEX-AUTOUPDATE-EXIT
+    module: src/ux-sim/sim-world/fleet/hand-codex-autoupdate-exit.ts

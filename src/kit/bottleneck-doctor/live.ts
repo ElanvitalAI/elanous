@@ -11,9 +11,11 @@ import { openMsgStore } from '../../msg/msg-store.js';
 import { liveCyclePorts, loadHomeostasisPolicy, msgStoreOf } from '../coord-homeostasis/live.js';
 import { Database } from 'bun:sqlite';
 import { listFires, triggerRegistryPath } from '../../loops/trigger-ledger-read.js';
-import { fileDeskStore } from '../gate-desk/index.js';
+import { loadIncidentPolicy, readIncidents } from '../incident/index.js';
+import { fileDeskStore, JOB_KIND_ZERO_SUCCESS } from '../gate-desk/index.js';
 import { deskRoot } from '../gate-desk/paths.js';
 import { readTailRows } from '../pipeline-check/probes.js';
+import { classOf, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy } from '../landing-audit/index.js';
 import { situationDir } from '../liaison/live.js';
 import { readLatestSnapshot } from '../../fed-observe/fed-observe-cli.js';
 import { observeIdleKpi } from '../../fed-state/idle-kpi-live.js';
@@ -135,6 +137,22 @@ export function landStageFacts(root: string, now: number, policy: DoctorPolicy, 
     green_receipts_per_hour: greens, land_per_green_ratio: lands === null || greens === 0 ? null : Math.round((lands / greens) * 100) / 100, landed_per_hour: landed };
 }
 
+/** BOTTLENECK-DOCTOR-FRONT-RED-ORDER: distinct PRs the land door held for review in the landing audit's window — the audit's own row
+ *  reader and classifier (op-landing-audit.yaml · class `review_hold.audit_class`) over the same two ledger tails, so the doctor and
+ *  the audit count one thing. 12-13 15:20 KST: review-hold #1 at the land door (32 · 18 PRs) while review_tick_health (liveness) read 0
+ *  and the doctor prescribed greens. Null = either land ledger missing (the train holds and the land-graph refusals are each half of
+ *  the reading — a partial count is never a measured value) · no policy class · an unknown class throws (a named probe failure). */
+export function reviewHeldPrs(root: string, now: number, policy: DoctorPolicy, audit: AuditPolicy = loadAuditPolicy()): number | null {
+  const cls = policy.review_hold?.audit_class;
+  if (!cls) return null;
+  if (!audit.classes.some(rule => rule.id === cls)) throw new Error(`review_hold.audit_class ${cls} is not an op-landing-audit class`);
+  const paths = ['train.jsonl', 'ledger.jsonl'].map(file => join(root, 'land-graph', file));
+  if (!paths.every(path => existsSync(path))) return null;
+  const [train, ledger] = paths.map(path => readTailRows(path, audit.tail_bytes));
+  const rows = refusalRows(train!, ledger!, now - WINDOW_MS(audit), now + 1);
+  return new Set(rows.flatMap(row => (row.pr !== null && classOf(row, audit) === cls ? [row.pr] : []))).size;
+}
+
 /** The live receiver of a prescription: the owner when its tick is fresh, else the stand-in (ELAN-DETOUR-BY-ROLE minimum). */
 export function liveReceiver(root: string, owner: string, policy: DoctorPolicy, now: number): { to: string; detour: string | null } {
   const r = policy.receivers?.[owner];
@@ -164,6 +182,13 @@ export function judgeStageKpi(root: string, now: number, maxAgeMin: number): { g
 export function reviewWaitingOf(root: string, now: number, ledgerWaiting: number | null, maxAgeMin: number): number | null {
   const split = reviewWaitSplitOf(readJson(join(root, 'loop-agents', 'review-loop', 'review-loop.json')), now, maxAgeMin);
   return split ? split.supply : ledgerWaiting;
+}
+
+/** The incident is the input of record. Re-reading it avoids a second delivery or a stale copy after recovery. */
+function deskZeroSuccessInput(stateRoot: string) {
+  const { policy } = loadIncidentPolicy();
+  if (!policy) throw new Error('incident policy unavailable');
+  return readIncidents({ stateRoot, policy }).filter(row => row.state !== 'resolved' && row.key.startsWith(`${JOB_KIND_ZERO_SUCCESS}:`));
 }
 
 /** `io.idle` is the federation idle reader (a network call) — a sim passes a stub; `io.env` names the train queue override
@@ -218,12 +243,18 @@ export async function observe(root: string, now: number, config: Config, io: { i
     for (const row of refusals) counts[row.cls] = (counts[row.cls] ?? 0) + 1;
     sources.land = { ...source({}), dists: { refusals: counts } };
   }
+  const zeroSuccess = probe('job_kind_zero_success', null, () => deskZeroSuccessInput(root));
+  if (zeroSuccess?.length) {
+    sources.job_kind_zero_success = { ...source({ kinds: zeroSuccess.length }), raw: JSON.stringify(zeroSuccess.map(row =>
+      ({ kind: row.key.slice(JOB_KIND_ZERO_SUCCESS.length + 1), owner: row.owner, detail: row.meta.detail, evidence: row.meta.evidence, since: row.detectedAt }))) };
+  }
   const pregate = fed?.awaitingPregate ?? probe('pregate_desk', null, () => deskPregateWaiting(root));
   const mainRed = probe('main_red', null, () => mainRedNotCar(root, now, policy));
   // the queue file read itself is the probe — an unreadable file is a failed probe (null · unmeasured), a missing one the snapshot
   const landQueueDepth = probe('land_queue', null, () => boardableQueue(root, io.env) ?? (typeof landQueue === 'number' && Number.isFinite(landQueue) ? landQueue : null));
   const landStage = probe('land_stage', landStageFacts(root, now, { ...policy, land_stage: undefined }, landQueueDepth, null),
     () => landStageFacts(root, now, policy, landQueueDepth, tp?.lands ?? null));
+  const reviewHeld = probe('review_hold', null, () => reviewHeldPrs(root, now, policy));
   return {
     at: now, throughputAt: tp?.at ?? null, probes,
     overloadedHosts: hosts.filter(host => host.ratio > (policy.checks.host_load_per_cpu?.max ?? Infinity)).map(host => host.id),
@@ -232,7 +263,9 @@ export async function observe(root: string, now: number, config: Config, io: { i
       idle_with_work: idle?.idleWithWork.length ?? null, stalled_hands: idle?.stalledHolders.length ?? null,
       ready_to_claim_per_hour: fed?.readyToClaimPerH ?? null, pregate_waiting: pregate,
       main_red_not_car: mainRed,
+      ...(zeroSuccess?.length ? { job_kind_zero_success: zeroSuccess.length } : {}),
       review_tick_health: reviewHealth(probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min)), gap, backoff, policy),
+      review_held_prs: reviewHeld,
       // the throughput row first · stale → the train ledger's own landed count (BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: 12-11 02:00~ the
       // throughput controller stopped writing at 14:54Z, lands read null and the doctor said «clear» at 10/h)
       greens_per_hour: tp?.greens ?? judgeKpi.greens, judge_queue_median_wait: judgeKpi.queueWaitMin, lands_per_hour: tp?.lands ?? landStage.landed_per_hour,

@@ -55,14 +55,17 @@ describe('OP-AUTO-WAIVER-EXPIRE: the 11-03 absence delegation is a policy value,
     expect(absenceState(shipped(), NEW_NOW)).toMatchObject({ active: false });
   });
 
-  test('after expiry the review paths admit: PASS · a FAIL with 0 security-4 findings (FU) · a DELEGATION waiver row; an unknown-count FAIL blocks', () => {
+  // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-13 08:0x): an unknown security count is a post-land security FU, not a pre-land block —
+  // it still blocks under `mode: blocking` (postLand false).
+  test('after expiry the review paths admit: PASS · a FAIL with 0 security-4 findings (FU) · a DELEGATION waiver row · post-land an unknown-count FAIL (security FU)', () => {
     const at = '2026-12-12T06:40:00+09:00';
     const pass = { head: H, verdict: 'pass', reviewer: 'terra', at, security: 0, must: 0 };
     expect(reviewAdmission(pr45320({ now: NEW_NOW, reviews: [pass] }), shipped())).toMatchObject({ admit: true, via: 'clear' });
     const fail0 = { head: H, verdict: 'fail', reviewer: 'terra', at, security: 0, must: 3 };
     expect(reviewAdmission(pr45320({ now: NEW_NOW, reviews: [fail0] }), shipped())).toMatchObject({ admit: true, nonBlockingFailure: true });
     const failUnknown = { head: H, verdict: 'fail', reviewer: 'terra', at, must: 2 };
-    expect(reviewAdmission(pr45320({ now: NEW_NOW, reviews: [failUnknown] }), shipped())).toMatchObject({ admit: false, cls: 'review-fail' });
+    expect(reviewAdmission(pr45320({ now: NEW_NOW, reviews: [failUnknown] }), shipped())).toMatchObject({ admit: true, nonBlockingFailure: true });
+    expect(reviewAdmission(pr45320({ now: NEW_NOW, postLand: false, reviews: [failUnknown] }), shipped())).toMatchObject({ admit: false, cls: 'review-fail' });
     // the over-strict FAIL → the delegation tick (review-waiver-delegation.yaml, untouched) writes DELEGATION:<id> → admitted
     const policy = { ...shipped(), delegations: [{ id: 'crown-1205-1143-over-strict', grantedAt: '2026-12-05T11:43:00+09:00', expiresAt: '2027-01-05T00:00:00+09:00' }] };
     const w = { pr: 45320, head: H, by: 'DELEGATION:crown-1205-1143-over-strict', reason: 'over-strict', at: '2026-12-12T07:20:00+09:00' };
@@ -113,9 +116,10 @@ describe('DOCS-ONLY-EXEMPT (12-12 07:3x decision «문서만 바꾼 PR 은 리�
     expect(docs(['docs/goals/OP-AUTO-WAIVER-EXPIRE.contract.yaml'])).toMatchObject({ admit: false, cls: 'review-required' });
     expect(docs(['docs/goals/X.md', 'docs/goals/X.contract.yaml'])).toMatchObject({ admit: false, cls: 'review-required' });
   });
-  test('a FAIL on a docs-only head still blocks · a malformed exemption fails the read', () => {
+  test('a FAIL on a docs-only head: post-land an unknown count admits (security FU) · blocking still blocks · a malformed exemption fails the read', () => {
     const failUnknown = { head: H, verdict: 'fail', reviewer: 'terra', at: '2026-12-12T06:40:00+09:00', must: 1 };
-    expect(reviewAdmission(pr45320({ now: NEW_NOW, files: ['docs/a.md'], reviews: [failUnknown] }), shipped())).toMatchObject({ admit: false, cls: 'review-fail' });
+    expect(reviewAdmission(pr45320({ now: NEW_NOW, files: ['docs/a.md'], reviews: [failUnknown] }), shipped())).toMatchObject({ admit: true, nonBlockingFailure: true });
+    expect(reviewAdmission(pr45320({ now: NEW_NOW, postLand: false, files: ['docs/a.md'], reviews: [failUnknown] }), shipped())).toMatchObject({ admit: false, cls: 'review-fail' });
     const text = readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8');
     expect(() => parseReviewHoldPolicy(text.replace('    suffixes: [.md]', '    suffixes: []'))).toThrow(/docs_only_exempt/);
   });

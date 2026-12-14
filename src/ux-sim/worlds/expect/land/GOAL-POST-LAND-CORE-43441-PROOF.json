@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-43441-PROOF": {
+      "expect": "green",
+      "reason": "A relocated operating root honors the configured pool, and explicitly selected test runs and their children use the isolated pool.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

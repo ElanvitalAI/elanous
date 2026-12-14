@@ -145,7 +145,7 @@ test('live identity distinguishes main merge, repair commit and missing head in 
     const plan = (head: string) => planReviewTick({
       waits: [{ pr: 43669, head, since: '' }], state, runStates: new Map(), hasResult: () => false, free: 1, now: new Date(),
       decide: () => ({ reviewer: 'terra', line: '' }),
-      policy: { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 },
+      policy: { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, sameHeadRunMax: 3, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 },
       sameIdentity: same,
     });
     expect(plan(next).steps).toEqual([]);

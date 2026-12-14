@@ -9,6 +9,7 @@ import { simWorldScenarios as reauthorScene } from '../../ux-sim/sim-world/super
 import { contractFromDocument } from '../goal-contract/index.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/worker/fleet-conductor-spot-goal-contract.js';
+import { simWorldScenarios as skipContractlessCells } from '../../ux-sim/sim-world/fleet/conductor-skip-contractless-cells.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 
 test('manual ship batch is registered once and harvested through the HQ ship port', () => {
@@ -128,7 +129,18 @@ test('RELAY-MISSION-BACKEND-FAILOVER: the three relay hand-mission failures of 1
   expect(classifyEnvelope('mission startup failed before receipt: fatal: invalid reference: FETCH_HEAD', policy)).toEqual({ cls: 'checkout-race', action: 'retry', organ: null });
 });
 
-test('scene worker/FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the real nodes ship a contracted goal the launch lint accepts · a contractless cell is refused at verify', async () => {
+test('AUTOPSY-BRAIN-SUPPLY-NONE: a capsule whose brain supply gave no tool-calling brain is retried, never a person\'s card (12-12: 259 dead cards)', () => {
+  const policy = loadFleetConductorPolicy();
+  // the whole line · and the two cuts the ledger summary keeps (head cut · tail cut)
+  const whole = 'brain supply: no brain supplied for code (fleet-batch@aws2#4173030 · DESKTOP-GITHUB-RELEASE-MIRROR): agy:gemini-4-hydrogen-medium — tool calls 0 — the brain answered but never called a tool · gpt-6.1-terra — openai-codex unavailable: run `elanous login openai-codex` or set `llm.apiKey`';
+  expect(classifyEnvelope(whole, policy)).toEqual({ cls: 'brain-supply-none', action: 'retry', organ: null });
+  expect(classifyEnvelope('HOT-FILE-SPLIT-PAGE-4F4D30,HOT-FILE-SPLIT-SIDEBARNAV-4905E3): agy:gemini-4-hydrogen-medium — tool calls 0 — the brain answe', policy).cls).toBe('brain-supply-none');
+  expect(classifyEnvelope('brain supply: no brain supplied for code (fleet-batch@msb1#14123 · LAND-REPAIR-45', policy).cls).toBe('brain-supply-none');
+  // a person's card stays a person's card
+  expect(classifyEnvelope('incomplete blocked · terminal gate-failed (failed)', policy).action).toBe('human');
+});
+
+test('scene worker/FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the real nodes ship a contracted goal the launch lint accepts · a contractless cell is skipped', async () => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-spot-contract-'));
   try {
     const ctx = { universeRoot, recorder: { step: () => undefined, event: () => undefined } } as unknown as SimWorldScenarioContext;
@@ -180,7 +192,8 @@ test('places two implementation goals on idle spots and three repairs locally in
       readBatch: () => null,
       pregateStart: () => ({ ok: true, detail: 'test' }),
       pregatePoll: () => null,
-      prView: () => null,
+      // FLEET-NO-PUSH-FOREIGN-PR: the repaired PRs here are the fleet's own branches
+      prView: (pr) => ({ state: 'OPEN', isDraft: true, head: 'a'.repeat(40), branch: `fleet/land-repair-${pr}`, title: `fleet: repair ${pr}`, labels: [] }),
       prReady: () => false,
       mail: () => false,
       ...over,
@@ -424,4 +437,14 @@ test('REAUTHOR-INHERITS-GOAL-CONTRACT: a row whose goal text carries contract A 
     expect(A.core[0]!.claim).not.toBe(B.core[0]!.claim);
     expect([l.goals['AB-SPENT']!.status, l.goals['AB-SPENT']!.goal]).toEqual(['card', 'old text without a contract']);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scene fleet/CONDUCTOR-SKIP-CONTRACTLESS-CELLS: skipped board cells spend no slots and repair uses its template', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-skip-contractless-'));
+  try {
+    const ctx = { universeRoot, recorder: { event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await skipContractlessCells[0]!.run(ctx)).toEqual({ ok: true });
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
 });

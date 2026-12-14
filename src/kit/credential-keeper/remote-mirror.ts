@@ -35,7 +35,9 @@ export interface RemoteMirrorPolicy {
   /** a live static lease with less than this left is renewed before it lapses (a lapsed one fails the remote resolver closed) */
   readonly leaseRenewBeforeH: number;
 }
-export type MirrorState = 'ok' | 'partial' | 'stale' | 'config-missing' | 'unreachable';
+/** `refresh-leak` = a refresh token sits on a mirror copy (single-owner rule broken: the copy and the owner rotate the same
+ *  token out from under each other · 12-13 owner-host seat-team copy). The owner's push rewrites the copy access-only (parent-host batch). */
+export type MirrorState = 'ok' | 'partial' | 'refresh-leak' | 'stale' | 'config-missing' | 'unreachable';
 export interface RemoteMirrorVerdict {
   readonly host: string;
   /** row status: the worst of mirror ⊕ lease (`unreachable` = not measured this spawn — normal, like the ops cron's SKIP) */
@@ -80,9 +82,9 @@ export function judgeRemoteMirror(host: string, probe: RemoteProbe | null, owner
   // a revoked lease is a decision (tombstone) — left alone · an expired / soon-expiring one is a lapse the remote cannot survive
   const expiring = (l: RemoteLease) => l.state === 'live' && !!l.expiresAt && Date.parse(l.expiresAt) - nowMs < p.leaseRenewBeforeH * H_MS;
   const deadLeases = probe.leases.filter(l => l.state === 'expired' || expiring(l)).map(l => l.cacheName.toUpperCase());
-  const mirror: MirrorState = missing.length ? 'partial' : stale.length ? 'stale' : noConfig.length ? 'config-missing' : 'ok';
+  const mirror: MirrorState = missing.length ? 'partial' : refreshLeak.length ? 'refresh-leak' : stale.length ? 'stale' : noConfig.length ? 'config-missing' : 'ok';
   const lease = deadLeases.length ? 'dead' : 'ok';
-  const status = mirror === 'partial' || mirror === 'stale' ? mirror : lease === 'dead' ? 'lease-dead' : mirror;
+  const status = mirror === 'partial' || mirror === 'refresh-leak' || mirror === 'stale' ? mirror : lease === 'dead' ? 'lease-dead' : mirror;
   const why = [
     missing.length ? `auth 없음 ${missing.join(',')}` : '', stale.length ? `낡음 ${stale.join(',')}` : '',
     noConfig.length ? `config.toml 없음 ${noConfig.join(',')}` : '', deadLeases.length ? `만료·만료 임박 임대 ${deadLeases.join(',')}` : '',

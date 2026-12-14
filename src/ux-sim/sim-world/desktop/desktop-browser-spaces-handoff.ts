@@ -30,7 +30,24 @@ class FakeWebContents {
   beforeRead?: () => Promise<void>;
   wall = { passwordFields: 0, otpFields: 0, frameUrls: [] as string[] };
   listeners = new Map<string, Listener[]>();
-  readonly navigationHistory = { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {} };
+  private entries: Array<{ url: string; title: string }> = [];
+  private activeIndex = -1;
+  readonly navigationHistory = {
+    canGoBack: () => this.activeIndex > 0,
+    canGoForward: () => this.activeIndex < this.entries.length - 1,
+    goBack: () => { this.url = this.entries[--this.activeIndex]!.url; },
+    goForward: () => { this.url = this.entries[++this.activeIndex]!.url; },
+    getAllEntries: () => this.entries.slice(),
+    getActiveIndex: () => this.activeIndex,
+    restore: async ({ entries, index }: { entries: Array<{ url: string; title: string }>; index: number }) => {
+      if (this.entries.length > 0) throw new Error('History restoration requires a fresh view');
+      this.entries = entries.slice();
+      this.activeIndex = index;
+      this.url = this.entries[index]!.url;
+      this.emit('did-navigate', {}, this.url);
+      this.emit('did-finish-load');
+    },
+  };
   readonly session = {};
   readonly debugger = {
     isAttached: () => this.attached,
@@ -78,6 +95,9 @@ class FakeWebContents {
       if (!load.stopped) this.url = url;
     } else {
       this.url = url;
+    }
+    if (this.url === url) {
+      this.entries.splice(++this.activeIndex, this.entries.length, { url, title: this.getTitle() });
     }
     // A queued notification can still reach the pane after Stop.
     this.emit('did-navigate', {}, url);

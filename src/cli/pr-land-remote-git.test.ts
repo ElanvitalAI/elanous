@@ -1,11 +1,33 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runPrLandRemoteGit, type PrLandRemoteGitInput } from './pr-land-remote-git.js';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
+import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
 import type { CmdRunner } from '../autopilot/pr-manager.js';
 import type { GateRemoteRunner } from '../self-implement/gate-remote.js';
+
+const savedFacts = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY };
+// Remote git admits only a host the world ledger names. This file's world keeps msb1 and retires the code-default seeds.
+const ledgerDir = mkdtempSync(join('/tmp', 'pr-land-remote-git-ledger-'));
+process.env.RESOURCE_FACTS_LEDGER = join(ledgerDir, 'events.jsonl');
+process.env.RESOURCE_FACTS_POLICY = join(ledgerDir, 'absent-policy.json');
+for (const host of ['minim5', 'mbp', 'minih', 'mshq', 'aws1', 'aws2', 'gcp1']) {
+  recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
+    actor: { id: `host:${host}`, kind: 'host', mode: 'owner', registered: true, host, owner: 'RES',
+      meta: { registryState: 'retired' } } }], process.env.RESOURCE_FACTS_LEDGER);
+}
+recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
+  actor: { id: 'host:msb1', kind: 'host', mode: 'owner', registered: true, host: 'msb1', owner: 'RES',
+    meta: { roles: ['gate'], health: 'healthy', priority: 1, registryHealth: 'ready' } } }], process.env.RESOURCE_FACTS_LEDGER);
+resetResourceFactsCache();
+afterAll(() => {
+  if (savedFacts.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = savedFacts.ledger;
+  if (savedFacts.policy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = savedFacts.policy;
+  resetResourceFactsCache();
+});
 
 const input: PrLandRemoteGitInput = { pr: 123, repository: 'joosung80/elanous-agent',
   baseRepository: 'joosung80/elanous-agent', headRef: 'refs/heads/feature/topic', head: 'a'.repeat(40), main: 'b'.repeat(40), host: 'msb1', cwd: '/repo' };

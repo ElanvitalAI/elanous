@@ -142,7 +142,7 @@ excluded_sim_knobs:
 # Dry-run knob map: (owner, knob) → the sim-world structure field it moves (field = knob × scale · or invert ÷ knob · else knob) and
 # the step COS tries on a binding stage (bounded by max). A knob not listed here is still overlaid live — it just has no sim lever.
 sim_knobs:
-  - { owner: GATE-DESK,     knob: scale_slots_max,    field: judgeServers,     stage: judge,   step: 4,   max: 16,  scale: 0.5 }
+  - { owner: GATE-DESK,     knob: scale_slots_max,    field: judgeServers,     stage: judge,   step: 4,   max: 28,  scale: 0.5 }   # 12-13 COS #381654: 16 → 28 (phase table ACCEL/SURGE 27)
   # Lower priorities run earlier. The lower bound matches the desk’s SURGE preset.
   - { owner: GATE-DESK,     knob: prio_shift_e4_evidence, field: judgeAutoShare, stage: judge, step: -1, min: -2, max: 0, scale: -0.12, offset: 0.36, resource: false }
   - { owner: BRD,           knob: evidence_cmd_share, field: evidenceShare,    stage: judge,   step: 0.1, max: 0.95 }

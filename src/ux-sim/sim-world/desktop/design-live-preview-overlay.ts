@@ -1,6 +1,6 @@
 // DESIGN-LIVE-PREVIEW-OVERLAY — the real LivePreview overlay on a jsdom page (the Electron webContents stand-in).
 import { JSDOM } from 'jsdom';
-import { LivePreview, type StylePatch } from '../../../../apps/desktop/src/design/live-preview.js';
+import { LivePreview, openLivePreview, type StylePatch } from '../../../../apps/desktop/src/design/live-preview.js';
 import type { SimWorldScenario } from '../types.js';
 
 export interface PreviewApplyEvent {
@@ -53,6 +53,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ok = JSON.stringify(observed) === JSON.stringify(expected);
       ctx.recorder.event('preview-toggle', { ok, observed });
       return ok ? { ok: true } : { ok: false, diff: `expected ${JSON.stringify(expected)}, got ${JSON.stringify(observed)}` };
+    } finally { dom.window.close(); }
+  },
+}, {
+  id: 'DESIGN-LIVE-PREVIEW-UNMATCHED',
+  title: 'An unmatched selector is reported without changing the page',
+  async run(ctx) {
+    const dom = new JSDOM('<head><style>.target { color: red }</style></head><body><p class="target">text</p></body>');
+    try {
+      const doc = dom.window.document;
+      const before = doc.documentElement.outerHTML;
+      const result = openLivePreview({ designLink: { ref: 'demo' }, devServerUrl: 'http://localhost:3000', windows: [{ id: 'dev', url: 'http://localhost:3000' }], patches: [{ selector: '.missing', properties: { color: 'blue' } }] }, () => doc);
+      const reason = result.status === 'refused' ? result.reason : '';
+      const unchanged = doc.documentElement.outerHTML === before && dom.window.getComputedStyle(doc.querySelector('p')!).color === 'rgb(255, 0, 0)';
+      const ok = reason === 'Unmatched selectors: .missing' && unchanged;
+      ctx.recorder.event('preview-unmatched', { ok, reason, unchanged });
+      return ok ? { ok: true } : { ok: false, diff: `reason ${reason}, unchanged ${unchanged}` };
     } finally { dom.window.close(); }
   },
 }];

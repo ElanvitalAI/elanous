@@ -1,6 +1,6 @@
 // SIM-WORLD worker · FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (0.4.12 P0).
 // Done-when: a board cell with a complete goal-contract@1 reaches a spot as a goal the launch lint accepts (its ## CONTRACT rides
-// the goal) · a cell without one is refused at the conductor's verify node with one row naming it, and never launched.
+// the goal) · a cell without one is skipped at candidate admission.
 //
 // S: 12-11 00:4x KST four spot hosts sat idle while the conductor's own goals died seconds after launch — 27 hand missions
 //    «mission startup failed before receipt» (launch.log: PrinciplesRefusedError principles-lint core-edge-proof @launch · Add one
@@ -68,14 +68,14 @@ export async function runSpotGoalContractScene(root: string): Promise<SpotGoalCo
 const EXPECTED: SpotGoalContractResult = {
   launched: [`${SPOT}:${WITH}`],
   launchedRefusals: [],
-  contractlessStatus: 'card',
-  rejectedEvents: 1,
+  contractlessStatus: 'absent',
+  rejectedEvents: 0,
   withoutContractRefusals: ['core-edge-proof'],
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT',
-  title: 'A contracted cell reaches a spot as a goal the launch lint accepts · a contractless cell is refused at verify',
+  title: 'A contracted cell reaches a spot as a goal the launch lint accepts · a contractless cell is skipped',
   async run(ctx): Promise<SimWorldScenarioOutcome> {
     const got = await runSpotGoalContractScene(ctx.universeRoot);
     ctx.recorder.event('conductor.spot-goal-contract', { ...got });

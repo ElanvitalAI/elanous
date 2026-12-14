@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ import { detectProviders } from '../llm/provider-detect.js';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 
 const oldEnv = {
+  home: process.env.HOME,
   xdg: process.env.XDG_CONFIG_HOME,
   state: process.env.ELANOUS_STATE_DIR,
   source: process.env.ELANOUS_STATE_DIR_SOURCE,
@@ -53,7 +55,7 @@ const writeMirror = (path: string, accessToken: string, expiresAt: number, refre
 afterEach(() => {
   setUserConfigOverlay(null);
   _setCodexAccountOutboundSenderForTesting(null);
-  for (const [key, value] of Object.entries({ XDG_CONFIG_HOME: oldEnv.xdg, ELANOUS_STATE_DIR: oldEnv.state,
+  for (const [key, value] of Object.entries({ HOME: oldEnv.home, XDG_CONFIG_HOME: oldEnv.xdg, ELANOUS_STATE_DIR: oldEnv.state,
     ELANOUS_STATE_DIR_SOURCE: oldEnv.source, ELANOUS_CODEX_ACCOUNT: oldEnv.account, ELANOUS_RUN_ID: oldEnv.runId })) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
@@ -113,6 +115,20 @@ describe("remote direct Codex uses the owner's access-only mirror", () => {
       fetchImpl: (async () => { networkCalls++; throw new Error('network forbidden'); }) as unknown as typeof fetch }))
       .rejects.toThrow(CODEX_OWNER_MIRROR_REQUIRED);
     expect(networkCalls).toBe(0);
+  });
+
+  for (const own of [false, true]) test(`access-only explicit ${own ? 'own mirror wins' : 'missing mirror reads host'}`, () => {
+    const { root, path } = fixture();
+    const host = join(root, '.elanous', 'remote-parent-credentials', 'cli-mirror', 'auth.json');
+    mkdirSync(join(root, '.elanous', 'remote-parent-credentials', 'cli-mirror'), { recursive: true });
+    const expires = Math.floor(Date.now() / 1000 + 3600) * 1000;
+    writeMirror(host, jwt(expires / 1000 + 1), expires);
+    if (own) writeMirror(path, jwt(expires / 1000), expires);
+    const modulePath = join(import.meta.dir, 'codex-owner-mirror.ts');
+    const script = `import { codexOwnerMirrorAuthPath, readCodexOwnerAccessMirror } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify({path: codexOwnerMirrorAuthPath(), token: readCodexOwnerAccessMirror('openai-codex').tokens.accessToken}));`;
+    const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { ...process.env, HOME: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_LLM_MODE: 'real', ELANOUS_TEST_HOME: '', CODEX_HOME: '', ELANOUS_REMOTE_CODEX_MIRROR_PATH: '' } });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ path: own ? path : host, token: jwt(expires / 1000 + (own ? 0 : 1)) });
   });
 
   test('normal fleet remote retains its custom state-root mirror for resolver and discovery', async () => {

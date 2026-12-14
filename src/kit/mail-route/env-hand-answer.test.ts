@@ -30,6 +30,23 @@ test('HAND prerequisite question to TC gets the delegated policy door; unrelated
   }
 });
 
+test('QA-UP-MAIL-QUESTION-HAND-HAND-AGY-F4A473: HAND question to an agy hand gets the peer self-service door; unmatched stays addressed', async () => {
+  const options = { classifyHand: null, cells: null, parentOf: null, upwardPolicy: null, upwardLadder: null, isLive: () => true, questionPolicy: loadQuestionPolicy(), questionLedgerDir: null, questionJev: null };
+  const make = (over: Partial<EntranceEnvelope> = {}): EntranceEnvelope => ({ from: 'HAND-20', to: 'HAND-AGY-3', kind: 'question', body: 'Who can open the prerequisite?', refs: ['cause:missing-prereq-cell'], ...over });
+  const mail = make();
+  expect(await routeAtEntrance(mail, options)).toEqual([expect.objectContaining({ kind: 'policy-batch', to: 'HAND-AGY-3', into: 'COS', owner: 'HAND-20', rule: 'peer-open-prerequisite', door: 'eln release checklist add <id> <title>' })]);
+  expect(mail.refs).toContain('policy-answer:peer-open-prerequisite');
+  expect(await routeAtEntrance(make({ to: 'HAND-21' }), options)).toEqual([expect.objectContaining({ kind: 'policy-batch', to: 'HAND-21', into: 'COS', rule: 'peer-open-prerequisite' })]);
+  const owner = make({ to: 'HAND-AGY-4', refs: ['cause:coordinator-owned-pool-empty'] });
+  expect(await routeAtEntrance(owner, options)).toEqual([expect.objectContaining({ kind: 'policy-batch', to: 'HAND-AGY-4', rule: 'peer-cell-owner-lookup', door: 'eln work who <cell>' })]);
+  for (const over of [{ refs: ['cause:unknown'] }, { priority: 1 }, { replyTo: 42 }, { from: 'OP' }, { to: 'HAND-CC-2' }, { from: 'HAND-AGY-3', to: 'HAND-20' }]) {
+    const control = make(over);
+    const original = structuredClone(control);
+    expect(await routeAtEntrance(control, options)).toEqual([]);
+    expect(control).toEqual(original);
+  }
+});
+
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
@@ -58,6 +75,36 @@ test('QA ledger compares a nonempty same-window HAND→TC sample and separately 
     const target = rows.map(part => part.filter(row => row.cause === 'mail:question:HAND→TC'));
     expect(target.map(part => [part.length, part.filter(row => row.unanswered || row.closedWithout).length])).toEqual([[3, 2], [1, 0]]);
     expect(rows[1]!.filter(row => row.cause === 'mail:question:HAND→COS').length).toBe(2);
+  } finally { for (const store of stores) store.close(); }
+});
+
+test('QA-UP-MAIL-QUESTION-HAND-HAND-AGY-F4A473: same-window HAND→HAND-AGY unanswered share drops below half', async () => {
+  const policy = readQaRetroPolicy();
+  const stores = [makeStore(), makeStore()];
+  const options = { classifyHand: null, cells: null, parentOf: null, upwardPolicy: null, upwardLadder: null, isLive: () => true, questionLedgerDir: null, questionJev: null };
+  const asks: ReadonlyArray<readonly [string, string, boolean]> = [
+    ['HAND-AGY-3', 'cause:missing-prereq-cell', false],
+    ['HAND-AGY-3', 'cause:missing-subcell', false],
+    ['HAND-AGY-4', 'cause:coordinator-owned-pool-empty', false],
+    ['HAND-AGY-3', 'cause:unknown', true],
+    ['HAND-AGY-4', 'cause:unknown', true],
+  ];
+  try {
+    for (const [index, store] of stores.entries()) {
+      for (const [to, ref, answered] of asks) {
+        const envelope: EntranceEnvelope = { from: 'HAND-20', to, kind: 'question', body: 'Who unblocks this?', refs: [ref] };
+        await routeAtEntrance(envelope, { ...options, questionPolicy: index === 0 ? null : loadQuestionPolicy() });
+        const posted = store.append({ from: envelope.from, to: envelope.to, body: envelope.body, refs: envelope.refs, kind: 'question' });
+        if (answered) store.append({ from: to, to: 'HAND-20', kind: 'reply', replyTo: posted.id, body: 'Done.' });
+      }
+    }
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const since = new Date(Date.now() - 4 * 60 * 60_000).toISOString();
+    const rows = stores.map(store => mailRows(readMailQuestions(store, since, until, policy.ledger.mail, { machines: new Set() }), { cos: policy.ledger.cos, docPrefixes: policy.ledger.docPrefixes, machines: new Set() }));
+    const target = rows.map(part => part.filter(row => row.cause === 'mail:question:HAND→HAND-AGY'));
+    const counts = target.map(part => [part.length, part.filter(row => row.unanswered || row.closedWithout).length] as const);
+    expect(counts).toEqual([[5, 3], [2, 0]]);
+    expect(rows[1]!.filter(row => row.cause === 'mail:question:HAND→COS').length).toBe(3);
   } finally { for (const store of stores) store.close(); }
 });
 

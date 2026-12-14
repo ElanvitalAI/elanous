@@ -89,6 +89,12 @@ repair_lane:
   rebuild:
     base: main
     seat: OP
+    # PR-REBUILD-SAY-TARGET-PATHS (12-14): the say's first line names the PR-own files («대상 경로:» on base · «신설:» PR-only),
+    # at most this many — a say without them was refused by the launch preflight («대상 경로 0» · 109 of 112 goals 12-12).
+    max_target_paths: 20
+    # a goal whose launch failed (queue outcome retryable) is submitted again after backoff × 2^(attempt−1) minutes, up to the cap
+    retry_max_attempts: 3
+    retry_backoff_minutes: 30
   rework_owner_fallback: DSP   # a semantic conflict with no writer seat → DSP re-assigns it
   # generated files: main's copy wins on conflict (the generators below re-derive them from the merged sources)
   take_main:

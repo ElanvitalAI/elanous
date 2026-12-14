@@ -35,6 +35,7 @@
  *   clock jump — an evaluator gap longer than the window (sleep/wake · registry down) or a clock that went back (NTP)
  *                restarts the window at that evaluation for older occurrences: time nobody watched is never «silence».
  */
+import { triggerFolderSnapshot } from './trigger-events.js';
 import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { spawnSync as spawnGit } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -66,6 +67,7 @@ export type Predicate =
    */
   | { kind: 'idle-with-open-cell'; status: 'yellow' | 'red'; idleMin: number; readyFrom?: 'fed-kpi'; exclude?: string[] }
   /** Material change of structured state since the last fire: always met; the key is the digest. */
+  | { kind: 'folder-changed'; path: string; glob: string }
   | { kind: 'state-changed'; parts: Array<'landed-count' | 'idle-seats' | 'hands-up-count' | { file: string }> }
   /** The registry publishes this version (npm dist-tag / GitHub release). */
   | { kind: 'version-published'; version: string }
@@ -340,6 +342,7 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
         ...(p.ready_from === 'fed-kpi' ? { readyFrom: 'fed-kpi' as const } : {}),
         ...(Array.isArray(p.exclude) ? { exclude: (p.exclude as string[]).map(x => x.trim().toUpperCase()) } : {}) };
     }
+    case 'folder-changed': return { kind: 'folder-changed', path: str('path'), glob: str('glob') };
     case 'state-changed': {
       if (!Array.isArray(p.parts) || !p.parts.length) throw new Error(`${at}.parts must be a non-empty list`);
       const parts = p.parts.map((part, i) => {
@@ -1156,6 +1159,19 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       }
       return { met: targets.length > 0, key: `idle-work:${targets.map(t => `${t.seat}@${t.sinceMs ?? '?'}:${t.cells.join('+') || 'work-next'}`).join(',')}`,
         evidence: targets.length ? `idle with work: ${targets.map(targetLine).join(', ')}` : 'no idle seat with open or ready work' };
+    }
+    case 'folder-changed': {
+      const path = opts.expand(pred.path);
+      const slot = `folder-changed:${JSON.stringify([path, pred.glob])}`;
+      const current = triggerFolderSnapshot(path, pred.glob);
+      const memo = opts.memo ?? {};
+      const prior = memo[slot] as { baseline: string; current: string; since: string } | undefined;
+      // Keep the edge pending through cooldown and in-flight holds. After a dispatch,
+      // advance to the last measured snapshot so writes during the run still register.
+      const baseline = prior?.since === opts.sinceIso ? prior.baseline : prior?.current ?? current;
+      memo[slot] = { baseline, current, since: opts.sinceIso };
+      const met = baseline !== current;
+      return { met, key: `${slot}@${opts.sinceIso}:${current}`, evidence: `${path} (${pred.glob}): ${met ? 'matching files changed' : 'baseline or unchanged'}` };
     }
     case 'state-changed': {
       const values: string[] = [];

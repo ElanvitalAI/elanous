@@ -11,7 +11,7 @@ import { hostEntries } from '../guardian-agent/world.js';
 import { worldEvents } from '../guardian-agent/subagents.js';
 import { mirrorTargets } from '../../graphs/loop-agents/guardian/nodes/codex-mirror.js';
 import { trafficHostsFromRegistry } from '../res-graphs/release-traffic.js';
-import { detectDrift, hostProposals, reconcileClouds, writeHost, type HostWrite } from './host-registry.js';
+import { detectDrift, hostProposals, reconcileClouds, writeHost, writeServiceHost, type HostWrite } from './host-registry.js';
 import { readResourceLedger } from './resource-ledger.js';
 import { foldWorld } from './world-registry.js';
 import { reconcileStep, verifyStep } from '../../graphs/loop-agents/guardian/nodes/host-reconcile.js';
@@ -30,6 +30,22 @@ beforeEach(() => {
   writeFileSync(ledger, ''); writeFileSync(policy, JSON.stringify({ hosts: {} }));
 });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetResourceFactsCache(); });
+
+test('service lifecycle ignores an unregistered stop and restores a retired VM idempotently', () => {
+  const host = 'test-service';
+  const deps = { ledgerPath: ledger, now, schema };
+  const sync = (active: boolean) => writeServiceHost(host, 'gcp', active, 'test-lease', deps);
+  sync(false);
+  expect(readResourceLedger(ledger)).toEqual([]);
+  sync(true);
+  sync(false);
+  expect(facts().retiredHosts?.find(h => h.host === host)?.tags).toContain('role:service');
+  sync(true);
+  const events = readResourceLedger(ledger);
+  sync(true);
+  expect(readResourceLedger(ledger)).toEqual(events);
+  expect(facts().hosts.find(h => h.host === host)).toMatchObject({ state: 'active', registryHealth: 'onboarding' });
+});
 
 describe('CRUD verbs', () => {
   test('add creates a GUARDIAN-owned row with tags (onboarding until GUARDIAN says ready) · add again = noop', () => {
@@ -140,6 +156,20 @@ describe('drift detection (GUARDIAN reconcile)', () => {
     expect(by['registry-missing:hqbox']!.safe).toBe(false); // the HQ is never retired by reconcile
     expect(by['retired-still-running:old1']!.safe).toBe(false);
   });
+  test('a stopped GCP VM (TERMINATED · disk kept) is present — never «missing», never retired (GUARDIAN-RECONCILE-ALL-ZONES)', () => {
+    const warm = (h: string) => host(h, { tags: ['cloud:gcp'], health: 'down' as HostFact['health'] });
+    const drift = detectDrift({
+      active: [warm('hq-cloud'), warm('hq-cloud-w1'), host('awsgone', { tags: ['cloud:aws'], health: 'unhealthy' })],
+      retired: [],
+      instances: [
+        { provider: 'gcp', id: 'g-1', name: 'hq-cloud', state: 'TERMINATED' },
+        { provider: 'gcp', id: 'g-2', name: 'hq-cloud-w1', state: 'terminated' },
+        { provider: 'aws', id: 'i-9', name: 'elanous-awsgone', state: 'terminated' }, // AWS terminated = gone
+      ],
+      measured: ['aws', 'gcp'], schema,
+    });
+    expect(drift.map(d => `${d.kind}:${d.host}`)).toEqual(['registry-missing:awsgone']);
+  });
   test('apply retires an untagged census-missing safe spot host and excludes it from host-unreachable', async () => {
     writeFileSync(policy, JSON.stringify({ hosts: { spotx: { paid: true, paidApproved: true, preemptible: true, health: 'unhealthy' } } }));
     const added = w({ op: 'add', host: 'spotx', kind: 'vm' });
@@ -236,7 +266,8 @@ describe('review round 1 (terra) — failures stay failures · one lock · API d
     expect(row.meta.tags).toEqual(['arch:arm64', 'cloud:aws', 'os:linux']);
   }, 60_000);
   test('the reconcile judge keeps a failed self-heal and an undelivered escalation as failures', async () => {
-    const census = async () => ({ instances: [{ provider: 'aws', id: 'i-9', name: 'elanous-nb', state: 'running' }], measured: ['aws'], unavailable: [] });
+    const measured = [...(schema.reconcile.inventory?.providers ?? schema.reconcile.providers)];
+    const census = async () => ({ instances: [{ provider: 'aws', id: 'i-9', name: 'elanous-nb', state: 'running' }], measured, unavailable: [] });
     const out = await reconcileStep(dir, { schema, now: new Date(), census, facts: () => ({ active: [], retired: [] }),
       write: () => ({ result: 'refused', why: 'ledger locked', events: [], before: null, after: null }), escalate: () => false, recentlyProposed: () => false });
     expect(out).toMatchObject({ outcome: 'fail', failedHeals: ['cloud-unregistered:nb'], escalationFailures: 1 });

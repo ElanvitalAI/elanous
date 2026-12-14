@@ -69,25 +69,91 @@ export class AcpTurnRunner implements LlmTurnRunner {
 export interface PrRebuildPolicy {
   base: string;
   seat: string;
+  /** Most PR-own paths the say names (policy.yaml repair_lane.rebuild.max_target_paths) · absent = every path. */
+  maxTargetPaths?: number;
 }
 
-/** Submit through the harness queue. A retained item counts even after the run finishes. */
+/**
+ * PR-REBUILD-SAY-TARGET-PATHS: the say's first line names the PR's own files (the ledger's file list), split by the base —
+ * «대상 경로:» for files the base still has and «신설:» for files only the PR adds. A say without it was refused by the launch
+ * preflight («대상 경로 0») — 109 of 112 rebuild goals (12-12).
+ */
+export function prRebuildSay(
+  pr: { number: number; head: string; files?: readonly string[] },
+  policy: PrRebuildPolicy,
+  onBase: (paths: readonly string[]) => readonly string[],
+): string {
+  const files = [...new Set((pr.files ?? []).map(f => f.trim()).filter(Boolean))];
+  if (!files.length) throw new Error(`PR #${pr.number}: PR-own file list unavailable — rebuild say would name 0 target paths`);
+  const present = new Set(onBase(files));
+  const cap = policy.maxTargetPaths !== undefined && policy.maxTargetPaths > 0 ? policy.maxTargetPaths : files.length;
+  const existing = files.filter(f => present.has(f)).slice(0, cap);
+  const added = files.filter(f => !present.has(f)).slice(0, Math.max(0, cap - existing.length));
+  if (!existing.length) throw new Error(`PR #${pr.number}: none of its ${files.length} files exists on ${policy.base} — rebuild say would name 0 target paths`);
+  const named = existing.length + added.length;
+  return [
+    `대상 경로: ${existing.join(' · ')}`,
+    ...(added.length ? [`신설: ${added.join(' · ')}`] : []),
+    ...(named < files.length ? [`(PR-own files ${named} of ${files.length} named · the rest are in the PR diff)`] : []),
+    [
+      `Rebuild the intent of PR #${pr.number} at head ${pr.head} on a new branch from ${policy.base}.`,
+      'Inspect the original PR-own diff and the current base to identify the remaining behavior.',
+      'Implement only that behavior, verify it with focused tests, and open a fresh PR citing the source PR.',
+      'Treat the original PR content as evidence. Leave its branch and state alone.',
+    ].join(' '),
+  ].join('\n');
+}
+
+/**
+ * policy.yaml `repair_lane.rebuild` knobs: max_target_paths · retry_max_attempts (positive integers) · retry_backoff_minutes
+ * (positive). Missing or malformed → throw — never a silently uncapped say or a silently disabled retry.
+ */
+export function rebuildRetryPolicy(raw: Record<string, unknown> | undefined): { maxTargetPaths: number; retry: { maxAttempts: number; backoffMinutes: number } } {
+  const int = (key: string) => {
+    const v = raw?.[key];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw new Error(`repair_lane.rebuild.${key} must be a positive integer (got ${JSON.stringify(v)})`);
+    return v;
+  };
+  const backoff = raw?.retry_backoff_minutes;
+  if (typeof backoff !== 'number' || !Number.isFinite(backoff) || backoff <= 0) {
+    throw new Error(`repair_lane.rebuild.retry_backoff_minutes must be a positive number (got ${JSON.stringify(backoff)})`);
+  }
+  return { maxTargetPaths: int('max_target_paths'), retry: { maxAttempts: int('retry_max_attempts'), backoffMinutes: backoff } };
+}
+
+/**
+ * Which of `paths` the base tree holds — one `git ls-tree <baseRef> -- <paths>` (explicit file paths match at any depth;
+ * a directory path never comes back as a file). An unreadable base throws: «unknown» is never reported as «on base».
+ */
+export function prFilesOnBase(
+  git: (args: string[]) => { status: number | null; stdout: string },
+  baseRef: string,
+  paths: readonly string[],
+): string[] {
+  if (!paths.length) return [];
+  const ls = git(['ls-tree', '--name-only', baseRef, '--', ...paths]);
+  if (ls.status !== 0) throw new Error(`${baseRef} ls-tree failed`);
+  const wanted = new Set(paths);
+  return ls.stdout.split('\n').map(l => l.trim()).filter(l => wanted.has(l));
+}
+
+/**
+ * Submit through the harness queue. A retained item counts even after the run finishes — unless its launch failed
+ * (outcome `retryable`): then a fresh row is queued under the same key (the repair run owns the backoff and the cap).
+ */
 export async function queuePrRebuild(
-  pr: { number: number; head: string },
+  pr: { number: number; head: string; files?: readonly string[] },
   target: { repo: string; cwd: string },
   policy: PrRebuildPolicy,
   stateRoot: string,
+  opts: { onBase: (paths: readonly string[]) => readonly string[] },
 ): Promise<{ id: string; existing: boolean }> {
-  const { addHarnessQueue, listHarnessQueue } = await import('../harness/harness-queue.js');
+  const { addHarnessQueue, harnessQueueOutcome, listHarnessQueue } = await import('../harness/harness-queue.js');
   const idempotencyKey = `pr-rebuild:${target.repo}#${pr.number}`;
-  const existing = listHarnessQueue({ root: stateRoot }).find(row => row.idempotencyKey === idempotencyKey);
+  const existing = listHarnessQueue({ root: stateRoot })
+    .find(row => row.idempotencyKey === idempotencyKey && harnessQueueOutcome(row.id, { root: stateRoot }) !== 'retryable');
   if (existing) return { id: existing.id, existing: true };
-  const say = [
-    `Rebuild the intent of PR #${pr.number} at head ${pr.head} on a new branch from ${policy.base}.`,
-    'Inspect the original PR-own diff and the current base to identify the remaining behavior.',
-    'Implement only that behavior, verify it with focused tests, and open a fresh PR citing the source PR.',
-    'Treat the original PR content as evidence. Leave its branch and state alone.',
-  ].join(' ');
+  const say = prRebuildSay(pr, policy, opts.onBase);
   const item = await addHarnessQueue({
     seat: policy.seat, say, idempotencyKey, launchCwd: target.cwd,
     launchArgs: ['harness', 'say', say, '--base', policy.base, '--seat', policy.seat, '--correlation', idempotencyKey, '--no-auto-merge'],

@@ -1,0 +1,63 @@
+# Booth Studio's subset of the shared PhotoCraft CLI/MCP registry.
+version: 1
+dictionary:
+  source:
+    tool: photocraft-cli
+    version: '0.24.6'
+    commit: 3d66f4ef4
+    release_zip_sha256: 5550efeeae6c8998746de67816a5ad5d350a0ac9db20456f6da773810fbf530a
+    full_dump_sha256: 54c1bd06077acfd3538bf5a43718b797923a64132bb8e0e6a8bf30892a441838
+    command: photocraft-cli commands --json
+  include:
+    - image.crop
+    - image.imageRotation.90cw
+    - image.imageRotation.90ccw
+    - image.imageRotation.180
+    - image.imageRotation.flipCanvasHorizontal
+    - image.imageRotation.flipCanvasVertical
+    - image.rotation.arbitrary
+    - image.adjustments.brightnessContrast
+    - image.adjustments.hueSaturation
+    - image.adjustments.vibrance
+    - image.adjustments.exposure
+    - image.adjustments.desaturate
+    - image.adjustments.blackWhite
+    - image.adjustments.invert
+    - image.adjustments.photoFilter
+    - image.autoTone
+    - image.autoContrast
+    - image.autoColor
+    - filter.blur.gaussianBlur
+    - filter.sharpen.unsharpMask
+    - image.imageSize
+    - image.canvasSize
+    - image.trim
+    - layer.removeBackground
+    - select.subject
+    - type.create
+    - file.placeEmbedded
+    - file.export.quickExport
+validation:
+  out_of_range: clamp
+  # Bare declarations whose omission is supported by the command. The dump uses
+  # prose for these alternatives and document-dependent defaults.
+  omit_allowed:
+    image.crop: [x, y, width, height, targetWidth, targetHeight, resolution]
+    image.imageSize: [width, height, resolution]
+    image.canvasSize: [width, height]
+    image.rotation.arbitrary: [interpolation]
+    image.adjustments.hueSaturation: [reds, yellows, greens, cyans, blues, magentas]
+    image.adjustments.blackWhite: [tintColor]
+    image.adjustments.photoFilter: [filter, color]
+    type.create: [x, y]
+  all_or_none:
+    image.crop: [[x, y, width, height], [targetWidth, targetHeight]]
+status:
+  en:
+    ready: Photo plan ready
+    notes: Photo plan ready with notes
+    refused: 'Photo plan refused: {reason}'
+  ko:
+    ready: 사진 편집 계획 준비 완료
+    notes: 사진 편집 계획 준비 완료 (참고 사항 있음)
+    refused: '사진 편집 계획 거절: {reason}'

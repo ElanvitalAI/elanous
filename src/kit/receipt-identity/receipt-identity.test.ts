@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
 import { reviewAdmission, parseReviewHoldPolicy, type ReviewHoldFacts } from '../../land-graph/review-hold.js';
 import {
-  compareIdentity, createReceiptIdentity, loadReceiptIdentityPolicy, ownIdentity, parseReceiptIdentityPolicy, RECEIPT_IDENTITY_POLICY_FILE,
+  compareIdentity, createReceiptIdentity, dispositionKeyOf, identityGroups, loadReceiptIdentityPolicy, ownIdentity, parseReceiptIdentityPolicy, RECEIPT_IDENTITY_POLICY_FILE,
   type ReceiptIdentityPolicy,
 } from './index.js';
 
@@ -293,5 +293,55 @@ describe('receipt identity → review admission (real git · the 4 literal scene
       { head: h0, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: 't1' }, { head: h1, verdict: 'pass', reviewer: 'gpt-6.1-terra', at: 't2' },
     ] }), HOLD);
     expect(a.admit && a.via).toBe('clear');
+  });
+});
+
+// REVIEW-DISPOSITION-CARRY-FORWARD 1차 (audit 12-11 §3 ⑦ ⑧): the door's answer groups heads (rounds) and keys dispositions.
+describe('identity groups ⊕ disposition key (REVIEW-ROUND-BY-DIFF · REVIEW-WAIVER-FRESH-HEAD)', () => {
+  const s = (c: string) => c.repeat(40);
+  const same = (tags: Record<string, string>) => (a: string, b: string) => (tags[a] && tags[a] === tags[b]
+    ? { same: true as const, via: 'patch-id' as const, patchId: s('p') }
+    : { same: false as const, unmeasured: !tags[a] || !tags[b], reason: 'x' });
+  test('heads of one change are one group · unmeasured heads stay alone (fail closed) · order kept', () => {
+    const tags = { [s('1')]: 'A', [s('2')]: 'A', [s('3')]: 'B', [s('4')]: 'B' };
+    expect(identityGroups([s('1'), s('3'), s('2'), s('5'), s('4'), s('1')], same(tags))).toEqual([[s('1'), s('2')], [s('3'), s('4')], [s('5')]]);
+  });
+  test('disposition key: pr@<door key> when measured · legacy pr:head when not (or not a door key)', () => {
+    expect(dispositionKeyOf(7, s('A'), `lines:${s('b')}`)).toBe(`7@lines:${s('b')}`);
+    expect(dispositionKeyOf(7, s('A'), `patch:${s('c')}`)).toBe(`7@patch:${s('c')}`);
+    expect(dispositionKeyOf(7, s('A'), null)).toBe(`7:${s('a')}`);
+    expect(dispositionKeyOf(7, s('a'), 'empty')).toBe(`7:${s('a')}`);
+  });
+  test('round_key / disposition_key parse (absent = head · a bad value is an error) · the shipped file keys both by own diff', () => {
+    expect(POLICY.roundKey).toBeUndefined();
+    const withKeys = IDENTITY_YAML().replace('identity:\n', 'identity:\n  round_key: own-diff\n  disposition_key: head\n');
+    expect(parseReceiptIdentityPolicy(withKeys)).toMatchObject({ roundKey: 'own-diff', dispositionKey: 'head' });
+    expect(() => parseReceiptIdentityPolicy(IDENTITY_YAML().replace('identity:\n', 'identity:\n  round_key: sha\n'))).toThrow('round_key');
+    expect(loadReceiptIdentityPolicy(RECEIPT_IDENTITY_POLICY_FILE)).toMatchObject({ roundKey: 'own-diff', dispositionKey: 'own-diff' });
+  });
+});
+
+describe('door key ⇔ same (REVIEW-WAIVER-FRESH-HEAD · #45984 terra r1 core #1)', () => {
+  test('a main edit next to the PR hunk: patch-ids differ, `same` holds via own change lines — and the keys are equal', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'rid-key-'));
+    try {
+      const g = gitAt(repo);
+      const run = (...a: string[]) => { const r = g(a); if (r.status !== 0) throw new Error(`${a.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+      run('init', '-q', '-b', 'main'); run('config', 'user.name', 't'); run('config', 'user.email', 't@t'); run('config', 'commit.gpgsign', 'false');
+      writeFileSync(join(repo, 'a.ts'), 'l1\nl2\nl3\nl4\nl5\nl6\n'); run('add', '-A'); run('commit', '-qm', 'init');
+      run('checkout', '-q', '-b', 'pr'); writeFileSync(join(repo, 'a.ts'), 'l1\nl2 PR\nl3\nl4\nl5\nl6\n'); run('commit', '-qam', 'pr');
+      const a = run('rev-parse', 'HEAD');
+      // main edits a context line of the PR's hunk (not adjacent: the merge is clean)
+      run('checkout', '-q', 'main'); writeFileSync(join(repo, 'a.ts'), 'l1\nl2\nl3\nl4\nl5 main\nl6\n'); run('commit', '-qam', 'main ctx');
+      run('checkout', '-q', 'pr'); run('merge', '-q', '--no-edit', 'main'); const b = run('rev-parse', 'HEAD');
+      run('update-ref', 'refs/remotes/origin/main', 'main');
+      const door = createReceiptIdentity({ git: g, policy: () => ({ ...POLICY, mainRef: 'origin/main' }) });
+      const ia = door.of(a); const ib = door.of(b);
+      expect(ia.ok && ib.ok && ia.patchId !== ib.patchId).toBe(true);
+      expect(door.same(a, b)).toMatchObject({ same: true, via: 'own-change-lines' });
+      expect(door.key(a)).not.toBeNull();
+      expect(door.key(a)).toBe(door.key(b));
+      expect(door.key('f'.repeat(40))).toBeNull();
+    } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 });

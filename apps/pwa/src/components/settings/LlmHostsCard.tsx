@@ -18,10 +18,10 @@
 // to re-enter. Hint text spells this out so dogfood doesn't surprise.
 
 import { useCallback, useEffect, useState } from 'react';
-import { useDaemon } from '@/components/providers/DaemonProvider';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
+import { useDaemon } from '../providers/DaemonProvider';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
 import {
   type LlmHostConfig,
   type LlmHostKind,

@@ -33,20 +33,22 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { loadLeases, markReady, resRoot, unregisterBurstHost, type Lease } from './burst.js';
+import { loadLandChecksPolicy, memFloorGb } from '../land-graph/land-checks-remote.js';
 import { readSpotAsk } from './kpi-capacity.js';
 import type { CapRow, RequestRow, ResponseRow } from '../kit/gate-desk/capacity.js';
 import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 import { policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
+import { newWorkHold } from '../kit/resource-facts/route.js';
 import { hostRoom } from '../kit/stage-slots/index.js';
 import { liveLaneHosts, liveStageSlotsPolicy, withGuardianHeadroom } from '../kit/stage-slots/live.js';
 import { meshPeersFromWorld, parseWorkerMeshPolicy, WORKER_MESH_POLICY_PATH } from './worker-mesh.js';
-import { onboardHostAsync, type OnboardDeps, type OnboardOutcome, type OnboardRegister } from './onboard-door.js';
+import { loadOnboardLedger, onboardHostAsync, type OnboardDeps, type OnboardOutcome, type OnboardRegister } from './onboard-door.js';
 import { kitJevAsk, monthSpendUsd, type JevAsk } from './vm-autoscale.js';
 import { resolveGateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/read.js';
 import { kstDay, loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
-import { recordWorldEventsWith, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { readResourceLedgerShared, recordWorldEventsWith, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { foldWorld } from '../resource-ledger/world-registry.js';
 import type { WorldOnDemandReviewEvent } from '../resource-ledger/world-ledger-events.js';
 
@@ -60,7 +62,7 @@ const DEFAULT_RES_ACTUATOR = join(HERE, '..', '..', 'scripts', 'res', 'res-actua
 // ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface SpotOffer {
   id: string; provider: 'aws' | 'gcp'; market: 'spot' | 'on-demand'; region: string; zone: string; type: string;
-  imageFamily: string; subnet: string | null; maxHourlyUsd: number;
+  imageFamily: string; subnet: string | null; maxHourlyUsd: number; memGb?: number;
 }
 export type SpotPhase = 'hq_on_cloud' | 'hq_local';
 export interface DecisionCard { key: string; title: string; category: string; s: string; c: string; pendingQuestion: string; options: string[]; recommend: string; why: string }
@@ -79,7 +81,7 @@ export interface SpotPolicy {
   stepdown: StepdownPlan | null;
   /** the 30-min status line to the coordinator (spot count · $/h vs on-demand · landed/h vs before) */
   report: { from: string; to: string; everyMin: number; landedBaselineH: number };
-  fleet: { minWorkers: number; floorDailyCapUsd: number; maxWorkers: number; idleLoadPerCpuMax: number; idleMin: number; maxLifeH: number; joinTimeoutMin: number; zombieBusyLoadPerCpu: number; zombieRespectPlaced: boolean; idleWhenUnplaced: boolean };
+  fleet: { minWorkers: number; floorDailyCapUsd: number; maxWorkers: number; idleLoadPerCpuMax: number; idleMin: number; quarantineRunningMin: number; maxLifeH: number; joinTimeoutMin: number; zombieBusyLoadPerCpu: number; zombieRespectPlaced: boolean; idleWhenUnplaced: boolean };
   scaleUp: { stepMax: number; failureBackoffMin: number };
   massPreemption: { count: number; hostCount: number; windowMin: number; holdMin: number };
   price: { spikeRatio: number; onDemandFallback: boolean; zoneCooloffH: number };
@@ -93,7 +95,7 @@ export interface SpotPolicy {
   meshPeerRoles: string[];
   /** SPOT-IMPLEMENT-ROLE: `hand` in registerRoles is written only after one real fleet capsule PASSed on a worker of the same image
    *  family (proof file) and the brain key is leased to the host (`eln secret lease` ids) — resource-onboard-verify-first */
-  onboard: { smokeTests: string[]; taskBudgetS: TaskBudgetS; registerRoles: string[]; hand: { role: string; proofDir: string; secretLeases: string[]; relayLeases: string[] } | null; catchupSourceDir: string | null };
+  onboard: { gateRamHeadroomGb?: number; smokeTests: string[]; taskBudgetS: TaskBudgetS; registerRoles: string[]; registerTags: string[]; billingTag: boolean; hand: { role: string; proofDir: string; secretLeases: string[]; relayLeases: string[] } | null; catchupSourceDir: string | null };
   drillTasks: string[][];
   goingAway: { dir: string; keepAfterGoneMin: number; goneGraceS: number };
   decide: { jevSite: string; ruleFallback: boolean };
@@ -115,7 +117,7 @@ function offerOf(v: unknown, w: string): SpotOffer {
   if (market !== 'spot' && market !== 'on-demand') fail(`${w}.market must be spot|on-demand`);
   if (provider === 'aws' && typeof o.subnet !== 'string') fail(`${w}.subnet is required for aws`);
   return { id: str(o, 'id', w), provider: provider as SpotOffer['provider'], market: market as SpotOffer['market'], region: str(o, 'region', w), zone: str(o, 'zone', w),
-    type: str(o, 'type', w), imageFamily: str(o, 'image_family', w), subnet: typeof o.subnet === 'string' ? o.subnet : null, maxHourlyUsd: num(o, 'max_hourly_usd', w, true) };
+    memGb: o.mem_gb === undefined ? undefined : num(o, 'mem_gb', w, true), type: str(o, 'type', w), imageFamily: str(o, 'image_family', w), subnet: typeof o.subnet === 'string' ? o.subnet : null, maxHourlyUsd: num(o, 'max_hourly_usd', w, true) };
 }
 /** Strict loader — a missing or malformed field throws (the graph fails; it never launches on guessed numbers). */
 export function parseSpotPolicy(text: string): SpotPolicy {
@@ -154,7 +156,7 @@ export function parseSpotPolicy(text: string): SpotPolicy {
     watch: { concurrency, deadlineS, writeReserveS },
     launchWhen: { autoscaleDir: str(lw, 'autoscale_dir', 'launch_when'), requireOnDemandPoolExhausted: bool(lw, 'require_on_demand_pool_exhausted', 'launch_when'), maxFactAgeMin: num(lw, 'max_fact_age_min', 'launch_when', true) },
     fleet: { minWorkers: num(fl, 'min_workers', 'fleet'), floorDailyCapUsd: num(fl, 'floor_daily_cap_usd', 'fleet'), maxWorkers, idleLoadPerCpuMax: num(idle, 'load_per_cpu_max', 'fleet.idle'),
-      idleMin: num(idle, 'idle_min', 'fleet.idle', true), maxLifeH: num(fl, 'max_life_h', 'fleet', true), joinTimeoutMin: num(fl, 'join_timeout_min', 'fleet', true),
+      idleMin: num(idle, 'idle_min', 'fleet.idle', true), quarantineRunningMin: num(fl, 'quarantine_running_min', 'fleet', true), maxLifeH: num(fl, 'max_life_h', 'fleet', true), joinTimeoutMin: num(fl, 'join_timeout_min', 'fleet', true),
       // fleet.zombie absent (older fixture policies) = the idle line and placed batches respected — never a looser zombie kill
       zombieBusyLoadPerCpu: fl.zombie === undefined ? num(idle, 'load_per_cpu_max', 'fleet.idle') : num(rec(fl.zombie, 'fleet.zombie'), 'busy_load_per_cpu', 'fleet.zombie'),
       zombieRespectPlaced: fl.zombie === undefined ? true : bool(rec(fl.zombie, 'fleet.zombie'), 'respect_placed_batches', 'fleet.zombie'),
@@ -184,7 +186,9 @@ export function parseSpotPolicy(text: string): SpotPolicy {
     providers: { sshKey: str(pv, 'ssh_key', 'providers'), aptPackages: pv.apt_packages === undefined ? [] : strList(pv.apt_packages, 'providers.apt_packages'), repoSubdir: str(pv, 'repo_subdir', 'providers'), joinBucket: str(pv, 'join_bucket', 'providers'), joinRegion: str(pv, 'join_region', 'providers'), aws: { keyName: str(aws, 'key_name', 'providers.aws'), securityGroup: str(aws, 'security_group', 'providers.aws'), user: str(aws, 'user', 'providers.aws') },
       gcp: { project: str(gcp, 'project', 'providers.gcp'), impersonate: str(gcp, 'impersonate', 'providers.gcp'), user: str(gcp, 'user', 'providers.gcp'), diskGb: num(gcp, 'disk_gb', 'providers.gcp', true) } },
     meshPeerRoles: [...mesh.world_roles],
-    onboard: { smokeTests: strList(ob.smoke_tests, 'onboard.smoke_tests'), taskBudgetS: taskBudgetOf(rec(ob.task_budget_s, 'onboard.task_budget_s')), registerRoles: strList(ob.register_roles, 'onboard.register_roles'),
+    onboard: { gateRamHeadroomGb: num(ob, 'gate_ram_headroom_gb', 'onboard'), smokeTests: strList(ob.smoke_tests, 'onboard.smoke_tests'), taskBudgetS: taskBudgetOf(rec(ob.task_budget_s, 'onboard.task_budget_s')), registerRoles: strList(ob.register_roles, 'onboard.register_roles'),
+      registerTags: ob.register_tags === undefined ? [] : strList(ob.register_tags, 'onboard.register_tags'),
+      billingTag: ob.billing_tag === undefined ? false : bool(ob, 'billing_tag', 'onboard'),
       catchupSourceDir: ob.catchup_source_dir === undefined ? null : str(ob, 'catchup_source_dir', 'onboard'),
       hand: ob.hand === undefined ? null : ((h) => ({ role: str(h, 'role', 'onboard.hand'), proofDir: str(h, 'proof_dir', 'onboard.hand'), secretLeases: strList(h.secret_leases, 'onboard.hand.secret_leases'),
         relayLeases: h.relay_leases === undefined ? [] : strList(h.relay_leases, 'onboard.hand.relay_leases') }))(rec(ob.hand, 'onboard.hand')) },
@@ -238,8 +242,12 @@ export interface SpotWorker {
   notice?: GoingAwayFact; endedAt?: string; costUsd?: number;
   /** first window this ready worker was seen idle (no load · no lease) — cleared when busy */
   idleSince?: string;
+  /** Consecutive running observations during one explicit off declaration. */
+  quarantineRunning?: { offAt: string; since: string; seenAt: string };
+  /** An initiated retirement owns cleanup, even if the cloud instance has disappeared. */
+  quarantineRetiring?: true;
   /** the world-registry roles written at onboarding (SPOT-IMPLEMENT-ROLE: hand only after the image's capsule proof) ⊕ cpus seen */
-  roles?: string[]; ncpu?: number;
+  roles?: string[]; ncpu?: number; ramGiB?: number;
 }
 export type ReclaimTimeSource = 'cloud' | 'notice' | 'seen';
 export interface ResolvedReclaimTime { t: string; seenAt: string; source: ReclaimTimeSource }
@@ -334,7 +342,7 @@ export interface SpotFacts {
   /** SPOT-IDLE-NO-PLACEMENT: gate-desk jobs running per host · null/absent = unread (the idle clock then reads load only) */
   desk?: Record<string, number> | null;
 }
-export interface SpotCandidate { action: 'launch' | 'retire'; host: string | null; allowed: boolean; deny?: string; why: string }
+export interface SpotCandidate { action: 'launch' | 'retire'; host: string | null; allowed: boolean; deny?: string; why: string; quarantine?: true }
 
 const liveSpendUsd = (fleet: SpotFleet, h: number): number => fleet.workers.filter(live).reduce((a, w) => a + w.hourlyUsd * h, 0);
 export const budgetUsd = (pol: SpotPolicy): number => pol.budget.monthlyKrw / pol.budget.krwPerUsd;
@@ -357,7 +365,8 @@ export function spotDaySpendUsd(fleet: SpotFleet, now: Date): number {
 }
 
 export type StageSlots = { at?: string; stages?: Record<string, { cap?: number; requestedCap?: number; localRoom?: number; localUnknown?: true; queueDepth?: number; waitP50Min?: number | null; signalAgeMin?: number; blocked?: string | null; kpi?: { waitPerSlot?: number | null } }> } | null;
-export interface SpotDemand { extra: number; why: string; stageLocal?: true; hold?: true; desk?: { workers: number; why: string } }
+export interface SpotDemand { extra: number; why: string; stageLocal?: true; hold?: true; tscDemand?: true; minMemGb?: number; desk?: DeskAsk }
+type DeskAsk = { workers: number; why: string; tscDemand?: true };
 /**
  * GUARDIAN-SCALE-ON-DESK-REQUEST (12-09 P0 · the gate desk asked «scale-up test-run +4» every 20–30 min for 14 h, the lease pool
  * answered «빈 후보 호스트 없음» and spot demand stayed 0 — the desk's ask never reached the spot fleet): the desk's latest scale-up
@@ -367,11 +376,12 @@ export interface SpotDemand { extra: number; why: string; stageLocal?: true; hol
  * 세 얼굴: 관측 = {stateRoot}/gate-desk/capacity.jsonl ⊕ facts.json demand.desk / 판단 근거 = the request's reason ⊕ its response /
  * 수복과 인계 = the desk stops asking once its wait is back under target, the ask ages out, idle spots retire after idle_min.
  */
-export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): { workers: number; why: string } | null {
+export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): DeskAsk | null {
   const answers = new Map(rows.filter((r): r is ResponseRow => r.type === 'response').map(r => [r.requestId, r]));
   const latest = new Map<string, RequestRow>();
   for (const r of rows) if (r.type === 'request' && r.kind === 'scale-up') latest.set(r.lane, r);
   let slots = 0; const why: string[] = [];
+  let tscDemand: true | undefined;
   for (const [lane, req] of latest) {
     const at = parseTs(req.at);
     if (!at || at > now || minutesBetween(now, at) > pol.demand.deskAskMaxAgeMin) continue;
@@ -379,15 +389,16 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): { 
     const unfilled = !a ? req.slots : a.decision === 'approved' ? 0 : Math.max(0, req.slots - (a.decision === 'partial' ? a.grantedSlots : 0));
     if (unfilled <= 0) continue;
     slots += unfilled;
+    if (lane === 'pregate' || lane === 'land') tscDemand = true;
     why.push(`${lane} +${unfilled} (queue ${req.reason?.queued ?? '?'} · room ${req.reason?.room ?? '?'} · ${a ? `${a.decision}: ${a.why.slice(0, 60)}` : 'unanswered'})`);
   }
-  return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}` } : null;
+  return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}) } : null;
 }
 /** The desk ask rides on the stage demand (never replaces it) · a stage hold does not mute a desk that is starving now. */
-export function withDeskAsk(demand: SpotDemand | null, ask: { workers: number; why: string } | null): SpotDemand | null {
+export function withDeskAsk(demand: SpotDemand | null, ask: DeskAsk | null): SpotDemand | null {
   if (!ask) return demand;
   const base = demand ?? { extra: 0, why: 'no stage waiting on host room' };
-  return { ...base, why: `${base.why} · ${ask.why}`, desk: ask };
+  return { ...base, why: `${base.why} · ${ask.why}`, desk: ask, ...(ask.tscDemand ? { tscDemand: true } : {}) };
 }
 /**
  * Demand → workers wanted, coupled to gate time (대표 12-04 07:02 «타입 검사 게이팅이 줄어들면 더 줄여주세요»): for each «on» stage blocked by
@@ -413,10 +424,10 @@ export function demandExtra(slots: StageSlots, pol: SpotPolicy, gateMin: number 
   }).sort((a, b) => b.pressure - a.pressure);
   if (local.length) {
     const top = local[0];
-    return { extra: Math.max(0, Math.ceil(top.cap - top.room)), why: `${top.stage} cap ${top.cap} · local room ${top.room} · wait/slot ${top.pressure} · queue ${top.queueDepth ?? 'unknown'} · waitP50 ${top.waitP50Min ?? 'unknown'} · signal age ${top.signalAgeMin ?? 'unknown'}m · ledger spot-workers/fleet.json`, stageLocal: true };
+    return { extra: Math.max(0, Math.ceil(top.cap - top.room)), why: `${top.stage} cap ${top.cap} · local room ${top.room} · wait/slot ${top.pressure} · queue ${top.queueDepth ?? 'unknown'} · waitP50 ${top.waitP50Min ?? 'unknown'} · signal age ${top.signalAgeMin ?? 'unknown'}m · ledger spot-workers/fleet.json`, stageLocal: true, ...(local.some(x => ['land', 'gate', 'tsc'].includes(x.stage) && x.cap > x.room) ? { tscDemand: true as const } : {}) };
   }
   if (hasLocal) return { extra: 0, why: 'stage signal missing or stale · ledger spot-workers/fleet.json', stageLocal: true };
-  let extra = 0; const why: string[] = [];
+  let extra = 0; let tscDemand = false; const why: string[] = [];
   for (const { stage, on, blocked } of pol.demand.stages) {
     const st = slots.stages[stage]; const w = st?.kpi?.waitPerSlot;
     if (!st || typeof w !== 'number') continue;
@@ -425,19 +436,19 @@ export function demandExtra(slots: StageSlots, pol: SpotPolicy, gateMin: number 
     if (w <= pol.demand.waitPerSlotTarget || !st.blocked || !blocked.includes(st.blocked)) continue;
     const excess = (w - pol.demand.waitPerSlotTarget) * Math.max(1, st.cap ?? 1);
     const add = Math.ceil((excess * gateMin) / (pol.demand.slotsPerWorker * pol.demand.drainTargetMin));
-    extra += add; why.push(`${stage} ${w}/slot × cap ${st.cap ?? 1} · gate ${gateMin}분 → +${add}`);
+    extra += add; if (add > 0 && ['land', 'gate', 'tsc'].includes(stage)) tscDemand = true; why.push(`${stage} ${w}/slot × cap ${st.cap ?? 1} · gate ${gateMin}분 → +${add}`);
   }
-  return { extra, why: why.join(' · ') || 'no stage waiting on host room' };
+  return { extra, why: why.join(' · ') || 'no stage waiting on host room', ...(tscDemand ? { tscDemand: true as const } : {}) };
 }
 /**
  * KPI-TARGET-CAPACITY-AUTOSCALE (대표 12-04 17:25): the hourly capacity controller (src/res-graphs/kpi-capacity.ts) may ask for a worker
  * count while the federation is behind its target and a stage waits for host room. The ask only raises the demand — every guard here
  * (max_workers · budget pace · idle rule · offers' max $/h) still decides. An expired ask is ignored.
  */
-export function withCapacityAsk(demand: SpotDemand | null, ask: { extra: number; why: string; until: string } | null): SpotDemand | null {
+export function withCapacityAsk(demand: SpotDemand | null, ask: ReturnType<typeof readSpotAsk>): SpotDemand | null {
   if (!ask || demand?.stageLocal) return demand;
   const base = demand ?? { extra: 0, why: 'no stage waiting on host room' };
-  return ask.extra > base.extra ? { extra: ask.extra, why: `${base.why} · capacity ask ${ask.extra} (${ask.why} · until ${ask.until.slice(11, 16)}Z)` } : base;
+  return ask.extra > base.extra ? { ...base, tscDemand: true, extra: ask.extra, ...(ask.minMemGb ? { minMemGb: ask.minMemGb } : {}), why: `${base.why} · capacity ask ${ask.extra} (${ask.why} · until ${ask.until.slice(11, 16)}Z)` } : base;
 }
 /** Mean minutes of the light pregates that went green inside the window (receipt SUMMARY.json files) · none → null. */
 export function gateMinutes(summaries: Array<{ mtimeMs: number; minutes: unknown }>, windowH: number, now: Date): number | null {
@@ -600,7 +611,7 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
     // no running desk job is idle whatever its load. Both ledgers must be READ — an unread one leaves the load-only rule (fail closed).
     const unplaced = pol.fleet.idleWhenUnplaced && !lease && facts.placed !== null && facts.placed !== undefined && facts.desk !== null && facts.desk !== undefined
       && (facts.placed[w.host] ?? 0) === 0 && (facts.desk[w.host] ?? 0) === 0;
-    const idle = (lpc !== null && lpc !== undefined && lpc < pol.fleet.idleLoadPerCpuMax && !lease) || unplaced;
+    const idle = (lpc !== null && lpc !== undefined && lpc < pol.fleet.idleLoadPerCpuMax && !lease && (facts.desk?.[w.host] ?? 0) === 0) || unplaced;
     const old = age >= pol.fleet.maxLifeH * 60;
     // SPOT-LIFE-RETIRE-BUSY: max_life_h and the zombie rule wait only for the lease to end — load (desk jobs · a busy sample) never
     // keeps a spot past its life (12-06: two spots billed 5 days busy) · never mid-lease
@@ -634,7 +645,7 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
   }
   // Above the floor a new spot needs every ready one busy (대표 12-04 «idle →
   // don't add more»): an idle ready spot means the demand is not real work yet.
-  const idleSpot = count >= pol.fleet.minWorkers ? fleet.workers.find(w => w.state === 'ready' && typeof facts.load[w.host] === 'number' && facts.load[w.host]! < pol.fleet.idleLoadPerCpuMax) : undefined;
+  const idleSpot = count >= pol.fleet.minWorkers ? fleet.workers.find(w => w.state === 'ready' && !activeLease(facts.leases, w.host, now) && (facts.desk != null ? (facts.desk[w.host] ?? 0) === 0 : typeof facts.load[w.host] === 'number' && facts.load[w.host]! < pol.fleet.idleLoadPerCpuMax)) : undefined;
   const why = `spot ${count} → want ${target} (floor ${pol.fleet.minWorkers}${facts.demand ? ` · demand ${facts.demand.extra}: ${facts.demand.why}` : ''}${a0 ? ` · autoscale ${a0.why}` : ''})`;
   let deny: string | null = inspection.reason;
   if (deny) { out.push({ action: 'launch', host: null, allowed: false, deny, why }); return out; }
@@ -659,7 +670,7 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
     : spent >= budgetUsd(pol) ? `budget: $${spent.toFixed(0)} ≥ $${budgetUsd(pol).toFixed(0)} (월 ${pol.budget.monthlyKrw}원)`
     : pace === null && count >= pol.fleet.minWorkers ? 'budget pace unknown (vm-roster snapshot) — no launch on a guessed pace'
     : count < pol.fleet.minWorkers ? (floorDay > pol.fleet.floorDailyCapUsd ? `floor cap: $${floorDay.toFixed(2)}/day > $${pol.fleet.floorDailyCapUsd}/day` : null)
-    : idleSpot ? `spot ${idleSpot.host} idle (load/cpu ${facts.load[idleSpot.host]!.toFixed(2)}) — no add above the floor`
+    : idleSpot ? `spot ${idleSpot.host} idle (${facts.desk != null ? 'no desk job or lease' : `load/cpu ${facts.load[idleSpot.host]!.toFixed(2)}`}) — no add above the floor`
     : null;
   out.push(deny ? { action: 'launch', host: null, allowed: false, deny, why } : { action: 'launch', host: null, allowed: true, why });
   return out;
@@ -677,7 +688,7 @@ export function rankOffers(pol: SpotPolicy, input: { prices: Record<string, numb
   /** live spot workers per zone · zones preempted within price.zone_cooloff_h (12-04 live: both pilots in 2c went together) */
   liveByZone?: Record<string, number>; preemptedZones?: ReadonlySet<string>;
   /** the cloud's spot placement score per offer id (1–10 · higher = more spare capacity) · absent = unknown (ranks after known) */
-  scores?: Record<string, number | null> }):
+  scores?: Record<string, number | null>; tscFloorGb?: number }):
   { usable: Array<{ offer: SpotOffer; hourlyUsd: number }>; skipped: Array<{ id: string; why: string }> } {
   const usable: Array<{ offer: SpotOffer; hourlyUsd: number }> = []; const skipped: Array<{ id: string; why: string }> = [];
   for (const o of pol.offers) {
@@ -697,7 +708,8 @@ export function rankOffers(pol: SpotPolicy, input: { prices: Record<string, numb
   const cool = (o: SpotOffer) => Number(o.market === 'spot' && (input.preemptedZones?.has(o.zone) ?? false));
   const held = (o: SpotOffer) => (o.market === 'spot' ? input.liveByZone?.[o.zone] ?? 0 : 0);
   const score = (o: SpotOffer) => (o.market === 'spot' ? input.scores?.[o.id] ?? 0 : 0);
-  usable.sort((a, b) => Number(a.offer.market === 'on-demand') - Number(b.offer.market === 'on-demand') || score(b.offer) - score(a.offer)
+  const below = (o: SpotOffer) => input.tscFloorGb === undefined ? 0 : Number((o.memGb ?? 0) < input.tscFloorGb);
+  usable.sort((a, b) => below(a.offer) - below(b.offer) || Number(a.offer.market === 'on-demand') - Number(b.offer.market === 'on-demand') || score(b.offer) - score(a.offer)
     || cool(a.offer) - cool(b.offer) || held(a.offer) - held(b.offer) || a.hourlyUsd - b.hourlyUsd);
   return { usable, skipped };
 }
@@ -735,7 +747,9 @@ export interface SpotDeps {
   /** SPOT-GATE-MIRROR: the remote pregate's mirror path (`gateRemote.mirror` · gate-remote) the catch-up prepares · null = skip */
   gateMirror?(): string | null;
   /** the world registry row of a spot host (resource-facts policy.json hosts.<host>) — pregate facts and the fleet pool read it */
-  facts: { register(host: string, row: Record<string, unknown>): void; retire(host: string): void };
+  facts: { register(host: string, row: Record<string, unknown>): void; retire(host: string): void;
+    /** SPOT-WORK-KINDS-EXPAND: set the declared tags of a guardian spot row (only rows noted «guardian-spot») · true = changed */
+    retag?(host: string, tags: readonly string[], stripGate?: boolean): boolean };
   /** new host name (sims pass a fixed one) */
   newHost?(offer: SpotOffer): string;
   /** the worker mesh whose public keys a new spot worker trusts (default: none) */
@@ -756,6 +770,8 @@ export interface SpotDeps {
   hqHosts?(): string[];
   /** hosts the world registry marks reserved */
   reservedHosts?(): string[];
+  /** Admission check for new workers, including names absent from the registry. */
+  newWorkHold?(host: string): string | null;
   /** world registry: mark a host reserved (no new work) */
   reserveHost?(host: string, note: string): void;
   /** stop an on-demand VM of the approved plan (keep-on label off ⊕ cloud-vm.sh stop · meter rows) · true = stopped */
@@ -986,12 +1002,48 @@ export async function nodeFacts(d: SpotDeps): Promise<Out> {
   return { outcome: 'ok', workers: fleet.workers.filter(live).length, pressure: autoscale?.pressureOn ?? null, onDemandReviews };
 }
 
+/** Read explicit off transitions from the host registry ledger. Discovery and inferred off do not authorize termination. */
+function spotOffDeclarations(d: SpotDeps, fleet: SpotFleet): Map<string, string> {
+  const ids = new Map(fleet.workers.filter(w => live(w) && w.market === 'spot').flatMap(w =>
+    [`host:${w.host}`, `vm:${w.host}`].map(id => [id, w.host] as const)));
+  if (!d.worldLedgerPath || !ids.size) return new Map();
+  const off = new Map<string, { host: string; at: string }>();
+  for (const e of readResourceLedgerShared(d.worldLedgerPath)) {
+    if (e.event !== 'world-actor' || e.actor.mode !== 'owner' || !e.actor.declaredState) continue;
+    const host = ids.get(e.actor.id);
+    if (!host || (e.actor.kind !== 'host' && e.actor.kind !== 'vm') || (e.actor.host && e.actor.host !== host)) continue;
+    if (e.actor.declaredState === 'off') {
+      if (!off.has(e.actor.id)) off.set(e.actor.id, { host, at: e.at });
+    } else off.delete(e.actor.id);
+  }
+  return new Map([...off.values()].map(({ host, at }) => [host, at]));
+}
+
+function dueQuarantine(d: SpotDeps, fleet: SpotFleet): SpotWorker[] {
+  if (!fleet.workers.some(w => live(w) && (w.quarantineRunning || w.quarantineRetiring))) return [];
+  const off = spotOffDeclarations(d, fleet);
+  return fleet.workers.filter(w => {
+    if (!live(w)) return false;
+    if (w.quarantineRetiring) return true;
+    const observed = w.quarantineRunning;
+    if (!observed || off.get(w.host) !== observed.offAt) return false;
+    const since = parseTs(observed.since);
+    const seen = parseTs(observed.seenAt);
+    return !!since && !!seen && minutesBetween(seen, since) >= d.policy.fleet.quarantineRunningMin
+      && minutesBetween(d.now, seen) >= 0 && minutesBetween(d.now, seen) <= d.policy.launchWhen.maxFactAgeMin;
+  });
+}
+
 export function nodeGuard(d: SpotDeps): Out {
   const facts = readJson<SpotFacts | null>(join(dirOf(d), 'facts.json'), null);
   if (!facts) return { outcome: 'none', why: 'no facts' };
   const fleet = loadFleet(d.root);
-  const candidates = guardSpot(fleet, facts, phasePolicy(d.policy, facts.phase, facts.step), d.now);
-  saveFleet(d, fleet);
+  const quarantined = dueQuarantine(d, fleet);
+  const candidates: SpotCandidate[] = quarantined.length
+    ? quarantined.map(w => ({ action: 'retire', host: w.host, allowed: true, quarantine: true,
+      why: `declared off and observed running for at least ${d.policy.fleet.quarantineRunningMin} min` }))
+    : guardSpot(fleet, facts, phasePolicy(d.policy, facts.phase, facts.step), d.now);
+  if (!quarantined.length) saveFleet(d, fleet);
   writeJson(join(dirOf(d), 'candidates.json'), { ts: d.now.toISOString(), candidates });
   for (const c of candidates) if (c.deny) {
     event(d, { kind: 'guard-deny', action: c.action, host: c.host, deny: c.deny, why: c.why });
@@ -1005,7 +1057,9 @@ export async function nodeDecide(d: SpotDeps): Promise<Out> {
   if (!c || minutesBetween(d.now, new Date(c.ts)) > d.policy.launchWhen.maxFactAgeMin) return { outcome: 'keep', why: 'no fresh candidates' };
   const rule = ruleSpot(c.candidates);
   let decision: { choice: 'launch' | 'retire' | 'keep'; host: string | null; decidedBy: string; confidence: number | null; why: string };
-  if (rule.choice === 'keep') decision = { ...rule, decidedBy: 'no-candidate', confidence: null };
+  const quarantine = c.candidates.find(x => x.quarantine && x.allowed);
+  if (quarantine) decision = { choice: 'retire', host: quarantine.host, decidedBy: 'quarantine-policy', confidence: null, why: quarantine.why };
+  else if (rule.choice === 'keep') decision = { ...rule, decidedBy: 'no-candidate', confidence: null };
   else {
     const allowed = { launch: c.candidates.some(x => x.action === 'launch' && x.allowed), retire: c.candidates.find(x => x.action === 'retire' && x.allowed)?.host ?? null };
     const r = await d.jev({ facts: c.candidates, allowed, rule });
@@ -1036,6 +1090,10 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
   }
   const policy = phasePolicy(d.policy, facts.phase, facts.step);
   const pol = only ? { ...policy, offers: [only] } : policy;
+  const slots = !only && facts.demand?.tscDemand ? loadLandChecksPolicy().slots : null;
+  if (!only && facts.demand?.tscDemand && !slots) return { outcome: 'none', why: 'tsc memory floor unavailable' };
+  // HOST-KIND-MEM-RESERVE: a new spot is gate-only until its image's capsule proof — the floor an offer must clear is the gate-spot one.
+  const tscFloorGb = slots ? Math.max(memFloorGb('tsc', slots, 'gate-spot'), facts.demand?.minMemGb ?? 0) : undefined;
   const initialFleet = loadFleet(d.root);
   const initial = only ? null : guardSpot(initialFleet, facts, pol, d.now).find(c => c.action === 'launch');
   if (!only && !initial?.allowed) {
@@ -1112,7 +1170,7 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
       for (let i = 0; i < limit; i++) {
         const spent = facts.monthSpendUsd + (facts.spotMonthUsd ?? 0) + liveSpendUsd(fleet, pol.budget.horizonH);
         const ranked = rankOffers({ ...pol, offers: pol.offers.filter(o => !outOfStock.has(o.id) && (!facts.demand?.stageLocal || o.market === 'spot')) },
-          { prices, onDemand, hold, spentUsd: spent, liveByZone, preemptedZones, scores });
+          { prices, onDemand, hold, spentUsd: spent, liveByZone, preemptedZones, scores, tscFloorGb });
         for (const skip of ranked.skipped) {
           const key = JSON.stringify(skip);
           if (!loggedSkips.has(key)) { loggedSkips.add(key); event(d, { kind: 'offer-skip', ...skip }); }
@@ -1141,9 +1199,11 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
         });
         if (!usable) { budgetDenial = budgetSkip; break; }
         const { offer, hourlyUsd } = usable;
+        const host = d.newHost?.(offer) ?? spotHostName(offer, d.now, crypto.randomUUID().slice(0, 8));
+        const holdReason = (d.newWorkHold ?? newWorkHold)(host);
+        if (holdReason) { blocked = `newWorkHold on ${host}: ${holdReason}`; event(d, { kind: 'launch-held', host, why: holdReason }); break; }
         const quota = quotas.get(offer.id);
         if (quota) quotaUsed.set(quota.pool, (quotaUsed.get(quota.pool) ?? 0) + quota.units);
-        const host = d.newHost?.(offer) ?? spotHostName(offer, d.now, crypto.randomUUID().slice(0, 8));
         const w: SpotWorker = { host, offerId: offer.id, provider: offer.provider, market: offer.market, region: offer.region, zone: offer.zone, type: offer.type,
           instanceId: null, publicIp: null, tailnetIp: null, hourlyUsd, ...(quota ? { quota: { pool: quota.pool, units: quota.units } } : {}), state: 'launching', launchedAt: d.now.toISOString(), stateAt: d.now.toISOString() };
         wave.push({ w, offer });
@@ -1234,10 +1294,23 @@ const proofPath = (d: Pick<SpotDeps, 'root' | 'policy'>, family: string): string
 export function readHandProof(d: Pick<SpotDeps, 'root' | 'policy'>, family: string): HandProof | null {
   const p = proofPath(d, family); return p ? readJson<HandProof | null>(p, null) : null;
 }
+function spotGateRamFloor(policy: SpotPolicy): number {
+  const slots = loadLandChecksPolicy().slots;
+  const headroom = policy.onboard.gateRamHeadroomGb;
+  return slots && headroom !== undefined ? memFloorGb('tsc', slots) + headroom : Infinity;
+}
+
+function spotGateAllowed(w: SpotWorker, offer: SpotOffer | undefined, floor: number): boolean {
+  // Ready rows written before detection was persisted use the offer's nominal RAM.
+  return w.market !== 'spot' || (w.ramGiB ?? offer?.memGb ?? 0) >= floor;
+}
+
 /** The roles this worker gets now: `hand` only with its image's proof AND the key lease done (else held · with why). */
 async function handGate(d: SpotDeps, w: SpotWorker, offer: SpotOffer | undefined): Promise<{ roles: string[]; held: string | null }> {
   const h = d.policy.onboard.hand;
-  const all = d.policy.onboard.registerRoles;
+  const ramGiB = w.ramGiB ?? loadOnboardLedger(d.root).reverse().find(row => row.host === w.host && row.outcome === 'registered')?.detection?.ramGiB;
+  const all = spotGateAllowed({ ...w, ramGiB }, offer, spotGateRamFloor(d.policy))
+    ? d.policy.onboard.registerRoles : d.policy.onboard.registerRoles.filter(role => role !== 'gate');
   if (!h || !all.includes(h.role)) return { roles: [...all], held: null };
   const without = all.filter(r => r !== h.role);
   const family = offer?.imageFamily ?? null;
@@ -1254,8 +1327,30 @@ async function relayLease(d: SpotDeps, host: string, ids: readonly string[]): Pr
   const r = await d.lease(host, [...ids]).catch((e: unknown) => ({ ok: false, detail: String((e as Error)?.message ?? e) }));
   event(d, { kind: 'relay-lease', host, ok: r.ok, detail: r.detail.slice(0, 200) });
 }
+/** SPOT-WORK-KINDS-EXPAND · pure: the declared tags of a guardian spot row — onboard.register_tags ⊕ (billing_tag) the billing axis
+ *  from the worker's market (an on-demand fallback worker is billing:ondemand, never billing:spot). */
+export function spotRowTags(pol: SpotPolicy, market: SpotOffer['market']): string[] {
+  return [...pol.onboard.registerTags, ...(pol.onboard.billingTag ? [market === 'spot' ? 'billing:spot' : 'billing:ondemand'] : [])];
+}
+/** SPOT-WORK-KINDS-EXPAND: the ready rows follow the policy tags on every watch tick — removing a tag from the YAML removes it from
+ *  the live rows within a minute (a revert needs no re-registration). Hosts whose row changed. */
+export function syncSpotRowTags(d: Pick<SpotDeps, 'root' | 'policy' | 'facts'>): string[] {
+  const retag = d.facts?.retag; // a port without retag (sims · older wiring) = no sync
+  if (!retag) return [];
+  const changed: string[] = [];
+  const floor = spotGateRamFloor(d.policy);
+  const legacyRam = new Map(loadOnboardLedger(d.root).filter(row => row.outcome === 'registered')
+    .map(row => [row.host, row.detection?.ramGiB]));
+  for (const w of loadFleet(d.root).workers.filter(x => x.state === 'ready')) {
+    const ramGiB = w.ramGiB ?? legacyRam.get(w.host);
+    const stripGate = !spotGateAllowed({ ...w, ramGiB }, offerById(d.policy, w.offerId), floor);
+    try { if (retag(w.host, spotRowTags(d.policy, w.market), stripGate)) changed.push(w.host); } catch { /* next tick */ }
+  }
+  return changed;
+}
 function registerSpotRow(d: SpotDeps, w: SpotWorker, roles: string[], ncpu: number | null): void {
-  d.facts.register(w.host, { roles, paid: true, paidApproved: true, preemptible: true, ...(ncpu !== null ? { ncpu } : {}), priority: 40,
+  const tags = spotRowTags(d.policy, w.market);
+  d.facts.register(w.host, { roles, paid: true, paidApproved: true, preemptible: true, ...(ncpu !== null ? { ncpu } : {}), ...(tags.length ? { tags: [...tags] } : {}), priority: 40,
     note: `guardian-spot ${w.market} ${w.offerId} ${w.instanceId ?? ''} · $${w.hourlyUsd}/h · disposable (going-away facts)` });
   w.roles = roles; if (ncpu !== null) w.ncpu = ncpu;
 }
@@ -1361,6 +1456,7 @@ export function commitOnboarding(d: Pick<SpotDeps, 'root' | 'now'>, host: string
   return withFleetLock(d, () => {
     const disk = readFleet(d.root);
     const row = disk.workers.find(x => x.host === host);
+    if (row?.quarantineRetiring) return 'retiring';
     if (row?.state !== 'onboarding') return row?.state ?? 'absent';
     apply(row);
     saveFleetLocked(d, disk);
@@ -1380,16 +1476,19 @@ async function onboardLockedSpot(d: SpotDeps, w: SpotWorker,
   /** Publish ⊕ register ⊕ the ready row as ONE step under the fleet lock — nodeWatch applies a preemption under the same lock, so
    *  either the watch wrote first (the row is no longer onboarding: nothing is published) or it sees the ready row and drains it. */
   const commit = async (detection: { cpus: number; os: string; ramGiB: number }, register: OnboardRegister) => {
+    w.ramGiB = detection.ramGiB;
     const gate = await handGate(d, w, offer);   // the lease ssh runs before the lock (a lock holder never waits on the network)
     held = gate.held;
     const error = withFleetLock(d, () => {
       const disk = readFleet(d.root);
       const row = disk.workers.find(x => x.host === w.host);
+      if (row?.quarantineRetiring) return 'spot worker is retiring from quarantine';
       if (row?.state !== 'onboarding') return `spot worker turned ${row?.state ?? 'absent'} during onboarding`;
       try { registerSpotRow(d, w, gate.roles, detection.cpus); }
       catch (e) { return `world facts: ${e instanceof Error ? e.message : String(e)}`; }
       const failed = register();
       if (failed) { try { d.facts.retire(w.host); } catch { /* the failed ready row keeps it out */ } return failed; }
+      row.ramGiB = detection.ramGiB;
       row.roles = w.roles; if (w.ncpu !== undefined) row.ncpu = w.ncpu;
       setState(row, 'ready', d.now, `onboarded ${detection.os}/${detection.cpus}c/${detection.ramGiB}G`);
       saveFleetLocked(d, disk);
@@ -1426,13 +1525,16 @@ async function onboardLockedSpot(d: SpotDeps, w: SpotWorker,
 /** retire — the decided host, else every failed/stuck row that may still hold a cloud instance. Owner mark only (actuator). */
 export async function nodeRetire(d: SpotDeps, hostArg?: string): Promise<Out> {
   const fleet = loadFleet(d.root);
-  const dec = readJson<{ host?: string | null; choice?: string } | null>(join(dirOf(d), 'decision.json'), null);
-  const want = new Set<string>([hostArg ?? (dec?.choice === 'retire' ? dec.host ?? '' : '')].filter(Boolean));
+  const dec = readJson<{ host?: string | null; choice?: string; decidedBy?: string } | null>(join(dirOf(d), 'decision.json'), null);
+  const quarantine = !hostArg && dec?.choice === 'retire' && dec.decidedBy === 'quarantine-policy';
+  const want = new Set<string>([hostArg ?? (!quarantine && dec?.choice === 'retire' ? dec.host ?? '' : '')].filter(Boolean));
+  const quarantineDue = new Map(quarantine ? dueQuarantine(d, fleet).map(w => [w.host, w.quarantineRunning]) : []);
+  for (const host of quarantineDue.keys()) want.add(host);
   for (const w of fleet.workers) if (w.state === 'failed' && !w.endedAt) want.add(w.host);
   // SPOT-RETIRE-ALL-DUE (12-11 · GUARDIAN-SPOT-FORECAST-OWNS-ALL): a retire decision ends EVERY retire the guard allowed this tick
   // (idle ≥ idle_min above want · drained · stuck · life) — one per 10-min tick left 5 idle spots billing 50 min after their idle clock.
   // The guard already counted each one against want (liveN), so the floor is never crossed. A manual host (drill-retire) stays one.
-  if (!hostArg && dec?.choice === 'retire') {
+  if (!hostArg && !quarantine && dec?.choice === 'retire') {
     const c = readJson<{ candidates?: SpotCandidate[] } | null>(join(dirOf(d), 'candidates.json'), null);
     for (const x of c?.candidates ?? []) if (x.action === 'retire' && x.allowed && x.host) want.add(x.host);
   }
@@ -1443,8 +1545,17 @@ export async function nodeRetire(d: SpotDeps, hostArg?: string): Promise<Out> {
     const disk = readFleet(d.root);
     for (const w of fleet.workers.filter(x => want.has(x.host))) {
       const row = disk.workers.find(x => x.host === w.host);
+      if (quarantineDue.has(w.host)) {
+        const observed = quarantineDue.get(w.host);
+        const sameWindow = observed && row?.quarantineRunning?.offAt === observed.offAt && row.quarantineRunning.since === observed.since;
+        if (!row || !live(row) || (!row.quarantineRetiring && !sameWindow)) {
+          want.delete(w.host);
+          continue;
+        }
+        row.quarantineRetiring = true;
+      }
       if (!row) continue;
-      if (row.state === 'onboarding') { row.failureAt = d.now.toISOString(); setState(row, 'failed', d.now, 'retire: stuck onboarding'); }
+      if (row.state === 'onboarding' && !row.quarantineRetiring) { row.failureAt = d.now.toISOString(); setState(row, 'failed', d.now, 'retire: stuck onboarding'); }
       Object.assign(w, row);
     }
     saveFleetLocked(d, disk);
@@ -1452,18 +1563,28 @@ export async function nodeRetire(d: SpotDeps, hostArg?: string): Promise<Out> {
   const done: string[] = []; const failed: string[] = [];
   await Promise.all(fleet.workers.filter(w => want.has(w.host)).map(async w => {
     const offer = offerById(d.policy, w.offerId);
+    const reason = w.quarantineRetiring ? 'quarantine autostop' : w.state;
     const r = offer ? await actuateSpot(d, 'terminate', w.host, offerArg(offer, d.policy)) : { status: 2, stdout: '', stderr: 'offer gone' };
     if (r.status !== 0) { failed.push(w.host); event(d, { kind: 'retire-fail', host: w.host, exit: r.status, tail: tailOf(r) }); return; }
     unregisterBurstHost(d.root, w.host);
-    try { d.facts.retire(w.host); } catch { /* the row stays until the next retire — the cloud instance is already gone */ }
+    try { d.facts.retire(w.host); } catch (error) {
+      if (w.quarantineRetiring) {
+        failed.push(w.host);
+        event(d, { kind: 'retire-fail', host: w.host, reason, error: String(error) });
+        return;
+      }
+    }
     if (w.state === 'ready' || w.state === 'draining') markReady(d.root, w.host, 'failed', `spot worker retired (${w.why ?? w.state})`, d.now);
     // a row the watch already closed (gone · its stop row written then) gets no second stop row (12-04 live: two stop rows per preempted spot)
-    if ((w.state !== 'failed' || w.instanceId) && !w.endedAt) meterRow(d, w, 'stop', `spot retire (${w.state})`);
+    if ((w.state !== 'failed' || w.instanceId) && !w.endedAt) meterRow(d, w, 'stop', `spot retire (${reason})`);
+    delete w.quarantineRunning;
+    const quarantined = w.quarantineRetiring;
+    delete w.quarantineRetiring;
     closeCost(w, d.now);
     if (w.state === 'launching' || w.state === 'joining' || w.state === 'onboarding') w.failureAt = d.now.toISOString();
     if (w.state !== 'gone') setState(w, w.failureAt || w.state === 'failed' ? 'failed' : 'retired', d.now);
     done.push(w.host);
-    event(d, { kind: 'retire', host: w.host, costUsd: w.costUsd });
+    event(d, { kind: 'retire', host: w.host, costUsd: w.costUsd, ...(quarantined ? { reason } : {}) });
   }));
   saveFleet(d, fleet);
   if (failed.length) {
@@ -1588,9 +1709,11 @@ export async function nodeWatch(d: SpotDeps): Promise<Out> {
   const { concurrency, deadlineS, writeReserveS } = d.policy.watch;
   const cutoff = performance.now() + (deadlineS - writeReserveS) * 1000;
   const expired = new AbortController();
-  const eligible = (w: SpotWorker) => live(w) && w.state !== 'launching';
-  const workers = loadFleet(d.root).workers.filter(eligible);
-  const observations = new Map<string, { fact: GoingAwayFact | null; cloudGone: boolean; resolved: ResolvedReclaimTime | null }>();
+  const eligible = (w: SpotWorker) => live(w) && w.state !== 'launching' && !w.quarantineRetiring;
+  const snapshot = loadFleet(d.root);
+  const workers = snapshot.workers.filter(eligible);
+  const off = spotOffDeclarations(d, snapshot);
+  const observations = new Map<string, { fact: GoingAwayFact | null; cloudGone: boolean; running: boolean; resolved: ResolvedReclaimTime | null }>();
   let cursor = 0;
   const probe = async () => {
     while (!expired.signal.aborted && performance.now() < cutoff) {
@@ -1603,9 +1726,12 @@ export async function nodeWatch(d: SpotDeps): Promise<Out> {
         let fact = n.status === 0 ? noticeToFact(n.stdout, w) : null;
         let resolved: ResolvedReclaimTime | null = fact ? { t: fact.noticeAt, seenAt: d.now.toISOString(), source: 'notice' } : null;
         let cloudGone = false;
+        let running = false;
         if (!fact && args && performance.now() < cutoff && !expired.signal.aborted) {
-          const c = lastJson(await actuateSpot(d, 'cloud', w.host, args, expired.signal));
+          const cloud = await actuateSpot(d, 'cloud', w.host, args, expired.signal);
+          const c = lastJson(cloud);
           const st = String(c.state ?? '');
+          running = cloud.status === 0 && st === 'running';
           if (['gone', 'terminated', 'shutting-down', 'stopping', 'stopped', 'suspended'].includes(st)) {
             cloudGone = true;
             resolved = resolveCloudReclaimTime(c, d.now);
@@ -1614,7 +1740,7 @@ export async function nodeWatch(d: SpotDeps): Promise<Out> {
               provider: w.provider, writer: 'guardian.spot-watch' };
           }
         }
-        if (!expired.signal.aborted && performance.now() < cutoff) observations.set(w.host, { fact, cloudGone, resolved });
+        if (!expired.signal.aborted && performance.now() < cutoff) observations.set(w.host, { fact, cloudGone, running, resolved });
       } catch {
         // A failed probe leaves this worker in skipped and can be retried next tick.
       }
@@ -1642,6 +1768,14 @@ export async function nodeWatch(d: SpotDeps): Promise<Out> {
       const fleet = readFleet(d.root);
       for (const w of fleet.workers.filter(eligible)) {
         const observation = observations.get(w.host);
+        const offAt = off.get(w.host);
+        const previous = w.quarantineRunning;
+        if (offAt && observation?.running && w.market === 'spot') {
+          const seenAt = d.now.toISOString();
+          const since = previous?.offAt === offAt ? previous.since : seenAt;
+          w.quarantineRunning = { offAt, since, seenAt };
+          if (since === seenAt) event(d, { kind: 'quarantine-running', host: w.host, offAt, since });
+        } else delete w.quarantineRunning;
         if (!observation) continue;
         const { fact, cloudGone, resolved } = observation;
         if (!fact) continue;
@@ -1672,7 +1806,9 @@ export async function nodeWatch(d: SpotDeps): Promise<Out> {
   const unapplied = lockError ? workers.filter(w => observations.has(w.host)).map(w => w.host) : [];
   writeJson(join(dirOf(d), 'watch-last.json'), { ts: d.now.toISOString(), wrote, gone, pruned, skipped: [...skipped, ...unapplied], ...(lockError ? { lockError } : {}) });
   if (lockError) return { outcome: 'fail', error: lockError, wrote, gone, pruned, skipped: [...skipped, ...unapplied] };
-  return { outcome: wrote.length || gone.length ? 'notice' : 'quiet', wrote, gone, pruned, skipped };
+  const retagged = syncSpotRowTags(d);
+  if (retagged.length) event(d, { kind: 'retag', hosts: retagged });
+  return { outcome: wrote.length || gone.length ? 'notice' : 'quiet', wrote, gone, pruned, skipped, ...(retagged.length ? { retagged } : {}) };
 }
 
 export function nodeWatchVerify(d: SpotDeps): Out {
@@ -1685,6 +1821,24 @@ export function nodeWatchVerify(d: SpotDeps): Out {
 
 /** One atomic edit of the resource-facts policy file's `hosts` map (the guardian's spot rows only — callers check the note).
  *  The read-modify-write runs under the file's lock: per-host onboarding locks let two hosts publish at once. */
+/** SPOT-WORK-KINDS-EXPAND: one guardian spot row's declared tags := tags (empty = the key removed) · a person's row is never touched ·
+ *  no write when nothing changes (the watch calls it every tick). */
+export function retagFactsRow(path: string, host: string, tags: readonly string[], stripGate = false): boolean {
+  const same = (r: Rec | undefined) => JSON.stringify(Array.isArray(r?.tags) ? r!.tags : []) === JSON.stringify([...tags])
+    && !(stripGate && Array.isArray(r?.roles) && r.roles.includes('gate'));
+  const own = (r: Rec | undefined) => !!r && String(r.note ?? '').startsWith('guardian-spot');
+  const peek = (readJson<Rec>(path, {}).hosts ?? {}) as Record<string, Rec | undefined>;
+  if (!own(peek[host]) || same(peek[host])) return false;
+  let changed = false;
+  editFactsPolicy(path, (hosts) => {
+    const r = hosts[host] as Rec | undefined;
+    if (!own(r) || same(r)) return;
+    if (stripGate && Array.isArray(r!.roles)) r!.roles = r!.roles.filter(role => role !== 'gate');
+    if (tags.length) r!.tags = [...tags]; else delete r!.tags;
+    changed = true;
+  });
+  return changed;
+}
 export function editFactsPolicy(path: string, edit: (hosts: Record<string, unknown>) => void): void {
   mkdirSync(dirname(path), { recursive: true });
   withFileLockSync(`${path}.lock`, () => {
@@ -1774,6 +1928,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
     },
     onDemandVms: () => readJson<{ vms?: OnDemandVm[] } | null>(join(root, 'vm-roster', 'snapshot.json'), null)?.vms ?? null,
     reservedHosts: () => { try { return resourceFacts().hosts.filter(x => x.health === 'reserved').map(x => x.host); } catch { return []; } },
+    newWorkHold,
     hqHosts: () => { try { return resourceFacts().hosts.filter(x => x.hq).map(x => x.host); } catch { return []; } },
     reserveHost: (host, note) => editFactsPolicy(policyPath(), (hosts) => { const r = ((hosts[host] ??= {}) as Rec); r.health = 'reserved'; r.note = `${note} · 이전: ${String(r.note ?? '')}`.slice(0, 600); }),
     stopOnDemand: (host, reason) => run(process.env.ELANOUS_SPOT_ACTUATOR || DEFAULT_SPOT_ACTUATOR, ['od-stop', host, JSON.stringify({ reason, seatState })], 600_000).status === 0,
@@ -1860,6 +2015,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
       register: (host, row) => editFactsPolicy(policyPath(), (hosts) => { hosts[host] = row; }),
       // only the guardian's own rows (note «guardian-spot …») — a person's host row is never touched
       retire: (host) => editFactsPolicy(policyPath(), (hosts) => { if (String((hosts[host] as Rec | undefined)?.note ?? '').startsWith('guardian-spot')) delete hosts[host]; }),
+      retag: (host, tags, stripGate) => retagFactsRow(policyPath(), host, tags, stripGate),
     },
   };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/HETERO-M1-VERB-ON-HAND-TAB-5-2": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "A pregate handoff is dispatched by the run doctor as a fleet graph job on the shared hand node; collected verb outputs return with no els tab, first message, or screen-tail harvest."
+    }
+  }
+}

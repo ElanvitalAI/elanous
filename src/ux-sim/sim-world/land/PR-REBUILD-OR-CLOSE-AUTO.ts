@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const closed: string[] = [];
     const rebuildPolicy = { base: 'main', seat: 'OP' };
     const target = { repo: 'fixture/landing', cwd: stateRoot };
-    const launch = (pr: PrInfo) => queuePrRebuild(pr, target, rebuildPolicy, stateRoot);
+    const launch = (pr: PrInfo) => queuePrRebuild(pr, target, rebuildPolicy, stateRoot, { onBase: paths => paths }); // fixture: its one file is on base
     const tick = (prs: PrInfo[]) => {
       const deps = {
         stateRoot, now, prs, policy, synthetic: true, incident: null, behind: () => null,

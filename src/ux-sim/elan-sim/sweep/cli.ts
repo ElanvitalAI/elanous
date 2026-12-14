@@ -8,7 +8,7 @@ import { loadSweepPolicy } from './policy.js';
 import { actionlessOf, liaisonMapAt, recordSweep, sweepLive, sweepReplay, sweepScenes, sweepTui, type LayerResult } from './sweep.js';
 import { elsCli, readTui } from './tui.js';
 
-const LAYERS: readonly FindingSource[] = ['scene', 'live', 'tui', 'replay'];
+const LAYERS: readonly FindingSource[] = ['scene', 'live', 'tui', 'replay', 'directive'];
 
 export async function runSweepCli(o: { only?: string; dryRun?: boolean; expectClear?: string; saveScreens?: string; json?: boolean }): Promise<number> {
   const p = loadSweepPolicy();
@@ -33,6 +33,7 @@ export async function runSweepCli(o: { only?: string; dryRun?: boolean; expectCl
     layers.push(sweepTui(p, { reading, prev, actionless: live ? actionlessOf(live) : new Set(), now }));
   }
   if (only.includes('replay')) layers.push(sweepReplay());
+  if (only.includes('directive')) layers.push((await import('./directives.js')).sweepDirectives(p, { stateRoot }));
   let board = null;
   if (!o.dryRun) board = (await import('./board.js')).liveBoard();
   else board = { has: () => false, add: () => {} };
@@ -49,6 +50,8 @@ export async function runSweepCli(o: { only?: string; dryRun?: boolean; expectCl
   if (o.expectClear) {
     // «clear» is only a proof when the layer that observes this shape ran and read everything (not skipped · not partial · not left out)
     const shape = o.expectClear.split('|')[1] ?? '';
+    // a directive breach key names its directive (<owner>|directive-breach|<id>) — a key without the id would match nothing and «pass»
+    if (shape === 'directive-breach' && o.expectClear.split('|').length !== 3) { console.error(`--expect-clear ${o.expectClear}: directive-breach 키는 <owner>|directive-breach|<지시 id> — 지시 id 없는 키는 증거가 아니다`); return 2; }
     const need = layerOfShape(shape);
     const l = layers.find(x => x.layer === need);
     if (!shape || !l || l.status !== 'ok') { console.error(`--expect-clear ${o.expectClear}: layer ${need} ${l ? `${l.status} (${l.why})` : 'not run (--only)'} — 미측정은 증거가 아니다`); return 2; }

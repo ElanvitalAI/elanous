@@ -53,7 +53,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { ackDigestInputs, recordAckDigest, type AckDigestInput, type AckDigestPorts } from '../../msg/msg-ack-digest.js';
-import { canonicalMessageAddress, canonicalSeatId, openMsgStore, validateMessageEnvelope, type Message, type MsgStore } from '../../msg/msg-store.js';
+import { canonicalMessageAddress, canonicalSeatId, openMsgStore, validateMessageEnvelope, type ConsumedDoorPost, type Message, type MessagePostResult, type MsgStore } from '../../msg/msg-store.js';
 import { armMessageFollowUp } from '../../msg/msg-follow-up.js';
 import { parseWatch, suggestWatch, withWatchFooter } from '../../commitment/condition-watch.js';
 import { formatWaitCondition } from '../../msg/self-timer-watch.js';
@@ -359,6 +359,7 @@ export interface MsgPostResult extends Record<string, unknown> {
   ok: true;
   /** The stored row — absent when MAIL-ANTI-FLOOD diverted the post (self-wake · coach-note · folded). */
   message?: Message;
+  consumed?: ConsumedDoorPost;
   /** QUESTION-GATE-NO-DROP — the post was a question the policy answered: STORED in the COS batch (`into`), the answer attached. */
   policyBatched?: { rule: string; door: string; owner: string; into: string; receipt?: string };
   diverted?: 'self-wake' | 'coach-note' | 'folded' | 'retro-turn' | 'proxy-digest';
@@ -451,16 +452,19 @@ export async function dispatchMsgPost(rawArgs: Record<string, unknown>, deps: Ms
     if (gate.envelope.intent !== undefined) threaded.intent = gate.envelope.intent;
     if (gate.envelope.deadlineAt !== undefined) threaded.deadlineAt = gate.envelope.deadlineAt;
     // ELN-MSG-POST-IDEMPOTENT: the sender idempotency key — a retried identical post returns the stored message.
-    try { posted = store.post(threaded, { dedupe: true, attemptToken }); gate.laneCommit?.(); }
+    let outcome: MessagePostResult;
+    try { outcome = store.post(threaded, { dedupe: true, attemptToken, outcome: true }); gate.laneCommit?.(); }
     catch (error) {
       // Ambiguous write (lock/I-O around COMMIT): read by the key before calling it a failure. A validation refusal
       // stored nothing — rethrow it unread.
       if (!/database is locked|SQLITE_BUSY|SQLITE_IOERR|disk I\/O|database is busy/i.test(error instanceof Error ? error.message : String(error))) { gate.laneCancel?.(); throw error; }
-      const landed = (() => { try { return store.findPostByAttempt(attemptToken); } catch { return null; } })();
+      const landed = (() => { try { return store.findPostByAttempt(attemptToken, { outcome: true }); } catch { return null; } })();
       if (landed === null) { gate.laneCancel?.(); throw error; }
       gate.laneCommit?.();
-      posted = landed;
+      outcome = landed;
     }
+    if ('consumed' in outcome) return { ok: true, consumed: outcome, output: `MsgPost ${outcome.from} → ${outcome.to} · ${outcome.consumed}` };
+    posted = outcome;
     // HAND-RAISE-DOMAIN-ROUTING — the same ✋ ask inside the window: the model reads the first row's answer (or «still open»).
     if (posted.handAskRepeat) applyNote += ` · ${handAskReference(store, posted).line}`;
     // ANNOUNCE-UPTAKE — the reply's apply field is the seat's «applied» event (fail-open: the reply is stored).

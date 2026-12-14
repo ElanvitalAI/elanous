@@ -1,6 +1,6 @@
 // ACP-PARITY-RESUME-RESET — the shared reset reader. Expected values are literals (rule 11).
 import { expect, test } from 'bun:test';
-import { isQuotaWording, parseResetAt } from './quota-reset.js';
+import { activeQuotaWindowStart, isQuotaWording, parseResetAt } from './quota-reset.js';
 import { classifyHandFailure } from '../acp/acp-hand-event-adapter.js';
 import { turnReplyFailureMessage, savedFailureCause } from '../tui/core/next-public-reply.js';
 import { nextTuiErrorCard } from '../tui/chat/error-card.js';
@@ -32,4 +32,14 @@ test('the Next TUI failure line shows when the window opens again (the hand scre
   expect(savedFailureCause(line!)).toBe('Rate limit exceeded or provider overloaded');
   expect(turnReplyFailureMessage('t1', true, undefined, 'upstream returned 503 Service Unavailable, retry in 5s')).toBe('요청을 처리하지 못했습니다. (Provider server error)');
   expect(turnReplyFailureMessage('t1', true, undefined, 'HTTP 429 rate limit exceeded for key sk-SECRET123456')).toBe('요청을 처리하지 못했습니다. (Rate limit exceeded or provider overloaded)');
+});
+
+test('the weekly window starts at the inclusive reset instant and ends before the next reset', () => {
+  const start = NOW.toISOString();
+  const end = '2026-12-10T06:00:00.000Z';
+  expect(activeQuotaWindowStart(start, end, NOW.getTime())).toBe(NOW.getTime());
+  expect(activeQuotaWindowStart(start, end, NOW.getTime() - 1)).toBeUndefined();
+  expect(activeQuotaWindowStart(start, end, Date.parse(end))).toBeUndefined();
+  expect(activeQuotaWindowStart('invalid', end, NOW.getTime())).toBeUndefined();
+  expect(activeQuotaWindowStart(start, null, NOW.getTime())).toBeUndefined();
 });

@@ -19,6 +19,7 @@ import { parse as parseYaml } from 'yaml';
 import { resolveBoardTokensLive } from '../../release-loop/release-line.js';
 import { contractDocumentBlock, contractFromDocument, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
 import { repairCellContract } from '../../land-graph/repair-cell.js';
+import { parseForeignPrPolicy, type ForeignPrPolicy } from './foreign-pr.js';
 
 export type GoalKind = string;
 export type Route = 'goal' | 'decompose' | 'human';
@@ -36,6 +37,11 @@ export interface BoardItem {
   readonly owner?: string | null;
   /** the hand that holds the cell right now (a claim) */
   readonly writer?: { readonly seat?: string; readonly at?: string } | null;
+  /** FLEET-SKIP-CLAIMED-CELLS: the cell's current claim from the checklist claim ledger (who · when) — the live board reader
+   *  attaches it (src/kit/cell-busy claimsFromHistory) · absent = unknown */
+  readonly claim?: { readonly seat: string; readonly at: string; readonly by: string } | null;
+  /** the cell's evidence text (`pr:N` names the cell's own PR) */
+  readonly evidence?: string | null;
   readonly dispatchKind?: string | null;
   readonly disposition?: string | null;
   /** FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the cell's goal-contract@1 (the cell door's core-edge-proof) — the goal carries it as
@@ -180,8 +186,10 @@ export interface FleetConductorPolicy {
   readonly lock: { readonly staleMin: number };
   /** FLEET-YIELD-KPI: the implement funnel the report node writes for the owner's KPI (agent home `home` · file `file`) */
   readonly missionDoor: { readonly probeTimeoutSec: number; readonly leaseArgv: readonly string[] };
-  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly home: string; readonly file: string };
+  readonly yield: { readonly windowMin: number; readonly shortWindowMin: number; readonly explorationShare: number; readonly flipMargin: number; readonly noReplyMin: number; readonly maxSilentMissions: number; readonly missionDeadlineMin: number; readonly missionRelay: boolean; readonly relayMissionsMax: number; readonly forcedCapsule: boolean; readonly home: string; readonly file: string };
   readonly templates: Readonly<Record<string, string>>;
+  /** FLEET-NO-PUSH-FOREIGN-PR: who may push to a repaired PR's branch (src/kit/fleet-conductor/foreign-pr.ts) */
+  readonly foreignPr: ForeignPrPolicy;
 }
 
 // ── policy ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -340,6 +348,9 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       if (typeof missionRelay !== 'boolean') throw new Error('fleet-conductor policy: yield.mission_relay must be boolean');
       const relayMissionsMax = num(y, 'relay_missions_max', 'yield');
       if (!Number.isSafeInteger(relayMissionsMax)) throw new Error('fleet-conductor policy: relay_missions_max must be an integer');
+      // FLEET-ROUTE-MISSION-FIRST: absent = true (a goal a host cannot run as a mission still goes there as a capsule, as before).
+      const forcedCapsule = y.forced_capsule ?? true;
+      if (typeof forcedCapsule !== 'boolean') throw new Error('fleet-conductor policy: yield.forced_capsule must be boolean');
       const explorationShare = num(y, 'exploration_share', 'yield', true);
       const flipMargin = num(y, 'flip_margin', 'yield');
       if (explorationShare >= 0.5 || flipMargin > 1) throw new Error('fleet-conductor policy: invalid exploration share or flip margin');
@@ -349,7 +360,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       const missionDeadlineMin = num(y, 'mission_deadline_min', 'yield', true);
       if (missionDeadlineMin <= noReplyMin) throw new Error('fleet-conductor policy: mission deadline must exceed no-reply threshold');
       return { windowMin: num(y, 'window_min', 'yield', true), shortWindowMin: num(y, 'short_window_min', 'yield'),
-        explorationShare, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, missionRelay, relayMissionsMax, home, file };
+        explorationShare, flipMargin, noReplyMin, maxSilentMissions, missionDeadlineMin, missionRelay, relayMissionsMax, forcedCapsule, home, file };
     })(rec(d.yield, 'yield')),
     missionDoor: ((door) => {
       const leaseArgv = strs(door, 'lease_argv', 'mission_door');
@@ -359,6 +370,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       return { leaseArgv, probeTimeoutSec: num(door, 'probe_timeout_sec', 'mission_door') };
     })(rec(d.mission_door, 'mission_door')),
     templates,
+    foreignPr: parseForeignPrPolicy(d.foreign_pr),
   };
 }
 
@@ -397,15 +409,35 @@ export function ineligibleWhy(x: BoardItem, p: FleetConductorPolicy, nowMs: numb
   return null;
 }
 
-/** Board cells the conductor may turn into goals: wanted priority and status · no evidence command yet · not skipped · eligible
- *  by its own fields · not already taken (`taken` = ids the ledger holds) · P-order (policy order) then board order · ≤ limit. */
+export function boardCandidateEligible(x: BoardItem, taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): boolean {
+  return p.board.priorities.includes(x.priority ?? '') && p.board.statuses.includes(x.status ?? '')
+    && !(x.doneCriterion ?? '').includes(p.board.evidenceMarker)
+    && !taken.has(x.id) && !p.board.skip.some(s => x.id.includes(s)) && ineligibleWhy(x, p, nowMs) === null;
+}
+
+export const CONTRACTLESS_CELL_REASON = 'Skipped (missing contract)';
+
+/** Reject otherwise eligible code cells before either the general or feature candidate slots are assigned. */
+export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): { eligible: BoardItem[]; contractless: number } {
+  const eligible: BoardItem[] = [];
+  let contractless = 0;
+  for (const item of items) {
+    if (!boardCandidateEligible(item, taken, p, nowMs)) continue;
+    if (!cellContractOf(item) && !inheritedContract({ id: item.id, kind: kindOf(item.id, p) }, p)) {
+      contractless++;
+      continue;
+    }
+    eligible.push(item);
+  }
+  return { eligible, contractless };
+}
+
+/** Rank board cells within the given limit. The read node admits cells before ranking. */
 export function pickCandidates(version: string, items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, limit: number, nowMs = Date.now()): Candidate[] {
   const prio = (x: BoardItem): number => p.board.priorities.indexOf(x.priority ?? '');
   const kindRank = (x: BoardItem): number => { const k = p.board.kinds.findIndex(k => x.id.startsWith(k.prefix)); return k < 0 ? p.board.kinds.length : k; };
   return items
-    .filter(x => prio(x) >= 0 && p.board.statuses.includes(x.status ?? '')
-      && !(x.doneCriterion ?? '').includes(p.board.evidenceMarker)
-      && !taken.has(x.id) && !p.board.skip.some(s => x.id.includes(s)) && ineligibleWhy(x, p, nowMs) === null)
+    .filter(x => boardCandidateEligible(x, taken, p, nowMs))
     .map((x, i) => ({ x, i }))
     .sort((a, b) => prio(a.x) - prio(b.x) || kindRank(a.x) - kindRank(b.x) || a.i - b.i)
     .slice(0, Math.max(0, limit))

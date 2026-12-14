@@ -25,6 +25,14 @@ check:
   # 대표 12-07 11:3x (classify-red hold 42/h · the main reason bundles end as one-car trains): a solo red that names no file, or a «cannot
   # tell» hold on a car never re-checked, is re-checked once on the NEXT pool hosts before it is blamed or held
   recheck_next_hosts: true
+  # TRAIN-POISON-CAR-STOP (0.4.13 P0 · 12-13 08:4x KST · classify-memory.json flaky["44263"].n = 63): one head of #44263 went red on the
+  # same ratchet test (agent-lint «goal.yaml drift» — agent.yaml edited, generated goal.yaml not regenerated) 63× since 12-12 17:34Z;
+  # every red named a file outside the car → «flaky suspect» hold → park 600 s → re-ride in a bundle → #45887 and others red with it
+  # (~2 h · 0 lands). (a) the N-th solo red of ONE head that shares a failing test name with its last flaky hold (main probed green)
+  # is the car's own: culprit — out of the queue, autopsy → repair route; a new head re-enters clean. 0 = off.
+  poison_after_same_red: 2
+  # ③ a car whose same head was already held as a flaky suspect rides alone — its next red cannot take a bundle down with it.
+  suspect_rides_alone: true
   # SHARD-HOST-COLD-BENCH (12-10 18:2x KST: 9 of 22 shard verdicts in 30 min unmeasured — all on the 17:38 spot batch (16 GB ·
   # slot cap «0 GB of -1 GB» under slots.mem_reserve_gb 16) · new cars kept drawing them · 1 empty train): the last `after` attempts
   # of one shard kind on a host (any cars · rc 2 «not started») inside `window_min` → that host takes no shard of that kind until the

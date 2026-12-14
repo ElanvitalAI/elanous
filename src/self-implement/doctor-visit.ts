@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 import { debug } from '../debug/log.js';
 import { readRunChart, recordRunChartDecision } from './run-chart.js';
@@ -18,6 +19,8 @@ import {
 } from './run-ledger.js';
 import { pickAutohealAction, type AutohealAction } from './stop-autoheal.js';
 import { RUN_STOP_CLASSES, type RunStopClass } from './run-stop.js';
+import { preserveSharedHandGraphResult, resolveRunContract, type SharedHandGraphResult } from './graph-run-contract.js';
+import type { BatchFleet, BatchHost, FleetBatchPolicy } from '../worker/fleet-batch.js';
 /** 사고 원장 루트 기본값 — 운영/시험 우주 상태 디렉터리(없으면 빈 선례 · fail-soft). */
 export function doctorVisitIncidentRoot(): string {
   return elanousStateRoot();
@@ -308,6 +311,90 @@ export interface RunDoctorHandoffResult {
   action?: AutohealAction;
   outcome?: string;
   stopKey: string;
+  /** Set when the doctor ran the handoff's pregate graph on the fleet: collected verb outputs under the shared-hand contract. */
+  graph?: SharedHandGraphResult;
+}
+
+/** The fleet the doctor dispatches a pregate handoff to — a fleet whose `hand` driver runs graphs on the managed hand node. */
+export interface DoctorFleetHandoff {
+  readonly fleet: BatchFleet;
+  /** The configured hand backend the shared hand node runs on (recorded as the result's runtime). */
+  readonly runtime: string;
+  readonly owner?: string;
+  readonly host?: BatchHost;
+  readonly policy?: FleetBatchPolicy;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly signal?: AbortSignal;
+}
+
+/** The pregate graph a supervisor handoff names; such a handoff is executed by the doctor on the fleet, not by the caller. */
+export function doctorHandoffPregateGraph(handoff: Record<string, unknown>): string | null {
+  return typeof handoff.pregateGraph === 'string' && handoff.pregateGraph.trim() ? handoff.pregateGraph.trim() : null;
+}
+
+/** Runs a pregate handoff as one `hand` fleet graph job: never an els tab, first message, or screen-tail harvest. */
+export async function dispatchDoctorFleetGraph(input: {
+  runId: string;
+  stopKey: string;
+  graph: string;
+  fleet: DoctorFleetHandoff;
+}): Promise<{ outcome: string; detail?: string; graph?: SharedHandGraphResult }> {
+  const batch = await import('../worker/fleet-batch.js');
+  const result = await batch.runFleetBatch({
+    fleet: input.fleet.fleet,
+    kind: 'hand',
+    owner: input.fleet.owner ?? 'run-doctor',
+    policy: input.fleet.policy ?? batch.loadFleetBatchPolicy(),
+    host: input.fleet.host ?? batch.liveBatchHost(),
+    goals: [{ id: input.stopKey, goal: `Run doctor pregate for ${input.runId} (${input.stopKey})` }],
+    params: { graph: input.graph },
+    ...(input.fleet.sleep ? { sleep: input.fleet.sleep } : {}),
+    ...(input.fleet.signal ? { signal: input.fleet.signal } : {}),
+  });
+  const envelope = result.envelopes[0];
+  const run = envelope?.graph;
+  if (!envelope || !run) return { outcome: 'needs-human', detail: `fleet pregate graph did not run: ${envelope?.summary ?? 'no envelope'}` };
+  const collectedNodes = run.path.flatMap((nodeId) => {
+    const output = run.outputs[nodeId];
+    if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
+    const record = output as Record<string, unknown>;
+    const evidence = record.evidence;
+    if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) || typeof (evidence as Record<string, unknown>).verb !== 'string') return [];
+    return [{ nodeId, outcome: typeof record.outcome === 'string' ? record.outcome : run.status, result: record.result,
+      ...(record.undo !== undefined ? { undo: record.undo } : {}), evidence: evidence as Record<string, unknown> }];
+  });
+  const ok = envelope.state === 'done' && run.status === 'done';
+  const graph = preserveSharedHandGraphResult({ ok, outcome: run.status, graphId: run.graphId, runId: run.runId,
+    runtime: input.fleet.runtime, contract: resolveRunContract({ env: process.env }), collectedNodes });
+  if (!ok) return { outcome: 'needs-human', detail: `fleet pregate graph ${run.status}: ${envelope.summary}`, graph };
+  return { outcome: `fleet-graph-${run.status}`, detail: `${graph.verbOutputs.length} verb output(s) via ${run.path.join('>')}`, graph };
+}
+
+export async function dispatchLiveDoctorFleetGraph(input: {
+  runId: string;
+  stopKey: string;
+  graph: string;
+  cwd: string;
+  signal: AbortSignal;
+}): ReturnType<typeof dispatchDoctorFleetGraph> {
+  const [{ createWorkerFleet }, { createHandFleetDriver, elsSocketRequester }, { createFleetAcpHand },
+    { WorkerRegistryStore }, { nexusRootDir }] = await Promise.all([
+    import('../worker/fleet.js'), import('../worker/fleet-hand.js'), import('../worker/fleet-hand-acp.js'),
+    import('../nexus/worker-registry/store.js'), import('../nexus/paths.js'),
+  ]);
+  const runtime = 'claude';
+  const root = nexusRootDir();
+  const hand = createFleetAcpHand(runtime, input.cwd, join(root, 'hand-handoffs'));
+  const store = new WorkerRegistryStore(join(root, 'worker-registry.sqlite'));
+  try {
+    const fleet = createWorkerFleet({ store, drivers: [createHandFleetDriver(elsSocketRequester(), { hand })] });
+    return await dispatchDoctorFleetGraph({
+      runId: input.runId, stopKey: input.stopKey, graph: resolve(input.cwd, input.graph),
+      fleet: { fleet, runtime, signal: input.signal },
+    });
+  } finally {
+    store.close();
+  }
 }
 
 /** Consume one persisted run-supervisor handoff through PR1's graph-aware stop prescription. */
@@ -316,6 +403,9 @@ export async function runDoctorHandoff(input: {
   stopKey: string;
   dir?: string;
   dispatch: (action: AutohealAction, handoff: Record<string, unknown>) => Promise<{ outcome: string; detail?: string }> | { outcome: string; detail?: string };
+  /** The fleet a handoff naming `pregateGraph` runs on — the doctor owns that dispatch. */
+  fleet?: DoctorFleetHandoff;
+  dispatchPregate?: (graph: string) => ReturnType<typeof dispatchDoctorFleetGraph>;
 }): Promise<RunDoctorHandoffResult> {
   const entries = loadRunLedger(input.runId, input.dir);
   if (entries === null) return { status: 'missing-handoff', stopKey: input.stopKey };
@@ -365,10 +455,19 @@ export async function runDoctorHandoff(input: {
 
   let outcome: string;
   let detail: string | undefined;
+  let graph: SharedHandGraphResult | undefined;
+  const pregateGraph = doctorHandoffPregateGraph(handoff.data);
   try {
-    const result = await input.dispatch(prescription.action, handoff.data);
+    const result: { outcome: string; detail?: string; graph?: SharedHandGraphResult } = pregateGraph
+      ? input.dispatchPregate
+        ? await input.dispatchPregate(pregateGraph)
+        : input.fleet
+          ? await dispatchDoctorFleetGraph({ runId: input.runId, stopKey: input.stopKey, graph: pregateGraph, fleet: input.fleet })
+          : { outcome: 'needs-human', detail: 'pregate handoff has no fleet to run its graph on' }
+      : await input.dispatch(prescription.action, handoff.data);
     outcome = result.outcome;
     detail = result.detail;
+    graph = result.graph;
   } catch (error) {
     outcome = 'needs-human';
     detail = error instanceof Error ? error.message : String(error);
@@ -385,7 +484,7 @@ export async function runDoctorHandoff(input: {
     why: detail ?? outcome, readStopKeys: chartBefore.map((cell) => cell.stopKey), dir: input.dir ?? runLedgerDir() });
   debug.log('run-doctor', 'action', { runId: input.runId, stopKey: input.stopKey, action: prescription.action,
     source: prescription.source, outcome, executed: !needsHuman });
-  return { status: needsHuman ? 'needs-human' : 'acted', action: prescription.action, outcome, stopKey: input.stopKey };
+  return { status: needsHuman ? 'needs-human' : 'acted', action: prescription.action, outcome, stopKey: input.stopKey, ...(graph ? { graph } : {}) };
 }
 
 /** Project logged review briefs into status without changing the run-ledger schema. Keep the latest observation per PR. */

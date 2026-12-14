@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   CHAT_CARD_REGISTRY, CHAT_CARD_STRINGS, DASHBOARD_PRESETS, chatCardKindOfFence, chatCardLabel, formatChatCard, parseChatCards,
-  resolveCardProfile, validateChatCard, type ChatCard,
+  resolveCardProfile, validateChatCard, dashboardCardGrid, changeDashboardSymbol, DASHBOARD_REFRESH_SEC, type ChatCard,
 } from './chat-card';
 import { buildPrStatusCard, githubAdapter, landTrainAdapter, redactReason, type Run } from './pr-status-adapters';
 import { VIEW_REGISTRY, graphRunFromRelease, viewOpenErrors, viewTabKey } from './view-contract';
@@ -162,5 +162,56 @@ describe('view@1 · widget → tab', () => {
     for (const v of VIEW_REGISTRY) expect(CHAT_CARD_STRINGS[v.title]).toBeDefined();
     expect(viewOpenErrors({ view: 'stock', params: { tickers: ['005930.KO'], timeframe: '1d' } })).toEqual([]);
     expect(viewOpenErrors({ view: 'stock', params: { timeframe: '1d' } })).toEqual(['opens.params: tickers']);
+  });
+});
+
+describe('dashboard placement grid', () => {
+  it('orders, sizes and clamps validated dashboard cards', async () => {
+    const base = (await buildPrStatusCard(42, [githubAdapter(fake({ 'gh pr view 42': JSON.stringify(GH) }))], at))!;
+    const cards = (['s', 'm', 'l', 'wide', 's'] as const).map((size, i) => ({ ...base, placement: { zone: 'dashboard' as const, size, pinned: i === 4, refreshSec: [1, 15, 60, 3600, 4000][i], linkGroup: 'stocks' } }));
+    const result = dashboardCardGrid(cards);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.cards.map(c => c.card.placement?.size)).toEqual(['s', 's', 'm', 'l', 'wide']);
+    expect(result.cards.map(c => c.width)).toEqual([1, 1, 2, 3, 4]);
+    expect(result.cards.map(c => c.card.placement?.refreshSec)).toEqual([DASHBOARD_REFRESH_SEC.max, DASHBOARD_REFRESH_SEC.min, 15, 60, 3600]);
+    const updated = changeDashboardSymbol(result.cards, 0, 'ABC');
+    expect(updated.map(c => c.symbol)).toEqual(['ABC', 'ABC', 'ABC', 'ABC', 'ABC']);
+  });
+  it('clamps only valid integers and preserves missing and boundary values', async () => {
+    const base = (await buildPrStatusCard(42, [githubAdapter(fake({ 'gh pr view 42': JSON.stringify(GH) }))], at))!;
+    const { min, max, default: middle } = DASHBOARD_REFRESH_SEC;
+    for (const [value, expected] of [[min - 1, min], [min, min], [middle, middle], [max, max], [max + 1, max], [undefined, undefined]] as const) {
+      const result = dashboardCardGrid([{ ...base, placement: { zone: 'dashboard', refreshSec: value } }]);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.cards[0]!.card.placement?.refreshSec).toBe(expected);
+    }
+    for (const value of ['60', null, NaN, Infinity, 1.5]) {
+      expect(dashboardCardGrid([{ ...base, placement: { zone: 'dashboard', refreshSec: value } }])).toEqual({ ok: false, reason: 'placement.refreshSec' });
+    }
+  });
+  it('updates only the selected group and makes repeated changes idempotent', async () => {
+    const base = (await buildPrStatusCard(42, [githubAdapter(fake({ 'gh pr view 42': JSON.stringify(GH) }))], at))!;
+    const result = dashboardCardGrid(['a', 'b', 'a', undefined].map(linkGroup => ({ ...base, placement: { zone: 'dashboard', linkGroup } })));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const changed = changeDashboardSymbol(result.cards, 0, 'ABC');
+    expect(changed.map(c => c.symbol)).toEqual(['ABC', undefined, 'ABC', undefined]);
+    expect(changed[1]).toBe(result.cards[1]);
+    const repeated = changeDashboardSymbol(changed, 0, 'ABC');
+    expect(repeated.every((c, i) => c === changed[i])).toBe(true);
+    expect(changeDashboardSymbol(changed, 3, 'DEF').map(c => c.symbol)).toEqual(['ABC', undefined, 'ABC', 'DEF']);
+  });
+  it('preserves the relative order of cards within each pinned priority', async () => {
+    const base = (await buildPrStatusCard(42, [githubAdapter(fake({ 'gh pr view 42': JSON.stringify(GH) }))], at))!;
+    const cards = [false, true, false, true].map((pinned, i) => ({ ...base, data: { ...base.data, title: String(i) }, placement: { zone: 'dashboard', pinned } }));
+    const result = dashboardCardGrid(cards);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.cards.map(c => c.card.data.title)).toEqual(['1', '3', '0', '2']);
+  });
+  it('rejects malformed input without throwing', () => {
+    expect(dashboardCardGrid(null)).toEqual({ ok: false, reason: 'cards: expected array' });
+    expect(dashboardCardGrid([null])).toEqual({ ok: false, reason: 'card: expected object' });
+    expect(dashboardCardGrid([{}])).toEqual({ ok: false, reason: 'placement.zone: expected dashboard' });
   });
 });

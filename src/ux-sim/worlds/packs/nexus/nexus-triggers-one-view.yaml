@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: NEXUS-TRIGGERS-ONE-VIEW
+    module: src/ux-sim/sim-world/nexus/nexus-triggers-one-view.ts

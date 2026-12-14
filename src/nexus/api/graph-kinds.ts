@@ -1,6 +1,10 @@
 import { parse as parseYaml } from 'yaml';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { LOCAL_SKILLS_DIR } from '../../config.js';
+import { listWeavePaletteEntries } from '../../graph-v2/vocab-registry.js';
+import { listInstalledPlugins } from '../../plugins/install/plugin-install.js';
 import { debug } from '../../debug/log.js';
-import { listNodeKinds, type GraphKind } from '../../graph-kinds/registry.js';
+import { listNodeKinds, nodeKindAudience, type GraphKind } from '../../graph-kinds/registry.js';
 import { parseGraphTemplateYaml } from '../../self-implement/graph-yaml.js';
 import { parseWorkflowYaml } from '../../workflow-runtime/parser.js';
 import { checkAuth } from './meta-auth.js';
@@ -11,12 +15,24 @@ function isGraph(value: unknown): value is GraphKind {
   return value === 'harness' || value === 'workflow';
 }
 
-export function handleGraphKindsGet(req: Request, opts: MetaApiOpts): Response {
+export function handleGraphKindsGet(req: Request, opts: MetaApiOpts, root?: string): Response {
   if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
   const url = new URL(req.url);
   const graph = url.searchParams.get('graph');
   if (graph !== null && !isGraph(graph)) return jsonResponse({ error: 'bad_request', reason: 'graph must be harness or workflow' }, 400);
-  return jsonResponse({ kinds: listNodeKinds(graph ?? undefined).map(({ graph, kind, plugin, description, schema, core }) => ({ graph, kind, plugin, description, schema, core })) });
+  // `audience` (WEAVE-PALETTE-NO-HQ-KITS-1213): every kind is listed with who it is for — the palette leaves `hq` out for a
+  // normal user (graph-kinds/audience.ts) · validation and saved graphs still see every kind.
+  const kinds = listNodeKinds(graph ?? undefined).map((entry) => {
+    const { graph, kind, plugin, description, schema, core } = entry;
+    return { graph, kind, plugin, description, schema, core, audience: nodeKindAudience(entry) };
+  });
+  const declarations = graph === 'workflow' ? [] : listWeavePaletteEntries(
+    listInstalledPlugins(root ?? elanousStateRoot()), root === undefined ? LOCAL_SKILLS_DIR : undefined,
+  );
+  return jsonResponse({ kinds: [...kinds, ...declarations.map(({ declaration, plugin }) => ({
+    graph: 'harness', kind: declaration.id, plugin, description: declaration.palette,
+    schema: {}, core: false, audience: 'product' as const, declaration,
+  }))] });
 }
 
 const harnessShape = {

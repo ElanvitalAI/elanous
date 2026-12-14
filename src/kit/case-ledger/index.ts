@@ -12,6 +12,7 @@
 // transition table below (no other move is written) ⊕ the case's own slaMin / 수복과 인계 = the caller acts (retry ·
 // card) and records the move; a write that fails returns null (fail-soft — the detection still happened, the next tick
 // writes it again because the case is still not in the ledger).
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAuditSafe, readAuditTail } from '../audit-ledger/index.js';
 
@@ -69,8 +70,22 @@ export function foldCases(rows: readonly CaseRow[]): Case[] {
   return [...by.values()];
 }
 
-export function readCases(stateRoot: string, domain: string, limit = 5000): Case[] {
-  return foldCases(readAuditTail<CaseRow>(casePath(stateRoot, domain), limit));
+export function readCases(stateRoot: string, domain: string, limit = 5000, backupSuffixes: readonly string[] = []): Case[] {
+  const path = casePath(stateRoot, domain);
+  const backups = backupSuffixes.slice().reverse().map(suffix => path + suffix).filter(existsSync);
+  if (backups.length === 0) return foldCases(readAuditTail<CaseRow>(path, limit));
+  const readRows = (file: string): CaseRow[] => {
+    let text: string;
+    try { text = readFileSync(file, 'utf8'); }
+    catch (err) { if ((err as NodeJS.ErrnoException).code === 'ENOENT') return []; throw err; }
+    const rows: CaseRow[] = [];
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try { rows.push(JSON.parse(line) as CaseRow); } catch { /* skip torn or malformed rows */ }
+    }
+    return rows;
+  };
+  return foldCases([...backups.flatMap(readRows), ...readRows(path)]);
 }
 
 function write(stateRoot: string, row: CaseRow): boolean {
@@ -79,32 +94,32 @@ function write(stateRoot: string, row: CaseRow): boolean {
 
 /** Open (or re-open) a case on detection. Idempotent: a case that is not resolved yet (detected · acting · escalated) is
  *  returned as is — nothing written; only a resolved case reopens on a new detection. */
-export function openCase(stateRoot: string, c: { domain: string; id: string; subject: string; owner: string; slaMin: number; by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date): Case | null {
-  const cur = readCases(stateRoot, c.domain).find(x => x.id === c.id);
+export function openCase(stateRoot: string, c: { domain: string; id: string; subject: string; owner: string; slaMin: number; by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date, backupSuffixes: readonly string[] = []): Case | null {
+  const cur = readCases(stateRoot, c.domain, 5000, backupSuffixes).find(x => x.id === c.id);
   if (cur && cur.state !== 'resolved') return cur;
   const row: CaseRow = { id: c.id, domain: c.domain, state: 'detected', at: now.toISOString(), by: c.by, why: c.why, subject: c.subject, owner: c.owner, slaMin: c.slaMin, ...(c.refs?.length ? { refs: c.refs } : {}), ...(c.meta ? { meta: c.meta } : {}) };
   if (!write(stateRoot, row)) return null;
-  return readCases(stateRoot, c.domain).find(x => x.id === c.id) ?? null;
+  return readCases(stateRoot, c.domain, 5000, backupSuffixes).find(x => x.id === c.id) ?? null;
 }
 
 /** Move a case (only along MOVES). The same state twice writes nothing — except `acting`, which records one more normalize
  *  attempt each time. Returns the case after the move, or null (unknown · refused · write failed). */
-export function moveCase(stateRoot: string, domain: string, id: string, to: CaseState, m: { by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date): Case | null {
-  const cur = readCases(stateRoot, domain).find(x => x.id === id);
+export function moveCase(stateRoot: string, domain: string, id: string, to: CaseState, m: { by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date, backupSuffixes: readonly string[] = []): Case | null {
+  const cur = readCases(stateRoot, domain, 5000, backupSuffixes).find(x => x.id === id);
   if (!cur) return null;
   if (cur.state === to && to !== 'acting') return cur;
   if (cur.state !== to && !MOVES[cur.state].includes(to)) return null;
   if (!write(stateRoot, { id, domain, state: to, at: now.toISOString(), by: m.by, why: m.why, ...(m.refs?.length ? { refs: m.refs } : {}), ...(m.meta ? { meta: m.meta } : {}) })) return null;
-  return readCases(stateRoot, domain).find(x => x.id === id) ?? null;
+  return readCases(stateRoot, domain, 5000, backupSuffixes).find(x => x.id === id) ?? null;
 }
 
 /** Record a fact on a case that is not resolved (a merged detector · a ladder step) — the state does not move; `meta` is
  *  shallow-merged into the case's fields. Returns the case after the note, or null (unknown · resolved · write failed). */
-export function noteCase(stateRoot: string, domain: string, id: string, m: { by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date): Case | null {
-  const cur = readCases(stateRoot, domain).find(x => x.id === id);
+export function noteCase(stateRoot: string, domain: string, id: string, m: { by: string; why: string; refs?: readonly string[]; meta?: Readonly<Record<string, unknown>> }, now: Date, backupSuffixes: readonly string[] = []): Case | null {
+  const cur = readCases(stateRoot, domain, 5000, backupSuffixes).find(x => x.id === id);
   if (!cur || cur.state === 'resolved') return null;
   if (!write(stateRoot, { id, domain, state: cur.state, note: true, at: now.toISOString(), by: m.by, why: m.why, ...(m.refs?.length ? { refs: m.refs } : {}), ...(m.meta ? { meta: m.meta } : {}) })) return null;
-  return readCases(stateRoot, domain).find(x => x.id === id) ?? null;
+  return readCases(stateRoot, domain, 5000, backupSuffixes).find(x => x.id === id) ?? null;
 }
 
 export const openCases = (cases: readonly Case[]): Case[] => cases.filter(c => isOpen(c.state));

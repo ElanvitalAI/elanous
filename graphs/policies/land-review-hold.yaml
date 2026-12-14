@@ -101,6 +101,23 @@ identity:
   # LAND-DECIDE-IDENTITY-DISK-CACHE (12-07): measured identities (head ⊕ merge-base ⊕ whitespace — immutable) survive the tick process
   # in land-graph/receipt-identity-cache.jsonl · this many newest rows kept (≈ open PRs × heads × merge-bases · 12-07: ~400 open).
   disk_cache_max: 20000
+  # REVIEW-DISPOSITION-CARRY-FORWARD 1차 (0.4.14 P0 · 대표 12-13 15:5x «스마트 영수증에서 해결할 일인데 아직도 단순히 head 가 바뀌었다고
+  # 다 무효가 되는 형태인가요» · 감사 seat-state/OP/SMART-RECEIPT-ADOPTION-AND-FLEET-LAND-1211.md §3 칸 ⑦ ⑧).
+  # S: the identity door above keys pregate GREEN · review PASS/FAIL · waivers on the PR-own diff (12-13: receipt.carried 557). Two
+  #    readers still keyed on the head: the review round cap (self-review-cli savedReviewEvidence().heads · train intake round-cap) and
+  #    the review-waiver dispositions (AI rationale · triage · independent check · crown card · repair row = `pr:head`).
+  # C: a main-merge-only head spent a review round and dropped every disposition — the card 대표 was about to sign read «head 바뀜 ·
+  #    무효» (#45956 D-20261213-06), the AI rationale was posted and waited on again, and a repair row was written for a head the PR
+  #    had already left (#45150).
+  # A: both readers ask the same door (no second identity): round_key own-diff = heads of one identity are ONE review round ·
+  #    disposition_key own-diff = dispositions are filed under pr@ownDiffId, so a main-merge-only head keeps them (an open card stays,
+  #    a YES is written for the current head of the same diff). Any own-diff change still starts over (delta carry = 2차 PR).
+  #    Unmeasured = keyed by head (fail closed).
+  # 세 얼굴: 관측 = debug `review.round-by-diff {heads, rounds, groups}` ⊕ waiver audit `signature-carried {from_head, to_head, patch_id}` ⊕
+  #          repair rows carry `patch_id` · 판단 근거 = this file ⊕ kit/receipt-identity · 수복과 인계 = the cap / card / rationale keep
+  #          their state across a main merge; a real own-diff change gets a new round / card as before.
+  round_key: own-diff
+  disposition_key: own-diff
   # Which receipts carry to a head of equal identity. FAIL carries symmetrically with PASS (a main merge never clears a FAIL).
   carry:
     review_clear: true
@@ -118,8 +135,11 @@ waiver:
   delegated_actor_prefix: 'DELEGATION:'
   # The signed delegations such a row must name (and be written inside the delegation's window) — any other id is refused.
   delegation_policy: graphs/policies/review-waiver-delegation.yaml
-  # A waiver signed on Telegram (대표 YES on the card) stands for exactly that head — never carried to another head of the same diff.
+  # A waiver signed on Telegram (대표 YES on the card) stands for exactly the signed change — never carried across an own-diff change.
   head_exact_via: [telegram]
+  # REVIEW-DISPOSITION-CARRY-FORWARD 1차 (대표 12-13 15:5x · 11-28 «자기 diff 가 같으면 유효»): true = such a signature also stands for a
+  # head of the SAME PR-own diff identity (identity: above · a main-merge-only head) · false = exactly the signed head (the old rule).
+  head_exact_same_diff: true
 
 held:
   # A PR carrying one of these labels is an explicit hold: never auto-readied (PR triage keep_labels) and never landed.

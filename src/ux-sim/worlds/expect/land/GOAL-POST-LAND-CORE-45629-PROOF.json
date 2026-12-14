@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45629-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic events render the actual node usage badges and monthly estimate, with failed retry and unscheduled controls.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

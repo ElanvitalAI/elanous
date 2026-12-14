@@ -23,7 +23,7 @@ import { ensureAuthToken } from '../auth/acp-token.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { noteDirective } from '../kit/crown-directive/index.js';
 import { knownSeats } from '../msg/msg-reset.js';
-import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, LOOP_AGENT_SEATS, MSG_PUBLIC_SUBCOMMANDS, openMsgStore, openMsgStoreReadOnly, type Message, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
+import { canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, LOOP_AGENT_SEATS, MSG_PUBLIC_SUBCOMMANDS, openMsgStore, openMsgStoreReadOnly, type Message, type MessagePostResult, type MessageEnvelope, type MsgStore } from '../msg/msg-store.js';
 import { parseScheduledAt, scheduleOneShotMail, scheduledOneShotDbPath } from '../msg/scheduled-one-shot.js';
 import { archiveDeliveredRows, defaultArchivePath, MSG_ARCHIVE_DEFAULT_DAYS } from '../msg/msg-archive.js';
 import { cleanupSeatCursors, formatSeatCursorCleanup } from '../msg/seat-cursor-cleanup.js';
@@ -972,14 +972,14 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       // the body-hash window does not apply there).
       // MAIL-ANTI-FLOOD E·F·G — kind ⊕ needsReply (a kind-less post is stored as passive info ⊕ one warning line) · self-mail → scheduled wake ·
       // coach injection → coach note · a saturated receiver folds non-urgent posts into its digest. A keyed channel
-      // mirror (`--origin-key`) is a programmatic relay: legacy shape, never diverted.
+      // mirror (`--origin-key`) bypasses the CLI gate and goes through the store policy.
       let gate: ReturnType<typeof gatePost> | null = null;
       let coalescedInto: number | null = null;
       const attemptToken = randomUUID();
-      let stored: Message | null;
+      let stored: MessagePostResult | null;
       try {
         stored = withStore(store => {
-          if (opts.originKey !== undefined) return store.appendWithProvenance(envelope, opts.originKey);
+          if (opts.originKey !== undefined) return store.appendWithProvenance(envelope, opts.originKey, { outcome: true });
           // G — an order from above on the ladder is never folded (same ladder relation the receiver's router reads).
           let senderAbove: boolean | undefined;
           try { senderAbove = senderAboveOnLadder(loadFederationLadder(), envelope.from, envelope.to); } catch { senderAbove = undefined; }
@@ -1016,7 +1016,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
             ...(gate.envelope.intent !== undefined ? { intent: gate.envelope.intent } : {}), ...(gate.envelope.deadlineAt !== undefined ? { deadlineAt: gate.envelope.deadlineAt } : {}) });
           const laneCancel = gate.laneCancel;
           const laneCommit = gate.laneCommit;
-          try { const row = store.post(envelope, { dedupe: opts.dedupe !== false, attemptToken }); laneCommit?.(); return row; }
+          try { const row = store.post(envelope, { dedupe: opts.dedupe !== false, attemptToken, outcome: true }); laneCommit?.(); return row; }
           catch (error) {
             // A validation refusal stored nothing: release the proxy-lane slot now (an ambiguous storage error is settled below).
             if (!/database is locked|SQLITE_BUSY|SQLITE_IOERR|disk I\/O|database is busy/i.test(error instanceof Error ? error.message : String(error))) laneCancel?.();
@@ -1028,10 +1028,10 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
         // (bad origin key, recipient mismatch, unknown group) stored nothing by definition — report it as is.
         const message = error instanceof Error ? error.message : String(error);
         if (!/database is locked|SQLITE_BUSY|SQLITE_IOERR|disk I\/O|database is busy/i.test(message)) throw error;
-        let landed: Message | null = null;
+        let landed: MessagePostResult | null = null;
         try {
           landed = withStore(store => opts.originKey === undefined
-            ? store.findPostByAttempt(attemptToken)
+            ? store.findPostByAttempt(attemptToken, { outcome: true })
             : store.findByProvenanceKeyFor(opts.originKey, envelope)); // r3 MF2: same sender → recipient only
         } catch { /* still unknown: report the write error */ }
         if (landed === null) {
@@ -1041,7 +1041,7 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
           throw error;
         }
         { const g = gate as ReturnType<typeof gatePost> | null; if (g?.action === 'post') g.laneCommit?.(); }
-        debug.log('msg.post', 'recovered-after-error', { msgId: landed.id, from, to, by: opts.originKey === undefined ? 'attempt' : 'origin-key',
+        debug.log('msg.post', 'recovered-after-error', { msgId: 'consumed' in landed ? undefined : landed.id, from, to, by: opts.originKey === undefined ? 'attempt' : 'origin-key',
           error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
         stored = landed;
       }
@@ -1054,6 +1054,11 @@ export function registerMsgCommands(program: Command, deps: MsgCliDeps = {}): vo
       }
       if (decided?.action === 'post' && decided.warning) out.error(decided.warning);
       if (stored === null) throw new Error('msg post: nothing stored');
+      if ('consumed' in stored) {
+        const outcome = stored;
+        emit(outcome, opts.json, () => out.log(`msg post: ${outcome.from} → ${outcome.to} · ${outcome.consumed}`));
+        return;
+      }
       const posted: Message = stored;
       // MAIL-DEAD-ADDRESS-GUARD — the address book moved it (an old address → its answering party): say so once.
       if (posted.to !== canonicalMessageAddress(envelope.to) && (posted.refs ?? []).some(r => r.startsWith('forwarded-from:'))) out.error(`msg post: ${envelope.to} → forwarded to ${posted.to} (address book)`);

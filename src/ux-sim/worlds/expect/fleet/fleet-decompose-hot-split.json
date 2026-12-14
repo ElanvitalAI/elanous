@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOT-FILE-SPLIT-FLEET-DECOMPOSE-F04439": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Separate core modules preserve the large goal decomposition and small goal launch routes."
+    }
+  }
+}

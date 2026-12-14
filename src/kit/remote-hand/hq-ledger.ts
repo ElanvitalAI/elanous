@@ -27,6 +27,9 @@ export const HQ_WORK_CELLS = 'work-cells';
 /** Read-only, computed account pacing from the HQ usage ledger. */
 export const HQ_ACCOUNT_PACE = 'account-pace';
 
+/** Read-only guardian snapshot from the HQ resource ledger. */
+export const HQ_LLM_STATE = 'llm-state';
+
 type HqSyncRun = (argv: readonly string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
 
 /** ACCOUNT-PACE-REMOTE-MEMO (12-07) — every llm pick / decide / hand spawn on a remote hand called this with no memo: one ssh
@@ -34,27 +37,36 @@ type HqSyncRun = (argv: readonly string[], timeoutMs: number) => { status: numbe
  *  blocked the caller up to 20 s each time. The local path already memoizes the same pacing for 30 s (llm-mix LIVE_MEMO_MS);
  *  the remote answer — and a failure — now keep for the same window per (run, wrapper). */
 export const HQ_ACCOUNT_PACE_MEMO_MS = 30_000; // not-policy: same window as the local livePacing memo
-const paceMemo = new WeakMap<HqSyncRun, Map<string, { at: number; ok: boolean; value: unknown }>>();
+const syncReadMemo = new WeakMap<HqSyncRun, Map<string, { at: number; ok: boolean; value: unknown }>>();
 
 /** `clock` is read after the HQ call, so the window starts when the answer (or the failure) came back — a 20 s timeout still keeps
  *  its failure for the full window. A run that throws is a failure too. */
 export function hqAccountPaceSync(hqEln: string, run: HqSyncRun = liveSyncRun, clock: () => number = Date.now): unknown {
-  let byHq = paceMemo.get(run);
-  if (!byHq) { byHq = new Map(); paceMemo.set(run, byHq); }
+  return hqReadSync(hqEln, HQ_ACCOUNT_PACE, 'HQ account pace unavailable', run, clock);
+}
+
+export function hqLlmStateSync(hqEln: string, run: HqSyncRun = liveSyncRun, clock: () => number = Date.now): unknown {
+  return hqReadSync(hqEln, HQ_LLM_STATE, 'HQ guardian state unavailable', run, clock);
+}
+
+function hqReadSync(hqEln: string, runtime: string, unavailable: string, run: HqSyncRun, clock: () => number): unknown {
+  let byRequest = syncReadMemo.get(run);
+  if (!byRequest) { byRequest = new Map(); syncReadMemo.set(run, byRequest); }
+  const key = JSON.stringify([hqEln, runtime]);
   const now = clock();
-  const hit = byHq.get(hqEln);
+  const hit = byRequest.get(key);
   if (hit && now >= hit.at && now - hit.at < HQ_ACCOUNT_PACE_MEMO_MS) {
-    if (!hit.ok) throw new Error('HQ account pace unavailable');
+    if (!hit.ok) throw new Error(unavailable);
     return hit.value;
   }
   let answer: ReturnType<typeof parseHqDoorAnswer> = null;
   try {
-    const r = run(hqToolArgv(hqEln, HQ_ACCOUNT_PACE, {}), 20_000);
+    const r = run(hqToolArgv(hqEln, runtime, {}), 20_000);
     answer = r.status === 0 ? parseHqDoorAnswer(r.stdout) : null;
   } catch { answer = null; }
   const doneAt = clock();
-  if (!answer || !answer.ok) { byHq.set(hqEln, { at: doneAt, ok: false, value: undefined }); throw new Error('HQ account pace unavailable'); }
-  byHq.set(hqEln, { at: doneAt, ok: true, value: answer.result });
+  if (!answer || !answer.ok) { byRequest.set(key, { at: doneAt, ok: false, value: undefined }); throw new Error(unavailable); }
+  byRequest.set(key, { at: doneAt, ok: true, value: answer.result });
   return answer.result;
 }
 
@@ -115,7 +127,7 @@ export function formatHqDoorAnswer(answer: HqDoorAnswer): string {
 }
 
 /** Ledger reads — every other ledger runtime writes (a lost answer is «indeterminate», and it carries a request id). */
-const HQ_READ_RUNTIMES: ReadonlySet<string> = new Set(['msg_list', 'checklist_list', 'msg_inbox', HQ_WORK_CELLS, HQ_SEAT_MAIL_READ, HQ_ACCOUNT_PACE]);
+const HQ_READ_RUNTIMES: ReadonlySet<string> = new Set(['msg_list', 'checklist_list', 'msg_inbox', HQ_WORK_CELLS, HQ_SEAT_MAIL_READ, HQ_ACCOUNT_PACE, HQ_LLM_STATE]);
 export const isHqWrite = (runtimeId: string): boolean => !HQ_READ_RUNTIMES.has(runtimeId);
 
 /** The argv one forwarded call runs (pure). Args travel base64 so no shell layer (local · ssh · HQ login shell) re-reads them. */

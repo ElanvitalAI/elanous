@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createDesignBoard, designBoardHref, getDesignBoard, listDesignBoards, saveDesignBoard, type DesignBoard } from './design-boards-client';
+import { withProject } from './design-project';
 
 type Call = { path: string; init?: RequestInit };
 function fake(responder: (c: Call) => Response | Promise<Response>) {
@@ -16,7 +17,7 @@ test('list passes rows and the empty reason through · offline never throws', as
   const none = fake(() => json({ ok: true, repoRoot: null, reason: 'no-repository', boards: [] }));
   expect(await listDesignBoards(none.client)).toMatchObject({ boards: [], reason: 'no-repository' });
   const down = fake(() => { throw new Error('net'); });
-  expect(await listDesignBoards(down.client)).toEqual({ boards: [], reason: 'offline', repoRoot: null });
+  expect(await listDesignBoards(down.client)).toEqual({ boards: [], components: [], reason: 'offline', repoRoot: null });
 });
 
 test('get / create / save hit the right method and path · refusals carry reasons', async () => {
@@ -29,4 +30,14 @@ test('get / create / save hit the right method and path · refusals carry reason
   expect(await saveDesignBoard(f.client, board)).toEqual({ ok: false, reason: 'invalid-board', errors: ['x'], status: 400 });
   expect(f.calls[2]!.path).toBe('/v1/design/boards/b1');
   expect(designBoardHref('a b')).toBe('/design/board?id=a%20b');
+});
+
+test('the page project rides on every Design call and link (?project=) · none → unchanged', async () => {
+  const f = fake(() => json({ ok: true, repoRoot: '/p', reason: null, boards: [], components: [{ id: 'c1', name: 'Card', layerCount: 1 }] }));
+  expect((await listDesignBoards(f.client, 'p 1')).components).toEqual([{ id: 'c1', name: 'Card', layerCount: 1 }]);
+  expect(f.calls[0]!.path).toBe('/v1/design/boards?project=p%201');
+  await listDesignBoards(f.client, null);
+  expect(f.calls[1]!.path).toBe('/v1/design/boards');
+  expect(withProject('/design/board?id=b1', 'p1')).toBe('/design/board?id=b1&project=p1');
+  expect(withProject('/design/board?id=b1', null)).toBe('/design/board?id=b1');
 });

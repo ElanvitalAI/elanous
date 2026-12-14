@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45621-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic COS ticks defer a rollback contaminated by a pre-adoption incident and still roll back on clean low KPI.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

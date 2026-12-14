@@ -681,7 +681,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       try { bh = deps.blockHeal(ctx.now); } catch { bh = null; }
       stallFacts.push(bh ? bh.line : '막힌 칸 자가 치유 읽기 실패(모름)');
     }
-    const extra = [...questionCards, ...loopStallCards];
+    // A stopped RUN-DOCTOR tick is opened by the independent watchdog (watchRunDoctor → SUP), never by this tick.
+    const extra = [...questionCards, ...loopStallCards.filter(c => c.key !== 'loop-stalled:run-doctor')];
     const loopChoices = loopChoicesOf(loops, cases, ctx.now.getTime());
     if (loopChoices.length > 0) {
       const hasStalledDemand = elanFacet ? (elanFacet.demand > 0 || (elanFacet.kpi?.value ?? 0) > 0) : false;
@@ -879,6 +880,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   };
 
   const select = (obs: Observation, ctx: BodyCtx) => {
+    const tickStart = ctx.now.getTime();
+    const repairBudgetMs = pn('repair_budget_sec') * 1000;
+    const repairLeft = (): boolean => Date.now() - tickStart < repairBudgetMs;
     let diagRows: DiagnosisRow[] = [];
     let retryRows: RetryRow[] = [];
     let redRows: RedGate[] = [];
@@ -941,12 +945,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
       if (!diagnosed.has(s.id)) cards.push({ action: 'diagnose', target: s.id, why: s.summary });
     }
-    const retry = executableActions([...urgent, ...repairs], hasOrgan, registered);
+    // The repair thread is a slice of the main tick. Past its budget the tick still decides (cards) and leaves repairs for the next tick.
+    const retry = executableActions([...(repairLeft() ? urgent : []), ...(repairLeft() ? repairs : [])], hasOrgan, registered);
     const retryTargets = new Set(retry.executable.filter(p => p.action === 'retry-other-host').map(p => p.target));
     const rest = executableActions(cards.filter(p => p.action !== 'diagnose' || !retryTargets.has(p.target)), hasOrgan, registered);
     return {
       executable: [...retry.executable, ...rest.executable],
-      skipped: [...retry.skipped, ...rest.skipped],
+      skipped: [...(repairLeft() ? [] : [...urgent, ...repairs].map(p => ({ action: p.action, target: p.target, reason: 'repair-budget' }))), ...retry.skipped, ...rest.skipped],
       canSubstitute: (action: string, target: string) => registered(action) && hasOrgan({ action, target, why: '' }),
       warning,
     };
@@ -1244,7 +1249,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     planHandoff(ctx) {
       const selection = plans.get(ctx);
       if (!selection || selection.executable.length || !selection.skipped.length) return null;
-      const ids = [...new Set(selection.skipped.map(s => s.candidate.action))].sort();
+      const ids = [...new Set(selection.skipped.flatMap(s => 'candidate' in s ? [s.candidate.action] : [s.action]))].sort();
       const reasons = ids.map(id => `no organ: ${id}`).join('; ');
       return {
         key: `missing-organs:${ids.join('+')}`,

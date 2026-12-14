@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { spotWorkerScenarios } from '../ux-sim/sim-world/fleet/guardian-spot-workers';
 import { simWorldScenarios } from '../ux-sim/sim-world/fleet/spot-onboard-spot-hosts';
+import { simWorldScenarios as quarantineScenarios } from '../ux-sim/sim-world/fleet/spot-quarantine-autostop';
 import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types';
 
 const dirs: string[] = [];
@@ -36,4 +37,14 @@ for (const seed of [1, 2, 3]) {
       universeRoot, recorder: { event: () => {} } } as unknown as SimWorldScenarioContext;
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
   }, 90_000);
+}
+
+for (const seed of [1, 2, 3]) {
+  test(`SPOT-QUARANTINE-AUTOSTOP seed ${seed}`, async () => {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'spot-quarantine-sim-'));
+    dirs.push(universeRoot);
+    const scenario = quarantineScenarios[0]!;
+    const ctx = { world: 'fleet', scenarioId: scenario.id, seed, engine: 'graph', universeRoot } as SimWorldScenarioContext;
+    expect(await scenario.run(ctx)).toEqual({ ok: true });
+  });
 }

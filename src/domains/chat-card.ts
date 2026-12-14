@@ -7,9 +7,14 @@
 // A role profile (a project folder's chosen cards) is a list of kinds resolved against this registry.
 // 대표 17:4x — the same contract drives the desktop dashboard zone (bottom right · collapsible grid): a card may carry a
 // `placement` (zone chat|dashboard · size · refresh) and each kind declares the views it can draw (tile · sparkline · bar ·
-// table · chips). The renderer for the dashboard zone waits for the Figma mock-up's approval.
+// table · chips). The renderer for the dashboard zone consumes dashboard placements independently of director selection.
 
+import policyText from './chat-card.policy.yaml' with { type: 'text' };
+import { parse as parseYaml } from 'yaml';
 import { viewOpenErrors, type ViewOpen } from './view-contract';
+
+const policy = parseYaml(policyText) as { widths: Record<ChatCardSize, number>; defaultSize: ChatCardSize };
+export const DASHBOARD_GRID_COLUMNS = policy.widths.wide;
 
 export const CHAT_CARD_CONTRACT = 'chat-card@1' as const;
 /** The answer-text carrier: a ```chat-card fence holding one JSON card. */
@@ -318,4 +323,33 @@ export function parseChatCards(text: string, registry: readonly ChatCardKindDecl
     try { const r = validateChatCard(JSON.parse(m[1]!), registry); if (r.ok) out.push(r.card); } catch { /* not a card */ }
   }
   return out;
+}
+
+export interface DashboardGridCard { card: ChatCard; width: number; symbol?: string }
+/** Validate dashboard placements before sizing and ordering them; malformed cards return a single-line reason. */
+export function dashboardCardGrid(input: unknown): { ok: true; cards: DashboardGridCard[] } | { ok: false; reason: string } {
+  if (!Array.isArray(input)) return { ok: false, reason: 'cards: expected array' };
+  const cards: DashboardGridCard[] = [];
+  for (const item of input) {
+    if (!isObj(item)) return { ok: false, reason: 'card: expected object' };
+    if (!isObj(item.placement) || item.placement.zone !== 'dashboard') return { ok: false, reason: 'placement.zone: expected dashboard' };
+    const placement = { ...item.placement };
+    if (typeof placement.refreshSec === 'number' && Number.isInteger(placement.refreshSec)) {
+      placement.refreshSec = Math.max(DASHBOARD_REFRESH_SEC.min, Math.min(DASHBOARD_REFRESH_SEC.max, placement.refreshSec));
+    }
+    const checked = validateChatCard({ ...item, placement });
+    if (!checked.ok) return { ok: false, reason: checked.errors.join(', ').replace(/[\r\n]+/g, ' ') };
+    const size = checked.card.placement?.size ?? policy.defaultSize;
+    cards.push({ card: checked.card, width: policy.widths[size] });
+  }
+  cards.sort((a, b) => Number(b.card.placement?.pinned === true) - Number(a.card.placement?.pinned === true));
+  return { ok: true, cards };
+}
+
+export function changeDashboardSymbol(cards: DashboardGridCard[], index: number, symbol: string): DashboardGridCard[] {
+  const selected = cards[index];
+  if (!selected) return cards;
+  const group = selected.card.placement?.linkGroup;
+  return cards.map((card, i) => (i === index || (group && card.card.placement?.linkGroup === group)) && card.symbol !== symbol
+    ? { ...card, symbol } : card);
 }

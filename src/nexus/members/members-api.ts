@@ -1,4 +1,5 @@
 import { createEnterpriseBucketRoute, isEnterpriseBucketPath } from './enterprise-bucket.js';
+import { createEnterpriseAppShareRoute, isEnterpriseAppSharePath, type AppShareOrgMembership } from './enterprise-app-share.js';
 import { SPACE_HOME_PATH, type SpaceHomeSnapshot } from './space-home-contract.js';
 import { createOrgMarketApi, isOrgMarketPath, type OrgMarketApi } from './org-market-api.js';
 import { createOrgMarketStore } from './org-market-store.js';
@@ -7,7 +8,7 @@ import { defaultMembersSqlitePath } from './org-admin-store.js';
 import { MEMBER_ORG_CODE_PATH } from '../api/rest-route-paths.js';
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { OAuth2Client } from "google-auth-library";
 import type { GoogleSignin } from "./google-signin.js";
 import {
@@ -698,6 +699,39 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
       },
     },
   }) : undefined;
+  // ENT-APP-SHARE-DAEMON-WIRE: enterprise app sharing rides the same switch as the bucket and market —
+  // one enterprise ledger directory, member sessions from this store, sharing gated on app-slot ownership.
+  const enterpriseAppShare = options.enterpriseDbPath ? createEnterpriseAppShareRoute({
+    memberStore: options.store,
+    dbPath: options.enterpriseDbPath === ':memory:'
+      ? ':memory:'
+      : join(dirname(options.enterpriseDbPath), 'enterprise-app-share.sqlite'),
+    appOwner: (appSlug) => options.store.appSlotBySlug(appSlug)?.memberId ?? null,
+    // Personal apps from the member's own slots (kept across org join/leave).
+    personalAppsForMember: (memberId) => options.store.appSlotsForMember(memberId).map((slot) => ({
+      appSlug: slot.appSlug, title: slot.appSlug, appUrl: options.publicAppUrl?.(slot) ?? '',
+    })),
+    // Same effective status as bucket and space home: an expired trial is grace (read-only), suspended is revoked.
+    orgPort: (() => {
+      const membershipForMember = (memberId: string, orgKey: string): AppShareOrgMembership | null => {
+        const org = options.store.getOrg(orgKey);
+        if (!org) return null;
+        const membership = options.store.listOrgsForMember(memberId).find(row => row.orgId === org.id);
+        if (!membership) return null;
+        const status = effectiveOrgStatus(org, now());
+        return { orgId: org.id, memberId, role: membership.role,
+          status: status === 'suspended' ? 'revoked' : status === 'grace' ? 'grace' : 'active' };
+      };
+      return {
+        membershipForMember,
+        membershipsForMember: (memberId: string) => options.store.listOrgsForMember(memberId).flatMap((row) => {
+          const resolved = membershipForMember(memberId, row.orgId);
+          return resolved ? [resolved] : [];
+        }),
+      };
+    })(),
+    now: enterpriseNow,
+  }) : undefined;
   const ownerUnlockEnv = options.ownerUnlockEnv ?? process.env;
   const cloudBackupRoute =
     options.cloudBackupRoute ??
@@ -830,6 +864,19 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           return json({ error: 'origin-not-allowed' }, 403);
         }
         const response = await enterpriseBucket.handle(request);
+        return response && withCors(request, response, webOrigin);
+      }
+      if (enterpriseAppShare && isEnterpriseAppSharePath(path)) {
+        if (request.method === 'OPTIONS') {
+          if (request.headers.get('origin') !== webOrigin) return new Response(null, { status: 403 });
+          return withCors(request, corsPreflight('GET, POST, DELETE, OPTIONS'), webOrigin);
+        }
+        // Cookie-carrying writes only from the member web origin (or this API's own origin) — no cross-site share.
+        if (request.method !== 'GET' && request.headers.get('origin') !== webOrigin &&
+            request.headers.get('origin') !== callback.origin && request.headers.has('cookie')) {
+          return json({ error: 'origin-not-allowed' }, 403);
+        }
+        const response = await enterpriseAppShare.handle(request);
         return response && withCors(request, response, webOrigin);
       }
       const marketRoute = options.enterpriseDbPath && isOrgMarketPath(path);
@@ -1428,17 +1475,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           // MEMBER-JOURNEY S3: the handle confirmation step moved from the static site
           // (/members/) onto the member server itself — same origin as this home.
           handleStepUrl: new URL("/v1/members/handle", webOrigin).toString(),
-          // OP 11-18 (B): an app slot needs an event code (createAppSlotForMember → event-code-required). A member
-          // without a slot and without a code is told so, and is not offered a name it cannot save.
+          // MEMBER-APP-ADDRESS-NO-INVITE-1213 (대표 12-13): every signed-up member may open an app address —
+          // an event/invite code no longer gates it (it only marks the signup's source and its benefit).
           appName: (() => {
             try {
-              const slug =
-                options.store.appSlotForMember(member.id)?.appSlug ?? null;
               return {
-                slug,
-                ...(slug === null && !member.eventCode
-                  ? { needsEventCode: true as const }
-                  : {}),
+                slug:
+                  options.store.appSlotForMember(member.id)?.appSlug ?? null,
               };
             } catch {
               return { slug: null, unknown: true as const };
@@ -2330,6 +2373,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
               json({ error: "unauthorized" }, 401),
               webOrigin,
             );
+          if (reason.startsWith("member ID cannot be changed; available at "))
+            return withCors(request, json({ error: "member-id-locked", availableAt: reason.slice("member ID cannot be changed; available at ".length) }, 409), webOrigin);
           if (reason === "reserved member ID")
             return withCors(
               request,
@@ -2489,7 +2534,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
         if (created.outcome !== "created")
           return withCors(
             request,
-            json({ error: "event-code-required" }, 403),
+            json({ error: "member-not-found" }, 404),
             webOrigin,
           );
         ensureAppSlotLifecycle(created.slot);

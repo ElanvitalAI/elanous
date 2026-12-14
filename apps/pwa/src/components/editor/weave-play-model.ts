@@ -14,6 +14,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { runOverlay, type OverlayNodeState, type RunOverlay, type RunOverlayLedger } from '../workflows/run-overlay';
 import type { NodeRunStatus } from '../workflows/run-status-helpers';
 import type { EdgeReport, EdgeRow, PlayAssumptionSet, PlayAssumptionsDoc, PlayOutput, PlayRequest, PlayResponse, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
+import weavePlayPolicyPack from '../../../../../graphs/policies/weave-play.yaml';
 import type { CanvasGraph } from './graph-canvas-model';
 
 /** Default edge-scenario count of «엣지 N» — mirrors `graphs/policies/weave-play.yaml` (the door clamps the real bound). */
@@ -178,6 +179,68 @@ export const INVARIANT_LABELS: ReadonlyArray<{ key: keyof EdgeRow['invariants'];
   { key: 'effectsOnce', label: '효과 한 번' },
 ];
 
+
+// ── web output (sandbox iframe · three sizes · scripts never run) ─────────────────────────────────
+
+export interface WebPreviewSize {
+  readonly id: string;
+  readonly widthPx: number;
+  readonly heightPx: number;
+}
+
+const positiveInt = (value: unknown, field: string): number => {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`weave-play policy: ${field} must be a positive integer`);
+  return value;
+};
+
+/** Phone · tablet · desktop frames from `graphs/policies/weave-play.yaml` `sim.web_sizes` (webpack text or bun document). */
+export function parseWebPreviewSizes(raw: unknown): readonly WebPreviewSize[] {
+  const doc = (typeof raw === 'string' ? parseYaml(raw) : raw) as { version?: unknown; sim?: { web_sizes?: unknown } } | null;
+  const rows = doc?.sim?.web_sizes;
+  if (!doc || doc.version !== 1 || !Array.isArray(rows) || rows.length < 3) throw new Error('weave-play policy: sim.web_sizes must list phone, tablet and desktop');
+  const seen = new Set<string>();
+  return rows.map((row, i) => {
+    if (!isRecord(row) || typeof row.id !== 'string' || !row.id.trim()) throw new Error(`weave-play policy: sim.web_sizes[${i}].id must be a non-empty string`);
+    if (seen.has(row.id)) throw new Error(`weave-play policy: sim.web_sizes id ${row.id} is repeated`);
+    seen.add(row.id);
+    return { id: row.id, widthPx: positiveInt(row.width_px, `sim.web_sizes[${i}].width_px`), heightPx: positiveInt(row.height_px, `sim.web_sizes[${i}].height_px`) };
+  });
+}
+
+/** The three sizes the web output is drawn at. Read once from the policy pack — no size literal in this module. */
+export const WEB_PREVIEW_SIZES: readonly WebPreviewSize[] = parseWebPreviewSizes(weavePlayPolicyPack);
+
+export interface WebSandboxFrame {
+  readonly sandbox: '';
+  /** HTML with every script element removed — the iframe also has an empty sandbox, so nothing runs. */
+  readonly srcdoc: string;
+  readonly sizes: readonly WebPreviewSize[];
+  /** How many `<script` openings the source had (the scene's «실행 0» count starts here). */
+  readonly scriptsRemoved: number;
+}
+
+/** Pure: a web output as one script-less sandbox document shown at every policy size. */
+export function webSandboxFrame(body: string, sizes: readonly WebPreviewSize[] = WEB_PREVIEW_SIZES): WebSandboxFrame {
+  const scriptsRemoved = body.match(/<script\b/gi)?.length ?? 0;
+  const srcdoc = body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<script\b[^>]*\/?>/gi, '');
+  return { sandbox: '', srcdoc, sizes, scriptsRemoved };
+}
+
+/** Pure: wrap text to the pane. A single cell wider than the pane is the only thing that can overflow (widget-sim fit). */
+function wrapCells(text: string, width: number): string[] {
+  if (width < 1) return [text];
+  const lines: string[] = [];
+  for (let i = 0; i < text.length; i += width) lines.push(text.slice(i, i + width));
+  return lines.length ? lines : [''];
+}
+
+/** Pure: the frame as widget-sim lines — size rows, then the static document. Same model → same lines (stable · still). */
+export function renderWebPreview(frame: WebSandboxFrame, width: number): readonly string[] {
+  const head = frame.sizes.map((size) => `${size.id} ${size.widthPx}x${size.heightPx}`).join(' · ');
+  const body = frame.srcdoc.replace(/\s+/g, ' ').trim();
+  return [...wrapCells(`sandbox ${frame.sizes.length} · scripts 0`, width), ...wrapCells(head, width), ...wrapCells(body, width)];
+}
+
 // ── output widget ──────────────────────────────────────────────────────────────────────────────────
 
 export type OutputTab = PlayOutput['kind'];
@@ -207,6 +270,78 @@ export function designImageSrc(body: string): string | null {
   if (/^data:image\//.test(text)) return text;
   if (/^https?:\/\/\S+\.(png|jpe?g|gif|webp|svg)(\?\S*)?$/i.test(text)) return text;
   return null;
+}
+
+// ── terminal output (WEAVE-PLAY-OUTPUT-TERMINAL · WEAVE-PLAY.md §7: ANSI 제거 · 고정폭 · 끝 N줄 · [전체]) ──────────────
+
+export interface WeavePlayOutputPolicy {
+  /** Terminal output: how many last lines show before [전체] (`sim.terminal_tail_lines`). */
+  readonly terminalTailLines: number;
+}
+
+/** Pure: the output-widget slice of `graphs/policies/weave-play.yaml` — fail closed on anything malformed. */
+export function parseWeavePlayOutputPolicy(raw: unknown): WeavePlayOutputPolicy {
+  const doc: unknown = typeof raw === 'string' ? parseYaml(raw) : raw;
+  if (!isRecord(doc) || doc.version !== 1) throw new Error('weave-play.yaml: version must be 1');
+  const sim = doc.sim;
+  if (!isRecord(sim)) throw new Error('weave-play.yaml: sim must be a mapping');
+  const tail = sim.terminal_tail_lines;
+  if (typeof tail !== 'number' || !Number.isInteger(tail) || tail < 1) throw new Error('weave-play.yaml: sim.terminal_tail_lines must be an integer ≥ 1');
+  return { terminalTailLines: tail };
+}
+
+/** The one line an empty terminal output shows (E1). */
+export const TERMINAL_EMPTY_LINE = 'No output';
+
+// CSI (colour · cursor · erase) · OSC (title · hyperlink, BEL or ST terminated) · other two-byte ESC sequences.
+const ANSI_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
+
+/** Pure: terminal text as a person sees it — escape sequences removed; CRLF → LF; a lone CR (progress redraw) keeps
+ *  only what was written after it on that line. */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_PATTERN, '').replace(/\r\n/g, '\n').split('\n')
+    .map((line) => (line.includes('\r') ? line.slice(line.lastIndexOf('\r') + 1) : line)).join('\n');
+}
+
+export interface TerminalView {
+  /** The lines drawn (monospace): the last `tail` lines, every line when expanded, or [«No output»]. */
+  readonly lines: readonly string[];
+  /** Real output lines (excluding the final line terminator) — 0 when empty. */
+  readonly total: number;
+  /** Lines above the tail not drawn right now. */
+  readonly hidden: number;
+  /** [전체] is offered (the output is longer than the tail). */
+  readonly canExpand: boolean;
+  readonly empty: boolean;
+  /** The whole ANSI-stripped text ([전체] · copy). */
+  readonly full: string;
+}
+
+/** Pure: a terminal output as drawn — `tail` comes from the policy (`WEAVE_PLAY_OUTPUT_POLICY.terminalTailLines`). */
+export function terminalView(body: string, tail: number, expanded = false): TerminalView {
+  const full = stripAnsi(body);
+  if (full.trim() === '') {
+    return { lines: [TERMINAL_EMPTY_LINE], total: 0, hidden: 0, canExpand: false, empty: true, full: '' };
+  }
+  const all = full.replace(/\n$/, '').split('\n');
+  const keep = Math.max(1, Math.floor(tail));
+  const canExpand = all.length > keep;
+  const lines = expanded || !canExpand ? all : all.slice(-keep);
+  return { lines, total: all.length, hidden: all.length - lines.length, canExpand, empty: false, full };
+}
+
+/** The Workbench terminal cell (view@1 panel in terminal mode) — the same view as the Play panel, one adapter, no new
+ *  widget contract (WEAVE-PLAY.md §7 «어댑터 하나씩»). */
+export interface TerminalWorkbenchCell {
+  readonly surface: 'workbench.terminal';
+  readonly node: string;
+  readonly title: string;
+  readonly monospace: true;
+  readonly view: TerminalView;
+}
+
+export function terminalWorkbenchCell(output: PlayOutput, tail: number, expanded = false): TerminalWorkbenchCell {
+  return { surface: 'workbench.terminal', node: output.node, title: output.title, monospace: true, view: terminalView(output.body, tail, expanded) };
 }
 
 // ── assumption sets ────────────────────────────────────────────────────────────────────────────────

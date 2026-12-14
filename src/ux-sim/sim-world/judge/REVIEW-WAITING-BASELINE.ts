@@ -5,7 +5,7 @@ import type { SimWorldScenario } from '../types.js';
 
 // Baseline b84a3968b02027d150b904ee60bffb61d3c078b8, retryMax=1, retries=[0,1,2]:
 // planReviewTick returned waiting=3, incident=review-loop:no-result:3@aaaaaaaaaaaa; expected active waiting=2.
-const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
+const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, sameHeadRunMax: 3, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'REVIEW-WAITING-BASELINE',

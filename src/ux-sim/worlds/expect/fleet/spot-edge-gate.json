@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-EDGE-E": {
+      "expect": "red",
+      "reason": "Known gap (cell SPOT-PREGATE-GOING-AWAY-REQUEUE · GATE-DESK/FLEET-CONDUCTOR): nodePregate re-runs the same PR once on another gate host with one row and one pass receipt, but only after pregate.timeout_sec — it never reads the going-away fact of the gate host.",
+      "redReason": "a pregate running on a reclaimed spot is not requeued when its going-away fact lands — it waits the full pregate timeout"
+    },
+    "fleet/SPOT-EDGE-F": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Shards lost with a reclaimed spot leave the reduction unmeasured; the same head re-plans with only those shards run on live hosts and the complete receipts reused.",
+      "redReason": "a partly lost shard set re-runs every shard or runs on the gone spot"
+    },
+    "fleet/SPOT-EDGE-H": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A relayed review whose spot drops mid-review (ssh 255) moves to the next spot; with no other spot it ends retry wait (EX_TEMPFAIL) with no reviewer failure row and no reviewer advance.",
+      "redReason": "a relayed review on a vanished spot is a reviewer failure"
+    },
+    "fleet/SPOT-EDGE-I": {
+      "expect": "red",
+      "reason": "Known gap (cell BRAIN-RELAY-LEASE-RENEW-ON-401 · GUARDIAN): the relay client retries a cut turn once and skips a dead relay for its window, but a 401 from an expired brain-relay lease has no renew path — the body silently falls back to its own brain every turn.",
+      "redReason": "an expired brain-relay lease (relay 401) is never renewed — every turn falls back to the own brain until a human re-leases"
+    },
+    "fleet/SPOT-EDGE-O": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A land-train check shard on a reclaimed spot is re-hosted to the next pool host inside the same check and the cars land on their PREGATE receipts; an all-spot pool sends the cars back with no culprit.",
+      "redReason": "a spot-reclaimed train shard blames a car or strands the train"
+    }
+  }
+}

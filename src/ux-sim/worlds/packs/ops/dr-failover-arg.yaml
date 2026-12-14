@@ -1,0 +1,89 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DRF-T01
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T02
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T03
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T04
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T05
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T06
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T07
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T08
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T09
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T10
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-T11
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U01
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U02
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U03
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U04
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U05
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U06
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U07
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U08
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U09
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U10
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U11
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U12
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U13
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U15
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U16
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U17
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U18
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U19
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U20
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U21
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U22
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U23
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U24
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U25
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U26
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U27
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U28
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U29
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U30
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U31
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U32
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U33
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts

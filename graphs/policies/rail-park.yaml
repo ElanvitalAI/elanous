@@ -1,0 +1,10 @@
+# rail-park (graphs/ops/rail.yaml node park-ledger · src/kit/ops-work/step.ts builtin rail-park) — RAIL-PARK-LEDGER-ADDITIVE (OP 12-12).
+# S: #44109 put every rail behind one rail-park adapter and removed ledger-rc · update-all · els-restart — a host without the adapter
+#    would stop the production rail (hold comment).
+# A: additive — the legacy rail path stays as it is; rail-park@1 is on only for a host/service named under adapters. Every other
+#    scope gets a park=unsupported ledger row and the rail goes on (rc 0).
+contract: rail-park@1
+services: [els, self-implement, fleet, graph-runner]   # Source: #44109 rail-park policy (319a7d6eb5)
+hosts_env: RAIL_HOSTS        # Source: els-restart host list (graphs/ops/rail.yaml)
+default_host: local          # Source: els-restart default when RAIL_HOSTS is unset
+adapters: {}                 # <host>: [service…] — a host is named here once its rail-park@1 adapter is installed

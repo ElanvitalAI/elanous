@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE": {
+      "expect": "green",
+      "greenSince": "2026-12-13 REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE",
+      "reason": "Ten real 12-12 terra FAIL rows replay through the real waiver graph with the shipped triage policy: no-core FAILs are waived at once under the standing delegation, core defects go to repair (a big core is split), and a security-4 text finding never blocks."
+    }
+  }
+}

@@ -22,6 +22,11 @@ export interface ProbePorts {
    *  token). Absent = not asked. 12-09: team · third were re-logged on mshq only, but the door knew one host-wide '*' sign-in and
    *  mapped it to `default` (100 % until 12-10) — so terra had «no brain» on every host while two accounts had room. */
   codexAccounts?(): readonly string[];
+  /** REVIEW-CLAUDE-THIRD-1213: the Claude accounts (llm/accounts.yaml claude.accounts) whose home holds a login on this host (names
+   *  only, never a token). Absent = not asked. 12-13: the door knew one host-wide '*' Claude sign-in → «default» (~/.claude · spent
+   *  · «unusable») — every claude-acp review ran on it while `third` (~/.claude-third) had room and was never offered.
+   *  Every declared account is listed: loggedIn false records «not signed in» so a logged-out home stops being offered. */
+  claudeAccounts?(): readonly { readonly account: string; readonly loggedIn: boolean }[];
 }
 
 export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: string, ports: ProbePorts, opts: { ping: boolean; nowMs: number }): Promise<ProbeRow[]> {
@@ -41,6 +46,14 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
       let names: readonly string[] = [];
       try { names = ports.codexAccounts(); } catch { names = []; }
       for (const account of new Set(names)) if (account) door.signin(host, provider, true, 'brain-door.probe', account);
+    }
+    // REVIEW-CLAUDE-THIRD-1213: each Claude account home with its own login is signed in on THIS host (independent of the default
+    // home's `claude auth status` — a named home is its own login).
+    if (provider === 'claude' && ports.claudeAccounts) {
+      let homes: readonly { account: string; loggedIn: boolean }[] = [];
+      try { homes = ports.claudeAccounts(); } catch { homes = []; }
+      const seenAccounts = new Set<string>();
+      for (const h of homes) if (h.account && !seenAccounts.has(h.account)) { seenAccounts.add(h.account); door.signin(host, provider, h.loggedIn, 'brain-door.probe', h.account); }
     }
     let ping: ProbeRow['ping'] = 'skipped'; let detail: string | null = null;
     const model = ports.pingModel(provider, policy);
@@ -72,6 +85,12 @@ export function liveProbePorts(): ProbePorts {
     codexAccounts() {
       const { listCodexAccountsInStore } = require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js');
       return listCodexAccountsInStore().map(a => a.name);
+    },
+    claudeAccounts() {
+      const { accountHome, loadClaudeHandsPolicy } = require('../claude-hands/index.js') as typeof import('../claude-hands/index.js');
+      const { homeLoggedIn } = require('../review-mix/claude-fuel.js') as typeof import('../review-mix/claude-fuel.js');
+      const policy = loadClaudeHandsPolicy();
+      return Object.keys(policy.accounts).map(account => ({ account, loggedIn: homeLoggedIn(accountHome(account, policy), account === 'default') }));
     },
     pingModel(provider, policy) {
       // brain-door.yaml providers.<p>.ping_route — the ACP route a body of that vendor would think with

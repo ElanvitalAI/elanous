@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-HUMAN-DOOR-APPLY-LINT": {
+      "expect": "green",
+      "greenSince": "WEAVE-HUMAN-DOOR-APPLY-LINT",
+      "reason": "Six unsafe candidates return a node-specific refusal and activate no version. A successful same-head verification permits auto landing."
+    }
+  }
+}

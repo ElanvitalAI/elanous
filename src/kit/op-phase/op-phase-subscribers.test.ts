@@ -75,7 +75,7 @@ describe('ACCEL → the five tick with ACCEL knobs · observed ⊕ capacity rows
       DSP: { max_per_tick: 10, claim_after_hint_min: 5, idle_floor_hands: 2, idle_floor_min: 15, cooldown_min: 45 }, // 출처: 내부 문서 `OP-PHASE` §6 (fixture literal)
       BRD: { ready_cells_min: 25, turn_every_min: 15, max_per_tick: 1 }, // 출처: 내부 문서 `OP-PHASE` §6 (fixture literal)
       'REVIEW-LOOP': { max_per_tick: 12, scale_max_parallel: 12, scale_per_host: 4 }, // 출처: 내부 문서 `OP-PHASE` §6 (fixture literal)
-      'GATE-DESK': { scale_slots_max: 12, tick_budget_sec: 30, prio_shift_e4_evidence: -1, prio_shift_sim_scene: 0, prio_shift_phase_dryrun: 0 },
+      'GATE-DESK': { scale_slots_max: 27, tick_budget_sec: 30, prio_shift_e4_evidence: -1, prio_shift_sim_scene: 0, prio_shift_phase_dryrun: 0 },
     };
     for (const actor of Object.keys(BASE)) {
       const h = phaseTickBegin(actor, BASE[actor]!, { stateRoot: root, now });
@@ -113,7 +113,11 @@ describe('ACCEL → the five tick with ACCEL knobs · observed ⊕ capacity rows
   });
   test('GATE-DESK kind order: ACCEL puts e4-evidence ahead · MAINT puts phase-dryrun first', () => {
     const kinds = loadJobKinds();
-    const order = (pol: Record<string, number>) => [...deskKindsShifted(kinds, pol).kinds.entries()].sort((a, b) => a[1].priority - b[1].priority || a[0].localeCompare(b[0])).map(([id, k]) => `${id}:${k.priority}`);
+    const phaseKinds = new Set(['pregate-light', 'e4-evidence', 'phase-dryrun', 'sim-scene']);
+    const order = (pol: Record<string, number>) => [...deskKindsShifted(kinds, pol).kinds.entries()]
+      .filter(([id]) => phaseKinds.has(id))
+      .sort((a, b) => a[1].priority - b[1].priority || a[0].localeCompare(b[0]))
+      .map(([id, k]) => `${id}:${k.priority}`);
     expect(order({})).toEqual(['pregate-light:2', 'e4-evidence:3', 'phase-dryrun:3', 'sim-scene:4']);
     setPhase('ACCEL');
     expect(order(phasePolicies('GATE-DESK', BASE['GATE-DESK']!, root, T0 + MIN))).toEqual(['e4-evidence:2', 'pregate-light:2', 'phase-dryrun:3', 'sim-scene:4']);

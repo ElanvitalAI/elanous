@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { LlmKeyError, type LlmKeysClient } from '../../kit/compute-grant/llm-keys.js';
 import { endOfDay, usd, type GrantPolicy } from '../../kit/compute-grant/policy.js';
 import { Database } from 'bun:sqlite';
-import { chmodSync, mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
 import { dirname, join } from 'node:path';
 import { ENTERPRISE_CONSENT_COPY, type EnterpriseTermsMethods } from './enterprise-terms.js';
 import { nexusRootDir } from '../paths.js';
@@ -36,6 +37,8 @@ export type {
   OrgSignupRequestStatus,
   OrgStatus,
 };
+
+const handleChangePolicy = parseYaml(readFileSync(new URL('./member-handle-policy.yaml', import.meta.url), 'utf8')) as { cooldownDays: number };
 
 export interface OrgSignupRequestInput {
   readonly companyName: string;
@@ -121,7 +124,7 @@ export interface MemberAppSlot {
 
 export type MemberAppSlotCreation =
   | { readonly outcome: 'created' | 'already-exists'; readonly slot: MemberAppSlot }
-  | { readonly outcome: 'member-not-found' | 'event-code-required' | 'slug-taken' }
+  | { readonly outcome: 'member-not-found' | 'slug-taken' }
   | { readonly outcome: 'slot-limit-reached'; readonly limit: number }
   | { readonly outcome: 'slug-invalid'; readonly reason: Extract<AppSlugNameVerdict, { ok: false }>['reason'] };
 
@@ -129,7 +132,6 @@ export type MemberAppSlugAvailability =
   | { readonly available: true; readonly slug: string }
   | { readonly available: false; readonly reason: Extract<AppSlugNameVerdict, { ok: false }>['reason'] | 'taken' };
 
-/** One member may hold at most this many retired names (they stay reserved to the member, so the number is bounded). */
 export const MAX_RETIRED_APP_SLUGS = 5;
 
 export type MemberAppSlotRename =
@@ -549,6 +551,17 @@ export function createMemberStore(options: { readonly path?: string; readonly no
     SELECT invited.id, invited.invited_by, inviter.referral_code, invited.event_code, invited.created_at
     FROM members invited JOIN members inviter ON inviter.id = invited.invited_by
     WHERE invited.invited_by IS NOT NULL AND invited.id != invited.invited_by`).run();
+  const handleColumns = db.query('PRAGMA table_info(member_handles)').all() as Array<{ name: string }>;
+  if (!handleColumns.some(column => column.name === 'changed_at')) db.exec('ALTER TABLE member_handles ADD COLUMN changed_at TEXT');
+  db.exec(`UPDATE member_handles SET changed_at = (
+    SELECT created_at FROM member_file_spaces WHERE member_file_spaces.member_id = member_handles.member_id
+      AND member_file_spaces.handle = member_handles.handle AND member_file_spaces.status = 'active'
+  ) WHERE changed_at IS NULL`);
+  db.exec(`CREATE TABLE IF NOT EXISTS member_handle_reservations (
+    handle TEXT PRIMARY KEY COLLATE NOCASE, member_id TEXT NOT NULL REFERENCES members(id)
+  );
+  INSERT OR IGNORE INTO member_handle_reservations (handle, member_id)
+    SELECT user_slug, member_id FROM member_public_user_slugs WHERE retired = 1;`);
   const eventTryColumns = db.query('PRAGMA table_info(member_event_try_attempts)').all() as Array<{ name: string }>;
   if (!eventTryColumns.some(column => column.name === 'status')) {
     db.exec("ALTER TABLE member_event_try_attempts ADD COLUMN status TEXT NOT NULL DEFAULT 'completed' CHECK(status IN ('reserved', 'completed'))");
@@ -1239,6 +1252,8 @@ export function createMemberStore(options: { readonly path?: string; readonly no
         if (isReservedHandle(value, mayHoldJoosung)) return 'reserved';
         const owner = memberForHandle(value);
         if (owner && owner !== memberId) return 'taken';
+        const reservation = db.query('SELECT member_id FROM member_handle_reservations WHERE handle = ?').get(value) as { member_id: string } | null;
+        if (reservation && (reservation.member_id !== memberId || owner !== memberId)) return 'taken';
         const slug = db.query('SELECT member_id, retired FROM member_public_user_slugs WHERE user_slug = ?').get(value) as { member_id: string; retired: number } | null;
         if (slug && (slug.member_id !== memberId || slug.retired)) return 'taken';
         return 'ok';
@@ -1260,31 +1275,43 @@ export function createMemberStore(options: { readonly path?: string; readonly no
         if (isReservedHandle(handle, handle === 'joosung' && ownerPinned, claimOptions?.ownerUnlocked === true && ownerPinned)) {
           throw new Error('reserved member ID');
         }
-        const current = db.query('SELECT handle FROM member_handles WHERE member_id = ?').get(memberId) as { handle: string } | null;
+        const current = db.query('SELECT handle, changed_at FROM member_handles WHERE member_id = ?').get(memberId) as { handle: string; changed_at: string | null } | null;
         const active = db.query('SELECT user_slug FROM member_public_user_slugs WHERE member_id = ? AND retired = 0')
           .get(memberId) as { user_slug: string } | null;
         const migratingLegacy = Boolean(current && current.handle !== handle && publicLabel
           && !/^[a-z][a-z0-9]{2,19}$/.test(current.handle)
           && (!active || active.user_slug === previousPublicUserSlug));
-        if (current && current.handle !== handle && !migratingLegacy) throw new Error('member ID cannot be changed');
-        if (active && active.user_slug !== handle && active.user_slug !== previousPublicUserSlug) {
+        const changing = Boolean(current && current.handle !== handle);
+        if (changing && !publicLabel) throw new Error('invalid member ID');
+        if (changing && !migratingLegacy && current) {
+          if (current.changed_at !== null) {
+            const changedAt = Date.parse(current.changed_at);
+            if (!Number.isFinite(changedAt)) throw new Error('invalid handle change timestamp');
+            const opens = changedAt + handleChangePolicy.cooldownDays * 24 * 60 * 60 * 1000;
+            if (nowMs() < opens) throw new Error(`member ID cannot be changed; available at ${iso(opens)}`);
+          }
+        }
+        if (!changing && active && active.user_slug !== handle && active.user_slug !== previousPublicUserSlug) {
           throw new Error('member ID cannot be changed');
         }
         const existingOwner = memberForHandle(handle);
         if (existingOwner && existingOwner !== memberId) throw new Error('member ID already taken');
         const reserved = db.query('SELECT member_id, retired FROM member_public_user_slugs WHERE user_slug = ?').get(handle) as { member_id: string; retired: number } | null;
-        if (reserved && (reserved.member_id !== memberId || reserved.retired)) throw new Error('member ID already taken');
+        if (reserved && reserved.member_id !== memberId) throw new Error('member ID already taken');
+        const reservation = db.query('SELECT member_id FROM member_handle_reservations WHERE handle = ?').get(handle) as { member_id: string } | null;
+        if (reservation && reservation.member_id !== memberId) throw new Error('member ID already taken');
         if (publicLabel) {
           // Only trusted server configuration supplies the legacy slug; never request JSON.
-          if (previousPublicUserSlug && previousPublicUserSlug !== handle) {
+          if (previousPublicUserSlug && previousPublicUserSlug !== handle && (!changing || migratingLegacy)) {
             if (!/^[a-z0-9](?:[a-z0-9-]{1,18}[a-z0-9])$/.test(previousPublicUserSlug)
               || previousPublicUserSlug.includes('--')) throw new Error('invalid member ID');
             const old = db.query('SELECT member_id, retired FROM member_public_user_slugs WHERE user_slug = ?')
               .get(previousPublicUserSlug) as { member_id: string; retired: number } | null;
             const oldHandleOwner = memberForHandle(previousPublicUserSlug);
+            const oldReservation = db.query('SELECT member_id FROM member_handle_reservations WHERE handle = ?').get(previousPublicUserSlug) as { member_id: string } | null;
             // A legacy process-wide label may have been shared by several slots.
             // Never retire another member's binding; reserve it only when unowned.
-            if ((!old || old.member_id === memberId) && (!oldHandleOwner || oldHandleOwner === memberId)) {
+            if ((!old || old.member_id === memberId) && (!oldHandleOwner || oldHandleOwner === memberId) && (!oldReservation || oldReservation.member_id === memberId)) {
               if (old && !old.retired) db.query('UPDATE member_public_user_slugs SET retired = 1 WHERE user_slug = ? AND member_id = ?')
                 .run(previousPublicUserSlug, memberId);
               else if (!old) db.query('INSERT INTO member_public_user_slugs (user_slug, member_id, retired) VALUES (?, ?, 1)')
@@ -1293,7 +1320,7 @@ export function createMemberStore(options: { readonly path?: string; readonly no
               throw new Error('member ID already taken');
             }
           }
-          if (migratingLegacy && current) {
+          if (changing && current) {
             const oldHandle = db.query('SELECT member_id, retired FROM member_public_user_slugs WHERE user_slug = ?')
               .get(current.handle) as { member_id: string; retired: number } | null;
             if (oldHandle && oldHandle.member_id !== memberId) throw new Error('member ID already taken');
@@ -1302,20 +1329,25 @@ export function createMemberStore(options: { readonly path?: string; readonly no
             else if (!oldHandle) db.query('INSERT INTO member_public_user_slugs (user_slug, member_id, retired) VALUES (?, ?, 1)')
               .run(current.handle, memberId);
           }
+          if (reserved?.retired) db.query('UPDATE member_public_user_slugs SET retired = 0 WHERE user_slug = ? AND member_id = ?').run(handle, memberId);
           if (!reserved) db.query('INSERT INTO member_public_user_slugs (user_slug, member_id, retired) VALUES (?, ?, 0)')
             .run(handle, memberId);
         }
         const spaceAt = iso(nowMs());
-        if (migratingLegacy) {
-          db.query('UPDATE member_handles SET handle = ? WHERE member_id = ?').run(handle, memberId);
+        if (changing) {
+          db.query('UPDATE member_handles SET handle = ?, changed_at = ? WHERE member_id = ?').run(handle, spaceAt, memberId);
           if (current) {
             db.query(`UPDATE member_file_spaces
               SET status = 'revoked', revoked_reason = 'handle-changed', revoked_at = ?, updated_at = ?
               WHERE handle = ? AND member_id = ? AND status = 'active'`).run(spaceAt, spaceAt, current.handle, memberId);
           }
         } else if (!current) {
-          db.query('INSERT INTO member_handles (member_id, handle) VALUES (?, ?)').run(memberId, handle);
+          db.query('INSERT INTO member_handles (member_id, handle, changed_at) VALUES (?, ?, ?)').run(memberId, handle, spaceAt);
+        } else if (publicLabel && current.changed_at === null && active?.user_slug !== handle) {
+          // Confirming a legacy public label starts its cooldown, even when the private handle is unchanged.
+          db.query('UPDATE member_handles SET changed_at = ? WHERE member_id = ?').run(spaceAt, memberId);
         }
+        db.query('INSERT OR IGNORE INTO member_handle_reservations (handle, member_id) SELECT user_slug, member_id FROM member_public_user_slugs WHERE member_id = ? AND retired = 1').run(memberId);
         // MEMBER-FILE-SPACE-OWNERSHIP: idempotent space record bound to (member_id, handle) upon handle confirmation.
         const existingSpace = db.query('SELECT member_id, status FROM member_file_spaces WHERE handle = ?')
           .get(handle) as { member_id: string; status: string } | null;
@@ -1327,6 +1359,10 @@ export function createMemberStore(options: { readonly path?: string; readonly no
         } else if (existingSpace.member_id === memberId && existingSpace.status === 'active') {
           db.query('UPDATE member_file_spaces SET updated_at = ? WHERE handle = ? AND member_id = ?')
             .run(spaceAt, handle, memberId);
+        } else if (existingSpace.member_id === memberId && existingSpace.status === 'revoked') {
+          db.query(`UPDATE member_file_spaces SET status = 'active', revoked_reason = NULL, created_at = ?, updated_at = ?
+            WHERE handle = ? AND member_id = ? AND revoked_reason = 'handle-changed'`)
+            .run(spaceAt, spaceAt, handle, memberId);
         }
         db.exec('COMMIT');
         return handle;
@@ -1604,7 +1640,7 @@ export function createMemberStore(options: { readonly path?: string; readonly no
       assertOpen();
       db.exec('BEGIN IMMEDIATE');
       try {
-        const member = db.query('SELECT event_code FROM members WHERE id = ?').get(memberId) as { event_code: string | null } | null;
+        const member = db.query('SELECT 1 AS found FROM members WHERE id = ?').get(memberId);
         if (!member) { db.exec('COMMIT'); return { outcome: 'member-not-found' }; }
         const maxApps = readAppMaxForMember(memberId);
         const existing = readAppSlots(memberId);
@@ -1613,7 +1649,7 @@ export function createMemberStore(options: { readonly path?: string; readonly no
           if (maxApps === 1 && existing[0]) return { outcome: 'already-exists', slot: existing[0] };
           return { outcome: 'slot-limit-reached', limit: maxApps };
         }
-        if (!member.event_code && maxApps <= 1) { db.exec('COMMIT'); return { outcome: 'event-code-required' }; }
+        // MEMBER-APP-ADDRESS-NO-INVITE-1213: no event-code gate — every member may open an app address.
         let chosen: string | undefined;
         if (options.appSlug !== undefined) {
           const verdict = checkAppSlugName(options.appSlug);

@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DRF-T01": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T02": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T03": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T04": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T05": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T06": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T07": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T08": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T09": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T10": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-T11": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U01": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U02": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U03": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U04": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U05": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U06": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U07": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U08": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U09": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U10": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U11": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U12": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U13": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U15": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U16": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U17": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U18": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U19": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U20": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U21": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U22": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U23": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U24": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U25": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U26": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-13"
+    },
+    "ops/DRF-U27": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DRF-U28": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DRF-U29": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DRF-U30": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DRF-U31": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DRF-U32": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DRF-U33": {
+      "expect": "green",
+      "reason": "DR-FAILOVER-ARG unattended failover scene: the cloud HQ survives (or stops/holds by design) and the supervisor's triage/heal rows are in the ARG ledger.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

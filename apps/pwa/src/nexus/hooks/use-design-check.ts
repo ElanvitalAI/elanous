@@ -123,7 +123,7 @@ export function describePickFailure(error: unknown): string {
     : undefined;
   switch (reason) {
     case 'unknown-direction': return 'The daemon does not know this direction.';
-    case 'no-repository': return 'The daemon has no repository to write to (set harness.defaultRepo).';
+    case 'no-repository': return 'No project folder is open yet — open a folder as a project first.';
     case 'conflicting-system-file': return 'design/system/ already holds a file the daemon will not overwrite.';
     case 'cannot-read': return 'The DESIGN.md could not be read.';
     case 'cannot-write': return 'The DESIGN.md could not be written.';

@@ -199,16 +199,24 @@ export function openBlocksAllBoards(
   return [...open.values()];
 }
 
-/** WORK-BLOCK-CLOCK ③ — open blocks by awaited seat (all boards) · `unanswered` = older than answer_min (age only). */
-export interface OpenBlockCounts { readonly total: number; readonly byOn: Readonly<Record<string, number>>; readonly pastAnswerMin: number; readonly answerMin: number | null }
-export function countOpenBlocks(blocks: readonly { on: string; at: string }[], nowMs: number, clock: BlockClock | null): OpenBlockCounts {
+/** WORK-BLOCK-CLOCK ③ — unanswered open blocks by awaited seat; answered open blocks await a separate close. */
+export interface OpenBlockCounts { readonly total: number; readonly answeredAwaitingClose: number; readonly byOn: Readonly<Record<string, number>>; readonly pastAnswerMin: number; readonly answerMin: number | null }
+export function countOpenBlocks(blocks: readonly { on: string; at: string; answeredAtMs?: number }[], nowMs: number, clock: BlockClock | null): OpenBlockCounts {
   const byOn: Record<string, number> = {};
   let past = 0;
+  let answeredAwaitingClose = 0;
+  let total = 0;
   for (const b of blocks) {
+    // block-view's answeredAt is for this open block, never for an earlier block on the cell.
+    if (b.answeredAtMs !== undefined && Number.isFinite(b.answeredAtMs) && b.answeredAtMs >= Date.parse(b.at)) {
+      answeredAwaitingClose += 1;
+      continue;
+    }
+    total += 1;
     byOn[up(b.on) || '?'] = (byOn[up(b.on) || '?'] ?? 0) + 1;
     if (blockClockStage(b.at, nowMs, false, clock) !== 'fresh') past += 1;
   }
-  return { total: blocks.length, byOn, pastAnswerMin: past, answerMin: clock?.answerMin ?? null };
+  return { total, answeredAwaitingClose, byOn, pastAnswerMin: past, answerMin: clock?.answerMin ?? null };
 }
 
 /** The one line (fed snapshot ⊕ OP world): «open blocks 197: TC 143 · OP 39 · JUD 15 (≥45m unanswered 180)». */

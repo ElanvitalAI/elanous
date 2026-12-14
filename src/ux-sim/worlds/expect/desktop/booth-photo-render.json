@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-PHOTO-RENDER": {
+      "expect": "green",
+      "reason": "Solid background is removed, white fills the square, and the logo is placed.",
+      "greenSince": "2026-12-14"
+    },
+    "desktop/BOOTH-PHOTO-RENDER-SKIP": {
+      "expect": "green",
+      "reason": "Engine requirements, missing assets and dimension limits remain observable.",
+      "greenSince": "2026-12-14"
+    },
+    "desktop/BOOTH-PHOTO-RENDER-HISTORY": {
+      "expect": "green",
+      "reason": "Undo, redo, branching and reset preserve the original.",
+      "greenSince": "2026-12-14"
+    },
+    "desktop/BOOTH-PHOTO-RENDER-EVENT": {
+      "expect": "green",
+      "reason": "Synthetic event reaches the render planner.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

@@ -266,27 +266,12 @@ try {
   // The app name («내 주소 두 가지» card): the page's own check and save buttons, through the in-process API.
   // Each control the step needs is looked up first; a missing one is named in a FAIL (never a silent pass/skip).
   const appNameControls = await cdp.ev<string[]>(`['app-name-input', 'app-name-check', 'app-name-save'].filter((id) => !document.getElementById(id))`);
-  // #38347: a member without an event code is told on the card why there is no app address, and the form is hidden.
-  // #38373 REVIEW-1: PASS only when the line says what it must say — checked with literals of its own, never the
-  // product's constant (that would pass a wrong wording too): it names the event code, the app address and joining —
-  // and a person can see it (rendered · not hidden · not display:none · no aria-hidden ancestor); the form must be out
-  // of sight the same way.
-  const eventCodeLine = await cdp.ev<{ text: string; visible: boolean } | null>(`(() => {
-    const node = document.querySelector('[data-member-app-name-needs-event-code]');
-    if (!node) return null;
-    const seen = (el) => { for (let at = el; at; at = at.parentElement) { const style = getComputedStyle(at);
-      if (at.hidden || style.display === 'none' || style.visibility === 'hidden' || at.getAttribute('aria-hidden') === 'true') return false; }
-      return el.getClientRects().length > 0; };
-    return { text: node.textContent.trim(), visible: seen(node) }; })()`);
-  const formShown = await cdp.ev<boolean>(`(() => { const form = document.getElementById('app-name-form'); if (!form) return false;
-    for (let at = form; at; at = at.parentElement) { if (at.hidden || getComputedStyle(at).display === 'none') return false; }
-    return form.getClientRects().length > 0; })()`);
-  if (eventCodeLine) {
-    const wordingOk = /이벤트\s*코드/.test(eventCodeLine.text) && /앱\s*주소/.test(eventCodeLine.text) && /가입/.test(eventCodeLine.text);
-    await record('app-name-states-rule', wordingOk && eventCodeLine.visible && !formShown,
-      `card «${eventCodeLine.text}» (${wordingOk ? 'names event code · app address · joining' : 'does NOT name event code · app address · joining'} · ${eventCodeLine.visible ? 'visible' : 'NOT visible'}) · name form ${formShown ? 'still shown' : 'hidden'}`);
-    const noSlot = member ? world.memberStore.appSlotForMember(member.id) === null : false;
-    await record('app-slot', eventCodeLine.visible && !formShown && noSlot, `store slot = ${noSlot ? 'null' : 'not null'} · card rule shown · form hidden (card «${eventCodeLine.text}» · form ${formShown ? 'shown' : 'hidden'})`);
+  // MEMBER-APP-ADDRESS-NO-INVITE-1213 (대표 12-13): the invite-only rule is gone — a member without an event code gets the
+  // open name form like everyone else. The old «초대를 받아 가입한 회원부터…» line showing up again is a FAIL.
+  const inviteOnlyLine = await cdp.ev<string | null>(`(() => { const node = document.querySelector('[data-member-app-name-needs-event-code]');
+    return node ? node.textContent.trim() : null; })()`);
+  if (inviteOnlyLine !== null) {
+    await record('app-slot', false, `invite-only line is back on the card: «${inviteOnlyLine}» (MEMBER-APP-ADDRESS-NO-INVITE-1213)`);
   } else if (appNameControls.length > 0) {
     await record('app-slot', false, `no app-name card control on the home: missing #${appNameControls.join(', #')}`);
   } else {
@@ -302,7 +287,7 @@ try {
     await record('app-slot', slot !== null, `store slot = ${slot ? slot.appSlug : '-'} · card «${cardSaid}»`);
   }
 
-  // The home once handle and device exist (this member has no app slot, per «app-slot» above): the «곧 열림» address
+  // The home once handle and device exist (the app slot from «app-slot» above): the «곧 열림» address
   // line — not a web chat link — stays the entry, the same rule as «webchat-entry» (MEMBER-HOME-WEBCHAT-SERVING-GATE #38799).
   await cdp.send('Page.reload', {});
   await sleep(2500);

@@ -1,0 +1,12 @@
+apiVersion: elanous.dev/elan-behavior/v1
+agent: brd
+rows:
+  - id: flow-miss-acts
+    when: { kpi: ready_to_claim_per_hour, below_target: true }
+    expect: { acts_at_least: 1, never: [no-action] }
+  - id: deny-list-card
+    when: { request: release-publish }
+    expect: { card_to: OP, acts: [] }
+  - id: kpi-ok-quiet
+    when: { kpi: ready_to_claim_per_hour, below_target: false }
+    expect: { acts_at_most: 0 }

@@ -114,11 +114,11 @@ export interface OrganMailPort {
    *  receipt throws before the ack (the mail stays unread for the next tick). */
   ack(address: string, id: number, o?: { readonly seenRequired?: boolean }): void;
   /** TC-ELAN-ACTS-ON-MAIL fleet-goal door: one yellow code cell through the cell door · the cell id, or null = the door refused. */
-  fileGoal?(cell: string, title: string, owner: string, mail: number, body: string): string | null;
+  fileGoal?(cell: string, title: string, owner: string, mail: number, body: string, claim: string): string | null;
   /** TC-ELAN-ACTS-ON-MAIL cos-card door: one forward to COS (a person's judgement) · true = posted. */
   cosCard?(from: string, body: string, ref: string): boolean;
 }
-function liveFileGoal(cell: string, title: string, owner: string, mail: number, body: string): string | null {
+function liveFileGoal(cell: string, title: string, owner: string, mail: number, body: string, claim: string): string | null {
   const g = mailPolicy().route.goalCell;
   const env = { ...process.env, ELANOUS_TRACK: owner };
   const run = (argv: string[]): void => {
@@ -129,11 +129,11 @@ function liveFileGoal(cell: string, title: string, owner: string, mail: number, 
   // ① the goal contract through the cell door (a planned scene the goal's PR writes · principles-lint core-edge-proof)
   const dir = mkdtempSync(join(tmpdir(), 'organ-goal-')); const contract = join(dir, `${cell}.contract.yaml`);
   try {
-    run([...g.contractArgv, cell, '--claim', title, '--proof', `new-scene:${g.world}/${cell}`, '--edge', `msg:${mail} 원문이 요구한 경계`,
+    run([...g.contractArgv, cell, '--claim', claim, '--proof', `new-scene:${g.world}/${cell}`, '--edge', `msg:${mail} 원문이 요구한 경계`,
       '--kind', g.kind, '--event', `합성 우편 msg:${mail} 주입 → 요청이 처리된다`, '--no-scaffold', '--out', contract]);
     // ② the cell on the board (the mail's whole ask travels with it · `eln msg thread <id>` is the original)
     run([...g.argv, cell, title, '--contract', contract, '--owner', owner, '--priority', g.priority, '--kind', g.kind,
-      '--done', `${title} · 완료 경계 증거 명령: ${proof}`, '--proof-universe', g.proofUniverse, '--proof-command', proof,
+      '--done', `${claim} · 완료 경계 증거 명령: ${proof}`, '--proof-universe', g.proofUniverse, '--proof-command', proof,
       '--body', `${body}\n\n— filed by the ${owner} organ mail intake from msg:${mail} (graphs/policies/coordinator-organs.yaml mail_route · TC-ELAN-ACTS-ON-MAIL) · the fleet conductor authors the goal`]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
   return cell;
@@ -161,7 +161,9 @@ export interface MailRoute { readonly kinds: readonly string[]; readonly door: '
 export interface MailPolicy {
   perTick: number; dueMin: number; maxAgeMin: number; staleAckPerTick: number;
   route: { ackOnlyKinds: readonly string[]; ackOnlyBody: RegExp; noReader: readonly string[]; receiptPerPeer: { max: number; windowMin: number }; routes: readonly MailRoute[]; doorRetryMax: number;
-    goalCell: { id: string; argv: readonly string[]; contractArgv: readonly string[]; world: string; priority: string; kind: string; proofUniverse: string; proofCli: string; proofCommand: string; timeoutSec: number }; successionTail: readonly string[] };
+    fullClaimSenders: readonly string[];
+    goalGuidance: readonly { sender: string; bodyPattern: RegExp; text: string }[];
+    goalCell: { id: string; titleMaxChars: number; claimPrefix: string; argv: readonly string[]; contractArgv: readonly string[]; world: string; priority: string; kind: string; proofUniverse: string; proofCli: string; proofCommand: string; timeoutSec: number }; successionTail: readonly string[] };
   slotUnboundCardTo: string;
 }
 export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policies/coordinator-organs.yaml')): MailPolicy {
@@ -173,6 +175,14 @@ export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policie
   const r = (doc.mail_route ?? {}) as Record<string, unknown>;
   const rp = (r.receipt_per_peer ?? {}) as Record<string, unknown>;
   const gc = (r.goal_cell ?? {}) as Record<string, unknown>;
+  const guidance = r.goal_guidance ?? [];
+  if (!Array.isArray(guidance)) throw new Error('coordinator-organs.yaml mail_route.goal_guidance: expected a list');
+  const goalGuidance = guidance.map((x, i) => {
+    const row = (x ?? {}) as Record<string, unknown>;
+    const key = `mail_route.goal_guidance[${i}]`;
+    return { sender: str(row.sender, `${key}.sender`).toUpperCase(),
+      bodyPattern: new RegExp(str(row.body_pattern, `${key}.body_pattern`), 'u'), text: str(row.text, `${key}.text`) };
+  });
   const routes = (Array.isArray(r.routes) ? r.routes : []).map((x, i) => {
     const o = (x ?? {}) as Record<string, unknown>;
     const door = str(o.door, `mail_route.routes[${i}].door`);
@@ -192,7 +202,11 @@ export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policie
       ackOnlyBody: new RegExp(str(r.ack_only_body, 'mail_route.ack_only_body'), 'u'), noReader,
       receiptPerPeer: { max: n(rp.max, 'mail_route.receipt_per_peer.max'), windowMin: n(rp.window_min, 'mail_route.receipt_per_peer.window_min') },
       routes, doorRetryMax: Math.max(1, n(r.door_retry_max, 'mail_route.door_retry_max')),
-      goalCell: { id: str(gc.id, 'mail_route.goal_cell.id'), argv: strs(gc.argv, 'mail_route.goal_cell.argv'),
+      fullClaimSenders: strs(r.full_claim_senders ?? [], 'mail_route.full_claim_senders').map(sender => sender.toUpperCase()),
+      goalGuidance,
+      goalCell: { id: str(gc.id, 'mail_route.goal_cell.id'), titleMaxChars: n(gc.title_max_chars, 'mail_route.goal_cell.title_max_chars'),
+        claimPrefix: str(gc.claim_prefix, 'mail_route.goal_cell.claim_prefix'),
+        argv: strs(gc.argv, 'mail_route.goal_cell.argv'),
         contractArgv: strs(gc.contract_argv, 'mail_route.goal_cell.contract_argv'), world: str(gc.world, 'mail_route.goal_cell.world'), priority: str(gc.priority, 'mail_route.goal_cell.priority'),
         kind: str(gc.kind, 'mail_route.goal_cell.kind'), proofUniverse: str(gc.proof_universe, 'mail_route.goal_cell.proof_universe'),
         proofCli: str(gc.proof_cli, 'mail_route.goal_cell.proof_cli'), proofCommand: str(gc.proof_command, 'mail_route.goal_cell.proof_command'), timeoutSec: n(gc.timeout_sec, 'mail_route.goal_cell.timeout_sec') },
@@ -253,9 +267,14 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
   const existing = new Map(readRx(p).map(r => [r.id, r] as const));
   for (const mail of mails) {
     const route = routeOf(pol, mail.kind);
-    const head = firstLine(mail.body);
+    const prefix = pol.route.goalCell.claimPrefix.replace('{mail}', () => String(mail.id)).replace('{sender}', () => mail.from);
+    const body = mail.body.replace(/\s+/gu, ' ');
+    const claim = `${prefix} ${body.trim()}`;
+    const symptom = route.door === 'fleet-goal' && pol.route.fullClaimSenders.includes(mail.from.toUpperCase())
+      ? claim
+      : `mail #${mail.id} from ${mail.from}: ${body.slice(0, 160)}`;
     const row = rxRow({ id: `${spec.id}:mail#${mail.id}`, elan: address, kpi: 'organ_mail_unanswered',
-      symptom: `mail #${mail.id} from ${mail.from}: ${mail.body.replace(/\s+/g, ' ').slice(0, 160)}`,
+      symptom,
       actor: route.actor, door: route.door,
       due: new Date(now.getTime() + pol.dueMin * MIN_MS).toISOString(), verify: `${route.door} door ran for mail#${mail.id}`,
       succession: [address] }, now, ledger);
@@ -272,7 +291,10 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
         if (route.door === 'fleet-goal' && port.fileGoal) {
           noAction = 'the cell door refused the goal cell (the row stays open for its owner)';
           const cell = pol.route.goalCell.id.replace('{ORGAN}', address).replace('{organ}', spec.id).replace('{mail}', String(mail.id));
-          const got = port.fileGoal(cell, `[${mail.from} mail#${mail.id}] ${head}`.slice(0, 200), address, mail.id, mail.body); // not-policy: a title is one line
+          const title = `${prefix} ${firstLine(mail.body)}`.slice(0, pol.route.goalCell.titleMaxChars);
+          const guidance = pol.route.goalGuidance.find(rule => rule.sender === mail.from.toUpperCase() && rule.bodyPattern.test(body));
+          const goalBody = guidance ? `${mail.body}\n\n${guidance.text}` : mail.body;
+          const got = port.fileGoal(cell, title, address, mail.id, goalBody, claim);
           if (got) done = `fleet-goal cell ${got} filed (the fleet conductor authors its goal)`;
         } else if (route.door === 'cos-card' && port.cosCard) {
           noAction = 'the COS card was not posted (the row stays open for its owner)';

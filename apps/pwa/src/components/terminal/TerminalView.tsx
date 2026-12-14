@@ -1,0 +1,1245 @@
+'use client';
+
+// WT-S-1 — terminal view wired to a daemon-side
+// PreviewTerminal via the ACP `agent_thought_chunk` channel + the
+// `elanous/term/*` envelope. Input writeback / mouse / spawn arrive in
+// later slices (WT-A).
+//
+// DESKTOP-SHELL-1 scene 7 — the screen is the libghostty-vt WASM core drawn on a Canvas
+// (./ghostty/terminal · the same core the desktop shell uses); xterm.js is gone.
+//
+// The component owns the terminal lifecycle and one ACP
+// connection per (sessionId, terminalId) pair. The ACP connection
+// auto-handshakes on open via DaemonClient.connectAcp() — see
+// daemon-client.ts AcpConnectionImpl.
+//
+// Wire shape (incoming):
+//   { method: 'session/update', params: { sessionId, update: {
+//       sessionUpdate: 'agent_thought_chunk',
+//       content: { type: 'text', text: '<ElanousTermEnvelope>' } } } }
+
+import { preloadTerminalFont } from '@/lib/terminal-font';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { DaemonClient, DaemonTerminalSummary } from '@/lib/daemon-client';
+import { ptySnapshotOutcome, ptySnapshotReplacement } from './pty-snapshot';
+import { cellFromPoint, isMouseModeOff, mouseButtonName } from './pty-mouse-forward';
+import { applyTuiFrameEnvelope, emptyTuiObserveState, listObserveSurfaces, pruneStaleSurfaces, type TuiObserveState } from '@/lib/tui-observe';
+// We intentionally exclude `sessionId` from the effect deps so the
+// auto-handshake socket isn't torn down when the daemon-issued
+// sessionId propagates back into DaemonProvider — that propagation is
+// the *result* of this connection, not a trigger to reconnect.
+import { GhosttyTerminal } from '@/components/terminal/ghostty/terminal';
+
+import { useDaemon } from '@/components/providers/DaemonProvider';
+import { debugLog } from '@/lib/debug';
+import { parseElanousTermEnvelope } from '@/lib/elanous-term-envelope';
+import { getPeerId } from '@/lib/peer-id';
+import { ACP_AUTH_HOWTO, ACP_AUTH_MESSAGE, classifyAcpFailure, reconnectDelayMs } from './acp-failure';
+import { dispatchTouchWheel, touchScrollAction, touchScrollLines, touchWheelLines } from './touch-scroll';
+import { createPaneTouches, createPinchZoom } from './pinch-zoom';
+import { createXtermResizeController } from '@/lib/xterm-resize-controller';
+import { isXtermCapabilityResponse } from '@/lib/xterm-capability-filter';
+import { createTerminalInputSender } from './terminal-input-sender';
+import { registerTerminalHistoryView, registerTerminalInput, takeStickyModifiers } from './terminal-input-registry';
+import { applyStickyModifiers, canApplyStickyModifiers } from '@/lib/key-sequences';
+import { shouldClear } from './terminal-clear';
+import { clampFontSize, fontStepKey, isFocusToggleKey, publishTermFontSize, readTermFocusStartDisabled, readTermFontSize, subscribeTermFontSize, writeTermFocusStartDisabled, writeTermFontSize } from '@/lib/term-focus';
+import { useCompactMode } from '@/lib/compact-mode';
+
+interface Props {
+  sessionId: string;
+  terminalId: string;
+  /** DESKTOP-PANE-SPLIT — the folder a NEW shell starts in (a split shell opens where the clicked pane is). Ignored on attach. */
+  cwd?: string;
+  /** DESKTOP-TERM-SPLIT — typed into a NEW shell once it is ready (e.g. `codex\r`): the pane's chosen agent. Never on attach. */
+  startLine?: string;
+  clearRequest?: number;
+  sharedFontSize?: number | null;
+  onFontSizeChange?: (size: number) => void;
+  /** Default false at WT-A-2a — keyboard input flows back to PTY via
+   *  ACP `terminal/input`. Pass `readOnly={true}` for view-only modes
+   *  (e.g. multi-device viewer that shouldn't compete on stdin). */
+  readOnly?: boolean;
+  /** WT-M-1 — fires when another peer (peerId !== ours) sends input
+   *  to this terminal. Caller can debounce + flash a small badge.
+   *  `bytes` is a coarse intensity hint. */
+  onForeignInputActivity?: (info: { peerId: string; bytes: number; timestamp: number }) => void;
+}
+
+/** 새 셸의 «첫 출력»을 기다리는 입력 관문의 상한(ms). */
+export const SHELL_READY_CAP_MS = 2_000;
+
+export type TerminalViewProps =
+  | ({ mode: 'own' } & Props)
+  | ({ mode: 'attach' } & AttachProps)
+  | ({ mode: 'mirror' } & MirrorProps);
+
+export function TerminalView(props: TerminalViewProps) {
+  switch (props.mode) {
+    case 'own': return <XtermView {...props} />;
+    case 'attach': return <PtyLiveView {...props} />;
+    case 'mirror': return <TuiMirrorView {...props} />;
+  }
+}
+
+export function XtermView({ sessionId, terminalId, cwd, startLine, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const termRef = useRef<GhosttyTerminal | null>(null);
+  const setFontSizeRef = useRef<(size: number) => void>(() => {});
+  const applySharedFontSizeRef = useRef<(size: number) => void>(() => {});
+  const cancelPinchForFontChangeRef = useRef<(size: number) => void>(() => {});
+  const onFontSizeChangeRef = useRef(onFontSizeChange);
+  onFontSizeChangeRef.current = onFontSizeChange;
+  const sharedFontSizeRef = useRef(sharedFontSize);
+  sharedFontSizeRef.current = sharedFontSize;
+  const lastFontSizeRef = useRef<number | null>(null);
+  const controlledFontSize = sharedFontSize != null && onFontSizeChange != null;
+  // TERM2 집중 모드 — 터미널 표면이 화면 전체를 덮는다(사이드바·머리 줄·독·칩을 하나씩 숨기지 않는다).
+  const hostRef = useRef<HTMLDivElement>(null);
+  const { compact } = useCompactMode();
+  const [focusMode, setFocusMode] = useState(false);
+  const focusModeRef = useRef(focusMode);
+  focusModeRef.current = focusMode;
+  const initialFocusChecked = useRef(false);
+  useEffect(() => {
+    if (initialFocusChecked.current || !compact) return;
+    initialFocusChecked.current = true;
+    if (window.matchMedia?.('(pointer: coarse)').matches) {
+      let storage: Storage | null = null;
+      try { storage = window.localStorage; } catch { /* Default to focus mode when storage is unavailable. */ }
+      if (!readTermFocusStartDisabled(storage)) { focusModeRef.current = true; setFocusMode(true); }
+    }
+  }, [compact]);
+  const toggleFocusMode = () => {
+    const wasFocused = focusModeRef.current;
+    focusModeRef.current = !wasFocused;
+    if (wasFocused) {
+      try { writeTermFocusStartDisabled(window.localStorage); } catch { /* The exit still applies. */ }
+    }
+    setFocusMode(!wasFocused);
+  };
+  const previousClearRequestRef = useRef<number | undefined>(undefined);
+  const clearTerminalIdRef = useRef(terminalId);
+  if (clearTerminalIdRef.current !== terminalId) {
+    clearTerminalIdRef.current = terminalId;
+    previousClearRequestRef.current = undefined;
+  }
+  // The ACP handshake, not the shared provider prop, owns this view's session.
+  // Other consumers can update the provider with a different connection's id.
+  const sessionIdRef = useRef(sessionId);
+
+  // WT-M-1 — keep the latest callback in a ref so the effect closure
+  // doesn't go stale when the parent re-creates the function. The
+  // effect intentionally excludes this from deps (re-running it would
+  // tear down + re-spawn the PTY, which is not what changing a UI
+  // callback should do).
+  const onForeignInputActivityRef = useRef(onForeignInputActivity);
+  onForeignInputActivityRef.current = onForeignInputActivity;
+
+  const { client, config, setSessionId } = useDaemon();
+  const [acpStatus, setAcpStatus] = useState<{
+    state: 'CONNECTING' | 'OPEN' | 'FAILED' | 'CLOSED';
+    terminalId: string;
+    connectingSince: number;
+    /** 닫힘·실패 사유(서버 close reason 포함). */
+    reason?: string;
+  }>(() => ({ state: 'CONNECTING', terminalId, connectingSince: Date.now() }));
+  // 끊기면 다시 붙는다 — 데몬 재시작 뒤 FAILED/CLOSED 에 멈춰 있던 것(대표 2026-09-28). 값이 바뀌면 연결을 새로 연다.
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+  const reconnectAttemptRef = useRef(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [inputError, setInputError] = useState<{ terminalId: string; dropped: number } | null>(null);
+  const visibleInputError = inputError?.terminalId === terminalId ? inputError : null;
+  const acpState = acpStatus.terminalId === terminalId ? acpStatus.state : 'CONNECTING';
+  const connectingSince = acpStatus.terminalId === terminalId ? acpStatus.connectingSince : now;
+
+  useEffect(() => {
+    if (acpState !== 'CONNECTING') return;
+    setNow(Date.now());
+    const interval = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(interval);
+  }, [acpState, terminalId]);
+
+  useEffect(() => {
+    if (!ref.current) return;
+    preloadTerminalFont();
+    const term = new GhosttyTerminal({
+      // Bundled via apps/pwa/public/fonts/ + @font-face in globals.css.
+      // Falls back to system JetBrains Mono / monospace if bundle is
+      // mid-loading — `font-display: swap` makes the swap-in seamless.
+      fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace',
+      fontSize: (sharedFontSizeRef.current != null && onFontSizeChangeRef.current
+        ? sharedFontSizeRef.current
+        : lastFontSizeRef.current ?? sharedFontSizeRef.current) ?? readTermFontSize(
+        (() => { try { return window.localStorage; } catch { return null; } })(),
+        window.matchMedia?.('(pointer: coarse)').matches ?? false,
+      ),
+      theme: {
+        background: '#0d0c08',
+        foreground: '#e9e3d4',
+        cursor: '#e9e3d4',
+      },
+      scrollback: 5000,
+      cursorBlink: !readOnly,
+      disableStdin: readOnly,
+    });
+    debugLog('webterm.xterm.boot', { sessionId, terminalId, readOnly });
+
+    term.open(ref.current);
+    termRef.current = term;
+    // Read-only CDP scenario hook: inspect the rendered xterm buffer, not daemon replay or DOM canvas text.
+    const screenHost = hostRef.current as (HTMLDivElement & { __elanousTerm?: GhosttyTerminal }) | null;
+    if (screenHost) screenHost.__elanousTerm = term;
+    term.fit();
+    const applyFontSize = (size: number) => {
+      const next = clampFontSize(size);
+      lastFontSizeRef.current = next;
+      if (term.options.fontSize === next) return;
+      cancelPinchForFontChangeRef.current(next);
+      term.options.fontSize = next;
+      try { writeTermFontSize(window.localStorage, next); } catch { /* storage may be blocked */ }
+      try { term.fit(); } catch { /* dimensions not ready yet */ }
+      debugLog('webterm.focus-mode', { event: 'font', size: next });
+    };
+    applySharedFontSizeRef.current = applyFontSize;
+    const requestFontSize = (size: number) => {
+      const next = clampFontSize(size);
+      if (term.options.fontSize === next) return;
+      const onChange = onFontSizeChangeRef.current;
+      if (sharedFontSizeRef.current != null && onChange) {
+        // A controlled value is only a request until the parent supplies it.
+        onChange(next);
+        return;
+      }
+      applyFontSize(next);
+      publishTermFontSize(next);
+      // The panel passes the publisher itself while its controlled value initializes.
+      if (onChange !== publishTermFontSize) onChange?.(next);
+    };
+    setFontSizeRef.current = requestFontSize;
+
+    // The screen on (re)attach comes from the daemon's `replay: true` viewport below — the old
+    // browser-side scrollback copy (xterm SerializeAddon → localStorage) is gone with xterm.
+
+    // WT-S-1.5 — connectAcp() now auto-handshakes (initialize +
+    // session/new). The daemon-issued sessionId comes back via the
+    // onSession callback; we sync it into DaemonProvider so chat /
+    // intake / control surfaces share the same session.
+    let confirmInputSession: (sid: string) => void = () => {};
+    let sessionAnnounced = false;
+    const acp = client.connectAcp({
+      ...(sessionId ? { sessionId } : {}),
+      onSession: (sid) => {
+        if (sid) {
+          sessionAnnounced = true;
+          sessionIdRef.current = sid;
+          confirmInputSession(sid);
+        }
+        if (sid && sid !== sessionId) {
+          debugLog('webterm.acp.session.adopted', { from: sessionId, to: sid });
+          setSessionId(sid);
+        }
+      },
+    });
+    debugLog('webterm.acp.session.attach', { sessionId, terminalId });
+    const offState = acp.onState((state, error) => {
+      const observedAt = Date.now();
+      setAcpStatus((current) => ({
+        state,
+        terminalId,
+        connectingSince: state === 'CONNECTING' ? observedAt : current.connectingSince,
+        ...(error?.message ? { reason: error.message } : {}),
+      }));
+      if (state === 'OPEN') reconnectAttemptRef.current = 0;
+      if (state === 'CONNECTING') setNow(observedAt);
+      debugLog('webterm.xterm.acp-state', { terminalId, state, reason: error?.message });
+    });
+
+    // WT-A-1b — auto-spawn on first mount. Without this, PWA-only
+    // dogfood (no dashboard TUI in the daemon process) has no
+    // PreviewTerminal instance to attach to and the screen stays blank.
+    // Idempotent on the daemon side: re-mount returns `status:'attached'`.
+    // 셸 준비 관문 — 입력은 이게 열릴 때까지 모인다(terminal-input-sender `shellReady`).
+    //   붙은(attached) 셸은 바로 · 새로 뜬(spawned) 셸은 첫 출력(프롬프트)에서 · 그래도 20초면 연다 · 실패면 연다(오류 표시는 기존대로).
+    let openShell: (via: string) => void = () => {};
+    let waitingFirstOutput = false;
+    // DESKTOP-TERM-SPLIT — the start line goes through the input sender (queued until the shell is ready).
+    let pushStartLine: ((data: string) => void) | null = null;
+    const shellWaitStart = Date.now();
+    const shellReady = new Promise<void>((resolve) => {
+      let opened = false;
+      openShell = (via) => { if (opened) return; opened = true; debugLog('webterm.shell.ready', { terminalId, via, ms: Date.now() - shellWaitStart }); resolve(); };
+    });
+    // TERM4 — 상한 20초 → 2초(대표 10-02 11:5x 폴드8 «바로 안 뜨고 키가 안 먹는다»). 운영 실측: 새 터미널의 관문이
+    //   매번 `cap-20s`(20.0~20.6초)로만 열렸다 — 프롬프트가 붙기 «전»에 이미 찍혀 «첫 출력»이 다시 오지 않는다.
+    //   셸은 프롬프트 전 입력도 버퍼에 받으므로 짧게 열어도 글자를 잃지 않는다.
+    const shellCap = setTimeout(() => openShell(`cap-${SHELL_READY_CAP_MS}ms`), SHELL_READY_CAP_MS);
+    void acp.ready.then((daemonSid) => {
+      if (!daemonSid) { openShell('no-session'); return; } // handshake failed — silent
+      // A shared ACP transport can already be ready before this view subscribes.
+      // Its ready id is a fallback only: a newer onSession announcement wins.
+      if (!sessionAnnounced) sessionIdRef.current = daemonSid;
+      // The sender's ready listener runs after this callback; confirm once it
+      // has recorded readySessionId, without reverting a newer onSession id.
+      queueMicrotask(() => confirmInputSession(sessionIdRef.current));
+      return acp.send('terminal/spawn', {
+        sessionId: sessionIdRef.current,
+        terminalId,
+        ...(cwd ? { cwd } : {}),
+        cols: term.cols,
+        rows: term.rows,
+        // P4 — 재attach 시 데몬측 현재 뷰포트 스냅샷 요청. 끊김-중 출력이
+        // 로컬 scrollback(localStorage) 에 없어도 현재 화면은 복원.
+        replay: true,
+      });
+    }).then((res) => {
+      if (res === undefined) return;
+      debugLog('webterm.spawn.result', res);
+      const r = res as { status?: string; snapshot?: string };
+      // 새 탭은 TerminalTabs 가 먼저 만들고 여기서는 «붙는다»(attached) — 그래서 attached 라도 화면이 아직 비어 있으면
+      // (프롬프트 전) 새 셸과 같이 첫 출력을 기다린다(09-28 격리 실측: 새 탭이 attached 로 84ms 에 관문을 열었다).
+      const blank = typeof r.snapshot !== 'string' || r.snapshot.trim().length === 0;
+      if (r.status === 'spawned' || (r.status === 'attached' && blank)) waitingFirstOutput = true;
+      if (r.status === 'spawned' && startLine && pushStartLine) {
+        debugLog('webterm.spawn.start-line', { terminalId, bytes: startLine.length });
+        pushStartLine(startLine);
+      }
+      else openShell(r.status === 'attached' ? 'attached' : `status:${String(r.status)}`);
+      // 크기 동기 — 데몬의 attach 경로는 spawn 의 cols/rows 를 무시하고, fit() 은 onResize 구독 «전»에
+      // 돌았으므로 그 뒤 그리드가 안 바뀌면 resize 가 한 번도 안 간다. 그러면 PTY 는 80×24 로 남고
+      // 셸이 80칸에서 접어 넓은 xterm 위 프롬프트·긴 명령이 깨진다(2026-09-28 실측 stty 24 80 ↔ 139칸).
+      // ⇒ 붙은 직후 지금 격자를 명시로 한 번 보낸다(읽기 전용은 크기 주인이 아니다).
+      if (!readOnly && sessionIdRef.current) {
+        try { term.fit(); } catch { /* dimensions not ready yet */ }
+        debugLog('webterm.xterm.size-sync', { terminalId, cols: term.cols, rows: term.rows, status: r.status });
+        void acp
+          .send('terminal/resize', { sessionId: sessionIdRef.current, terminalId, cols: term.cols, rows: term.rows })
+          .catch((e) => debugLog('webterm.resize.send-error', { reason: String(e) }));
+      }
+      if (r.status === 'attached' && typeof r.snapshot === 'string' && r.snapshot.length > 0) {
+        // 화면만 지우고(ESC[2J — scrollback 보존) 데몬이 상주 보유한 현재
+        // 뷰포트로 동기화. 로컬 복원 snapshot 보다 항상 최신이므로 우선.
+        debugLog('webterm.attach.replay', { terminalId, bytes: r.snapshot.length });
+        term.write('\x1b[2J\x1b[H' + r.snapshot.split('\n').join('\r\n') + '\r\n');
+      }
+    }).catch((e) => { debugLog('webterm.spawn.error', { reason: String(e) }); openShell('spawn-error'); });
+
+    const offUpdate = acp.on('sessionUpdate', (frame) => {
+      const params = (frame.params ?? {}) as { sessionId?: string; update?: unknown };
+      // sessionIdRef captures the post-handshake daemon-issued id —
+      // envelopes with that sessionId are ours. Empty ref before
+      // handshake → accept all, then narrow.
+      const liveSid = sessionIdRef.current;
+      if (params.sessionId && liveSid && params.sessionId !== liveSid) return;
+      const u = params.update as { sessionUpdate?: string; content?: { type?: string; text?: string } } | undefined;
+      if (!u || u.sessionUpdate !== 'agent_thought_chunk') return;
+      const text = u.content?.type === 'text' ? u.content.text : null;
+      if (!text) return;
+      const env = parseElanousTermEnvelope(text);
+      if (!env) return;
+      if (env.method === 'terminalOutput' && env.payload.terminalId === terminalId) {
+        debugLog('webterm.ws.frame.in', {
+          terminalId,
+          bytes: env.payload.data.length,
+        });
+        term.write(env.payload.data);
+        if (waitingFirstOutput) { waitingFirstOutput = false; openShell('first-output'); }
+      } else if (env.method === 'terminalExit' && env.payload.terminalId === terminalId) {
+        debugLog('webterm.pty.exit', { terminalId, code: env.payload.code });
+        term.write(`\r\n\x1b[2m[exit ${env.payload.code}]\x1b[0m\r\n`);
+      } else if (env.method === 'terminalInputActivity' && env.payload.terminalId === terminalId) {
+        // WT-M-1 — skip self-echo. Our peerId tag is in the
+        // `terminal/input` payload we sent; daemon broadcasts it back.
+        if (env.payload.peerId !== getPeerId()) {
+          debugLog('webterm.peer.input', {
+            terminalId,
+            peerId: env.payload.peerId.slice(0, 4),
+            bytes: env.payload.bytes,
+          });
+          onForeignInputActivityRef.current?.({
+            peerId: env.payload.peerId,
+            bytes: env.payload.bytes,
+            timestamp: env.payload.timestamp,
+          });
+        }
+      }
+    });
+
+    const inputSender = createTerminalInputSender({
+      send: (method, params) => acp.send(method, params),
+      ready: acp.ready,
+      shellReady,
+      getSessionId: () => sessionIdRef.current,
+      terminalId,
+      getPeerId,
+      log: (event, details) => {
+        debugLog(event, details);
+        if (details.dropped > 0) setInputError({ terminalId, dropped: details.dropped });
+      },
+    });
+    confirmInputSession = inputSender.confirmSession;
+    pushStartLine = inputSender.push;
+    const unregisterInput = readOnly ? null : registerTerminalInput(terminalId, inputSender.push);
+    const unregisterHistoryView = readOnly ? null : registerTerminalHistoryView(terminalId, term);
+
+    // WT-A-2a — keyboard input writeback. xterm.js `onData` emits the
+    // standard terminal byte sequence for every key (modifyOtherKeys
+    // v2 / kitty keyboard protocol when caps allow), bracketed paste
+    // (DECSET 2004), focus reports (DECSET 1004). Except for a one-shot
+    // software modifier, these bytes reach the daemon-side PTY verbatim.
+    // Caller can opt out via readOnly.
+    const dataDisposable = readOnly
+      ? null
+      : term.onData((data) => {
+          // T-1 — server-side PreviewTerminal already responds to PTY
+          // capability queries (DA / DSR / OSC color / XTWINOPS) at
+          // microsecond latency, see src/preview/terminal.ts:290.
+          // Forwarding the browser-side response too costs a 100-200ms
+          // ACP round-trip — long enough that zsh has finished prompt
+          // draw and entered stdin-read by the time it arrives, so the
+          // raw bytes echo on the prompt line and corrupt subsequent
+          // input. Drop them here; the server answer is authoritative.
+          if (isXtermCapabilityResponse(data)) {
+            debugLog('webterm.xterm.onData.capability-swallow', {
+              terminalId, bytes: data.length,
+            });
+            return;
+          }
+          // Consume the toggle only for input it can transform; a focus
+          // report or paste must leave Ctrl/Alt armed for the next key.
+          const mods = canApplyStickyModifiers(data) ? takeStickyModifiers(terminalId) : null;
+          const input = mods ? applyStickyModifiers(data, mods) : data;
+          if (mods) debugLog('webterm.modbar.sticky-applied', { ctrl: mods.ctrl, alt: mods.alt, bytes: new TextEncoder().encode(input).length });
+          debugLog('webterm.xterm.onData', { terminalId, bytes: data.length });
+          inputSender.push(input);
+        });
+
+    // WT-A-2a — resize → ACP `terminal/resize`. xterm.js fires onResize
+    // after fit.fit() recomputes cols/rows on container changes. Best-
+    // effort: caller may not be the active stdin owner.
+    const resizeDisposable = readOnly
+      ? null
+      : term.onResize(({ cols, rows }) => {
+          debugLog('webterm.xterm.onResize', { terminalId, cols, rows });
+          void acp
+            .send('terminal/resize', { sessionId: sessionIdRef.current, terminalId, cols, rows })
+            .catch((e) => debugLog('webterm.resize.send-error', { reason: String(e) }));
+        });
+
+    // R-1/R-2/R-4 — observe container size (split-pane drag · dock toggle ·
+    // sidebar collapse), keep fit() synchronous so the xterm redraw lands
+    // in the same frame as the event (matching ghostty/iTerm), and catch
+    // mobile rotation / virtual-keyboard show via visualViewport. The
+    // pre-existing `window.resize` only listener missed all three.
+    //
+    // ACP `terminal/resize` send is naturally debounced downstream:
+    // `term.onResize({cols, rows})` only fires when fit() changes the
+    // cell grid, so drag-resize at pixel granularity collapses into one
+    // frame at the cell boundary.
+    // Trailing fit() — drag-resize and dock toggle have a settle frame
+    // that the immediate ResizeObserver pass can miss (xterm cell grid
+    // computed mid-layout). The trailing pass runs after the
+    // resize-controller debounce window so the final cell-grid lines
+    // up with the final container box. Mirrors ghostty's pattern of
+    // mailing the resize to the IO thread regardless of whether the
+    // grid actually changed (Surface.zig:2466-2481).
+    // 폰 터치: 일반 화면은 스크롤백, 대체 화면은 xterm 휠(마우스 추적 / alternate scroll)에 맡긴다.
+    const touchHost = ref.current;
+    let touchStart: { y: number; viewportY: number; wheelSent: number; bufferType: 'normal' | 'alternate' } | null = null;
+    const pinch = createPinchZoom();
+    cancelPinchForFontChangeRef.current = (size) => {
+      if (clampFontSize(size) !== term.options.fontSize) pinch.cancel();
+    };
+    let blockedByExtraTouch = false;
+    let crossPaneSingleBlocked = false;
+    let pinchInProgress = false;
+    // Claim browser movement from the second local contact until this pane is empty.
+    let multiTouchClaimed = false;
+    const paneTouches = createPaneTouches();
+    const onTouchStart = (e: TouchEvent) => {
+      const touches = paneTouches(e);
+      if (touches.length >= 2) multiTouchClaimed = true;
+      if (touches.length > 2) { blockedByExtraTouch = true; pinchInProgress = false; touchStart = null; pinch.cancel(); }
+      if (blockedByExtraTouch) return;
+      if (touches.length !== 1) {
+        touchStart = null;
+        if (touches.length === 2) crossPaneSingleBlocked = false;
+        pinchInProgress = touches.length === 2;
+        pinch.start(touches, term.options.fontSize ?? 13);
+        return;
+      }
+      pinch.cancel();
+      if (e.touches.length > 1) crossPaneSingleBlocked = true;
+      if (crossPaneSingleBlocked) return;
+      touchStart = { y: touches[0].clientY, viewportY: term.buffer.active.viewportY, wheelSent: 0, bufferType: term.buffer.active.type };
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const touches = paneTouches(e);
+      if (touches.length >= 2) multiTouchClaimed = true;
+      if (multiTouchClaimed && e.cancelable) e.preventDefault();
+      if (touches.length > 2) { blockedByExtraTouch = true; pinchInProgress = false; touchStart = null; pinch.cancel(); }
+      if (blockedByExtraTouch) return;
+      if (touches.length !== 1) {
+        const next = pinch.move(touches);
+        if (next !== null) requestFontSize(next);
+        return;
+      }
+      if (e.touches.length > 1) { crossPaneSingleBlocked = true; touchStart = null; }
+      if (crossPaneSingleBlocked || !touchStart) return;
+      const bufferType = term.buffer.active.type;
+      if (bufferType !== touchStart.bufferType) {
+        touchStart = { y: touches[0].clientY, viewportY: term.buffer.active.viewportY, wheelSent: 0, bufferType };
+        return;
+      }
+      const screen = term.screenElement;
+      const cellHeight = term.rows > 0 ? (screen?.getBoundingClientRect().height ?? 0) / term.rows : 0;
+      if (!(cellHeight > 0)) return;
+      const lines = bufferType === 'alternate'
+        ? touchWheelLines({ startY: touchStart.y, currentY: touches[0].clientY, cellHeight, sentSteps: touchStart.wheelSent })
+        : touchScrollLines({
+            startY: touchStart.y,
+            currentY: touches[0].clientY,
+            cellHeight,
+            startViewportY: touchStart.viewportY,
+            currentViewportY: term.buffer.active.viewportY,
+          });
+      const action = touchScrollAction({ bufferType, mouseTracking: term.modes.mouseTrackingMode, lines });
+      if (action.kind === 'scrollback') {
+        term.scrollLines(action.lines);
+        debugLog('webterm.touch-scroll', { kind: action.kind, lines: action.lines, bufferType });
+      } else if (action.kind === 'wheel') {
+        const target = term.element;
+        if (!target) return;
+        dispatchTouchWheel(target, action.steps, touches[0].clientX, touches[0].clientY);
+        touchStart.wheelSent += action.steps;
+        debugLog('webterm.touch-scroll', { kind: action.kind, steps: action.steps, bufferType });
+      }
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      const touches = paneTouches(e);
+      if (touches.length === 0) { crossPaneSingleBlocked = false; multiTouchClaimed = false; }
+      if (blockedByExtraTouch) {
+        if (touches.length === 0) blockedByExtraTouch = false;
+        return;
+      }
+      touchStart = null;
+      pinch.cancel();
+      // A finger left over from a pinch is still part of that gesture, not a scroll.
+      if (pinchInProgress && touches.length === 1) blockedByExtraTouch = true;
+      pinchInProgress = false;
+      if (touches.length === 2) {
+        pinchInProgress = true;
+        pinch.start(touches, term.options.fontSize ?? 13);
+      }
+    };
+    const onTouchCancel = (e: TouchEvent) => { touchStart = null; pinch.cancel(); pinchInProgress = false; const remaining = paneTouches(e).length; blockedByExtraTouch = remaining > 0; if (remaining === 0) { crossPaneSingleBlocked = false; multiTouchClaimed = false; } };
+    // A foreign contact can start and end without another event reaching this
+    // pane. Invalidate the old one-finger gesture immediately in capture phase.
+    const onDocumentTouchStart = (e: TouchEvent) => {
+      if (touchStart && e.touches.length > 1 && Array.from(e.changedTouches).some((touch) => !touchHost.contains(touch.target as Node))) {
+        crossPaneSingleBlocked = true;
+        touchStart = null;
+      }
+    };
+    const touchDocument = touchHost.ownerDocument;
+    touchDocument?.addEventListener('touchstart', onDocumentTouchStart, true);
+    let lastZoomWheelAt: number | null = null;
+    const onZoomWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (lastZoomWheelAt !== null && now - lastZoomWheelAt < 150) return;
+      lastZoomWheelAt = now;
+      requestFontSize((term.options.fontSize ?? 13) + (e.deltaY < 0 ? 1 : -1));
+    };
+    touchHost.addEventListener?.('touchstart', onTouchStart, { passive: true });
+    touchHost.addEventListener?.('touchmove', onTouchMove, { passive: false });
+    touchHost.addEventListener?.('touchend', onTouchEnd, { passive: true });
+    touchHost.addEventListener?.('touchcancel', onTouchCancel, { passive: true });
+    touchHost.addEventListener?.('wheel', onZoomWheel, { passive: false, capture: true });
+
+    const resizeController = createXtermResizeController({
+      target: ref.current,
+      onImmediate: () => {
+        try { term.fit(); } catch { /* dimensions not ready yet */ }
+      },
+      onTrailing: () => {
+        try { term.fit(); } catch { /* dimensions not ready yet */ }
+      },
+    });
+
+    return () => {
+      try { resizeController.dispose(); } catch { /* swallow */ }
+      touchDocument?.removeEventListener('touchstart', onDocumentTouchStart, true);
+      touchHost.removeEventListener?.('touchstart', onTouchStart);
+      touchHost.removeEventListener?.('touchmove', onTouchMove);
+      touchHost.removeEventListener?.('touchend', onTouchEnd);
+      touchHost.removeEventListener?.('touchcancel', onTouchCancel);
+      touchHost.removeEventListener?.('wheel', onZoomWheel, true);
+      setFontSizeRef.current = () => {};
+      applySharedFontSizeRef.current = () => {};
+      unregisterHistoryView?.();
+      unregisterInput?.();
+      inputSender.dispose();
+      clearTimeout(shellCap);
+      offUpdate();
+      offState();
+      try { dataDisposable?.dispose(); } catch { /* swallow */ }
+      try { resizeDisposable?.dispose(); } catch { /* swallow */ }
+      try { acp.close(); } catch { /* swallow */ }
+      if (termRef.current === term) termRef.current = null;
+      if (screenHost?.__elanousTerm === term) delete screenHost.__elanousTerm;
+      try { term.dispose(); } catch { /* swallow */ }
+      debugLog('webterm.xterm.teardown', { terminalId });
+    };
+    // Intentionally exclude `sessionId` and `setSessionId` — see
+    // sessionIdRef above. Reconnect is driven only by terminalId /
+    // readOnly toggles. `cwd` only matters when the shell is created, so it does not reconnect either.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminalId, readOnly, client, reconnectNonce]);
+
+  const failureKind = (acpState === 'FAILED' || acpState === 'CLOSED') ? classifyAcpFailure(acpStatus.reason) : null;
+
+  // 토큰이 바뀌면(이 탭 설정 · 다른 탭 설정 모두 · DaemonProvider 가 config 를 갈아 끼운다) «토큰 없음» 상태면 바로 다시 붙는다.
+  const tokenSeenRef = useRef(config.token);
+  useEffect(() => {
+    if (tokenSeenRef.current === config.token) return;
+    tokenSeenRef.current = config.token;
+    if (failureKind === 'auth' && config.token) {
+      debugLog('webterm.acp.reconnect', { terminalId, why: 'token-changed' });
+      setReconnectNonce((n) => n + 1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.token]);
+
+  // 잠깐의 실패(데몬 재시작 · 네트워크)면 1s→30s 간격으로 다시 붙는다. 토큰 거절은 두드리지 않는다 —
+  // 대신 탭으로 돌아오거나(설정에서 토큰을 붙이고 온 경우) 네트워크가 돌아오면 한 번 다시 붙는다.
+  useEffect(() => {
+    if (failureKind === null) return;
+    const retry = (why: string) => {
+      reconnectAttemptRef.current += 1;
+      debugLog('webterm.acp.reconnect', { terminalId, why, attempt: reconnectAttemptRef.current, reason: acpStatus.reason });
+      setReconnectNonce((n) => n + 1);
+    };
+    const doc = typeof document === 'undefined' ? null : document;
+    const win = typeof window === 'undefined' ? null : window;
+    const onVisible = () => { if (doc?.visibilityState === 'visible') retry('visible'); };
+    const onOnline = () => retry('online');
+    doc?.addEventListener?.('visibilitychange', onVisible);
+    win?.addEventListener?.('online', onOnline);
+    const timer = failureKind === 'transient'
+      ? setTimeout(() => retry('backoff'), reconnectDelayMs(reconnectAttemptRef.current))
+      : undefined;
+    return () => {
+      doc?.removeEventListener?.('visibilitychange', onVisible);
+      win?.removeEventListener?.('online', onOnline);
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failureKind, terminalId]);
+
+  // A controlled initial prop belongs to this view; only later changes are publications.
+  const previousSharedFontSizeRef = useRef(sharedFontSize);
+  const firstFontPropEffectRef = useRef(true);
+  useEffect(() => {
+    const changed = previousSharedFontSizeRef.current !== sharedFontSize;
+    const initialUncontrolled = firstFontPropEffectRef.current && !controlledFontSize;
+    previousSharedFontSizeRef.current = sharedFontSize;
+    firstFontPropEffectRef.current = false;
+    if (sharedFontSize != null && (changed || initialUncontrolled)) {
+      applySharedFontSizeRef.current(sharedFontSize);
+      publishTermFontSize(sharedFontSize);
+    }
+  }, [sharedFontSize]);
+
+  useEffect(() => {
+    if (controlledFontSize) applySharedFontSizeRef.current(sharedFontSizeRef.current!);
+    let initialNotification = true;
+    return subscribeTermFontSize((size) => {
+      // The first notification is storage hydration, not a newer publication;
+      // preserve a controlled initial prop. Later publications are authoritative
+      // immediately, before React can propagate the parent's updated prop.
+      if (!controlledFontSize || (!initialNotification && onFontSizeChangeRef.current === publishTermFontSize)) {
+        applySharedFontSizeRef.current(size);
+      } else if (controlledFontSize) {
+        cancelPinchForFontChangeRef.current(size);
+      }
+      initialNotification = false;
+    });
+  }, [controlledFontSize]);
+
+  useEffect(() => {
+    if (shouldClear(previousClearRequestRef.current, clearRequest) && termRef.current) {
+      termRef.current.clear();
+      debugLog('webterm.controls.clear.applied', { terminalId });
+    }
+    previousClearRequestRef.current = clearRequest;
+  }, [clearRequest, terminalId]);
+
+  const statusLabel = acpState === 'CONNECTING'
+    ? (reconnectAttemptRef.current > 0 ? `다시 연결 중(${reconnectAttemptRef.current}회)` : '연결 중')
+    : acpState === 'OPEN' ? '연결됨'
+      : failureKind === 'auth' ? '토큰 없음'
+        : acpState === 'FAILED' ? '연결 실패 · 곧 다시 붙습니다' : '연결 끊김 · 곧 다시 붙습니다';
+  const statusTone = acpState === 'OPEN' ? 'text-emerald-300' : acpState === 'CONNECTING' ? 'text-amber-300' : 'text-red-300';
+  const connectionTarget = terminalId.trim() || '대상 미지정';
+  const connectingDurationSeconds = Math.max(0, Math.floor((now - connectingSince) / 1_000));
+
+  // TERM2 — Ctrl/⌘+Shift+F 로 켜고 끈다(BT 키보드). 여러 터미널이면 포커스를 가진 것, 없으면 화면의 첫 터미널.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const owns = (): boolean => {
+      const host = hostRef.current;
+      if (!host) return false;
+      const active = document.activeElement;
+      if (active && host.contains(active)) return true;
+      const anyFocused = active ? active.closest?.('[data-xterm-host]') : null;
+      return !anyFocused && document.querySelector('[data-xterm-host]') === host;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (isFocusToggleKey(e) && owns()) {
+        e.preventDefault(); e.stopPropagation();
+        toggleFocusMode();
+        return;
+      }
+      const step = fontStepKey(e);
+      const term = termRef.current;
+      if (step !== 0 && term && owns()) {
+        e.preventDefault(); e.stopPropagation();
+        setFontSizeRef.current((term.options.fontSize ?? 13) + step);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, []);
+
+  useEffect(() => {
+    debugLog('webterm.focus-mode', { event: focusMode ? 'on' : 'off', terminalId });
+    if (typeof document === 'undefined') return;
+    // 브라우저 전체 화면(폴드 크롬의 주소창까지) — 지원 안 하거나 거부돼도 화면 덮기는 그대로 된다.
+    try {
+      if (focusMode && !document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+      if (!focusMode && document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+    } catch { /* fullscreen is optional */ }
+    if (focusMode) termRef.current?.focus();
+  }, [focusMode, terminalId]);
+
+  return (
+    <div
+      ref={hostRef}
+      data-xterm-host
+      data-terminal-mode="own"
+      data-focus-mode={focusMode ? '1' : undefined}
+      className={focusMode ? 'fixed inset-0 z-[90] flex h-[100dvh] w-screen flex-col bg-[#0d0c08]' : 'relative flex h-full w-full flex-col bg-[#0d0c08]'}
+    >
+      <div className="flex shrink-0 flex-wrap items-start justify-between gap-1">
+        <div data-share-hide data-zoom-controls className="flex shrink-0 self-start gap-1 rounded bg-black/70 text-[#e9e3d4]">
+          <button type="button" aria-label="터미널 글자 작게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) - 1); if (event.detail > 0 && !readOnly) termRef.current?.focus(); }}>A−</button>
+          <button type="button" aria-label="터미널 글자 크게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) + 1); if (event.detail > 0 && !readOnly) termRef.current?.focus(); }}>A+</button>
+        </div>
+        <span data-acp-status className={`pointer-events-none rounded bg-black/70 px-2 py-1 text-xs ${statusTone}`}>
+          ACP: {statusLabel}
+          {acpState === 'CONNECTING' && <span data-share-hide>{' · '}{`${connectingDurationSeconds}초 · ${connectionTarget} · ${config.baseUrl}`}</span>}
+        </span>
+      </div>
+      {failureKind === 'auth' && (
+        <div role="alert" className="shrink-0 space-y-1 rounded bg-amber-950/95 px-3 py-2 text-sm text-amber-100" data-webterm-auth-missing>
+          <p>{ACP_AUTH_MESSAGE}</p>
+          <p className="text-xs text-amber-200/90">{ACP_AUTH_HOWTO}</p>
+          {/* 일반 링크로 전체 페이지를 다시 읽는다. */}
+          <a href="/app/settings/#bearer-token" className="inline-block font-medium underline" data-webterm-auth-settings>설정 열기 →</a>
+        </div>
+      )}
+      {visibleInputError && (
+        <div role="alert" className="shrink-0 rounded bg-red-950/95 px-3 py-2 text-sm text-red-100">
+          터미널 입력 전송 실패: {visibleInputError.dropped}바이트가 버려졌습니다. 명령이 일부만 실행됐을 수 있습니다. 입력을 확인하고 다시 입력하세요.
+        </div>
+      )}
+      <div ref={ref} className="min-h-0 w-full flex-1" />
+      <button
+        type="button"
+        data-share-hide
+        onClick={toggleFocusMode}
+        aria-pressed={focusMode}
+        aria-label={focusMode ? '집중 모드 끄기' : '집중 모드 — 터미널만 크게'}
+        title={focusMode ? '집중 모드 끄기 (Ctrl/⌘+Shift+F)' : '집중 모드 — 터미널만 크게 (Ctrl/⌘+Shift+F · 글자 Ctrl/⌘+Shift+±)'}
+        className={focusMode
+          ? 'absolute bottom-2 right-2 z-40 rounded bg-black/60 px-2 py-1 text-xs text-[#e9e3d4]/70 hover:text-[#e9e3d4]'
+          : 'absolute bottom-2 right-2 z-20 rounded bg-black/60 px-2 py-1 text-xs text-[#e9e3d4]/70 hover:text-[#e9e3d4]'}
+      >
+        {focusMode ? '⤡ 나가기' : '⤢ 집중'}
+      </button>
+      <span aria-live="polite" className="sr-only">ACP: {statusLabel}</span>
+    </div>
+  );
+}
+
+interface AttachProps {
+  terminal: DaemonTerminalSummary;
+  client: Pick<DaemonClient, 'snapshotTerminal' | 'controlTerminal' | 'sendTerminalText' | 'sendTerminalKey'> & Partial<Pick<DaemonClient, 'streamTerminal' | 'sendTerminalMouse'>>;
+  onClose: () => void;
+}
+
+interface LiveSession {
+  closed: boolean;
+  owned: boolean;
+  accepting: boolean;
+  queue: Promise<void>;
+  takeover: Promise<void> | null;
+  release: Promise<void> | null;
+}
+
+export function PtyLiveView({ terminal, client, onClose }: AttachProps) {
+  const container = useRef<HTMLDivElement>(null);
+  const screen = useRef<GhosttyTerminal | null>(null);
+  const setFontSizeRef = useRef<(size: number) => void>(() => {});
+  const sessionRef = useRef<LiveSession | null>(null);
+  const stoppedRef = useRef(false);
+  const [writable, setWritable] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [message, setMessage] = useState<string | null>(null);
+  /** 화면을 받는 방식 — 스트림(바이트·화면 차이) 또는 한 번의 스냅숏(스트림 없는 옛 데몬 · 창이 다시 보이면 새로). */
+  const [feed, setFeed] = useState<'stream-bytes' | 'stream-screen' | 'snapshot' | 'connecting'>('connecting');
+
+  useEffect(() => {
+    if (!container.current) return;
+    const session: LiveSession = {
+      closed: false, owned: false, accepting: false,
+      queue: Promise.resolve(), takeover: null, release: null,
+    };
+    sessionRef.current = session;
+    busyRef.current = false;
+    setBusy(false);
+    const source = { sourceRoot: terminal.sourceRoot?.dbPath };
+    preloadTerminalFont();
+    const term = new GhosttyTerminal({
+      cols: 110, rows: 40,
+      fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace',
+      fontSize: readTermFontSize(
+        (() => { try { return window.localStorage; } catch { return null; } })(),
+        typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false),
+      ),
+      theme: { background: '#0d0c08', foreground: '#e9e3d4', cursor: '#e9e3d4' },
+      cursorBlink: false,
+      disableStdin: true,
+      scrollback: 0,
+    });
+    term.open(container.current);
+    term.write('\x1b[?25l');
+    screen.current = term;
+    const pinch = createPinchZoom();
+    const applyFontSize = (size: number) => {
+      const next = clampFontSize(size);
+      if (next !== term.options.fontSize) pinch.cancel();
+      term.options.fontSize = next;
+    };
+    const unsubscribeFont = typeof window === 'undefined' ? () => {} : subscribeTermFontSize(applyFontSize);
+    const setFontSize = (size: number) => {
+      const next = clampFontSize(size);
+      if (next === term.options.fontSize) return;
+      applyFontSize(next);
+      if (typeof window !== 'undefined') publishTermFontSize(next);
+    };
+    setFontSizeRef.current = setFontSize;
+    stoppedRef.current = false;
+    setWritable(false);
+    setMessage(null);
+
+    const input = term.onData((data) => {
+      if (!session.accepting || session.closed || !data) return;
+      // The owning process already answers the program's terminal queries — the viewer's replies stay here.
+      if (isXtermCapabilityResponse(data)) return;
+      const key = data.startsWith('\x1b') || data === '\r' || data === '\n' || data === '\x7f' || data === '\t' || data === '\x03';
+      session.queue = session.queue.then(async () => {
+        try {
+          const result = key
+            ? await client.sendTerminalKey(terminal.id, data, source)
+            : await client.sendTerminalText(terminal.id, data, source);
+          if (session.closed) return;
+          if (result.status !== 'success') {
+            if (result.status === 'denied') {
+              session.accepting = false;
+              setWritable(false);
+              term.options.disableStdin = true;
+            }
+            setMessage(result.reason || `입력 실패: ${result.status}`);
+          }
+        } catch (error) {
+          if (!session.closed) setMessage(`입력 전송 실패: ${String(error)}`);
+        }
+      });
+    });
+
+    // takeover 중 마우스 → PTY(🅢 #21609 `input-mouse`). 터미널이 이미 마우스를 추적하면(원 바이트 스트림으로
+    // 앱의 ?1000h 를 받은 경우) 터미널이 onData 로 보내므로 여기서는 비킨다 — 두 번 보내지 않는다.
+    const host = container.current;
+    let mouseOffNoted = false;
+    const sendMouse = (mouse: { x: number; y: number; kind: 'click' | 'scroll-up' | 'scroll-down'; button?: 'left' | 'middle' | 'right' }) => {
+      session.queue = session.queue.then(async () => {
+        try {
+          if (!client.sendTerminalMouse) return;
+          const result = await client.sendTerminalMouse(terminal.id, mouse, source);
+          if (session.closed || result.status === 'success') return;
+          if (isMouseModeOff(result.reason)) {
+            if (mouse.kind === 'click' && !mouseOffNoted) { mouseOffNoted = true; setMessage('이 앱은 마우스를 받지 않는다(마우스 모드 꺼짐) — 키보드로 조작하세요.'); }
+            return;
+          }
+          setMessage(result.reason || `마우스 전송 실패: ${result.status}`);
+        } catch (error) {
+          if (!session.closed) setMessage(`마우스 전송 실패: ${String(error)}`);
+        }
+      });
+    };
+    const cellOf = (e: MouseEvent) => {
+      const screenEl = term.screenElement;
+      return screenEl ? cellFromPoint(e.clientX, e.clientY, screenEl.getBoundingClientRect(), term.cols, term.rows) : null;
+    };
+    const forwarding = () => session.accepting && !session.closed && term.modes.mouseTrackingMode === 'none';
+    const onMouseDown = (e: MouseEvent) => {
+      if (!forwarding()) return;
+      const button = mouseButtonName(e.button);
+      const cell = cellOf(e);
+      if (!button || !cell) return;
+      sendMouse({ ...cell, kind: 'click', button });
+    };
+    let blockedByExtraTouch = false;
+    let suppressGestureDefaults = false;
+    const paneTouches = createPaneTouches();
+    const onTouchStart = (e: TouchEvent) => {
+      const touches = paneTouches(e);
+      if (touches.length >= 2) suppressGestureDefaults = true;
+      if (touches.length > 2) { blockedByExtraTouch = true; pinch.cancel(); }
+      if (blockedByExtraTouch) return;
+      if (touches.length === 2) pinch.start(touches, term.options.fontSize ?? 13);
+      else pinch.cancel();
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const touches = paneTouches(e);
+      if (touches.length >= 2) suppressGestureDefaults = true;
+      if (suppressGestureDefaults && e.cancelable) e.preventDefault();
+      if (touches.length > 2) { blockedByExtraTouch = true; pinch.cancel(); }
+      if (blockedByExtraTouch || touches.length !== 2) return;
+      const next = pinch.move(touches);
+      if (next !== null) setFontSize(next);
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      const touches = paneTouches(e);
+      if (touches.length === 0) suppressGestureDefaults = false;
+      if (blockedByExtraTouch) {
+        if (touches.length === 0) blockedByExtraTouch = false;
+        return;
+      }
+      pinch.cancel();
+      // A remaining pinch contact cannot begin another gesture until the pane is empty.
+      if (suppressGestureDefaults && touches.length === 1) blockedByExtraTouch = true;
+      if (touches.length === 2) pinch.start(touches, term.options.fontSize ?? 13);
+    };
+    const onTouchCancel = (e: TouchEvent) => {
+      pinch.cancel();
+      const remaining = paneTouches(e).length;
+      blockedByExtraTouch = remaining > 0;
+      if (remaining === 0) suppressGestureDefaults = false;
+    };
+    let lastZoomWheel = -Infinity;
+    const onWheel = (e: WheelEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.deltaY !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        const now = Date.now();
+        if (now - lastZoomWheel >= 150) {
+          lastZoomWheel = now;
+          setFontSize((term.options.fontSize ?? 13) + (e.deltaY < 0 ? 1 : -1));
+        }
+        return;
+      }
+      if (!forwarding() || !client.sendTerminalMouse || e.deltaY === 0) return;
+      const cell = cellOf(e);
+      if (!cell) return;
+      // 터미널은 마우스 추적이 없을 때 대체 화면에서 휠을 ↑↓ 화살표로 바꿔 보낸다 — 캡처 단계에서 가로채 막는다.
+      e.preventDefault();
+      e.stopPropagation();
+      sendMouse({ ...cell, kind: e.deltaY < 0 ? 'scroll-up' : 'scroll-down' });
+    };
+    host.addEventListener?.('touchstart', onTouchStart, { passive: true });
+    host.addEventListener?.('touchmove', onTouchMove, { passive: false });
+    host.addEventListener?.('touchend', onTouchEnd, { passive: true });
+    host.addEventListener?.('touchcancel', onTouchCancel, { passive: true });
+    host.addEventListener?.('mousedown', onMouseDown, { capture: true });
+    host.addEventListener?.('wheel', onWheel, { passive: false, capture: true });
+
+    // One snapshot when there is no live stream (an older daemon or a refused stream) — no polling loop.
+    const snapshotOnce = async () => {
+      if (session.closed || stoppedRef.current) return;
+      try {
+        const result = await client.snapshotTerminal(terminal.id, { ansi: true, sourceRoot: source.sourceRoot });
+        if (session.closed) return;
+        const outcome = ptySnapshotOutcome(result);
+        if (outcome.stopped) stoppedRef.current = true;
+        if (outcome.screen !== null) term.write(outcome.screen + '\x1b[?25l');
+        setMessage(outcome.message);
+      } catch {
+        if (!session.closed) setMessage(ptySnapshotOutcome(null).message);
+      }
+    };
+    // 실시간 스트림을 먼저 쓴다(드라이브 RFC ⑥) — 안 되면 스냅숏 한 장. 창을 숨기면 끊고, 보이면 다시 잇는다(평소 부하 0).
+    let snapshotOnly = !client.streamTerminal;
+    let disposeStream: (() => void) | null = null;
+    const startStream = () => {
+      if (!client.streamTerminal || session.closed || snapshotOnly) return;
+      setFeed('connecting');
+      disposeStream = client.streamTerminal(terminal.id, { sourceRoot: source.sourceRoot }, (ev) => {
+        if (session.closed) return;
+        if (ev.type === 'mode') setFeed(ev.mode === 'bytes' ? 'stream-bytes' : 'stream-screen');
+        else if (ev.type === 'resize') {
+          if (ev.cols !== term.cols || ev.rows !== term.rows) term.resize(ev.cols, ev.rows);
+        }
+        else if (ev.type === 'reset' || ev.type === 'screen') { term.write(ptySnapshotReplacement(ev.screen) + '\x1b[?25l'); setMessage(null); }
+        else if (ev.type === 'data') term.write(ev.chunk);
+        else if (ev.type === 'end') { setMessage('PTY 가 끝났습니다'); stoppedRef.current = true; }
+        else if (ev.type === 'status') setMessage(`화면 조회: ${ev.status}`);
+      }, (reason) => {
+        if (session.closed) return;
+        debugLog('pwa.terminal.stream-fallback', { id: terminal.id, reason });
+        snapshotOnly = true;
+        setFeed('snapshot');
+        void snapshotOnce();
+      });
+    };
+    const onVisibility = () => {
+      if (!snapshotOnly) {
+        if (document.hidden) { disposeStream?.(); disposeStream = null; }
+        else if (!disposeStream && !stoppedRef.current) startStream();
+        return;
+      }
+      if (!document.hidden && !session.closed && !stoppedRef.current) void snapshotOnce();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    if (snapshotOnly) { setFeed('snapshot'); void snapshotOnce(); } else startStream();
+    return () => {
+      session.closed = true;
+      session.accepting = false;
+      disposeStream?.();
+      document.removeEventListener('visibilitychange', onVisibility);
+      input.dispose();
+      unsubscribeFont();
+      setFontSizeRef.current = () => {};
+      host.removeEventListener?.('touchstart', onTouchStart);
+      host.removeEventListener?.('touchmove', onTouchMove);
+      host.removeEventListener?.('touchend', onTouchEnd);
+      host.removeEventListener?.('touchcancel', onTouchCancel);
+      host.removeEventListener?.('mousedown', onMouseDown, { capture: true });
+      host.removeEventListener?.('wheel', onWheel, { capture: true });
+      // A takeover may still be in flight when the view is removed. Its promise
+      // records ownership before this cleanup attempts the release.
+      void (async () => {
+        await session.takeover;
+        if (session.release) await session.release;
+        if (!session.owned) return;
+        await session.queue;
+        try {
+          const result = await client.controlTerminal(terminal.id, 'release', source);
+          if (result.status === 'success') session.owned = false;
+        } catch { /* The view is gone; no UI remains to report an unreachable owner. */ }
+      })();
+      if (sessionRef.current === session) sessionRef.current = null;
+      screen.current = null;
+      term.dispose();
+    };
+  }, [client, terminal.id, terminal.sourceRoot?.dbPath]);
+
+  const changeControl = (action: 'takeover' | 'release') => {
+    const session = sessionRef.current;
+    if (!session || session.closed || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    const source = { sourceRoot: terminal.sourceRoot?.dbPath };
+    if (action === 'release') {
+      // Close the input gate synchronously, before waiting for the queued sends.
+      session.accepting = false;
+      if (screen.current) screen.current.options.disableStdin = true;
+    }
+    const operation = (async () => {
+      try {
+        if (action === 'release') await session.queue;
+        const result = await client.controlTerminal(terminal.id, action, source);
+        if (result.status === 'success') session.owned = action === 'takeover';
+        if (session.closed) return;
+        if (result.status === 'success') {
+          session.accepting = action === 'takeover';
+          setWritable(session.accepting);
+          if (screen.current) screen.current.options.disableStdin = !session.accepting;
+          setMessage(null);
+        } else {
+          if (action === 'release') {
+            session.accepting = session.owned;
+            if (screen.current) screen.current.options.disableStdin = !session.accepting;
+          }
+          setMessage(result.reason || (result.status === 'denied' ? '제어 거부: 권한이 없습니다' : `제어 실패: ${result.status}`));
+        }
+      } catch (error) {
+        if (!session.closed) {
+          if (action === 'release') {
+            session.accepting = session.owned;
+            if (screen.current) screen.current.options.disableStdin = !session.accepting;
+          }
+          setMessage(`제어 요청 실패: ${String(error)}`);
+        }
+      } finally {
+        if (!session.closed) {
+          busyRef.current = false;
+          setBusy(false);
+        }
+      }
+    })();
+    if (action === 'takeover') session.takeover = operation;
+    else session.release = operation;
+  };
+
+  return (
+    <section data-terminal-mode="attach" className="flex h-full min-h-0 flex-col bg-[#0d0c08]" aria-label="PTY 라이브 화면">
+      <header className="flex flex-wrap items-center gap-3 border-b border-zinc-700 px-3 py-2 text-sm text-zinc-100">
+        <span className="font-mono">{terminal.id}</span>
+        <span>{terminal.kind ?? 'PTY'}</span>
+        <span>{writable ? '입력 가능' : '읽기 전용'}</span>
+        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300" data-pty-feed={feed} title="화면을 받는 방식">
+          {feed === 'stream-bytes' ? '● 실시간' : feed === 'stream-screen' ? '● 실시간(화면)' : feed === 'snapshot' ? 'Snapshot' : '연결 중'}
+        </span>
+        <button type="button" disabled={busy} onClick={() => { changeControl(writable ? 'release' : 'takeover'); }}>
+          {writable ? 'release' : 'takeover'}
+        </button>
+        <button type="button" onClick={onClose} aria-label="PTY 라이브 닫기">닫기</button>
+      </header>
+      {message && <p role="status" className="px-3 py-1 text-amber-300">{message}</p>}
+      <div data-share-hide data-zoom-controls className="flex shrink-0 self-start gap-1 rounded bg-black/70 text-[#e9e3d4]">
+        <button type="button" aria-label="터미널 글자 작게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((screen.current?.options.fontSize ?? 13) - 1); if (event.detail > 0 && sessionRef.current?.accepting) screen.current?.focus(); }}>A−</button>
+        <button type="button" aria-label="터미널 글자 크게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((screen.current?.options.fontSize ?? 13) + 1); if (event.detail > 0 && sessionRef.current?.accepting) screen.current?.focus(); }}>A+</button>
+      </div>
+      <div className="relative min-h-0 flex-1">
+        <div ref={container} className="h-full overflow-auto" aria-label={`${terminal.id} 화면`} />
+      </div>
+    </section>
+  );
+}
+
+interface MirrorProps {
+  sessionId: string;
+}
+
+/** How often to sweep dead surfaces (no frame within TUI_SURFACE_STALE_MS). */
+const PRUNE_INTERVAL_MS = 5_000;
+
+/** One read-only terminal per mounted mirror; each frame resets it and replays the whole screen. */
+function GhosttyFrame({ frame }: { frame: string }) {
+  const container = useRef<HTMLDivElement>(null);
+  const term = useRef<GhosttyTerminal | null>(null);
+  useEffect(() => {
+    const host = container.current;
+    if (!host) return;
+    const t = new GhosttyTerminal({ disableStdin: true, fontSize: 12, theme: { background: '#09090b', foreground: '#f4f4f5' } });
+    t.open(host);
+    term.current = t;
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => t.fit()) : null;
+    observer?.observe(host);
+    return () => {
+      observer?.disconnect();
+      if (term.current === t) term.current = null;
+      t.dispose();
+    };
+  }, []);
+  useEffect(() => {
+    term.current?.reset(frame.replace(/\r?\n/g, '\r\n'));
+  }, [frame]);
+  return <div ref={container} className="h-full w-full" data-tui-mirror-canvas />;
+}
+
+export function TuiMirrorView({ sessionId }: MirrorProps) {
+  const { client, setSessionId } = useDaemon();
+  const [state, setState] = useState<TuiObserveState>(emptyTuiObserveState);
+  const [selected, setSelected] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Session isolation is structural: TerminalPanel keys this component by
+    // sessionId, so a session change REMOUNTS with fresh state (no
+    // previous-session frame can flash · review must-fix · gpt-5.6-sol).
+    const acp = client.connectAcp({
+      ...(sessionId ? { sessionId } : {}),
+      onSession: (sid) => {
+        if (sid && sid !== sessionId) setSessionId(sid);
+      },
+    });
+    debugLog('tui-mirror.attach', { sessionId });
+    // Read-only: NO terminal/spawn. Just observe the fleet's frames.
+    const off = acp.on('sessionUpdate', (frame) => {
+      const params = (frame.params ?? {}) as { update?: unknown };
+      const u = params.update as { sessionUpdate?: string; content?: { type?: string; text?: string } } | undefined;
+      if (!u || u.sessionUpdate !== 'agent_thought_chunk') return;
+      const text = u.content?.type === 'text' ? u.content.text : null;
+      if (!text) return;
+      setState((prev) => {
+        const next = applyTuiFrameEnvelope(prev, text);
+        if (next !== prev) debugLog('tui-mirror.frame', { bytes: text.length });
+        return next;
+      });
+    });
+    // Sweep dead surfaces (a closed TUI stops emitting; terminalFrame has
+    // no exit signal) so the Map + selector can't grow unbounded.
+    const prune = setInterval(() => {
+      setState((prev) => pruneStaleSurfaces(prev));
+    }, PRUNE_INTERVAL_MS);
+    // connectAcp() opens a fresh WebSocket per call — mirror XtermView's
+    // teardown (unsubscribe THEN close) so toggling observe mode off never
+    // leaks an orphaned daemon broadcast peer.
+    return () => {
+      clearInterval(prune);
+      // Guard each teardown step independently so neither a throwing off()
+      // nor close() propagates out of React's cleanup (or skips the other).
+      try { off(); } catch { /* swallow — listener already gone */ }
+      try { acp.close(); } catch { /* swallow — already closed */ }
+    };
+  }, [client, sessionId, setSessionId]);
+
+  const surfaces = useMemo(() => listObserveSurfaces(state), [state]);
+
+  // Auto-select the first (most-recently-active) surface once frames arrive.
+  // `selected` holds the composite (instance, surfaceId) key.
+  useEffect(() => {
+    if (selected && state.has(selected)) return;
+    setSelected(surfaces[0]?.key ?? null);
+  }, [surfaces, selected, state]);
+
+  const current = selected ? state.get(selected) : undefined;
+
+  return (
+    <div data-terminal-mode="mirror" className="flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100">
+      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-3 py-2 text-xs text-zinc-400">
+        <span className="font-semibold text-zinc-200">🖥 TUI 관측</span>
+        <span aria-live="polite">
+          {surfaces.length === 0 ? '자기신고 화면 대기 중…' : `${surfaces.length}개 화면 · 라이브 미러`}
+        </span>
+        {surfaces.length > 0 && (
+          <select
+            aria-label="관측할 TUI 화면 선택"
+            className="ml-auto rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100"
+            value={selected ?? ''}
+            onChange={(e) => setSelected(e.target.value)}
+          >
+            {surfaces.map((s) => (
+              <option key={s.key} value={s.key}>
+                {s.surfaceId} · {s.instance}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div
+        className="m-0 min-h-0 flex-1 overflow-hidden p-3 font-mono text-xs leading-snug text-zinc-100"
+        aria-live="polite"
+        aria-label="선택한 TUI 화면의 라이브 렌더 프레임"
+      >
+        {current ? <GhosttyFrame frame={current.frame} /> : '자기신고하는 elanous 화면이 아직 없습니다. 대시보드(elanous)를 실행하면 여기 라이브로 미러링됩니다.'}
+      </div>
+    </div>
+  );
+}

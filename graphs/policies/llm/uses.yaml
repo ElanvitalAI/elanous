@@ -76,7 +76,7 @@ uses:
   # (this chain follows as its fallback).
   loop-voice:
     primary: route:terra-default
-    fallback: [route:terra-team, route:terra-third, route:claude-acp, route:grok, route:glm-openrouter]
+    fallback: [route:terra-team, route:terra-third, route:grok, route:glm-openrouter, route:claude-acp]
     # LOOP-VOICE-GRADES (대표 12-01 11:5x «슈퍼 에이전트에 해당하는 수호자·판정국·BRD 등은 지능이 높아야 · 선별»): three grades, one
     # place. agents.<loop agent id> = its grade · agent.yaml `voice.model` may name a grade or a route id (that agent only) · an
     # agent in neither = primary ⊕ fallback above. Lint: every grade step resolves · the top grade never starts with grok / glm.
@@ -103,14 +103,16 @@ uses:
       # owner: GUARDIAN — the order inside a grade is what the guardian's 연료관 tunes by subscription window · balance · pace.
       # 대표 12-03 13:2x confirmed the brain-tier table incl. Gemini (agy hydrogen): apex sol → terra → claude-acp → agy-acp → grok ·
       # terra grade terra → claude-acp → agy-acp → grok · luna grade luna → luna-openrouter (gemini-acp = the agy hydrogen route).
-      apex:       [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:claude-acp, route:gemini-acp, route:grok]
-      apex-judge: [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:claude-acp, route:grok]
-      brain-high: [{ route: terra-default, pay: subscription_only }, route:claude-acp, route:gemini-acp, route:grok]
+      # CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x «Claude OP 제외 모두 agy · codex»): claude-acp moved behind agy (gemini-acp) and grok in every
+      # grade (was right after terra). Revert = the Claude weekly reset (12-18) AND 대표 approval (git history).
+      apex:       [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:gemini-acp, route:grok, route:claude-acp]
+      apex-judge: [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:grok, route:claude-acp]
+      brain-high: [{ route: terra-default, pay: subscription_only }, route:gemini-acp, route:grok, route:claude-acp]
       brain-base: [{ route: luna-default, pay: subscription_only }, route:luna-openrouter]   # FU: Claude haiku · zai glm-flash have no LLM route id yet (roles.yaml alias glm-flash = hands only)
       # DSP-VOICE-REFUSAL-LOOP (0.4.5 P0 · 대표 12-03 «핵심 3 = apex · 나머지 terra»): brain-high without grok — the DSP voice on grade super
       # (grok first) refused its own system prompt as «injection» on every turn 12-03 18:47 → 12-04 05:4x KST (361 refusals mailed · voice
       # dead 9 h). The three codex accounts on their subscription first (one codex account spread · 대표), then Claude ACP · Gemini ACP.
-      brain-high-voice: [{ route: terra-default, pay: subscription_only }, { route: terra-team, pay: subscription_only }, { route: terra-third, pay: subscription_only }, route:claude-acp, route:gemini-acp]
+      brain-high-voice: [{ route: terra-default, pay: subscription_only }, { route: terra-team, pay: subscription_only }, { route: terra-third, pay: subscription_only }, route:gemini-acp, route:claude-acp]
     # Brain use is separate from the voice overlay and keeps ordinary apex voice unchanged.
     brain_grade_overrides: { apex: apex-judge }
     subscription_full_at: L3        # guardian level at/above which a codex window counts as full (the review blocked.terra level)
@@ -161,7 +163,8 @@ forbid: [glm, zai, z-ai, zhipu]
 # list — the grok provider never answers with XAI_API_KEY. grok's official path is NATIVE (the subscription proxy, primary);
 # ACP `grok agent stdio` is the auxiliary channel.
 subscription_fallback:
-  order: [terra-default, claude-acp, gemini-acp, grok, glm-plan]
+  # CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x «agy · codex 로»): claude-acp last (was second) · revert = Claude weekly reset (12-18) AND 대표 approval.
+  order: [terra-default, gemini-acp, grok, glm-plan, claude-acp]
 
 # Where terra may run — a policy value, not a code rule (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기» lifts the 12-01 11:3x
 # TERRA-OP-ONLY of the codex-out days). allowed_uses = uses that may always name terra · hands_when = when terra may sit in a hand

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-UNDO-REDO": { "expect": "green", "greenSince": "2026-12-13 GREEN-1213", "reason": "Same module as ops/DESIGN-UNDO-REDO, registered in the contract's world" }
+  }
+}

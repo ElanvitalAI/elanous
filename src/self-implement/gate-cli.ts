@@ -8,6 +8,7 @@ import { withGateTestEnv } from '../../scripts/lib/gate-test-env.js';
 import { runIsolationHardcodeGate } from '../../scripts/ci-isolation-hardcode-gate.js';
 import { runModelHardcodeGate } from '../../scripts/ci-model-hardcode-gate.js';
 import { runDaemonPortGate } from '../../scripts/ci-daemon-port-gate.js';
+import { runHostPathLiteralGate } from '../../scripts/ci-host-path-literal-gate.js';
 import { runPolicyConstantsGate } from '../../scripts/ratchets/policy-constants.js';
 import { runAndroidUnitTestGate } from '../../scripts/ci-android-unit-tests.js';
 import { runIosUnitTestGate } from '../../scripts/ci-ios-unit-tests.js';
@@ -170,6 +171,8 @@ export interface SelfGateCliDeps {
   runModelHardcodeGate?: (out: GateOutput) => number;
   /** 데몬 포트 리터럴 래칫 — 공용 `runDaemonPortGate` 를 부른다(새 스캐너 금지). */
   runDaemonPortGate?: (out: GateOutput) => number;
+  /** HOST-PATH-LITERALS-TO-CFG — test seam; default scans the changed files for a new host home literal. */
+  runHostPathLiteralGate?: (out: GateOutput) => number;
   /** YAML-FIRST-RATCHET — no new policy-shaped TS constant in src/ (scripts/ratchets/policy-constants.ts · 대표 11-27). */
   runPolicyConstantsGate?: (out: GateOutput) => number;
   /** 안드로이드 단위 시험 게이트 심(시험 주입용). */
@@ -511,8 +514,9 @@ function runPolicyGates(
   const mockModuleRestorePassed = runAdditionalGate('mock-module-restore-gate', deps.runMockModuleRestoreGate ?? runMockModuleRestoreGate, files, cwd, lines);
   const modelHardcodePassed = runAdditionalGate('model-hardcode-gate', deps.runModelHardcodeGate ?? runModelHardcodeGate, files, cwd, lines);
   const daemonPortPassed = runAdditionalGate('daemon-port-gate', deps.runDaemonPortGate ?? ((out) => runDaemonPortGate({ log: out.log, error: out.error, cwd: out.cwd, args: [] })), files, cwd, lines);
+  const hostPathPassed = runAdditionalGate('host-path-literal-gate', deps.runHostPathLiteralGate ?? ((out) => runHostPathLiteralGate({ log: out.log, error: out.error, cwd: out.cwd, args: out.args })), files, cwd, lines);
   const policyConstantsPassed = runAdditionalGate('policy-constants-gate', (out) => (deps.runPolicyConstantsGate ?? runPolicyConstantsGate)({ ...out, baseRef }), files, cwd, lines);
-  return isolationPassed && mockModuleRestorePassed && modelHardcodePassed && daemonPortPassed && policyConstantsPassed;
+  return isolationPassed && mockModuleRestorePassed && modelHardcodePassed && daemonPortPassed && hostPathPassed && policyConstantsPassed;
 }
 
 function runAdditionalGate(

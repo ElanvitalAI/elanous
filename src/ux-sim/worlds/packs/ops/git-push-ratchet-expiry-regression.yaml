@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GIT-PUSH-RATCHET-EXPIRY-REGRESSION
+    module: src/ux-sim/sim-world/ops/git-push-ratchet-expiry-regression.ts

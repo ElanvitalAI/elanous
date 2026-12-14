@@ -10,11 +10,11 @@
 // 인용: 결과 경로는 `repo:<id>/<relpath>` · `ref:<id>/<relpath>` · `custom:<id>/<relpath>` 로 적는다.
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { configuredLatestRepoRoots } from './docs-roots.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { debug } from '../debug/log.js';
+import { resolvePortablePathLive } from '../kit/host-paths/live.js';
 import { DEFAULT_REFERENCE_ROOTS } from '../agent/ref-grounding.js';
 
 // Non-public reference checkout names that must never be grounded or searched.
@@ -80,7 +80,8 @@ export const SEARCH_SOURCES_LEGACY_NOTE =
 
 export function expandHomePath(path: string): string {
   const p = path.trim();
-  return p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : resolve(p);
+  // HOST-PATH-LITERALS-TO-CFG: `~/…` · `${hq.root}/latest` · a restored config's other-host literal resolve on THIS host.
+  return resolve(resolvePortablePathLive(p));
 }
 
 function stringList(value: unknown): string[] | undefined {

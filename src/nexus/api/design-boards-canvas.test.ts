@@ -4,9 +4,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDesignBoard } from '../../../apps/desktop/src/design/design-model';
-import { createDesignStore } from '../../../apps/desktop/src/design/design-store';
-import { applyLayerStyleEdit } from '../../../apps/desktop/src/design/layer-style-edit';
+import { createDesignBoard } from '../../design/design-model';
+import { createDesignStore } from '../../design/design-store';
+import { applyLayerStyleEdit } from '../../design/layer-style-edit';
 import { handleDesignBoards, type DesignBoardsRouteDeps } from './design-boards';
 import { DESIGN_BOARDS_PATH } from './rest-route-paths';
 
@@ -74,3 +74,6 @@ test('applying a design system persists the CSS token used by a canvas layer', a
   const reopened = (await (await call('GET', path, deps)).json() as { board: typeof base }).board;
   expect(reopened.themeTokens[ref]).toBe(cssAccent);
 });
+
+import { testDesktopDeviceIds } from '../../../test/design-device-frames-regression';
+testDesktopDeviceIds();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46026-PROOF": {
+      "expect": "green",
+      "reason": "ACCEL and SURGE cap Gate Desk at 27 slots. A green same-head receipt admits the PR, and missing or conflicting receipts keep it out.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

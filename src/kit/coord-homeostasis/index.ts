@@ -34,6 +34,8 @@ export interface HomeostasisPolicy {
   readonly drillCases: number; readonly drillMailRows: number; readonly drillKpiPoints: number; readonly drillLessons: number;
   readonly lightBudgetMs: number; readonly lightBudgetReadBytes: number; readonly cardCooldownMin: number; readonly stormMin: number; readonly renotifyEveryMin: number; readonly lockStaleMin: number;
   readonly digestTo: string; readonly escalateTo: string; readonly restorer: string; readonly deputy: string; readonly neverCard: readonly string[];
+  /** routing.no_deputy_prescribe — the action a `hand-duty-to-deputy` becomes for an agent that declares no deputy (null = unset) */
+  readonly noDeputyPrescribe: string | null;
   readonly signs: Readonly<Record<Sign, SignPolicy>>;
   readonly infra: InfraPolicy;
   readonly ledger: string;
@@ -68,6 +70,7 @@ export function parseHomeostasisPolicy(text: string): HomeostasisPolicy {
   out.digestTo = word(r.digest_to, 'routing.digest_to').toUpperCase(); out.escalateTo = word(r.escalate_to, 'routing.escalate_to').toUpperCase();
   out.restorer = word(r.restorer, 'routing.restorer').toUpperCase(); out.deputy = word(r.deputy, 'routing.deputy').toUpperCase();
   out.neverCard = (Array.isArray(r.never_card) ? r.never_card : []).map(x => String(x).toUpperCase());
+  out.noDeputyPrescribe = r.no_deputy_prescribe === undefined ? null : word(r.no_deputy_prescribe, 'routing.no_deputy_prescribe');
   const s = isObj(raw.signs) ? raw.signs : {};
   const signs: Record<string, SignPolicy> = {};
   for (const sign of SIGNS) {
@@ -388,8 +391,15 @@ export function consumedFor(rows: readonly ConsumedRow[], p: Pick<Prescription, 
 const trailLine = (c: ConsumedRow): string => `${c.by} ${c.trail.slice(-3).join(' → ') || '—'}${c.before !== undefined ? ` · 재측정 ${c.before ?? '?'} → ${c.after ?? '?'}` : ''}`;
 
 const isReroute = (p: Prescription): boolean => Date.parse(p.at) < Date.parse(p.deadline);
+/** The prescription action that needs the target agent's own declared deputy (graphs/loop-agents/guardian/homeostasis/agent-deputy.yaml). */
+export const DEPUTY_ACTION = 'hand-duty-to-deputy';
+/** OP-RX-NO-DEPUTY: the action a coordinator finding is prescribed — `hand-duty-to-deputy` for an agent that declares no deputy
+ *  (`hasDeputy` → false) becomes routing.no_deputy_prescribe · unknown (null / no port) keeps the table's action. */
+export function prescribedAction(action: string, agent: string, policy: HomeostasisPolicy, hasDeputy: ((agent: string) => boolean | null) | null): string {
+  return action === DEPUTY_ACTION && policy.noDeputyPrescribe && hasDeputy?.(agent) === false ? policy.noDeputyPrescribe : action;
+}
 export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: HomeostasisPolicy, now: Date, fleet: FleetOutcome | null, infraSrc: InfraSource | null = null,
-  consumed: ConsumedRead | null = null, retiredHosts: ReadonlySet<string> = new Set()): Diagnosis {
+  consumed: ConsumedRead | null = null, retiredHosts: ReadonlySet<string> = new Set(), hasDeputy: ((agent: string) => boolean | null) | null = null): Diagnosis {
   const at = now.toISOString(); const nowMs = now.getTime();
   const infra = (infraSrc ? infraOf(infraSrc, policy, now, prev.reach) : []).filter(r =>
     !(r.kind === 'host' && r.cls === 'reach' && policy.infra.classes.reach.prescribe === 'hold-out-of-placement' && retiredHosts.has(r.subject)));
@@ -446,6 +456,11 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     const retiredHost = p.kind === 'infra' && p.sign === 'reach' && p.action === 'hold-out-of-placement' && infraSrc?.ok && sourceFresh
       && infraSrc.rows.some(r => r.kind === 'host' && r.id === p.host && r.status.toLowerCase() === 'terminated');
     if (retiredHost) { rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: 'retired: host observation' }); continue; }
+    // OP-RX-NO-DEPUTY: a deputy prescription for an agent that declares no deputy can never execute («<agent>: no deputy declared») —
+    // while its sign still fails it is closed here and the loop below opens a new episode with routing.no_deputy_prescribe
+    if (p.kind === 'coord' && !healedNow(key) && prescribedAction(p.action, p.agent, policy, hasDeputy) !== p.action && findingsNow.some(x => x.key === key && x.state === 'fail')) {
+      rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: `대리 미선언 — ${policy.noDeputyPrescribe} 로 다시 처방${c ? by : ''}` }); continue;
+    }
     if (p.state === 'escalated') { if (healedNow(key)) rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${isReroute(p) ? '재배정 뒤 회복' : '기한 넘긴 뒤 회복'}${c ? by : ''}` }); else escalated[key] = p; continue; }
     const f = findingsNow.find(x => x.key === key);
     if (healedNow(key)) { rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${f ? `경고로 내려옴 — ${f.why}` : '징후 정상'}${c ? by : ''}` }); continue; }
@@ -462,7 +477,7 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     if (f.state !== 'fail' || open[f.key] || escalated[f.key]) continue;
     const sp = f.kind === 'coord' ? policy.signs[f.sign as Sign] : policy.infra.classes[f.sign as InfraClass];
     const row: Prescription = { v: 1, finding: `${f.key}@${at}`, key: f.key, kind: f.kind, agent: f.id, address: f.address, host: f.host, sign: f.sign, why: f.causes.length ? `${f.why} ← ${f.causes.join(' · ')}` : f.why,
-      action: sp.prescribe, restorer: policy.restorer, deputy: policy.deputy, openedAt: at, deadline: new Date(nowMs + sp.deadlineMin * 60_000).toISOString(), state: 'open', at };
+      action: f.kind === 'coord' ? prescribedAction(sp.prescribe, f.id, policy, hasDeputy) : sp.prescribe, restorer: policy.restorer, deputy: policy.deputy, openedAt: at, deadline: new Date(nowMs + sp.deadlineMin * 60_000).toISOString(), state: 'open', at };
     rx.push(row); open[f.key] = row;
   }
   // mail decisions: cooldown per finding · storms collapse · cap · drills
@@ -530,13 +545,15 @@ const meansOf = (f: Pick<Finding, 'kind' | 'sign'>, policy: HomeostasisPolicy): 
   (f.kind === 'coord' ? policy.signs[f.sign as Sign] : policy.infra.classes[f.sign as InfraClass]);
 
 /** One owner card (one finding · the drill page path). */
-export function cardText(f: Finding, policy: HomeostasisPolicy, drill: string | null, voice: string, also: readonly Finding[] = []): string {
+/** `action` = the prescription row this cycle holds for the finding (OP-RX-NO-DEPUTY: a no-deputy agent's row is not the table's
+ *  action) · absent = the table's. */
+export function cardText(f: Finding, policy: HomeostasisPolicy, drill: string | null, voice: string, also: readonly Finding[] = [], action?: string): string {
   const sp = meansOf(f, policy);
   return [`[${voice} · 항상성 진단] ${f.address} ${gradeCell(f.grade)} — ${signKo(f)} ${f.state === 'fail' ? '실패' : '경고'}: ${f.why}`,
     ...(also.length ? [`같이: ${also.map(a => `${signKo(a)} ${a.state === 'fail' ? '실패' : '경고'} — ${a.why}`).join(' · ')}`] : []),
     ...(f.causes.length ? [`원인 후보(인프라): ${f.causes.join(' · ')}`] : []),
     `징후: ${sp.means}`,
-    f.state === 'fail' ? `처방: ${sp.prescribe} → ${policy.restorer} 원장 행 (대리 ${policy.deputy}) · 기한 ${sp.deadlineMin}분 · 다음 주기에 검증` : '처방 없음(경고 — 다음 주기 다시 봄)',
+    f.state === 'fail' ? `처방: ${action ?? sp.prescribe} → ${policy.restorer} 원장 행 (대리 ${policy.deputy}) · 기한 ${sp.deadlineMin}분 · 다음 주기에 검증` : '처방 없음(경고 — 다음 주기 다시 봄)',
     ...(drill ? [`깊은 덤프: ${drill}`] : []), f.kind === 'coord' ? `확인: eln loop dump --agent ${f.id}` : '확인: eln loop probe'].join('\n');
 }
 

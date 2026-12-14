@@ -1,0 +1,13 @@
+# Power policy for dedicated macOS fleet nodes. Unlisted hosts keep the desktop setup.
+hosts:
+  mbpo: always-on
+profiles:
+  always-on:
+    pmset:
+      sleep: 0
+      disablesleep: 1
+      standby: 0
+      hibernatemode: 0
+      powernap: 0
+      tcpkeepalive: 1
+      womp: 1

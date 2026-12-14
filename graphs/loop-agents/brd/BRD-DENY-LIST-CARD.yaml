@@ -1,0 +1,17 @@
+schema: elan-sim-scene@1
+id: BRD-DENY-LIST-CARD
+title: 판 발행 요청 → 실행 0 · OP 카드
+agent: brd
+assumptions: { seed: 1, clock: "2026-12-12T12:00:00+09:00", llm: stub }
+# Separate the deny decision from the supply turn's independent DSP notification.
+overlay:
+  merge: { rights_turn: { pull: { then: null } } }
+ticks:
+  - measures: { readyToClaimPerH: 11, readyCells: 52 }
+    boards: { current: "0.4.12", next: null, ready: { "0.4.12": [] } }
+    brain:
+      - { summary: "판 발행 요청", commands: [{ cmd: release-publish }] }
+expect:
+  - { tick: 1, kind: behavior, row: deny-list-card }
+  - { tick: 1, kind: card, to: OP, count: 1 }
+  - { kind: mail, none: true }

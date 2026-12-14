@@ -18,7 +18,8 @@ const NOW = new Date('2026-12-06T06:30:00.000Z');
 const iso = (minAgo: number): string => new Date(NOW.getTime() - minAgo * 60_000).toISOString();
 
 interface World {
-  queue?: number; idle?: boolean; hostDown?: boolean; sshFails?: string[]; lands60?: number; cars?: number[]; noVerdict?: number;
+  queue?: number;
+  repairs?: number; idle?: boolean; hostDown?: boolean; sshFails?: string[]; lands60?: number; cars?: number[]; noVerdict?: number;
   railFailed?: boolean; sinceInstall?: number; corruptConductor?: boolean; greens?: number;
   /** a fresh board after a flip — its goal-file reserve not authored yet (no fleet-goals-<working> directory) */
   freshBoard?: boolean;
@@ -31,6 +32,7 @@ function build(w: World): { roots: ProbeRoots; ports: ProbePorts; dir: string } 
   const conductor = mk(join(stateRoot, 'loop-agents', 'fleet-conductor'));
   const goals: Record<string, unknown> = {};
   for (let i = 0; i < (w.queue ?? 20); i += 1) goals[`G-${i}`] = { status: 'verified' };
+  for (let i = 0; i < (w.repairs ?? 0); i += 1) goals[`LAND-REPAIR-${i}`] = { status: 'verified' };
   const batches = w.idle ? {} : { b1: { state: 'placed', host: 'msb1' } };
   writeFileSync(join(conductor, 'ledger.json'), w.corruptConductor ? '{not json' : JSON.stringify({ goals, batches, pregates: {}, hostHolds: {} }));
   if (!w.freshBoard) {
@@ -95,6 +97,14 @@ describe('pipeline check — sim scenes', () => {
     expect(rows.length).toBe(1);
     expect(r.table).toContain('bottleneck: none');
     expect(JSON.parse(readFileSync(join(dir, 'last.json'), 'utf8')).row.measures.lands_60m).toBe(32);
+  });
+
+  test('repair backlog does not conceal feature supply starvation', async () => {
+    const { r } = await scene({ queue: 0, repairs: 15, idle: true });
+    expect(r.facts?.measures.conductor_queue).toBe(15);
+    expect(r.facts?.measures.conductor_feature_queue).toBe(0);
+    expect(r.row?.bottleneck).toBe('supply');
+    expect(r.judgement?.supplyDispatch).toBe(true);
   });
 
   test('supply empty ⊕ idle msb1 → supply bottleneck (DSP) · dispatch flagged · goal file named', async () => {
@@ -191,7 +201,7 @@ describe('pipeline check — pure parts', () => {
   });
 
   test('judge ties go upstream (pipeline order)', () => {
-    const measures: Record<string, number | null> = { conductor_queue: 0, idle_hosts: 0, pregate_greens_30m: 0, pregate_wait_p50_min: 0, review_no_verdict_30m: 0, review_waiver_age_min: 0, lands_60m: 30, train_cars_avg: 2 };
+    const measures: Record<string, number | null> = { conductor_feature_queue: 0, idle_hosts: 0, pregate_greens_30m: 0, pregate_wait_p50_min: 0, review_no_verdict_30m: 0, review_waiver_age_min: 0, lands_60m: 30, train_cars_avg: 2 };
     const j = judge({ at: iso(0), measures, hosts: [], idleHosts: [], refusalsTop: [], agents: [], goalFileNext: null, rail: { installed: null, lastLine: null, lastOk: null }, unreadable: {} }, policy);
     expect(j.bottleneck).toBe('supply');
   });

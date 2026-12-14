@@ -1,0 +1,13 @@
+schema: elan-sim-scene@1
+id: BRD-FLOW-MISS-ACTS
+title: 흐름 KPI 미달 → DSP 배정 요청
+agent: brd
+assumptions: { seed: 1, clock: "2026-12-12T12:00:00+09:00", llm: stub }
+ticks:
+  - measures: { readyToClaimPerH: 11, readyCells: 52 }
+    boards: { current: "0.4.12", next: null, ready: { "0.4.12": [{ id: SUPPLY-CELL-A, priority: P1 }] } }
+    brain:
+      - { summary: "배정 요청", commands: [{ cmd: ask-dsp, cell: SUPPLY-CELL-A, why: "준비 칸은 있으나 흐름 미달" }] }
+expect:
+  - { tick: 1, kind: behavior, row: flow-miss-acts }
+  - { tick: 1, kind: mail, to: DSP }

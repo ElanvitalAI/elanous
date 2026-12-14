@@ -9,6 +9,7 @@ import type {
   DesignDevice,
 } from '../../../../desktop/src/design/design-model';
 import type { DaemonClient } from '../daemon-client';
+import { pageProjectId, withProject } from './design-project';
 
 export type { CreateDesignBoardInput, DesignBoard, DesignDevice };
 
@@ -27,11 +28,20 @@ export interface DesignBoardRow {
   readonly updatedAt: string;
 }
 
+/** One saved project component (the browser element menu's «Save Component»). Mirrors `ProjectComponentRow` in the nexus route. */
+export interface DesignComponentRow {
+  readonly id: string;
+  readonly name: string;
+  readonly layerCount: number;
+}
+
 /** Why a list is empty although the daemon answered (null = the project simply has no boards yet). */
 export type DesignBoardsListReason = 'no-repository' | 'no-directory' | 'unreadable' | 'offline' | null;
 
 export interface DesignBoardsList {
   readonly boards: readonly DesignBoardRow[];
+  /** The project's saved components (an older daemon without the field = empty list). */
+  readonly components: readonly DesignComponentRow[];
   readonly reason: DesignBoardsListReason;
   readonly repoRoot: string | null;
 }
@@ -74,45 +84,49 @@ async function boardCall(client: Client, path: string, init?: RequestInit): Prom
   };
 }
 
-/** Boards of the current project, newest first. Never throws: offline / no project → empty list + reason. */
-export async function listDesignBoards(client: Client): Promise<DesignBoardsList> {
+/**
+ * Boards and saved components of the current project, newest first. Never throws: offline / no project → empty list +
+ * reason. `project` = the page's `?project=` by default (design-project.ts).
+ */
+export async function listDesignBoards(client: Client, project: string | null = pageProjectId()): Promise<DesignBoardsList> {
   let res: Response;
   try {
-    res = await client.fetchResponse(DESIGN_BOARDS_API);
+    res = await client.fetchResponse(withProject(DESIGN_BOARDS_API, project));
   } catch {
-    return { boards: [], reason: 'offline', repoRoot: null };
+    return { boards: [], components: [], reason: 'offline', repoRoot: null };
   }
   const body = await readBody(res);
-  if (!res.ok || !body) return { boards: [], reason: 'offline', repoRoot: null };
+  if (!res.ok || !body) return { boards: [], components: [], reason: 'offline', repoRoot: null };
   const boards = Array.isArray(body.boards) ? (body.boards as DesignBoardRow[]) : [];
+  const components = Array.isArray(body.components) ? (body.components as DesignComponentRow[]) : [];
   const reason = (typeof body.reason === 'string' ? body.reason : null) as DesignBoardsListReason;
-  return { boards, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null };
+  return { boards, components, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null };
 }
 
 export function getDesignBoard(client: Client, id: string): Promise<DesignBoardResult> {
-  return boardCall(client, `${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`);
+  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`));
 }
 
 export function createDesignBoard(client: Client, input: NewDesignBoardInput): Promise<DesignBoardResult> {
-  return boardCall(client, DESIGN_BOARDS_API, {
+  return boardCall(client, withProject(DESIGN_BOARDS_API), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   });
 }
 
 export function applyDesignSystem(client: Client, id: string, systemId: string): Promise<DesignBoardResult> {
-  return boardCall(client, `${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`, {
+  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ systemId }),
   });
 }
 
 /** Save a whole board (the daemon validates it; a refusal comes back with reasons, nothing is written). */
 export function saveDesignBoard(client: Client, board: DesignBoard): Promise<DesignBoardResult> {
-  return boardCall(client, `${DESIGN_BOARDS_API}/${encodeURIComponent(board.id)}`, {
+  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(board.id)}`), {
     method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(board),
   });
 }
 
 /** `/design/board?id=` — the board screen (static export: query, not a dynamic segment). */
 export function designBoardHref(id: string): string {
-  return `/design/board?id=${encodeURIComponent(id)}`;
+  return withProject(`/design/board?id=${encodeURIComponent(id)}`);
 }

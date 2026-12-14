@@ -314,6 +314,26 @@ export function lowerWorkflowDataToGraphV2(workflow: WorkflowDefinition): LowerW
   };
 }
 
+export interface KnowledgeCitation {
+  readonly source: string;
+  readonly span: { readonly line: number; readonly text: string };
+  /** Share of query terms found in the cited line, 0..1. */
+  readonly score: number;
+}
+
+/** One citation per returned match — never invented when there are no matches. */
+export function knowledgeCitations(query: string,
+  matches: readonly { readonly path: string; readonly lineNumber: number; readonly snippet: string }[]): KnowledgeCitation[] {
+  const terms = [...new Set(query.toLowerCase().split(/\s+/u).filter(Boolean))];
+  return matches.map(match => {
+    const text = match.snippet.slice(0, 400);
+    const lower = text.toLowerCase();
+    const hit = terms.filter(term => lower.includes(term)).length;
+    return { source: match.path, span: { line: match.lineNumber, text },
+      score: terms.length === 0 ? 0 : Math.round((hit / terms.length) * 1000) / 1000 };
+  });
+}
+
 /** Register the `store.read@1` (`cap:store`) search contract backed by an injected knowledge search seam. */
 export function createKnowledgeStoreReadRegistry(
   searchObsidian: KnowledgeSearchFn,
@@ -333,10 +353,14 @@ export function createKnowledgeStoreReadRegistry(
     },
     output: {
       type: 'object',
-      required: ['output', 'items'],
+      required: ['output', 'items', 'citations'],
       properties: {
         output: { type: 'string' },
         items: { type: 'array' },
+        citations: {
+          type: 'array',
+          items: { type: 'object', required: ['source', 'span', 'score'], properties: { source: { type: 'string' }, score: { type: 'number' } } },
+        },
       },
     },
   });
@@ -360,13 +384,14 @@ export function createKnowledgeStoreReadRegistry(
           };
         }
         const matches = found.matches;
+        const citations = knowledgeCitations(query, matches.slice(0, limit));
         const formatted = matches.slice(0, limit)
           .map(match => `— ${match.path}:${match.lineNumber}\n${match.snippet.slice(0, 400)}`)
           .join('\n\n');
         return {
           ok: true,
           outcome: 'done',
-          result: { output: formatted, items: matches },
+          result: { output: formatted, items: matches, citations, ...(matches.length === 0 ? { reason: 'no matches' } : {}) },
           evidence: {
             contract: 'store.read@1',
             query,

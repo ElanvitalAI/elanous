@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOT-FILE-SPLIT-FLEET-DECOMPOSE-GRAPH-C02727": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The real decomposition graph preserves replan, dependency wave, and small-goal routing behavior after the split."
+    }
+  }
+}

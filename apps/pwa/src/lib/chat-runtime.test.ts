@@ -5,6 +5,13 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import * as llm from '../../../../src/llm';
+import { composeDaemonSystemPrompt, createDaemonRunTurn, DaemonSessionHistory } from '../../../../src/boot/daemon-runtime';
+import { createSession } from '../../../../src/session';
+import { registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap } from '../../../../src/web-terminal/preview-tap-registry';
+import { scopedConductor, withConductorTools } from '../../../../src/boot/daemon-tools/conductor-cells';
+import { setElanousConfigDir, resetElanousConfigDir } from '../../../../src/elanous-config-dir';
+
 import type { AcpConnection, AcpFrame, AcpFrameHandler } from './daemon-client';
 import { DaemonClient } from './daemon-client';
 import { _resetDebugForwarderForTest } from './debug';
@@ -2141,4 +2148,119 @@ describe('runChatTurnAcp — terminal envelopes and thought size (H-1)', () => {
   ])('thought cap — %s', async (_name, chunks, expected) => {
     expect(await thoughtOf(chunks as string[])).toBe(expected as string);
   });
+});
+
+test('conductor turn metadata reaches only its own model context', async () => {
+  const left = { id: 'left', terminalId: 'terminal-left', body: 'shell', state: 'idle', lastLine: '$' };
+  const prompt = composeDaemonSystemPrompt('', { elanous: { conductor: { cells: [left], more: 0 } } }, 'conversation-a');
+  expect(prompt).toContain('terminal-left');
+  expect(composeDaemonSystemPrompt('', undefined, 'conversation-b')).not.toContain('terminal-left');
+});
+
+test('conductor tools restrict targets to the current conversation and require confirmation', async () => {
+  const writes: string[] = [];
+  const terminal = { isAlive: true, addRawOutputTap: () => () => {}, write: (text: string) => writes.push(text) };
+  const off = registerPreviewTerminalForWebTap(terminal as never, 'conversation-a', 'terminal-left', { terminalOutput: async () => true });
+  try {
+    const cells = [
+      { id: 'left', terminalId: 'terminal-left', body: 'shell', state: 'idle', lastLine: '$', position: 0 },
+      { id: 'other', terminalId: 'terminal-other', body: 'shell', state: 'idle', lastLine: 'private', position: 1 },
+    ];
+    const meta = { elanous: { conductor: { cells, more: 0 } } };
+    const a = scopedConductor(meta, 'conversation-a');
+    expect(a?.cells.map((cell) => cell.id)).toEqual(['left']);
+    expect(scopedConductor(meta, 'conversation-b')).toBeUndefined();
+    expect(scopedConductor({ elanous: { conductor: { cells: [cells[0], cells[0]], more: 0 } } }, 'conversation-a')).toBeUndefined();
+    const surface = withConductorTools({ kind: 'none', specs: [], dispatch: async () => 'unchanged' }, a, 'conversation-a');
+    const ctx = { cwd: process.cwd(), signal: new AbortController().signal };
+    expect(await surface.dispatch('cells_send', { cellId: 'other', line: 'test' }, ctx)).toEqual({ error: 'invalid cell or single line' });
+    expect(await surface.dispatch('cells_send', { cellId: 'left', line: 'test' }, ctx)).toEqual({ error: 'confirmation unavailable' });
+    expect(await surface.dispatch('cells_send', { cellId: 'left', line: 'first\nsecond' }, ctx)).toEqual({ error: 'invalid cell or single line' });
+    expect(await surface.dispatch('cells_summary', {}, ctx)).toEqual({ cells: [{ id: 'left', summary: 'shell · idle · $' }], more: 0 });
+    expect(await surface.dispatch('cells_suggest', {}, ctx)).toEqual({ cell: cells[0] });
+    const denied = { name: 'test-deny', request: async () => false, cancel: () => {} };
+    expect(await surface.dispatch('cells_send', { cellId: 'left', line: 'test' }, { ...ctx, surfaceHitlChannels: [denied] })).toEqual({ error: 'not approved' });
+    expect(writes).toEqual([]);
+    const channel = { name: 'test', request: async () => true, cancel: () => {} };
+    expect(await surface.dispatch('cells_send', { cellId: 'left', line: '테스트 돌려줘' }, { ...ctx, surfaceHitlChannels: [channel] })).toEqual({ sent: 'left' });
+    expect(writes).toEqual(['테스트 돌려줘\r']);
+    expect(await surface.dispatch('unrelated', {}, ctx)).toBe('unchanged');
+  } finally { off(); unregisterPreviewTerminalForWebTap(terminal as never); }
+});
+
+test('synthetic conductor turn reaches the model and sends only after ACP approval', async () => {
+  const root = mkdtempSync(join(process.cwd(), '.conductor-turn-'));
+  const oldSession = process.env.ELANOUS_SESSION_ROOT;
+  setElanousConfigDir(join(root, 'config'));
+  process.env.ELANOUS_SESSION_ROOT = join(root, 'sessions');
+  const sent: string[] = [];
+  const terminal = { isAlive: true, addRawOutputTap: () => () => {}, write: (line: string) => sent.push(line) };
+  const a = createSession();
+  const b = createSession();
+  const off = registerPreviewTerminalForWebTap(terminal as never, a.id, 'left-terminal', { terminalOutput: async () => true });
+  const observations: Array<{ messages: string; tools: string[]; result?: unknown }> = [];
+  const model = spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages, handlers, options) => {
+    const obs = { messages: JSON.stringify(messages), tools: (options?.tools ?? []).map((tool) => tool.name), result: undefined as unknown };
+    observations.push(obs);
+    if (obs.tools.includes('cells_send')) obs.result = await handlers.dispatchTool('cells_send', { cellId: 'left', line: '테스트 돌려줘' });
+    return 'ok';
+  });
+  try {
+    const run = createDaemonRunTurn(new DaemonSessionHistory(), { tools: 'none', toolCwd: root });
+    const noop = async () => {};
+    const turn = (sessionId: string, conductor?: unknown) => ({
+      sessionId, cwd: root, codexArgs: [], userText: '왼쪽 칸에 테스트 돌려줘',
+      promptBlocks: [{ type: 'text' as const, text: '왼쪽 칸에 테스트 돌려줘' }],
+      ...(conductor ? { promptMeta: { elanous: { conductor } } } : {}),
+      isAborted: () => false, push: noop, pushWithMeta: noop, pushToolCall: noop, pushToolResult: noop,
+      pushSessionUpdate: noop, pushUsage: noop, requestApproval: async () => 'allow-once' as const,
+    });
+    const conductor = { cells: [{ id: 'left', terminalId: 'left-terminal', body: 'shell', state: 'idle', lastLine: '$', position: 0 }], more: 0 };
+    await run(turn(a.id, conductor));
+    await run(turn(b.id, conductor));
+    expect(observations).toHaveLength(2);
+    expect(observations[0]?.messages).toContain('left-terminal');
+    expect(observations[0]?.tools).toContain('cells_send');
+    expect(observations[0]?.result).toEqual({ sent: 'left' });
+    expect(observations[1]?.messages).not.toContain('left-terminal');
+    expect(observations[1]?.tools).not.toContain('cells_send');
+    expect(sent).toEqual(['테스트 돌려줘\r']);
+  } finally {
+    model.mockRestore(); off(); unregisterPreviewTerminalForWebTap(terminal as never); resetElanousConfigDir();
+    if (oldSession === undefined) delete process.env.ELANOUS_SESSION_ROOT; else process.env.ELANOUS_SESSION_ROOT = oldSession;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ordinary daemon turn preserves model tools and output without conductor metadata', async () => {
+  const root = mkdtempSync(join(process.cwd(), '.plain-turn-'));
+  const oldSession = process.env.ELANOUS_SESSION_ROOT;
+  setElanousConfigDir(join(root, 'config'));
+  process.env.ELANOUS_SESSION_ROOT = join(root, 'sessions');
+  const seen: Array<{ messages: string; tools: string[] }> = [];
+  const emitted: string[] = [];
+  const model = spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages, handlers, options) => {
+    seen.push({ messages: JSON.stringify(messages), tools: (options?.tools ?? []).map((tool) => tool.name) });
+    handlers.onText?.('plain-reply');
+    return 'plain-reply';
+  });
+  try {
+    const session = createSession();
+    const run = createDaemonRunTurn(new DaemonSessionHistory(), { tools: 'none', toolCwd: root, systemPrompt: 'plain-base' });
+    const noop = async () => {};
+    await run({ sessionId: session.id, cwd: root, codexArgs: [], userText: 'ordinary input',
+      promptBlocks: [{ type: 'text', text: 'ordinary input' }], isAborted: () => false,
+      push: async (text: string) => { emitted.push(text); }, pushWithMeta: noop, pushToolCall: noop,
+      pushToolResult: noop, pushSessionUpdate: noop, pushUsage: noop, requestApproval: async () => 'deny-once' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.messages).toContain('plain-base');
+    expect(seen[0]?.messages).toContain('ordinary input');
+    expect(seen[0]?.messages).not.toContain('Open terminal cells for this turn');
+    expect(seen[0]?.tools).toEqual([]);
+    expect(emitted.join('')).toContain('plain-reply');
+  } finally {
+    model.mockRestore(); resetElanousConfigDir();
+    if (oldSession === undefined) delete process.env.ELANOUS_SESSION_ROOT; else process.env.ELANOUS_SESSION_ROOT = oldSession;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

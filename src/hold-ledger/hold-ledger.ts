@@ -316,7 +316,15 @@ export function liftHold(stateRoot: string, id: string, input: { by: string; rea
   });
 }
 
-export interface ExpireRow { readonly id: string; readonly owner: string; readonly reason: string; readonly audit: string }
+/** `revive` = triggers the HOLD paused (unlock `revive-triggers:a,b`) — the sweep's caller revives exactly these (DR-RAIL-FREEZE-TTL). */
+export interface ExpireRow { readonly id: string; readonly owner: string; readonly reason: string; readonly audit: string; readonly revive?: readonly string[] }
+
+/** DR-RAIL-FREEZE-TTL: a HOLD that paused triggers names them in its unlock — `revive-triggers:<id,id>` (anything after « · » is text). */
+export function reviveTriggersOf(unlock: string): string[] {
+  const head = unlock.trim().split(/\s+/u)[0] ?? '';                       // the list is the whole first token — no partial lists
+  const m = /^revive-triggers:([A-Za-z0-9][\w.-]*(?:,[A-Za-z0-9][\w.-]*)*)$/u.exec(head);
+  return m ? m[1]!.split(',') : [];
+}
 /**
  * The sweep: every HOLD whose expiry passed (or whose structured unlock condition is met) gets one `expire` row with the
  * audit line. Idempotent — an already-closed HOLD is skipped. `dryRun` reports without writing.
@@ -332,7 +340,8 @@ export function expireDue(stateRoot: string, input: { by: string; unlockFacts?: 
       if (!why) continue;
       const audit = `${now.toISOString()} hold ${h.id} (${h.owner} · ${h.cells.join(',')}) auto-lifted by ${up(input.by)} — ${why}`;
       if (!input.dryRun) append(stateRoot, { at: now.toISOString(), by: up(input.by), op: 'expire', id: h.id, reason: why }, factOf(opts));
-      out.push({ id: h.id, owner: h.owner, reason: why, audit });
+      const revive = reviveTriggersOf(h.unlock);
+      out.push({ id: h.id, owner: h.owner, reason: why, audit, ...(revive.length ? { revive } : {}) });
     }
     return out;
   };

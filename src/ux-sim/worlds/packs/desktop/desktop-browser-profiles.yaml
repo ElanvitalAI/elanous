@@ -1,0 +1,17 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-BROWSER-PROFILES-ISOLATED
+    module: src/ux-sim/sim-world/desktop/desktop-browser-profiles.ts
+  - id: DESKTOP-BROWSER-PROFILES-REUSE
+    module: src/ux-sim/sim-world/desktop/desktop-browser-profiles.ts
+  - id: DESKTOP-BROWSER-PROFILES-SIGNIN-CARD
+    module: src/ux-sim/sim-world/desktop/desktop-browser-profiles.ts
+  - id: DESKTOP-BROWSER-PROFILES-SIGNIN-EXPIRED
+    module: src/ux-sim/sim-world/desktop/desktop-browser-profiles.ts
+  - id: DESKTOP-BROWSER-PROFILES-ASIDE-DOWN
+    module: src/ux-sim/sim-world/desktop/desktop-browser-profiles.ts
+  - id: DESKTOP-BROWSER-PROFILES-BUILTIN-NEVER-SHARED
+    module: src/ux-sim/sim-world/desktop/desktop-browser-profiles.ts
+  - id: DESKTOP-BROWSER-PROFILES-GUARDS
+    module: src/ux-sim/sim-world/desktop/desktop-browser-profiles.ts

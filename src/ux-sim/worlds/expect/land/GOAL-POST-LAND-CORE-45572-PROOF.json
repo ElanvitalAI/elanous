@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45572-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Pregate warning propagation and focused raw evidence regression tests pass in isolated fixture lanes."
+    }
+  }
+}

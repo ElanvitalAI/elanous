@@ -1,8 +1,11 @@
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 import { afterAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { restoreModuleMocksAfterAll } from '@/lib/testing/restore-module-mocks';
 import { createReactHookHarness } from '@/lib/testing/react-hook-harness';
+import type { ThemeName } from './ThemeProvider';
 import type { NexusClient, PutSwitchResult, SwitchWire } from '@/nexus/client';
 
 const require = createRequire(import.meta.url);
@@ -75,7 +78,7 @@ async function renderThemeProvider(settle = true, scope?: { kind: 'user' | 'proj
   if (settle) await harness.settle();
   return harness.find((element) => 'value' in element.props && 'themes' in (element.props.value as Record<string, unknown>)).props.value as {
     theme: string;
-    setTheme: (theme: 'catppuccin-mocha' | 'mocha-pastel-accent' | 'catppuccin-latte' | 'rose-pine-dawn' | 'nord-light' | 'elanous-pastel-default') => void;
+    setTheme: (theme: ThemeName) => void;
   };
 }
 
@@ -86,6 +89,29 @@ function deferred<T>() {
 }
 
 describe('ThemeProvider daemon theme switch', () => {
+  test('boot paint distinguishes legacy mocha from an explicit selection', () => {
+    const layout = readFileSync(new URL('../../app/layout.tsx', import.meta.url), 'utf8');
+    const script = /const THEME_BOOT_SCRIPT = `([^`]*)`/.exec(layout)?.[1];
+    expect(script).toBeDefined();
+    storage.set('elanous.pwa.theme', 'catppuccin-mocha');
+    const paint = () => runInNewContext(script!, { localStorage, document: { documentElement }, matchMedia: () => ({ matches: false }) });
+    paint();
+    expect(documentElement.dataset.theme).toBe('elanous-light');
+    storage.set('elanous.pwa.theme.explicit', 'catppuccin-mocha');
+    paint();
+    expect(documentElement.dataset.theme).toBe('catppuccin-mocha');
+  });
+
+  test('restores an explicitly selected mocha theme after remount', async () => {
+    const value = await renderThemeProvider();
+    harness.act(() => value.setTheme('catppuccin-mocha'));
+    await harness.settle();
+    harness.unmount();
+    const remounted = await renderThemeProvider();
+    expect(remounted.theme).toBe('catppuccin-mocha');
+    expect(documentElement.dataset.theme).toBe('catppuccin-mocha');
+  });
+
   test('prefers a valid daemon theme over localStorage after mount', async () => {
     storage.set('elanous.pwa.theme', 'catppuccin-latte');
     client = {
@@ -162,6 +188,25 @@ describe('ThemeProvider daemon theme switch', () => {
 
     expect(value.theme).toBe('elanous-light');
     expect(documentElement.dataset.theme).toBe('elanous-light');
+  });
+
+  test('restores an explicitly selected unscoped theme across remounts', async () => {
+    const { choice, legacyDefault } = process.env.POST_LAND_THEME_SCENE
+      ? JSON.parse(process.env.POST_LAND_THEME_SCENE) as { choice: ThemeName; legacyDefault: string }
+      : { choice: 'catppuccin-mocha' as const, legacyDefault: 'elanous-light' };
+    storage.set('elanous.pwa.theme', choice);
+    const value = await renderThemeProvider();
+    expect(value.theme).toBe(legacyDefault);
+
+    harness.act(() => value.setTheme(choice));
+    await harness.settle();
+    expect(documentElement.dataset.theme).toBe(choice);
+    harness.unmount();
+
+    expect((await renderThemeProvider()).theme).toBe(choice);
+    expect(documentElement.dataset.theme).toBe(choice);
+    harness.unmount();
+    expect((await renderThemeProvider(true, { kind: 'project', id: 'alpha' })).theme).toBe(choice);
   });
 
   test('«Match system» stays a choice and resolves by the OS appearance', async () => {

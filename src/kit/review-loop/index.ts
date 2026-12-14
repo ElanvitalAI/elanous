@@ -21,6 +21,8 @@ export interface ReviewLoopPolicy {
   readonly overloadCoolMin: number;
   readonly noResultMin: number;
   readonly retryMax: number;
+  /** REVIEW-POOL-NO-VERDICT: runs of one key (PR-own diff) that may end with no result before the key is held (0 = no cap). */
+  readonly sameHeadRunMax: number;
   readonly retryExpireMin: number;
   readonly reviewWaitingMax: number;
   /** TRAIN-REVIEW-SELF-DISPATCH: a land-train request older than this (first asked) is no longer served (the train re-asks while it
@@ -29,7 +31,7 @@ export interface ReviewLoopPolicy {
 }
 export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy {
   return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), noResultMin: pn('no_result_min'),
-    retryMax: pn('retry_max'), retryExpireMin: pn('retry_expire_min'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
+    retryMax: pn('retry_max'), sameHeadRunMax: pn('same_head_run_max'), retryExpireMin: pn('retry_expire_min'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
 }
 
 /** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
@@ -169,6 +171,11 @@ export interface ReviewLoopState {
   /** REVIEW-CAP-ZERO-1209 E3: PR → the head a stale-head run actually reviewed (`old` = the head the land graph's last decision
    *  named). A wait still on `old` is keyed by `now` (the PR's current head) — never re-dispatched on the old head. */
   headNow?: Record<string, { old: string; now: string; at: string }>;
+  /** REVIEW-POOL-NO-VERDICT (12-13 measured: #45628 — 77 terra runs on one head in 24h, 73 «failed» · a stale-head refusal and a
+   *  reviewer failure are not charged to `retries`, so nothing bounded the key): run key → runs that ended with no result (failed ·
+   *  stalled · overload · refused). At `same_head_run_max` the key is held (no slot · an L0 incident) until a new PR-own diff gives
+   *  the PR a new key — a same-head re-review with no new diff is 0. */
+  headRuns?: Record<string, { n: number; at: string }>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
   picks: { at: string; pr: number; reviewer: string }[];
   kpi?: { review_waiting: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
@@ -301,6 +308,32 @@ export function failureReasonFromLog(logTail: string): string | null {
     if (last === null) return null;
   }
   return last.replace(/\s+/gu, ' ').trim().slice(0, 200);
+}
+
+/** REVIEW-POOL-NO-VERDICT: does a run that ended with this refusal count toward the same-head cap? A relay/placement refusal ran
+ *  nothing (no body · no model) and a round-cap refusal is held by `capHeld` already — every other no-result run counts. Pure. */
+export function countsSameHeadRun(refused: string | null): boolean {
+  const kind = refused?.split(':', 1)[0] ?? '';
+  return kind !== 'waiver-needed' && kind !== 'review-placement-unavailable';
+}
+/** REVIEW-POOL-NO-VERDICT: is this key at the same-head cap (held · never dispatched by any path) ? Pure. */
+export function sameHeadSpent(st: Pick<ReviewLoopState, 'headRuns'>, key: string, max: number): boolean {
+  return max > 0 && (st.headRuns?.[key]?.n ?? 0) >= max;
+}
+/** Count one no-result run of `key`. Mutates `st`. Bounded: past 500 keys the oldest keys still under the cap are dropped — a
+ *  key at the cap is never dropped (dropping it would re-open the same diff). */
+export function chargeSameHeadRun(st: ReviewLoopState, key: string, at: string, max = 0): void {
+  const prev = st.headRuns?.[key]?.n ?? 0;
+  const next = { ...(st.headRuns ?? {}) };
+  delete next[key];
+  next[key] = { n: prev + 1, at };
+  let over = Object.keys(next).length - 500;
+  for (const k of Object.keys(next)) {
+    if (over <= 0) break;
+    if (k === key || (max > 0 && next[k]!.n >= max)) continue;
+    delete next[k]; over -= 1;
+  }
+  st.headRuns = next;
 }
 
 /** Charge only explicit reviewer/output failures. Unknown exits and stalls carry no evidence about the diff. */
@@ -472,6 +505,14 @@ export function planReviewTick(i: PlanInput): Plan {
     if (over) {
       lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — ${over}`);
       if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: over });
+      waiting += 1; continue;
+    }
+    const spent = i.state.headRuns?.[k]?.n ?? 0;
+    if (sameHeadSpent(i.state, k, i.policy.sameHeadRunMax)) {
+      const detail = `#${w.pr} @${w.head.slice(0, 12)} — 같은 head 결과 없는 실행 ${spent}회(상한 ${i.policy.sameHeadRunMax}) · 새 diff 전까지 재리뷰 0 · 리뷰어·자원 확인`;
+      lines.push(detail);
+      held.push({ target: k, pr: w.pr, why: detail });
+      if (!i.state.incidents.includes(k)) incidents.push({ key: `review-loop:no-result:${k}`, detail });
       waiting += 1; continue;
     }
     if (exhausted) {

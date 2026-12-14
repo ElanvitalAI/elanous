@@ -9,16 +9,63 @@
  *    (REFRESH · STACK rebuild · LLM capsule · stale-base / merge-conflict refusals), the train-manager PR triage (class c).
  *    Observation: every run logs category `smart-merge` (event = result). Failure = one author case (kit/incident).
  */
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
+import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
 import { debug } from '../../debug/log.js';
 import { runLadderLlm, runLadderSync, type FileConflict, type LadderResult, type LlmResolve } from './conflict-ladder.js';
 import { revertGuard, type OwnChange, type RevertGuardResult } from './revert-guard.js';
 import { smartRefresh, smartRefreshSync, llmCapExceeded, type LlmCap, type SmartRefreshInput, type SmartRefreshResult } from './smart-refresh.js';
 import { judgeDeletions, type DeletionVerdict } from './deletion-lines.js';
 import { detectStaleBaseRevert, parseDeclaredRemovals, type RevertHit } from '../../land-guard/stale-base-revert.js';
+
+import { identityAt, loadReceiptIdentityPolicy } from '../receipt-identity/index.js';
+
+export interface ResolutionPatch {
+  ownDiffId: string;
+  patch: string;
+  patchSha256: string;
+  reviewRequired: boolean;
+}
+
+const patchDigest = (patch: string) => createHash('sha256').update(patch, 'utf8').digest('hex');
+const sha = /^[a-f0-9]{40}$/u;
+
+function resolutionIdentity(git: GitRun, main: string, head: string): string | null {
+  if (!sha.test(main) || !sha.test(head)) return null;
+  const base = git(['merge-base', main, head]);
+  if (base.status !== 0 || !sha.test(base.stdout.trim())) return null;
+  const own = identityAt(git, head, base.stdout.trim(), loadReceiptIdentityPolicy());
+  return own.ok ? own.patchId : null;
+}
+
+/** Store the exact binary-capable delta from the measured main to the verified tree. */
+export function resolutionPatch(git: GitRun, main: string, head: string, merged: string, reviewRequired: boolean): ResolutionPatch | null {
+  const ownDiffId = resolutionIdentity(git, main, head);
+  if (!ownDiffId || !sha.test(merged)) return null;
+  const diff = git(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', main, merged]);
+  if (diff.status !== 0) return null;
+  return { ownDiffId, patch: diff.stdout, patchSha256: patchDigest(diff.stdout), reviewRequired };
+}
+
+/** Recreate a merge input from the receipt without touching the checkout or the PR ref. */
+export function materializeResolution(git: GitRun, scratch: string, main: string, head: string, resolution: ResolutionPatch): string | null {
+  if (resolution.reviewRequired !== false || typeof resolution.patch !== 'string' ||
+      patchDigest(resolution.patch) !== resolution.patchSha256 ||
+      resolutionIdentity(git, main, head) !== resolution.ownDiffId) return null;
+  const dir = mkdtempSync(join(scratch, 'resolution-'));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, 'index') };
+    if (git(['read-tree', main], { env }).status !== 0) return null;
+    if (resolution.patch && git(['apply', '--cached', '--binary', '--whitespace=nowarn', '-'], { env, input: resolution.patch }).status !== 0) return null;
+    const tree = git(['write-tree'], { env });
+    if (tree.status !== 0 || !sha.test(tree.stdout.trim())) return null;
+    const merge = git([...SMART_MERGE_IDENTITY, 'commit-tree', tree.stdout.trim(), '-p', main, '-p', head, '-m', 'Smart merge resolution']);
+    return merge.status === 0 && sha.test(merge.stdout.trim()) ? merge.stdout.trim() : null;
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
 
 export type SmartMergeResult = SmartRefreshResult;
 export type { LlmCap, FileConflict, LadderResult, LlmResolve, RevertGuardResult, DeletionVerdict, RevertHit };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46030-PROOF": {
+      "expect": "green",
+      "reason": "The fresh and HQ palettes retain their intended entries. Landing admission requires a ready PR and a green receipt for the exact head.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

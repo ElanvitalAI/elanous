@@ -1,0 +1,146 @@
+# HQ-BACKUP-CHAIN — the offsite backup chain of the HQ state (cell DR-ESSENTIAL-BACKUP · 0.4.14 · P0 · owner GUARDIAN).
+# 대표 12-13 11:3x «해외 여행 간 사무실 비상 가동 · 골든 이미지까지 해서 최대한 빠르게 본부가 스위칭 · 평소 필수 부분 백업»
+#   · 11:5x «4시간 단위 소량 백업 + 하루 새벽 큰 백업 · 캐치업 시간 단축» · «하루 정도 공백은 캐치업이 조금 걸리더라도 되게».
+#
+# S: the warm mirror (hq-survival-backup t1 → standby host · every 5 min) keeps up, but the offsite copy was one daily archive —
+#    the t1 offsite step never ran (620/620 ledger rows «offsite=skipped(key/bucket 미설정)» · 12-13), the GCS data-only copy has
+#    failed since 12-12 09:43 (expired gcloud login), and the world · incident · health ledgers were in no named set.
+# C: with the HQ and the standby both gone, a cloud HQ started up to a day old, and nothing said which ledger was how old.
+# Q: how does a cloud HQ come up «recent» at a small steady cost — and know where its catch-up starts?
+# A: three link kinds to one private bucket —
+#    full  once a day at 02:30 (before the 04:00 cut, the golden image bake and the 06:00 release) · every tier-1/2 file · resets the chain
+#    incr  every 4 hours · only files changed since the previous link of the chain (+ deletions) · at most 5 per chain
+#    tail  every 30 min · a complete tier-1 snapshot (only when tier-1 changed) · rides on top of any chain
+#    Restore = latest full → its incrementals in order (stop at a gap · never guessed) → the newest tail. Every MANIFEST carries
+#    each ledger's «last record time», so the catch-up knows where to start. Reader: scripts/hq-backup-chain.ts (one reader).
+# 세 얼굴: 관측 = `hq-backup-chain status` (age per kind vs RPO) · 판단 = rpo below ·
+#          수복과 인계 = a failed link or an RPO violation writes one fed-health row (owner GUARDIAN) · P0 telegram past p0_after.
+# No shadow mode — the chain writes real archives from the first run. Ledgers are read through SQLite .backup copies only.
+version: 1
+
+# RPO lines (minutes): age = now − createdAt of the newest link of that kind on the record destination.
+rpo:
+  tail_min: 45                # tier-1 offsite (30 min cadence + slack)
+  incr_min: 300               # tier-2 offsite (4 h cadence + 1 h slack)
+  full_min: 1560              # the daily full (24 h + 2 h slack)
+  p0_after_min: 720           # any kind older than 12 h is P0 (telegram) · below it P1
+  realert_min: 60             # the same violation is posted at most once per this many minutes
+  # The warm standby mirror (scenario B · hq-survival-backup t1): age = now − the last `mirror=applied` row of its ledger.
+  # 12-13 11:xx it ran 31–38 min behind (the t1 trigger was cap-deferred 25 of 40 windows) and only a mail reached GUARDIAN.
+  mirror_min: 30              # P1 fed-health row past this
+  mirror_p0_min: 45           # P0 (telegram) past this
+mirror:
+  ledger: seat-state/RES/evidence/hq-backup/LEDGER.tsv   # relative to the HQ root · rows «ts cmd mode result seconds … detail»
+
+# Crons (Asia/Seoul) — the triggers carry the same values (pinned by scripts/hq-backup-chain.test.ts).
+schedule:
+  time_zone: Asia/Seoul
+  full_cron: '30 2 * * *'            # 02:30 full (OP 12-13 13:2x) — clear of the 04:00 release cut · 04:40 old daily · 05:10 golden bake
+  incr_cron: '20 0,8,12,16,20 * * *' # 5 incrementals per chain (04:20 is left out — the 04:40 full follows)
+  tail_cron: '*/30 * * * *'
+  status_cron: '*/15 * * * *'
+
+chain:
+  max_incrementals: 5         # a 6th incremental is refused — the link becomes a full (chain reset)
+  tail_min_interval_min: 25   # a tail is skipped when the last one is younger, or tier-1 did not change
+
+# Where links go. The first enabled destination is the record (LATEST.json lives there); the rest copy only their `kinds`.
+# Retention is the bucket lifecycle (full 7 d · incr 3 d · tail 2 d) — set once on the bucket, not here.
+destinations:
+  - id: gcs-ops
+    kind: gcs
+    uri: gs://elanous-ops-hq-dr
+    enabled: true
+    kinds: [full, incr, tail]
+  # G2 (총괄 장면 ② e2e 12-13 12:47): the cloud HQ VM's SA lives in pearlplaygroud and the org policy keeps it out of the
+  # elanous-ops bucket — a full copy of the chain (LATEST · tools too) goes to a pearlplaygroud dual-region bucket; restore reads
+  # the first destination whose LATEST.json it can open.
+  - id: gcs-pearl
+    kind: gcs
+    uri: gs://pearlplaygroud-hq-dr
+    enabled: true
+    kinds: [full, incr, tail]
+  - id: s3-ops
+    kind: s3
+    uri: s3://elanvital-ops-backup/hq/dr
+    enabled: true
+    kinds: [full]             # a second cloud for the daily full only
+
+encryption:
+  # age recipient (public key) relative to the HQ state root. The identity: --identity-file, else the state root's secrets file
+  # (vault item hq.backup.key · or HQ_BACKUP_AGE_KEY after `eln secret ssot pull` · secret-ssot.yaml vault.keys).
+  recipient_file: backup-key/hq-backup.age.pub
+  identity_vault_ids: [hq.backup.key, HQ_BACKUP_AGE_KEY]
+
+# What a link holds. Tiers 1 and 2 come from the guardian backup graph (one list · tags t1/t2 · sqlite/path); `extra` adds the
+# ledgers that graph does not name yet. seat_state and memory are tier-2 text, filtered by the secret excludes.
+sets:
+  graph: graphs/policies/hq-survival-backup.yaml
+  extra:
+    tier1_sqlite:
+      - nexus/world.db                  # world ledger (hosts · actors · health)
+      - nexus/worker-registry.sqlite
+      - nexus/app-lifecycle.sqlite
+    tier1_paths:
+      - incidents                       # incident ledger
+      - homeostasis                     # guardian survival rows
+      - elan/organs/fed-health-sweep    # OP ⊕ GUARDIAN joint health ledger (FED-HEALTH-JOINT-LEDGER)
+      - hq                              # lease cache
+      - release/current-board.json
+      - release/current-board.jsonl
+      - release/gate-verdict.json
+      - release/trust-root.json
+      - release/preauth
+    tier2_sqlite: []
+    tier2_paths:
+      - resource-facts
+      - review-results                  # review result ledger (one JSON per reviewed head · READINESS gap #16)
+      - gh-governor                     # GitHub budget governor state (cooldown · budget snapshot)
+  # HQ-root dirs (relative to ~/elanous-hq · tier-2 · staged under hq/): the public distribution hub (6 GB — the 04:40 full carries
+  # it whole, an incremental only its changed files) and the HQ-side review results. Restored to <target>/.restored/hq/ (or --hq-root-to).
+  hq_root_paths:
+    - pub
+    - review-results
+  # The current and previous release board dirs (release/current-board.json · RELEASE-LINE-SINGLE-SOURCE — no literal version).
+  board_dirs: true
+  seat_state:
+    root: seat-state            # relative to the HQ root (~/elanous-hq)
+    max_age_days: 14
+  memory_dirs:                  # relative to $HOME
+    - .claude/projects/-Users-joosung-elanous-hq-repo-git/memory
+    - .claude/projects/-Users-joosung-elanous-hq-seats-OP/memory
+  # Never in a link: secrets, sockets, live WAL, caches and anything rebuilt.
+  exclude_globs:
+    - 'auth.json*'
+    - '*token*'
+    - '*secret*'
+    - '*credential*'
+    - '*password*'
+    - '*.key'
+    - '*.pem'
+    - '*.p8'
+    - '*.env'
+    - 'acp-token*'
+    - 'backup-key'
+    - '*.age'
+    - '*.sock'
+    - '*-wal'
+    - '*-shm'
+    - '*-journal'
+    - '*.lock'
+    - 'node_modules'
+    - '.git'
+    - '._*'                     # macOS AppleDouble (xattr) shadows — a Linux restore read 166k of them as fake .db files (G3)
+    - 'critpath-prepared'
+    - 'rehearsal'
+  seat_state_exclude_globs:
+    - '*.log'
+    - '*.raw'
+    - 'worktree*'
+    - 'evidence'                # raw screens and run logs — the hq-survival-backup daily keeps 14 days of them
+
+# Columns read for a ledger's «last record time» (MANIFEST ledgers[].lastRecordAt). The newest value across matching columns wins;
+# epoch s/ms and ISO strings are read. A file without such a column falls back to its newest jsonl line or mtime.
+manifest:
+  time_columns: [created_at, updated_at, ts, at, timestamp, recorded_at, createdAt, updatedAt, posted_at, landed_at, time]
+  jsonl_time_keys: [ts, at, time, createdAt, created_at, timestamp]

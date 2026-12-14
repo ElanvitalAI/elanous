@@ -1,3 +1,4 @@
+import { runBoardScene } from '../../ux-sim/sim-world/land/smart-merge-at-board.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,3 +38,15 @@ test('SMART-MERGE-SKIP-LLM-LATCH (Terra #43820 r1–r3): half-open probes ≥ pr
     expect(takeProbeSlot(dir, 'llm-low-success', '#5', t0 + 3 * every, every)).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+for (const seed of [1, 2, 3]) {
+  test(`SMART-MERGE-AT-BOARD seed ${seed}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'smart-merge-board-'));
+    try {
+      expect(await runBoardScene(root, seed)).toEqual({
+        headUnchanged: true, patchMeasured: true, composed: true, tamperRejected: true,
+        semanticRejected: true, staleRejected: true, cleanCarComposed: true, unpatchedLandingHeld: true, legacyPush: true,
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+}

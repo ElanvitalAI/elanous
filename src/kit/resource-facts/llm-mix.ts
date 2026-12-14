@@ -248,8 +248,11 @@ export function paceRowsWithBudgets(
   const out: PaceRow[] = [];
   const seenDaily = new Set<string>();
   for (const u of rows) {
-    const id = `${SNAPSHOT_PAYER[u.provider] ?? u.provider}:${u.account}`;
-    const cap = id in caps ? caps[id] : 100;
+    const payer = SNAPSHOT_PAYER[u.provider] ?? u.provider;
+    const id = `${payer}:${u.account}`;
+    // CLAUDE-STOP-80 (대표 12-13 14:2x): an ACP payer (claude · agy) has no accounts.yaml row — its cap is the provider-wide stop line
+    // (`caps[<payer>]` = acp_windows ← hands.yaml claude_code.fuel.stop_at · accounts.yaml agy stop_at), never a silent 100.
+    const cap = id in caps ? caps[id] : payer in caps ? caps[payer] : 100;
     if (typeof u.leftUsd === 'number' || cap === null || cap === undefined) {
       const daily = prepaidDailyRow(u, id, prepaidBudgets[id], policy, nowMs);
       if (daily && !seenDaily.has(daily.id)) { seenDaily.add(daily.id); out.push(daily); }
@@ -486,7 +489,7 @@ export function loadMix(dir?: string): { policy: MixPolicy | null; errors: strin
 
 export interface LivePacing { readonly policy: MixPolicy; readonly rows: readonly PaceRow[]; readonly factors: Readonly<Record<string, number>>; readonly opPhase: string | null; readonly phase: MixPhase; readonly order: readonly string[] }
 const LIVE_MEMO_MS = 30_000; // not-policy: one claim / one voice turn burst reads the same snapshot
-let liveMemo: { at: number; out: LivePacing | null } | null = null;
+let liveMemo: { at: number; mixPath: string; usagePath: string; out: LivePacing | null } | null = null;
 export function resetLivePacing(): void { liveMemo = null; fileCache = null; }
 
 /** Read account caps, daily credit budgets/floors, and prepaid account IDs from `accounts.yaml`. */
@@ -505,22 +508,29 @@ export function packPacingCaps(): { readonly caps: Record<string, number | null>
         }
       }
     }
+    // CLAUDE-STOP-80: the ACP payers' stop lines (llm-pack acpWindowCaps) cap every account of that payer (`caps[<payer>]`).
+    for (const [brain, w] of Object.entries(loadLlmAccountPack().pack?.acpWindows ?? {})) caps[brain] = w.capPercent;
   } catch { /* caps default 100 */ }
   const prepaid = Object.entries(caps).filter(([, c]) => c === null).map(([id]) => id);
   return { caps, prepaidBudgets, prepaid };
 }
 
 /** The pacing now: mix.yaml ⊕ usage snapshot ⊕ caps (llm-accounts) ⊕ eln phase ⊕ codex subscription phase. null = no mix.yaml. */
-export function livePacing(nowMs = Date.now()): LivePacing | null {
-  if (liveMemo && nowMs - liveMemo.at < LIVE_MEMO_MS && nowMs >= liveMemo.at) return liveMemo.out;
-  let out: LivePacing | null = null;
+export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | null {
   try {
-    const { policy } = loadMix();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const us = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');
+    const mixPath = llmMixPath(packDir);
+    const usagePath = us.llmUsageCachePath();
+    // A process can enter a different policy pack or isolated state during the memo window.
+    if (liveMemo?.mixPath === mixPath && liveMemo.usagePath === usagePath
+      && nowMs - liveMemo.at < LIVE_MEMO_MS && nowMs >= liveMemo.at) return liveMemo.out;
+    let out: LivePacing | null = null;
+    const { policy } = loadMix(packDir);
     if (policy) {
       /* eslint-disable @typescript-eslint/no-require-imports */
-      const us = require('../../statusline/sources/llm-usage.js') as typeof import('../../statusline/sources/llm-usage.js');
       let snap: { ts: number; accounts: readonly UsageRowLike[] } | null = null;
-      try { snap = us.parseLlmUsageSnapshot(readFileSync(us.llmUsageCachePath(), 'utf8')); } catch { snap = null; }
+      try { snap = us.parseLlmUsageSnapshot(readFileSync(usagePath, 'utf8')); } catch { snap = null; }
       const { caps, prepaidBudgets, prepaid } = packPacingCaps();
       let opPhase: string | null = null;
       try { opPhase = (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).liveActive(undefined, nowMs).active.phase; } catch { opPhase = null; }
@@ -534,9 +544,11 @@ export function livePacing(nowMs = Date.now()): LivePacing | null {
       const rows = snap ? paceRowsWithBudgets(snap.accounts, caps, policy, nowMs, snap.ts, prepaidBudgets) : [];
       out = { policy, rows, factors: payerFactors(rows, policy, opPhase, nowMs), opPhase, phase, order: burnOrder(rows, prepaid) };
     }
-  } catch { out = null; }
-  liveMemo = { at: nowMs, out };
-  return out;
+    liveMemo = { at: nowMs, mixPath, usagePath, out };
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 /** The live effective weights of a mixed use (null = no mix row / no mix.yaml → the reader keeps its own order). */

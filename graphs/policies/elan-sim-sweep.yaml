@@ -11,7 +11,7 @@
 #    from liaison-map) · a repeat folds into its row · one folded mail to COS. Numbers below.
 schema: 1
 
-window_h: 24                     # the live and TUI layers read this much history
+window_h: 24                     # live row counts use the closed window [now - window_h, now]
 
 # ── ① scenes: every registered scene on the installed policy + code (same engine as the policy-change gate) ─────────
 scenes:
@@ -19,6 +19,16 @@ scenes:
 
 # ── ② live: each Elan's real ticks (its own ledger) against the expected shape (the 12-12 audit's yardsticks as code) ─
 live:
+  paths:
+    loop_homes: loop-agents
+    loop_packages: graphs/loop-agents
+    organ_homes: elan/organs
+    cases: cases.jsonl
+    last_tick: last-tick.json
+    agent: agent.yaml
+    retired: RETIRED.yaml
+    prescriptions: prescriptions.jsonl
+    organ_state: state.json
   read_tail_mb: 8                # read at most the last N MB of one ledger file (prescriptions.jsonl grows 5 MB/day)
   action_kinds: [act, sign, reap, world, escalate, hand-assign, hand-reap, hand-wake]   # cases.jsonl kinds that count as an action
   tick_kind: tick
@@ -51,9 +61,18 @@ tui:
 # ── ④ replay: re-run recent real judgements on the replay brain (ELAN-SIM-BRAIN-REPLAY) — skipped (named) until it lands;
 #    its numbers arrive with the flip detector, not before (no unread policy field).
 
+# ── ⑤ directives: the 대표 directive ledger (graphs/policies/directive-conformance.yaml · DIRECTIVE-CONFORMANCE-LEDGER · 대표 12-13 08:4x
+#    «2주 동안 지시한 내용인데 시스템 구조로 정착이 안 된 게 이상하다») — each row with metric.check is read against the state root; a
+#    breach is `directive-breach` (elan = the row's owner) and becomes THAT owner's cell (not the liaison up) at this priority after
+#    repeat_before_cell sweeps in a row (one flap is not a cell). A metric that cannot be read is «partial», never a pass.
+directives:
+  priority: P0                   # 대표 지시 위반 = P0 (OP 12-13 칸 계약)
+  repeat_before_cell: 2          # the same breach in two hourly sweeps (= cells.repeat_before_cell · one flap is not a cell)
+  prefix: DIRECTIVE-BREACH-      # <prefix><OWNER>-<8 hex of the directive id> — one cell per directive, folded across sweeps
+
 # ── severity → what happens. No layer pages a person (대표 자생 해결 · 카드 남발 금지). ─────────────────────────────
 severity:
-  high:   [scene-fail, orphan-address, pingpong, zombie, tui-stall-suspect, breach-no-action, replay-flip]
+  high:   [scene-fail, orphan-address, pingpong, zombie, tui-stall-suspect, breach-no-action, replay-flip, directive-breach]
   medium: [tick-no-action, self-loop, stalled, ledger-bloat, tui-approval-prompt, tui-unsent-input, tui-unchanged, tui-mismatch, tui-screen-error, scene-error]
   low:    [tui-restart-needed]
 

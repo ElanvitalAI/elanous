@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   appendKnob, appendRx, appendRxOnce, knobChange, knobPath, loadElanLedgerPolicy, readKnobs, readRx, rxPath, rxRow, sweepKnobs, sweepRx,
-  sweepRxFile, unmeasuredRx, countKpiReceipts,
+  sweepRxFile, unmeasuredRx, countKpiReceipts, run,
 } from './index.js';
 
 const P = loadElanLedgerPolicy();
@@ -18,6 +18,36 @@ const T0 = new Date('2026-12-09T10:00:00.000Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 const root = () => mkdtempSync(join(tmpdir(), 'elan-ledger-'));
 const reads = (m: Record<string, number | null>) => (k: string) => (k in m ? m[k]! : null);
+
+describe('RX real entry on a fake universe', () => {
+  test('triage persists the complete literal prescription and verifies the recorded outcome', async () => {
+    const universeRoot = root();
+    const out = await run({
+      universeRoot, family: 'default', vars: { elan: 'train-manager' }, now: T0,
+      read: kpi => kpi === 'lands_per_hour' ? 24 : null,
+      triage: [{ id: 'rx-land-1', elan: 'TRAIN-MANAGER', kpi: 'lands_per_hour', symptom: 'land stage red',
+        actor: 'role:TRAIN-MANAGER/park', door: 'land.park', due: '2026-12-09T10:20:00.000Z',
+        verify: 'lands_per_hour >= 22', succession: ['TRAIN-MANAGER-DEPUTY'], treg: 'none' }],
+      outcomes: [{ rx: 'rx-land-1', by: 'TRAIN-MANAGER-DEPUTY', outcome: 'done' }],
+    });
+    const expected = {
+      kind: 'rx', id: 'rx-land-1', elan: 'TRAIN-MANAGER', kpi: 'lands_per_hour', symptom: 'land stage red',
+      actor: 'role:TRAIN-MANAGER/park', door: 'land.park', due: '2026-12-09T10:20:00.000Z',
+      verify: 'lands_per_hour >= 22', succession: ['TRAIN-MANAGER-DEPUTY', 'OP', 'DIRECTOR'],
+      step: 0, status: 'open', at: '2026-12-09T10:00:00.000Z', treg: 'none',
+    } as const;
+    expect(out.prescriptions).toEqual([expected]);
+    expect(out.outcomes[0]?.status).toBe('done');
+    expect(out.steps.map(s => [s.id, s.to])).toEqual([['rx-land-1', 'verified']]);
+    const ledger = join(universeRoot, 'elan/train-manager/rx.jsonl');
+    const written = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(written[0]).toEqual(expected);
+    expect(written[1]).toMatchObject({
+      id: 'rx-land-1', status: 'done', actor: 'role:TRAIN-MANAGER/park', why: 'TRAIN-MANAGER-DEPUTY: done',
+    });
+    expect(readRx(ledger)[0]?.status).toBe('verified');
+  });
+});
 
 describe('RX', () => {
   const rx = rxRow({ id: 'rx-1', elan: 'OP', kpi: 'lands_per_hour', symptom: 'land stage red', actor: 'TRAIN-MANAGER', door: 'land.park',

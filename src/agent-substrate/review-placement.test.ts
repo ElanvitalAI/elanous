@@ -237,7 +237,8 @@ describe('REVIEW-PLACE-PIN-FALLBACK', () => {
       const { d, rows, calls } = sim({ localCap: 0 });
       const { brain } = reviewBrainRequest(Number(pr), { model }, env);
       expect(brain).toMatchObject({ reviewer: 'terra' });
-      expect(brain?.decision.fallback).toEqual(['grok']);
+      // REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: grok is weighted now — it is in the order, not a fallback
+      expect([...(brain?.decision.order ?? []), ...(brain?.decision.fallback ?? [])]).toContain('grok');
       const input = { localHost: 'mshq', reviewArgv: [pr, ...options], prArgs: [pr], env, policy, brain,
         remoteArgv: (placed: PlacedReviewBrain) => placedReviewArgv(pr, options, ['--json'], placed, false) };
       const deps = { ...d, brainChoices: brainChoices(door), sleep: () => { throw new Error('unexpected wait'); } };
@@ -343,7 +344,7 @@ describe('REVIEW-CAP-ZERO-1209 explicit reviewer', () => {
       expect(brain?.reviewer).toBe('gemini-acp');
       const plain = reviewBrainRequest(pr, {}, {}).brain;
       expect(plain?.reviewer).toBe(plain!.decision.primary);
-      expect(['terra', 'claude-acp']).toContain(plain!.reviewer);
+      expect(['terra', 'claude-acp', 'grok']).toContain(plain!.reviewer);
     }
   });
 });

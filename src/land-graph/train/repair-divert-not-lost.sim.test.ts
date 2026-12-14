@@ -13,7 +13,7 @@ import { fileQueueStore, isRepairParkedNote, landTrainQueuePath, pickTrain, repa
 import { repairRun } from '../repair-run.js';
 import { appendRepairRow, loadRepairPolicy, noteRepairWake, readRepairRows } from '../../kit/smart-merge/repair-lane.js';
 import { readCases } from '../../kit/case-ledger/index.js';
-import { loadRepairLanePatrolPolicy, patrolRepairLaneStallAndTick } from '../../kit/immune/repair-stall.js';
+import { patrolRepairLaneStallAndTick } from '../../kit/immune/repair-stall.js';
 import { claimLaunch } from '../../loops/trigger-launch.js';
 import { listFires } from '../../loops/trigger-ledger-read.js';
 import { openTriggerRegistry, registerTrigger, tickTriggers, triggerDeclDefaults, type TriggerDecl, type TriggerTickDeps } from '../../loops/trigger-registry.js';
@@ -22,7 +22,6 @@ import type { ConditionProbes } from '../../loops/trigger-conditions.js';
 const mins = (n: number): number => n * 60_000; // 출처: SI unit ms per minute
 const T0 = Date.parse('2026-12-08T10:20:00.000Z');
 const TRAIN_POLICY = parseLandTrainPolicy(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-train.yaml'), 'utf8'));
-const IMMUNE_POLICY = loadRepairLanePatrolPolicy()!;
 const REPAIR_POLICY = loadRepairPolicy()!;
 const OLD_HEAD = 'a'.repeat(40);
 const NEW_HEAD = 'b'.repeat(40);
@@ -78,6 +77,7 @@ describe('REPAIR-LANE-DIVERT-NOT-LOST', () => {
     writeFileSync(queueFile, `44290|p0 · receipt=44290-${OLD_HEAD.slice(0, 12)}-h1\n44291|head=${OLD_HEAD}\n`);
     const q = fileQueueStore(queueFile);
     let clock = T0;
+    let wakeAt = T0;
     const heads = new Map<number, string>([[44290, OLD_HEAD], [44291, OLD_HEAD]]);
     const landed: number[] = [];
     const trainLedger: Record<string, unknown>[] = [];
@@ -113,7 +113,10 @@ describe('REPAIR-LANE-DIVERT-NOT-LOST', () => {
         freshness: {
           async inspect(car) { return { base: '0'.repeat(40), behind: 3, ageH: 1, conflict: car.pr === 44290 }; },
           async pretsc() { return { verdict: 'green', detail: 'ok' }; },
-          divert(row) { noteRepairWake(root, { at: new Date(row.departedAt ?? clock).toISOString(), pr: row.pr, head: row.head, freshness: true }); },
+          divert(row) {
+            wakeAt = row.departedAt ?? clock;
+            noteRepairWake(root, { at: new Date(wakeAt).toISOString(), pr: row.pr, head: row.head, freshness: true });
+          },
         },
       }, TRAIN_POLICY, { root: join(root, 'train-sim') }),
       ledger: row => trainLedger.push(row),
@@ -175,7 +178,7 @@ describe('REPAIR-LANE-DIVERT-NOT-LOST', () => {
     };
 
     // Before N minutes (`stall_after_min` from policy), immune patrol emits 0 alerts and triggers no reap.
-    clock = T0 + mins(IMMUNE_POLICY.stallAfterMin - 1);
+    clock = wakeAt + mins(44);
     const beforeN = await patrolRepairLaneStallAndTick({
       stateRoot: root, now: new Date(clock), by: 'GUARDIAN', alert: (to, body, subject) => alerts.push({ to, body, subject }), triggerDeps,
     });
@@ -183,8 +186,8 @@ describe('REPAIR-LANE-DIVERT-NOT-LOST', () => {
     expect(alerts).toHaveLength(0);
     expect(triggerLaunched).toBe(0);
 
-    // At T0 + N minutes with repair-lane silent & repair-wake pending > 0: exactly 1 alert + triggers reap tick!
-    clock = T0 + mins(IMMUNE_POLICY.stallAfterMin);
+    // At 45 minutes of waiting and silence, the patrol alerts once and reaps the trigger.
+    clock = wakeAt + mins(45);
     const atN = await patrolRepairLaneStallAndTick({
       stateRoot: root, now: new Date(clock), by: 'GUARDIAN', alert: (to, body, subject) => alerts.push({ to, body, subject }), triggerDeps,
     });

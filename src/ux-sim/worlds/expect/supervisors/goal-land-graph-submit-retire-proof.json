@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-GRAPH-SUBMIT-RETIRE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-10 LAND-GRAPH-SUBMIT-RETIRE-1",
+      "reason": "Real land-graph ticks submit no desk land-run; the train lands; finisher, one refusal card, and the post-land security queue stay."
+    }
+  }
+}

@@ -11,8 +11,8 @@ export interface TaskAgentStateFile {
   [key: string]: unknown;
 }
 
-export function taskAgentStatePath(): string {
-  return join(effectiveInstanceRoot(), 'task-agent-actions.json');
+export function taskAgentStatePath(stateRoot = effectiveInstanceRoot()): string {
+  return join(stateRoot, 'task-agent-actions.json');
 }
 
 export class TaskAgentStateError extends Error {

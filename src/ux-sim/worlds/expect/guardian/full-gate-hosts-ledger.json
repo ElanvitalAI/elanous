@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/FULL-GATE-HOSTS-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-13 FULL-GATE-HOSTS-LEDGER",
+      "reason": "Full-gate candidates are the ledger hosts: a retired host is not tried, a newly registered host is, and an empty ledger is unmeasured."
+    }
+  }
+}

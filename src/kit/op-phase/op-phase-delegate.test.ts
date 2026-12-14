@@ -204,6 +204,9 @@ describe('after an adoption the KPI must hold the predicted floor (30 min) → e
     expect(id.length > 0).toBe(true);
   });
   test.each([
+    ['pre-adoption incident', () => incident(19), 'incident: gate-outage'],
+    ['pre-adoption P0 landing', () => { releaseEvidence(); land(3101, 19); }, 'landed P0: #3101'],
+    ['pre-adoption stage change', () => verdicts([[19, 10, 6, 'pregate-wait'], [35, 5, 2, 'pregate-wait']]), 'bottleneck stage: land → pregate'],
     ['incident', () => incident(35), 'incident: gate-outage'],
     ['P0 assignment evidence', () => { releaseEvidence(); land(3101, 35); }, 'landed P0: #3101'],
     ['P0 evidence table', () => { releaseEvidence(); land(3103, 35); }, 'landed P0: #3103'],
@@ -211,7 +214,7 @@ describe('after an adoption the KPI must hold the predicted floor (30 min) → e
     ['unavailable release evidence', () => land(3101, 35), 'landing/P0 evidence unavailable'],
   ] as const)('%s defers rollback and excludes the old KPI from remeasurement', (label, inject, expected) => {
     adopt();
-    verdicts([[35, 5, 2]]);
+    if (label !== 'pre-adoption stage change') verdicts([[35, 5, 2]]);
     inject();
     cosTick(root, at(50), deps);
     cosTick(root, at(65), deps);
@@ -220,9 +223,9 @@ describe('after an adoption the KPI must hold the predicted floor (30 min) → e
     expect(result?.verdict).toBe('deferred');
     if (result?.verdict !== 'deferred') throw new Error('expected deferral');
     expect(result.confounders.join(' ')).toContain(expected);
-    expect(result.window).toEqual({ from: at(20).toISOString(), to: '2026-12-02T06:50:00.001Z' });
+    expect(result.window).toEqual({ from: at(-25).toISOString(), to: '2026-12-02T06:50:00.001Z' });
     expect(result.remeasure).toEqual({ from: '2026-12-02T06:50:00.001Z', verifyAt: '2026-12-02T07:50:00.001Z' });
-    const stage = label === 'bottleneck-stage change' ? 'pregate-wait' : 'land-slots';
+    const stage = (label === 'bottleneck-stage change' || label === 'pre-adoption stage change') ? 'pregate-wait' : 'land-slots';
     verdicts([[85, 5, 2, stage]]);
     cosTick(root, at(111), deps);
     expect(of('verify')).toHaveLength(1);
@@ -290,9 +293,9 @@ describe('after an adoption the KPI must hold the predicted floor (30 min) → e
   test('outside-window land completion, shadow landings, P1 and same-stage verdicts allow rollback', () => {
     adopt();
     releaseEvidence();
-    incident(19);
+    incident(-26);
     incident(51);
-    land(3101, 19); // receipt at minute 35, actual completion before adoption
+    land(3101, -26); // receipt at minute 35, actual completion before the KPI lookback
     land(3101, 51);
     land(3103, 35, 'shadow');
     land(3102, 35);

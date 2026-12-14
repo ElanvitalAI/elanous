@@ -1,0 +1,43 @@
+# GOAL-SIZE (내부 문서 `GOAL-SIZE-SPLIT` §3 · the one size budget) — first section: core_edge_split.
+#
+# FLEET-GOAL-SPLIT-CORE-EDGE (0.4.13 P0 · 대표 12-13 07:5x «골 자체가 크면 쪼개기 · 코어와 엣지 분리 했나요»)
+# Read by src/kit/fleet-conductor/core-edge-split.ts — the fleet conductor's write node (the one door every board goal passes before a
+# capsule or a mission) applies it to a goal whose cell carries a goal-contract@1.
+#
+# S: 48 h of the conductor ledger (12-10 22:00Z → 12-12 22:00Z · 1,470 harvested attempts): capsule implement attempts with E0-1 edges
+#    opened a PR 18% of the time · E2-3 8% · E4+ 0% (8 tries) — every edge row rode the same one goal as the core, so a goal with many
+#    edges was one long capsule that ended without a PR. The host's size node (fleet-decompose.yaml big_at) never reads the contract
+#    (it counts done-when clauses and named files) and ran 6 times in those 48 h, all 6 carded without a PR.
+# C: no door said «a big goal starts as ONE core PR; its edges are separate, smaller work».
+# Q: where is «big» measured, and what happens to the edges?
+# A: here — a goal is big when ANY bound below is passed (>). Big → the goal that launches keeps every core row ⊕ the universe ⊕ the
+#    first `core_keeps_edges` edge rows (the contract stays complete); each remaining edge whose case reads as a user path becomes ONE
+#    P2 edge cell (its own contract · never auto-goaled by the conductor, whose priorities are P0/P1 — a hand pulls it); every other
+#    remaining edge is dropped with a ledger event (대표 «엣지 FU 남발 금지 — 사용자 경로 엣지만»). If the edge cell door refuses, that
+#    edge stays in the core goal (nothing is lost).
+#    This is NOT the timeout fix — the 90-min goal timeouts are a capsule-path fact (capsule 13% of attempts ≥ 88 min · mission 0%),
+#    owned by FLEET-GOAL-TIMEOUT-90-YIELD. Never widen a timeout to hide a big goal.
+schema: 1
+
+core_edge_split:
+  # goal kinds this applies to (a land-repair goal works one PR as it is)
+  kinds: [implement]
+  # BIG = any count passes its bound (>)
+  core_over: 3          # core rows (the reserved C0 «build sim device» row is not counted)
+  files_over: 6         # target files (the goal's pinned `files`, else repo paths named in title ⊕ done-when)
+  edges_over: 3         # edge rows
+  # edge rows that stay in the core goal (in order) — goal-contract@1 needs one edge for a complete contract
+  core_keeps_edges: 1
+  # a remaining edge becomes an edge cell only when its case matches this (case-insensitive) — the user-facing path
+  user_path: '사용자|회원|화면|채팅|터미널|브라우저|데스크톱|가입|로그인|알림|\buser\b|\bmember\b|\bscreen\b|\bUI\b|\bUX\b|desktop|\bPWA\b|\bTUI\b|\bCLI\b|\bchat\b|browser|terminal|onboard|sign[- ]?(?:in|up)|login|notification'
+  edge_priority: P2
+  # at most this many edge cells per big goal (the rest of the user-path edges stay in the core goal)
+  edge_cells_max: 3
+  # edge cell id = <goal id><edge_id_infix><edge id>
+  edge_id_infix: '-EDGE-'
+  # the cell door the edge cells go through (+ <id> <title> --version … --priority … --kind code --contract <file> --done … --source …)
+  add_argv: [eln, release, checklist, add]
+  add_env: { ELANOUS_TRACK: OP }
+  add_timeout_sec: 90
+  # the door's answer for an id that is already on the board — counts as registered (a re-route writes the same split again)
+  exists_marker: '이미 있는 칸'

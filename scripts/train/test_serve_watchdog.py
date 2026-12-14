@@ -15,6 +15,12 @@ SOURCE = Path(__file__).resolve().parent
 
 class TrainServeStallSim(unittest.TestCase):
     def test_never_ending_await_preserves_queue_and_exits_75(self):
+        self.run_worker(holder=True)
+
+    def test_non_holder_leaves_assignment_pending_and_never_starts_child(self):
+        self.run_worker(holder=False)
+
+    def run_worker(self, holder):
         with tempfile.TemporaryDirectory(prefix='train-serve-stall-') as temp:
             root = Path(temp)
             home = root / 'home'
@@ -28,7 +34,9 @@ class TrainServeStallSim(unittest.TestCase):
                 shutil.copy2(SOURCE / name, source / name)
             shutil.copy2(SOURCE / 'legacy/train-memory.py', source / 'legacy/train-memory.py')
             (source / 'legacy/train-batch-live.py').write_text(
-                'import asyncio\nasyncio.run(asyncio.Event().wait())\n', encoding='utf-8'
+                'import asyncio\nfrom pathlib import Path\n'
+                'Path.home().joinpath("train-started").touch()\n'
+                'asyncio.run(asyncio.Event().wait())\n', encoding='utf-8'
             )
             (op / 'train-hosts.tsv').write_text('simhost\t1\t-\t-\t-\t-\t-\tyes\n', encoding='utf-8')
             head = 'b' * 40
@@ -45,6 +53,9 @@ class TrainServeStallSim(unittest.TestCase):
                    'TRAIN_SOURCE_ROOT': str(root / 'source'), 'TRAIN_LOOP_SNAPSHOT': '1',
                    'TRAIN_WORKER_MODE': '1', 'TRAIN_SERVE_STALL_SEC': '1',
                    'TRAIN_MEMORY_PATH': str(op / 'train-memory.jsonl')}
+            fence = root / 'source/src/land-graph/train/serve-fence.ts'
+            fence.parent.mkdir(parents=True)
+            fence.write_text(f'console.log({json.dumps(json.dumps({"run": holder}))});\n', encoding='utf-8')
             started = time.monotonic()
             result = subprocess.run(['zsh', str(source / 'train-auto-loop.sh')],
                                     env=env, capture_output=True, text=True, timeout=8)
@@ -54,6 +65,11 @@ class TrainServeStallSim(unittest.TestCase):
             self.assertEqual(queue.read_bytes(), original_queue)
             self.assertTrue(assignment.exists(), 'stalled assignment must be retryable after restart')
             self.assertFalse(Path(str(assignment) + '.running').exists())
+            self.assertEqual((home / 'train-started').exists(), holder)
+            if not holder:
+                self.assertFalse((op / 'train-memory.jsonl').exists())
+                self.assertIn('train.serve-fenced', next((op / 'train-artifacts').glob('batch-*.log')).read_text())
+                return
             rows = [json.loads(line) for line in (op / 'train-memory.jsonl').read_text().splitlines()]
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['eventType'], 'train.serve-stall')

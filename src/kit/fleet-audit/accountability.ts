@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = the rows the live port reads (msg store · the agent's journal · graph_trigger_fires · overdueAsks) — a source that
 //          cannot be read is null («모름»), never 0 / 판단 근거 = sup-audit-kpi.yaml (every number and list) / 수복과 인계 = the
 //          existing fleet ladder (owner card → ✋ L0) now climbs for «아픔» too (kit/fleet-audit episodeOf).
+import type { Database } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -23,6 +24,8 @@ export interface AcctPolicy {
   readonly actionEffect: { readonly repeatSamePair: number; readonly minActs: number; readonly degradedBelow: number };
   readonly tickRun: { readonly ranStatuses: readonly string[]; readonly minWindows: number; readonly degradedBelow: number };
   readonly prescriptionOverdue: { readonly degradedAt: number };
+  readonly unansweredMail: { readonly windowH: number; readonly degradedAt: number; readonly sickAt: number };
+  readonly prescriptionsUnconsumed: { readonly degradedAt: number };
   readonly outcomeRaiseFailure: { readonly ledger: string };
 }
 
@@ -40,6 +43,11 @@ export function parseAcctPolicy(doc: unknown): AcctPolicy {
   if (!isObj(doc)) throw new Error('sup-audit-kpi: not a mapping');
   const op = sec(doc, 'op_proxy'); const pb = sec(doc, 'primary_breach'); const ae = sec(doc, 'action_effect'); const tr = sec(doc, 'tick_run');
   const po = sec(doc, 'prescription_overdue'); const rf = sec(doc, 'outcome_raise_failure');
+  const um = sec(doc, 'unanswered_mail');
+  const pu = sec(doc, 'prescriptions_unconsumed');
+  const mailDegraded = num(um, 'degraded_at', 'unanswered_mail');
+  const mailSick = num(um, 'sick_at', 'unanswered_mail');
+  if (mailSick < mailDegraded) throw new Error('sup-audit-kpi: unanswered_mail.sick_at must be ≥ degraded_at');
   const degradedAt = num(op, 'degraded_at', 'op_proxy'); const sickAt = num(op, 'sick_at', 'op_proxy');
   if (sickAt < degradedAt) throw new Error('sup-audit-kpi: op_proxy.sick_at must be ≥ degraded_at');
   const pct = (o: Record<string, unknown>, k: string, where: string) => { const n = num(o, k, where); if (n > 100) throw new Error(`sup-audit-kpi: ${where}.${k} is a percent (≤ 100)`); return n / 100; };
@@ -49,6 +57,8 @@ export function parseAcctPolicy(doc: unknown): AcctPolicy {
     actionEffect: { repeatSamePair: num(ae, 'repeat_same_pair', 'action_effect'), minActs: num(ae, 'min_acts', 'action_effect'), degradedBelow: pct(ae, 'degraded_below_pct', 'action_effect') },
     tickRun: { ranStatuses: list(tr, 'ran_statuses', 'tick_run'), minWindows: num(tr, 'min_windows', 'tick_run'), degradedBelow: pct(tr, 'degraded_below_pct', 'tick_run') },
     prescriptionOverdue: { degradedAt: num(po, 'degraded_at', 'prescription_overdue') },
+    unansweredMail: { windowH: num(um, 'window_h', 'unanswered_mail'), degradedAt: mailDegraded, sickAt: mailSick },
+    prescriptionsUnconsumed: { degradedAt: num(pu, 'degraded_at', 'prescriptions_unconsumed') },
     outcomeRaiseFailure: { ledger: txt(rf, 'ledger', 'outcome_raise_failure') },
   };
 }
@@ -69,8 +79,24 @@ export interface AccountabilityFacts {
   readonly tickRun: number | null;
   /** OP asks to this agent's address past their deadline with no reply (COS «미회신» query). */
   readonly overdue: number | null;
+  readonly unansweredMail?: number | null;
+  readonly prescriptionsUnconsumed?: number | null;
 }
-export const UNKNOWN_FACTS: AccountabilityFacts = { opProxy: null, effectRatio: null, tickRun: null, overdue: null };
+export const UNKNOWN_FACTS: AccountabilityFacts = { opProxy: null, effectRatio: null, tickRun: null, overdue: null, unansweredMail: null, prescriptionsUnconsumed: null };
+
+/** Count direct inbound reply obligations older than the policy window, grouped by owning address. */
+export function unansweredMailByRecipient(db: Database, now: Date, p: AcctPolicy): Map<string, number> {
+  const cutoff = new Date(now.getTime() - p.unansweredMail.windowH * 3_600_000).toISOString();
+  const rows = db.query<{ recipient: string; n: number }, [string, string]>(`SELECT UPPER(m.recipient) AS recipient, COUNT(*) AS n
+    FROM msg_messages m
+    WHERE m.created_at < ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+      AND m.recipient <> 'ALL' AND m.recipient NOT LIKE 'group:%' AND m.sender <> m.recipient
+      AND COALESCE(m.kind, '') <> 'info' AND COALESCE(m.intent, '') <> 'info'
+      AND (m.needs_ack = 1 OR (m.needs_ack IS NULL AND COALESCE(m.intent, m.kind) IN ('request', 'decision', 'ask', 'question')))
+      AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient AND r.recipient = m.sender)
+    GROUP BY UPPER(m.recipient)`).all(cutoff, now.toISOString());
+  return new Map(rows.map(r => [r.recipient, r.n]));
+}
 
 const mentions = (body: string, addr: string): boolean => new RegExp(`(^|[^A-Za-z0-9_-])${addr.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}([^A-Za-z0-9_-]|$)`, 'u').test(body);
 
@@ -100,10 +126,10 @@ export function tickRunRatio(statuses: readonly string[], p: AcctPolicy): number
 }
 
 export type AcctFact = keyof AccountabilityFacts | 'kpiBreach';
-export const ACCT_FACTS: readonly (keyof AccountabilityFacts)[] = ['opProxy', 'effectRatio', 'tickRun', 'overdue'];
-const FACT_KO: Readonly<Record<AcctFact, string>> = { opProxy: 'OP 대행', effectRatio: '행동 효과', tickRun: '틱 실행', overdue: '처방 기한', kpiBreach: 'KPI 위반 여부·지속' };
+export const ACCT_FACTS: readonly (keyof AccountabilityFacts)[] = ['opProxy', 'effectRatio', 'tickRun', 'overdue', 'unansweredMail', 'prescriptionsUnconsumed'];
+const FACT_KO: Readonly<Record<AcctFact, string>> = { opProxy: 'OP 대행', effectRatio: '행동 효과', tickRun: '틱 실행', overdue: '처방 기한', unansweredMail: '미답 우편', prescriptionsUnconsumed: '소비자 없는 처방', kpiBreach: 'KPI 위반 여부·지속' };
 export const factKo = (k: AcctFact): string => FACT_KO[k];
-export type AcctFlag = 'breach-long' | 'op-proxy' | 'low-effect' | 'tick-starved' | 'prescription-overdue';
+export type AcctFlag = 'breach-long' | 'op-proxy' | 'low-effect' | 'tick-starved' | 'prescription-overdue' | 'unanswered-mail' | 'prescriptions-unconsumed';
 export type Health = 'ok' | 'unknown' | 'degraded' | 'sick';
 
 /** The accountability flags of one agent ⊕ its health. «아픔» = breach past sick_after_min (activity does not matter) or OP proxy ≥
@@ -117,9 +143,13 @@ export function acctFlags(f: AccountabilityFacts, kpiBreachMin: number | null, p
   if (f.effectRatio !== null && f.effectRatio < p.actionEffect.degradedBelow) flags.push('low-effect');
   if (f.tickRun !== null && f.tickRun < p.tickRun.degradedBelow) flags.push('tick-starved');
   if (f.overdue !== null && f.overdue >= p.prescriptionOverdue.degradedAt) flags.push('prescription-overdue');
-  const sick = long || (f.opProxy !== null && f.opProxy >= p.opProxy.sickAt);
+  const mail = f.unansweredMail ?? 0;
+  const unconsumed = f.prescriptionsUnconsumed ?? 0;
+  if (mail >= p.unansweredMail.degradedAt) flags.push('unanswered-mail');
+  if (unconsumed >= p.prescriptionsUnconsumed.degradedAt) flags.push('prescriptions-unconsumed');
+  const sick = mail >= p.unansweredMail.sickAt || long || (f.opProxy !== null && f.opProxy >= p.opProxy.sickAt);
   // a fact that could not be read is «모름» — kept and shown, never read as a pass (Terra #45351 r1)
-  const unmeasured: AcctFact[] = [...(kpiBreachMin === null ? ['kpiBreach' as const] : []), ...ACCT_FACTS.filter(k => f[k] === null)];
+  const unmeasured: AcctFact[] = [...(kpiBreachMin === null ? ['kpiBreach' as const] : []), ...ACCT_FACTS.filter(k => f[k] == null)];
   // no flag but something unread = «모름», never «정상» (Terra #45351 r2)
   return { flags, health: sick ? 'sick' : flags.length ? 'degraded' : unmeasured.length ? 'unknown' : 'ok', unmeasured };
 }

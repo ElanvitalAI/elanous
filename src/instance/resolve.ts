@@ -1,4 +1,5 @@
 // 인스턴스 우주: 명시 루트 → 부모 스탬프 → 운영 집. 트리 위치는 우주를 고르지 않는다.
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -62,15 +63,25 @@ export function releaseLedgerRoot(): string {
   return getElanousConfigDirOverride() ? effectiveInstanceRoot() : prodInstanceRoot();
 }
 
+/** DR-STANDBY-UNITS-PROD-UNIVERSE C1: the operating house may be reached through a symlink — the HQ layout is
+ *  `~/.elanous → ~/.elanous-hqstate` and every HQ unit passes the real folder (`--config-dir ~/.elanous-hqstate`).
+ *  A string compare read that as a test universe and pinned the LLM to test-fake-llm (12-13: mshq and the cloud HQ,
+ *  reviews «no-verdict-line» · loops «no-reason»). Same folder on disk = the operating house. A path that does not
+ *  exist yet keeps the string compare (nothing to resolve · a fresh test root stays a test root). */
+export function sameInstanceRoot(a: string, b: string): boolean {
+  if (a === b) return true;
+  try { return realpathSync(a) === realpathSync(b); } catch { return false; }
+}
+
 export function resolveInstance(deps: ResolveDeps = {}): InstanceResolution {
   const prodRoot = normRoot(deps.prodRoot ?? prodInstanceRoot());
   if (deps.explicitFlagRoot?.trim()) {
     const root = normRoot(deps.explicitFlagRoot);
-    return { kind: root === prodRoot ? 'prod' : 'test', root, layer: 'explicit-flag', why: '명시 루트(--test/--test-state-dir/--config-dir)' };
+    return { kind: sameInstanceRoot(root, prodRoot) ? 'prod' : 'test', root, layer: 'explicit-flag', why: '명시 루트(--test/--test-state-dir/--config-dir)' };
   }
   if (deps.stampedStateDir?.trim()) {
     const root = normRoot(deps.stampedStateDir);
-    return { kind: root === prodRoot ? 'prod' : 'test', root, layer: 'parent-stamp', why: '부모 스탬프 ELANOUS_STATE_DIR' };
+    return { kind: sameInstanceRoot(root, prodRoot) ? 'prod' : 'test', root, layer: 'parent-stamp', why: '부모 스탬프 ELANOUS_STATE_DIR' };
   }
   const installed = deps.installedCopy ?? isInstalledExecution();
   if (installed) return { kind: 'prod', root: prodRoot, layer: 'installed', why: '설치본으로 실행' };
@@ -86,7 +97,7 @@ export function universeMismatch(parentRoot: string | undefined, childRoot: stri
   if (!parent || !child) return null;
   const p = normRoot(parent);
   const c = normRoot(child);
-  return p === c ? null : { parentRoot: p, childRoot: c };
+  return sameInstanceRoot(p, c) ? null : { parentRoot: p, childRoot: c };
 }
 
 export type UniverseMeasure = { measurable: true } | { measurable: false; reason: '빈 우주' };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45657-PROOF": {
+      "expect": "green",
+      "reason": "The three store entrances preserve requests and task results, consume automatic replies without delivery, and ring keyed self-wakes once across restart.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

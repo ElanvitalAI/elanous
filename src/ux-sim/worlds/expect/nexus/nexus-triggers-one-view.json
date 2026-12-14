@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXUS-TRIGGERS-ONE-VIEW": {
+      "expect": "green",
+      "reason": "One Nexus Triggers list merges graph triggers · eln schedule · chat schedules · watch promises; CLI, daemon route and Triggers screen show the same rows, user first and system folded.",
+      "greenSince": "2026-12-13 NEXUS-TRIGGERS-ONE-VIEW"
+    }
+  }
+}

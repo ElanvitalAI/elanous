@@ -71,16 +71,55 @@ modes:
   transition_ms: 200
   chat_height_ratio: 0.45
   right_width_ratio: 0.36
+  # DESKTOP-SIDE-HIDE — where each mode remembers which of its sides (left list · right side) the person hid (one entry per
+  # mode). Read by apps/pwa/src/lib/desktop-sides.ts.
+  sides_storage_key: elanous.desktop.sides.v1
   # DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT (대표 12-08 · §4f) — one conversation, a view per mode. `conductor` = the turn carries
   # the open terminal cells and the cell tools (send · summary · suggest) are on; `plain` = neither. Read by
   # apps/pwa/src/lib/conductor-view.ts (max_cells is clamped to cells.max_cells).
   chat: { chat_view: plain }
-  terminal: { chat_view: conductor }
+  # DESKTOP-TERMINAL-MODE-BROWSER-SIDE (대표 12-08 · §4f) — `browser_host`: where Terminal mode's «Browser» opens. side = the
+  # right side place (the centre cells keep their layout and focus · «Open as cell» is the explicit way in) · cell = a
+  # centre cell. Anything else is read as side (apps/pwa/src/lib/desktop-sides.ts terminalBrowserHost).
+  terminal: { chat_view: conductor, browser_host: side }
   conductor:
     max_cells: 6
     tail_lines: 3
     # The conductor's one line when no terminal cell is open (its tools stay off).
     empty_note: Open a terminal cell to conduct it from here.
+
+# DESKTOP-LAYOUT-CONTRACT — the layout promised by each desktop mode.
+layout_contract:
+  modes: [chat, terminal, browser-full, design]
+  default: chat
+  chat:
+    focus: chat
+    visible: [sidebar, chat, strip]
+    sidebar: true
+    strip: true
+    right: hidden
+    focus_ratio: 0.58
+  terminal:
+    focus: terminal
+    visible: [sidebar, terminal, chat, strip]
+    sidebar: true
+    strip: true
+    right: hidden
+    focus_ratio: 0.55
+  browser-full:
+    focus: browser
+    visible: [browser]
+    sidebar: false
+    strip: false
+    right: hidden
+    focus_ratio: 1
+  design:
+    focus: canvas
+    visible: [sidebar, canvas, inspector]
+    sidebar: true
+    strip: false
+    right: files
+    focus_ratio: 0.64
 # DESKTOP-UI-SCALE (polish goal 12-08) — the desktop window's text and UI size (Settings → Display). The scale sets the
 # root font size (Tailwind sizes are rem, so text, spacing and controls grow together). A saved value outside [min, max]
 # is clamped; no saved value = `default`. Below `narrow_window_px` the effective scale is capped at `narrow_max` so a small

@@ -24,8 +24,10 @@ export const LAND_TRAIN_GRAPH = resolve(import.meta.dir, '../../../graphs/land/t
 export const LAND_TRAIN_SITUATIONS = resolve(import.meta.dir, '../../../graphs/land/train-situations.yaml');
 export const DIFF_RATCHETS_POLICY = resolve(import.meta.dir, '../../../graphs/policies/diff-ratchets.yaml');
 
-/** TRAIN-CLASSIFY-DIFF-RATCHET: a ratchet that inspects only the car's own diff (graphs/policies/diff-ratchets.yaml). */
-export interface DiffRatchet { id: string; test: string; name: string }
+/** TRAIN-CLASSIFY-DIFF-RATCHET: a ratchet that inspects only the car's own diff (graphs/policies/diff-ratchets.yaml).
+ *  TRAIN-POISON-CAR-STOP (b): `touches` = a generated-artifact / agent-policy consistency check — the car owns its red only when it
+ *  changed one of these paths (globs · `*` one segment · `**` any) — whatever file the failure names · absent = any car. */
+export interface DiffRatchet { id: string; test: string; name: string; touches?: string[] }
 let diffRatchetsCache: DiffRatchet[] | null = null;
 export function loadDiffRatchets(path = DIFF_RATCHETS_POLICY): DiffRatchet[] {
   if (path === DIFF_RATCHETS_POLICY && diffRatchetsCache) return diffRatchetsCache;
@@ -34,15 +36,28 @@ export function loadDiffRatchets(path = DIFF_RATCHETS_POLICY): DiffRatchet[] {
     const doc = parseYaml(readFileSync(path, 'utf8')) as { ratchets?: unknown } | null;
     rows = (Array.isArray(doc?.ratchets) ? doc.ratchets : []).flatMap((r: unknown) => {
       const x = r as Partial<DiffRatchet> | null;
-      return x && typeof x.id === 'string' && typeof x.test === 'string' && typeof x.name === 'string' && x.id && x.test && x.name ? [{ id: x.id, test: x.test, name: x.name }] : [];
+      const touches = Array.isArray(x?.touches) ? x.touches.filter((g): g is string => typeof g === 'string' && g.length > 0) : [];
+      return x && typeof x.id === 'string' && typeof x.test === 'string' && typeof x.name === 'string' && x.id && x.test && x.name
+        ? [{ id: x.id, test: x.test, name: x.name, ...(touches.length ? { touches } : {}) }] : [];
     });
   } catch { rows = []; } // unreadable policy = no diff ratchet known: the v1 heuristic decides as before
   if (path === DIFF_RATCHETS_POLICY) diffRatchetsCache = rows;
   return rows;
 }
-/** The diff ratchets a solo red names: its test file among the named files AND its test name in the failing output. */
-export function diffRatchetsHit(ratchets: readonly DiffRatchet[], named: readonly string[], output: string): DiffRatchet[] {
-  return ratchets.filter((r) => named.includes(r.test) && output.includes(r.name));
+const escRe = (x: string): string => x.replace(/[.+?^$|()[\]{}\\]/g, '\\$&');
+const globRe = (g: string): RegExp => new RegExp('^' + g.split('**').map((p) => p.split('*').map(escRe).join('[^/]*')).join('.*') + '$');
+/** The diff ratchets a solo red names: its test file among the named files AND its test name in the failing output (⊕ a `touches`
+ *  entry: the car changed one of its paths · no car files given = the entry does not match). */
+export function diffRatchetsHit(ratchets: readonly DiffRatchet[], named: readonly string[], output: string, carFiles?: readonly string[]): DiffRatchet[] {
+  return ratchets.filter((r) => named.includes(r.test) && output.includes(r.name)
+    && (!r.touches || (carFiles ?? []).some((f) => r.touches!.some((g) => globRe(g).test(f)))));
+}
+
+/** TRAIN-POISON-CAR-STOP (a): the identity a recurring solo red is compared on across rides — the failing test names («(fail) <name>»
+ *  lines · durations dropped: they vary per host) · none named = the failing files. Two rides share a failure when the keys meet. */
+export function redFailKey(signature: string, failingFiles: readonly string[]): string[] {
+  const names = [...signature.matchAll(/\(fail\)\s+([^"\\]+)/g)].map((m) => m[1]!.replace(/\s*\[[\d.]+m?s\]\s*$/, '').trim()).filter(Boolean);
+  return [...new Set(names.length ? names : failingFiles)].sort().slice(0, 20);
 }
 
 export type CheckVerdict = 'green' | 'red' | 'unmeasured';
@@ -57,6 +72,12 @@ export interface ShardResult { verdict: CheckVerdict | 'preempted'; detail: stri
 
 /** REVIEW-REFUSAL-NOT-REVIEWER: the review port's first finding when the review mix has no usable reviewer (every tier blocked). */
 export const REVIEWER_SUPPLY_EMPTY = 'reviewer-supply-empty';
+/** SECURITY-PRE-LAND-GATE-REMOVE: does a held car go to the human node? A hub car always (a transport hold never) · a security-4 car
+ *  only while the security review is pre-land (`mode: blocking`) — post-land its hold is an ordinary hold (대표 12-07 · 12-13). */
+export function holdNeedsHuman(o: { readonly transport: boolean; readonly hub: boolean; readonly security: boolean; readonly postLand: boolean }): boolean {
+  return !o.transport && (o.hub || (o.security && !o.postLand));
+}
+
 /** A security-4 review of one car's head (`eln self review`): verdict ⊕ real security-4 defects ⊕ other findings. */
 export interface ReviewResult { verdict: 'PASS' | 'FAIL' | 'none'; securityFindings: string[]; findings: string[] }
 
@@ -70,7 +91,7 @@ export interface TrainPredictor { cars: Record<string, number>; paths: Record<st
 
 /** TRAIN-CLASSIFY-MEMORY: re-checks and flaky holds per car HEAD (pr → head), kept in the train state dir so a serve restart or the
  *  next run of a parked car does not start the retry → hold cycle over. A new head starts clean. */
-export interface TrainClassifyMemory { rechecked: Record<string, string>; flaky: Record<string, { head: string; n: number }> }
+export interface TrainClassifyMemory { rechecked: Record<string, string>; flaky: Record<string, { head: string; n: number; /** TRAIN-POISON-CAR-STOP: redFailKey of the last held red */ key?: string[] }> }
 
 export interface TrainAutopsyCard {
   title: string;
@@ -126,7 +147,7 @@ export interface TrainPorts {
   predictor?(): TrainPredictor;
   savePredictor?(p: TrainPredictor): void;
   /** Re-check / flaky-hold memory across runs (live = a file next to the queue · absent = this run only). */
-  classifyMemory?: { load(): TrainClassifyMemory; mark(kind: 'rechecked' | 'flaky', pr: number, head: string, n?: number): void };
+  classifyMemory?: { load(): TrainClassifyMemory; mark(kind: 'rechecked' | 'flaky', pr: number, head: string, n?: number, key?: readonly string[]): void };
   /** Diff-scoped ratchets (default graphs/policies/diff-ratchets.yaml). */
   diffRatchets?(): readonly DiffRatchet[];
   /** One lesson line into the landing knowhow ledger. */
@@ -190,6 +211,18 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   /** The next train from the cars not yet aboard any train (overlap / size leftovers ride later trains of the same run). */
   const composeFrom = (): Probe | null => {
     remaining = remaining.map(withPredictor);
+    // TRAIN-POISON-CAR-STOP ③ (12-13 #44263: a held «flaky suspect» re-boarded bundles 63× and turned #45887 and others red with it):
+    // a car whose SAME head was already held as a flaky suspect rides alone — its red can no longer take other cars down with it.
+    if (policy.check.suspectRidesAlone) {
+      // a stacked child whose parent still waits in this queue keeps composeTrain's parent-first rule (it never rides ahead of it)
+      const parentWaits = (c: Car): boolean => c.stackParent !== undefined && queue.some((q) => q.pr === c.stackParent) && !out.landed.some((l) => l.pr === c.stackParent);
+      const suspect = remaining.find((c) => (flakyHolds.get(c.pr) ?? 0) > 0 && !parentWaits(c));
+      if (suspect) {
+        remaining = remaining.filter((c) => c.pr !== suspect.pr);
+        ports.ledger({ event: 'train.compose', cls: carClass(suspect, policy), cars: [suspect.pr], suspect: { pr: suspect.pr, priorFlaky: flakyHolds.get(suspect.pr) }, deferred: [] });
+        return { cars: [suspect], ejects: 0 };
+      }
+    }
     const { train, deferred, pGreen, cls } = composeTrain(remaining, policy);
     const aboard = new Set(train.map((c) => c.pr));
     remaining = remaining.filter((c) => !aboard.has(c.pr));
@@ -208,6 +241,8 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   const rechecked = new Set<number>();
   const firstSoloRed = new Map<number, { head: string; main: string; evidence: NonNullable<Current['measuredRed']> }>();
   const flakyHolds = new Map<number, number>();
+  /** TRAIN-POISON-CAR-STOP: pr → redFailKey of its last flaky hold on this head (memory · survives a serve restart) */
+  const flakyKeys = new Map<number, string[]>();
   // TRAIN-CLASSIFY-MEMORY: a car parked by a hold comes back in a NEW run — it keeps what this head already spent (re-check · holds)
   {
     let memory: TrainClassifyMemory = { rechecked: {}, flaky: {} };
@@ -215,7 +250,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     for (const car of queue) {
       if (memory.rechecked?.[String(car.pr)] === car.head) rechecked.add(car.pr);
       const f = memory.flaky?.[String(car.pr)];
-      if (f && f.head === car.head && f.n > 0) flakyHolds.set(car.pr, f.n);
+      if (f && f.head === car.head && f.n > 0) { flakyHolds.set(car.pr, f.n); if (f.key?.length) flakyKeys.set(car.pr, f.key); }
     }
   }
   const markRechecked = (car: Car): void => {
@@ -227,6 +262,8 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
   const diffRatchets = (): readonly DiffRatchet[] => { try { return ports.diffRatchets?.() ?? loadDiffRatchets(); } catch { return []; } };
   /** pr → the diff ratchet a culprit was named by (the culprit reason carries it) */
   const diffCulprit = new Map<number, string>();
+  /** pr → «poison-car» reason (TRAIN-POISON-CAR-STOP (a)) a culprit was named by */
+  const poisonCulprit = new Map<number, string>();
   /** What the autopsy node classifies next (a culprit or the refused cars of one land). */
   let failures: { car: Car; kind: 'culprit' | 'refused'; why: string }[] = [];
   let nextGroup = 1;
@@ -337,10 +374,14 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     if (flaky) {
       const n = (flakyHolds.get(car.pr) ?? 0) + 1;
       flakyHolds.set(car.pr, n);
-      try { ports.classifyMemory?.mark('flaky', car.pr, car.head, n); } catch { /* memory is best effort */ }
+      const key = current?.cars.length === 1 && current.cars[0]!.pr === car.pr ? redFailKey(current.sig ?? '', current.failingFiles ?? []) : [];
+      if (key.length) flakyKeys.set(car.pr, key);
+      try { ports.classifyMemory?.mark('flaky', car.pr, car.head, n, key); } catch { /* memory is best effort */ }
       ports.ledger({ event: 'train.flaky', pr: car.pr, why });
     }
-    if (!transport && (isHub(car) || isSecurity(car))) { out.human.push({ pr: car.pr, why }); ports.ledger({ event: 'train.human', pr: car.pr, why }); }
+    // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-07 · 12-13): post-land, a security-4 car's hold (a flaky check · a refusal) is an ordinary
+    // hold — never the human node (12-12: securityRequired() is true for every security-4 car post-land, so each hold paged a person).
+    if (holdNeedsHuman({ transport, hub: isHub(car), security: isSecurity(car), postLand: ports.postLand?.() === true })) { out.human.push({ pr: car.pr, why }); ports.ledger({ event: 'train.human', pr: car.pr, why }); }
     ports.ledger({ event: 'train.hold', pr: car.pr, why, ...(transport ? { transport: true } : {}) });
   };
   /** v1 culprit heuristic (the deterministic fallback when no brain answers): failing files all outside the car → re-check once,
@@ -792,11 +833,29 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       // TRAIN-CLASSIFY-DIFF-RATCHET (12-09 · build-red 16/h): a diff-scoped ratchet sees only this car's diff — its red names the
       // ratchet's own test file (outside the car), which the v1 heuristic read as «not clearly the car» → retry → hold → re-ride.
       // On a one-car train it is the car's own failure at once: culprit, no re-check (main was probed above when it could be shared).
-      const ratchet = diffRatchetsHit(diffRatchets(), named, c.sig ?? '')[0];
+      const ratchet = diffRatchetsHit(diffRatchets(), named, c.sig ?? '', car.files ?? [])[0];
       if (ratchet && c.cars.length === 1) {
         diffCulprit.set(car.pr, ratchet.id);
         ports.ledger({ event: 'train.classify', pr: car.pr, by: 'diff-ratchet', choice: 'culprit', ratchet: ratchet.id, test: ratchet.test });
         return ok({ pr: car.pr, ratchet: ratchet.id }, 'culprit');
+      }
+      // TRAIN-POISON-CAR-STOP (a) (12-13 #44263: 63 rides of one head · one agent-lint red · classify «flaky» each time): this head was
+      // already held as a flaky suspect for a red that shares a failing test with this one (main probed above: not shared) → the
+      // policy's N-th same red of one head is the car's own — culprit (out of the queue · autopsy → repair route) · no re-ride.
+      const poisonAfter = policy.check.poisonAfterSameRed ?? 0;
+      const priorKey = flakyKeys.get(car.pr);
+      // main must be MEASURED green on this tip (a suspect riding alone is always probed above) — an unprobed / red / unmeasured main
+      // never turns a recurring red into the car's own (review r1: a main red with another signature shape must not blame the car)
+      if (poisonAfter > 0 && c.cars.length === 1 && priorKey && (flakyHolds.get(car.pr) ?? 0) + 1 >= poisonAfter
+          && mainChecked.get(c.main)?.verdict === 'green') {
+        const key = redFailKey(c.sig ?? '', named);
+        const same = key.filter((k) => priorKey.includes(k));
+        if (same.length) {
+          const reds = (flakyHolds.get(car.pr) ?? 0) + 1;
+          poisonCulprit.set(car.pr, `poison-car: same red ${reds}× on head ${car.head.slice(0, 12)} (${same.slice(0, 2).join(' · ').slice(0, 160)})`);
+          ports.ledger({ event: 'train.classify', pr: car.pr, by: 'poison-car', choice: 'culprit', head: car.head, reds, poisonAfter, same: same.slice(0, 5) });
+          return ok({ pr: car.pr, poison: true }, 'culprit');
+        }
       }
       // Only a retry scheduled from a measured solo red can establish recurrence. Persisted retry counts alone carry no signature.
       const first = firstSoloRed.get(car.pr);
@@ -860,7 +919,8 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         return ok({ pr: car.pr, waited: true });
       }
       const ratchetId = diffCulprit.get(car.pr);
-      const why = `combined check red with this car alone on main ${current!.main.slice(0, 12)} (train ${current!.id})${ratchetId ? ` · diff-ratchet:${ratchetId}` : ''}`;
+      const poison = poisonCulprit.get(car.pr);
+      const why = `combined check red with this car alone on main ${current!.main.slice(0, 12)} (train ${current!.id})${ratchetId ? ` · diff-ratchet:${ratchetId}` : ''}${poison ? ` · ${poison}` : ''}`;
       out.culprits.push({ pr: car.pr, head: car.head, why });
       failures.push({ car, kind: 'culprit', why: `${why} · ${(current!.sig ?? '').slice(0, 200)}` });
       ports.ledger({ event: 'train.culprit', pr: car.pr, head: car.head, why });

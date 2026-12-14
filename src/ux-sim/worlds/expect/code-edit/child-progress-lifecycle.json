@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "code-edit/CHILD-PROGRESS-LIFECYCLE": {
+      "expect": "green",
+      "greenSince": "2026-12-13 ELS-SUBAGENT-PROGRESS-STREAM-2",
+      "reason": "The completed child pane displays the completion at the live tail and exposes earlier progress when scrolled back."
+    }
+  }
+}

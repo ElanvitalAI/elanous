@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SUPPLY-QUEUE-COUNT-FEATURE-GOALS
+    module: src/ux-sim/sim-world/fleet/supply-queue-count-feature-goals.ts

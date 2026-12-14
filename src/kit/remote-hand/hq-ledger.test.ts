@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import type { ToolRuntime } from '../../tool-runtime/types.js';
 import { ALL_OPS_LEDGER_RUNTIMES } from '../../tool-runtime/ops-ledger-runtimes.js';
 import { openMsgStore } from '../../msg/msg-store.js';
-import { callHqTool, formatHqDoorAnswer, hqAccountPaceSync, HQ_ACCOUNT_PACE_MEMO_MS, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
+import { callHqTool, formatHqDoorAnswer, hqAccountPaceSync, HQ_ACCOUNT_PACE_MEMO_MS, hqLlmStateSync, isHqWrite, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
 import { hqChecklistCells } from '../../tui/seat-work-pull.js';
 import { runHqToolDoor } from './hq-tool-door.js';
 import { remoteHandCliForward } from './cli-forward.js';
@@ -157,6 +157,23 @@ describe('the HQ door', () => {
     expect((await runHqToolDoor('msg_list', { argsB64: b64([1]) }, { env, runtimes: () => [] })).exit).toBe(2);
     expect(await runHqToolDoor('rm_rf', { argsB64: b64({}) }, { env, runtimes: () => [] })).toEqual({ answer: { ok: false, error: 'hq-tool: unknown ledger runtime rm_rf' }, exit: 2 });
   });
+  test('reads the latest guardian state from the HQ resource ledger', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-guardian-state-'));
+    const ledger = join(dir, 'events.jsonl');
+    const previous = process.env.RESOURCE_FACTS_LEDGER;
+    try {
+      process.env.RESOURCE_FACTS_LEDGER = ledger;
+      const at = '2026-12-01T00:00:00Z';
+      const state = { event: 'llm-state', at, by: 'GUARDIAN', revision: null, phase: 'normal', phaseSince: at, levels: {} };
+      writeFileSync(ledger, JSON.stringify(state) + '\n');
+      expect(await runHqToolDoor('llm-state', { argsB64: b64({}) }, { env }))
+        .toEqual({ answer: { ok: true, result: state }, exit: 0 });
+    } finally {
+      if (previous === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
+      else process.env.RESOURCE_FACTS_LEDGER = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   test('runs the unwrapped runtime · MCP binds the wrapper\'s seat · a tool error is an answer · work-cells', async () => {
     const seen: string[] = [];
     const rt = { id: 'msg_ack', spec: {} as never, async run() { throw new Error('wrapped run must not be used'); },
@@ -286,6 +303,21 @@ test('HQ account pace uses framed remote response and rejects failures', () => {
     return { status: 0, stdout: formatHqDoorAnswer({ ok: true, result: pace }), stderr: '' };
   })).toEqual(pace);
   expect(() => hqAccountPaceSync('/hq/eln', () => ({ status: 1, stdout: '', stderr: 'unreachable' }))).toThrow('HQ account pace unavailable');
+});
+
+test('guardian state is a read and has a separate memo from account pace', () => {
+  const calls: string[] = [];
+  const run = (argv: readonly string[]) => {
+    const tool = argv[3]!;
+    calls.push(tool);
+    expect(argv).toEqual(hqToolArgv('/hq/eln', tool, {}));
+    return { status: 0, stdout: formatHqDoorAnswer({ ok: true, result: tool === 'llm-state' ? null : {} }), stderr: '' };
+  };
+  expect(isHqWrite('llm-state')).toBe(false);
+  expect(hqAccountPaceSync('/hq/eln', run)).toEqual({});
+  expect(hqLlmStateSync('/hq/eln', run)).toBeNull();
+  expect(hqLlmStateSync('/hq/eln', run)).toBeNull();
+  expect(calls).toEqual(['account-pace', 'llm-state']);
 });
 
 test('ACCOUNT-PACE-REMOTE-MEMO: one HQ call per memo window — an answer and a failure both keep for the window', () => {

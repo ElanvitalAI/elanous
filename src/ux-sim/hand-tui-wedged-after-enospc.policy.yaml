@@ -1,0 +1,13 @@
+entry: ../../bin/elanous.mjs
+rows: 24
+cols: 110
+streamChunkSize: 4
+streamChunkDelayMs: 350
+stepTimeoutMs: 15000
+testTimeoutMs: 65000
+debugGlob: .elanous/debug/debug-*.log
+manifest: pty/manifest.db
+seat: HAND-ENOSPC-SIM
+coordinator: TC
+headSeat: HQ
+handDepth: 3

@@ -86,6 +86,14 @@ export const DEFAULT_ACCOUNT_NAMES: Readonly<Record<string, readonly string[]>> 
   'openai-codex': ['team', 'third', 'default'],
 };
 
+/** CODEX-CLI-BODY-ACCOUNT-HOME (P0 12-13): the CODEX_HOME a host's own login of each named codex account lives in, used only
+ *  when llm/accounts.yaml ⊕ this host's overlay (<state>/resource-facts/llm-accounts.yaml `homes`) declare none (logged
+ *  «default used»). default = the CLI's own ~/.codex. Each host logs in itself — never a copied token. */
+export const DEFAULT_CODEX_ACCOUNT_HOMES: Readonly<Record<string, readonly string[]>> = {
+  team: ['~/.codex-new'],
+  third: ['~/.codex-third'],
+};
+
 /** Named expiries. `review-auto-chain` = the OP review auto-chain window (was END=2026-11-21 in the script). */
 export const DEFAULT_EXPIRIES: Readonly<Record<string, string>> = {
   'review-auto-chain': '2026-11-21T23:59:59+09:00',

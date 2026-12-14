@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-EVIDENCE-READS-DONEPROOF": {
+      "expect": "green",
+      "greenSince": "JUDGE-EVIDENCE-READS-DONEPROOF",
+      "reason": "The judge reads the persisted proof through its actual evidence path and an invalid proof leaves the ledger unchanged."
+    }
+  }
+}

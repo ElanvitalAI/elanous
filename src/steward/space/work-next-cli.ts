@@ -29,6 +29,7 @@ import { blockWipRefusal, canonSeat, liveWriterPolicy, ownPrCells } from '../../
 import { liveSeatWip } from '../../kit/work-pull/seat-wip-live.js';
 import { liveWorkNext, liveWorkNextContext, type WorkNextContext } from '../../kit/work-pull/board-walk-live.js';
 import { authorOfBranch } from './model.js';
+import { liveBusyOf } from '../../kit/cell-busy/live.js';
 import { pullLedgerPath } from './sources.js';
 import { appendJsonl, type BoardCell, type WorkNextDeps } from './work-next.js';
 import { onHandWorkEnded, pullRowEvents, workEventFact } from '../../fed-state/work-event.js';
@@ -301,6 +302,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
       };
     })(),
     prUpdatedMs,
+    busyOf: liveBusyOf(seat, version, now, ctx, opts.stateRoot),
     prProtected: (cell) => {
       try {
         const prs = ctx.openPrs();

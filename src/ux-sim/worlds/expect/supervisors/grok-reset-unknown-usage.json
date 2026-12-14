@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GROK-RESET-UNKNOWN-USAGE-PROOF": {
+      "expect": "green",
+      "greenSince": "GROK-RESET-UNKNOWN-USAGE",
+      "reason": "The live review entry selects Grok when billing confirms a fresh weekly reset with usage still unknown."
+    }
+  }
+}

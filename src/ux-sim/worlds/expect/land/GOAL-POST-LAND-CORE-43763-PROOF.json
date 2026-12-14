@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-43763-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic BrowserPane navigation and isolated evaluation succeed, while handoff aborts pending page work and persists on the same pane.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

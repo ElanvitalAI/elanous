@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SINGLE-PR-LAND-CLAIM-ORPHAN": {
+      "expect": "green",
+      "reason": "Train intake reboards orphaned claims without a land tick and leaves live claims held.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

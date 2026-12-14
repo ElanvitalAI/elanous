@@ -7,12 +7,15 @@ import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, decryptMemberBa
   MAX_BACKUP_WIRE_BYTES, type EncryptedMemberBackup } from '../nexus/members/cloud-backup-e2e.js';
 import { getSecretAsync, importSecretBatchAsync, listSecretIdsAsync } from '../nexus/config/secrets/index.js';
 import { assertDistinctMigrationStaticIds, isExportableMigrationStaticId } from './credentials-migration-bundle.js';
+import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { organizationBackupHeaders, organizationBackupTransport, resolveOrganizationBackup } from './secret-backup-gcs.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
 
 interface BackupIdentity {
   version: 1;
   id: string;
   generation: number;
+  organizationScope?: string;
   recoveryPublicKey: string;
   recoverySecretKey: string;
   senderPublicKey: string;
@@ -21,6 +24,8 @@ interface BackupIdentity {
 
 export interface SecretBackupDeps {
   fetch?: typeof fetch;
+  organizationHeaders?: typeof organizationBackupHeaders;
+  stateDir?: string;
   listSecrets?: () => Promise<string[]>;
   getSecret?: (id: string) => Promise<string | undefined>;
   importSecrets?: typeof importSecretBatchAsync;
@@ -36,7 +41,7 @@ export interface SecretBackupDeps {
 
 export interface SecretBackupOptions {
   baseUrl: string;
-  sessionFile: string;
+  sessionFile?: string;
   identityFile: string;
 }
 
@@ -67,10 +72,11 @@ export function readBackupDrillDigest(path: string): string {
   if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('BACKUP_DRILL_DIGEST_INVALID');
   return digest;
 }
-function readIdentity(path: string): BackupIdentity {
+function readIdentity(path: string, organizationScope?: string): BackupIdentity {
   const value = JSON.parse(privateText(path)) as Record<string, unknown>;
   if (value.version !== 1 || typeof value.id !== 'string' || !idPattern.test(value.id)
     || !Number.isSafeInteger(value.generation) || (value.generation as number) < 0) throw new Error('BACKUP_IDENTITY_INVALID');
+  if (value.organizationScope !== organizationScope) throw new Error('BACKUP_IDENTITY_SCOPE_MISMATCH');
   decode(value.recoveryPublicKey, 32); decode(value.recoverySecretKey, 32);
   decode(value.senderPublicKey, 32); decode(value.senderSecretKey, 64);
   return value as unknown as BackupIdentity;
@@ -78,7 +84,7 @@ function readIdentity(path: string): BackupIdentity {
 function writeIdentity(path: string, value: BackupIdentity, sync: (fd: number) => void = fsyncSync): void {
   const directory = dirname(path); // Caller supplies an existing private directory; no undurable recursive mkdir.
   if (existsSync(path)) {
-    const prior = readIdentity(path);
+    const prior = readIdentity(path, value.organizationScope);
     if (prior.id !== value.id || prior.recoveryPublicKey !== value.recoveryPublicKey
       || prior.senderPublicKey !== value.senderPublicKey || prior.generation > value.generation)
       throw new Error('BACKUP_IDENTITY_CHANGED');
@@ -94,8 +100,8 @@ function writeIdentity(path: string, value: BackupIdentity, sync: (fd: number) =
   }
   finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }
-function readDurableIdentity(path: string, sync: (fd: number) => void = fsyncSync): BackupIdentity {
-  const identity = readIdentity(path);
+function readDurableIdentity(path: string, scope?: string, sync: (fd: number) => void = fsyncSync): BackupIdentity {
+  const identity = readIdentity(path, scope);
   // A previous rename may have succeeded while its directory fsync failed. Re-establish
   // both durability edges before relying on the identity for any upload or restore.
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -110,10 +116,10 @@ async function withIdentityLock<T>(path: string, deps: SecretBackupDeps, action:
   const assertHeld = () => { if (!lock.stillHeld()) throw new Error('BACKUP_IDENTITY_LOCK_LOST'); };
   try { return await action(assertHeld); } finally { lock.release(); }
 }
-async function identityForPush(path: string, assertHeld: () => void, sync?: (fd: number) => void): Promise<BackupIdentity> {
-  if (existsSync(path)) return readDurableIdentity(path, sync);
+async function identityForPush(path: string, assertHeld: () => void, scope?: string, sync?: (fd: number) => void): Promise<BackupIdentity> {
+  if (existsSync(path)) return readDurableIdentity(path, scope, sync);
   const [recovery, sender] = await Promise.all([createBackupRecoveryKeyPair(), createBackupSenderKeyPair()]);
-  const value: BackupIdentity = { version: 1, id: randomUUID(), generation: 0,
+  const value: BackupIdentity = { version: 1, id: randomUUID(), generation: 0, ...(scope ? { organizationScope: scope } : {}),
     recoveryPublicKey: encode(recovery.publicKey), recoverySecretKey: encode(recovery.secretKey),
     senderPublicKey: encode(sender.publicKey), senderSecretKey: encode(sender.privateKey) };
   assertHeld();
@@ -122,15 +128,17 @@ async function identityForPush(path: string, assertHeld: () => void, sync?: (fd:
 }
 function requestContext(options: SecretBackupOptions, deps: SecretBackupDeps) {
   const url = new URL(options.baseUrl);
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost'))
-    || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('BACKUP_URL_INVALID');
-  const session = privateText(options.sessionFile).trim();
-  if (!session || /[\s;\r\n]/.test(session)) throw new Error('BACKUP_SESSION_INVALID');
+  const organization = url.protocol === 'gs:' ? resolveOrganizationBackup(url, deps.stateDir ?? elanousStateRoot()) : undefined;
+  if (!organization && ((url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost'))
+    || url.username || url.password || url.pathname !== '/' || url.search || url.hash)) throw new Error('BACKUP_URL_INVALID');
+  const session = !organization && options.sessionFile ? privateText(options.sessionFile).trim() : undefined;
+  if (!organization && (!session || /[\s;\r\n]/.test(session))) throw new Error('BACKUP_SESSION_INVALID');
   const client = deps.fetch ?? fetch;
+  const gcs = organization && organizationBackupTransport(organization, client, deps.organizationHeaders ?? organizationBackupHeaders);
   const timeoutMs = deps.timeoutMs ?? REQUEST_TIMEOUT_MS;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > REQUEST_TIMEOUT_MS)
     throw new Error('BACKUP_TIMEOUT_INVALID');
-  return async (path: string, init: RequestInit = {}): Promise<{ ok: boolean; status: number; value: unknown }> => {
+  const call = async (path: string, init: RequestInit = {}, id?: string): Promise<{ ok: boolean; status: number; value: unknown }> => {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (init.signal?.aborted) abort();
@@ -142,11 +150,12 @@ function requestContext(options: SecretBackupOptions, deps: SecretBackupDeps) {
       else controller.signal.addEventListener('abort', fail, { once: true });
     });
     try {
-      const response = await Promise.race([client(new URL(path, url), {
+      const request = gcs && id ? gcs(id, { ...init, signal: controller.signal }) : client(new URL(path, url), {
         ...init, signal: controller.signal, redirect: 'error',
-        headers: { cookie: `__Host-elanous_member_session=${encodeURIComponent(session)}`,
+        headers: { cookie: `__Host-elanous_member_session=${encodeURIComponent(session ?? '')}`,
           ...(init.headers as Record<string, string> | undefined) },
-      }), aborted]);
+      });
+      const response = await Promise.race([request, aborted]);
       const declared = Number(response.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) throw new Error('BACKUP_RESPONSE_TOO_LARGE');
       const reader = response.body?.getReader();
@@ -167,13 +176,15 @@ function requestContext(options: SecretBackupOptions, deps: SecretBackupDeps) {
         try { reader.releaseLock(); } catch { /* aborted read may still hold the lock */ }
       }
       const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
-      return { ok: response.ok, status: response.status, value: JSON.parse(raw) as unknown };
+      return { ok: response.ok, status: response.status, value: gcs && response.ok && (!init.method || init.method === 'GET')
+        ? { backup: JSON.parse(raw) as unknown } : JSON.parse(raw) as unknown };
     } finally {
       clearTimeout(timer);
       init.signal?.removeEventListener('abort', abort);
       controller.abort();
     }
   };
+  return { call, organization };
 }
 function keys(identity: BackupIdentity) {
   return { recovery: { publicKey: decode(identity.recoveryPublicKey, 32), secretKey: decode(identity.recoverySecretKey, 32) },
@@ -196,10 +207,10 @@ function safeFailureSuffix(status: number, value: unknown): string {
   return parts.length > 0 ? `:${parts.join(':')}` : '';
 }
 
-async function readCurrent(call: ReturnType<typeof requestContext>, identity: BackupIdentity): Promise<{
+async function readCurrent(call: ReturnType<typeof requestContext>['call'], identity: BackupIdentity): Promise<{
   backup: EncryptedMemberBackup; plaintext: Uint8Array;
 } | null> {
-  const response = await call(`${endpoint}/${identity.id}`);
+  const response = await call(`${endpoint}/${identity.id}`, {}, identity.id);
   if (response.status === 404) {
     if (identity.generation > 0) throw new Error('BACKUP_RECOVERY_DENIED');
     return null;
@@ -219,13 +230,14 @@ export async function drillSecretBackup(
 ): Promise<{ status: 'ok'; generation: number }> {
   if (!/^[a-f0-9]{64}$/.test(options.expectedDigest)) throw new Error('BACKUP_DRILL_DIGEST_INVALID');
   return withIdentityLock(options.identityFile, deps, async assertHeld => {
-    const identity = readDurableIdentity(options.identityFile, deps.fsyncIdentity);
     const transport = deps.fetch ?? fetch;
     const drillFetch = (async (...args: Parameters<typeof fetch>) => {
       try { return await transport(...args); }
       catch { throw new Error('BACKUP_REMOTE_UNAVAILABLE'); }
     }) as typeof fetch;
-    const current = await readCurrent(requestContext(options, { ...deps, fetch: drillFetch }), identity);
+    const { call, organization } = requestContext(options, { ...deps, fetch: drillFetch });
+    const identity = readDurableIdentity(options.identityFile, organization?.ref, deps.fsyncIdentity);
+    const current = await readCurrent(call, identity);
     if (!current) throw new Error('BACKUP_DRILL_MISSING');
     try {
       const actual = createHash('sha256').update(current.plaintext).digest();
@@ -253,9 +265,10 @@ export async function pushSecretBackup(options: SecretBackupOptions, deps: Secre
   return withIdentityLock(options.identityFile, deps, assertHeld => pushSecretBackupLocked(options, deps, assertHeld));
 }
 async function pushSecretBackupLocked(options: SecretBackupOptions, deps: SecretBackupDeps, assertHeld: () => void): Promise<{ id: string; generation: number }> {
-  const call = requestContext(options, deps);
-  let identity = await identityForPush(options.identityFile, assertHeld, deps.fsyncIdentity);
-  const ids = (await (deps.listSecrets ?? listSecretIdsAsync)()).filter(isExportableMigrationStaticId).sort();
+  const { call, organization } = requestContext(options, deps);
+  let identity = await identityForPush(options.identityFile, assertHeld, organization?.ref, deps.fsyncIdentity);
+  const ids = organization?.names ?? (await (deps.listSecrets ?? listSecretIdsAsync)()).filter(isExportableMigrationStaticId).sort();
+  if (ids.some(id => !isExportableMigrationStaticId(id))) throw new Error('BACKUP_CONTENT_INVALID');
   if (!ids.length) throw new Error('BACKUP_EMPTY');
   assertDistinctMigrationStaticIds(ids);
   const entries: Record<string, string> = {};
@@ -292,7 +305,7 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
       headers: { 'content-type': 'application/json', 'if-match': `"${current?.backup.generation ?? 0}"`,
         'idempotency-key': randomUUID() },
       body: JSON.stringify(envelope),
-    });
+    }, identity.id);
     if (!response.ok) throw new Error(`BACKUP_UPLOAD_FAILED${safeFailureSuffix(response.status, response.value)}`);
     const result = response.value as { id?: unknown; generation?: unknown; sha256?: unknown };
     if (!result || result.id !== identity.id || result.generation !== generation || result.sha256 !== envelope.sha256)
@@ -308,8 +321,9 @@ export async function restoreSecretBackup(options: SecretBackupOptions & { overw
 }
 async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwrite?: boolean }, deps: SecretBackupDeps,
   assertHeld: () => void): Promise<{ count: number; generation: number }> {
-  const identity = readDurableIdentity(options.identityFile, deps.fsyncIdentity);
-  const current = await readCurrent(requestContext(options, deps), identity);
+  const { call, organization } = requestContext(options, deps);
+  const identity = readDurableIdentity(options.identityFile, organization?.ref, deps.fsyncIdentity);
+  const current = await readCurrent(call, identity);
   if (!current) throw new Error('BACKUP_REMOTE_UNAVAILABLE');
   const { backup, plaintext } = current;
   let entries: Record<string, string>;
@@ -321,6 +335,8 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
     if (!Object.entries(entries).length || Object.entries(entries).some(([id, value]) =>
       !isExportableMigrationStaticId(id) || typeof value !== 'string' || !value)) throw new Error('BACKUP_CONTENT_INVALID');
     assertDistinctMigrationStaticIds(Object.keys(entries));
+    if (organization && JSON.stringify(Object.keys(entries).sort()) !== JSON.stringify(organization.names))
+      throw new Error('BACKUP_CONTENT_INVALID');
   } finally { plaintext.fill(0); }
   assertHeld();
   if (backup.generation > identity.generation)
@@ -332,8 +348,15 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
 }
 
 export async function statusSecretBackup(options: SecretBackupOptions, deps: SecretBackupDeps = {}): Promise<{ remote: string; generation: number | null; localGeneration: number | null }> {
-  const identity = existsSync(options.identityFile) ? readIdentity(options.identityFile) : null;
-  const response = await requestContext(options, deps)(endpoint);
+  const { call, organization } = requestContext(options, deps);
+  const identity = existsSync(options.identityFile) ? readIdentity(options.identityFile, organization?.ref) : null;
+  if (organization) {
+    const current = identity && await readCurrent(call, identity);
+    current && current.plaintext.fill(0);
+    return { remote: current ? 'present' : identity ? 'absent' : 'unknown', generation: current ? current.backup.generation : null,
+      localGeneration: identity?.generation ?? null };
+  }
+  const response = await call(endpoint);
   if (!response.ok) throw new Error(`BACKUP_REMOTE_UNAVAILABLE${safeFailureSuffix(response.status, response.value)}`);
   const body = response.value as { backups?: unknown };
   if (!body || !Array.isArray(body.backups)) throw new Error('BACKUP_RESPONSE_INVALID');

@@ -38,6 +38,9 @@ test('new organization cloud scope raises one owner card through the isolated CL
     expect(cards[0]?.scqa.s).toContain('ANTHROPIC_API_KEY, OPENAI_API_KEY');
     expect(() => requestSecretCloudScope(dir, 'synthetic-bucket', ['INVALID\nNAME'])).toThrow('BACKUP_CLOUD_SCOPE_INVALID');
     expect(() => requestSecretCloudScope(dir, 'synthetic-bucket', ['OPENAI_API_KEY', 'OPENAI_API_KEY'])).toThrow('BACKUP_CLOUD_SCOPE_INVALID');
+    for (const invalid of ['ab', '192.168.1.1', 'goog-backup', 'google-backup', 'g00gle-backup', 'bad..bucket', '-bad-bucket', `${'a'.repeat(64)}.example`]) {
+      expect(() => requestSecretCloudScope(dir, invalid, ['OPENAI_API_KEY'])).toThrow('BACKUP_CLOUD_SCOPE_INVALID');
+    }
     const another = requestSecretCloudScope(dir, 'synthetic-bucket', ['OPENAI_API_KEY']);
     expect(another.id).not.toBe(cards[0]?.id);
     expect(new DecisionLedger({ stateDir: dir }).list({ status: 'all' })).toHaveLength(2);

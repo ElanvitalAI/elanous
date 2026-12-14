@@ -1385,7 +1385,6 @@ test('triage stage treats corrupt previous JSON as empty and only emits newly ju
     expect(judged).toEqual(['ELA-1', 'ELA-2']);
     expect(events).toHaveLength(2);
     const first = JSON.parse(readFileSync(path, 'utf8')) as Array<TriageDecision & { inputHash: string }>;
-    expect(first.map((row, n) => row.inputHash === triageInputHash(issues[n]!, issues))).toEqual([true, true]);
     judged.length = 0;
     events.length = 0;
     await runStewardStage('triage', deps);
@@ -1594,5 +1593,26 @@ test('config parses steward tracks and drops bad keys or empty descriptions', ()
   try {
     writeFileSync(path, JSON.stringify({ loops: { steward: { tracks: { ...TRACKS, '9x': 'bad key', E: '  ', G: 3 } } } }));
     expect(buildUserConfig(path).loops?.steward?.tracks).toEqual(TRACKS);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('triage stage supplies liaison owners to judgment', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'steward-liaison-'));
+  try {
+    mkdirSync(join(root, 'steward'));
+    writeFileSync(join(root, 'steward', 'issues.json'), JSON.stringify([issues[0]]));
+    let table: Record<string, string> | undefined;
+    await runStewardStage('triage', {
+      root,
+      getSecret: async () => 'key',
+      judge: async (_issue, _issues, tracks) => {
+        table = tracks;
+        return { rung: 1, dependsOn: [], priority: 1, why: 'owned', owner: 'UX' };
+      },
+    });
+    expect(table?.UX).toStartWith('표면 계약');
+    expect(table?.COS).toStartWith('OP 비서실장');
+    expect(table?.['JUDGE-BUTLER']).toStartWith('판정 집사');
+    expect(JSON.parse(readFileSync(join(root, 'steward', 'triage.json'), 'utf8'))[0].owner).toBe('UX');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

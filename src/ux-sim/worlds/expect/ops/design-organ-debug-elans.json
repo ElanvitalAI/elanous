@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-ORGAN-DEBUG-ELANS": {
+      "expect": "green",
+      "reason": "0.4.13 P1 · §12f debug Elan declarations, immune case routing, and DSP refill for this cell",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

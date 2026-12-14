@@ -28,6 +28,8 @@ export interface SecurityFuRow {
   author?: string;
   /** check = the window's path/finding check score · review = a post-land review's findings score. */
   source?: 'check' | 'review';
+  /** SECURITY-PRE-LAND-GATE-REMOVE: the security-4 classes the score was built from (auth · secret · remote-exec · destroy). */
+  classes?: string[];
 }
 
 const unit = (value: unknown): value is number =>
@@ -79,6 +81,18 @@ const FINDING_CLASSES = new Map([
   ['remote-exec', 'remote-exec'], ['unauth-remote', 'remote-exec'],
   ['destroy', 'destroy'], ['destructive', 'destroy'],
 ]);
+
+/** The class label a finding / hit is scored under (`<label>:…` or `class:<label>:…`) · null = unknown (scored at the unknown weight). */
+function findingClass(finding: string): string | null {
+  const [prefix, category] = finding.toLowerCase().split(':', 2);
+  const label = (prefix === 'class' ? category : prefix)?.trim() ?? '';
+  return FINDING_CLASSES.get(label) ?? null;
+}
+
+/** SECURITY-PRE-LAND-GATE-REMOVE: the distinct security-4 classes behind a score — the same reading as the scorer (never a guess). */
+export function securityClassesOf(findings: readonly string[]): string[] {
+  return [...new Set(findings.map(f => findingClass(f.trim())).filter((c): c is string => !!c))];
+}
 
 /** Each distinct finding adds its class weight against the remaining score headroom. */
 export function scorePostLandReview(review: { securityFindings: readonly string[] }, weights: Readonly<Record<string, number>>): number {

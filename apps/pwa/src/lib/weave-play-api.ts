@@ -7,6 +7,15 @@
 // A: play · getPlay · getAssumptions · putAssumptions below — same shape as graph-run-api.ts.
 import { NexusApiError, type NexusClient } from '@/nexus/client';
 import type { PlayAssumptionsDoc, PlayRequest, PlayResponse } from '../../../../src/nexus/api/weave-play-wire';
+import { parseWeavePlayOutputPolicy, type WeavePlayOutputPolicy } from '../components/editor/weave-play-model';
+import weavePlayPolicyPack from '../../../../graphs/policies/weave-play.yaml';
+
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// WEAVE-PLAY-OUTPUT-TERMINAL — the output widget's numbers come from the same policy the door reads (no literal here).
+// webpack hands the YAML over as text (next.config.ts asset/source) · bun test hands the parsed document; both parse.
+
+export const WEAVE_PLAY_OUTPUT_POLICY: WeavePlayOutputPolicy = parseWeavePlayOutputPolicy(weavePlayPolicyPack);
 
 export type WeavePlayClient = Partial<Pick<NexusClient, 'playWeave' | 'getWeavePlay' | 'getWeavePlayAssumptions' | 'putWeavePlayAssumptions'>>;
 
@@ -14,8 +23,6 @@ export type WeavePlayClient = Partial<Pick<NexusClient, 'playWeave' | 'getWeaveP
 export const DEFAULT_SET_NAME = '기본';
 
 export const PLAY_DOOR_MISSING = '이 데몬에는 플레이(Play) 문이 없습니다 — 데몬을 업데이트하세요';
-
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function refusal(error: unknown): { ok: false; error: string; lines?: string[] } {
   if (!(error instanceof NexusApiError)) return { ok: false, error: '데몬에 닿지 못했습니다' };

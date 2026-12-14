@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { Command } from 'commander';
+import { registerMsgCommands } from '../cli/msg-cli.js';
+import { dispatchMsgPost } from '../skills/tools/ops-ledger.js';
+import { MAIL_DOOR_ENV } from '../kit/mail-door/index.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { MsgStore, canonicalMessageAddress, canonicalSeatId, defaultMsgStorePath, openMsgStore, readUnreadCount, readUnreadSummary, validateMessageEnvelope } from './msg-store.js';
+import { exerciseDoorPosts, doorPostEntrances } from '../ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45657-PROOF.js';
 
 const dirs: string[] = [];
 function diskPath(): string {
@@ -622,4 +627,49 @@ describe('readUnreadSummary (TUI-H3 턴 끝 자동 재개의 «같은 오더» �
       expect(() => readUnreadSummary('ALL', path)).toThrow('ALL is a topic');
     } finally { store.close(); }
   });
+});
+
+describe('automatic door post outcomes', () => {
+  for (const entrance of doorPostEntrances) {
+    test(`${entrance} consumes door replies and wakes, and preserves task results`, () => {
+      exerciseDoorPosts(diskPath(), entrance);
+    });
+  }
+});
+
+test('automatic door post outcomes reach CLI and MsgPost callers without a message ID', async () => {
+  const path = diskPath();
+  const options = { readers: null, addressBook: null, cosDoor: null, batonDir: null };
+  const openStore = () => new MsgStore(path, options);
+  const seed = openStore();
+  const request = seed.post({ from: 'UX', to: 'MK', body: 'Inspect', kind: 'request', door: 'graph:synthetic' });
+  seed.close();
+  const previousDoor = process.env[MAIL_DOOR_ENV];
+  process.env[MAIL_DOOR_ENV] = 'graph:synthetic';
+  try {
+    const program = new Command();
+    const output: string[] = [];
+    const errors: string[] = [];
+    registerMsgCommands(program, {
+      openStore,
+      callerSeat: () => 'MK',
+      out: { log: line => output.push(line), error: line => errors.push(line) },
+      registerLogSink: async () => {},
+      postOfficeStateRoot: dirname(path),
+      wake: async () => { throw new Error('consumed mail must not enter the delivery path'); },
+    });
+    const expected = { consumed: 'receipt', from: 'MK', to: 'UX', originalId: request.id } as const;
+    await program.parseAsync(['msg', 'post', '--from', 'MK', '--to', 'UX', '--kind', 'reply', '--body', 'Accepted',
+      '--reply-to', String(request.id), '--origin-key', 'synthetic-reply', '--json'], { from: 'user' });
+    expect(errors).toEqual([]);
+    expect(output.map(line => JSON.parse(line))).toEqual([expected]);
+
+    const result = await dispatchMsgPost({ from: 'MK', to: 'UX', kind: 'reply', body: 'Accepted', replyTo: request.id },
+      { openStore, divertedRoot: dirname(path) });
+    expect(result.consumed).toEqual(expected);
+    expect(result.message).toBeUndefined();
+  } finally {
+    if (previousDoor === undefined) delete process.env[MAIL_DOOR_ENV];
+    else process.env[MAIL_DOOR_ENV] = previousDoor;
+  }
 });

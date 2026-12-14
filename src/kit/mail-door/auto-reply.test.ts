@@ -19,7 +19,7 @@ describe('auto-reply policy (MAIL-AUTO-REPLY-INVARIANT)', () => {
 
   test('a door self mail that is not an ask is a bell, not a row · an ask still arrives', () => {
     const s = new MsgStore(':memory:');
-    expect(s.post({ from: 'TC', to: 'TC', kind: 'event', body: 'tick', door: 'graph:tc-super-agent' }).id).toBe(0);
+    expect(s.post({ from: 'TC', to: 'TC', kind: 'event', body: 'tick', door: 'graph:tc-super-agent' }, { outcome: true })).toEqual({ consumed: 'wake', from: 'TC', to: 'TC' });
     expect(s.post({ from: 'TC', to: 'TC', kind: 'request', body: 'run the validation', door: 'graph:tc-super-agent' }).id).not.toBe(0);
     expect(s.list('TC', 0, 10, { includeAcked: true }).map((m) => m.body)).toEqual(['run the validation']);
   });
@@ -43,7 +43,7 @@ describe('auto-reply policy (MAIL-AUTO-REPLY-INVARIANT)', () => {
     try {
       const db = join(dir, 'messages.db');
       const s = new MsgStore(db, { readers: null, addressBook: null, cosDoor: null });
-      expect(s.post({ from: 'TC', to: 'TC', kind: 'event', body: 'tick', door: 'graph:tc-super-agent' }).id).toBe(0);
+      expect(s.post({ from: 'TC', to: 'TC', kind: 'event', body: 'tick', door: 'graph:tc-super-agent' }, { outcome: true })).toEqual({ consumed: 'wake', from: 'TC', to: 'TC' });
       expect(existsSync(seatBellPath(db, 'TC'))).toBe(true);
       s.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -57,7 +57,7 @@ describe('auto-reply policy (MAIL-AUTO-REPLY-INVARIANT)', () => {
       const req = s.post({ from: 'MK', to: 'UX', kind: 'request', body: 'Inspect', door: 'graph:mk-super-agent' });
       const old = s.post({ from: 'UX', to: 'MK', kind: 'reply', body: 'on it', replyTo: req.id });   // an older answer row
       s.db.query('UPDATE msg_messages SET door = ? WHERE id = ?').run('graph:ux-super-agent', old.id);
-      expect(s.post({ from: 'MK', to: 'UX', kind: 'reply', body: 'thanks', door: 'graph:mk-super-agent', replyTo: old.id }).id).not.toBe(-1);
+      expect(s.post({ from: 'MK', to: 'UX', kind: 'reply', body: 'thanks', door: 'graph:mk-super-agent', replyTo: old.id }, { outcome: true })).toMatchObject({ consumed: receipts === 0 ? 'reply-loop' : 'receipt', originalId: old.id });
       expect((s.db.query("SELECT COUNT(*) AS n FROM msg_receipts WHERE message_id = ? AND state = 'accepted'").get(old.id) as { n: number }).n).toBe(receipts);
       expect((s.db.query('SELECT COUNT(*) AS n FROM msg_messages').get() as { n: number }).n).toBe(2);   // the answer-of-answer is never a row
     }

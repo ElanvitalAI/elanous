@@ -58,11 +58,16 @@ images:
 
 camera:
   fov_deg: 42
-  # Starting views, as a multiple of the booth size from its centre (x = right · y = up · z = toward the visitor).
+  frame_margin: 0.08
+  orbit_azimuth_deg: 60
+  orbit_min_distance_factor: 0.8
+  orbit_max_distance_factor: 2.5
+  top_shadows: false
+  # Azimuth is measured from the open front (+z); elevation is measured above the floor.
   presets:
-    corner: [1.3, 1.1, 1.6]
-    front: [0, 0.65, 2.2]
-    top: [0.01, 3.2, 0.4]
+    corner: { azimuth_deg: 20, elevation_deg: 18 }
+    front: { azimuth_deg: 0, elevation_deg: 6 }
+    top: { azimuth_deg: 0, elevation_deg: 84 }
 
 export:
   width_px: 1920

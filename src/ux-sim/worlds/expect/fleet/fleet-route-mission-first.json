@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-ROUTE-MISSION-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The same 30 goals on 20 mission-door hosts and 10 door-less hosts place 19 missions and 1 exploration capsule while the door-less hosts wait; the revert puts capsules back on the door-less hosts."
+    }
+  }
+}

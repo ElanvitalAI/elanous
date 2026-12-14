@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-CONTEXT-TRUNCATION, module: src/ux-sim/sim-world/supervisors/REVIEW-CONTEXT-TRUNCATION.ts }
+  - { id: GOAL-LAND-REPAIR-45790-PROOF, module: src/ux-sim/sim-world/supervisors/REVIEW-CONTEXT-TRUNCATION.ts }
+fixtures:
+  chars: 95387
+  path: src/self-dev/coordinator-observe.ts

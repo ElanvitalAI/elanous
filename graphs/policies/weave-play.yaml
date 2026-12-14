@@ -19,6 +19,13 @@ sim:
   boundary_contracts: [extract.item@1, notify.channel@1, app-publish.action@1, store.read@1, store.write@1, market-data.quote@1, hand.turn@1, hand.handoff@1]
   # Output widget body cap (characters).
   output_body_max: 4000
+  # Terminal output (명령·코드 노드): lines shown before [전체] — the panel and the Workbench terminal cell show the tail.
+  terminal_tail_lines: 20
+  # Web output preview sizes (phone · tablet · desktop) — the sandbox iframe is drawn at each, scripts never run.
+  web_sizes:
+    - { id: phone, width_px: 390, height_px: 844 }
+    - { id: tablet, width_px: 768, height_px: 1024 }
+    - { id: desktop, width_px: 1280, height_px: 800 }
   # Distinct graph texts a daemon keeps lowered for Plays (a Play and its edge scenarios share one lowering).
   graph_cache_max: 32
 edges:

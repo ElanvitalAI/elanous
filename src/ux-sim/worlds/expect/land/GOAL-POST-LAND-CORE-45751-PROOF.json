@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45751-PROOF": {
+      "expect": "green",
+      "reason": "Actual remote gate script recovers a stable slot with pruned objects and propagates ref failures.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

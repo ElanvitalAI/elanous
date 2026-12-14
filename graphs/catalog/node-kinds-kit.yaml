@@ -1,0 +1,97 @@
+kinds:
+  - kind: kit:receipt
+    source: kit
+    group: code
+    when: 'write or read pregate / gate / land receipts in-process'
+    avoid: 'parsing receipts in a shell step'
+    inputs: [action, dir or ledgerPath, pr]
+    outputs: [receipt rows]
+    example: '{ node_id: receipt, kind: "kit:receipt", recipe: none, max_visits: 1 }'
+  - kind: kit:host-pick
+    source: kit
+    group: code
+    when: 'pick an eligible host for a purpose from resource facts'
+    avoid: 'hard-coded host names'
+    inputs: [purpose]
+    outputs: [host]
+    example: '{ node_id: pick-host, kind: "kit:host-pick", recipe: none, max_visits: 1 }'
+  - kind: kit:reap
+    source: kit
+    group: code
+    when: 'plan or reap exact-PID orphans with a receipt'
+    avoid: 'pkill or pattern kills'
+    inputs: [registry, action]
+    outputs: [reaped pids, receipt]
+    example: '{ node_id: reap, kind: "kit:reap", recipe: none, max_visits: 1 }'
+  - kind: kit:mail-route
+    source: kit
+    group: code
+    when: 'route a hand block or mail to its owner'
+    avoid: 'composing msg post commands in shell'
+    inputs: [block]
+    outputs: [route]
+    example: '{ node_id: route, kind: "kit:mail-route", recipe: none, max_visits: 1 }'
+  - kind: kit:trigger-lock
+    source: kit
+    group: code
+    when: 'take an exclusive PID-fenced tick lock before a periodic step'
+    avoid: 'lock files written by scripts'
+    inputs: [lock name]
+    outputs: [acquired]
+    example: '{ node_id: lock, kind: "kit:trigger-lock", recipe: none, max_visits: 1 }'
+  - kind: kit:secret-lease
+    source: kit
+    group: code
+    when: 'check host-lease policy and credential refresh metadata (never token values)'
+    avoid: 'reading secrets in a script'
+    inputs: [host, provider]
+    outputs: [lease verdict]
+    example: '{ node_id: lease, kind: "kit:secret-lease", recipe: none, max_visits: 1 }'
+  - kind: kit:cos-capacity
+    source: kit
+    group: code
+    when: 'verify recorded COS intake deliveries and raise missed-deadline cards'
+    avoid: 'sending a second copy of an escalation'
+    inputs: [action]
+    outputs: [KPI snapshot, missing, cards]
+    example: '{ node_id: verify, kind: "kit:cos-capacity", recipe: none, max_visits: 1, input: { action: verify } }'
+  - kind: kit:brain-supply
+    source: kit
+    group: code
+    when: 'probe which brains can think on this host and the world hosts (sign-in · one tiny turn when stale) and survey the brain door per role'
+    avoid: 'probing an LLM from a shell step · a consumer guessing which brain works'
+    inputs: [action (probe-local · probe-hosts · survey), ping]
+    outputs: [rows per host and provider · roles with no brain]
+    example: '{ node_id: survey, kind: "kit:brain-supply", recipe: none, max_visits: 1, input: { action: survey } }'
+  - kind: kit:bottleneck-doctor
+    source: kit
+    group: code
+    when: 'rank the first red stage from measured facts'
+    avoid: 'using a language model to rank measured causes'
+    inputs: [action, facts, stateRoot]
+    outputs: [ranked causes and ambiguity]
+    example: '{ node_id: rank, kind: "kit:bottleneck-doctor", recipe: none, max_visits: 1, input: { action: rank, facts: "$observe.facts" } }'
+  - kind: kit:chaos-drill
+    source: kit
+    group: code
+    when: 'inject a catalogued fault (graphs/policies/chaos-monkeys.yaml) in a sim universe and measure who detected and healed it'
+    avoid: 'injecting into the live universe from a graph (live drills go through eln chaos run --window)'
+    inputs: [action, target, stateRoot, sinceH]
+    outputs: [drill results, gap list, self-heal report]
+    example: '{ node_id: drill, kind: "kit:chaos-drill", recipe: none, max_visits: 1, input: { action: run, target: stage1 } }'
+  - kind: kit:phase-guard
+    source: kit
+    group: code
+    when: 'read or publish the world.phase fact and guard a step by phase'
+    avoid: 'phase checks inside scripts'
+    inputs: [phase]
+    outputs: [allowed]
+    example: '{ node_id: phase, kind: "kit:phase-guard", recipe: none, max_visits: 1 }'
+  - kind: kit:git-ref-hygiene
+    source: kit
+    group: code
+    when: 'inspect and maintain git references safely'
+    avoid: 'unreviewed destructive git operations'
+    inputs: [repository]
+    outputs: [report]
+    example: "{ node_id: refs, kind: 'kit:git-ref-hygiene' }"

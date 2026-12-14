@@ -4,7 +4,7 @@
 // A user preference, not a mode: off keeps the tiles and their colours and shows a one-line event strip instead. The OS
 // «reduce motion» setting always wins.
 import { useEffect, useState } from 'react';
-import { readStageEffects, writeStageEffects } from '@/lib/elan-stage-client';
+import { readStageEffects, writeStageEffects } from '../../lib/elan-stage-client';
 
 export function StageEffectsCard() {
   const [on, setOn] = useState(true);

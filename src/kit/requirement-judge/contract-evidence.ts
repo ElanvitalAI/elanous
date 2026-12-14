@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { sceneImportsTarget } from '../principles-lint/core-edge-proof.js';
 import type { GoalContract } from '../goal-contract/index.js';
 import { proofKey, proofRows, sceneRef, type SettlementEvidence } from '../goal-contract/settled.js';
-import { assessSimEvidence, simWorldScenes, type SimEvidenceResult } from './sim-evidence.js';
+import { assessSimEvidence, DEVICE_SCENE, deviceWorldRegistered, simWorldScenes, type SimEvidenceResult } from './sim-evidence.js';
 
 /** One E4 evidence-run line → its universe and command. `eln …` lines carry the label «증거 명령:»
  *  (JUDGE-EVIDENCE-ACCEPT-SIM-RUN); every older line says «명령:» — both read the same. */
@@ -16,13 +16,17 @@ function registeredScene(ref: string): boolean {
   return !!world && !!scene && extra === undefined && simWorldScenes(world)?.has(scene) === true;
 }
 
-/** The parser-reserved row records device availability. Feature proofs still require their own receipts. */
+/** The parser-reserved row records device availability. Feature proofs still require their own receipts.
+ *  JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE (대표 OP 12-12 정본): C0 is settled once its device world is on main — read at judge time
+ *  from the row itself, whatever the stored `sim.status` / proof status say (121 stored 0.4.13 rows are never rewritten by hand; a
+ *  door-written C0 on an existing device carries `status: exists`). A device with no world yet stays the cell's own work. */
 function availableDeviceRow(contract: GoalContract) {
-  if (contract.sim?.status !== 'new') return undefined;
-  const { device } = contract.sim;
-  if (!simWorldScenes(device)) return undefined;
-  return contract.core.find(row => row.id === 'C0' && row.claim === `build sim device ${device}` &&
-    row.security4 === 'none' && row.proof.kind === 'sim' && row.proof.ref === `${device}/BUILD-SIM-DEVICE`);
+  return contract.core.find(row => {
+    if (row.id !== 'C0' || row.security4 !== 'none' || row.proof.kind !== 'sim') return false;
+    const [device, scene, extra] = row.proof.ref.split('/');
+    return !!device && scene === DEVICE_SCENE && extra === undefined && row.claim === `build sim device ${device}` &&
+      (!contract.sim || contract.sim.device === device) && deviceWorldRegistered(device);
+  });
 }
 
 function requiredSceneRefs(contract: GoalContract): string[] {
@@ -68,10 +72,13 @@ export function contractEvidence(
       receipts.some(receipt => receipt.command === (proof.command ?? proof.ref));
     if (simPassed || testPassed || eventPassed) passedProofs.add(proofKey(proof));
   }
+  // Evidence runs execute in the isolated test universe even for ops-synthetic rows.
   for (const row of contract.universe ?? []) {
     const { proof } = row;
     if (proof.kind === 'synthetic' && !sceneRef(proof) &&
-      receipts.some(receipt => receipt.universe === row.universe && receipt.command === (proof.command ?? proof.ref))) {
+      receipts.some(receipt => (receipt.universe === row.universe ||
+        (row.universe === 'ops-synthetic' && receipt.universe === 'test')) &&
+        receipt.command === (proof.command ?? proof.ref))) {
       passedUniverseRows.add(row.id);
     }
   }

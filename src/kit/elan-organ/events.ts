@@ -17,6 +17,16 @@ import type { OrganSpec } from './spec.js';
 export const ORGAN_EVENT_API = 'elanous/organ-event@1';
 export interface OrganEventLine { readonly v: 1; readonly seq: number; readonly at: string; readonly organ: string; readonly gen: number; readonly type: string; readonly say?: string; readonly [k: string]: unknown }
 
+/** A single source of narration, including events produced directly by the live driver. */
+export function organEventSay(line: OrganEventLine): OrganEventLine {
+  const text = (value: unknown): string => typeof value === 'string' ? value : '';
+  const subject = text(line.node) || text(line.slot) || text(line.member) || text(line.organ);
+  const detail = text(line.reason) || text(line.note) || text(line.why) || text(line.text);
+  const fallback = `${line.type.replace(/[._-]+/g, ' ')} — ${subject}${detail ? `: ${detail}` : ''}.`;
+  const say = (text(line.say).trim() || fallback).replace(/\s+/gu, ' ').trim();
+  return { ...line, say };
+}
+
 /** A raised decision carries the ledger keys the board must submit and the labels it must display. */
 export interface RaisedOrganDecision {
   readonly id: string;
@@ -49,7 +59,7 @@ export function organDepts(spec: OrganSpec): Record<string, { label: string; col
 export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext): OrganEventLine[] {
   const out: OrganEventLine[] = [];
   const push = (type: string, fields: Record<string, unknown>, say?: string): void => {
-    out.push({ v: 1, seq: ctx.seq0 + out.length + 1, at: ctx.at, organ: ctx.spec.id, gen: ctx.gen, type, ...(say ? { say } : {}), ...fields });
+    out.push(organEventSay({ v: 1, seq: ctx.seq0 + out.length + 1, at: ctx.at, organ: ctx.spec.id, gen: ctx.gen, type, ...(say ? { say } : {}), ...fields }));
   };
   const elanOf = (slot: string | undefined): string => (slot ? ctx.slotElan?.(slot) ?? slot : 'organ');
   for (const m of moves) {
@@ -108,7 +118,7 @@ export type ElanFact =
 export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventContext, 'spec' | 'gen' | 'at' | 'seq0'>): OrganEventLine[] {
   const out: OrganEventLine[] = [];
   const push = (type: string, fields: Record<string, unknown>, say?: string): void => {
-    out.push({ v: 1, seq: ctx.seq0 + out.length + 1, at: ctx.at, organ: ctx.spec.id, gen: ctx.gen, type, ...(say ? { say } : {}), ...fields });
+    out.push(organEventSay({ v: 1, seq: ctx.seq0 + out.length + 1, at: ctx.at, organ: ctx.spec.id, gen: ctx.gen, type, ...(say ? { say } : {}), ...fields }));
   };
   for (const f of facts) {
     if (f.kind === 'started') {

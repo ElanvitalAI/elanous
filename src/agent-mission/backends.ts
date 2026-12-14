@@ -14,6 +14,7 @@ import { debug } from '../debug/log.js';
 import { classifyAuthError } from '../oauth/codex.js';
 import { type FallbackStep } from '../oauth/fallback-chain.js';
 import { screenNeedsTrust } from './parse.js';
+import { applyCodexCliHome } from './codex-cli-home.js';
 import type { AgentBackend } from './driver-types.js';
 
 // ── Agent backend (agent-agnostic PTY RFC) ──
@@ -216,6 +217,9 @@ export function resolveBackendSpawn(
   // documented default workspace to the mission worktree so its file tools and
   // the evidence/handoff checks address the same tree.
   if (backend.name === 'openclaw' && missionWorktree) env.OPENCLAW_WORKSPACE_DIR = resolve(missionWorktree);
+  // CODEX-CLI-BODY-ACCOUNT-HOME: a codex mission child (headless `codex exec` and PTY alike) runs on the CODEX_HOME of the placement's
+  // account (ELANOUS_CODEX_ACCOUNT · else lowest pace) — a backend that carries its own CODEX_HOME (the credits step) keeps it.
+  if (backend.name === 'codex' && missionWorktree && !backend.env?.CODEX_HOME) applyCodexCliHome(env, baseEnv);
   let nestedEnvRemovedCount = 0;
   for (const key of NESTED_AGENT_ENV_BLOCKLIST) {
     if (key in env) {

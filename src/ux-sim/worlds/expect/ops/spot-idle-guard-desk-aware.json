@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-IDLE-GUARD-DESK-AWARE": {
+      "expect": "green",
+      "reason": "Desk work on every spot allows expansion despite low load and a queue above target.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

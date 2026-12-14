@@ -141,6 +141,7 @@ type Check = { yaml: string; issues: CanvasIssue[]; server: boolean; from?: 'sav
 
 export function GraphCanvasEditor({
   palette,
+  knownKinds,
   client,
   initialGraph,
   initialSaved,
@@ -158,6 +159,9 @@ export function GraphCanvasEditor({
   bodyBrain,
 }: {
   palette: GraphKindEntry[];
+  /** Every kind the daemon knows (no audience filter · WEAVE-PALETTE-NO-HQ-KITS-1213) — validation and the node panel's
+   *  lookup use it so a saved graph's hq kit stays valid · absent = the palette. */
+  knownKinds?: GraphKindEntry[];
   client: NexusClient | null;
   initialGraph?: CanvasGraph;
   /** True when `initialGraph` is already stored as «mine» (save then updates instead of creating). */
@@ -343,7 +347,8 @@ export function GraphCanvasEditor({
   const newNodes = useMemo(() => new Set(highlight?.nodes ?? []), [highlight]);
   const newEdges = useMemo(() => new Set(highlight?.edges ?? []), [highlight]);
 
-  const kinds = useMemo(() => palette.map((entry) => entry.kind), [palette]);
+  const known = knownKinds ?? palette;
+  const kinds = useMemo(() => known.map((entry) => entry.kind), [known]);
   const yaml = useMemo(() => toYaml(graph), [graph]);
   // CANVAS-LAYOUT-FILE — coordinates persist as `<id>.layout.yaml` once they are someone's (a drag or a loaded sidecar);
   // until then the canvas auto-places and nothing is stored.
@@ -697,7 +702,7 @@ export function GraphCanvasEditor({
         {!navigation && (!wizardMode || selection) && (
         <aside aria-label="속성" className="shrink-0 overflow-y-auto border-t border-border p-3 text-xs min-[900px]:w-72 min-[900px]:border-l min-[900px]:border-t-0">
           {selectedNode ? (
-            <NodePanel key={selectedNode.id} graph={graph} nodeId={selectedNode.id} palette={palette}
+            <NodePanel key={selectedNode.id} graph={graph} nodeId={selectedNode.id} palette={palette} known={known}
               issues={issues.filter((issue) => issue.nodeId === selectedNode.id)}
               linkTarget={linkTarget} linkOutcome={linkOutcome} setLinkTarget={setLinkTarget} setLinkOutcome={setLinkOutcome}
               onEdit={edit}
@@ -742,12 +747,14 @@ export function GraphCanvasEditor({
 }
 
 function NodePanel({
-  graph, nodeId, palette, issues, linkTarget, linkOutcome, setLinkTarget, setLinkOutcome, onEdit, onRenamed, onRemoved,
+  graph, nodeId, palette, known, issues, linkTarget, linkOutcome, setLinkTarget, setLinkOutcome, onEdit, onRenamed, onRemoved,
   installedPacks, effectiveSteps, onKnowledgePackChange, bodyBrain,
 }: {
   graph: CanvasGraph;
   nodeId: string;
   palette: GraphKindEntry[];
+  /** Every known kind (the saved node's own kind is found even when the palette hides it). */
+  known?: GraphKindEntry[];
   issues: CanvasIssue[];
   linkTarget: string;
   linkOutcome: string | null;
@@ -768,7 +775,7 @@ function NodePanel({
   const targets = graph.nodes.filter((entry) => entry.id !== nodeId).map((entry) => entry.id);
   const target = targets.includes(linkTarget) ? linkTarget : (targets[0] ?? '');
   const outcome = linkOutcome ?? defaultOutcome(graph, nodeId);
-  const kindEntry = palette.find((entry) => entry.kind === node.kind);
+  const kindEntry = (known ?? palette).find((entry) => entry.kind === node.kind);
   const outgoing = graph.edges.map((edge, index) => ({ edge, index })).filter(({ edge }) => edge.from === nodeId);
 
   function commitRename() {

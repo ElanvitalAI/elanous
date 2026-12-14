@@ -4,6 +4,7 @@ import * as stage from '../../kit/stage-ledger/review.js';
 import { liveReviewIo } from '../../kit/stage-ledger/review-live.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isInsideOpsRoot } from '../../instance/test-write-guard.js';
 import { loadCard } from '../card.js';
 import { agentHome } from '../memory.js';
 import { withPolicies } from '../policy-context.js';
@@ -18,7 +19,8 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 const now = new Date('2027-01-04T01:00:00.000Z');
 
 function fixture(dead: number, waiting: number, boundary = false) {
-  const root = mkdtempSync(join(tmpdir(), 'review-dead-rows-')); roots.push(root);
+  const base = isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir();
+  const root = mkdtempSync(join(base, 'review-dead-rows-')); roots.push(root);
   const card = loadCard('review-loop');
   const ledger = join(root, 'land-graph'); mkdirSync(ledger, { recursive: true });
   const state = emptyReviewLoopState(); state.retryFailedAt = {};
@@ -87,7 +89,7 @@ test('situation uses one stage-ledger snapshot when an exhausted row arrives dur
   const w = fixture(2, 0);
   const io = liveReviewIo(w.root)!;
   for (const pr of [51000, 51001]) {
-    expect(stage.requestReview(io, { pr, head: pr.toString(16).padStart(40, '0'), actor: 'REVIEW-LOOP', via: 'review-loop' }, now).ok).toBe(true);
+    expect(stage.requestReview(io, { pr, head: pr.toString(16).padStart(40, '0'), actor: 'REVIEW-LOOP', via: 'review-loop' }, now)).toMatchObject({ ok: true });
   }
   const path = join(w.root, 'stage-ledger', 'review.jsonl');
   const lines = readFileSync(path, 'utf8').trim().split('\n');

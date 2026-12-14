@@ -1,0 +1,16 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-POST-LAND-CORE-45699-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45699-PROOF.ts
+fixture:
+  peer: 100.64.0.20
+  host: relay-proof-spot
+  usage_percent: 100
+  mix:
+    dated: []
+    phases: {}
+    hq_relay:
+      order: [agy, codex, claude]
+      queue_wait_sec: 0
+      bodies: { spot-capsule: remote }

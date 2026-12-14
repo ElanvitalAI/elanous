@@ -5,11 +5,14 @@
 // underlying AcpAgent with the correct sessionId binding.
 
 import { describe, test, expect } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { listHarnessQueue } from '../harness/harness-queue.js';
-import { AcpTurnRunner, queuePrRebuild } from './runner.js';
+import { harnessQueuePath, harnessQueueReceiptPath, listHarnessQueue, type QueueItem } from '../harness/harness-queue.js';
+import { writeHarnessQueueReceipt } from '../harness/harness-queue-child.js';
+import { parseAskTargetPathHintsResult } from '../self-dev/launch-preflight-text.js';
+import { AcpTurnRunner, prFilesOnBase, prRebuildSay, queuePrRebuild, rebuildRetryPolicy } from './runner.js';
 import type { AcpAgent } from '../acp/client.js';
 import type {
   ContentBlock,
@@ -111,13 +114,101 @@ test('a rebuild queues the common authoring door once per repository and source 
   try {
     const target = { repo: 'fixture/one', cwd: root };
     const policy = { base: 'main', seat: 'OP' };
-    const first = await queuePrRebuild({ number: 12, head: 'first-head' }, target, policy, root);
-    expect(await queuePrRebuild({ number: 12, head: 'second-head' }, target, policy, root)).toEqual({ id: first.id, existing: true });
-    await queuePrRebuild({ number: 12, head: 'other-head' }, { ...target, repo: 'fixture/two' }, policy, root);
+    const files = ['src/autopilot/runner.ts'];
+    const onBase = { onBase: (paths: readonly string[]) => paths };
+    const first = await queuePrRebuild({ number: 12, head: 'first-head', files }, target, policy, root, onBase);
+    expect(await queuePrRebuild({ number: 12, head: 'second-head', files }, target, policy, root, onBase)).toEqual({ id: first.id, existing: true });
+    await queuePrRebuild({ number: 12, head: 'other-head', files }, { ...target, repo: 'fixture/two' }, policy, root, onBase);
     const rows = listHarnessQueue({ root });
     expect(rows).toHaveLength(2);
     expect(rows[0]?.input).toContain('first-head');
     expect(rows[0]?.launchArgs?.slice(0, 2)).toEqual(['harness', 'say']);
     expect(rows[0]?.launchArgs?.slice(3, 5)).toEqual(['--base', 'main']);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+describe('PR-REBUILD-SAY-TARGET-PATHS', () => {
+  const policy = { base: 'main', seat: 'OP' };
+
+  test('the say names the PR-own files: on-base files as 대상 경로 (preflight ≥ 1) · PR-only files as 신설', () => {
+    const files = ['src/autopilot/runner.ts', 'src/autopilot/new-thing.ts', 'src/land-graph/repair-run.ts'];
+    const say = prRebuildSay({ number: 7, head: 'h', files }, policy, paths => paths.filter(p => !p.includes('new-thing')));
+    const [first, second] = say.split('\n');
+    expect(first).toBe('대상 경로: src/autopilot/runner.ts · src/land-graph/repair-run.ts');
+    expect(second).toBe('신설: src/autopilot/new-thing.ts');
+    expect(say).toContain('Rebuild the intent of PR #7 at head h');
+    const parsed = parseAskTargetPathHintsResult(say);
+    expect(parsed.paths).toEqual(['src/autopilot/runner.ts', 'src/land-graph/repair-run.ts']);
+    expect(parsed.rejected).toEqual([]);
+  });
+
+  test('the policy cap bounds the named paths and says how many were left out', () => {
+    const files = Array.from({ length: 5 }, (_, i) => `src/a${i}.ts`);
+    const say = prRebuildSay({ number: 8, head: 'h', files }, { ...policy, maxTargetPaths: 2 }, paths => paths);
+    expect(say.split('\n')[0]).toBe('대상 경로: src/a0.ts · src/a1.ts');
+    expect(say).toContain('PR-own files 2 of 5 named');
+  });
+
+  test('no PR-own file on the base (or no file list) refuses instead of queueing a say the preflight would refuse', async () => {
+    expect(() => prRebuildSay({ number: 9, head: 'h', files: [] }, policy, paths => paths)).toThrow('target paths');
+    expect(() => prRebuildSay({ number: 9, head: 'h', files: ['src/only-new.ts'] }, policy, () => [])).toThrow('target paths');
+    const root = mkdtempSync(join(tmpdir(), 'pr-rebuild-nofiles-'));
+    try {
+      await expect(queuePrRebuild({ number: 9, head: 'h' }, { repo: 'fixture/one', cwd: root }, policy, root, { onBase: paths => paths })).rejects.toThrow('target paths');
+      expect(listHarnessQueue({ root })).toHaveLength(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a failed launch (retryable) queues a fresh row under the same key · a pending or finished-ok row does not', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pr-rebuild-retry-'));
+    try {
+      const target = { repo: 'fixture/one', cwd: root };
+      const pr = { number: 12, head: 'h', files: ['src/autopilot/runner.ts'] };
+      const q = () => queuePrRebuild(pr, target, policy, root, { onBase: paths => paths });
+      const first = await q();
+      const finish = (id: string, launchId: string, exitCode: number) => {
+        const rows = JSON.parse(readFileSync(harnessQueuePath(root), 'utf8')) as QueueItem[];
+        writeFileSync(harnessQueuePath(root), JSON.stringify(rows.map(r => r.id === id ? { ...r, status: 'finished', launchId } : r)));
+        writeHarnessQueueReceipt(harnessQueueReceiptPath(root, launchId), 'finished', exitCode);
+      };
+      finish(first.id, 'hq-00000000-0000-4000-8000-000000000001', 1);
+      const second = await q();
+      expect(second.existing).toBe(false);
+      expect(second.id).not.toBe(first.id);
+      expect(await q()).toEqual({ id: second.id, existing: true });
+      finish(second.id, 'hq-00000000-0000-4000-8000-000000000002', 0);
+      expect(await q()).toEqual({ id: second.id, existing: true });
+      expect(listHarnessQueue({ root })).toHaveLength(2);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('prFilesOnBase on a real git tree: a nested base file is on base · a PR-only file and a directory path are not · a bad ref throws', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'pr-rebuild-git-'));
+    try {
+      const git = (args: string[]) => {
+        const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+        return { status: r.status, stdout: r.stdout ?? '' };
+      };
+      git(['init', '-q', '-b', 'main']);
+      mkdirSync(join(repo, 'src', 'autopilot'), { recursive: true });
+      writeFileSync(join(repo, 'src', 'autopilot', 'runner.ts'), 'x\n');
+      writeFileSync(join(repo, 'top.ts'), 'y\n');
+      git(['add', '-A']);
+      expect(git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'base']).status).toBe(0);
+      const files = ['src/autopilot/runner.ts', 'src/autopilot/new-only.ts', 'top.ts', 'src/autopilot'];
+      expect(prFilesOnBase(git, 'main', files)).toEqual(['src/autopilot/runner.ts', 'top.ts']);
+      const say = prRebuildSay({ number: 3, head: 'h', files: files.slice(0, 3) }, policy, paths => prFilesOnBase(git, 'main', paths));
+      expect(say.split('\n').slice(0, 2)).toEqual(['대상 경로: src/autopilot/runner.ts · top.ts', '신설: src/autopilot/new-only.ts']);
+      expect(() => prFilesOnBase(git, 'no-such-ref', files)).toThrow('ls-tree failed');
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
+  test('rebuildRetryPolicy: the shipped values parse · a missing or malformed knob throws instead of silently uncapping or disabling', () => {
+    const ok = { base: 'main', seat: 'OP', max_target_paths: 20, retry_max_attempts: 3, retry_backoff_minutes: 30 };
+    expect(rebuildRetryPolicy(ok)).toEqual({ maxTargetPaths: 20, retry: { maxAttempts: 3, backoffMinutes: 30 } });
+    for (const bad of [{ max_target_paths: undefined }, { max_target_paths: 2.5 }, { retry_max_attempts: 0 }, { retry_max_attempts: 'x' }, { retry_backoff_minutes: -1 }, { retry_backoff_minutes: undefined }]) {
+      expect(() => rebuildRetryPolicy({ ...ok, ...bad })).toThrow('repair_lane.rebuild.');
+    }
+    expect(() => rebuildRetryPolicy(undefined)).toThrow('repair_lane.rebuild.');
+  });
 });

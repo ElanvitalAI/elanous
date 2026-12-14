@@ -10,6 +10,7 @@ import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { loadDeclaredSeatRoles, loadFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { listChecklist } from '../../release-loop/checklist.js';
+import { claimsFromHistory, type CellClaim } from '../cell-busy/index.js';
 import { liveWorkingVersion, type WorkingVersion } from '../../release-loop/working-version.js';
 import type { CellLanes, WaitFacts } from '../../steward/space/cell-wait.js';
 import type { ParkFacts, ParkPr } from './autopark.js';
@@ -52,6 +53,8 @@ export interface WorkNextContext {
   /** WIP-GUARD-AUTOPARK — local-only park facts (receipts · verdicts · the open-PR snapshot FILE · local PR refs · no gh). */
   readonly parkFacts: () => ParkFacts | null;
   readonly cells: (version: string) => readonly BoardCell[];
+  /** FLEET-SKIP-CLAIMED-CELLS — each cell's current claim from the board's claim ledger rows (src/kit/cell-busy) · absent = none. */
+  readonly claims?: (version: string) => ReadonlyMap<string, CellClaim>;
   readonly crossVersionStatus?: () => ReadonlyMap<string, string>;
   readonly crossVersionStatusFailed?: () => boolean;
   readonly lanes: (version: string) => CellLanes | undefined;
@@ -119,7 +122,18 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   };
   // Per board, read once (claims re-read nothing: swapOwnerIf checks the owner it ranked on).
   const items = new Map<string, readonly BoardCell[]>();
-  const cells = (v: string): readonly BoardCell[] => { let c = items.get(v); if (!c) { c = listChecklist(v).items as readonly BoardCell[]; items.set(v, c); } return c; };
+  const claimMaps = new Map<string, ReadonlyMap<string, CellClaim>>();
+  const cells = (v: string): readonly BoardCell[] => {
+    let c = items.get(v);
+    if (!c) {
+      const list = listChecklist(v);
+      c = list.items as readonly BoardCell[]; items.set(v, c);
+      // FLEET-SKIP-CLAIMED-CELLS — the claim ledger rows of the same read (no second board read)
+      try { claimMaps.set(v, claimsFromHistory(list.history ?? [])); } catch { claimMaps.set(v, new Map()); }
+    }
+    return c;
+  };
+  const claims = (v: string) => { cells(v); return claimMaps.get(v) ?? new Map(); };
   // STEWARD-READY-LANES — green-triage lanes (git log ⊕ receipt dirs · no network), independent of the PR read: an
   // unreadable gh still keeps lane a off the board. Unreadable lanes → none (the pre-lane board).
   const laneMaps = new Map<string, CellLanes | null>();
@@ -164,7 +178,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   let disk: WorkNextDiskSnapshot | undefined;
   return {
     hostDisk: () => (disk ??= liveWorkNextDisk(now)),
-    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, parkFacts, cells, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
+    now, ladder, roles, pull, active: activeOf, openPrs: readOpenPrs, waitFacts, parkFacts, cells, claims, crossVersionStatus, crossVersionStatusFailed: () => crossStatusFailed, lanes, blocks, knownSeats,
     priority: () => (priority ??= cli().readPriorityOrder(effectiveInstanceRoot())),
     roster: () => (roster ??= { v: readRoster(effectiveInstanceRoot()) }).v,
     working: () => (working ??= liveWorkingVersion()),

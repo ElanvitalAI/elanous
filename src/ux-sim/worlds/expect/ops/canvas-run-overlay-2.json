@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CANVAS-RUN-OVERLAY-2": {
+      "expect": "green",
+      "reason": "The canvas replays a past ledger and opens its organ generation in the Elan stage.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}

@@ -26,6 +26,7 @@ import { draftWithinBudget, triageWithinBudget } from './triage-budget.js';
 import { askSteward, classifyIssue, installedCapabilities, planIssues, ruleJudgment, unsafeReason, type ClassifiedIssue, type StewardAsk } from './triage-plan.js';
 import { failureAlertText, markStageStart, markStageEnd, readFailureStreak, shouldAlert, writeFailureStreak, type FailureStreak, type StewardStage } from './failure-streak.js';
 import { briefVerdictChange } from './digest-delivery.js';
+import { loadLiaisonMap } from '../kit/liaison/index.js';
 
 export type Rung = 0 | 1 | 2 | 3 | 4 | 5 | 'hitl';
 /** `other` = the judge chose human review for a reason outside the four named ones (kept as HITL, never downgraded). */
@@ -124,7 +125,18 @@ function parseJudgment(issue: TriageIssue, raw: unknown, tracks?: Record<string,
   };
 }
 
-/** The role table as prompt lines — read from config so a reorg edits one place. */
+/** Liaison is authoritative for known actors; retain configured legacy tracks and fail open if unavailable. */
+function stewardTracks(tracks?: Record<string, string>): Record<string, string> | undefined {
+  const liaison = loadLiaisonMap();
+  if (!liaison) return tracks;
+  const table = { ...tracks };
+  for (const [id, actor] of liaison.actors) {
+    if (actor.area.trim()) table[id] = actor.area;
+  }
+  return table;
+}
+
+/** Format the resolved role table as prompt lines. */
 export function trackTablePrompt(tracks?: Record<string, string>): string {
   if (!tracks || !Object.keys(tracks).length) return '';
   const keys = Object.keys(tracks);
@@ -493,7 +505,7 @@ export async function runStewardStage(stage: 'sync' | 'triage' | 'schedule' | 'r
     const ticks = readTriageTicks(root);
     const cycle = triageTickCycle(ticks.at(-1), triageTickKey(issues));
     const budget = triageTickBudget({ cycle, issueCount: issues.length });
-    const decisions = await triageIssues(issues, judge, deps.decide, settings.tracks, previous, deps.ask, budget);
+    const decisions = await triageIssues(issues, judge, deps.decide, stewardTracks(settings.tracks), previous, deps.ask, budget);
     writeFileSync(judgments, JSON.stringify(decisions));
     const events = triageItemEvents({ cycle, issues, decisions, previous });
     const metrics = triageItemMetrics(events);

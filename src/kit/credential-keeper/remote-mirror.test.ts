@@ -65,9 +65,13 @@ describe('judgeRemoteMirror', () => {
     const v = judgeRemoteMirror('h1', { accounts: [acct('default'), acct(A1)], leases: [{ cacheName: 'xai_api_key', id: 'xai', state: 'expired', expiresAt: null }] }, owner, NOW, P);
     expect([v.status, v.mirror, v.lease]).toEqual(['partial', 'partial', 'dead']);
   });
-  test('a refresh token on a mirror is named (single-owner rule)', () => {
+  test('a refresh token on a mirror is abnormal (single-owner rule) — the owner push normalizes it', () => {
     const v = judgeRemoteMirror('h1', { accounts: [acct('default', { refresh: true }), acct(A1), acct(A2)], leases: [] }, owner, NOW, P);
-    expect([v.status, v.refreshLeak.join(','), v.why]).toEqual(['ok', 'default', '⚠ refresh 토큰 있음 default']);
+    expect([v.status, v.mirror, v.refreshLeak.join(','), v.why]).toEqual(['refresh-leak', 'refresh-leak', 'default', '⚠ refresh 토큰 있음 default']);
+  });
+  test('a partial mirror still wins over a refresh leak (push installs both)', () => {
+    const v = judgeRemoteMirror('h1', { accounts: [acct('default', { refresh: true }), acct(A1)], leases: [] }, owner, NOW, P);
+    expect([v.status, v.refreshLeak.join(',')]).toEqual(['partial', 'default']);
   });
 });
 

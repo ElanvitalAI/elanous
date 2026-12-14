@@ -1,3 +1,4 @@
+import { withBrowserProfile, type BrowserProfileBooks } from '../graph-v2/browser-profile-port.js';
 import { createHash } from 'node:crypto';
 import type { InProcessHandlerContext, InProcessHandlerResult } from './in-process-registry.js';
 
@@ -576,7 +577,9 @@ export async function dispatchGraphContract(
   context: InProcessHandlerContext,
   registry: GraphCapabilityRegistry | undefined,
   hooks?: GraphContractDispatchHooks,
+  browserBooks?: BrowserProfileBooks,
 ): Promise<GraphContractDispatchResult> {
+  if (contractId.startsWith('browser.') && !browserBooks) return { ok: false, outcome: 'failed', error: 'browser-profile-books-required', hardBarrier: true };
   const contract = registry?.contracts[contractId];
   if (!contract) return { ok: false, outcome: 'failed', error: 'unprovided' };
   const contractInput = context.nodeInput === undefined ? context.input : context.nodeInput;
@@ -678,7 +681,8 @@ export async function dispatchGraphContract(
           }) : undefined;
       const invocation = Promise.resolve().then(() => {
         if (controller?.signal.aborted) return { ok: false, outcome: 'failed', error: 'latency-exceeded' };
-        return provider.invoke(controller ? { ...providerContext, signal: controller.signal } : providerContext);
+        const invoked = contractId.startsWith('browser.') && browserBooks ? withBrowserProfile(provider, browserBooks) : provider;
+        return invoked.invoke(controller ? { ...providerContext, signal: controller.signal } : providerContext);
       });
       result = aborted ? await Promise.race([invocation, aborted]) : await invocation;
     } catch {
@@ -704,6 +708,7 @@ export async function dispatchGraphContract(
         hardBarrier: true, effectStatus: 'unknown' }
         : { ok: false, outcome: 'failed', error: 'contract-violation', evidence: { contractId, provider: provider.id, side: 'result' } };
     if (!result.ok) {
+      if (contractId.startsWith('browser.') && (result.error === 'browser-profile-required' || result.error === 'browser-consent-required')) return { ...result, hardBarrier: true };
       if (provider.post) return { ok: false, outcome: 'unknown', error: 'effect-unknown: provider-failed',
         hardBarrier: true, effectStatus: 'unknown' };
       attempts.push({ provider: provider.id, reason: result.error || 'provider-failed' });

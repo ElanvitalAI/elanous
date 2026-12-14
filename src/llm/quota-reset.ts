@@ -23,3 +23,11 @@ export function parseResetAt(message: string, now: Date): string | undefined {
   for (const part of head[1]!.matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/gi)) ms += Number(part[1]) * UNIT_MS[part[2]!.toLowerCase()]!;
   return ms > 0 ? new Date(now.getTime() + Math.round(ms)).toISOString() : undefined;
 }
+
+/** The start of a provider-reported window that contains the observation time. */
+export function activeQuotaWindowStart(start: string | null, end: string | null, now: number): number | undefined {
+  if (start === null || end === null) return undefined;
+  const from = Date.parse(start);
+  const until = Date.parse(end);
+  return Number.isFinite(from) && Number.isFinite(until) && from <= now && now < until ? from : undefined;
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ALWAYS-ON-LAPTOP-PROFILE": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The fleet entrypoint checks laptop sleep and AC state without writes, applies the laptop policy, and retains desktop restart behavior."
+    }
+  }
+}

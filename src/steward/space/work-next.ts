@@ -165,6 +165,9 @@ export interface WorkNextDeps {
   readonly prMerged?: (pr: number) => boolean;
   /** Optional open PR numbers set (keeps multi-PR cells active while another cited PR is still open). */
   readonly openPrNumbers?: () => ReadonlySet<number>;
+  /** FLEET-SKIP-CLAIMED-CELLS (src/kit/cell-busy) — why someone else is already building this cell: another seat's live claim
+   *  (claim ledger · until), an open PR naming it, or a fleet conductor goal in flight · undefined/null = free. Absent/throws = free. */
+  readonly busyOf?: (cell: BoardCell, seat: string) => string | null | undefined;
 }
 
 export type WorkNextResult =
@@ -429,6 +432,8 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // WORK-NEXT-ALL-ACTIVE-VERSIONS ② — coordinator-held cells still inside the coordinator's own hold (coordinator_hold_min).
   const skippedHold: string[] = [];
   const skippedMergedRepair: string[] = [];
+  // FLEET-SKIP-CLAIMED-CELLS — cells someone else is already building (a live claim · an open PR · a conductor goal).
+  const skippedBusy: string[] = [];
   let lanes: CellLanes | undefined;
   try { lanes = deps.lanes?.(); } catch { lanes = undefined; }
   let externalStatusById: ReadonlyMap<string, string> | undefined;
@@ -446,6 +451,13 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       // skipped as before (#43484).
       if (hintedToMe(cell)) return true;
       skippedCoordinator.push(cell.id);
+      return false;
+    })
+    .filter(({ cell }) => {
+      let why: string | null | undefined;
+      try { why = deps.busyOf?.(cell, seat); } catch { why = undefined; }
+      if (!why) return true;
+      skippedBusy.push(`${cell.id}: ${why}`);
       return false;
     })
     .filter(({ cell }) => !checkRestriction(seat, cell.id)?.ids.length)
@@ -546,7 +558,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     // Non-stimulus path: bundled same-hand cells first, then normal cells, then over-WIP hot-area cells.
     rest = [...rawRest].sort((a, b) => overlapOrderRank(a.cell) - overlapOrderRank(b.cell));
   }
-  const skipped = skippedSpec.length || skippedArea.length || skippedWriter.length || skippedBlocked.length || skippedCoordinator.length || skippedThreshold.length || skippedHold.length || skippedOverlap.length || skippedMergedRepair.length
+  const skipped = skippedSpec.length || skippedArea.length || skippedWriter.length || skippedBlocked.length || skippedCoordinator.length || skippedThreshold.length || skippedHold.length || skippedOverlap.length || skippedMergedRepair.length || skippedBusy.length
     ? {
       skipped: {
         ...(skippedSpec.length ? { 'needs-spec': skippedSpec.slice(0, 20) } : {}),
@@ -554,6 +566,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
         ...(skippedWriter.length ? { 'single-writer': skippedWriter.slice(0, 20) } : {}),
         ...(skippedHold.length ? { 'coordinator-hold': skippedHold.slice(0, 20) } : {}),
         ...(skippedMergedRepair.length ? { 'merged-repair': skippedMergedRepair.slice(0, 20) } : {}),
+        ...(skippedBusy.length ? { busy: skippedBusy.slice(0, 20), busyCount: skippedBusy.length } : {}),
         ...(skippedBlocked.length ? { blocked: skippedBlocked.slice(0, 20), blockedCount: skippedBlocked.length } : {}),
         ...(skippedCoordinator.length ? { 'coordinator-owned': skippedCoordinator.slice(0, 20) } : {}),
         ...(skippedThreshold.length ? { 'below-threshold': skippedThreshold.slice(0, 20), belowThresholdCount: skippedThreshold.length } : {}),

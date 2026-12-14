@@ -4,11 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, nodeReport, readLedger, runConductorNode, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 
+// FLEET-ROUTE-MISSION-FIRST: exploration 0.05 → 1 goal in 20 takes the other path · forced_capsule false → a host with no mission
+// door (or a limited class) places nothing; `forced: true` is the revert (the old capsule fallback).
 const scenarios = [
-  { name: 'local favors missions and explores capsules', spot: false, flip: false, silent: false },
-  { name: 'spot without relay uses capsules', spot: true, flip: false, silent: false },
-  { name: 'inspector flips deteriorating mission yield', spot: false, flip: true, silent: false },
-  { name: 'inspector stops mission placement when replies pile up', spot: false, flip: false, silent: true },
+  { name: 'local favors missions and explores capsules', spot: false, flip: false, silent: false, forced: false, wantMission: 95, wantCapsule: 5 },
+  { name: 'spot without a mission door waits instead of a capsule', spot: true, flip: false, silent: false, forced: false, wantMission: 0, wantCapsule: 0 },
+  { name: 'reverted: spot without a mission door uses capsules', spot: true, flip: false, silent: false, forced: true, wantMission: 0, wantCapsule: 100 },
+  { name: 'inspector flips deteriorating mission yield', spot: false, flip: true, silent: false, forced: false, wantMission: 5, wantCapsule: 95 },
+  { name: 'inspector stops mission placement when replies pile up', spot: false, flip: false, silent: true, forced: false, wantMission: 0, wantCapsule: 0 },
 ];
 
 for (const scene of scenarios) test(scene.name, async () => {
@@ -18,7 +21,8 @@ for (const scene of scenarios) test(scene.name, async () => {
     const at = now.toISOString();
     const goals: Ledger['goals'] = {};
     const batches: Ledger['batches'] = {};
-    const policy = loadFleetConductorPolicy();
+    const loaded = loadFleetConductorPolicy();
+    const policy = { ...loaded, yield: { ...loaded.yield, forcedCapsule: scene.forced } };
     const hostClass = scene.spot ? 'spot' : 'local';
     if (scene.flip) {
       writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'previous', paths: {
@@ -61,21 +65,15 @@ for (const scene of scenarios) test(scene.name, async () => {
     const d = { dir, now, policy, runId: 'r', ports };
     await runConductorNode('execution', d);
     nodePlace(d);
-    if (scene.spot || scene.silent) expect(mission).toBe(0);
-    else if (scene.flip) {
-      expect(capsule).toBeGreaterThanOrEqual(80);
-      expect(mission).toBeGreaterThanOrEqual(10);
-    } else {
-      expect(mission).toBeGreaterThanOrEqual(80);
-      expect(capsule).toBeGreaterThanOrEqual(10);
-    }
+    expect({ mission, capsule }).toEqual({ mission: scene.wantMission, capsule: scene.wantCapsule });
     if (scene.flip || scene.silent) {
       const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
       expect(events).toContainEqual(scene.flip
         ? expect.objectContaining({ kind: 'execution-preference', from: 'mission', path: 'capsule', hostClass: 'local' })
         : expect.objectContaining({ kind: 'execution-inspector', limited: true, hostClass: 'local' }));
     }
-    expect(mission + capsule).toBe(100);
+    const placed = Object.values(readLedger(d).goals).filter(g => g.status !== 'verified').length;
+    expect(placed).toBe(scene.wantMission + scene.wantCapsule);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

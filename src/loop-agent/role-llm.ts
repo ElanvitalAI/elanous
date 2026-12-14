@@ -8,6 +8,7 @@
 // router-tier ladder of graphs/policies/loop-agent-journal.yaml `voice.fallback` (provider × tier → model via the tier map ·
 // no fixed model). A candidate that throws or streams nothing is skipped for EXHAUSTED_COOLDOWN_MS (an exhausted provider);
 // when every candidate fails the last error surfaces and the agent folds to its journal ⊕ memory.
+import { debug } from '../debug/log.js';
 import { withCodexAccountOverride } from '../oauth/codex-account-override.js';
 import { liveVoiceSample, voiceStepSelect, type VoiceSample } from './role-voice-selection.js';
 export { liveVoiceSample, voiceStepSelect, voiceStepSkip } from './role-voice-selection.js';
@@ -283,7 +284,35 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
     async complete(system, user, copts) {
       const sample = (vdeps.sample ?? liveVoiceSample)();
       const excluded = new Set(copts?.exclude ?? []);
-      const nowMs = (vdeps.now ?? Date.now)();
+      const now = vdeps.now ?? Date.now;
+      const nowMs = now();
+      const stepTag = (entry: string): string => {
+        const sep = entry.indexOf(': ');
+        if (sep < 0) return entry;
+        const id = entry.slice(0, sep);
+        const rest = entry.slice(sep + 2);
+        const tag = rest.startsWith('skip') ? 'skip'
+          : rest.startsWith('excluded') ? 'excluded'
+          : rest.startsWith('parked') ? 'parked'
+          : rest.startsWith('provider ') ? 'unavailable'
+          : rest.startsWith('failed') ? 'fail'
+          : rest === 'ok' ? 'ok'
+          : (rest.split(' ')[0] ?? rest);
+        return `${id}:${tag}`;
+      };
+      const logTurn = (outcome: 'ok' | 'failed', model: string | null, steps: readonly string[]): void => {
+        try {
+          debug.log('loop-voice', 'turn', {
+            site: opts.site,
+            grade: pick.grade,
+            ms: Math.max(0, now() - nowMs),
+            steps: steps.map(stepTag).join(' -> '),
+            outcome,
+            model,
+            trail: steps,
+          });
+        } catch { /* logging never blocks */ }
+      };
       // VOICE-TURN-BUDGET (merge of MEMORY-STEWARD-NEVER-RAN onto the account-pinned ladder): same rule as roleLlm —
       // opts.timeoutMs caps the WHOLE ladder, not per candidate; each candidate gets the remaining time (1s floor); when
       // the budget is spent the ladder stops and surfaces the last error (fail-soft up the caller's catch). No
@@ -320,7 +349,10 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
         if (role) pushCandidate(role.provider, role.model, null, null);
         for (const fb of deps.fallbacks?.(card.voice.role) ?? []) pushCandidate(fb.provider, fb.model, null, null);
       }
-      if (!candidates.length) throw new Error(`loop voice ${card.id}: every step skipped and no role LLM (${trail.join(' · ')})`);
+      if (!candidates.length) {
+        logTurn('failed', null, trail);
+        throw new Error(`loop voice ${card.id}: every step skipped and no role LLM (${trail.join(' · ')})`);
+      }
 
       const inScope = <T>(c: ResolvedVoiceCandidate, fn: () => T): T =>
         c.provider === 'openai-codex' && c.account ? withCodexAccountOverride(c.account, fn) : fn();
@@ -332,7 +364,10 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
           return p ? [{ ...c, p }] : [];
         } catch (e) { trail.push(`${c.provider}/${c.model}: provider error ${String(e).slice(0, 80)}`); return []; }
       });
-      if (!live.length) throw new Error(`loop voice ${card.id}: no usable provider (${trail.join(' · ')})`);
+      if (!live.length) {
+        logTurn('failed', null, trail);
+        throw new Error(`loop voice ${card.id}: no usable provider (${trail.join(' · ')})`);
+      }
 
       let last: unknown = null;
       const fresh = live.filter(c => {
@@ -356,6 +391,7 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
             timer = setTimeout(() => reject(new Error(`${c.provider}/${c.model}: no answer within ${timeoutMs} ms (budget)`)), timeoutMs);
           })]).finally(() => clearTimeout(timer)) : await streamed;
           if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
+          logTurn('ok', `${c.provider}/${c.model}`, [...trail, `${c.provider}/${c.model}: ok`]);
           return { text, model: `${c.provider}/${c.model}`, ...(trail.length ? { trail } : {}) };
         } catch (e) {
           last = e;
@@ -363,6 +399,7 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
           if (live.length !== 1) exhausted.add(c.key, (vdeps.now ?? Date.now)(), policy);
         }
       }
+      logTurn('failed', null, trail);
       throw last instanceof Error ? last : new Error(String(last));
     },
   };

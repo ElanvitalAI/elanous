@@ -86,6 +86,7 @@ edgeFields:
     - outcome
 nodeKinds:
   - agent
+  - decision
   - gate
   - git
   - judge

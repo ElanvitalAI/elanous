@@ -13,7 +13,7 @@ import {
   type PutOptions,
   type StorageConfig,
 } from '../../storage/object-store.js';
-import { resolveMemberShareLink, type MemberShareLedger } from '../../storage/member-share-link.js';
+import { memberShareOriginalCreatedAt, resolveMemberShareLink, type MemberShareLedger } from '../../storage/member-share-link.js';
 import { readMemberShareObject, type MemberShareReadResult } from '../../storage/member-share-read.js';
 import type { MemberFileSpaceRecord, MemberStore } from './member-store.js';
 
@@ -194,6 +194,12 @@ export function readMemberShareObjectInSpace(input: {
   const space = input.memberStore.fileSpaceForHandle(handle);
   if (!space || space.status !== 'active') {
     throw new Error(`member share severed: file space revoked (${space?.revokedReason ?? 'missing'})`);
+  }
+  if (space.revokedAt !== null) {
+    const activatedAt = Date.parse(space.createdAt);
+    if (!Number.isFinite(activatedAt) || memberShareOriginalCreatedAt(input.ledger, input.token, input.now) <= activatedAt) {
+      throw new Error('member share severed: previous handle space');
+    }
   }
   if (!input.memberStore.activeForAuth(space.memberId)) {
     throw new Error('member share severed: owner member deleted or inactive');

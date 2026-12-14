@@ -102,6 +102,7 @@ export function NodeRunPanel({ workflowName, nodeId, events, readOnly, automatio
           {(
             <div
               data-testid="node-usage-badges"
+              role="group"
               aria-label={`${nodeId} 사용량 배지`}
               className="flex flex-wrap gap-1.5"
             >
@@ -144,6 +145,7 @@ export function NodeRunPanel({ workflowName, nodeId, events, readOnly, automatio
       {showAutomationCard && (
         <div
           data-testid="automation-monthly-estimate"
+          role="group"
           aria-label="Automation 월간 추정"
           className="mt-2 space-y-1 rounded border border-border bg-surface-elevated px-2 py-1.5"
         >

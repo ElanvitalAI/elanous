@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SIMKIT-SITE-FIXTURE-SAVE-2
+    module: src/ux-sim/sim-world/ops/simkit-site-fixture-save-2.ts

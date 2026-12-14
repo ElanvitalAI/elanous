@@ -5,6 +5,9 @@
 # A: a red whose failing test matches an entry below, on a one-car train, is that car's own failure at once — culprit with the
 #    reason «diff-ratchet:<id>», no re-check, no hold. A whole-tree ratchet does NOT belong here (main can break it by itself).
 # Match: `test` is among the files the failure names AND `name` (a substring of the bun test name) is in the failing output.
+# TRAIN-POISON-CAR-STOP (b) (12-13 #44263 · 63 RED rides): a generated-artifact / agent-policy consistency check (agent lint «goal.yaml
+#    drift» · generated file not regenerated) names its own test file, outside the car. `touches` (globs · `*` one path segment · `**`
+#    any) = the car owns that red only when it changed one of these paths — the generator's sources — whatever file the red names.
 # Read by name; change a value here, not in TS.
 version: 1
 ratchets:
@@ -20,3 +23,8 @@ ratchets:
   - id: feature-maturity
     test: src/maturity/feature-maturity.test.ts
     name: each existing PWA page has exactly one PWA grade
+  - id: agent-lint-refused
+    test: scripts/ratchets/agent-lint-refused.test.ts
+    name: this tree adds no agent lint refusal against its merge base
+    # = graphs/policies/agent-lint-gate.yaml gate.watch (the lint only runs when the car changed one of these)
+    touches: ['graphs/policies/*.yaml', 'graphs/loop-agents/*/*.yaml']

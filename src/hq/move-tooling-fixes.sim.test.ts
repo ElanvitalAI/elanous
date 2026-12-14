@@ -1,3 +1,4 @@
+import { exerciseRemoteBackup } from '../ux-sim/sim-world/ops/remote-backup.fixture.js';
 import { Command } from 'commander';
 import { registerFederationCommands } from '../cli/federation-cli.js';
 import { testSystemUnitRetirement } from './legacy-telegram-retirement.fixture.js';
@@ -60,6 +61,28 @@ function createTriggerRegistryDb(dbPath: string, totalRows: number, liveRows: nu
 }
 
 describe('HQ-MOVE-TOOLING-FIXES — fence-audit, survival full order, standby tools sync, and runbook', () => {
+  test.each(['default', 'absolute'] as const)('remote full promote resolves %s standby paths', (mode) => {
+    const result = exerciseRemoteBackup(scratch('hq-remote-home-'), mode);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('mirror=applied');
+    expect(result.mirror).toBe('version: 1\n');
+    expect(result.tier).toBe('version: 1\n');
+    expect(result.marker).toBe(true);
+    expect(result.tool).toBe('remote tool\n');
+    expect(result.wrongHome).toBe(false);
+  });
+
+  test('same-content remote full promote reports failure when the standby mirror cannot be recreated', () => {
+    const result = exerciseRemoteBackup(scratch('hq-remote-home-'), 'blocked');
+    expect(result.firstStatus, result.stderr).toBe(0);
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('mirror=applied');
+    expect(result.stdout).not.toContain('SAME-CONTENT-APPLIED');
+    expect(result.lastT1Result).toBe('FAIL');
+    expect(result.marker).toBe(false);
+    expect(result.tier).toBe('version: 1\n');
+  });
+
   test('1. fence-audit recognizes --config-dir and inline/env-prefixed tick & heartbeat lines while still catching unfenced writers', () => {
     const cleanCrontab = [
       '*/5 * * * * ELANOUS_STATE_DIR=~/.elanous-hqstate eln --config-dir ~/.elanous-hqstate hq heartbeat',

@@ -1,10 +1,12 @@
 // ONE-STOP-DOOR (WORKER-UNIFY §2-7) — id space · request shape · ledger row · the STOP-* scenes.
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { prodInstanceRoot } from '../instance/resolve.js';
 import { simWorldScenarios } from '../ux-sim/sim-world/worker/one-stop-door.js';
+import { readStopDeadline } from '../ux-sim/sim-world/worker/stop-door-timeout.js';
 import { dispatchAgentStop } from './agent-stop-tool.js';
 import { AgentRegistry } from './registry.js';
 import { createNextTuiBackgroundBridge } from '../repl/index.js';
@@ -43,7 +45,8 @@ describe('ledger', () => {
     try {
       // bunfig preload (test/preload-isolation.ts) stamps ELANOUS_STATE_DIR to a tmp universe: the default ledger is never
       // the operating one.
-      expect(stopLedgerPath().startsWith(join(homedir(), '.elanous'))).toBe(false);
+      expect(stopLedgerPath()).not.toBe(stopLedgerPath(prodInstanceRoot()));
+      expect(stopLedgerPath()).toBe(join(process.env.ELANOUS_STATE_DIR!, 'data', 'stop-ledger.jsonl'));
       const registry = new AgentRegistry();
       // Direct door call (AgentStop tool): one row in the instance ledger.
       await dispatchAgentStop({ taskId: 'ghost-direct', reason: 'r' }, { registry, requester: 's', who: 'agent-tool:s' });
@@ -125,4 +128,21 @@ describe('missing id at the doors', () => {
       .filter((r) => r.who === 'shell-tool:sess-m' || r.who === 'capsule-door:sess-m');
     expect(rows.map((r) => [r.kind, r.target, r.refused])).toEqual([['shell', '(empty)', 'missing-id'], ['capsule', '(empty)', 'missing-id']]);
   });
+});
+
+test('an unacknowledged remote stop returns timeout at the policy deadline', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stop-timeout-'));
+  try {
+    const result = await readStopDeadline(dir);
+    expect(result.before.outcome).toMatchObject({ stopped: false, refused: 'not-owner', reason: 'pending' });
+    expect(result.at.outcome).toMatchObject({ stopped: false, alreadyEnded: false, refused: 'timeout' });
+    expect(result.rows.map(({ target, stopped, refused }) => [target, stopped, refused])).toEqual([
+      ['worker:remote', false, 'not-owner'],
+      ['worker:remote', false, 'timeout'],
+      ['worker:remote', false, 'not-owner'],
+      ['worker:missing', false, 'not-found'],
+    ]);
+    expect(result.mismatch.outcome.refused).toBe('not-owner');
+    expect(result.missing.outcome.refused).toBe('not-found');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

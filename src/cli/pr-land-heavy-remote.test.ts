@@ -1,9 +1,11 @@
-import { expect, spyOn, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { recordWorldEvents } from '../resource-ledger/resource-ledger.js';
+import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assessPrLandTypecheckDrift, ensurePrLandHeavyRemote, PR_LAND_HEAVY_HOSTS, validatePrLandRemoteGitReceipt, type PrLandRemoteGitRequest } from './pr-land-heavy-remote.js';
+import { assessPrLandTypecheckDrift, ensurePrLandHeavyRemote, fullGateHosts, validatePrLandRemoteGitReceipt, type PrLandRemoteGitRequest } from './pr-land-heavy-remote.js';
 import { classifyPrLandRefusal } from './pr-land-refusal.js';
 import { GATE_REMOTE_DEFAULTS, type RemoteRunOptions } from '../self-implement/gate-remote.js';
 import { runBunShard } from '../self-dev/shard-run.js';
@@ -11,6 +13,28 @@ import { runSelfGateCli } from '../self-implement/gate-cli.js';
 import { debug } from '../debug/log.js';
 import { decideWarmReuse, type WarmReuseEvidence } from '../task-orchestrator/surfaces/pod-warm-switch.js';
 import type { LandShadowSampleWindow, LandingShadowSample } from './pr-land-pod-shadow-job.js';
+
+const savedFacts = { ledger: process.env.RESOURCE_FACTS_LEDGER, policy: process.env.RESOURCE_FACTS_POLICY };
+// This file's world is the three hosts its order assertions name. Code-default seeds are retired so they are not candidates.
+const heavyLedgerDir = mkdtempSync(join('/tmp', 'pr-land-heavy-ledger-'));
+process.env.RESOURCE_FACTS_LEDGER = join(heavyLedgerDir, 'events.jsonl');
+process.env.RESOURCE_FACTS_POLICY = join(heavyLedgerDir, 'absent-policy.json');
+for (const host of ['minim5', 'mbp', 'mshq', 'aws1', 'aws2', 'gcp1']) {
+  recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
+    actor: { id: `host:${host}`, kind: 'host', mode: 'owner', registered: true, host, owner: 'RES',
+      meta: { registryState: 'retired' } } }], process.env.RESOURCE_FACTS_LEDGER);
+}
+for (const [i, host] of ['msb1', 'minih', 'elanainuc-wsl'].entries()) {
+  recordWorldEvents([{ event: 'world-actor', at: '2026-12-13T00:00:00.000Z', by: 'loop:guardian',
+    actor: { id: `host:${host}`, kind: 'host', mode: 'owner', registered: true, host, owner: 'RES',
+      meta: { roles: ['gate'], health: 'healthy', priority: i + 1, registryHealth: 'ready' } } }], process.env.RESOURCE_FACTS_LEDGER);
+}
+resetResourceFactsCache();
+afterAll(() => {
+  if (savedFacts.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = savedFacts.ledger;
+  if (savedFacts.policy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = savedFacts.policy;
+  resetResourceFactsCache();
+});
 
 const HEAD = 'a'.repeat(40);
 const MAIN = 'b'.repeat(40);
@@ -133,7 +157,8 @@ test('a remote pass is reused only for the same PR head and main tip', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ host: 'msb1', commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
     const argv = (calls[0]!.argv as (sha: (ref: string) => string) => string[])((ref) => ref);
-    expect(argv).toEqual(['sh', '-c', expect.stringContaining('merge --no-ff --no-edit "$1"'), 'sh', MAIN]);
+    expect(argv.slice(0, 4)).toEqual(['sh', '-c', expect.stringContaining('merge --no-ff --no-edit "$1"'), 'sh']);
+    expect(argv[4]).toBe(MAIN);
     expect(argv.join(' ')).toContain('bash scripts/ci-typecheck-main-delta.sh "$1"');
     expect(argv.join(' ')).toContain('self gate --changed --base "$1" --local --shards 4');
     expect(argv.join(' ')).toContain('bun scripts/pr-land-extra-remote-gates.ts "$1"');
@@ -177,8 +202,10 @@ test('unreachable host and failed gate refuse without a local fallback or reusab
     expect(ensurePrLandHeavyRemote(input, { settings: GATE_REMOTE_DEFAULTS, observe: () => {}, runRemote: () => ({
       kind: 'ran', rc: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: 'msb1', ms: 2,
     }) })).toMatchObject({ ok: false, source: 'unmeasured', reason: expect.stringContaining('gate-rc-1 · remote-log:') });
-    expect(ensurePrLandHeavyRemote(input, { settings: { ...GATE_REMOTE_DEFAULTS, host: 'unknown-host' } }))
-      .toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-mismatch (unknown-host)' });
+    expect(ensurePrLandHeavyRemote(input, {
+      settings: { ...GATE_REMOTE_DEFAULTS, host: 'unknown-host', slotWaitSeconds: 0 }, observe: () => {},
+      runRemote: (options: RemoteRunOptions) => ({ kind: 'busy' as const }),
+    })).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy', attemptedHost: 'elanainuc-wsl' });
     expect(ensurePrLandHeavyRemote(input, {
       settings: GATE_REMOTE_DEFAULTS, observe: () => {},
       runRemote: () => ({ kind: 'ran', rc: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), commit: HEAD, host: 'minih', ms: 2 }),
@@ -507,7 +534,7 @@ test('a signalled unmeasured shard reaches the remote refusal without a JUnit wo
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('a valid matching cache does not bypass a configured host outside the allowlist', () => {
+test('a valid matching cache from a ledger host is reused even when the configured host is not in the ledger', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 51, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   mkdirSync(evidenceDir, { recursive: true });
@@ -521,7 +548,7 @@ test('a valid matching cache does not bypass a configured host outside the allow
       settings: { ...GATE_REMOTE_DEFAULTS, host: 'unknown-host' },
       observe: () => {},
       runRemote: () => { remoteCalls += 1; return { kind: 'infra', reason: 'should-not-run' }; },
-    })).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-mismatch (unknown-host)', elapsedMs: 0 });
+    })).toMatchObject({ ok: true, source: 'cached', host: 'msb1', elapsedMs: 0 });
     expect(remoteCalls).toBe(0);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
@@ -564,7 +591,7 @@ test('schema 3 success without new extra-gate status cannot skip remote gates', 
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('LAND-HEAVY-MULTIHOST-FU: WSL production gate requires the complete measured heavy-gate command before caching', () => {
+test('LAND-HEAVY-MULTIHOST-FU: a ledger host requires the complete measured heavy-gate command before caching', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 74, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const calls: RemoteRunOptions[] = [];
@@ -604,8 +631,8 @@ test('LAND-HEAVY-MULTIHOST-FU: WSL production gate requires the complete measure
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('the WSL host is allowlisted third and its run is reusable landing evidence', () => {
-  expect(PR_LAND_HEAVY_HOSTS).toEqual(['msb1', 'minih', 'elanainuc-wsl']);
+test('a configured ledger host leads and its run is reusable landing evidence', () => {
+  expect(fullGateHosts()).toEqual(['msb1', 'minih', 'elanainuc-wsl']);
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 54, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
     const hosts: string[] = [];
@@ -625,7 +652,8 @@ test('the WSL host is allowlisted third and its run is reusable landing evidence
     expect(hosts).toEqual(['elanainuc-wsl']);
     expect(wslRun).toMatchObject({ host: 'elanainuc-wsl', commit: HEAD, refs: [MAIN], installPwa: true, stableCheckout: true });
     const wslArgv = wslRun!.argv as (sha: (ref: string) => string) => string[];
-    expect(wslArgv((ref) => ref)).toEqual(['sh', '-c', expect.stringContaining('git -c user.name=elanous-gate') , 'sh', MAIN]);
+    expect(wslArgv((ref) => ref).slice(0, 4)).toEqual(['sh', '-c', expect.stringContaining('git -c user.name=elanous-gate'), 'sh']);
+    expect(wslArgv((ref) => ref)[4]).toBe(MAIN);
     expect(wslArgv((ref) => ref).join(' ')).toContain('self gate --changed --base "$1" --local --shards 4');
     expect(events[0]).toMatchObject({ host: 'elanainuc-wsl', attemptedHost: 'elanainuc-wsl', outcome: 'pass' });
     expect(JSON.parse(readFileSync(join(evidenceDir, '54.json'), 'utf8')))
@@ -637,7 +665,7 @@ test('the WSL host is allowlisted third and its run is reusable landing evidence
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('a busy WSL primary falls back through stable hosts in allowlist order', () => {
+test('a busy configured host falls back through the remaining ledger hosts', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 55, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: string[] = [];
@@ -700,7 +728,7 @@ test('remote interference unmeasured warning is cached as unmeasured without blo
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('busy msb1 selects minih and caches only its exact head/main evidence', () => {
+test('a busy first ledger host selects the next and caches only its exact head/main evidence', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 52, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: Array<[string, number | undefined]> = [];
@@ -725,7 +753,7 @@ test('busy msb1 selects minih and caches only its exact head/main evidence', () 
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('LAND-HEAVY-MULTIHOST-FU: configured WSL is tried first before allowlisted fallbacks', () => {
+test('LAND-HEAVY-MULTIHOST-FU: a configured ledger host is tried first before the remaining ledger hosts', () => {
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 73, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: string[] = [];
@@ -776,7 +804,7 @@ test('LAND-HEAVY-MULTIHOST-FU: production argv executes in an isolated remote mo
   try {
     const passed = execute(false);
     expect(passed.result).toMatchObject({ ok: true, source: 'remote', host: 'elanainuc-wsl' });
-    expect(passed.argvRuns[0]).toEqual(['sh', '-c', expect.any(String), 'sh', MAIN]);
+    expect(passed.argvRuns[0]!.slice(0, 5)).toEqual(['sh', '-c', expect.any(String), 'sh', MAIN]);
     expect(passed.argvRuns[0]![2]).toContain('self gate --changed --base "$1" --local --shards 4');
     expect(readFileSync(join(evidenceDir, 'commands.log'), 'utf8')).toContain(`bun bin/elanous.mjs self gate --changed --base ${MAIN} --local --shards 4`);
     expect(readFileSync(join(evidenceDir, 'commands.log'), 'utf8')).toContain(`bun scripts/pr-land-extra-remote-gates.ts ${MAIN}`);
@@ -791,7 +819,7 @@ test('LAND-HEAVY-MULTIHOST-FU: production argv executes in an isolated remote mo
     expect(failedCommands).not.toContain('pr-land-extra-remote-gates.ts');
     expect(failedCommands).toContain('bash scripts/ci-typecheck-main-delta.sh');
     expect(failedCommands).toContain('git -c user.name=elanous-gate');
-    expect(PR_LAND_HEAVY_HOSTS).toEqual(['msb1', 'minih', 'elanainuc-wsl']);
+    expect(fullGateHosts()).toEqual(['msb1', 'minih', 'elanainuc-wsl']);
     const landingAttemptHosts: string[] = [];
     expect(ensurePrLandHeavyRemote({ ...input, pr: 75 }, {
       settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl', slotWaitSeconds: 0 }, observe: () => {},
@@ -804,8 +832,10 @@ test('LAND-HEAVY-MULTIHOST-FU: production argv executes in an isolated remote mo
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 
-test('each configured allowlisted host leads and fallback visits only the remaining hosts in stable order', () => {
-  for (const preferredHost of PR_LAND_HEAVY_HOSTS) {
+test('each configured ledger host leads and fallback visits only the remaining hosts in ledger order', () => {
+  const ledger = fullGateHosts();
+  expect(ledger.length).toBeGreaterThan(1);
+  for (const preferredHost of ledger) {
     const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
     const hosts: string[] = [];
     try {
@@ -817,9 +847,9 @@ test('each configured allowlisted host leads and fallback visits only the remain
           return { kind: 'busy' };
         },
       });
-      const fallbackHosts = PR_LAND_HEAVY_HOSTS.filter((host) => host !== preferredHost);
-      expect(hosts).toEqual([preferredHost, fallbackHosts[0], fallbackHosts[1]]);
-      expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy', attemptedHost: fallbackHosts[1] });
+      const fallbackHosts = ledger.filter((host) => host !== preferredHost);
+      expect(hosts).toEqual([preferredHost, ...fallbackHosts]);
+      expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: 'gate-host-busy', attemptedHost: fallbackHosts[fallbackHosts.length - 1] });
       expect(existsSync(join(evidenceDir, '76.json'))).toBe(false);
     } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
   }

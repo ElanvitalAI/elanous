@@ -219,6 +219,7 @@ test('GATE-DESK-PREGATE-LIGHT-KIND: merged PR head dispatches on pregate lane an
           focused: ['src/kit/gate-desk/gate-desk.test.ts'],
           steps: [{ name: 'diff-check', exit: 0 }, { name: 'focused', exit: 0 }, { name: 'changed-tsc', exit: 0 }],
           focusedRaw,
+          changedTscRaw: '[tsc-gate] PASS — full repository and PWA clean\n',
           failure: null,
         }),
         '__GATE_DESK_PREGATE_END__',
@@ -242,6 +243,8 @@ test('GATE-DESK-PREGATE-LIGHT-KIND: merged PR head dispatches on pregate lane an
   expect(receipt!.dir.endsWith(`PREGATE-GREEN/41190-${head.slice(0, 12)}-vm2`)).toBe(true);
   expect(existsSync(join(receipt!.dir, 'SUMMARY.json'))).toBe(true);
   expect(readFileSync(join(receipt!.dir, 'focused.raw'), 'utf8')).toBe(focusedRaw);
+  expect(readFileSync(join(receipt!.dir, 'changed-tsc.raw'), 'utf8')).toBe('[tsc-gate] PASS — full repository and PWA clean\n');
+  expect(JSON.parse(readFileSync(join(receipt!.dir, 'receipt.json'), 'utf8')).rawSha256['changed-tsc.raw']).toMatch(/^[0-9a-f]{64}$/u);
 
   // Failing focused step writes canonical PREGATE-RED receipt and finishes with rc 1
   const headRed = 'b2c3d4e5f60718293a4b5c6d7e8f901234567890';
@@ -266,6 +269,7 @@ test('GATE-DESK-PREGATE-LIGHT-KIND: merged PR head dispatches on pregate lane an
           focused: ['src/foo.test.ts'],
           steps: [{ name: 'diff-check', exit: 0 }, { name: 'focused', exit: 1 }, { name: 'changed-tsc', exit: 0 }],
           focusedRaw: ' 1 pass\n 1 fail\n',
+          changedTscRaw: '[tsc-gate] error TS2741: required field missing\n',
           failure: 'focused',
         }),
         '__GATE_DESK_PREGATE_END__',
@@ -280,6 +284,7 @@ test('GATE-DESK-PREGATE-LIGHT-KIND: merged PR head dispatches on pregate lane an
   expect(redReceipt).not.toBeNull();
   expect(redReceipt!.red?.failure).toBe('focused');
   expect(redReceipt!.red?.failed).toEqual([{ name: 'focused', exit: 1 }]);
+  expect(readFileSync(join(redDir, 'changed-tsc.raw'), 'utf8')).toBe('[tsc-gate] error TS2741: required field missing\n');
 });
 
 test('GATE-DESK-PREGATE-LIGHT-KIND: judge-butler auto-submits pregate-light on missing same-head receipt and signs green once receipt lands', async () => {

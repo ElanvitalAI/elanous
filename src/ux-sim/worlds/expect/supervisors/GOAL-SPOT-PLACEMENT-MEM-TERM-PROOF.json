@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-PLACEMENT-MEM-TERM-PROOF": {
+      "expect": "green",
+      "reason": "The guardian prefers TSC-capable spots for gate demand and falls back in score order when stock runs out.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

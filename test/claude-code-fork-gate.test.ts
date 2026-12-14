@@ -19,11 +19,11 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 describe('OSS-CLEANROOM-CLAUDE-CODE-FORK gate', () => {
   test('git grep finds 0 claude-code-fork traces in src/ and apps/ product files', () => {
     expect(gitGrepProductForkTraces(REPO_ROOT)).toEqual([]);
-  });
+  }, 120_000); // 출처: fleet harvest 1213 — 26 of 82 fleet draft pregate-light REDs (msb1 heavy-slot 2–4/8) failed only on bun's 5000 ms default here (directory scan 7.4–16.1 s · git grep 5.0 s · .rules probe 5.0 s · PUBLIC-EXPORT-IDENTIFIERS 5.0 s) · 120 s = the PLUGIN-ONLY / PUBLIC-EXPORT blocks' loaded-host bound
 
   test('directory scan finds 0 case-insensitive traces in src/ and apps/ product files', () => {
     expect(scanDirectoryForForkTraces(REPO_ROOT)).toEqual([]);
-  });
+  }, 120_000); // 출처: fleet harvest 1213 — 26 of 82 fleet draft pregate-light REDs (msb1 heavy-slot 2–4/8) failed only on bun's 5000 ms default here (directory scan 7.4–16.1 s · git grep 5.0 s · .rules probe 5.0 s · PUBLIC-EXPORT-IDENTIFIERS 5.0 s) · 120 s = the PLUGIN-ONLY / PUBLIC-EXPORT blocks' loaded-host bound
 
   test('SimKit metadata files only carry the scene identifier and no other traces', () => {
     const markerLower = FORBIDDEN_FORK_MARKER.toLowerCase();

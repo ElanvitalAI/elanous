@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CONTEXT-TRUNCATION": {
+      "expect": "green",
+      "greenSince": "2026-12-12 REVIEW-CONTEXT-TRUNCATION-FALSE-MISSING",
+      "reason": "Truncated context carries an explicit unverified warning and successful reads do not become missing."
+    },
+    "supervisors/GOAL-LAND-REPAIR-45790-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GOAL-LAND-REPAIR-45790-PROOF",
+      "reason": "The review prompt omits evidence from the loaded file, marks the context incomplete, and leaves the failed-read count at zero."
+    }
+  }
+}

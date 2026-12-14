@@ -161,7 +161,7 @@ export function judge(f: PipelineFacts, p: PipelineCheckPolicy): Judgement {
   }
   let best: StageVerdict | null = null;
   for (const s of stages) if (s.severity !== null && s.severity > 0 && (!best || s.severity > best.severity!)) best = s;
-  const queue = f.measures.conductor_queue ?? null;
+  const queue = f.measures.conductor_feature_queue ?? null;
   const supplyDispatch = queue === 0 && f.idleHosts.length > 0 && !!f.goalFileNext && f.goalFileNext.goals > 0;
   // a stage that could not be read is never called healthy: no stage below its line ⊕ some unread = «unknown» (no action)
   const unread = stages.filter(s => s.severity === null || s.checks.some(c => c.value === null)).map(s => s.stage);

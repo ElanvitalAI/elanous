@@ -1,5 +1,10 @@
 // FLEET-GOAL-AUTO-DECOMPOSE pure core — expected values are literals (never derived from product constants).
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { simWorldScenarios as hotSplitScenarios } from '../ux-sim/sim-world/fleet/fleet-decompose-hot-split.js';
+import { createSimWorldRecorder } from '../ux-sim/sim-world/recorder.js';
 import {
   childResultPr, subCellVerdict, countDoneWhenClauses, scoutCandidates, countPastFailures, loadFleetDecomposePolicy, outcomeState, parseCellText, parsePlanText, planLanes,
   runLane, sizeGoal, subcellContract, subcellContractFor, subcellGoalText, verifyPlan, type DecomposePlan, type SubCell,
@@ -227,4 +232,23 @@ describe('subcellContractFor (#43818 review: a parent without a contract still s
     expect(subcellContractFor({ goal: 'LEGACY' }, s('P-1', ['a.ts'], [], { sim: 'eln sim new nowhere/SCENE --cell P-1' }))).toBeUndefined();
     expect(subcellContractFor({ goal: 'G', contract: { contract: 'goal-contract@1', core: [] } }, s('P-1', ['a.ts']))).toBeUndefined();
   });
+});
+
+describe('fleet decomposition module boundaries', () => {
+  for (const seed of [1, 2, 3]) {
+    test(`hot split preserves graph routes (seed ${seed})`, async () => {
+      const [scene] = hotSplitScenarios;
+      const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-decompose-hot-split-'));
+      try {
+        expect(await scene!.run({
+          world: 'fleet', scenarioId: scene!.id, seed, engine: 'legacy', universeRoot,
+          random: () => seed / 4,
+          recorder: createSimWorldRecorder({ dir: universeRoot, world: 'fleet', scenario: scene!.id, engine: 'legacy', seed }),
+          device: () => { throw new Error('No devices used by this scene'); },
+        })).toEqual({ ok: true });
+      } finally {
+        rmSync(universeRoot, { recursive: true, force: true });
+      }
+    });
+  }
 });

@@ -1,0 +1,190 @@
+# 무인 비상 이전(unplanned failover · B_CLOUD) — 사무실 본부 ⊕ 대기 본부가 둘 다 죽고 관제 사다리가 B_CLOUD 를 결정했을 때,
+# 사람 없이 클라우드 본부가 살아남는 그래프 (DR-FAILOVER-ARG · P0 · 주인 GUARDIAN · 대표 12-13 22:5x).
+# 우산 = 내부 문서 `HQ-MOVE` §11 · 입력 = 관제 사다리의 판단 파일(graphs/hq/dr-detect-decide.yaml · #45949 · INTERFACES §3 스키마)
+# 짝 = graphs/hq/move.yaml(계획 이사) · 복귀(handback) 그래프는 다른 손 몫(겹치지 않음 — 이 그래프는 복귀를 하지 않는다).
+#
+# S: 12-13 실전 이전은 손 절차로 성공했지만 실패 지점이 열 개 넘게 났다(유닛 생성기 · 텔레그램 가린 설정 · 가짜 LLM 우주 · node18 ·
+#    경로 리터럴 · 집 항목 15 누락 · 열차/원장 갈림 · 거울 트리거 경로 · handback ⑤b · 리뷰 0). 본부가 «진짜로» 죽으면 손이 없다.
+# C: 껍데기 노드(확인만)로는 그 실패를 하나도 넘지 못한다.
+# A: 단계 = 노드 · 노드 실패마다 감독(GUARDIAN · 두뇌 codex → openrouter · 없으면 결정적 표)이 sv-triage 에서 원인을 일곱 갈래로
+#    나누고 sv-heal 에서 허용 레시피(graphs/policies/hq-dr-failover-heal.yaml) 하나를 집행한다: 재시도 · 대체 노드 삽입 · 우회 간선 ·
+#    원장 값 수정(정식 문) · 서비스 재기동(정식 문) · 체크포인트 되감기. 같은 실패 3회 = 대표 카드(비상 봇 → outbox).
+#    sv-heal 의 출구가 «다음에 어디로»(재시도 = 실패 노드 · 대체/우회 = 다음 노드 · 되감기 = 체크포인트)다 — 런 원장(arg-ledger)에
+#    ARG 효과(retry-edge · add-node · skip-node · rewire-edge · repair · rollback · hitl)와 graphRevision 이 한 줄씩 남는다.
+# 몸 = src/hq/dr-failover.ts 포트(시뮬 포트 · 실전 명령 포트) · 판단은 그래프와 정책 YAML 에만 있다(스크립트 판단 0).
+# ⛔ 그림자 모드 없음 · Claude 두뇌 금지 · 호스트/경로 리터럴 금지(대상 = 판단 파일·세계 원장 · 경로 = host-paths 토큰)
+# ⛔ live 실행은 대표 드릴 승인 뒤(칸 DR-FAILOVER-LIVE-DRILL) — 실전 포트 없이 apply 하면 그래프가 시작 전에 거절한다.
+graph_id: hq-dr-failover
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [reroute, rewire-edge, add-node, repair, skip-node, hitl] }
+loop:
+  title: HQ DR — unattended failover to the cloud HQ
+  owner: GUARDIAN
+  description: >-
+    The control host decided B_CLOUD (office HQ and standby both down). Start the cloud target, verify the signed decision,
+    restore state (standby mirror if usable, else the backup chain full+incr+tail), check the home, runtime, paths and universe,
+    take the lease by CAS with the fence generation, raise the declared services, then prove survival (lease · nexus · mail ·
+    single telegram · review/pregate/land flow · fresh backup tail · remote hands · single train · supervisor alive).
+    Every node failure goes to the supervisor: triage → heal recipe → route; three equal failures → crown card.
+  trigger:
+    # hq.dr.decision = 관제 사다리(dr-detect-decide)의 판단 사건 · 대상 VM 이 서명 판단을 pull 해 이 그래프를 시작한다(진입 = DR-FAILOVER-VM-ENTRY)
+    events: [hq.dr.decision, manual]
+entry_node: r0-rail-freeze
+terminal_nodes: [survived, declined, held, failed, rolled-back]
+# survived = 클라우드 본부가 살아남음 · declined = 이전 안 함(대상 아님·낡은 판단·옛 본부 생존 → 중단)도 정상 끝 · held = 사람 보류 · failed = 예산 소진
+terminal_status: { survived: done, declined: done, held: failed, failed: failed, rolled-back: failed }
+nodes:
+  # ── 시작: 정규 레일 동결(정식 문 · 레일 트리거 일시 정지 · 기한 = 드릴 종료) ⊕ 시작 시점 설치본 sha = 판 기준(대표/OP 12-14 00:3x «23:52 정규 레일이 응급 패치를 갈아엎음») ──
+  - { node_id: r0-rail-freeze, kind: agent, recipe: 'handler:dr-fo-r0-rail-freeze', max_visits: 6 }
+  # ── 관제 호스트 구간: 대상 VM 기동(starter SA · start/get 만) ──
+  - { node_id: c0-cloud-start, kind: agent, recipe: 'handler:dr-fo-c0-cloud-start', max_visits: 6 }
+  # ── 대상 VM 구간: 판단 pull · 서명·신선도·대상·승인·울타리 세대 검증 ──
+  - { node_id: f0-decision, kind: observe, recipe: 'handler:dr-fo-f0-decision', max_visits: 6 }
+  - node_id: f1-source
+    kind: decision
+    recipe: none
+    max_visits: 6
+    decision:
+      mode: rule
+      choices: [mirror, chain]
+      rules:
+        - { when: 'mirror_usable == true', choice: mirror, rationale: 'the standby mirror answers and is fresher than the chain tail — restore from it' }
+      default_choice: chain
+  - { node_id: f2-mirror, kind: agent, recipe: 'handler:dr-fo-f2-mirror', max_visits: 6 }
+  - node_id: f2-restore
+    kind: subgraph
+    recipe: none
+    max_visits: 6
+    call: dr-restore-chain@^1
+    budget: { inner_steps: 8 }
+    contract: { inputs: [decision], tools: state-write, outputs: [result, evidence] }
+  # ── 크레덴셜(금고 → 대상 HOME · 12-13 C2 · ssh 줄은 덧붙여 합침) ──
+  - { node_id: f2c-cred, kind: agent, recipe: 'handler:dr-fo-f2c-cred', max_visits: 6 }
+  # ── 집 · 런타임 · 경로 · 우주(12-13 사고 넷의 자리) ──
+  - { node_id: f3-home, kind: gate, recipe: 'handler:dr-fo-f3-home', max_visits: 6 }
+  - { node_id: f4-runtime, kind: gate, recipe: 'handler:dr-fo-f4-runtime', max_visits: 6 }
+  # 판 맞추기 — 대상·옛 본부의 설치본 = 시작 시점 sha(r0 이 고정). 어긋나면 감독이 build-pin(그 sha 로 맞춤)
+  - { node_id: f4v-build, kind: gate, recipe: 'handler:dr-fo-f4v-build', max_visits: 6 }
+  - { node_id: f5-paths, kind: gate, recipe: 'handler:dr-fo-f5-paths', max_visits: 6 }
+  - { node_id: f6-universe, kind: gate, recipe: 'handler:dr-fo-f6-universe', max_visits: 6 }
+  # ── 임대(비가역 · frozen) — 중재자 CAS · 울타리 세대 ──
+  - { node_id: f7-lease, kind: agent, recipe: 'handler:dr-fo-f7-lease', max_visits: 6 }
+  # ── 서비스 · 텔레그램 · 열차 · 트리거 · 진입점 · 손 · 일의 흐름 ──
+  - { node_id: f8-units, kind: agent, recipe: 'handler:dr-fo-f8-units', max_visits: 6 }
+  - { node_id: f9-telegram, kind: gate, recipe: 'handler:dr-fo-f9-telegram', max_visits: 6 }
+  - { node_id: f10-train, kind: gate, recipe: 'handler:dr-fo-f10-train', max_visits: 6 }
+  - { node_id: f11-triggers, kind: gate, recipe: 'handler:dr-fo-f11-triggers', max_visits: 6 }
+  # 백업 체인(칸 HQ-MOVE-BACKUP-CHAIN-NODE · 12-14 00:2x 복귀 뒤 5시간 멈춤): 새 본부에서 트리거 한쪽만 live → 체인 잠금 점검(주인 없는 잠금 = 감독이 회수)
+  #   → tail·incr 1회(시간 상한 = 쌓인 분량 기준 · 시간초과 = 감독이 긴 회차로) → status RPO ok 영수
+  - { node_id: f11b-backup-chain, kind: gate, recipe: 'handler:dr-fo-f11b-backup-chain', max_visits: 6 }
+  # 게이트 접수처가 임대를 따라감(칸 DR-GATE-DESK-INTAKE-FOLLOWS-LEASE · 12-13 19:46 손 재접수 37): 옛 본부 접수처에 남은 queued = 0
+  - { node_id: f12b-desk, kind: gate, recipe: 'handler:dr-fo-f12b-desk', max_visits: 6 }
+  - { node_id: f12-edge, kind: agent, recipe: 'handler:dr-fo-f12-edge', max_visits: 6 }
+  - { node_id: f13-hands, kind: gate, recipe: 'handler:dr-fo-f13-hands', max_visits: 6 }
+  - { node_id: f14-flow, kind: gate, recipe: 'handler:dr-fo-f14-flow', max_visits: 6 }
+  # ── 최종 V — «살아남음» 정의 아홉 줄(정책 survival) ──
+  - { node_id: v-survive, kind: gate, recipe: 'handler:dr-fo-v-survive', max_visits: 6 }
+  # ── 감독(ARG): 트리아지(두뇌 → 결정적 표) · 힐링(허용 레시피 집행 → 다음 자리) · 사람 카드 ──
+  - { node_id: sv-triage, kind: judge, recipe: 'handler:dr-fo-sv-triage', max_visits: 48 }
+  - { node_id: sv-heal, kind: agent, recipe: 'handler:dr-fo-sv-heal', max_visits: 48 }
+  - { node_id: human, kind: hitl, recipe: 'handler:dr-fo-human', max_visits: 6 }
+  # ── 부검 — 런 끝(성공·중단·보류·실패 모두): 갭 환류(배운 노드 → 그래프·선언 YAML PR 목록) ──
+  - { node_id: autopsy, kind: judge, recipe: 'handler:dr-fo-autopsy', max_visits: 1 }
+  # ── 되돌림 — 임대가 넘어간 뒤 보류·소진으로 끝나면 복귀 그래프(hq-move-handback)로 옛 본부에 돌려준다(정책 rollback) ──
+  - { node_id: rollback, kind: agent, recipe: 'handler:dr-fo-rollback', max_visits: 1 }
+  # ── 끝(모든 끝 · 되돌림 뒤 포함): 레일 동결 해제 — r0 가 멈춘 트리거만 되살림 · 출구 = 런의 끝 상태 ──
+  - { node_id: rail-release, kind: agent, recipe: 'handler:dr-fo-rail-release', max_visits: 1 }
+  - { node_id: survived, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: declined, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: held, kind: hitl, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: rolled-back, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: r0-rail-freeze, on: outcome, map: { ok: c0-cloud-start, fail: sv-triage } }
+  - { from: c0-cloud-start, on: outcome, map: { ok: f0-decision, fail: sv-triage } }
+  # decline = 이 호스트가 대상이 아니거나 판단이 낡음 · 승인 없음 → 아무것도 하지 않는다(정상 종료)
+  - { from: f0-decision, on: outcome, map: { ok: f1-source, decline: autopsy, fail: sv-triage } }
+  - { from: f1-source, on: outcome, map: { mirror: f2-mirror, chain: f2-restore, failed: sv-triage, hitl: human } }
+  - { from: f2-mirror, on: outcome, map: { ok: f2c-cred, fail: sv-triage } }
+  - { from: f2-restore, on: outcome, map: { ok: f2c-cred, fail: sv-triage } }
+  - { from: f2c-cred, on: outcome, map: { ok: f3-home, fail: sv-triage } }
+  - { from: f3-home, on: outcome, map: { ok: f4-runtime, fail: sv-triage } }
+  - { from: f4-runtime, on: outcome, map: { ok: f4v-build, fail: sv-triage } }
+  - { from: f4v-build, on: outcome, map: { ok: f5-paths, fail: sv-triage } }
+  - { from: f5-paths, on: outcome, map: { ok: f6-universe, fail: sv-triage } }
+  - { from: f6-universe, on: outcome, map: { ok: f7-lease, fail: sv-triage } }
+  - { from: f7-lease, on: outcome, map: { ok: f8-units, fail: sv-triage } }
+  - { from: f8-units, on: outcome, map: { ok: f9-telegram, fail: sv-triage } }
+  - { from: f9-telegram, on: outcome, map: { ok: f10-train, fail: sv-triage } }
+  - { from: f10-train, on: outcome, map: { ok: f11-triggers, fail: sv-triage } }
+  - { from: f11-triggers, on: outcome, map: { ok: f11b-backup-chain, fail: sv-triage } }
+  - { from: f11b-backup-chain, on: outcome, map: { ok: f12-edge, fail: sv-triage } }
+  - { from: f12-edge, on: outcome, map: { ok: f12b-desk, fail: sv-triage } }
+  - { from: f12b-desk, on: outcome, map: { ok: f13-hands, fail: sv-triage } }
+  - { from: f13-hands, on: outcome, map: { ok: f14-flow, fail: sv-triage } }
+  - { from: f14-flow, on: outcome, map: { ok: v-survive, fail: sv-triage } }
+  - { from: v-survive, on: outcome, map: { ok: autopsy, fail: sv-triage } }
+  - { from: sv-triage, on: outcome, map: { ok: sv-heal, fail: sv-heal } }
+  # sv-heal 의 출구 = 다음 자리(정책 레시피가 고른 것). 재시도 = 실패 노드 · 대체(continue)·우회 = 다음 노드 · 되감기 = 체크포인트 ·
+  # 3회 = 사람 · 중단(stand-down) · 예산 초과 = 부검.
+  - from: sv-heal
+    on: outcome
+    map:
+      r0-rail-freeze: r0-rail-freeze
+      c0-cloud-start: c0-cloud-start
+      f0-decision: f0-decision
+      f1-source: f1-source
+      f2-mirror: f2-mirror
+      f2-restore: f2-restore
+      f2c-cred: f2c-cred
+      f3-home: f3-home
+      f4-runtime: f4-runtime
+      f4v-build: f4v-build
+      f5-paths: f5-paths
+      f6-universe: f6-universe
+      f7-lease: f7-lease
+      f8-units: f8-units
+      f9-telegram: f9-telegram
+      f10-train: f10-train
+      f11-triggers: f11-triggers
+      f11b-backup-chain: f11b-backup-chain
+      f12-edge: f12-edge
+      f12b-desk: f12b-desk
+      f13-hands: f13-hands
+      f14-flow: f14-flow
+      v-survive: v-survive
+      human: human
+      stand-down: autopsy
+      exhausted: autopsy
+  # 사람 카드의 답: resume = 실패 노드 다시(대표 가 밖에서 고쳤다) · skip = 우회 · hold/timeout = 보류(부검 → held)
+  - from: human
+    on: outcome
+    map:
+      r0-rail-freeze: r0-rail-freeze
+      c0-cloud-start: c0-cloud-start
+      f0-decision: f0-decision
+      f2-mirror: f2-mirror
+      f2-restore: f2-restore
+      f2c-cred: f2c-cred
+      f3-home: f3-home
+      f4-runtime: f4-runtime
+      f4v-build: f4v-build
+      f5-paths: f5-paths
+      f6-universe: f6-universe
+      f7-lease: f7-lease
+      f8-units: f8-units
+      f9-telegram: f9-telegram
+      f10-train: f10-train
+      f11-triggers: f11-triggers
+      f11b-backup-chain: f11b-backup-chain
+      f12-edge: f12-edge
+      f12b-desk: f12b-desk
+      f13-hands: f13-hands
+      f14-flow: f14-flow
+      v-survive: v-survive
+      f1-source: f1-source
+      hold: autopsy
+  - { from: autopsy, on: outcome, map: { survived: rail-release, declined: rail-release, held: rail-release, failed: rail-release, rollback: rollback } }
+  - { from: rollback, on: outcome, map: { ok: rail-release, fail: rail-release } }
+  - { from: rail-release, on: outcome, map: { survived: survived, declined: declined, held: held, failed: failed, rolled-back: rolled-back } }

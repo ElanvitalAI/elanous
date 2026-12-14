@@ -36,12 +36,35 @@ function proofExists(proof: GoalProof, root: string, policy: ContractPolicy): bo
     const [, world, scene] = parts;
     if (proof.status === 'new') return SIM_WORLD_IDS.some(id => id === world);
     if (resolve(root) !== ROOT && isDir(resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR())))) return !!sceneRow(world!, scene!, root);
-    const { simSceneIndex } = require('../requirement-judge/sim-evidence-scenes.js') as typeof import('../requirement-judge/sim-evidence-scenes.js');
-    return simSceneIndex().get(scene!) === world;
+    // JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE: keyed by world/scene (the flat scene→world index kept one world per id, so
+    // ops/BUILD-SIM-DEVICE read «missing» while supervisors held the id) · strict for every row (C0 is handled by rowProofExists)
+    const { sceneRegisteredIn } = require('../requirement-judge/sim-evidence-scenes.js') as typeof import('../requirement-judge/sim-evidence-scenes.js');
+    return sceneRegisteredIn(world!, scene!);
   }
   if (isAbsolute(proof.ref) || proof.ref.split(/[\\/]/).includes('..')) return false;
   const path = resolve(root, proof.ref);
   return isFile(path) || (proof.kind === 'test' && root === ROOT && inWorkingRepo(proof.ref)) || (proof.status === 'new' && /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) && isFile(path.replace(/\.(test|spec)(?=\.)/, '')));
+}
+
+/** JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE: the reserved C0 «build sim device <d>» row (and only it) exists once <d> has a world —
+ *  a settled C0 (proof status exists) on graph needs no graph/BUILD-SIM-DEVICE scene; an ordinary row naming it still does. */
+const reservedDeviceRow = (row: { id: string; claim?: string; proof: GoalProof }): string | null => {
+  if (row.id !== 'C0' || row.proof.kind !== 'sim') return null;
+  const m = /^([^/]+)\/BUILD-SIM-DEVICE$/.exec(row.proof.ref);
+  return m && row.claim === `build sim device ${m[1]}` ? m[1]! : null;
+};
+function rowProofExists(row: { id: string; claim?: string; proof: GoalProof }, root: string, policy: ContractPolicy): boolean {
+  const device = reservedDeviceRow(row);
+  if (!device) return proofExists(row.proof, root, policy);
+  if (row.proof.status === 'new') return SIM_WORLD_IDS.some(id => id === device);
+  if (resolve(root) !== ROOT) {
+    // a PR head checkout: the device world must be a loadable pack in THAT checkout (no pack there = not settled)
+    const packRoot = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()));
+    try { (require('../../ux-sim/sim-world/pack-loader.js') as typeof import('../../ux-sim/sim-world/pack-loader.js')).loadSimWorldPack(device as never, packRoot); return true; }
+    catch { return false; }
+  }
+  const { deviceWorldRegistered } = require('../requirement-judge/sim-evidence-scenes.js') as typeof import('../requirement-judge/sim-evidence-scenes.js');
+  return deviceWorldRegistered(device);
 }
 
 /** CELL-DOOR-TEST-PROOF-REPO (OP 12-09): an installed build ships no *.test.ts, so a door run from the install refused every
@@ -151,7 +174,7 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
       ? `Add edges_none_reason and a sim proof for ${policy.docs_check_scene}`
       : `Add sim: {device: ${device}, status: exists} · edges: [{id: E1, case: "Describe an input boundary", expect: pinned, proof: {kind: sim, ref: ${scene}, status: new}}] · universe: [{id: U1, universe: test, event: "Inject a synthetic event at the real entry point", proof: {kind: sim, ref: ${scene}, status: new}}]`;
     const rows = [...core, ...edges, ...(universe ?? [])];
-    const errors = rows.filter(row => !proofExists(row.proof, subject.repoRoot ?? ROOT, policy)).map(row => `${row.id} proof unavailable: ${row.proof.ref}`);
+    const errors = rows.filter(row => !rowProofExists(row, subject.repoRoot ?? ROOT, policy)).map(row => `${row.id} proof unavailable: ${row.proof.ref}`);
     // the command a completion runs must run the ref that was checked (a real test file as ref ⊕ another command is refused · #43818 r4)
     for (const row of rows) {
       const { kind, ref, command } = row.proof;
@@ -167,9 +190,10 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
       const covered = new Set<string>();
       let anySim = false;
       for (const row of rows) {
-        if (row.proof.kind !== 'sim' || !proofExists(row.proof, subject.repoRoot ?? ROOT, policy)) continue;
+        if (row.proof.kind !== 'sim' || !rowProofExists(row, subject.repoRoot ?? ROOT, policy)) continue;
         anySim = true;
-        const hit = sceneImportedTargets(row.proof, paths, subject.repoRoot ?? ROOT);
+        // a settled C0 «build sim device» row (proof status exists on an existing device) covers like the planned device it was
+        const hit = reservedDeviceRow(row) ? 'all' as const : sceneImportedTargets(row.proof, paths, subject.repoRoot ?? ROOT);
         if (hit !== 'all' && hit.size === 0) errors.push(`${row.id} scene must import a targeted entry point`);
         for (const path of hit === 'all' ? sourceTargets(paths, subject.repoRoot ?? ROOT) : hit) covered.add(path);
       }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45601-PROOF": {
+      "expect": "green",
+      "reason": "Explicit unscoped Mocha survives selection and remount and paints before hydration. The bare legacy default still resolves to Light.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

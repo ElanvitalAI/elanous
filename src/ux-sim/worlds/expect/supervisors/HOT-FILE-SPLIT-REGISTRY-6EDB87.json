@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-REGISTRY-6EDB87": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The graph-kind registry is split into vocabulary, run-spec, and registration modules; a synthetic plugin registration still accepts a valid kind and rejects core, duplicate, and bad-name inputs the same way."
+    }
+  }
+}

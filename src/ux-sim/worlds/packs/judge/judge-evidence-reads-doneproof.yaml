@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-EVIDENCE-READS-DONEPROOF
+    module: src/ux-sim/sim-world/judge/judge-evidence-reads-doneproof.ts

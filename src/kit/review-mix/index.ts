@@ -14,10 +14,17 @@ import { join, resolve } from 'node:path';
 import { llmPackView, readPolicyDoc } from '../resource-facts/llm-pack.js';
 import { WEEKDAYS, type ClaudeHandsPolicy, type FuelSample, type Weekday } from '../claude-hands/index.js';
 
-export type MixReviewer = 'terra' | 'claude-acp' | 'gemini-acp';
-export type Reviewer = MixReviewer | 'grok';
-export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp', 'gemini-acp'];
-export const REVIEWERS: readonly Reviewer[] = [...MIX_REVIEWERS, 'grok'];
+// REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED (0.4.13 P0 · 대표 11-30 «Terra 50 : Claude ACP 50 · 한쪽 한도면 다른 쪽 · 둘 다 막히면 grok»): when
+// Claude ACP and agy are both out for hours, grok is terra's regular pair — a weighted reviewer (PR-number slot · sticky), not only the
+// last fallback. Its weight is optional in the YAML (absent = 0 · the old files and fingerprints are unchanged).
+export type MixReviewer = 'terra' | 'claude-acp' | 'gemini-acp' | 'grok';
+export type Reviewer = MixReviewer;
+export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp', 'gemini-acp', 'grok'];
+export const REVIEWERS: readonly Reviewer[] = MIX_REVIEWERS;
+/** The mix weights: terra · claude-acp · gemini-acp always written · grok optional (absent = 0). */
+export type MixWeights = Readonly<Record<Exclude<MixReviewer, 'grok'>, number>> & { readonly grok?: number };
+/** One reviewer's weight (an absent grok weight = 0). */
+export const weightOf = (mix: MixWeights, r: MixReviewer): number => mix[r] ?? 0;
 /** REVIEW-NATIVE-ACP-CHANNELS (대표 12-03 18:0x «리뷰는 native, ACP 두 채널로 다 공급»): how one reviewer's subscription is reached.
  *  native = our own provider call on the subscription (codex OAuth · grok CLI-session proxy) · acp = the vendor's own CLI over ACP. */
 export type ReviewChannel = 'native' | 'acp';
@@ -34,7 +41,7 @@ const LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
 export type CodexLevel = typeof LEVELS[number];
 
 export interface ReviewMixPolicy {
-  readonly mix: Readonly<Record<MixReviewer, number>>;
+  readonly mix: MixWeights;
   readonly sticky: 'pr';
   /** How each reviewer runs: its model = the resource-facts LLM route of `engine`; with `acpBackend` it runs over ACP
    *  (`--acp --acp-backend <id> --acp-model <model>` — an explicit model so the responder reports it). */
@@ -45,6 +52,9 @@ export interface ReviewMixPolicy {
   /** gemini-acp: a usage-limit failure without a reset time blocks it this long (a stated reset time wins). */
   readonly geminiUsageBlockMin: number;
   readonly claudePool: { readonly order: 'reset-nearest'; readonly probeMaxAgeMin: number; readonly probeModel: string };
+  /** REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: grok's own weekly cap for REVIEWS (대표 11-11 «grok 사용량 70% 이상이면 쓰지 않음») — the lower of
+   *  this and the account cap (resource-facts grokWeeklyExhaustedPercent) wins · absent = the account cap only. */
+  readonly grokCapPercent?: number;
   /** Every weighted reviewer blocked → these, in order (grok: CEO 11-11 · terra: CEO 12-01 «리뷰 = 전부 ACP»). */
   readonly whenBlocked: readonly Reviewer[];
   readonly forbid: readonly string[];
@@ -87,8 +97,9 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     const n = mixRaw[k] ?? 0;
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : bad(`review_mix.${k}`);
   };
-  const mix = { terra: w('terra'), 'claude-acp': w('claude-acp'), 'gemini-acp': w('gemini-acp') };
-  if (MIX_REVIEWERS.every((r) => mix[r] <= 0)) bad('review_mix (all zero)');
+  const grokW = w('grok');
+  const mix: MixWeights = { terra: w('terra'), 'claude-acp': w('claude-acp'), 'gemini-acp': w('gemini-acp'), ...(grokW > 0 ? { grok: grokW } : {}) };
+  if (MIX_REVIEWERS.every((r) => weightOf(mix, r) <= 0)) bad('review_mix (all zero)');
   if (v.sticky !== 'pr') bad('sticky');
   const rv = isObj(v.reviewers) ? v.reviewers : bad('reviewers');
   const reviewers = {} as Record<Reviewer, { engine: string; acpBackend?: string; channels: readonly ReviewChannel[] }>;
@@ -133,6 +144,12 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     if (!Array.isArray(arr) || !arr.every((x) => typeof x === 'string' && x.trim())) bad('blocked.non_reviewer_reasons');
     return (arr as string[]).map((x) => x.trim());
   })();
+  const grokCapPercent = blocked.grok === undefined ? undefined : (() => {
+    const g = isObj(blocked.grok) ? blocked.grok as Obj : bad('blocked.grok');
+    const n = g.weekly_cap_percent;
+    if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > 100) bad('blocked.grok.weekly_cap_percent');
+    return n as number;
+  })();
   const prHeadRetryMax = blocked.pr_head_retry_max === undefined ? undefined : (() => {
     const n = blocked.pr_head_retry_max;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) bad('blocked.pr_head_retry_max');
@@ -145,6 +162,7 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
     whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}), ...(failureStreak ? { failureStreak } : {}),
     ...(nonReviewerReasons ? { nonReviewerReasons } : {}), ...(prHeadRetryMax !== undefined ? { prHeadRetryMax } : {}),
+    ...(grokCapPercent !== undefined ? { grokCapPercent } : {}),
     channel: parseChannelPolicy(v.channel, bad),
   };
 }
@@ -176,9 +194,9 @@ export function reviewChannels(reviewer: Reviewer, pr: number, policy: Pick<Revi
   if (policy.channel.order === 'acp-first') first = 'acp';
   else if (policy.channel.order === 'split' && policy.channel.split) {
     const { native, acp } = policy.channel.split;
-    const live = MIX_REVIEWERS.filter((r) => policy.mix[r] > 0);
-    const g = live.reduce((acc, r) => gcd(acc, policy.mix[r]), 0) || 1;
-    const mixTotal = Math.max(1, live.reduce((a, r) => a + policy.mix[r] / g, 0));
+    const live = MIX_REVIEWERS.filter((r) => weightOf(policy.mix, r) > 0);
+    const g = live.reduce((acc, r) => gcd(acc, weightOf(policy.mix, r)), 0) || 1;
+    const mixTotal = Math.max(1, live.reduce((a, r) => a + weightOf(policy.mix, r) / g, 0));
     const cg = gcd(native, acp) || 1;
     const slot = Math.floor(pr / mixTotal) % ((native + acp) / cg);
     first = slot < native / cg ? 'native' : 'acp';
@@ -233,11 +251,11 @@ const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
 /** The PR's own reviewer by weight: weights reduced by gcd, PR number mod the reduced total, policy order terra → claude-acp → gemini-acp
  *  (a weight-0 reviewer has no slot).
  *  Consecutive PRs alternate exactly at 1:1; the head is never an input, so every re-review of a PR keeps its reviewer. */
-export function mixSlot(pr: number, mix: Readonly<Record<MixReviewer, number>>): { reviewer: MixReviewer; slot: number; total: number } {
+export function mixSlot(pr: number, mix: MixWeights): { reviewer: MixReviewer; slot: number; total: number } {
   if (!Number.isSafeInteger(pr) || pr <= 0) throw new Error(`review-mix: not a PR number: ${pr}`);
-  const live = MIX_REVIEWERS.filter((r) => mix[r] > 0);
-  const g = live.reduce((acc, r) => gcd(acc, mix[r]), 0);
-  const weights = MIX_REVIEWERS.map((r) => (mix[r] > 0 ? mix[r] / g : 0));
+  const live = MIX_REVIEWERS.filter((r) => weightOf(mix, r) > 0);
+  const g = live.reduce((acc, r) => gcd(acc, weightOf(mix, r)), 0);
+  const weights = MIX_REVIEWERS.map((r) => (weightOf(mix, r) > 0 ? weightOf(mix, r) / g : 0));
   const total = weights.reduce((a, b) => a + b, 0);
   const slot = pr % total;
   let offset = 0;
@@ -383,7 +401,8 @@ export interface ReviewDecision {
 }
 
 export function reviewerFingerprint(d: { reviewer: Reviewer | null; primary: MixReviewer; pr: number; slot: number; total: number; claudeAccount: string | null; authorFamilies?: readonly string[] | null }, policy: ReviewMixPolicy): string {
-  const mix = MIX_REVIEWERS.map((r) => `${r}:${policy.mix[r]}`).join('/');
+  // grok is written only when weighted (the fingerprints of the three-reviewer mixes stay byte-identical).
+  const mix = MIX_REVIEWERS.filter((r) => r !== 'grok' || weightOf(policy.mix, r) > 0).map((r) => `${r}:${weightOf(policy.mix, r)}`).join('/');
   const author = d.authorFamilies === undefined || d.authorFamilies === null || !policy.independence ? '' : ` · author=${d.authorFamilies.length ? d.authorFamilies.join('+') : 'unknown'}`;
   return `reviewer=${d.reviewer ?? 'none'} · primary=${d.primary} · mix=${mix} · slot=${d.slot}/${d.total} · pr=${d.pr}${d.reviewer === 'claude-acp' && d.claudeAccount ? ` · account=${d.claudeAccount}` : ''}${author}`;
 }
@@ -411,7 +430,7 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
     if (!why[r] && input.authorFamilies.includes(fam)) why[r] = `independence: author ${fam}`;
   }
   // The weighted reviewers (primary first, then the rest in policy order); `when_blocked` only when none of them can run.
-  const weighted: MixReviewer[] = [primary, ...MIX_REVIEWERS.filter((r) => r !== primary && policy.mix[r] > 0)];
+  const weighted: MixReviewer[] = [primary, ...MIX_REVIEWERS.filter((r) => r !== primary && weightOf(policy.mix, r) > 0)];
   const order: Reviewer[] = weighted.filter((r) => !why[r]);
   if (order.length === 0) order.push(...policy.whenBlocked.filter((r) => !why[r]));
   // Usable fallbacks not already in the order (a later caller — overload, a failed run — may still move to them).
@@ -423,7 +442,7 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
     if (why[r]) blocked[r] = why[r];
     else if (policy.whenBlocked.includes(r)) continue;
     else if (r === 'grok') blocked.grok = 'no fallback in policy';
-    else if (policy.mix[r] <= 0) blocked[r] = 'weight 0';
+    else if (weightOf(policy.mix, r) <= 0) blocked[r] = 'weight 0';
   }
   const reviewer = order[0] ?? null;
   const claudeAccount = signals?.claude.account ?? null;

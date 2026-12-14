@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: BROWSER-WORKER-ASIDE-EGO
+    module: src/ux-sim/sim-world/ops/browser-worker-aside-ego.ts

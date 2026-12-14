@@ -85,6 +85,7 @@ async function locate(
   scroll = true,
   /** mark: remember this element under `key` · check: report whether the element is still the one remembered (and forget it). */
   identity?: { mark?: string; check?: string },
+  beforeEvaluate?: () => void,
 ): Promise<CursorTarget & { type: string; editable: boolean; kind?: ClickKind; page?: string; vw?: number; vh?: number; same?: boolean }> {
   const expression = `(() => {
     const selector = ${JSON.stringify(selector)};
@@ -118,6 +119,7 @@ async function locate(
   for (;;) {
     let found: (Awaited<ReturnType<typeof locate>> & { w: number; h: number }) | null;
     try {
+      beforeEvaluate?.();
       found = (await evaluateValue(cdp, expression)) as typeof found;
     } catch (err) {
       if (err instanceof BrowserActionError && err.code === 'eval-error') throw new BrowserActionError('bad-request', `invalid selector ${selector}: ${err.message}`);
@@ -144,7 +146,7 @@ async function assertSameTarget(
 ): Promise<void> {
   const current = await locate(cdp, selector, 0, sleep, now, false, at.mark ? { check: at.mark } : undefined).catch(() => undefined);
   // Same element (not merely a look-alike re-rendered in its place), same page, same place.
-  if (!current || (at.mark && current.same !== true) || current.page !== at.page || current.kind !== at.kind || current.label !== at.label || current.x !== at.x || current.y !== at.y) {
+  if (!current || (at.mark && current.same !== true) || current.page !== at.page || current.kind !== at.kind || current.label !== at.label || current.type !== at.type || current.editable !== at.editable || current.x !== at.x || current.y !== at.y) {
     throw new BrowserActionError('refused', `The target changed before ${verb}. Take a new snapshot.`);
   }
 }
@@ -222,6 +224,64 @@ export async function typeAction(
     await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   }
   return { typed: args.text.length, into: selector, submitted: submit, ...cursor };
+}
+
+/** Additional input primitives. These are shared building blocks; callers must enforce their own
+ * page ownership, confirmation and receipt boundaries before exposing them as browser tools. */
+export async function hoverAction(cdp: Cdp, args: Record<string, unknown>, limits: ActionLimits & { beforeInput?: () => void }): Promise<{ hovered: string }> {
+  const selector = requireSelector(args.selector);
+  const at = await locate(cdp, selector, limits.actionTimeoutMs, realSleep, Date.now, true, undefined, limits.beforeInput);
+  limits.beforeInput?.();
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+  return { hovered: selector };
+}
+
+/** Deliberately allow only non-text navigation keys; character input belongs to typeAction. */
+export async function pressKeyAction(cdp: Cdp, args: Record<string, unknown>): Promise<{ key: string }> {
+  const keys: Record<string, number> = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, PageUp: 33, PageDown: 34 };
+  const key = args.key;
+  if (typeof key !== 'string' || !Object.hasOwn(keys, key)) throw new BrowserActionError('bad-request', 'key must be a supported navigation key');
+  if (key === 'Enter') throw new BrowserActionError('refused', 'Enter may submit or activate a control; use click or type with submit so confirmation can be requested');
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: keys[key] });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: keys[key] });
+  return { key };
+}
+
+export async function selectOptionAction(cdp: Cdp, args: Record<string, unknown>): Promise<{ selected: string }> {
+  const selector = requireSelector(args.selector);
+  if (typeof args.value !== 'string') throw new BrowserActionError('bad-request', 'value must be a string');
+  const result = await evaluateValue(cdp, `(() => {
+    const el = (${findTarget})(${JSON.stringify(selector)});
+    if (!el) return 'not-found';
+    if (el.tagName !== 'SELECT' || el.disabled) return 'refused';
+    const option = Array.from(el.options).find(o => o.value === ${JSON.stringify(args.value)} && !o.disabled && !o.parentElement?.disabled);
+    if (!option) return 'not-found';
+    el.value = option.value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'ok';
+  })()`);
+  if (result !== 'ok') throw new BrowserActionError(result === 'refused' ? 'refused' : 'not-found', 'select or enabled option not found');
+  return { selected: args.value };
+}
+
+export async function waitForPageAction(cdp: Cdp, args: Record<string, unknown>, limits: ActionLimits): Promise<{ matched: 'selector' | 'text' }> {
+  const selector = args.selector === undefined ? undefined : requireSelector(args.selector);
+  const text = args.text;
+  if (text !== undefined && (typeof text !== 'string' || !text)) throw new BrowserActionError('bad-request', 'text must be non-empty');
+  if (!selector && text === undefined) throw new BrowserActionError('bad-request', 'selector or text is required');
+  const requested = args.timeoutMs === undefined ? limits.actionTimeoutMs : args.timeoutMs;
+  if (typeof requested !== 'number' || !Number.isFinite(requested) || requested < 0) throw new BrowserActionError('bad-request', 'timeoutMs must be a non-negative number');
+  const timeout = Math.min(requested, limits.actionTimeoutMs, 30000);
+  const deadline = Date.now() + timeout;
+  const expression = `(() => { const el = ${selector ? `(${findTarget})(${JSON.stringify(selector)})` : 'document.body'}; return !!el && ${text === undefined ? 'true' : `(el.innerText || '').includes(${JSON.stringify(text)})`}; })()`;
+  do {
+    if (await evaluateValue(cdp, expression)) return { matched: text === undefined ? 'selector' : 'text' };
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await realSleep(Math.min(POLL_MS, remaining));
+  } while (true);
+  throw new BrowserActionError('timeout', 'page condition was not met before the timeout');
 }
 
 export async function scrollAction(

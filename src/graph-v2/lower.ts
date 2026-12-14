@@ -186,7 +186,7 @@ function inferredUnitStepLimit(call: string, resolveUnit: LowerUnitResolver): nu
 function inferredCapabilityContract(type: string | undefined, withPayload: Record<string, unknown> | undefined): string | undefined {
   if (type === 'store') {
     const operation = withPayload?.op;
-    if (operation === 'get' || operation === 'list' || operation === 'query' || operation === 'read') return 'store.read@1';
+    if (operation === 'get' || operation === 'list' || operation === 'query' || operation === 'search' || operation === 'read') return 'store.read@1';
     if (operation === 'create' || operation === 'upsert' || operation === 'append' || operation === 'write') return 'store.write@1';
   }
   if (type === 'extract') return 'extract.item@1';
@@ -423,6 +423,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     }
     const ext = parseExt(combineExt(`${path}/ext`, errors, parseExt(node.ext, `${path}/ext`, errors),
       namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'browser', 'computer', 'ext',
+        ...(node.type === 'verify' && node.gate === 'same-head' ? ['gate'] : []),
         ...(record(node.input)?.memoryScope === undefined ? [] : ['input'])])), `${path}/ext`, errors);
     nodeExtById.set(node.id, ext);
     const map = record(node.map);
@@ -476,8 +477,8 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     if (node.with !== undefined && !withPayload) errors.push({ path: `${path}/with`, message: 'with 는 맵이어야 한다' });
     // CANVAS-PORT-BROWSER-PROFILE — the browser port names a profile (never the default box); it reaches the body as node input.
     let browserPort: BrowserPort | undefined;
-    // `with.browser` is reserved for the port: the node input's `browser` only ever comes from `browser:` below.
-    if (withPayload && Object.hasOwn(withPayload, 'browser')) errors.push({ path: `${path}/browser`, message: 'browser 포트는 노드의 browser: 하나로만 쓴다 (with.browser 는 쓰지 않는다)' });
+    // Reserve with.browser on every node: only a validated node port may select a browser profile.
+    if (withPayload && Object.hasOwn(withPayload, 'browser')) errors.push({ path: `${path}/browser`, message: "Use the node's browser port instead of with.browser" });
     else if (node.browser !== undefined) {
       const parsed = parseBrowserPort(node.browser);
       if (!parsed.port) errors.push({ path: `${path}/browser`, message: parsed.error ?? 'browser 포트가 올바르지 않다' });
@@ -633,7 +634,8 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       if (parsed.error) errors.push({ path: `${path}/computer`, message: parsed.error });
       else if (parsed.port) podPort = parsed.port;
     }
-    const v1Input: Record<string, unknown> = { ...(withPayload ?? {}),
+    const v1Input: Record<string, unknown> = {
+      ...(node.type === 'verify' && node.gate === 'same-head' ? { gate: node.gate } : {}), ...(withPayload ?? {}),
       ...(browserPort ? { browser: { ...browserPort } } : {}),
       ...(podPort ? { computer: { ...podPort } } : {}),
       ...(type ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),

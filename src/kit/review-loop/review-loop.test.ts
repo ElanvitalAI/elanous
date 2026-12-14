@@ -1,9 +1,9 @@
 // kit/review-loop — literal expectations (OPS-RULES 11 · independent of the product's own constants).
 import { describe, expect, test } from 'bun:test';
-import { failureReasonFromLog, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
+import { chargeSameHeadRun, countsSameHeadRun, rekeyStaleWaits, failureReasonFromLog, lastReviewPlacementFromLog, refusalFromLog, refusalWantsFull, overloadedNow, pickReviewer, planReviewTick, reviewWaitsFromLedger, runState, triageReview, emptyReviewLoopState, type ReviewLoopPolicy, type RunRow } from './index.js';
 import type { ReviewDecision } from '../review-mix/index.js';
 
-const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 }; // 출처: #43764 synthetic review-loop policies
+const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, sameHeadRunMax: 3, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 }; // 출처: #43764 synthetic review-loop policies
 const H = 'a'.repeat(40);
 // A decision shaped as decideReviewer builds it for a two-reviewer mix with grok as the one when_blocked fallback.
 const dec = (pr: number, primary: 'terra' | 'claude-acp', blocked: ReviewDecision['blocked'] = {}): ReviewDecision => {
@@ -136,5 +136,45 @@ describe('refusalFromLog (REVIEW-REFUSAL-NOT-REVIEWER)', () => {
     expect(refusalFromLog('{"pr":"1","failureReason":"ACP handshake timeout (60000ms)"}')).toBeNull();
     expect(refusalFromLog('')).toBeNull();
     expect(failureReasonFromLog(merge)).toBe('refused: delta-base-invalid:main-merge-resolution-unknown');
+  });
+
+  // REVIEW-POOL-NO-VERDICT (12-13 measured: #45628 — 77 terra runs on one head in 24h · 73 «failed» · not one charged to retries).
+  test('same-head cap: no-result runs (failed · stale-head) count · at the cap the key is held with an incident · a new key runs', () => {
+    const st = emptyReviewLoopState();
+    const k = `21@${H.slice(0, 12)}`;
+    for (const refused of ['stale-head:f9e6428b610f', null, 'delta-base-invalid:compare-unavailable']) if (countsSameHeadRun(refused)) chargeSameHeadRun(st, k, '2027-01-01T00:00:00Z');
+    expect(countsSameHeadRun('review-placement-unavailable')).toBe(false);
+    expect(countsSameHeadRun('waiver-needed')).toBe(false);
+    expect(st.headRuns?.[k]?.n).toBe(3);
+    const H2 = 'b'.repeat(40);
+    const p = planReviewTick({ now: new Date('2027-01-01T01:00:00Z'), state: st, runStates: new Map(), hasResult: () => false, free: 4, policy,
+      waits: [{ pr: 21, head: H, since: '2027-01-01T00:00:00Z' }, { pr: 22, head: H2, since: '2027-01-01T00:00:00Z' }],
+      decide: (pr: number) => pickReviewer(dec(pr, 'terra'), new Set()) });
+    expect(p.steps.map(s => s.target)).toEqual([`22@${H2.slice(0, 12)}`]);
+    expect(p.held.map(h => h.target)).toEqual([k]);
+    expect(p.incidents.map(i => i.key)).toEqual([`review-loop:no-result:${k}`]);
+    // below the cap the same key is still reviewed
+    const two = emptyReviewLoopState(); chargeSameHeadRun(two, k, '2027-01-01T00:00:00Z'); chargeSameHeadRun(two, k, '2027-01-01T00:05:00Z');
+    const q = planReviewTick({ now: new Date('2027-01-01T01:00:00Z'), state: two, runStates: new Map(), hasResult: () => false, free: 4, policy,
+      waits: [{ pr: 21, head: H, since: '2027-01-01T00:00:00Z' }], decide: (pr: number) => pickReviewer(dec(pr, 'terra'), new Set()) });
+    expect(q.steps.map(s => s.target)).toEqual([k]);
+  });
+
+  test('stale-head re-key applies to any wait source (a train ask on the old head is keyed by the PR\'s current head)', () => {
+    const H2 = 'c'.repeat(40);
+    const headNow = { '45628': { old: H, now: H2, at: '2027-01-01T00:00:00Z' } };
+    const train = [{ pr: 45628, head: H, since: '2027-01-01T00:00:00Z', trainAskedAt: '2027-01-01T00:00:00Z' }];
+    const r = rekeyStaleWaits(train, headNow);
+    expect(r.waits.map(w => w.head)).toEqual([H2]);
+    expect(Object.keys(r.keep)).toEqual(['45628']);
+  });
+
+  test('same-head cap survives 600 other keys (a key at the cap is never evicted · the map stays bounded)', () => {
+    const st = emptyReviewLoopState();
+    const held = `31@${H.slice(0, 12)}`;
+    for (let i = 0; i < 3; i++) chargeSameHeadRun(st, held, '2027-01-01T00:00:00Z', 3);
+    for (let i = 0; i < 600; i++) chargeSameHeadRun(st, `${1000 + i}@${H.slice(0, 12)}`, '2027-01-01T00:01:00Z', 3);
+    expect(st.headRuns?.[held]?.n).toBe(3);
+    expect(Object.keys(st.headRuns ?? {}).length).toBe(500);
   });
 });

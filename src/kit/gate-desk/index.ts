@@ -65,6 +65,7 @@ export interface DeskPolicy {
   /** GATE-DESK-LAUNCH-ZERO: a lane with room > 0 and launchable jobs queued that launches 0 for this many desk passes in a
    *  row is one incident (run doctor card) · null (absent in the yaml) = no incident. */
   readonly launchZeroTicksMax: number | null;
+  readonly zeroSuccess?: { readonly windowMin: number; readonly minRuns: number; readonly ownerDomain: string };
   /** GATE-DESK-INFRA-REQUEUE: an infra outcome (failed «infra …» · lost «runner pid … gone» — nothing was measured) goes back to
    *  the queue by the desk itself, on another host first, up to this many times per job · 0 (absent in the yaml) = off. */
   readonly infraRequeueMax?: number;
@@ -151,7 +152,17 @@ export function parseJobKinds(text: string): JobKinds {
       workspace: raw.workspace === undefined || raw.workspace === 'none' ? 'none' : raw.workspace === 'scratch' ? 'scratch' : (() => { throw new Error(`job-kinds.yaml: ${id}.workspace must be none | scratch`); })() });
   }
   const d = (doc.desk ?? {}) as Record<string, unknown>;
-  return { kinds, desk: { lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
+  let zeroSuccess: DeskPolicy['zeroSuccess'];
+  if (['zero_success_window_min', 'zero_success_min_runs', 'zero_success_owner_domain'].some(key => d[key] !== undefined)) {
+    const windowMin = intOf(d.zero_success_window_min, 'desk.zero_success_window_min');
+    const minRuns = intOf(d.zero_success_min_runs, 'desk.zero_success_min_runs');
+    const ownerDomain = d.zero_success_owner_domain;
+    if (!windowMin || !minRuns || typeof ownerDomain !== 'string' || !ownerDomain.trim()) {
+      throw new Error('job-kinds.yaml: desk zero-success needs a positive window, a positive run count and a liaison domain');
+    }
+    zeroSuccess = { windowMin, minRuns, ownerDomain };
+  }
+  return { kinds, desk: { ...(zeroSuccess ? { zeroSuccess } : {}), lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
     launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')),
     infraRequeueMax: d.infra_requeue_max === undefined ? 0 : intOf(d.infra_requeue_max, 'desk.infra_requeue_max'),
     infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min'),
@@ -362,7 +373,7 @@ export function finish(store: DeskStore, key: string, attempt: number, result: J
     }
     const { failed, ...res } = result;
     const next: Job = { ...cur, status: failed ? 'failed' : 'done', result: res, updatedAt: iso(nowMs), endedAt: iso(nowMs) };
-    store.write(next); store.event({ ev: next.status, key, rc: res.rc, ...(res.why ? { why: res.why } : {}), host: cur.host });
+    store.write(next); recordAttemptOutcome(store, next);
     return next;
   });
 }
@@ -513,8 +524,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
       if (over && cur.runner?.pid && cur.runner.host === deps.runnerHost && deps.alive(cur.runner.pid)) { try { deps.kill(cur.runner.pid); } catch { /* gone */ } }
-      store.write({ ...cur, status: 'lost', result: { rc: null, why }, updatedAt: iso(now), endedAt: iso(now) });
-      store.event({ ev: 'lost', key: j.key, why, host: cur.host });
+      const lost: Job = { ...cur, status: 'lost', result: { rc: null, why }, updatedAt: iso(now), endedAt: iso(now) };
+      store.write(lost); recordAttemptOutcome(store, lost);
       if (gone && cur.host) hostLossState(store, now, kinds, cur.host);
     });
     reaped.push({ key: j.key, why });
@@ -696,7 +707,11 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     store.withLock(j.key, () => {
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
-      if (pid === null) { store.write({ ...cur, status: 'failed', result: { rc: null, why: launchWhy }, updatedAt: iso(now), endedAt: iso(now) }); store.event({ ev: 'failed', key: j.key, why: launchWhy }); return; }
+      if (pid === null) {
+        const failed: Job = { ...cur, status: 'failed', result: { rc: null, why: launchWhy }, updatedAt: iso(now), endedAt: iso(now) };
+        store.write(failed); recordAttemptOutcome(store, failed);
+        return;
+      }
       store.write({ ...cur, runner: { host: deps.runnerHost, pid } });
     });
     store.event({ ev: 'launched', key: j.key, kind: j.kind, host, pid, attempt: j.attempt });
@@ -773,7 +788,11 @@ export function launchZeroIncidents(state: LaunchZeroState, ticksMax: number | n
 // ── WORKSPACE-BY-NEED ④: the same failure reason, repeated (the run doctor's incident) ─────────────────────────────────
 export interface RepeatedWhy { readonly why: string; readonly count: number; readonly kinds: readonly string[]; readonly lastAt: string }
 /** The reason with its volatile parts folded (hex ids · numbers · temp suffixes) — two ENOENTs on two jobs read as one. */
-export const foldWhy = (why: string): string => why.replace(/[0-9a-f]{8,}/giu, '<id>').replace(/-[A-Za-z0-9]{6}(?=\b|\/)/gu, '-<tmp>').replace(/\d+/gu, '<n>').trim();
+export const foldWhy = (why: string, foldScratchSuffix = true): string => {
+  const withoutIds = why.replace(/[0-9a-f]{8,}/giu, '<id>');
+  const reason = foldScratchSuffix ? withoutIds.replace(/-[A-Za-z0-9]{6}(?=\b|\/)/gu, '-<tmp>') : withoutIds;
+  return reason.replace(/\d+/gu, '<n>').trim();
+};
 /** Failed / lost jobs ended at or after `sinceMs`, grouped by folded reason · groups of `minRepeat` or more, most first. Pure. */
 export function repeatedFailureWhys(jobs: readonly Job[], sinceMs: number, minRepeat: number): RepeatedWhy[] {
   const groups = new Map<string, { count: number; kinds: Set<string>; lastAt: string }>();
@@ -797,4 +816,46 @@ export function deskRepeatDiagnosis(r: Pick<RepeatedWhy, 'why' | 'count'>): { cl
   if (r.why.startsWith('launch-zero ')) return { cls: 'desk-launch-zero', kind: 'infra', rx: `방이 있는데 ${r.count}틱 연속 발사 0 — ${r.why.slice(12, 200)} · 원인(호스트 원장·상한·슬롯)을 고친다` };
   if (/ENOENT|no such file|gave no pid|missing/iu.test(r.why)) return { cls: 'desk-launch-enoent', kind: 'infra', rx: `발사 경로(cwd·TMPDIR·작업 폴더)가 없다 ×${r.count} — 그 폴더를 누가 만드는지(작업 공간 선언) 고친다` };
   return { cls: 'desk-repeat', kind: 'unknown', rx: `같은 이유 ×${r.count} — 원문 확인 뒤 뿌리 수리` };
+}
+
+/** Record the completed attempt before an infra retry can erase its result from the job snapshot. */
+function recordAttemptOutcome(store: DeskStore, job: Job): void {
+  store.event({ ev: job.status, at: job.endedAt, key: job.key, kind: job.kind, attempt: job.attempt,
+    rc: job.result?.rc, why: job.result?.why, host: job.host });
+}
+
+export const JOB_KIND_ZERO_SUCCESS = 'job-kind-zero-success';
+export interface JobKindOutcomes {
+  readonly lastSuccess: number;
+  readonly failures: readonly { at: number; why: string; host: string }[];
+}
+
+/** Busy, cancelled and in-flight attempts have no completed outcome. Include legacy rows using the stable launch key. */
+export function jobKindOutcomes(events: string, kinds: JobKinds, now: number, windowMin: number): Map<string, JobKindOutcomes> {
+  const results = new Map<string, { lastSuccess: number; failures: JobKindOutcomes['failures'][number][] }>();
+  const seen = new Set<string>();
+  for (const line of events.split('\n')) {
+    let event: Record<string, unknown>;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (!event || (event.ev !== 'done' && event.ev !== 'failed' && event.ev !== 'lost')) continue;
+    const at = typeof event.at === 'string' ? Date.parse(event.at) : NaN;
+    if (!Number.isFinite(at) || at > now) continue;
+    const success = event.ev === 'done' && event.rc === 0;
+    if (!success && at < now - minutes(windowMin)) continue;
+    const key = typeof event.key === 'string' ? event.key : '';
+    const kind = typeof event.kind === 'string' ? event.kind : key.replace(/-[a-f0-9]{16}$/u, '');
+    if (!kinds.kinds.has(kind)) continue;
+    if (!success && key && typeof event.attempt === 'number') {
+      const id = `${key}:${event.attempt}:${at}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    const result = results.get(kind) ?? { lastSuccess: -Infinity, failures: [] };
+    if (success) result.lastSuccess = Math.max(result.lastSuccess, at);
+    else result.failures.push({ at,
+      why: typeof event.why === 'string' && event.why.trim() ? foldWhy(event.why, false) : event.rc == null ? String(event.ev) : `exit ${event.rc}`,
+      host: typeof event.host === 'string' ? event.host : 'unknown' });
+    results.set(kind, result);
+  }
+  return results;
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/RAIL-ELS-RESTART-KILLS-SEATS": {
+      "expect": "green",
+      "greenSince": "0.4.7 RAIL-ELS-RESTART-KILLS-SEATS",
+      "reason": "Main already preserves detached holder PTYs across els server restarts (SIGTERM/kickstart/systemd unit restart): MK, UX, TC, OP seat panes and hand panes keep identical els ls PIDs and ptyIds with zero exited panes."
+    }
+  }
+}

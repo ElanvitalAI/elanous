@@ -1,3 +1,4 @@
+import { PICK_PASSWORD_FUNCTION } from "./browser-element-pick";
 // DESKTOP-BROWSER-ELEMENT-PICK v1 — styles and source location of a picked element. Expected values are literals (rule 11).
 import { describe, expect, test } from 'bun:test';
 import { pickAttachmentText } from './browser-agent-actions';
@@ -92,5 +93,15 @@ describe('attachment', () => {
     expect(PICK_SOURCE_FUNCTION).toContain('__svelte_meta');
     expect(PICK_STYLES_FUNCTION).toContain('getComputedStyle(el)');
     for (const fn of [PICK_SOURCE_FUNCTION, PICK_STYLES_FUNCTION]) expect(fn).not.toMatch(/setAttribute|\.style\.|innerHTML\s*=/);
+  });
+});
+
+describe('password pick protection', () => {
+  test('refuses password fields and containers containing them', () => {
+    const check = (node: object) => (eval(`(${PICK_PASSWORD_FUNCTION})`) as (this: object) => boolean).call(node);
+    expect(check({ nodeType: 1, matches: (s: string) => s === 'input[type="password"]', querySelector: () => null })).toBe(true);
+    expect(check({ nodeType: 1, matches: () => false, querySelector: () => ({}) })).toBe(true);
+    expect(check({ nodeType: 1, matches: () => false, querySelector: () => null })).toBe(false);
+    expect(check({ nodeType: 3, parentElement: null })).toBe(true);
   });
 });

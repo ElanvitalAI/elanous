@@ -922,3 +922,30 @@ test('submitExisting refuses a PTY without complete writes, and a framed single-
   ptys[0]!.setScreen('• Working (1s • esc to interrupt)');
   expect(await sent).toMatchObject({ exitCode: 0, wrote: true });
 });
+
+test('a completed virtual child frame pages through wrapped output and clamps the scroll offset', async () => {
+  const { core, stored } = owner();
+  const text = 'abcdefghijklm\ncheck\nreview\ndone';
+  const pane = paneOf(core.openVirtual({ ws: 'HQ', cwd: '/', title: 'child', text: '' }));
+  expect(core.resize(pane, 10, 3).exitCode).toBe(0);
+  core.patchVirtual(pane, { text, state: 'done' });
+
+  expect(await core.frame(pane)).toEqual({ exitCode: 0, message: '[screen 10x3 scrolled-back=0]\ncheck\nreview\ndone' });
+  expect(await core.frame(pane, 1)).toEqual({ exitCode: 0, message: '[screen 10x3 scrolled-back=1]\nklm\ncheck\nreview' });
+  expect(await core.frame(pane, 3)).toEqual({ exitCode: 0, message: '[screen 10x3 scrolled-back=2]\nabcdefghij\nklm\ncheck' });
+  expect(stored().panes[0]?.scrollback).toBe(text);
+});
+
+test('short virtual frames and saved PTY frames keep their existing rendering', async () => {
+  const { core, ptys } = owner();
+  const child = paneOf(core.openVirtual({ ws: 'HQ', cwd: '/', title: 'child', text: 'check\ndone' }));
+  expect(core.resize(child, 10, 3).exitCode).toBe(0);
+  expect(await core.frame(child, 3)).toEqual({ exitCode: 0, message: 'check\ndone' });
+
+  const shell = paneOf(core.newPane({ ws: 'HQ', cwd: '/', command: ['sh'] }));
+  expect(core.resize(shell, 10, 3).exitCode).toBe(0);
+  ptys[0]!.setScreen('first\ncheck\nreview\ndone');
+  ptys[0]!.exit();
+  await settle();
+  expect(await core.frame(shell, 3)).toEqual({ exitCode: 0, message: 'first\ncheck\nreview\ndone' });
+});

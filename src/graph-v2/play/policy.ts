@@ -20,6 +20,8 @@ export interface WeavePlayPolicy {
     readonly boundaryContracts: readonly string[];
     readonly outputBodyMax: number;
     readonly graphCacheMax: number;
+    /** Web preview frames (phone · tablet · desktop). Ids and pixels come only from weave-play.yaml. */
+    readonly webSizes: readonly { readonly id: string; readonly widthPx: number; readonly heightPx: number }[];
   };
   readonly edges: {
     readonly defaultCount: number;
@@ -73,6 +75,7 @@ export function parseWeavePlayPolicy(raw: unknown): WeavePlayPolicy {
       boundaryContracts: strs(sim, 'boundary_contracts', 'sim'),
       outputBodyMax: int(sim, 'output_body_max', 'sim', 1),
       graphCacheMax: int(sim, 'graph_cache_max', 'sim', 1),
+      webSizes: webSizes(sim),
     },
     edges: {
       defaultCount, maxCount, axes: axes as EdgeAxis[],
@@ -81,6 +84,20 @@ export function parseWeavePlayPolicy(raw: unknown): WeavePlayPolicy {
       timeoutOvershootMs: int(edges, 'timeout_overshoot_ms', 'edges', 1),
     },
   };
+}
+
+
+function webSizes(sim: Record<string, unknown>): { id: string; widthPx: number; heightPx: number }[] {
+  const raw = sim.web_sizes;
+  if (!Array.isArray(raw) || raw.length < 3) throw new Error('weave-play.yaml: sim.web_sizes must list phone, tablet and desktop');
+  const seen = new Set<string>();
+  return raw.map((row, i) => {
+    if (!isRecord(row)) throw new Error(`weave-play.yaml: sim.web_sizes[${i}] must be a map`);
+    const id = str(row, 'id', `sim.web_sizes[${i}]`);
+    if (seen.has(id)) throw new Error(`weave-play.yaml: sim.web_sizes id ${id} is repeated`);
+    seen.add(id);
+    return { id, widthPx: int(row, 'width_px', `sim.web_sizes[${i}]`, 1), heightPx: int(row, 'height_px', `sim.web_sizes[${i}]`, 1) };
+  });
 }
 
 let cached: WeavePlayPolicy | undefined;

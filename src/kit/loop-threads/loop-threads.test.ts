@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { readFileSync } from 'node:fs';
-import { parseLoopThreads, readLoopThreads, stalledLoopAgents, stallIncident, threadBacklog, type LoopThreadsDecl } from './index.js';
+import { parseLoopThreads, readLoopThreads, stalledLoopAgents, stallIncident, threadBacklog, watchRunDoctor, type LoopThreadsDecl } from './index.js';
 import { calibrationLag, type PhaseRow } from '../op-phase/index.js';
 import { delegateRoute, signalCandidates } from '../decision-routing/mail-delegate.js';
 import { parseDecisionRouting } from '../decision-routing/index.js';
@@ -15,6 +15,12 @@ import { cosDoorPolicyFrom, cosDoorVerdict } from '../mail-door/cos-door.js';
 
 const REPO = join(import.meta.dir, '../../..');
 const MIN = 60_000; // 출처: 내부 문서 `LOOP-AGENT-V4` §7 (test clock unit · one minute in ms)
+
+test('the shipped run-doctor declaration: repair thread · self stall 15 min · backlog 3', () => {
+  const d = readLoopThreads('run-doctor', join(REPO, 'graphs', 'loop-agents'))!;
+  expect(d.threads.map(t => `${t.id}:${t.mode}:${t.budgetSec}:${t.lagTargetMin}`)).toEqual(['repair:in-tick:60:15']);
+  expect([d.incidentOwner, d.stallAfterMin, d.backlogTicks]).toEqual(['RUN-DOCTOR', 15, 3]);
+});
 
 test('the shipped steward-mail declaration: three threads · RUN-DOCTOR · 15 min stall · 3 ticks', () => {
   const d = readLoopThreads('steward-mail', join(REPO, 'graphs', 'loop-agents'))!;
@@ -57,6 +63,25 @@ test('stall watch: only agents with threads · a tick older than stall_after_min
     const s = stalledLoopAgents(state, defs, now);
     expect(s).toEqual([{ agent: 'cos', ageMin: 20, stallAfterMin: 15, owner: 'RUN-DOCTOR' }]);
     expect([stallIncident(s[0]!).key, stallIncident(s[0]!).owner]).toEqual(['loop-stalled:cos', 'RUN-DOCTOR']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('independent run-doctor watch: seeds 1–5 open one SUP incident only when the main tick is past its budget', () => {
+  const root = mkdtempSync(join(tmpdir(), 'run-doctor-watch-'));
+  const defs = join(REPO, 'graphs', 'loop-agents');
+  const now = Date.parse('2026-12-08T09:00:00Z');
+  try {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const fresh = watchRunDoctor(root, defs, now, () => (seed - 1) * MIN);
+      expect(fresh).toMatchObject({ stalled: false, incident: null, stallAfterMin: 15 });
+      const stopped = watchRunDoctor(root, defs, now, () => (15 + seed) * MIN);
+      expect(stopped.stalled).toBe(true);
+      expect(stopped.incident).toMatchObject({ key: 'loop-stalled:run-doctor', owner: 'SUP', severity: 'P1' });
+      expect(stopped.ageMin).toBe(15 + seed);
+      const again = watchRunDoctor(root, defs, now, () => (15 + seed) * MIN);
+      expect(again.incident?.key).toBe(stopped.incident?.key);
+    }
+    expect(watchRunDoctor(root, defs, now, () => null).stalled).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

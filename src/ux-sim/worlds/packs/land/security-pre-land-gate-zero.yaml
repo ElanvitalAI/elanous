@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: SECURITY-PRE-LAND-GATE-ZERO
+    module: src/ux-sim/sim-world/land/security-pre-land-gate-zero.ts
+  - id: SECURITY-UNKNOWN-FAIL-POST-LAND-REVIEW
+    module: src/ux-sim/sim-world/land/security-pre-land-gate-zero.ts

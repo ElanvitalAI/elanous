@@ -65,12 +65,15 @@ export interface MountShareOpts {
 
 /** Read `global.nexus.pwa.shareTailnet` switch (default 'ask' when unset). Outside the operational universe it reads
  *  `disabled` — a test/sim daemon on a copied config never re-mounts the share (TEST-UNIVERSE-NO-TAILNET-SHARE). */
-export function readShareSwitch(universe: ShareUniverse = shareUniverse()): ShareTailnetValue {
+export function readShareSwitch(universe: ShareUniverse = shareUniverse(), options?: { strict?: boolean }): ShareTailnetValue {
   let raw: ShareTailnetValue = 'ask';
   try {
-    const v = readSwitchValue(readUserConfig(), 'global.nexus.pwa.shareTailnet');
+    const v = readSwitchValue(readUserConfig(options), 'global.nexus.pwa.shareTailnet', options);
     if (v === 'enabled' || v === 'disabled') raw = v;
-  } catch { /* swallow — config absent, treat as 'ask' */ }
+    else if (options?.strict && v !== undefined && v !== 'ask') throw new Error('Invalid tailnet sharing setting');
+  } catch (error) {
+    if (options?.strict) throw error;
+  }
   const effective = switchForUniverse(raw, universe);
   if (effective !== raw) {
     try { debug.log('share.auto-mount', 'test-universe-off', { universe, configured: raw }); } catch { /* never throw */ }

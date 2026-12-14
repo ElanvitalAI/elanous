@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-PHOTOCRAFT-DICT
+    module: src/ux-sim/sim-world/desktop/booth-photocraft-dict.ts
+  - id: BOOTH-PHOTOCRAFT-DICT-REFUSE
+    module: src/ux-sim/sim-world/desktop/booth-photocraft-dict.ts
+  - id: BOOTH-PHOTOCRAFT-DICT-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-photocraft-dict.ts

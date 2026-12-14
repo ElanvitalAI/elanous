@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-SWEEP-LIVE-DETECTORS": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Eight audit findings are recorded once each, out-of-window rows are excluded, and unreadable evidence is unknown"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: FLEET-BATCH-POOL-GATE
+    module: src/ux-sim/sim-world/ops/fleet-batch-pool-gate.ts

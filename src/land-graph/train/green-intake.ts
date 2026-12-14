@@ -60,16 +60,21 @@ export function greenReceiptIn(path: string, pr: number): Receipt | null {
   return { pr, head: row.head, receipt, at: row.mtimeMs, ...(row.patchIdVerbatim ? { recorded: { patchId: row.patchIdVerbatim, whitespaceCounts: true } } : {}) };
 }
 
-/** One door call per (receipt head → PR head) in a sweep · same head = no call · no port / unmeasured = not carried (fail closed). */
+/** One door call per (receipt head → PR head) in a sweep. Unmeasured results are provisional. */
 function carryMemo(carries: GreenCarries | undefined) {
-  const memo = new Map<string, IdentityMatch | null>();
-  return (r: Receipt, head: string): IdentityMatch | null => {
-    if (r.head === head || !carries) return null;
-    const k = `${r.pr}\0${r.head}\0${head}`;
+  const memo = new Map<string, IdentityMatch>();
+  return (r: Receipt, head: string): IdentityMatch => {
+    if (r.head === head) return { same: true, via: 'same-head', patchId: '' };
+    const k = `${r.pr}\0${r.head}\0${head}\0${r.recorded?.patchId ?? ''}`;
     if (!memo.has(k)) {
-      let m: IdentityMatch | null;
-      try { m = carries(r.pr, r.head, head, r.recorded); } catch { m = null; }
-      memo.set(k, m);
+      let match: IdentityMatch;
+      try {
+        match = carries?.(r.pr, r.head, head, r.recorded)
+          ?? { same: false, unmeasured: true, reason: 'Identity gate unavailable' };
+      } catch {
+        match = { same: false, unmeasured: true, reason: 'Identity gate failed' };
+      }
+      memo.set(k, match);
     }
     return memo.get(k)!;
   };
@@ -209,7 +214,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     const judged = new Set<string>();
     try {
     const carry = carryMemo(d.carries);
-    const carriedFor = (r: Receipt, pr: GreenPr) => carry(r, pr.head)?.same === true;
+
     let evictedBook: ReadonlyMap<number, { head: string }> = new Map();
     try { evictedBook = d.evicted?.() ?? new Map(); } catch (e) { d.ledger({ event: 'train.green-intake-evicted-unreadable', error: String(e).slice(0, 200) }); }
     const evictedFor = (pr: number, cur: GreenPr) => evictedHeadOf(evictedBook, pr, cur.head);
@@ -219,9 +224,18 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     for (const r of pending) {
       const pr = facts.get(r.pr);
       if (!pr || current.has(r.pr) || seen.get(r.receipt) === r.at) continue;
-      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carriedFor(r, pr), evictedFor(r.pr, pr)) === 'admit') current.set(r.pr, await d.readCurrent(r.pr));
+      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carry(r, pr.head).same, evictedFor(r.pr, pr)) === 'admit') {
+        current.set(r.pr, await d.readCurrent(r.pr));
+      }
     }
-    const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; repeats?: number; final?: boolean }[] = [];
+    // Precompute both snapshot and live comparisons before acquiring the queue lock (the gate can read git).
+    const identities = new Map(pending.flatMap(r => {
+      const pr = facts.get(r.pr);
+      if (!pr) return [];
+      const live = current.get(r.pr);
+      return [[r.receipt, { snapshot: carry(r, pr.head), live: live && carry(r, live.head) }] as const];
+    }));
+    const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; identity: IdentityMatch; repeats?: number; final: boolean }[] = [];
     if (!d.queue.transact(before => {
       const queue = new Map(parseQueue(before).map(q => [q.pr, q]));
       const changes = new Map<number, string>();
@@ -231,14 +245,18 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         if (!pr) continue;
         const h = state(r.pr);
         const line = queue.get(r.pr);
-        let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap, carriedFor(r, pr), evictedFor(r.pr, pr));
-        // GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR already left (and the identity door does not carry) never becomes
-        // admissible again — the PR's new head needs its own receipt (another file). The race recheck below is not final.
-        const final = why === 'stale-head' || why === 'stale-evicted';
+        const measured = identities.get(r.receipt)!;
+        let identity = measured.snapshot;
+        let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap, identity.same, evictedFor(r.pr, pr));
+        // A measured mismatch can be retired. A failed identity read or a live recheck race must be retried.
+        const final = (why === 'stale-head' && !identity.same && !identity.unmeasured) || why === 'stale-evicted';
         if (why === 'admit') {
           if (!current.has(r.pr)) continue; // the queue changed since the snapshot — the next sweep rechecks it
           const live = current.get(r.pr);
-          why = live?.head !== pr.head || live.state !== pr.state || live.draft !== pr.draft ? 'stale-head' : why;
+          if (live?.head !== pr.head || live.state !== pr.state || live.draft !== pr.draft) {
+            why = 'stale-head';
+            identity = measured.live ?? { same: false, unmeasured: true, reason: 'Current PR unavailable' };
+          }
         }
         let repeats: number | undefined;
         if (why === 'admit') {
@@ -247,8 +265,8 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
           queue.set(r.pr, { pr: r.pr, note });
           repeats = h.reserved?.receipt === r.receipt ? h.reserved.repeats : (h.repeats ?? 0) + (h.departed === undefined ? 0 : 1);
         }
-        decisions.push({ r, h, why, repeats, final });
-        if (why !== undefined) judged.add(r.receipt);
+        decisions.push({ r, h, why, identity, repeats, final });
+        if (why !== undefined && (identity.same || !identity.unmeasured)) judged.add(r.receipt);
       }
       if (!changes.size) return;
       // Phase 1 (before the rename): the intent counts the repeat, so a death after the rename cannot lose it.
@@ -270,10 +288,10 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       for (const line of changes.values()) if (line) next.push(line);
       return next.join('\n') + '\n';
     })) return handled;
-    for (const { r, h, why, repeats, final } of decisions) {
+    for (const { r, h, why, identity, repeats, final } of decisions) {
       // GREEN-INTAKE-STALE-SEEN (12-10 18:2x KST: 66 «stale-head» skips in 1 h = 2 PRs × 33 sweeps, each sweep a GitHub facts read for
       // a receipt that can never board): a final stale-head is seen once — one skip row, no further reads for that receipt.
-      if (why === 'admit' || why === 'landed' || final) seen.set(r.receipt, r.at);
+      if (judged.has(r.receipt) && (why === 'admit' || why === 'landed' || final)) seen.set(r.receipt, r.at);
       if (why === 'admit' || why === 'repeat-cap') handled.add(r.pr);
       if (why === 'admit') {
         // Phase 2 (after the rename): commit.
@@ -281,9 +299,9 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         h.repeats = repeats;
         delete h.reserved;
         // 관측: a carried admission names the head it stands for and how (the train's verifyReceipt carries it the same way).
-        const m = carry(r, facts.get(r.pr)?.head ?? r.head);
+        const m = identity;
         d.ledger({ event: 'train.green-intake', pr: r.pr, head: r.head.slice(0, 12), receipt: r.receipt, receiptAt: r.at, repeats: h.repeats,
-          ...(m?.same ? { carriedTo: facts.get(r.pr)!.head.slice(0, 12), via: m.via } : {}) });
+          ...(m.same && m.via !== 'same-head' ? { carriedTo: facts.get(r.pr)!.head.slice(0, 12), via: m.via } : {}) });
       } else if (!why && h.departed !== undefined && r.head === h.departedHead && r.at <= h.departed) {
         const key = `${r.pr}:${h.departed}`;
         if (!departureActions.has(key)) {
@@ -292,7 +310,9 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
           departureActions.add(key);
         }
       } else if (why) {
-        d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why });
+        d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why,
+          identity: identity.same ? 'same' : identity.unmeasured ? 'unmeasured' : 'changed',
+          identityReason: identity.same ? identity.via : identity.reason });
         if (why === 'round-cap') prescribe(r, h, facts.get(r.pr)?.roundVerdict);
         if (why !== 'repeat-cap' || !d.card || (h.card && !h.cardPending)
           || at - (h.cardAttempt ?? -Infinity) < policy.tickMs) continue;

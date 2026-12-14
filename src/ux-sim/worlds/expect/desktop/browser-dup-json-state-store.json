@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-DUP-JSON-STATE-STORE": {
+      "expect": "green",
+      "reason": "BrowserPane actions persist through real stores, replacements preserve private permissions and clean up on failure, and the shared store is the sole browser rename owner.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

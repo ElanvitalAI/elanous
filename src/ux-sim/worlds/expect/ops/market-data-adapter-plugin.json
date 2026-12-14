@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MARKET-DATA-ADAPTER-PLUGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Fixture and plugin contract is verified."
+    }
+  }
+}

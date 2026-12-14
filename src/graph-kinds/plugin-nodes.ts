@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from 'fs';
 import { isAbsolute, relative, resolve } from 'path';
 import { parse } from 'yaml';
 import type { PluginManifest } from '../plugins/core/manifest.js';
-import { registerNodeKind, type GraphKind, type NodeKindEgressPolicy, type NodeKindRun } from './registry.js';
+import { isNodeKindAudience, registerNodeKind, type GraphKind, type NodeKindAudience, type NodeKindEgressPolicy, type NodeKindRun } from './registry.js';
 
 export interface PluginNodeLoadResult {
   errors: string[];
@@ -87,6 +87,9 @@ export function loadPluginNodes(pluginDir: string, manifest: PluginManifest): Pl
       }
       const egress = node.egress !== undefined ? parseEgressPolicy(node.egress) : undefined;
       const secrets = node.secrets !== undefined ? parseSecretsList(node.secrets) : undefined;
+      // WEAVE-PALETTE-NO-HQ-KITS-1213 — `audience: hq` keeps an operating-organization node out of a normal palette.
+      if (node.audience !== undefined && !isNodeKindAudience(node.audience)) throw new Error('audience must be product or hq');
+      const audience = node.audience as NodeKindAudience | undefined;
       const kind = `${manifest.id}:${node.kind}`;
       const registration = registerNodeKind({
         graph: node.graph as GraphKind,
@@ -98,6 +101,7 @@ export function loadPluginNodes(pluginDir: string, manifest: PluginManifest): Pl
         ...(run ? { run } : {}),
         ...(egress ? { egress } : {}),
         ...(secrets ? { secrets } : {}),
+        ...(audience ? { audience } : {}),
       });
       if (!registration.ok) throw new Error(`node ${kind} rejected: ${registration.reason}`);
     } catch (err) {

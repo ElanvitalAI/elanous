@@ -3,6 +3,7 @@
 // and companion_browser_* runtimes, and the ego lite / Aside drivers of graphs/policies/browser-workers.yaml.
 
 import { BrowserContract, CONTRACT_ACTIONS, defaultShotPath, parseContractPolicy, type ContractAction, type ContractPorts, type VisitDriverPort } from '../browser-contract/contract.js';
+import { fileProfileStore, parseProfilesPolicy, ProfileBook } from '../browser-contract/profiles.js';
 import { BROWSER_MODEL_STEPS, parseWorldPolicy, type BrowserModelStep } from '../browser-world/policy.js';
 import { browserRunContext, StepLedger, validBrowserActorKey } from '../browser-world/receipts.js';
 import { liveBrowserPlaybooks, playbookSite } from '../browser-world/live-playbooks.js';
@@ -18,7 +19,8 @@ export { BROWSER_CONTRACT_TOOL_NAMES, BROWSER_CONTRACT_MCP_CATALOG_ENTRIES } fro
 
 const RUNTIMES = new Map<string, ToolRuntime>([...DESKTOP_BROWSER_RUNTIMES, ...COMPANION_BROWSER_RUNTIMES].map((r) => [r.id, r]));
 
-let visitDrivers: Promise<Record<string, VisitDriverPort>> | null = null;
+const visitDrivers = new Map<string, Promise<Record<string, VisitDriverPort>>>();
+let profileBook: ProfileBook | null | undefined;
 
 export function liveContractPorts(): ContractPorts {
   return {
@@ -32,9 +34,26 @@ export function liveContractPorts(): ContractPorts {
       }
     },
     present: (body) => body === 'desktop' ? desktopBrowserBridgePresent() : body === 'companion' ? companionHubPresent() : false,
-    async visitDriver(provider) {
-      visitDrivers ??= import('../nexus/worker-registry/browser-providers.js').then((m) => m.buildBrowserDrivers(m.parseBrowserWorkerPolicy()) as unknown as Record<string, VisitDriverPort>);
-      return (await visitDrivers)[provider] ?? null;
+    async visitDriver(provider, box) {
+      // A named profile drives its own Aside sub-profile (ELANOUS-BROWSER-PROFILES); no box = the env-chosen profile.
+      const key = box ? `${box.profile}\u0000${box.account ?? ''}` : '';
+      let drivers = visitDrivers.get(key);
+      if (!drivers) {
+        drivers = import('../nexus/worker-registry/browser-providers.js').then((m) => m.buildBrowserDrivers(m.parseBrowserWorkerPolicy(), box ? { profile: box.profile, ...(box.account ? { account: box.account } : {}) } : {}) as unknown as Record<string, VisitDriverPort>);
+        visitDrivers.set(key, drivers);
+      }
+      return (await drivers)[provider] ?? null;
+    },
+    profiles() {
+      if (profileBook === undefined) {
+        try {
+          const policy = parseProfilesPolicy();
+          profileBook = new ProfileBook(policy, fileProfileStore(getElanousConfigDir(), policy));
+        } catch {
+          profileBook = null;
+        }
+      }
+      return profileBook;
     },
     shotPath: (body) => defaultShotPath(body, Date.now()),
     configDir: () => { try { return getElanousConfigDir(); } catch { return null; } },
@@ -57,7 +76,7 @@ export function anyBrowserBodyPresent(): boolean {
   return Boolean(which && (which('ego-browser') || which('aside')));
 }
 
-const PAGE_ARGS = ['url', 'selector', 'text', 'submit', 'clear', 'tabId', 'consentCardId', 'reason', 'prompt', 'goal', 'instance', 'runId', 'actorId'] as const;
+const PAGE_ARGS = ['url', 'selector', 'text', 'submit', 'clear', 'tabId', 'consentCardId', 'reason', 'prompt', 'goal', 'instance', 'runId', 'actorId', 'asideProfile', 'asideAccount'] as const;
 
 async function run(name: BrowserContractToolName, req: Record<string, unknown>): Promise<ToolRunResult> {
   const c = live();
@@ -97,6 +116,7 @@ export async function runBrowserAction(
     need: typeof req.need === 'string' ? req.need : undefined,
     body: typeof req.body === 'string' ? req.body : undefined,
     args,
+    ...(typeof req.profile === 'string' ? { profile: req.profile, owner: typeof req.owner === 'string' ? req.owner : undefined } : {}),
   };
   if (!BROWSER_MODEL_STEPS.includes(step)) return contract.act({ action: requested as ContractAction, ...target });
   if (!goal) return { ok: false, code: 'bad-request', output: 'Describe what this browser step should accomplish.' };
@@ -141,6 +161,10 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
         goal: { type: 'string', description: 'What to read, evaluate, or draft from the current page' },
         actorId: { type: 'string', description: 'Browser session correlation ID for receipts and playbook facts' },
         runId: { type: 'string', description: 'Task run ID shared by browser actions on the same actor' },
+        profile: { type: 'string', description: 'Work in this named browser profile — one box per account (lower-case name). Created on first use, reused after. Runs in its own Aside sub-profile (the Elanous agent tab gets per-profile boxes in a later stage).' },
+        owner: { type: 'string', description: 'The Elan that owns the profile when no signed-in member is known (a verified member always owns their own; another owner\'s profile is refused).' },
+        asideProfile: { type: 'string', description: 'When creating a profile: the existing Aside sub-profile it maps to (default elanous-<profile>).' },
+        asideAccount: { type: 'string', description: 'When creating a profile: the Aside account id.' },
       },
       required: ['action'],
     },
@@ -156,5 +180,9 @@ export const BROWSER_CONTRACT_RUNTIMES: ToolRuntime[] = BROWSER_CONTRACT_TOOL_NA
   id: name,
   spec: SPECS[name],
   surfaces: ['tui', 'mcp'],
-  run: (req: Record<string, unknown>) => run(name, req ?? {}),
+  // ELANOUS-BROWSER-PROFILES: a verified caller (member · app owner) owns the profile — the model cannot name another owner.
+  run: (req: Record<string, unknown>, context) => {
+    const verified = context?.appDeploymentOwner?.memberId ?? context?.verifiedOwner?.id;
+    return run(name, verified ? { ...(req ?? {}), owner: verified } : (req ?? {}));
+  },
 }));

@@ -1,0 +1,3 @@
+skill_dir: skills
+skill_marker: SKILL.md
+sidecar: node-decl.yaml

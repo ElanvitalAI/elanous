@@ -18,7 +18,7 @@ function defaultUserConfig(): UserConfig {
   return { version: USER_CONFIG_VERSION, global: {}, tabs: {} };
 }
 
-function loadUserConfig(path: string): UserConfig {
+function loadUserConfig(path: string, strict = false): UserConfig {
   let raw: string;
   try {
     raw = readFileSync(path, 'utf-8');
@@ -34,6 +34,10 @@ function loadUserConfig(path: string): UserConfig {
   if (parsed.version !== undefined && parsed.version !== USER_CONFIG_VERSION) {
     throw new Error('Unsupported NEXUS user config version');
   }
+  if (strict && parsed.global !== undefined
+    && (!parsed.global || typeof parsed.global !== 'object' || Array.isArray(parsed.global))) {
+    throw new Error('NEXUS global config must be a JSON object');
+  }
   // The shared config may predate the NEXUS version field. Keep its keys
   // when initializing the NEXUS sections, including keys owned by other readers.
   return {
@@ -44,10 +48,11 @@ function loadUserConfig(path: string): UserConfig {
   };
 }
 
-export function readUserConfig(): UserConfig {
+export function readUserConfig(options?: { strict?: boolean }): UserConfig {
   try {
-    return loadUserConfig(userConfigPath());
-  } catch {
+    return loadUserConfig(userConfigPath(), options?.strict);
+  } catch (error) {
+    if (options?.strict) throw error;
     return defaultUserConfig();
   }
 }
@@ -94,11 +99,11 @@ export function patchUserConfig(mutate: (cfg: UserConfig) => void | false): User
  *  stored in UserConfig (or undefined if unset). The first segment must
  *  be 'global' or 'tabs'. For tabs, the second segment is the tab id
  *  (literal · NOT a wildcard) and the rest is the field path. */
-export function readSwitchValue(cfg: UserConfig, switchId: string): unknown {
+export function readSwitchValue(cfg: UserConfig, switchId: string, options?: { strict?: boolean }): unknown {
   const parts = switchId.split('.');
   if (parts.length < 2) return undefined;
   if (parts[0] === 'global') {
-    return readNested(cfg.global as Record<string, unknown>, parts.slice(1));
+    return readNested(cfg.global as Record<string, unknown>, parts.slice(1), options?.strict);
   }
   if (parts[0] === 'tabs') {
     const tabId = parts[1];
@@ -106,7 +111,7 @@ export function readSwitchValue(cfg: UserConfig, switchId: string): unknown {
     const tabCfg = cfg.tabs[tabId];
     if (!tabCfg) return undefined;
     if (parts.length === 2) return tabCfg;
-    return readNested(tabCfg as Record<string, unknown>, parts.slice(2));
+    return readNested(tabCfg as Record<string, unknown>, parts.slice(2), options?.strict);
   }
   return undefined;
 }
@@ -133,9 +138,13 @@ export function writeSwitchValue(cfg: UserConfig, switchId: string, value: unkno
   throw new Error(`unsupported switch scope: ${parts[0]}`);
 }
 
-function readNested(obj: Record<string, unknown>, path: string[]): unknown {
+function readNested(obj: Record<string, unknown>, path: string[], strict = false): unknown {
   let cur: unknown = obj;
   for (const seg of path) {
+    if (cur === undefined) return undefined;
+    if (strict && (cur === null || typeof cur !== 'object' || Array.isArray(cur))) {
+      throw new Error('Invalid NEXUS switch path');
+    }
     if (cur == null || typeof cur !== 'object') return undefined;
     cur = (cur as Record<string, unknown>)[seg];
   }

@@ -783,3 +783,26 @@ it('stops an agy initialize stall after the five-second probe without opening a 
   expect(session).not.toHaveBeenCalled();
   expect(stop).toHaveBeenCalledTimes(1);
 }, 10_000); // 출처: AGY-EXEC-HANG five-second deadline plus test-runner headroom.
+
+// REVIEW-POOL-NO-VERDICT (12-13 measured: claude-acp 52 turns/24h `stopReason=error` · 0 chars → folded into «no-verdict-line»).
+describe('ACP reviewer — an empty turn the agent stopped is the reviewer\'s failure (REVIEW-POOL-NO-VERDICT)', () => {
+  const agentStopping = (stopReason: string, chunk = ''): AcpAgent => ({
+    start: async () => {}, getCapabilities: () => null, newSession: async () => 'session-1', selectSessionModel: async () => null,
+    prompt: async (_sid: string, _blocks: unknown[], onUpdate: (u: unknown) => void) => {
+      if (chunk) onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
+      return { stopReason };
+    },
+    stop: async () => {}, cancel: async () => {},
+  } as unknown as AcpAgent);
+  const run = (agent: AcpAgent) => makeAcpReviewLLM({ cwd: process.cwd(), backend: 'claude', timeoutMs: 5_000, createAgent: () => agent })('review prompt');
+
+  it('stopReason=error with no text throws acp-stop:error (not an empty answer)', async () => {
+    await expect(run(agentStopping('error'))).rejects.toThrow(/^acp-stop:error: claude ended the turn with no text/u);
+  });
+  it('end_turn with no text stays an empty answer (the verdict parser names it)', async () => {
+    expect(await run(agentStopping('end_turn'))).toBe('');
+  });
+  it('a stopped turn that did answer keeps its text', async () => {
+    expect(await run(agentStopping('max_tokens', 'VERDICT: WARN'))).toBe('VERDICT: WARN');
+  });
+});

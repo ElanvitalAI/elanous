@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BROWSER-PROFILES-ISOLATED": {
+      "expect": "green",
+      "reason": "Two named profiles run in separate Aside sub-profiles and never see each other's sign-in.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-PROFILES-REUSE": {
+      "expect": "green",
+      "reason": "A profile is created on first use and reused after, with no new box and no sign-in card.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-PROFILES-SIGNIN-CARD": {
+      "expect": "green",
+      "reason": "A sign-in wall raises one card per profile and site and stays needed until a step there succeeds; redirects ask for the final host.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-PROFILES-SIGNIN-EXPIRED": {
+      "expect": "green",
+      "reason": "An expired sign-in raises exactly one new card.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-PROFILES-GUARDS": {
+      "expect": "green",
+      "reason": "Profile names, the machine limit and owners are enforced; the book holds names only.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-PROFILES-ASIDE-DOWN": {
+      "expect": "green",
+      "reason": "Aside unavailable or failing mid-visit stops the step with what to do; the box resumes when Aside is back and never enters a shared jar.",
+      "greenSince": "2026-12-06"
+    },
+    "desktop/DESKTOP-BROWSER-PROFILES-BUILTIN-NEVER-SHARED": {
+      "expect": "green",
+      "reason": "Profile work never runs in the built-in tab's single agent jar; work without a profile is unchanged.",
+      "greenSince": "2026-12-06"
+    }
+  }
+}

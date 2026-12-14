@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-REGISTRY-6EDB87
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-REGISTRY-6EDB87.ts
+# Synthetic registration events for the split graph-kind registry. Numbers are the scene clock and
+# the known core-kind counts (not host, model, or policy literals).
+fixture:
+  harnessCore: 12
+  workflowCore: 24
+  plugin: demo
+  kind: demo:echo
+  bash: "printf split"
+  badKind: agent
+  duplicateReason: duplicate
+  coreReason: core-kind
+  badNameReason: bad-name

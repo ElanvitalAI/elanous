@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CONDUCTOR-WRITE-BUDGET": {
+      "expect": "green",
+      "reason": "The real write node respects its per-tick call budget under excess demand.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

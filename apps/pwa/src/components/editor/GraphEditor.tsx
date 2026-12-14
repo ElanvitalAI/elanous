@@ -26,6 +26,7 @@ import { addNode, emptyGraph, fromYaml, setTerminal, toYaml, validateGraph, type
 import { addNode as addWorkflowNode } from '@/components/workflows/workflow-graph-mutations';
 import type { WorkflowDefinitionLike, NodeVariant } from '@/components/workflows/workflow-graph-layout';
 import { workflowText } from '../../../../../src/ui/workflow-brand';
+import { useDesktopShell } from '@/lib/desktop-menu-tree';
 
 function PaletteContents({ groups, onAdd }: { groups: GraphEditorNodeGroup[]; onAdd?: (entry: GraphKindEntry) => void }) {
   return <>
@@ -146,7 +147,8 @@ function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[];
     const yaml = wireGraph(graph, name, nodes, edges);
     if (graph === 'harness') {
       const local: CanvasGraph = fromYaml(yaml);
-      const result = validateGraph(local, groups.find((group) => group.graph === graph)!.kinds.map((entry) => entry.kind));
+      // Validation reads every known kind, not the audience-filtered palette (WEAVE-PALETTE-NO-HQ-KITS-1213).
+      const result = validateGraph(local, groups.find((group) => group.graph === graph)!.known.map((entry) => entry.kind));
       if (!result.ok) { setMessages((current) => ({ ...current, [graph]: result.issues.map((issue) => issue.message).join(', ') })); return; }
     }
     setBusy(true);
@@ -301,8 +303,11 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
   const onRunStatus = useCallback((status: Record<string, NodeRunStatus> | undefined) => setRunStatus(status), []);
   const workflowKinds = useQuery({ queryKey: ['graph-kinds', 'workflow'], queryFn: () => client.getGraphKinds('workflow'), retry: false });
   const harnessKinds = useQuery({ queryKey: ['graph-kinds', 'harness'], queryFn: () => client.getGraphKinds('harness'), retry: false });
-  const groups = useMemo(() => graphEditorNodeGroups([...(workflowKinds.data?.kinds ?? []), ...(harnessKinds.data?.kinds ?? [])]), [workflowKinds.data, harnessKinds.data]);
+  // WEAVE-PALETTE-NO-HQ-KITS-1213 — kit:* and other `audience: hq` kinds only with Settings → Advanced.
+  const { advanced } = useDesktopShell();
+  const groups = useMemo(() => graphEditorNodeGroups([...(workflowKinds.data?.kinds ?? []), ...(harnessKinds.data?.kinds ?? [])], { advanced }), [workflowKinds.data, harnessKinds.data, advanced]);
   const palette = groups.find((group) => group.graph === mode)!.kinds;
+  const knownKinds = groups.find((group) => group.graph === mode)!.known;
   const fallback = groups.find((group) => group.graph === mode)!.fallback;
   const openLibrary = (graph: GraphEditorMode) => {
     if (graph !== mode) { setCanvas(null); setShareContext(null); setRunStatus(undefined); selectMode(graph); }
@@ -342,7 +347,7 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
         </div>
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col max-lg:overflow-y-auto">
-            <GraphCanvasEditor key={canvas.key} palette={palette} client={client} wizardMode={wizardDriven}
+            <GraphCanvasEditor key={canvas.key} palette={palette} knownKinds={knownKinds} client={client} wizardMode={wizardDriven}
               {...(canvas.graph ? { initialGraph: canvas.graph, initialSaved: canvas.saved } : {})}
               {...(runStatus ? { nodeStatus: runStatus } : {})}
               {...(wizard.replace ? { replace: wizard.replace } : {})}

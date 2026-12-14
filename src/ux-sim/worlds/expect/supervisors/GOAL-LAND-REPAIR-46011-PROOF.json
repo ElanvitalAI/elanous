@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46011-PROOF": {
+      "expect": "green",
+      "reason": "Spot workers below the RAM floor stay out of the TSC pool. Landing intake admits a ready PR with a green same-head receipt and rejects conflicting, stale, or draft candidates.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

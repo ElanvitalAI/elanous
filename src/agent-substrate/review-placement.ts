@@ -9,7 +9,7 @@ import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
 import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
 import { loadReviewMixPolicy, REVIEWERS, type Reviewer } from '../kit/review-mix/index.js';
 import { OVERLOAD_RE } from '../kit/review-loop/index.js';
-import { livePrHeadRetrySpent, liveReviewFailureBlocks } from '../kit/review-mix/live.js';
+import { grokPlacementBlock, livePrHeadRetrySpent, liveReviewFailureBlocks, type GrokQuotaIo } from '../kit/review-mix/live.js';
 import { redactSecretText } from '../debug/log.js';
 import type { BrainChoice } from '../kit/brain-door/door.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../kit/resource-facts/defaults.js';
@@ -547,7 +547,10 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     }
     if (decision || d.now() - t0 >= i.policy.waitMaxMin * 60_000) {
       const reason = decision
-        ? placementFailures.join(' | ')
+        ? [...placementFailures, ...order.filter(candidate => candidate !== reviewer && !tried.has(candidate)).flatMap(candidate => {
+          const reason = blocked(candidate);
+          return reason ? [`${candidate} blocked: ${reason}`] : [];
+        })].join(' | ')
         : `no remote review host free for ${Math.round((d.now() - t0) / 60_000)} min · ${why}`;
       d.log('wait-expired', { waitedMs: d.now() - t0, prs, why: reason });
       d.fail?.(reason);
@@ -640,7 +643,8 @@ function liveRelayFor(policy: ReviewPlacementPolicy): (host: string, reviewer: R
 }
 
 /** Live ports (ssh · tar · POOL-CAPS ⊕ resource facts · this host's world name). */
-export function livePlacementDeps(stateRoot: string): PlacementRunDeps & { localHost: string } {
+/** `o.grokQuota` — a scene replaces only the grok quota store (REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED); the review cap still comes from the policy. */
+export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: GrokQuotaIo } = {}): PlacementRunDeps & { localHost: string } {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
   const { mkdirSync, readdirSync } = require('node:fs') as typeof import('node:fs');
@@ -660,10 +664,19 @@ export function livePlacementDeps(stateRoot: string): PlacementRunDeps & { local
       const door = liveBrainDoor();
       const rows = door.status();
       const mix = loadReviewMixPolicy();
-      return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rows, reviewer === 'grok');
+      // REVIEW-CLAUDE-THIRD-1213: claude-acp thinks only with a review account of llm/accounts.yaml (claude.accounts.*.review) —
+      // the host-wide '*' sign-in reads as «default», and default is out of the pool while it is spent.
+      const claudePool = (() => { try {
+        const ch = require('../kit/claude-hands/index.js') as typeof import('../kit/claude-hands/index.js');
+        return ch.reviewAccounts(ch.loadClaudeHandsPolicy());
+      } catch { return [] as string[]; } })(); // unreadable policy → empty pool (no claude-acp placement · never an unrestricted default)
+      return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rows, reviewer === 'grok', reviewer === 'claude-acp' ? claudePool : undefined);
     },
     relayFor: () => liveRelayFor(policy),
-    reviewerBlocked: reviewer => liveReviewFailureBlocks(stateRoot)[reviewer] ?? null,
+    // REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: a placed review decides with no signals (the door resolves accounts per host) — grok's review
+    // cap (review.yaml blocked.grok.weekly_cap_percent · 대표 11-11 70 %) is checked here, so a weighted grok slot never runs over it.
+    reviewerBlocked: reviewer => liveReviewFailureBlocks(stateRoot)[reviewer]
+      ?? (reviewer === 'grok' ? grokPlacementBlock(undefined, o.grokQuota) : null),
     prHeadSpent: (pr, head) => { try { return livePrHeadRetrySpent(stateRoot, pr, head); } catch { return null; } },
     reportBrain: (host, brain, result) => {
       try { liveBrainDoor().report({ host, candidate: { id: brain.id, provider: brain.provider, account: brain.account }, result, consumer: 'review-placement' }); }

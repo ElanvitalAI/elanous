@@ -1,0 +1,18 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ALWAYS-ON-LAPTOP-PROFILE
+    module: src/ux-sim/sim-world/supervisors/ALWAYS-ON-LAPTOP-PROFILE.ts
+fixture:
+  script: scripts/fleet/node-setup.sh
+  laptop: mbpo
+  desktop: fixture-desktop
+  timeoutMs: 10000
+  laptopCommand: sudo -n pmset -a sleep 0 disablesleep 1 standby 0 hibernatemode 0 powernap 0 tcpkeepalive 1 womp 1
+  desktopCommand: sudo -n pmset -a autorestart 1 powernap 0 sleep 0 disksleep 0
+  cases:
+    - { name: laptop ready, laptop: true, check: true, sleepDisabled: 1, source: AC Power, output: '✓ macOS always-on laptop', absent: '⚠', writes: false }
+    - { name: laptop needs AC and sleep repair, laptop: true, check: true, sleepDisabled: 0, source: Battery Power, output: '→ macOS always-on laptop requires SleepDisabled=1 (found 0)', warning: '⚠ Connect AC power', writes: false }
+    - { name: laptop on battery without sudo, laptop: true, check: true, sudo: false, sleepDisabled: 0, source: Battery Power, output: '⚠ macOS always-on laptop skipped', warning: '⚠ Connect AC power', writes: false }
+    - { name: laptop setup, laptop: true, check: false, sleepDisabled: 0, source: AC Power, output: '✓ Applied macOS always-on laptop settings', writes: true }
+    - { name: desktop setup without Bun policy parser, laptop: false, check: false, sleepDisabled: 0, source: AC Power, output: '✓ macOS 서버 전원·재시작 기본값 적용', writes: true }

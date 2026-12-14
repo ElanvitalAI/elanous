@@ -49,7 +49,7 @@ export const DESIGN_CHECK_WORDS = {
     missing: (n: number) => `선언한 규칙집 ${n}개를 찾지 못했어요.`,
     allResolve: (n: number) => `선언한 규칙집 ${n}개가 모두 있어요.`,
     repository: '저장소: ', document: '문서: ', rulebooks: '규칙집: ',
-    repoConfig: 'harness.defaultRepo', repoCwd: '데몬 폴더',
+    repoProject: '열린 프로젝트 폴더', repoConfig: '기본 저장소 설정', repoCwd: '데몬 폴더',
     noRulebooks: 'elanous 에 들어 있는 규칙집이 없고 이 문서도 선언하지 않았어요.',
     status: { missing: '없음', declared: '선언됨', available: '선언 안 함' } as Record<RulebookRowStatus, string>,
     direction: '디자인 방향',
@@ -69,7 +69,7 @@ export const DESIGN_CHECK_WORDS = {
     missing: (n: number) => `${n} declared rulebook${n === 1 ? '' : 's'} could not be found.`,
     allResolve: (n: number) => `All ${n} declared rulebook${n === 1 ? '' : 's'} resolve.`,
     repository: 'Repository: ', document: 'Document: ', rulebooks: 'Rulebooks: ',
-    repoConfig: 'harness.defaultRepo', repoCwd: 'daemon folder',
+    repoProject: 'open project folder', repoConfig: 'default repository setting', repoCwd: 'daemon folder',
     noRulebooks: 'elanous ships no craft rulebooks and this document declares none.',
     status: { missing: 'Missing', declared: 'Declared', available: 'Not declared' } as Record<RulebookRowStatus, string>,
     direction: 'Design direction',
@@ -181,7 +181,7 @@ function Verdict({ data }: { data: Extract<NonNullable<ReturnType<typeof useDesi
           <dd className="inline">
             <code>{data.repoRoot}</code>
             {data.repoSource && (
-              <span className="ml-1">({data.repoSource === 'config' ? w.repoConfig : w.repoCwd})</span>
+              <span className="ml-1">({data.repoSource === 'project' ? w.repoProject : data.repoSource === 'config' ? w.repoConfig : w.repoCwd})</span>
             )}
           </dd>
         </div>

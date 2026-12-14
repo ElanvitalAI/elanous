@@ -12,7 +12,7 @@
 // Out of scope here: the «디자인 엘란» chat box under the panel (follow-up).
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
-import type { DesignBoard, DesignFrame, DesignLayer } from '../../../../desktop/src/design/design-model';
+import { DESIGN_DEVICES, DESIGN_DEVICE_SPECS, switchDesignDevice, type DesignBoard, type DesignDevice, type DesignFrame, type DesignLayer } from '../../../../../src/design/design-model';
 import {
   applyLayerStyleEdit,
   createLatestWinsSaver,
@@ -22,7 +22,7 @@ import {
   resolveLayerVisual,
   type LatestWinsSaver,
   type LayerStyleProp,
-} from '../../../../desktop/src/design/layer-style-edit';
+} from '../../../../../src/design/layer-style-edit';
 
 export interface DesignCanvasEditorProps {
   board: DesignBoard;
@@ -126,6 +126,14 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }
     setSaveState('dirty');
   };
 
+  const switchDevice = (device: DesignDevice) => {
+    if (device === board.activeDevice && frame.device === device) return;
+    const next = switchDesignDevice(board, device, { updatedAt: now?.() ?? new Date().toISOString() });
+    saverRef.current!.noteEdit();
+    setBoard(next);
+    setSaveState('dirty');
+  };
+
   const submit = (prop: LayerStyleProp) => (e: FormEvent) => {
     e.preventDefault();
     apply(prop, inputs.current[prop]?.value ?? '');
@@ -146,7 +154,16 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }
         </ul>
       </nav>
 
-      <section data-el="design.canvas.stage" aria-label="캔버스" className="flex items-start justify-center overflow-auto bg-muted/40 p-8">
+      <section data-el="design.canvas.stage" aria-label="캔버스" className="flex flex-col items-center gap-4 overflow-auto bg-muted/40 p-8">
+        <div role="group" aria-label="Device frame" className="flex gap-2">
+          {DESIGN_DEVICES.map((device) => (
+            <button key={device} type="button" data-el={`design.canvas.device.${device}`}
+              aria-pressed={frame.device === device} onClick={() => switchDevice(device)}
+              className="rounded border border-border bg-background px-3 py-1 text-sm aria-pressed:ring-2 aria-pressed:ring-primary">
+              {DESIGN_DEVICE_SPECS[device].label}
+            </button>
+          ))}
+        </div>
         <FramePreview board={board} frame={frame} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setRefusal(null); setHexChoice(null); }} />
       </section>
 

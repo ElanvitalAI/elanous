@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-KIND-MEM-RESERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-13 HOST-KIND-MEM-RESERVE",
+      "reason": "A gate-only 32 GB spot takes one tsc slot under its lower reserve, while a hand-role spot and a permanent seat host keep the 16 GB reserve."
+    }
+  }
+}

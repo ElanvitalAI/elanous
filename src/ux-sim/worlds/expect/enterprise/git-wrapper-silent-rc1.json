@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/GIT-WRAPPER-SILENT-RC1": {
+      "expect": "green",
+      "greenSince": "2026-12-13 GIT-WRAPPER-SILENT-RC1",
+      "reason": "Failed pushes retain remote, hook, and network causes and emit a fallback when Git is silent."
+    }
+  }
+}

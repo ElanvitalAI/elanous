@@ -2,6 +2,7 @@
 bucket: gs://elanous-updates-prod
 feed_prefix: feed/
 public_feed_base: https://updates.elanous.ai/feed/
+windows_stable_path: stable/win-x64/
 releases_prefix: releases/
 cache_control:
   metadata: public,max-age=60,must-revalidate

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45956-PROOF": {
+      "expect": "green",
+      "reason": "The backup CLI retries I1 before I2, restores source-root deletions from the secondary, and refuses a stale fallback with the existing target intact.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

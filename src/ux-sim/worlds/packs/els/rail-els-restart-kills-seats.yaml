@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: RAIL-ELS-RESTART-KILLS-SEATS
+    module: src/ux-sim/sim-world/els/rail-els-restart-kills-seats.ts

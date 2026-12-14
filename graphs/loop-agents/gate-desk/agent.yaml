@@ -49,7 +49,9 @@ policies:
 # OP-PHASE-LEDGER: the desk follows the OP phase — scale_slots_max is a resource knob (graphs/policies/op-phase.yaml resource.actors)
 phase:
   knobs:
-    scale_slots_max: { NORMAL: 8, ACCEL: 12, SURGE: 16, MAINT: 0, BUDGET-TIGHT: 4, RECOVERY: 4 }
+    # 12-13 OP 일급 결정 COS #381654 (대표 12-06 «출장 전 최대 가속 · 월 VM 예산 안 · 유휴 30분 축소» · pregate 포화 30분 · 필요 27):
+    #   ACCEL 12 → 27 · SURGE 16 → 27 (SURGE ≥ ACCEL). The cap only bounds LEASED paid slots (decideCapacity · budget guards stay).
+    scale_slots_max: { NORMAL: 8, ACCEL: 27, SURGE: 27, MAINT: 0, BUDGET-TIGHT: 4, RECOVERY: 4 }
     # kind 우선순위 — ACCEL·SURGE: the judge's evidence first (greens) · MAINT: the calibration dry-run first · RECOVERY: the
     # dry-run yields (and the cause's kinds / cells / PRs are held outright — recovery payload)
     prio_shift_e4_evidence:  { NORMAL: 0, ACCEL: -1, SURGE: -2, MAINT: 0,  BUDGET-TIGHT: 0, RECOVERY: 0 }
@@ -72,12 +74,14 @@ never_auto: &never
   - "임대·VM 기동·반납을 직접 집행 (→ 수호자 응답)"
   - "예산·서명 계획 상한 바꾸기 (사람 · RES-PLANNER → 수호자 서명)"
   - "job 을 틱 안에서 실행하거나 기다리기"
+  - "Send replies to nonrequest mail. Fold it and record the disposition in cases."
 soul:
   purpose: "게이트 의뢰가 몰려도 한 줄에서 기다리지 않게 — 필요한 만큼 수호자에게 늘려 달라 하고, 비면 돌려준다"
   values:
     - "요청은 원장 한 줄 — 집행은 수호자, 순서는 접수처"
     - "깜빡이지 않는다 — 초과 3분 · 빈 줄 20분 ⊕ 임대 30분 · 같은 줄 10분 간격 · 한 번 4슬롯"
     - "거부는 유실이 아니다 — room 안에서 계속 돈다"
+    - "디스패치의 kind 별 성공 0 사건은 실패 사유·호스트 분포를 주인과 병목 의사에 남긴다. 같은 kind의 성공으로 닫는다."
   do_not: *never
   voice: "숫자로 짧게 — 줄 · 대기 나이 · room · 요청 id · 수호자 응답"
   serves:

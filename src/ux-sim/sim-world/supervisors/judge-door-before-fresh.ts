@@ -1,5 +1,5 @@
 // JUDGE-DOOR-BEFORE-FRESH-1 — C1 E1 door skips fresh facts while other inputs retain behavior.
-// Drives real runTick and resolveFactsWithDoorPrecheck in ctx.universeRoot:
+// Drives real runTick in ctx.universeRoot:
 // verifies door-held cells make 0 freshFacts calls while non-door cells (signable, changed evidence, expired hold) retain existing behavior.
 import { join } from 'node:path';
 import type { PrCellBinding } from '../../../land-graph/cell-link.js';
@@ -148,6 +148,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         blocks: [],
         hands: [],
       });
+
+      const readyId = `SIM-READY-${ctx.seed}`;
+      const readyCell = cells.get(readyId)!;
+      const failureMemory = fileMemory(join(memDir, 'read-failure'));
+      const failureTick = await runTick({ ...viewAt(t0), cells: [readyCell] }, {
+        ...ports,
+        memory: failureMemory,
+        freshFacts(cell) {
+          freshCalls.push(cell.id);
+          throw new Error('freshFacts read failed');
+        },
+      });
+      const failure = {
+        calls: [...freshCalls],
+        signed: failureTick.signed,
+        status: cells.get(readyId)?.status,
+        cases: failureMemory.cases().filter(c => c.kind === 'verify-failed')
+          .map(c => [c.kind, c.subject, c.why]),
+      };
+      ctx.recorder.event('judge-door-before-fresh.read-failure', failure);
+      const expectedFailure = {
+        calls: [readyId],
+        signed: [],
+        status: 'yellow',
+        cases: [['verify-failed', 'sign', 'freshFacts read failed']],
+      };
+      if (JSON.stringify(failure) !== JSON.stringify(expectedFailure)) {
+        return fail('fresh-failure-parity-mismatch', JSON.stringify({ failure, expectedFailure }));
+      }
 
       const r1 = await runTick(viewAt(t0), ports);
       freshCalls.length = 0;

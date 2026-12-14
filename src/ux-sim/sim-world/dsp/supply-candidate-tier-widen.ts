@@ -15,6 +15,9 @@
 //        L-TIER-PENDING (real tick · brain) a P1 low cell with no recorded answer is asked first and placed before P2 widens.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { verifyGoal } from '../../../kit/fleet-conductor/index.js';
+import { loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { contractFromGoal, type GoalContract } from '../../../kit/goal-contract/index.js';
 import type { ChecklistItem } from '../../../release-loop/checklist.js';
 import { loadRefillPolicy, refillTick, type PinRepo, type PromoteAnswer, type RefillGoal, type RefillPolicy, type RefillResult } from '../../../kit/supply-refill/index.js';
 import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
@@ -37,6 +40,7 @@ const MAIN: Record<string, string> = Object.fromEntries([
   // one rare identifier, no cell-id word in the path → a low pin (ladder material)
   ['src/kit/qlow/throttle.ts', 'export function qlowThrottleWindow() {}'],
   ['src/kit/qlow/throttle.test.ts', 'test("throttle", () => {});'],
+  ['src/kit/tierpool/no-sibling.ts', 'export const noSibling = true;'],
 ]);
 const tree = new Set(Object.keys(MAIN));
 const repo: PinRepo = { tree, grepMany: terms => new Map(terms.map(t => [t, Object.entries(MAIN).filter(([, x]) => x.includes(t)).map(([f]) => f)])) };
@@ -70,8 +74,46 @@ async function realTick(root: string, boards: { version: string; items: Checklis
     setCellBody: () => {}, hotFiles: () => [],
     ...(brain ? { brain: async (route: string, prompt: string) => brain(route, prompt) } : {}),
   });
-  const ledger = JSON.parse(readFileSync(join(conductor, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string; priority?: string; title?: string }> };
+  const ledger = JSON.parse(readFileSync(join(conductor, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string; goal: string; contract?: GoalContract; priority?: string; title?: string }> };
   return { result, ledger };
+}
+
+function verifyRows(rows: Record<string, { status: string; goal: string; contract?: GoalContract }>): string | null {
+  const policy = loadFleetConductorPolicy();
+  for (const [id, row] of Object.entries(rows)) {
+    if (row.status !== 'verified') return `${id}: unexpected status ${row.status}`;
+    const errors = verifyGoal(id, row.goal, policy);
+    if (errors.length) return `${id}: entered verified with ${errors.join(' · ')}`;
+    if (!row.contract || 'error' in contractFromGoal(row)) return `${id}: ledger contract missing or different from goal text`;
+  }
+  return null;
+}
+
+export async function checkContractlessRefill(root: string): Promise<string | null> {
+  const id = 'NO-OWN-CONTRACT';
+  const item = cell(id, 'P1', '대상 경로: src/kit/tierpool/t1.ts');
+  const newTest = cell('NEW-TEST-PROOF', 'P1', '대상 경로: src/kit/tierpool/no-sibling.ts');
+  const { ledger } = await realTick(root, [{ version: BOARD, items: [item, newTest] }]);
+  const row = ledger.goals[id];
+  if (!row) return `${id}: pinned cell did not enter the conductor`;
+  const invalid = verifyRows(ledger.goals);
+  if (invalid) return invalid;
+  const proof = row.contract?.core[0]?.proof;
+  if (row.contract?.edges[0]?.expect !== 'pinned' || proof?.kind !== 'test' || proof.status !== 'new' || proof.ref !== 'src/kit/tierpool/t1.test.ts')
+    return `${id}: fallback contract did not pin the sibling test`;
+  const universe = row.contract.universe?.[0]?.proof;
+  if (universe?.kind !== 'synthetic' || universe.ref !== 'bun test src/kit/tierpool/t1.test.ts')
+    return `${id}: fallback synthetic proof did not name the runnable command`;
+  const proposed = ledger.goals['NEW-TEST-PROOF']?.contract;
+  for (const proof of [proposed?.core[0]?.proof, proposed?.edges?.[0]?.proof]) {
+    if (proof?.kind !== 'test' || proof.status !== 'new' || proof.ref !== 'src/kit/tierpool/new-test-proof.test.ts'
+      || proof.command !== 'bun test src/kit/tierpool/new-test-proof.test.ts')
+      return 'NEW-TEST-PROOF: fallback contract did not pin the proposed test';
+  }
+  const proposedUniverse = proposed?.universe?.[0]?.proof;
+  if (proposedUniverse?.kind !== 'synthetic' || proposedUniverse.ref !== 'bun test src/kit/tierpool/new-test-proof.test.ts')
+    return 'NEW-TEST-PROOF: synthetic proof did not name the proposed test command';
+  return null;
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -86,6 +128,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const top = [ready('TOP', 'P0'), ready('TOP', 'P1'), ready('TOP', 'P1')];
     const p2 = Array.from({ length: 200 }, () => ready('READY-P2', 'P2'));
     const unset = Array.from({ length: 55 }, () => ready('READY-NEXT', undefined));
+    const invalid = { ...ready('INVALID', 'P0'), doneCriterion: '{{unfilled}}' };
     const boards = [{ version: BOARD, items: [...p2, ...top] }, { version: NEXT, items: unset }];
 
     // C1 — the real tick (runSupplyRefill · policy file) · queue 0 · 7 idle hosts → queue ≥ line · P0/P1 first · then P2
@@ -99,16 +142,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(join(root, pipeline.run.stateDir, 'last.json'), JSON.stringify({ facts: { at: NOW.toISOString(), measures: { conductor_queue: 0 }, idleHosts: Array.from({ length: 7 }, (_, i) => `synthetic-idle-${i}`) } }));
     const { result } = await runSupplyRefill(root, {
       now: () => NOW,
-      boards: () => boards,
+      boards: () => [{ version: BOARD, items: [invalid, ...boards[0]!.items] }, boards[1]!],
       openPrs: () => [],
       git: args => args[0] === 'ls-tree' ? Object.keys(MAIN).join('\n') : args[0] === 'log' ? '' : args[0] === 'grep' ? '' : null,
       setCellBody: () => {},
       hotFiles: () => [],
     });
-    const ledger = JSON.parse(readFileSync(join(conductor, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string; priority?: string }> };
+    const ledger = JSON.parse(readFileSync(join(conductor, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string; goal: string; contract?: GoalContract; priority?: string }> };
     const queued = Object.values(ledger.goals).filter(g => g.status === 'verified');
     ctx.recorder.event('supply.refill', { step: 'C1', status: result.status, injected: result.injected, tiers: result.tiers });
     if (queued.length < line || result.status !== 'filled') return { ok: false, diff: `C1: queue ${queued.length} < line ${line} · ${result.reason}` };
+    if (ledger.goals[invalid.id] || !result.lintRefused?.[invalid.id]?.includes('unfilled {{unfilled}}'))
+      return { ok: false, diff: `${invalid.id}: verifier refusal did not keep the row out of the queue` };
+    const unverified = verifyRows(ledger.goals);
+    if (unverified) return { ok: false, diff: unverified };
     if (JSON.stringify(result.injected.slice(0, 3)) !== JSON.stringify(top.map(c => c.id))) return { ok: false, diff: `C1: P0/P1 not first: ${JSON.stringify(result.injected)}` };
     if (!result.injected.slice(3).every(id => id.startsWith('READY-P2-'))) return { ok: false, diff: `C1: the widened goals are not P2 (P2 before unset): ${JSON.stringify(result.injected)}` };
     const t1 = result.tiers?.[1];
@@ -202,6 +249,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     if (lp.result.injected[0] !== lowTop.id || !asked.length || Object.values(lp.ledger.goals).filter(g => g.status === 'verified').length < line)
       return { ok: false, diff: `L-TIER-PENDING: ${JSON.stringify({ injected: lp.result.injected, asked: asked.length, reason: lp.result.reason })}` };
+
+    const invalidPromotion = verifyRows(lp.ledger.goals);
+    if (invalidPromotion) return { ok: false, diff: invalidPromotion };
 
     // D-DUP — the same cell id on two boards is authored once and the grep set holds only cells the tier will author
     ctx.recorder.step('D-DUP');

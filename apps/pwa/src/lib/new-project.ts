@@ -90,6 +90,19 @@ export async function openPickedFolder(client: Client, pick: () => Promise<strin
 }
 
 /**
+ * Tell the daemon this is the project the desktop has open (/v1/desktop/active-project) — best effort. Home aims Noticed at
+ * it and every Design screen and the browser's «Send to Canvas» resolve the same folder from it (DESIGN-PROJECT-SOURCE-ONE-1213).
+ */
+export async function markActiveProject(client: Client, projectId: string): Promise<boolean> {
+  try {
+    const { status } = await call(client, '/v1/desktop/active-project', { method: 'POST', body: { projectId } });
+    return status >= 200 && status < 300;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Right after the project exists: tell the daemon it is the active one (best effort), remember a fresh chat for it and
  * load its chat page (the New terminal / agent picker is there). Returns the address loaded.
  */
@@ -98,7 +111,7 @@ export async function startInProject(
   project: NewProjectRecord,
   deps: { readonly storage: Pick<Storage, 'setItem'> | null; readonly newSessionId: () => string; readonly go: (url: string) => void },
 ): Promise<string> {
-  try { await call(client, '/v1/desktop/active-project', { method: 'POST', body: { projectId: project.id } }); } catch { /* the page still opens */ }
+  await markActiveProject(client, project.id); // a failure never blocks: the page still opens
   const move = chatSwitchFor(null, project.id, deps.newSessionId());
   const projectUrl = move.kind === 'load' ? move.url : newProjectChatRoute(project.id);
   const url = `${projectUrl}&${NEW_CHAT_QUERY}=`;

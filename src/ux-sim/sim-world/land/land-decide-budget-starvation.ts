@@ -23,7 +23,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       receiptFingerprint: (n, h) => fp.get(n) ?? `verified-receipts|none:${n}:${h.slice(0, 12)}` };
     const deps = (): LandDeps => ({ stateRoot, now: () => new Date('2026-12-12T10:00:00Z'), mode: 'shadow', slots: 2,
       listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
-      receipt: n => { measured.push(n); clock += 10000; return null; }, olderReceiptHead: () => null,
+      receipt: (n, h) => { measured.push(n); clock += 10000; return fp.get(n)?.includes(`g:${n}-${h.slice(0, 12)}`)
+        ? { dir: `/r/${n}`, head: h, host: 'sim', focused: ['focused.test.ts'], rawDir: '/sim', focusedExit: 0 } : null; }, olderReceiptHead: () => null,
       focused: () => ({ pass: 1, fail: 0 }), security: () => [], land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {},
       reviewHoldFp: () => review, incremental, clock: () => clock, decideBudgetSec: 180,
       decideMainIndependent: ['no-receipt', 'pregate-red', 'review-must-fix', 'waits-on-base'],
@@ -37,6 +38,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const second = await tickLand(deps());
     const candidates = [...greens, ...(first.includes(80099) ? [] : [80099])].sort((a, b) => a - b);
     assert.deepEqual([...measured.slice(0, candidates.length)].sort((a, b) => a - b), candidates);
+    const greenDecisions = greens.map(n => second.decisions.find(d => d.pr === n));
+    assert.equal(greenDecisions.filter(d => d?.action === 'land').length, 2);
+    for (const decision of greenDecisions) {
+      assert.ok(decision?.action === 'land' || (decision?.action === 'wait' && decision.why === 'slots 2 full'),
+        `green #${decision?.pr} must land or wait only for the two occupied slots`);
+    }
+    const firstPark = second.decisions.findIndex(d => !candidates.includes(d.pr));
+    assert.ok(firstPark >= candidates.length);
+    assert.ok(second.decisions.slice(0, firstPark).every(d => candidates.includes(d.pr)));
     assert.equal(second.decisions.filter(d => candidates.includes(d.pr) && /^decide budget /.test(d.why ?? '')).length, 0);
     const tail = measured.slice(candidates.length);
     assert.ok(tail.length > 0 && tail.every(n => !first.includes(n)));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-ROUTE-BF6DCD": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "C1 and E1: extracted routing responsibilities preserve public behavior"
+    }
+  }
+}

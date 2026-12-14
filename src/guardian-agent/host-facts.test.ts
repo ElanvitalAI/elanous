@@ -8,7 +8,7 @@ import { factsChanged, hostFacts, hostFactsEvents, writeHostFacts, type HostProb
 import { readResourceLedger } from '../resource-ledger/resource-ledger.js';
 import { foldWorld } from '../resource-ledger/world-registry.js';
 import { resetResourceFactsCache, resolveFacts } from '../kit/resource-facts/facts.js';
-import { hostsFor, pulseProbeHosts } from '../kit/resource-facts/route.js';
+import { hostsFor, pulseProbeHosts, sanitizeHosts } from '../kit/resource-facts/route.js';
 import type { HostHealth } from '../kit/resource-facts/types.js';
 import { filterPlacementCandidates } from '../guardian/placement-shadow.js';
 
@@ -81,5 +81,11 @@ describe('VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts\' capaci
   });
   test('no facts → nothing to probe (no office host list)', () => {
     expect(pulseProbeHosts([])).toEqual([]);
+  });
+  test('sanitizing and hand-disk include registered paid fleet hosts, including reserved hosts', () => {
+    expect(sanitizeHosts([
+      f('cap-a', false, false, 'healthy'), f('vm-a', true, true, 'healthy'),
+      f('vm-held', true, true, 'reserved'), f('vm-a', true, true, 'healthy'),
+    ])).toEqual(['cap-a', 'vm-a', 'vm-held']);
   });
 });

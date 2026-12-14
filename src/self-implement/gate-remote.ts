@@ -3,8 +3,9 @@
  *  Reach: the release gate's bare mirror (`~/mirror/elanous-agent.git`, refs/elanous/gate/<sha>) — copied minimally from
  *  scripts/release-loop/gate-node.ts (RELGUARD path, not edited); gate-node could later switch to this module. */
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { loadavg } from 'node:os';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { availableParallelism, loadavg } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debug } from '../debug/log.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
@@ -35,8 +36,19 @@ export const isValidGateHost = (host: string): boolean => hostPattern.test(host)
 const mirrorPattern = /^(?:\/|~\/)[\w./-]+$/;
 const shaPattern = /^[0-9a-f]{40}$/;
 
-/** config > env > default (user-config hierarchy). Env: ELANOUS_GATE_REMOTE=off|on · ELANOUS_GATE_REMOTE_HOST · ELANOUS_GATE_REMOTE_LOAD. */
-export function resolveGateRemoteSettings(config: GateRemoteConfig | undefined, env: NodeJS.ProcessEnv = process.env): GateRemoteSettings {
+/** The default dispatch threshold is the guardian's per-cpu overload line (host_load_per_cpu_max) × this machine's cores — the one
+ *  line the gate desk and the repair hosts read — so a 32-core host at load 28 (0.875) is healthy, not busy. The fixed
+ *  GATE_REMOTE_DEFAULTS.loadThreshold stays only when the guardian policy cannot be read. */
+export function guardianLoadThreshold(ncpu: number = availableParallelism()): number {
+  try {
+    const { gp } = require('../guardian-agent/def.js') as typeof import('../guardian-agent/def.js');
+    const line = gp('host_load_per_cpu_max');
+    return Number.isFinite(line) && line > 0 && ncpu > 0 ? line * ncpu : GATE_REMOTE_DEFAULTS.loadThreshold;
+  } catch { return GATE_REMOTE_DEFAULTS.loadThreshold; }
+}
+
+/** config > env > guardian line (user-config hierarchy). Env: ELANOUS_GATE_REMOTE=off|on · ELANOUS_GATE_REMOTE_HOST · ELANOUS_GATE_REMOTE_LOAD. */
+export function resolveGateRemoteSettings(config: GateRemoteConfig | undefined, env: NodeJS.ProcessEnv = process.env, ncpu?: number): GateRemoteSettings {
   const envEnabled = env.ELANOUS_GATE_REMOTE === 'off' || env.ELANOUS_GATE_REMOTE === '0' ? false
     : env.ELANOUS_GATE_REMOTE === 'on' || env.ELANOUS_GATE_REMOTE === '1' ? true : undefined;
   const envLoadRaw = env.ELANOUS_GATE_REMOTE_LOAD && /^\d+(?:\.\d+)?$/.test(env.ELANOUS_GATE_REMOTE_LOAD) ? Number(env.ELANOUS_GATE_REMOTE_LOAD) : undefined;
@@ -46,7 +58,7 @@ export function resolveGateRemoteSettings(config: GateRemoteConfig | undefined, 
   return {
     enabled: config?.enabled ?? envEnabled ?? GATE_REMOTE_DEFAULTS.enabled,
     host: isValidGateHost(host) ? host : GATE_REMOTE_DEFAULTS.host,
-    loadThreshold: config?.loadThreshold ?? envLoad ?? GATE_REMOTE_DEFAULTS.loadThreshold,
+    loadThreshold: config?.loadThreshold ?? envLoad ?? guardianLoadThreshold(ncpu),
     hostCap: Math.min(GATE_REMOTE_DEFAULTS.hostCap, Math.max(1, Math.floor(config?.hostCap ?? GATE_REMOTE_DEFAULTS.hostCap))),
     hostCaps: Object.fromEntries(Object.entries(config?.hostCaps ?? {}).filter(([key, value]) =>
       isValidGateHost(key) && Number.isSafeInteger(value) && value >= 1 && value <= MAX_HOST_CAP)),
@@ -168,10 +180,13 @@ export function decideGateDispatch(input: { flags: Pick<GateRemoteFlags, 'remote
 export const SLOT_DIR = '/tmp/elanous-gate-remote-slots';
 const BUSY = '__GATE_REMOTE_BUSY';
 const HEARTBEAT = '__GATE_REMOTE_HEARTBEAT=';
-const REMOTE_RUN_LIMIT_SECONDS = 105 * 60;
+interface SupervisorPolicy { wall_limit_seconds: number; ready_attempts: number; ready_interval_seconds: number; poll_interval_seconds: number; term_grace_seconds: number; cleanup_margin_seconds: number }
+const supervisorPolicy = (parseYaml(readFileSync(join(import.meta.dir, 'gate-remote-supervise.policy.yaml'), 'utf8')) as { production: SupervisorPolicy }).production;
+if (!supervisorPolicy || Object.values(supervisorPolicy).some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= 0) || !Number.isSafeInteger(supervisorPolicy.ready_attempts)) throw new Error('invalid gate remote supervisor policy');
+const REMOTE_RUN_LIMIT_SECONDS = supervisorPolicy.wall_limit_seconds;
 // The silent-child check bounds wall-limit overshoot; TERM grace lets cooperative workers exit before KILL.
-const SUPERVISOR_POLL_INTERVAL_SECONDS = 5;
-const SUPERVISOR_TERM_GRACE_SECONDS = 2;
+const SUPERVISOR_POLL_INTERVAL_SECONDS = supervisorPolicy.poll_interval_seconds;
+const SUPERVISOR_TERM_GRACE_SECONDS = supervisorPolicy.term_grace_seconds;
 
 /** Shell lines that run "$W/run.sh" under the first free of `cap` slot locks, or print the busy marker and exit 98.
  *  run.sh must create "$W/started" first: that is how a lock refusal is told apart from the run's own exit code. */
@@ -200,49 +215,81 @@ export function hostSlotScript(cap: number, dir = SLOT_DIR, tools: readonly Slot
  *  a silent test is running; runOnRemote removes only these transport lines from the tool's stderr. */
 export function remoteSupervisorScript(
   limitSeconds = REMOTE_RUN_LIMIT_SECONDS,
-  timing: { pollIntervalSeconds?: number; termGraceSeconds?: number } = {},
+  timing: { pollIntervalSeconds?: number; termGraceSeconds?: number; readyAttempts?: number; readyIntervalSeconds?: number; cleanupMarginSeconds?: number } = {},
 ): string {
   const limit = Number.isSafeInteger(limitSeconds) && limitSeconds > 0 ? limitSeconds : REMOTE_RUN_LIMIT_SECONDS;
   const pollInterval = Number.isFinite(timing.pollIntervalSeconds) && (timing.pollIntervalSeconds ?? 0) > 0 ? timing.pollIntervalSeconds! : SUPERVISOR_POLL_INTERVAL_SECONDS;
   const termGrace = Number.isFinite(timing.termGraceSeconds) && (timing.termGraceSeconds ?? 0) > 0 ? timing.termGraceSeconds! : SUPERVISOR_TERM_GRACE_SECONDS;
+  const readyAttempts = Number.isSafeInteger(timing.readyAttempts) && (timing.readyAttempts ?? 0) > 0 ? timing.readyAttempts! : supervisorPolicy.ready_attempts;
+  const readyInterval = Number.isFinite(timing.readyIntervalSeconds) && (timing.readyIntervalSeconds ?? 0) > 0 ? timing.readyIntervalSeconds! : supervisorPolicy.ready_interval_seconds;
+  const margin = Number.isFinite(timing.cleanupMarginSeconds) && (timing.cleanupMarginSeconds ?? 0) > 0 ? timing.cleanupMarginSeconds! : supervisorPolicy.cleanup_margin_seconds;
+  const grace = Math.min(termGrace, limit / 4);
+  const workBudget = limit - grace - Math.min(margin, limit / 4);
+  const guardPoll = Math.min(readyInterval, grace / 2, Math.min(margin, limit / 4) / 2);
   return [
     '#!/bin/sh',
     'child=',
+    'started=$(perl -MTime::HiRes=time -e \'print time\')',
     'ready=0',
+    `remaining_time() { perl -MTime::HiRes=time -e 'printf "%.6f", $ARGV[0] + $ARGV[1] - time' "$started" ${workBudget}; }`,
+    'has_time() { perl -e \'exit($ARGV[0] > 0 ? 0 : 1)\' -- "$1"; }',
     'owned_group() {',
-    '  [ -n "$child" ] && kill -0 "$child" 2>/dev/null && [ "$(ps -p "$child" -o pgid= 2>/dev/null | tr -d " ")" = "$child" ] || return 1',
+    '  remaining=$(remaining_time)',
+    '  has_time "$remaining" || return 1',
+    '  [ -n "$child" ] && kill -0 "$child" 2>/dev/null || return 1',
+    '  perl -MTime::HiRes=alarm -e \'alarm shift; exec @ARGV\' "$remaining" ps -p "$child" -o pgid= > "$W/supervisor-ps" 2>/dev/null || return 1',
+    '  [ "$(tr -d " " < "$W/supervisor-ps")" = "$child" ] || return 1',
     '}',
-    'reap() {',
-    // Our direct child stays unreaped until the caller waits, so its PID/PGID cannot be reused here.
-    '  [ "$ready" -eq 1 ] && owned_group || return 0',
-    '  kill -TERM -- "-$child" 2>/dev/null || kill -TERM "-$child" 2>/dev/null || :',
-    `  sleep ${termGrace}`,
-    // The leader remains our unreaped child until the caller waits, so its PGID cannot be reused here. A TERM-ignoring
-    // grandchild may outlive the leader; rechecking only the leader would miss that member of the same owned group.
-    '  kill -KILL -- "-$child" 2>/dev/null || kill -KILL "-$child" 2>/dev/null || :',
-    '}',
-    'trap \'reap\' HUP INT TERM EXIT',
-    'perl -MPOSIX -e \'POSIX::setpgid(0,0) == 0 or die "setpgid: $!"; exec @ARGV\' sh "$W/run.sh" &',
+    'stop_child() {',
+    '  trap "" HUP INT TERM',
+    '  [ -n "$child" ] || return 0',
+    // The TERM-resistant leader pins the PGID until KILL. If it already died, its guard reaps the group.
+    '  if [ -f "$W/group-$child" ]; then',
+    '    if kill -0 "$child" 2>/dev/null; then',
+    '      kill -TERM -- "-$child" || kill -TERM "-$child" || :',
+    `      sleep ${grace}`,
+    '      kill -KILL -- "-$child" || kill -KILL "-$child" || :',
+    '    fi',
+    '    rm -f "$W/group-$child"',
+    '  else',
+    '    kill -KILL "$child" || :',
+    '  fi',
+    '  wait "$child" || :',
+    '  child=',
+    // Shell job-death diagnostics must stay out of the remote RC transport.
+    '} 2>/dev/null',
+    'finish_worker() { rc=$(cat "$W/worker-rc"); stop_child; trap - HUP INT TERM EXIT; exit "$rc"; }',
+    'trap \': > "$W/supervisor-infra"; stop_child; exit 125\' HUP INT TERM',
+    'trap \'stop_child\' EXIT',
+    `perl -MPOSIX -MTime::HiRes=sleep -e 'POSIX::setpgid(0,0) == 0 or die "setpgid: $!"; $SIG{TERM}="IGNORE"; open(my $f, ">", "$ENV{W}/group-$$") or die "group: $!"; close $f; my $leader = $$; my $guard = fork(); defined($guard) or die "guard fork: $!"; if (!$guard) { while (getppid() == $leader) { sleep ${guardPoll} } kill "TERM", -$leader; sleep ${grace}; kill "KILL", -$leader; exit 0 } my $p = fork(); defined($p) or die "fork: $!"; if (!$p) { $SIG{TERM}="DEFAULT"; exec @ARGV; die "exec: $!" } waitpid($p,0); my $s=$?; open(my $r, ">", "$ENV{W}/worker-rc.tmp") or die "worker-rc: $!"; print $r (($s & 127) ? 128 + ($s & 127) : $s >> 8); close $r; rename("$ENV{W}/worker-rc.tmp", "$ENV{W}/worker-rc") or die "rename: $!"; sleep 1 while 1' sh "$W/run.sh" &`,
     'child=$!',
     // Set this only after spawning the worker so the worker keeps its normal SIGPIPE behavior.
     'trap \'\' PIPE',
     // The SSH parent can disappear before the child has called setpgid. Wait briefly for the ownership proof first.
     'ready=0; attempt=0',
-    'while [ "$attempt" -lt 20 ] && kill -0 "$child" 2>/dev/null; do',
+    `while [ "$attempt" -lt ${readyAttempts} ] && kill -0 "$child" 2>/dev/null; do`,
+    '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
     '  if owned_group; then ready=1; break; fi',
-    '  attempt=$((attempt+1)); sleep 1',
+    '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
+    '  if ! has_time "$(remaining_time)"; then : > "$W/supervisor-timeout"; stop_child; exit 124; fi',
+    '  attempt=$((attempt+1))',
+    `  remaining=$(remaining_time); if has_time "$remaining"; then if perl -e 'exit($ARGV[0] < $ARGV[1] ? 0 : 1)' "$remaining" ${readyInterval}; then sleep "$remaining"; else sleep ${readyInterval}; fi; fi`,
     'done',
-    'if [ "$ready" -eq 0 ] && kill -0 "$child" 2>/dev/null; then kill -TERM "$child" 2>/dev/null || :; wait "$child" 2>/dev/null || :; : > "$W/supervisor-infra"; exit 125; fi',
-    'started=$(date +%s)',
+    'if [ -f "$W/worker-rc" ]; then finish_worker; fi',
+    'if [ "$ready" -eq 0 ] && kill -0 "$child" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
     'while kill -0 "$child" 2>/dev/null; do',
-    '  if [ "$(($(date +%s) - started))" -ge ' + limit + ' ]; then reap; wait "$child" 2>/dev/null || :; : > "$W/supervisor-timeout"; exit 124; fi',
-    '  if ! kill -0 "$GATE_REMOTE_SSH_SHELL" 2>/dev/null; then reap; wait "$child" 2>/dev/null || :; : > "$W/supervisor-infra"; exit 125; fi',
-    '  if ! printf "\\n' + HEARTBEAT + '%s\\n" "$W" >&2; then reap; wait "$child" 2>/dev/null || :; : > "$W/supervisor-infra"; exit 125; fi',
+    '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
+    '  if ! has_time "$(remaining_time)"; then : > "$W/supervisor-timeout"; stop_child; exit 124; fi',
+    '  if ! kill -0 "$GATE_REMOTE_SSH_SHELL" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
+    '  if ! printf "\\n' + HEARTBEAT + '%s\\n" "$W" >&2; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
+    `  remaining=$(remaining_time); if has_time "$remaining"; then if perl -e 'exit($ARGV[0] < $ARGV[1] ? 0 : 1)' "$remaining" ${pollInterval}; then sleep "$remaining"; else`,
     `  sleep ${pollInterval}`,
+    '  fi; fi',
     'done',
-    'wait "$child"; rc=$?',
+    ': > "$W/supervisor-infra"',
+    'stop_child',
     'trap - HUP INT TERM EXIT',
-    'exit "$rc"',
+    'exit 125',
     '',
   ].join('\n');
 }
@@ -367,8 +414,6 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
       'T="$HOME/.cache/elanous/gate-remote/slot$GATE_REMOTE_SLOT/checkout"',
       'mkdir -p "$(dirname "$T")" || infra stable-dir',
       'if [ -d "$T/.git" ]; then',
-      '  git -C "$T" reset --hard -q >>"$W/setup.log" 2>&1 || infra stable-reset',
-      '  git -C "$T" clean -ffd -q >>"$W/setup.log" 2>&1 || infra stable-clean',
       `  git -C "$T" remote set-url origin ${mirror} >>"$W/setup.log" 2>&1 || infra stable-origin`,
       'else',
       '  rm -rf "$T" || infra stable-remove',
@@ -392,8 +437,16 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
       `awk '$4 == "missing" { print "delete " $2 " " $1 }' "$W/slot-pairs" > "$W/slot-deletes" || infra slot-refs`,
       'git update-ref --stdin < "$W/slot-deletes" >>"$W/setup.log" 2>&1 || infra slot-prune',
     ] : []),
+    // An unreachable detached HEAD also poisons fetch negotiation. Point HEAD at an
+    // unborn, per-run ref; no branch is changed, and a later run can repeat this after interruption.
+    ...(input.stableCheckout ? ['git symbolic-ref HEAD "refs/elanous/gate-bootstrap/$$" >>"$W/setup.log" 2>&1 || infra stable-head'] : []),
     `git fetch -q origin ${fetches} >>"$W/setup.log" 2>&1 || infra fetch`,
-    `git checkout -q --detach ${input.commit} >>"$W/setup.log" 2>&1 || infra checkout`,
+    ...(input.stableCheckout ? [
+      // Detach directly: checkout cannot read the old tree when its HEAD was pruned.
+      `git update-ref --no-deref HEAD ${input.commit} >>"$W/setup.log" 2>&1 || infra stable-head`,
+      'git -C "$T" reset --hard -q >>"$W/setup.log" 2>&1 || infra stable-reset',
+      'git -C "$T" clean -ffd -q >>"$W/setup.log" 2>&1 || infra stable-clean',
+    ] : [`git checkout -q --detach ${input.commit} >>"$W/setup.log" 2>&1 || infra checkout`]),
     ...(input.mainSha ? [`git update-ref refs/remotes/origin/main ${input.mainSha} || infra origin-main`] : []),
     'bun install >>"$W/setup.log" 2>&1 || infra bun-install',
     ...(input.installPwa ? ['(cd apps/pwa && bun install) >>"$W/setup.log" 2>&1 || infra bun-install-pwa'] : []),

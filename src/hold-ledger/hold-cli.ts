@@ -62,8 +62,11 @@ export function registerHoldCommands(program: Command, deps: HoldCliDeps = {}): 
     .option('--dry-run').option('--by <seat>', 'sweeper id', 'HOLD-SWEEP').option('--json')
     .action((o: { dryRun?: boolean; by?: string; json?: boolean }) => act(deps, () => {
       const rows = expireDue(stateRootOf(deps), { by: o.by ?? 'HOLD-SWEEP', ...(o.dryRun ? { dryRun: true } : {}) }, { now: now(), ...(deps.fact ? { fact: deps.fact } : {}) });
-      if (o.json) { print(JSON.stringify(rows)); return; }
+      // DR-RAIL-FREEZE-TTL: expired freeze HOLDs revive exactly the triggers they paused (state-based → a failed revive retries next sweep).
+      const revived = o.dryRun ? [] : (require('../kit/hold-revive/live.js') as typeof import('../kit/hold-revive/live.js')).liveReviveExpiredHoldTriggers(stateRootOf(deps), now());
+      if (o.json) { print(JSON.stringify(rows)); for (const v of revived) console.error(`hold expire: ↻ ${v.hold} ${v.trigger} ${v.result}`); return; }
       for (const r of rows) print(`${o.dryRun ? '(dry) ' : ''}${r.audit}`);
+      for (const v of revived) print(`  ↻ ${v.hold} ${v.trigger}: ${v.result}${v.detail ? ` (${v.detail})` : ''}`);
       print(`hold expire: ${rows.length} ${o.dryRun ? 'due' : 'lifted'}`);
     }));
 }

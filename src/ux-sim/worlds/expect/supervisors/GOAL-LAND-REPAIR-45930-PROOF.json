@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45930-PROOF": {
+      "expect": "green",
+      "reason": "The landing decision admits a ready same-head green receipt and rejects stale, draft, conflicting, and focused-red inputs.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

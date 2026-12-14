@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-CAPACITYORDER-BUSY-LAST": {
+      "expect": "green",
+      "reason": "The real land tsc host selection retains CPU-busy hosts last and excludes RAM-short hosts.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

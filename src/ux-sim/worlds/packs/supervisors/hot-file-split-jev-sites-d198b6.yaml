@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-JEV-SITES-D198B6
+    module: src/ux-sim/sim-world/supervisors/hot-file-split-jev-sites-d198b6.ts

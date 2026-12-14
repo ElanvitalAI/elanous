@@ -25,8 +25,8 @@ test('node groups put workflow tasks and harness steps on one palette without lo
     { graph: 'harness', label: '실행 단계 노드' },
   ]);
   expect(groups).toEqual([
-    { graph: 'workflow', label: '작업 노드', kinds: [workflow], fallback: false },
-    { graph: 'harness', label: '실행 단계 노드', kinds: [harness, plugin], fallback: false },
+    { graph: 'workflow', label: '작업 노드', kinds: [workflow], known: [workflow], fallback: false },
+    { graph: 'harness', label: '실행 단계 노드', kinds: [harness, plugin], known: [harness, plugin], fallback: false },
   ]);
   expect(groups[1]?.kinds[1]).toBe(plugin);
 });
@@ -34,7 +34,7 @@ test('node groups put workflow tasks and harness steps on one palette without lo
 test('node groups fall back independently to existing core graph kinds', () => {
   const workflow: GraphKindEntry = { graph: 'workflow', kind: 'p:task', description: 'plugin task', plugin: 'p', core: false };
   const groups = graphEditorNodeGroups([workflow]);
-  expect(groups[0]).toEqual({ graph: 'workflow', label: '작업 노드', kinds: [workflow], fallback: false });
+  expect(groups[0]).toEqual({ graph: 'workflow', label: '작업 노드', kinds: [workflow], known: [workflow], fallback: false });
   expect(groups[1]?.fallback).toBe(true);
   expect(groups[1]?.kinds.map((entry) => entry.kind)).toEqual([...CORE_GRAPH_KINDS]);
   expect(groups[1]?.kinds.every((entry) => entry.graph === 'harness' && entry.plugin === null && entry.core)).toBe(true);
@@ -43,6 +43,26 @@ test('node groups fall back independently to existing core graph kinds', () => {
     [...CORE_WORKFLOW_KINDS], [...CORE_GRAPH_KINDS],
   ]);
   expect(empty.map((group) => group.fallback)).toEqual([true, true]);
+});
+
+test('WEAVE-PALETTE-NO-HQ-KITS-1213 — hq kinds (kit:*) stay off a normal palette and come back with Settings → Advanced', () => {
+  const agent: GraphKindEntry = { graph: 'harness', kind: 'agent', description: 'agent', plugin: null, core: true, audience: 'product' };
+  const kitH: GraphKindEntry = { graph: 'harness', kind: 'kit:receipt', description: 'receipts', plugin: 'kit', core: false, audience: 'hq' };
+  const kitW: GraphKindEntry = { graph: 'workflow', kind: 'kit:reap', description: 'reap', plugin: 'kit', core: false, audience: 'hq' };
+  const bash: GraphKindEntry = { graph: 'workflow', kind: 'bash', description: 'bash', plugin: null, core: true, audience: 'product' };
+  const older: GraphKindEntry = { graph: 'harness', kind: 'p:custom', description: 'custom', plugin: 'p', core: false }; // older daemon: no audience
+  const normal = graphEditorNodeGroups([agent, kitH, kitW, bash, older]);
+  expect(normal.flatMap((g) => g.kinds.map((k) => k.kind))).toEqual(['bash', 'agent', 'p:custom']);
+  expect(normal.map((g) => g.fallback)).toEqual([false, false]);
+  const advanced = graphEditorNodeGroups([agent, kitH, kitW, bash, older], { advanced: true });
+  expect(advanced.flatMap((g) => g.kinds.map((k) => k.kind))).toEqual(['kit:reap', 'bash', 'agent', 'kit:receipt', 'p:custom']);
+  // Only hq kinds for a graph: the core kinds show (no «could not load» notice — the daemon did answer).
+  const onlyKits = graphEditorNodeGroups([kitW, agent]);
+  expect(onlyKits[0]!.kinds.map((k) => k.kind)).toEqual([...CORE_WORKFLOW_KINDS]);
+  expect(onlyKits[0]!.fallback).toBe(false);
+  // Validation keeps every kind: a kit added in Advanced mode stays valid after Advanced is turned off.
+  expect(normal[1]!.known.map((k) => k.kind)).toEqual(['agent', 'kit:receipt', 'p:custom']);
+  expect(normal[0]!.known.map((k) => k.kind)).toEqual(['kit:reap', 'bash']);
 });
 
 test('graph vocabulary and validation use mode-scoped wire endpoints; 422 returns blocking errors', async () => {

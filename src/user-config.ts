@@ -109,7 +109,9 @@ import {
 } from './model-tier/types.js';
 import { lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
 import { BEDROCK_DEFAULT_MODEL } from './llm/bedrock.js';
-import { effectiveStateRoot, prodInstanceRoot } from './instance/resolve.js';
+import { effectiveStateRoot } from './instance/resolve.js';
+import { testProcessSignal } from './instance/test-write-guard.js';
+import { getTestStateRoot } from './nexus/paths.js';
 import { type StreamingMode, isStreamingMode } from './session/streaming/stream-compositor.js';
 import type { DevRequestRoutingConfig } from './skills/dev-request-router.js';
 import type { UrlRoutingConfig } from './skills/url-router.js';
@@ -3662,9 +3664,9 @@ export function resolveAcpHopCapFromConfig(
 export function configuredWorktreeRoot(configPath?: string): string {
   // Runtime worktrees are state. A copied config may point at a production checkout pool.
   // An explicit config path is used to inspect that file's configured pool.
-  if (configPath === undefined) {
-    const stateRoot = effectiveStateRoot();
-    if (stateRoot !== prodInstanceRoot()) return join(stateRoot, 'worktrees');
+  if (configPath === undefined
+    && (getTestStateRoot() || process.env.ELANOUS_STATE_DIR_SOURCE === 'test' || testProcessSignal())) {
+    return join(effectiveStateRoot(), 'worktrees');
   }
   return getUserConfig(configPath).tools.selfImplement.worktreeRoot;
 }

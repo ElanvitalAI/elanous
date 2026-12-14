@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CODEX-CLI-BODY-ACCOUNT-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "A codex CLI child (mission worker · capsule body) runs on the CODEX_HOME of the account picked for it — pin, else lowest pace."
+    }
+  }
+}

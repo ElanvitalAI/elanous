@@ -44,10 +44,13 @@ capacity_fields: [cores, memGb, memAvailGb, diskFreeGb, load1]
 
 # Tag axes: `<axis>:<value>`. A closed axis lists its values; an open axis gives a value pattern.
 axes:
+  # Any brain tag makes this host an allowlist for hand dispatch. Untagged hosts keep their existing eligibility.
+  brain:
+    values: [agy, claude, codex, gemini, glm, grok]
   capability:
     values: [userns, no-userns] # declare userns only after the host's unprivileged network namespace probe succeeds
   role:
-    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser]
+    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser, service]
   cloud:
     values: [gcp, aws, local, runpod]
   billing:
@@ -136,6 +139,11 @@ reconcile:
   providers: [aws, gcp]
   # A cloud instance in one of these states counts as present (a stopped VM still exists and still bills disk).
   present_states: [running, pending, stopping, stopped, terminated-pending, staging, provisioning, suspended, repairing]
+  # Per provider, extra states that still mean «the VM exists» (GUARDIAN-RECONCILE-ALL-ZONES · DR-1213): GCP reports a stopped VM
+  # as TERMINATED (disk kept · it still bills) — without this a warm-standby VM kept stopped was called «missing» and retired
+  # (12-13 13:24 hq-cloud-w1/w2). AWS terminated is a gone instance, so it is not listed for aws. Same meaning as
+  # changes.provider_state below (terminated: stopped · aws override: deleted).
+  present_states_by_provider: { gcp: [terminated] }
   # Instances reconcile never proposes to register (shared infrastructure outside the fleet).
   ignore_names: [elanous-dream, elanous-members, relay-edge-seoul-1]
   # A cloud instance named <prefix><host> is that registry host (AWS Name tags read «elanous-<host>») · a `cloud-name:` tag wins.

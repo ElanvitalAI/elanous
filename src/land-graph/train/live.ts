@@ -4,6 +4,8 @@
 // this PR@head, a main that is an ancestor of the current main, and is younger than the policy age). Every other guard of the land
 // command (base · stale-base revert · name diff · waiver · JUD hold at merge · squash --match-head-commit) still runs per car.
 // v2 absorbs the preflight scripts into graph nodes (map-reduce check units on the worker pool).
+import { recordBatchLandOrder } from '../../task-agent/land-order-ledger.js';
+import { taskAgentStatePath } from '../../task-agent/task-card-state.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -13,13 +15,17 @@ import { dirname, join, resolve } from 'node:path';
 import { defaultLandDeps } from '../../cli/land-graph-cli.js';
 import { assessLocalGitLatest, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
-import { appendLedger, graphLandingClaims, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type PrInfo } from '../land-graph.js';
+import { appendLedger, graphLandingClaims, pidAlive, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
+import { launchKey, TERMINAL, type JobKind } from '../../kit/gate-desk/index.js';
+import { liveDeskStore, loadJobKinds } from '../../kit/gate-desk/live.js';
+import { LAND_DESK_BY, LAND_RUN_KIND } from '../land-desk.js';
 import { appendRepairRow, noteRepairWake, readRepairRows, readRepairWake, repairLedgerPath, repairWakePath } from '../../kit/smart-merge/repair-lane.js';
 import { readRepairCellClaims, type FleetBatchLiveness } from '../../worker/assign.js';
 import { liveSecurityReviewState } from '../security-review-policy.js';
 import { liveCapacityRanking } from '../land-check-hosts.js';
-import { cachedSlotProbe, loadLandChecksPolicy, orderByTscMemory, SLOT_PROBE, type LandChecksPolicy } from '../land-checks-remote.js';
-import { readGreenSmartMergeParent } from '../smart-merge/body.js';
+import { cachedSlotProbe, liveReserveKind, loadLandChecksPolicy, orderByTscMemory, SLOT_PROBE, type LandChecksPolicy, type ReserveKind } from '../land-checks-remote.js';
+import { materializeResolution } from '../../kit/smart-merge/api.js';
+import { readGreenSmartMergeParent, readSmartMergeReceipt } from '../smart-merge/body.js';
 import { elanousCliArgv } from '../../instance/cli-bin.js';
 import { parseTrainSituations, type TrainSituations } from './adapt.js';
 import { seatStateRoot } from '../../loops/trigger-cli.js';
@@ -40,12 +46,13 @@ import { landTrainQueuePath } from './queue.js';
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
 import { appendGoalContract, appendReceiptRow, indexPregateReceiptDirs, readPregateReceipt, readReceiptRows } from '../../kit/receipt/index.js';
 import { contractFromDocument } from '../../kit/goal-contract/index.js';
-import { greenIntakeReviewOverCap, type RoundCapReleaseFacts } from '../../agent-substrate/self-review-cli.js';
+import { greenIntakeReviewOverCap, reviewRoundsByOwnDiff, type RoundCapReleaseFacts } from '../../agent-substrate/self-review-cli.js';
 import { loadReviewHoldPolicy, readReviewWaivers, verifyReceiptSecurity } from '../review-hold.js';
 import { loadInterRoundPolicy, readSavedRounds, triageRound, type RoundTriage } from '../../kit/review-loop/inter-round.js';
 import { greenReceiptIn, type GreenCarries, type GreenPr } from './green-intake.js';
 import type { classifyTrainPregateCarry } from '../../../scripts/release-loop/gate-train-receipts.js';
 import { rehomeOne, type ReceiptRehome } from '../receipt-rehome.js';
+import { liveTrainRepo, portableHostPathLive } from '../../kit/host-paths/live.js';
 
 function greenGitHub(paths: LivePaths, gitTimeoutMs: number) {
   const d = defaultLandDeps();
@@ -109,14 +116,26 @@ export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = 
   };
 }
 
-/** REVIEW-INTER-ROUND-TRIAGE: what can release the round cap — DELEGATION waiver heads ⊕ git to recognise a main-merge-only head. */
+/** REVIEW-ROUND-BY-DIFF: one identity door per train repo ⊕ state root (the shared disk store the intake and verifyReceipt read). */
+const roundDoors = new Map<string, ReturnType<typeof createReceiptIdentity>>();
+function roundDoor(paths: LivePaths): ReturnType<typeof createReceiptIdentity> {
+  const key = `${paths.repo}\0${paths.stateRoot}`;
+  let door = roundDoors.get(key);
+  if (!door) { door = createReceiptIdentity({ git: gitAt(paths.repo), policy: loadReceiptIdentityPolicy, store: sharedIdentityStore(paths.stateRoot) }); roundDoors.set(key, door); }
+  return door;
+}
+
+/** REVIEW-INTER-ROUND-TRIAGE: what can release the round cap — DELEGATION waiver heads ⊕ git to recognise a main-merge-only head.
+ *  REVIEW-ROUND-BY-DIFF: with identity.round_key own-diff the identity door counts the rounds and recognises the same change. */
 function roundCapFacts(paths: LivePaths, pr: number): RoundCapReleaseFacts {
   let delegatedHeads: Set<string> | undefined;
   try {
     delegatedHeads = new Set(readReviewWaivers(paths.stateRoot, loadReviewHoldPolicy(), pr).filter(w => w.by.startsWith('DELEGATION:')).map(w => w.head));
   } catch { delegatedHeads = undefined; } // an unreadable policy releases nothing — the cap keeps binding
   const main = git(paths.repo, ['rev-parse', 'origin/main']);
-  return { delegatedHeads, baseRefOid: main.ok ? main.out : undefined, git: (args) => gitRead(paths.repo, args) };
+  const door = reviewRoundsByOwnDiff() ? roundDoor(paths) : null;
+  return { delegatedHeads, baseRefOid: main.ok ? main.out : undefined, git: (args) => gitRead(paths.repo, args),
+    ...(door ? { same: (a: string, b: string) => door.same(a, b) } : {}) };
 }
 
 /** REVIEW-INTER-ROUND-TRIAGE: the verdict of the capped PR's last saved round (null = unreadable policy or fewer than from_round rounds). */
@@ -134,8 +153,9 @@ export function livePaths(env: NodeJS.ProcessEnv = process.env): LivePaths {
   const stateRoot = defaultLandDeps().stateRoot;
   return {
     seatState,
-    // The train commit is built in this checkout (any clone of the repo with origin = GitHub): LAND_TRAIN_REPO, else the cwd.
-    repo: resolve(env.LAND_TRAIN_REPO ?? process.cwd()),
+    // The train commit is built in this checkout (any clone of the repo with origin = GitHub): LAND_TRAIN_REPO ⊕ config
+    // paths.trainRepo (either may be a token · `${hq.root}/latest`), else the cwd — resolved on THIS host (kit/host-paths).
+    repo: liveTrainRepo(env),
     tools: join(seatState, 'OP', 'tools'),
     stateRoot,
     ledgerFile: join(stateRoot, 'land-graph', 'train.jsonl'),
@@ -277,6 +297,39 @@ export function readPrStateDirect(repo: string, pr: number): string | null {
   } catch { return null; }
 }
 
+/** Reconcile ownership without collecting the desk result. The land tick still settles the result and sends notices. */
+function releaseOrphanLandingClaim(stateRoot: string, prs: readonly number[], now: () => Date) {
+  const requested = new Set(prs);
+  const desk = liveDeskStore(stateRoot);
+  let kind: JobKind | undefined;
+  return (row: LedgerRow, n: number): boolean => {
+    if (!requested.has(row.pr)) return false;
+    try {
+      kind ??= loadJobKinds().kinds.get(LAND_RUN_KIND);
+      if (!kind) return false;
+      const params = { pr: String(row.pr), head: row.head, n: String(n) };
+      const job = desk.read(launchKey(kind, { ...params, retry: '1' })) ?? desk.read(launchKey(kind, { ...params, retry: '0' }));
+      if (job && job.by !== LAND_DESK_BY) return false;
+      const at = now();
+      let why: string;
+      if (job && TERMINAL.has(job.status)) {
+        why = `land-run ${job.key} is ${job.status}`;
+      } else {
+        const timeoutMin = job?.timeoutMin ?? kind.timeoutMin;
+        if (!(at.getTime() - Date.parse(row.at) > timeoutMin * 60_000)) return false;
+        const runner = job?.runner;
+        // A queued run can still launch. A remote or unreadable PID is not proof that a runner is gone.
+        if (job && (job.status !== 'running' || !runner?.pid || runner.host !== hostname() || pidAlive(runner.pid))) return false;
+        why = `landing claim exceeded the ${timeoutMin}m land-run timeout: ${runner ? `runner PID ${runner.pid} is gone` : 'no land-run job found'}`;
+      }
+      appendLedger(stateRoot, { at: at.toISOString(), mode: 'live', event: 'landing-claim-released', pr: row.pr, head: row.head, reservation: n, why });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
 export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths(), d = defaultLandDeps(), _refresh?: (prs: readonly number[]) => unknown,
   stateDirect: (pr: number) => string | null = (pr) => readPrStateDirect(paths.repo, pr),
   effects?: { ledger(event: Record<string, unknown>): void; rehome?: ReceiptRehome | null }): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] }> {
@@ -285,7 +338,11 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
   // TRAIN-LANE-DOUBLE-CLAIM: a PR the single-PR land graph is landing right now (its open `landing` row) is that lane's — the train
   // parks it (stays queued · re-read after the hold backoff) instead of boarding a car the graph merges under the bundle check.
   let graphClaims = new Map<number, string>();
-  try { const rows = readLedger(d.stateRoot); for (const r of rows) if (r.event === 'refused' && !r.synthetic) refusals.set(r.pr, (refusals.get(r.pr) ?? 0) + 1); graphClaims = graphLandingClaims(rows); } catch { /* no ledger yet */ }
+  try {
+    const rows = readLedger(d.stateRoot);
+    for (const r of rows) if (r.event === 'refused' && !r.synthetic) refusals.set(r.pr, (refusals.get(r.pr) ?? 0) + 1);
+    graphClaims = graphLandingClaims(rows, releaseOrphanLandingClaim(d.stateRoot, prs, () => d.now()));
+  } catch { /* no ledger yet */ }
   // GIT-OCCAM-TRAIN-SERVE: the serve reads PR heads from the shared local-git-latest snapshot. It never refreshes that
   // snapshot and never spawns git fetch — a stale or missing snapshot fails the head closed (transient skip).
   const diverted = repairDiversions(paths.stateRoot);
@@ -450,6 +507,7 @@ export function liveRepair(
   timeoutMs: number,
   opts?: {
     readonly stateRoot?: string;
+    readonly cwd?: string;
     readonly leasePath?: string;
     readonly leaseSilenceMin?: number;
     readonly nowMs?: () => number;
@@ -474,7 +532,7 @@ export function liveRepair(
     }
     const r = opts?.spawnRepair
       ? await opts.spawnRepair(pr)
-      : await sh(process.execPath, [bin, 'land', 'smart-merge-graph', String(pr), '--json'], { timeoutMs });
+      : await sh(process.execPath, [bin, 'land', 'smart-merge-graph', String(pr), '--json'], { timeoutMs, cwd: opts?.cwd });
     const line = r.out.split('\n').reverse().find((l) => l.trim().startsWith('{')) ?? '';
     try {
       const j = JSON.parse(line) as { outcome?: string; headAfter?: string; cls?: string; detail?: string };
@@ -654,9 +712,9 @@ export function shardCommand(paths: LivePaths, kind: ShardKind, pr: string, comm
 export const NO_TSC_MEMORY = 'no host with tsc memory';
 export interface PretscPool { hosts: string[]; row: { event: 'train.pretsc-host-mem'; reason: string; floorGb: number; short: { host: string; availGb: number }[] } | null }
 export async function pretscHostsByMemory(pool: readonly string[], probe: (host: string) => Promise<{ status: number | null; stdout: string }>,
-  slots: NonNullable<LandChecksPolicy['slots']> | null = loadSlots()): Promise<PretscPool> {
+  slots: NonNullable<LandChecksPolicy['slots']> | null = loadSlots(), kindOf?: (host: string) => ReserveKind): Promise<PretscPool> {
   if (!slots || !pool.length) return { hosts: [...pool], row: null };
-  const m = await orderByTscMemory(pool, probe, slots);
+  const m = await orderByTscMemory(pool, probe, slots, kindOf);
   if (!m.short.length) return { hosts: m.ordered, row: null };
   const row = { event: 'train.pretsc-host-mem' as const, floorGb: m.floorGb, short: m.short };
   return m.ordered.length ? { hosts: m.ordered, row: { ...row, reason: 'tsc memory short' } } : { hosts: [...pool], row: { ...row, reason: NO_TSC_MEMORY } };
@@ -889,10 +947,10 @@ export function trainClassifyMemory(file: string, keep = 400): NonNullable<Train
   const trim = <T>(o: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(o).slice(-keep));
   return {
     load: read,
-    mark(kind, pr, head, n = 1) {
+    mark(kind, pr, head, n = 1, key) {
       const m = read();
       if (kind === 'rechecked') { delete m.rechecked[String(pr)]; m.rechecked[String(pr)] = head; }
-      else { delete m.flaky[String(pr)]; m.flaky[String(pr)] = { head, n }; }
+      else { delete m.flaky[String(pr)]; m.flaky[String(pr)] = { head, n, ...(key?.length ? { key: [...key] } : {}) }; }
       try {
         mkdirSync(dirname(file), { recursive: true });
         const tmp = `${file}.${process.pid}.tmp`;
@@ -916,6 +974,19 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
   let postLandState: ReturnType<typeof liveSecurityReviewState> | undefined;
   const skippedReviews = new Map<number, string>();
   const hasFlock = spawnSync('flock', ['--version'], { encoding: 'utf8' }).status === 0;
+  const landDir = join(paths.stateRoot, 'land-graph');
+  const repairResolution = liveRepair(policy.check.timeoutSec * 1000, { stateRoot: paths.stateRoot, cwd: paths.repo });
+  const patchFor = (car: Pick<Car, 'pr' | 'head'>, main: string) => {
+    const r = readSmartMergeReceipt(landDir, car.pr, car.head);
+    if (r?.schema !== 'smart-merge-receipt/1' || r.pr !== car.pr ||
+        r.main !== main || r.headBefore !== car.head || r.headAfter !== car.head ||
+        r.verify?.checks !== 'green' || r.verify.revertGuard !== 'ok' ||
+        typeof r.patch !== 'string' || typeof r.patchSha256 !== 'string' ||
+        typeof r.ownDiffId !== 'string' || r.reviewRequired !== false) return null;
+    return materializeResolution(gitAt(paths.repo), landDir, main, car.head, {
+      ownDiffId: r.ownDiffId, patch: r.patch, patchSha256: r.patchSha256, reviewRequired: r.reviewRequired,
+    });
+  };
   return {
     postLand() {
       postLandState = liveSecurityReviewState(new Date(this.now()));
@@ -936,6 +1007,15 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         if (!count.ok || !/^\d+$/.test(count.out) || !date.ok || !/^\d+$/.test(date.out)) throw new Error('freshness base facts unavailable');
         const tree = git(paths.repo, ['merge-tree', '--write-tree', main, car.head]);
         if (tree.status !== 0 && tree.status !== 1) throw new Error('freshness merge-tree unavailable');
+        let resolved = false;
+        if (tree.status === 1) {
+          const prior = readSmartMergeReceipt(landDir, car.pr, car.head);
+          resolved = patchFor(car, main) !== null;
+          if (!resolved && !(prior?.headBefore === car.head && prior.main === main && prior.reviewRequired)) {
+            await repairResolution(car);
+            resolved = patchFor(car, main) !== null;
+          }
+        }
         // STALE-KEEPER (SMART-RECEIPT §4.6 a): main commits since the base that touched this car's own files (unmeasured = absent ·
         // files unknown or a pathspec too long to pass — the behind / age axis then decides)
         const own = car.files ?? [];
@@ -944,7 +1024,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
           input: `${base.out}..${main}\n--\n${own.map((f) => `:(literal)${f}`).join('\n')}\n` }) : null;
         const touchOut = (touch?.stdout ?? '').trim();
         const touched = touch?.status === 0 && /^\d+$/.test(touchOut) ? Number(touchOut) : undefined;
-        return { base: base.out, behind: Number(count.out), ageH: Math.max(0, (Date.now() - Number(date.out) * 1000) / 3_600_000), conflict: tree.status === 1, ...(touched !== undefined ? { touched } : {}) };
+        return { base: base.out, behind: Number(count.out), ageH: Math.max(0, (Date.now() - Number(date.out) * 1000) / 3_600_000), conflict: tree.status === 1 && !resolved, ...(touched !== undefined ? { touched } : {}) };
       },
       async pretsc(car, commit, main, signal) {
         const deadlineMs = Date.now() + policy.freshness.pretscTimeoutSec * 1000;
@@ -975,7 +1055,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
           const onAbort = () => { if (settled) return; settled = true; clearTimeout(timer); resolvePool('aborted'); };
           const timer = setTimeout(onAbort, leftMs);
           signal?.addEventListener('abort', onAbort, { once: true });
-          pretscHostsByMemory(base, liveSlotProbe()).then(
+          pretscHostsByMemory(base, liveSlotProbe(), undefined, liveReserveKind()).then(
             (res) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolvePool(res); },
             () => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolvePool({ hosts: [...base], row: null }); },
           );
@@ -1003,13 +1083,15 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     },
     async build(main, cars) {
       let commit = main; const merged: Car[] = []; const conflicts: { car: Car; why: string; withMain?: boolean }[] = [];
+      const tip = git(paths.repo, ['rev-parse', 'origin/main']);
+      const resolutionMain = tip.ok && git(paths.repo, ['merge-base', '--is-ancestor', tip.out, main]).ok ? tip.out : main;
       for (const car of cars) {
-        const tree = git(paths.repo, ['merge-tree', '--write-tree', commit, car.head]);
+        const resolved = patchFor(car, resolutionMain);
+        const tree = git(paths.repo, ['merge-tree', '--write-tree', commit, resolved ?? car.head]);
         const id = tree.out.split('\n')[0] ?? '';
         if (!tree.ok || !/^[0-9a-f]{40}$/.test(id)) {
           // With main alone too? The base may be a speculative train (main ⊕ train k), so ask origin/main itself (merge-tree exit code).
-          const tip = git(paths.repo, ['rev-parse', 'origin/main']);
-          const withMain = tip.ok && !git(paths.repo, ['merge-tree', '--write-tree', tip.out, car.head]).ok;
+          const withMain = !resolved && tip.ok && !git(paths.repo, ['merge-tree', '--write-tree', tip.out, car.head]).ok;
           conflicts.push({ car, why: `merge-tree conflict with main ⊕ ${merged.map((m) => '#' + m.pr).join(' ') || 'main'}`, withMain });
           continue;
         }
@@ -1034,6 +1116,14 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       return classifyCheck({ ratchet, tsc, isolation: iso });
     },
     async land(car, receipt) {
+      const resolved = patchFor(car, receipt.main);
+      if (resolved) {
+        const plain = git(paths.repo, ['merge-tree', '--write-tree', receipt.main, car.head]);
+        const tree = git(paths.repo, ['rev-parse', `${resolved}^{tree}`]);
+        if (!plain.ok || !tree.ok || plain.out.split('\n')[0] !== tree.out) {
+          return { landed: false, held: true, detail: 'The squash landing endpoint cannot apply the verified resolution patch' };
+        }
+      }
       const lifeLedger = join(paths.stateRoot, 'land-graph', 'receipts.jsonl');
       let life: ReturnType<typeof trainLifeIdentity> = null;
       if (existsSync(lifeLedger)) {
@@ -1062,6 +1152,9 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       const last = r.out.split('\n').filter((l) => /STOP|REFUSE|OK batch-preflight/.test(l)).slice(-1)[0] ?? r.out.split('\n').filter(Boolean).slice(-1)[0] ?? '';
       // The merge API failing (GitHub transport · rate limit) or our timeout is not a verdict on the car → HOLD and requeue.
       if (r.rc !== 0) return { landed: false, held: landHeld(r.out, r.rc), detail: `rc=${r.rc} ${last}` };
+      // Recording is observational: a ledger failure must not turn a completed merge into a failure.
+      try { recordBatchLandOrder(taskAgentStatePath(paths.stateRoot), { pr: car.pr, head: car.head, base: receipt.main, at: new Date().toISOString() }); }
+      catch (error) { log(`LAND_TRAIN #${car.pr} land-order ledger write failed: ${String(error)}`); }
       if (skipWhy) {
         const doneAt = new Date().toISOString();
         try {
@@ -1260,7 +1353,8 @@ function liveReviewDispatcher(policy: LandTrainPolicy, paths: LivePaths) {
   return async () => {
     const { liveReviewIo } = await import('../../kit/stage-ledger/review-live.js');
     return (car: Car, now: Date) => dispatchTrainReview(liveReviewIo(paths.stateRoot), car.pr, car.head, now,
-      { refreshAfterMs: policy.intake.holdBackoffSec * 1000, trainRepo: paths.repo });
+      // HOST-PATH-LITERALS-TO-CFG: the ledger stores the checkout as a token (`${hq.root}/latest`), never this host's literal.
+      { refreshAfterMs: policy.intake.holdBackoffSec * 1000, trainRepo: portableHostPathLive(paths.repo) });
   };
 }
 

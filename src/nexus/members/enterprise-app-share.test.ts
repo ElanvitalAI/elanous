@@ -237,6 +237,47 @@ describe('ENT-APP-SHARE (0.4.15 P0): org-member session gate & /space/apps', () 
     });
   }
 
+  test('a live share belongs to its sharer: another member cannot overwrite it, the org admin can (ENT-APP-SHARE-DAEMON-WIRE)', async () => {
+    const w = createWorld();
+    const path = `/v1/orgs/${w.alphaId}/apps/bob-notes/share`;
+    expect((await w.call(w.bob.token, 'POST', path, { title: 'Bob Notes', appUrl: 'https://bob-notes.example.test' })).status).toBe(200);
+    // alice is org-admin of alpha; a plain member is needed for the refusal
+    const eve = w.memberStore.register(
+      { sub: 'sub-eve', email: 'eve@example.test', emailVerified: true, name: 'eve' },
+      { consents: { privacy: 'v1', terms: 'v1' } },
+    );
+    w.memberStore.addOrgMember({ orgId: w.alphaId, memberId: eve.id });
+    const hijack = await w.call(w.memberStore.createSession(eve.id, FIXED_ISO).token, 'POST', path, { title: 'Phish', appUrl: 'https://phish.example.test' });
+    expect(hijack.status).toBe(403);
+    expect(await hijack.json()).toMatchObject({ error: 'share-owned-by-another-member' });
+    expect((await w.call(w.alice.token, 'POST', path, { title: 'Bob Notes (curated)', appUrl: 'https://bob-notes.example.test' })).status).toBe(200);
+    const listed = w.api.listSharedAppsForOrgs([w.alphaId]).find(app => app.appSlug === 'bob-notes');
+    expect(listed).toMatchObject({ ownerMemberId: w.bob.profile.id, title: 'Bob Notes (curated)' });
+  });
+
+  test('wired app owner gate: only the slot owner may share a slug', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ent-app-share-owner-'));
+    const memberStore = createMemberStore({ path: join(dir, 'members.sqlite') });
+    const owner = memberStore.register({ sub: 's-o', email: 'o@example.test', emailVerified: true, name: 'o' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    const peer = memberStore.register({ sub: 's-p', email: 'p@example.test', emailVerified: true, name: 'p' }, { consents: { privacy: 'v1', terms: 'v1' } });
+    const orgId = memberStore.createOrg({ slug: 'org-gate', displayName: 'Gate', createdBy: owner.id }).id;
+    memberStore.addOrgMember({ orgId, memberId: owner.id });
+    memberStore.addOrgMember({ orgId, memberId: peer.id });
+    const api = createEnterpriseAppShareApi({
+      dbPath: join(dir, 'share.sqlite'), memberStore, now: () => FIXED_NOW,
+      appOwner: (slug) => (slug === 'owned-app' ? owner.id : null),
+    });
+    cleanups.push(() => { api.close(); memberStore.close(); rmSync(dir, { recursive: true, force: true }); });
+    const share = (token: string) => api.handle(new Request(`https://apps.example.test/v1/orgs/${orgId}/apps/owned-app/share`, {
+      method: 'POST', headers: { cookie: `__Host-elanous_member_session=${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Owned', appUrl: 'https://owned.example.test' }),
+    })) as Promise<Response>;
+    const refused = await share(memberStore.createSession(peer.id, FIXED_ISO).token);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: 'app-owner-required' });
+    expect((await share(memberStore.createSession(owner.id, FIXED_ISO).token)).status).toBe(200);
+  });
+
   test('rejects invalid URLs/keys and lazy route wrapper ignores unrelated paths', async () => {
     const w = createWorld();
     const badUrl = await w.call(

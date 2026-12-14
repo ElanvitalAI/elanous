@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/JOB-KIND-ZERO-SUCCESS-ALARM": {
+      "expect": "green",
+      "reason": "A zero-success kind opens one incident and one owner mail, supplies the doctor, and clears on a success of that kind.",
+      "greenSince": "JOB-KIND-ZERO-SUCCESS-ALARM"
+    }
+  }
+}

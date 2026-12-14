@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-ELAN-CLI-0FDF52": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The Elan CLI plans templates and records unknown organ refusals through separate implementations."
+    }
+  }
+}

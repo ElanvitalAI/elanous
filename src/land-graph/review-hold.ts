@@ -55,6 +55,10 @@ export interface ReviewHoldPolicy {
   /** Waiver `via` values that stand for their exact head only — never carried to another head of the same PR-own diff
    *  (a Telegram YES signs exactly the head on the card). */
   readonly headExactVia: readonly string[];
+  /** REVIEW-WAIVER-FRESH-HEAD (대표 12-13 15:5x «head 가 바뀌었다고 다 무효» · 11-28 «자기 diff 가 같으면 유효»): true = a `headExactVia`
+   *  waiver (a Telegram YES) also stands for a head of the SAME PR-own diff identity (a main-merge-only head) — any own-diff change
+   *  still needs a new signature · absent / false = exactly the signed head (the old rule). */
+  readonly headExactSameDiff?: boolean;
   readonly heldLabels: readonly string[];
   readonly heldTitleMarkers: readonly string[];
   /** RECEIPT-REPAIR-PARK: identical receipt-security repairs of one (PR · head · why · receipt source) before the head is parked
@@ -127,6 +131,7 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
       : (() => { throw new Error('land-review-hold policy: waiver.delegated_actor_prefix must be a non-empty string'); })(),
     delegations: opts.delegationsText ? parseDelegationWindows(opts.delegationsText) : [],
     headExactVia: waiver.head_exact_via === undefined ? [] : strs(waiver, 'head_exact_via', 'waiver.'),
+    headExactSameDiff: waiver.head_exact_same_diff === undefined ? false : bool(waiver, 'head_exact_same_diff', 'waiver.'),
     heldLabels: strs(held, 'labels', 'held.'),
     heldTitleMarkers: strs(held, 'title_markers', 'held.').map(s => s.toLowerCase()),
     absenceDelegation: (() => {
@@ -191,7 +196,10 @@ export interface ReviewRecord { readonly head: string; readonly verdict: string;
   /** REVIEW-FAIL-SECURITY-ONLY: the review's security-4 finding count · absent = unknown (a FAIL then still blocks). */
   readonly security?: number;
   /** The review's must-fix count (the FU the non-security FAIL leaves behind · shown in the admission line). */
-  readonly must?: number; readonly proof?: ReviewProof; readonly settled?: boolean }
+  readonly must?: number; readonly proof?: ReviewProof; readonly settled?: boolean;
+  /** SECURITY-PRE-LAND-GATE-REMOVE: the proof with its security findings taken out (the writer stores them as `core`) — what a
+   *  post-land settlement reads, so only the review's non-security core holds the head. */
+  readonly postLandProof?: ReviewProof }
 /** One waiver row (CROWN / OP) for one head. */
 export interface ReviewWaiver {
   readonly pr: number; readonly head: string; readonly by: string; readonly reason: string; readonly at: string;
@@ -282,15 +290,16 @@ export function absenceExpiredNeed(nowMs: number, policy: Pick<ReviewHoldPolicy,
 }
 
 function securityReviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand'>, policy: ReviewHoldPolicy): string | null {
-  if (!f.postLand && policy.security4PathContact) {
+  // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-07 21:5x · 12-13 08:0x): post-land, security never asks for anything before landing — not a
+  // path contact, not a «no candidate scan», and not an unreadable receipt security block either (12-12: the unreadable check ran
+  // BEFORE the post-land return, so a receipt without its security block still waited `review-required — re-run pregate`).
+  if (f.postLand) return null;
+  if (policy.security4PathContact) {
     const hit = security4Hits([...f.files]);
     if (hit.length) return `security-4 ${hit.slice(0, 3).join(', ')}`;
   }
   const s = f.pregateSecurity;
   if (s === 'unreadable') return 'pregate receipt security block unreadable (fail closed)';
-  // SECURITY-REVIEW-POST-LAND-ALIGN: post-land = the receipt's security block is a check (information), never a pre-land review ask
-  // (12-09: 24 of 28 `review-required` waits that day were «no candidate scan» on gate-desk light receipts).
-  if (f.postLand) return null;
   if (securityNotApplicable(f.files, policy)) return null;
   if (s && s.scanned === false) return 'Security review required because the receipt has no candidate scan';
   if (s && policy.requireStatuses.includes(s.status) && s.candidates >= policy.minCandidates) return `pregate security=${s.status} (${s.candidates} candidates)`;
@@ -330,14 +339,26 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   const verdict = (r: ReviewRecord) => r.verdict.toLowerCase();
   // REVIEW-FAIL-SECURITY-ONLY: a FAIL with a counted 0 security-4 findings is a non-blocking FAIL — it clears like a WARN.
   // SECURITY-REVIEW-POST-LAND-ALIGN: post-land, a counted security-4 finding is a post-land security FU too (an unknown count still blocks).
-  const postLandSecurityFail = (r: ReviewRecord) => f.postLand === true && typeof r.security === 'number' && r.security > 0;
-  const nonSecurityFail = (r: ReviewRecord) => r.proof === undefined && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r))
-    && (r.security === 0 || postLandSecurityFail(r));
-  // SEC4-REVIEW-PATH-ONLY: a classified PASS/WARN with 0 security-4 findings clears when the policy says so (core proof → FU).
-  // Only a counted 0 clears — an unknown count (no securityFindings on the row) blocks, fail closed like nonSecurityFail.
+  // SECURITY-PRE-LAND-GATE-REMOVE: an UNKNOWN count is a post-land security FU too (12-12: an omitted count still blocked — a
+  // security wait before landing in all but name); only a counted 0 is «non-security».
+  const postLandSecurityFail = (r: ReviewRecord) => f.postLand === true && r.security !== 0;
+  // REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE (SEG2 R6 · 12-13: 381/381 FAILs carry the core/edge proof, so `r.proof === undefined` made this
+  // line dead and an edge-only FAIL blocked): a classified FAIL with a counted 0 security-4 findings is non-blocking when no core finding
+  // is open (edge only · core all fixed) — a FAIL with an open core finding still blocks (the waiver tick triages it) · an invalid or
+  // empty classification fails closed.
+  const noOpenCore = (p: ReviewProof | undefined, allowEmpty: boolean) => !!p && p.invalidFindings !== true
+    && (allowEmpty ? Array.isArray(p.findings) : !!p.findings?.length) && (p.findings ?? []).every(x => x.class !== 'core' || x.fixed === true);
+  const edgeOnly = (r: ReviewRecord) => noOpenCore(r.proof, false);
+  const nonSecurityFail = (r: ReviewRecord) => ((r.proof === undefined || edgeOnly(r)) && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r))
+    && (r.security === 0 || postLandSecurityFail(r)))
+    // SECURITY-PRE-LAND-GATE-REMOVE: a classified review whose only open core is its security findings (the writer stores them as core ·
+    // `postLandProof` takes them out) hands the security part to the post-land window — a non-security open core still blocks.
+    || (!!r.proof && postLandSecurityFail(r) && (r.settled === true || noOpenCore(r.postLandProof, true)));
+  // SEC4-REVIEW-PATH-ONLY: a classified PASS/WARN with 0 security-4 findings clears when the policy says so (core proof → FU) ·
+  // post-land the security count never holds it (SECURITY-PRE-LAND-GATE-REMOVE).
   const proofClear = (r: ReviewRecord) => proofAdvisory(r, policy)
-    || (!!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && r.security === 0);
-  const isFail = (r: ReviewRecord) => r.proof ? r.settled !== true && !proofClear(r) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
+    || (!!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && (r.security === 0 || f.postLand === true));
+  const isFail = (r: ReviewRecord) => r.proof ? r.settled !== true && !proofClear(r) && !nonSecurityFail(r) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
   const mine = f.reviews.filter(r => r.head === f.head || (!r.proof && ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same));
   const fails = mine.filter(isFail);
   const newestFailMs = fails.length ? Math.max(...fails.map(r => Date.parse(r.at)).filter(Number.isFinite)) : -Infinity;
@@ -348,7 +369,9 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   // Waiver: this head first, then the newest waiver of an equal-identity head.
   const waivers = f.waivers.filter(w => w.pr === f.pr && isWaiverActor(w.by, policy, w.at)
     && (!delegated(w) || (!unreadableFailAt && Date.parse(w.at) > newestFailMs)));
-  const waiver = waivers.find(w => w.head === f.head) ?? [...waivers].reverse().find(w => !policy.headExactVia.includes(w.via ?? '') && ident('waiver', w.head).same);
+  // REVIEW-WAIVER-FRESH-HEAD: a head-exact signature (Telegram YES) carries only to a head of the same PR-own diff, and only when the
+  // policy says so (waiver.head_exact_same_diff) — never across an own-diff change.
+  const waiver = waivers.find(w => w.head === f.head) ?? [...waivers].reverse().find(w => (!policy.headExactVia.includes(w.via ?? '') || policy.headExactSameDiff === true) && ident('waiver', w.head).same);
   if (waiver) return { admit: true, via: 'waiver', why: `${need ?? 'review'} · waived by ${waiver.by} on ${on(waiver.head)}: ${waiver.reason}`.slice(0, 240), ...(carriedOf('waiver', waiver.head) ? { carried: carriedOf('waiver', waiver.head)! } : {}) };
   const latest = mine.at(-1);
   if (fails.length && (policy.failBlocksHead || (latest && isFail(latest)))) {
@@ -356,14 +379,16 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
     const c = carriedOf('review-fail', f0.head);
     return { admit: false, cls: 'review-fail', why: `review ${f0.verdict} by ${f0.reviewer} on ${on(f0.head)} — blocks until a new PR-own diff clears (or a CROWN/OP waiver)${need ? ` · ${need}` : ''}`.slice(0, 240), ...(c ? { carried: c } : {}) };
   }
-  const clears = mine.filter(r => r.proof ? r.settled === true || proofClear(r) : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
+  const clears = mine.filter(r => r.proof ? r.settled === true || proofClear(r) || nonSecurityFail(r) : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
   const clear = [...clears].reverse().find(r => r.head === f.head) ?? clears.at(-1);
   if (!need) {
     // When post-land advisory skips path contact (`!need`), a cleared non-security FAIL already on file still needs
     // `nonBlockingFailure: true` so land-graph `decide()` honors `fail_blocks_security_only` instead of refusing mustFix.
     if (clear && nonSecurityFail(clear)) {
       const c = carriedOf('review-clear', clear.head);
-      const fu = ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)`;
+      const fu = postLandSecurityFail(clear)
+        ? ` (security-4 findings ${clear.security ?? '?'} · post-land · must ${clear.must ?? '?'} → security FU)`
+        : ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)`;
       return {
         admit: true,
         via: 'not-required',
@@ -375,12 +400,14 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
     return { admit: true, via: 'not-required', why: 'review not required' };
   }
   // An unreadable receipt security block is not cleared by a review either: re-run pregate (or a CROWN/OP waiver above).
-  if (f.pregateSecurity === 'unreadable') return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
+  // SECURITY-PRE-LAND-GATE-REMOVE: post-land the security block is information — a general review need (e.g. the expired absence
+  // delegation) is cleared by a review, never by «re-run pregate» for a missing security block.
+  if (f.pregateSecurity === 'unreadable' && !f.postLand) return { admit: false, cls: 'review-required', why: `${need} — re-run pregate on this head` };
   if (clear) {
     const c = carriedOf('review-clear', clear.head);
     const nonBlockingFailure = nonSecurityFail(clear);
     const fu = !nonBlockingFailure ? '' : postLandSecurityFail(clear)
-      ? ` (security-4 findings ${clear.security} · post-land · must ${clear.must ?? '?'} → security FU)`
+      ? ` (security-4 findings ${clear.security ?? '?'} · post-land · must ${clear.must ?? '?'} → security FU)`
       : ` (security-4 findings 0 · non-blocking · must ${clear.must ?? '?'} → FU on the review ledger)`;
     const evidence = nonBlockingFailure ? { nonBlockingFailure: true as const } : {};
     return c
@@ -433,6 +460,13 @@ export function createReviewIndex(configRoot: string, accept: Accept,
     const key = existsSync(ledger) ? (() => { const s = statSync(ledger); return `${s.size}:${s.mtimeMs}`; })() : 'none';
     if (cache && cache.key === key) return cache.byPr;
     const byPr = new Map<number, ReviewRecord[]>();
+    // REVIEW-RESULT-FIRST-AT: one review id = one review. REVIEW-LOOP writes the same id's result again on a later tick (12-13: the
+    // graph agent at 16:01:17 · REVIEW-LOOP at 16:10:33). Read as a NEW fail, that re-record voided every delegated waiver signed in
+    // between (`Date.parse(w.at) > newestFailMs` · 36 waivers in 24h · #45750 #46039 #44433). Pass 1 settles each review id: its newest
+    // row's content at its FIRST result time, in first-seen order (a row without an id is its own review). Pass 2 reads those reviews in
+    // that order exactly as before — so a newer classified review still supersedes an older one on the head, whatever re-records follow.
+    const reviewsInOrder: Array<{ at: string; m: Record<string, unknown> }> = [];
+    const firstOf = new Map<string, { at: string; m: Record<string, unknown> }>();
     if (existsSync(ledger)) {
       for (const line of readFileSync(ledger, 'utf8').split('\n')) {
         if (!line.trim()) continue;
@@ -442,20 +476,31 @@ export function createReviewIndex(configRoot: string, accept: Accept,
         const m = row.meta;
         if (m.reviewed !== true || m.failed === true || typeof m.verdict !== 'string' || typeof m.pr !== 'number' || typeof m.head !== 'string') continue;
         if (!accept({ respondedModel: m.model, model: m.reviewer })) continue;
-        // Same rule as readLandReview: a FAIL the triage cleared (no security finding · no mustFix · disposition clear) reads WARN.
-        const must = Array.isArray(m.must) ? m.must.length : 0;
-        const sec = Array.isArray(m.securityFindings) ? m.securityFindings.length : 0;
-        const verdict = m.disposition === 'clear' && !must && !sec ? 'warn' : m.verdict;
-        const proof = readReviewProof(m);
-        const list = byPr.get(m.pr) ?? [];
-        if (proof.findings) {
-          const previous = list.findIndex(r => r.head === m.head && r.proof);
-          if (previous >= 0) list.splice(previous, 1);
-        }
-        list.push({ head: m.head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at: String(row.at ?? ''),
-          ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), ...(!proof.findings || Array.isArray(m.must) ? { must } : {}), ...(proof.findings ? { proof } : {}) });
-        byPr.set(m.pr, list);
+        const id = typeof row.id === 'string' && row.id ? `${m.pr}\u0000${row.id}` : null;
+        const seen = id ? firstOf.get(id) : undefined;
+        if (seen) { seen.m = m; continue; }
+        const r = { at: String(row.at ?? ''), m };
+        reviewsInOrder.push(r);
+        if (id) firstOf.set(id, r);
       }
+    }
+    for (const { at, m } of reviewsInOrder) {
+      const pr = m.pr as number; const head = m.head as string;
+      // Same rule as readLandReview: a FAIL the triage cleared (no security finding · no mustFix · disposition clear) reads WARN.
+      const must = Array.isArray(m.must) ? m.must.length : 0;
+      const sec = Array.isArray(m.securityFindings) ? m.securityFindings.length : 0;
+      const verdict = m.disposition === 'clear' && !must && !sec ? 'warn' : m.verdict as string;
+      const proof = readReviewProof(m);
+      const list = byPr.get(pr) ?? [];
+      if (proof.findings) {
+        const previous = list.findIndex(r => r.head === head && r.proof);
+        if (previous >= 0) list.splice(previous, 1);
+      }
+      const postLandProof = postLandProofOf(proof, m.securityFindings);
+      list.push({ head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at,
+        ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), ...(!proof.findings || Array.isArray(m.must) ? { must } : {}), ...(proof.findings ? { proof } : {}),
+        ...(postLandProof ? { postLandProof } : {}) });
+      byPr.set(pr, list);
     }
     cache = { key, byPr };
     return byPr;
@@ -493,6 +538,7 @@ export function createReviewIndex(configRoot: string, accept: Accept,
       readonly ownSecurity: number | undefined;
       readonly securityFindingsUndefined: boolean;
       readonly proof: ReviewProof;
+      readonly postLandProof?: ReviewProof;
     } | null;
   };
   const legacyFileCache = new Map<string, CachedLegacyFile>();
@@ -526,6 +572,7 @@ export function createReviewIndex(configRoot: string, accept: Accept,
                       ownSecurity: legacyReviewSecurityCount(j),
                       securityFindingsUndefined: j.securityFindings === undefined,
                       proof: readReviewProof(j),
+                      postLandProof: postLandProofOf(readReviewProof(j), j.securityFindings),
                     },
                   };
               legacyFileCache.set(name, next);
@@ -543,14 +590,33 @@ export function createReviewIndex(configRoot: string, accept: Accept,
             ? ledgerPairOf(ledgerRows, parsed.headCommit, parsed.verdict, parsed.at, pairMin(), parsed.reviewer, parsed.must)?.security
             : parsed.ownSecurity;
           rows.unshift({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer, at: parsed.at,
-            ...(security !== undefined ? { security } : {}), ...(parsed.must !== undefined ? { must: parsed.must } : {}) });
+            ...(security !== undefined ? { security } : {}), ...(parsed.must !== undefined ? { must: parsed.must } : {}),
+            ...(parsed.postLandProof ? { postLandProof: parsed.postLandProof } : {}) });
         } catch { continue; }
       }
     } catch { /* no legacy dir */ }
+    // SECURITY-PRE-LAND-GATE-REMOVE: post-land, the security count never holds a classified review's core proof open — only its core
+    // findings do (the security part is the post-land window's FU).
+    const postLand = securityPostLandNow();
     return rows.map(r => r.proof ? { ...r,
-      settled: coreProofSettled(r.proof, r.security === 0 ? [] : [r.security], reviewScenePass(pr, r.head)),
+      settled: postLand ? coreProofSettled(r.postLandProof ?? r.proof, [], reviewScenePass(pr, r.head))
+        : coreProofSettled(r.proof, r.security === 0 ? [] : [r.security], reviewScenePass(pr, r.head)),
     } : r);
   };
+}
+
+/** SECURITY-PRE-LAND-GATE-REMOVE: a classified proof with its security findings taken out (the review writer stores them as `core`) —
+ *  the same split for the review ledger row and the legacy review file. */
+export function postLandProofOf(proof: ReviewProof, securityFindings: unknown): ReviewProof | undefined {
+  if (!proof.findings) return undefined;
+  const texts = new Set((Array.isArray(securityFindings) ? securityFindings : []).flatMap((f: unknown) =>
+    typeof f === 'string' ? [f] : isObj(f) && typeof f.text === 'string' ? [f.text] : []));
+  return { ...proof, findings: proof.findings.filter(f => !texts.has(f.text)), securityClear: true };
+}
+
+/** SECURITY-PRE-LAND-GATE-REMOVE: the one switch, read where no admission fact carries it (a reader fault = the standing post-land rule). */
+function securityPostLandNow(): boolean {
+  try { return liveSecurityReviewState(new Date()).advisory; } catch { return true; }
 }
 
 /** Waiver rows of one PR from `<stateRoot>/<policy.waiver.ledger>`. */
@@ -571,7 +637,8 @@ export function readReviewWaivers(stateRoot: string, policy: ReviewHoldPolicy, p
       if (typeof j.pr !== 'number' || typeof j.head !== 'string' || typeof j.by !== 'string') continue;
       const w: ReviewWaiver = { pr: j.pr, head: j.head, by: j.by, reason: String(j.reason ?? ''), at: String(j.at ?? ''), ...(typeof j.via === 'string' ? { via: j.via } : {}), ...(typeof j.ref === 'string' ? { ref: j.ref } : {}),
         ...(j.reasonSource === 'ai' || j.reasonSource === 'custom' || j.reasonSource === 'template' ? { reasonSource: j.reasonSource } : {}),
-        ...(typeof j.aiDraft === 'string' ? { aiDraft: j.aiDraft } : {}) };
+        ...(typeof j.aiDraft === 'string' ? { aiDraft: j.aiDraft } : {}),
+        ...(isObj(j.evidence) ? { evidence: j.evidence } : {}) };
       const l2 = byPr.get(j.pr); if (l2) l2.push(w); else byPr.set(j.pr, [w]);
     } catch { /* a torn line is skipped, as before */ }
   }
@@ -602,6 +669,10 @@ export function readPregateSecurity(receiptDir: string): PregateSecurity {
   } catch { return 'unreadable'; }
 }
 
+/** The repair reason of a verified receipt that lacks its security block (blocking only · post-land it is information). */
+export const SECURITY_BLOCK_MISSING = 'Original receipt lacks security information';
+/** SECURITY-PRE-LAND-GATE-REMOVE: a verified receipt that carries no security block, read post-land (information only · no ask). */
+export const NO_SECURITY_BLOCK = { status: 'NOT_RECORDED', candidates: 0 } as const satisfies Exclude<PregateSecurity, 'unreadable'>;
 type ReceiptSecurityRecovered = { kind: 'refetched'; security: Exclude<PregateSecurity, 'unreadable'> };
 type ReceiptSecurityRepair = { kind: 'repair'; why: string };
 type ReceiptSecurityVerification =
@@ -618,7 +689,12 @@ function receiptJson(raw: string | null): unknown {
 /** Verify the receipt against the retained run digest. If the local receipt is
  * readable, its other fields must agree with the source because they may already
  * have been used to check focused results. */
-export function verifyReceiptSecurity(dir: string, pr: number, fetch?: FetchReceiptSource): ReceiptSecurityVerification {
+export function verifyReceiptSecurity(dir: string, pr: number, fetch?: FetchReceiptSource, opts: { securityOptional?: boolean } = {}): ReceiptSecurityVerification {
+  // SECURITY-PRE-LAND-GATE-REMOVE: post-land, the receipt's security block is information — a verified receipt without one is a
+  // verified receipt (its digest ⊕ head ⊕ run still bind: that is the test proof, not a security gate).
+  const noSecurity = (head: string): ReceiptSecurityVerification => opts.securityOptional
+    ? { kind: 'local', head, security: NO_SECURITY_BLOCK }
+    : { kind: 'repair', why: SECURITY_BLOCK_MISSING };
   try {
     let localRaw: string | null = null;
     try { localRaw = readFileSync(join(dir, 'receipt.json'), 'utf8'); } catch { /* recover from the source */ }
@@ -642,7 +718,7 @@ export function verifyReceiptSecurity(dir: string, pr: number, fetch?: FetchRece
     if (local && matchesDigest(localRaw)) {
       const security = parsePregateSecurity(local.security);
       if (security !== 'unreadable') return { kind: 'local', head: summary.head, security };
-      return { kind: 'repair', why: 'Original receipt lacks security information' };
+      return noSecurity(summary.head);
     }
 
     let raw: string | null = null;
@@ -656,10 +732,13 @@ export function verifyReceiptSecurity(dir: string, pr: number, fetch?: FetchRece
     }
     const { security, ...sourceRun } = source;
     const recovered = parsePregateSecurity(security);
-    if (recovered === 'unreadable') return { kind: 'repair', why: 'Original receipt lacks security information' };
     if (local) {
       const { security: _localSecurity, ...localRun } = local;
       if (!isDeepStrictEqual(localRun, sourceRun)) return { kind: 'repair', why: 'Original receipt belongs to a different run' };
+    }
+    if (recovered === 'unreadable') {
+      // The digest-verified source stays the receipt the land reads (its raw is kept) — only the security block is information.
+      return opts.securityOptional ? { kind: 'refetched', head: summary.head, security: NO_SECURITY_BLOCK, raw } : noSecurity(summary.head);
     }
     return { kind: 'refetched', head: summary.head, security: recovered, raw };
   } catch { return { kind: 'repair', why: 'Receipt or its source record is unreadable' }; }
@@ -781,19 +860,21 @@ export function createLiveReviewHold(o: {
   return {
     admission(pr, receiptDir, landHold, alt = []) {
       const policy = pol();
+      const postLand = (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))();
       let security: PregateSecurity = 'unreadable';
       if (receiptDir) {
         const parkAfter = policy.securityRepairParkAfter ?? 0;
         const book = parkAfter > 0 ? o.repairPark : undefined;
         const source = book ? receiptSourceFp([receiptDir, ...alt]) : '';
         const parked = book ? book.get(pr.number) : null;
-        if (book && parked && repairParked(parked, pr.head, source)) {
+        // SECURITY-PRE-LAND-GATE-REMOVE: a head parked only for a missing security block (a blocking-era park) is re-verified post-land.
+        if (book && parked && repairParked(parked, pr.head, source) && !(postLand && parked.why === SECURITY_BLOCK_MISSING)) {
           const mark = heldMark(pr, policy);
           if (mark || landHold) return { admit: false, cls: 'held', why: `Held (${mark ?? landHold})` };
           return { admit: false, cls: 'receipt-security-repair', why: parkedRepairWhy(parked) };
         }
         const verifyOne = (dir: string): ReceiptSecurityVerification => {
-          const verified = verifyReceiptSecurity(dir, pr.number, o.fetchReceiptSource);
+          const verified = verifyReceiptSecurity(dir, pr.number, o.fetchReceiptSource, { securityOptional: postLand });
           return verified.kind !== 'repair' && verified.head !== pr.head &&
             !o.verifiedSmartMergeCarry?.(pr.number, verified.head, pr.head) &&
             !o.carries('pregate-green', verified.head, pr.head, pr.number).same
@@ -838,7 +919,7 @@ export function createLiveReviewHold(o: {
         pr: pr.number, head: pr.head, title: pr.title, labels: pr.labels ?? [], files: pr.files, landHold,
         // No receipt named = unreadable (fail closed): the land graph waits on the receipt before it reads this anyway.
         pregateSecurity: security,
-        postLand: (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))(),
+        postLand,
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),

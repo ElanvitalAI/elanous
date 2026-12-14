@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SIDE-HIDE": {
+      "expect": "green",
+      "reason": "Chat and Terminal each hide and restore the left list and the right side on their own (each mode remembers its own sides under the policy key); both hidden gives the centre the whole width (Terminal: the cells' column 100% · Chat: the app view the whole window); the conversation and a running terminal cell keep the same nodes, and the side panel's browser only leaves the screen and comes back (same views, tabs, no reload, sign-in kept) at 2560 · 1440 · 1024; an open while hidden asks the page to show its right side; the View menu's side items reach the page.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

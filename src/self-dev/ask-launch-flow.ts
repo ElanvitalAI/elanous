@@ -12,7 +12,7 @@
 //   그래서 결과를 «세 값»으로 낸다: 발사 / 저작 전 중단 / 전제 검사 중단.
 import { applyCoreSplit, relaxSecurityOverSpec, renderRubricLines, scoreGoalRubric, type RubricResult } from './goal-rubric.js';
 import { precheckGoalDocument, recordGoalPrecheck } from './goal-precheck.js';
-import { linesOutsideFencedCode, readGoalAuthorGroundingTimebox, type GoalAuthorGroundingTimebox } from '../self-implement/goal-author.js';
+import { declaredTargetPaths, linesOutsideFencedCode, readGoalAuthorGroundingTimebox, type GoalAuthorGroundingTimebox } from '../self-implement/goal-author.js';
 import { declaredNewFilePaths } from '../self-implement/goal-new-paths.js';
 import { existsSync } from 'node:fs';
 import { debug } from '../debug/log.js';
@@ -313,7 +313,9 @@ export type AskLaunchFlowResult =
  * either alone is too broad (for example, implementing a read-only feature).
  */
 function isExplicitReadOnlyNoWriteRequest(text: string): boolean {
-  const normalized = text.normalize('NFKC').toLowerCase();
+  // Parenthetical and quoted references describe their contents, not the entire request.
+  const normalized = text.normalize('NFKC').toLowerCase()
+    .replace(/\([^()]*\)|"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’/gu, ' ');
   const readOnly = /(?:read[\s-]*only|readonly|읽기\s*전용|읽기만|파일\s*존재\s*여부만|상태만\s*확인)/u.test(normalized);
   const noWrite = /(?:수정하지\s*마|변경하지\s*마|변경\s*금지|파일을?\s*만들지\s*마|쓰지\s*마|편집하지\s*마|no\s+(?:file\s+)?changes?|do\s+not\s+(?:edit|modify|write|create)|don't\s+(?:edit|modify|write|create)|without\s+(?:editing|modifying|writing)|\bcommit\b.{0,24}(?:하지\s*마|금지)|\bpush\b.{0,24}(?:하지\s*마|금지)|\bpr\b.{0,24}(?:하지\s*마|금지))/u.test(normalized);
   return readOnly && noWrite;
@@ -620,6 +622,17 @@ export async function recommendLaunchDecomposition(
   }
 }
 
+function scopeTargetPaths(document: string, askTargets: readonly string[], fallback: readonly string[]): readonly string[] {
+  // Explicit authored target lists are scope; TRACED PATHS are mixed evidence, not a target list.
+  const list = /^#{2,4}\s*(?:target paths|대상 경로)\s*\n([\s\S]*?)(?=^#{1,4}\s|$(?![\s\S]))/imu.exec(document)?.[1] ?? '';
+  const authoredList = list.split(/\r?\n/u).flatMap((line) => {
+    const item = /^\s*(?:[-*]|\d+\.)\s+`?([^`\s]+)`?/u.exec(line);
+    return item && /[\w-]+\/[\w./-]+/u.test(item[1]) ? [item[1]] : [];
+  });
+  const declared = [...new Set([...askTargets, ...declaredTargetPaths(document), ...authoredList])];
+  return declared.length > 0 ? declared : fallback;
+}
+
 type GoalPrecheckGate =
   | { readonly kind: 'continue'; readonly document: string }
   | { readonly kind: 'stop'; readonly result: Extract<AskLaunchFlowResult, { kind: 'stopped-by-preflight' }> }
@@ -635,6 +648,7 @@ type GoalPrecheckGate =
 async function applyGoalPrecheck(
   goalFile: string,
   targetPaths: readonly string[],
+  askTargets: readonly string[],
   blockers: LaunchPreflightResult['blockers'],
   deps: AskLaunchFlowDeps,
   readFailure: 'decomposition' | 'precheck',
@@ -656,7 +670,8 @@ async function applyGoalPrecheck(
     }
     return { kind: 'read-failed' };
   }
-  const precheck = precheckGoalDocument(document, { targetPaths });
+  // Traced paths include grounding references; keep them for conflict checks, not the scope cap.
+  const precheck = precheckGoalDocument(document, { targetPaths: scopeTargetPaths(document, askTargets, targetPaths) });
   deps.print(`[ask] ⑶b 골 사전 검토 — ${precheck.verdict}${precheck.fixes.length ? ` · 자동 수리 ${precheck.fixes.length}` : ''}${precheck.reasons.length ? ` · ${precheck.reasons.join(' · ')}` : ''}`);
   deps.log('goal-precheck', {
     goalFile,
@@ -1511,6 +1526,7 @@ export async function runAskLaunchFlow(
       const precheck = await applyGoalPrecheck(
         effectiveGoalFile,
         preflight.paths,
+        parseAskTargetPathHintsResult(input.askText).paths,
         preflight.blockers,
         deps,
         input.decomposeBeforeLaunch === false ? 'precheck' : 'decomposition',
@@ -1538,7 +1554,7 @@ export async function runAskLaunchFlow(
       } else if (input.decomposeBeforeLaunch === false) {
         await recommendLaunchDecomposition(effectiveGoalFile, input, deps);
         // opt-out skips the decomposer, not the rubric (review must-fix) — behaviors fall back to done-when lines.
-        const rubric = judgeGoalRubric(precheck.document, preflight.paths, { state: 'unmeasurable', outcome: 'failed', reason: '분해 opt-out' }, deps);
+        const rubric = judgeGoalRubric(precheck.document, scopeTargetPaths(precheck.document, parseAskTargetPathHintsResult(input.askText).paths, preflight.paths), { state: 'unmeasurable', outcome: 'failed', reason: '분해 opt-out' }, deps);
         // A plain launch (nothing relaxed) leaves the opt-out document unchanged — its verdict is in the observation log;
         // anything the child must read differently (a relaxed demand, a CORE split, a stop) is written.
         if (rubric && (rubric.verdict !== 'launch' || rubric.relaxedSecurity.length > 0)) {
@@ -1564,7 +1580,7 @@ export async function runAskLaunchFlow(
           ?? { state: 'unmeasurable', outcome: 'failed', reason: '분해 권고 결과가 없다' };
         // PRECHECK-CORE-SIZE — the goal rubric (graphs/policies/goal-precheck-rubric.yaml) turns the decomposer's pieces and
         //   the goal/repo evidence into a verdict: launch · split (CORE only + FU list) · probe-first · hand.
-        const rubric = judgeGoalRubric(document, preflight.paths, record, deps);
+        const rubric = judgeGoalRubric(document, scopeTargetPaths(document, parseAskTargetPathHintsResult(input.askText).paths, preflight.paths), record, deps);
         if (rubric) {
           document = applyCoreSplit(relaxSecurityOverSpec(document, rubric), rubric);
           document = appendRubricRecord(document, rubric);

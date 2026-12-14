@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45924-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Train intake requires a receipt for the repaired head, and a passing review clears the review gate."
+    }
+  }
+}

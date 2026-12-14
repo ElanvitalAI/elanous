@@ -32,7 +32,7 @@ test('temporary scaffold executes the green scene on both sim engines', async ()
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
+const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 60, sameHeadRunMax: 3, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
 const now = new Date('2026-12-08T12:00:00.000Z');
 const failedAt = '2026-12-08T11:59:00.000Z';
 

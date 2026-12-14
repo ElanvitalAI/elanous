@@ -1,0 +1,36 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TRIGGER-FOLDER-CHANGED
+    module: src/ux-sim/sim-world/ops/trigger-folder-changed.ts
+fixture:
+  clock: '2026-12-12T00:00:00Z'
+  tickMs: 120000
+  burst: 50
+  match: inbox/nested/payload.json
+  ignore: inbox/nested/payload.txt
+  outside: outside/payload.json
+  receipt: dispatch.jsonl
+  declaration: trigger.yaml
+  recipeFile: recipes.yaml
+graph:
+  graph_id: trigger-folder-changed-sim
+  version: 1
+  entry_node: done
+  terminal_nodes: [done]
+  nodes:
+    - { node_id: done, kind: gate, max_visits: 1 }
+  edges: []
+  loop:
+    owner: SIM
+    trigger:
+      condition:
+        cooldown_min: 5
+        predicate:
+          kind: folder-changed
+          path: '{stateRoot}/inbox'
+          glob: '**/*.json'
+    goal:
+      kind: ledger-line
+      path: '{stateRoot}/dispatch.jsonl'
+      contains: done

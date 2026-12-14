@@ -9,11 +9,9 @@
 
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import remarkWikiLink from 'remark-wiki-link';
-import remarkCallout from 'remark-callout';
+import remarkWikiLink, { WIKILINK_HREF, WIKI_OPTS } from './plugins/wiki-link';
+import remarkCallout from './plugins/callout';
 import { MermaidDiagram } from '@/components/vault/MermaidDiagram';
-
-const WIKILINK_HREF = 'wikilink:';
 
 /** hast 노드의 최소 모양 — react-markdown 이 components 에 `node` 로 넘긴다. */
 interface HastLike {
@@ -94,14 +92,6 @@ function makeComponents(onWikilink?: (target: string) => void, imageSrc?: (src: 
     },
   };
 }
-
-// remark-wiki-link 설정 — permalink=원본 target 유지(lowercase/space 변환 안 함) →
-// hrefTemplate 이 wikilink:<target> 로 만들고 a 렌더러가 클릭 네비.
-const WIKI_OPTS = {
-  aliasDivider: '|',
-  pageResolver: (name: string) => [name],
-  hrefTemplate: (permalink: string) => `${WIKILINK_HREF}${encodeURIComponent(permalink)}`,
-};
 
 /**
  * react-markdown drops any URL whose scheme it does not know (its safe default) — that turned every [[wikilink]] into

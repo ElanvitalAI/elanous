@@ -1,6 +1,8 @@
+import { parseBrowserPort } from './browser-profile-port.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { isExternalEffect, loadWeaveCaptainPolicy } from '../kit/elan-organ/weave-supervisor.js';
 import { HARNESS_CORE_KINDS } from '../graph-kinds/registry.js';
 import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import { BUILTIN_CAPABILITIES, BUILTIN_OUTCOMES, BUILTIN_VERBS } from './vocab-registry.js';
@@ -212,6 +214,10 @@ export function validateGraphV2AgainstSchema(
         issues.push({ path: `nodes[${idx}].id`, message: 'node.id is required' });
         continue;
       }
+      if (node.browser !== undefined) {
+        const parsed = parseBrowserPort(node.browser);
+        if (!parsed.port) issues.push({ path: `nodes[${idx}].browser`, message: parsed.error ?? 'invalid browser port' });
+      }
       if (node.cap !== undefined && !schema.capLevels.includes(String(node.cap))) {
         issues.push({ path: `nodes[${idx}].cap`, message: `node.cap must be one of ${schema.capLevels.join('|')}` });
       }
@@ -235,6 +241,82 @@ export function validateGraphV2AgainstSchema(
   }
 
   return { ok: issues.length === 0, issues };
+}
+
+/** Apply policy is separate from schema validation so stored graphs can still be read and repaired. */
+export function lintWeaveHumanDoors(sourceYaml: string): readonly GraphV2SchemaValidationIssue[] {
+  let doc: Record<string, unknown> | undefined;
+  try { doc = asRecord(parseYaml(sourceYaml)); }
+  catch { return []; } // The schema check reports malformed YAML.
+  if (!doc || !Array.isArray(doc.nodes) || !Array.isArray(doc.edges)) return [];
+
+  const nodes = new Map<string, Record<string, unknown>>();
+  for (const raw of doc.nodes) {
+    const node = asRecord(raw);
+    if (node && typeof node.id === 'string') nodes.set(node.id, node);
+  }
+  const outgoing = new Map<string, Array<{ to: string; outcome?: string }>>();
+  for (const raw of doc.edges) {
+    const edge = asRecord(raw);
+    if (!edge || typeof edge.from !== 'string') continue;
+    const exits = outgoing.get(edge.from) ?? [];
+    if (typeof edge.to === 'string') exits.push({ to: edge.to });
+    else for (const [outcome, to] of Object.entries(asRecord(edge.map) ?? {})) {
+      if (typeof to === 'string') exits.push({ to, outcome });
+    }
+    outgoing.set(edge.from, exits);
+  }
+
+  const policy = loadWeaveCaptainPolicy();
+  const violations = new Map<string, GraphV2SchemaValidationIssue>();
+  const pending: Array<{ id: string; verified: boolean }> = [];
+  if (typeof doc.entry === 'string') pending.push({ id: doc.entry, verified: false });
+  // An organ's own human.needed exit is not a person node on the parent weave.
+  for (const [id, node] of nodes) {
+    if (typeof node.call === 'string' && node.call.startsWith('organ:')) pending.push({ id, verified: false });
+  }
+  const terminal = new Set(Array.isArray(doc.terminal) ? doc.terminal : []);
+  const seen = new Map<string, Set<boolean>>();
+  while (pending.length) {
+    const { id, verified } = pending.pop()!;
+    const node = nodes.get(id);
+    if (!node) continue;
+    const visits = seen.get(id) ?? new Set<boolean>();
+    if (visits.has(verified)) continue;
+    visits.add(verified);
+    seen.set(id, visits);
+
+    const input = asRecord(node.with);
+    const call = typeof node.call === 'string' ? node.call : undefined;
+    const type = call?.startsWith('verb-execute@') ? 'execute' : typeof node.type === 'string' ? node.type : '';
+    const external = [node, input].some(fields => isExternalEffect({
+      id, type, to: String(fields?.to ?? input?.to ?? node.to ?? ''),
+      scope: String(fields?.scope ?? ''),
+    }, policy));
+    const context = asRecord(input?.context);
+    const action = context?.action ?? input?.ask;
+    const autoLand = (input?.context === undefined || context !== undefined)
+      && (action === undefined || action === 'land') && type === 'execute' && (!call || call.startsWith('verb-execute@'))
+      && (input?.action ?? node.action) === 'land' && (input?.auto ?? node.auto) === true;
+    if (external && !(autoLand && verified)) {
+      violations.set(id, {
+        path: `nodes.${id}`,
+        message: `node ${id}: ${type} requires human approval on every path${autoLand ? ' or a successful same-head verification before auto landing' : ''}`,
+      });
+    }
+
+    if (terminal.has(id)) continue;
+    const options = asRecord(node.hitl)?.options;
+    const approval = type === 'hitl' && !call && Array.isArray(options)
+      ? options.map(asRecord).find(option => option?.key === 'y' && option.default !== true)?.exit
+      : undefined;
+    const sameHead = type === 'verify' && !call && (input?.gate ?? node.gate) === 'same-head';
+    for (const { to, outcome } of outgoing.get(id) ?? []) {
+      if (typeof approval === 'string' && outcome === approval) continue;
+      pending.push({ id: to, verified: sameHead ? outcome === 'done' : verified && !external });
+    }
+  }
+  return [...violations.values()];
 }
 
 function setDiff(a: Iterable<string>, b: Iterable<string>): readonly string[] {

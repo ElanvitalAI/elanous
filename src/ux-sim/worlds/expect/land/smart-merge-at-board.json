@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SMART-MERGE-AT-BOARD": {
+      "expect": "green",
+      "reason": "A verified resolution patch composes with another car at the original PR head. Changed main, changed patch bytes, and unreviewed semantic changes fail closed.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

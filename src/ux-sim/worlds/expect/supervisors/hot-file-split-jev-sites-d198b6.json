@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-JEV-SITES-D198B6": {
+      "expect": "green",
+      "greenSince": "2026-12-13 HOT-FILE-SPLIT-JEV-SITES-D198B6",
+      "reason": "Jev loads the shipped modules and keeps top-level legacy override semantics"
+    }
+  }
+}

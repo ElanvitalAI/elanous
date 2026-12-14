@@ -1,3 +1,5 @@
+import type { GoalContract } from '../kit/goal-contract/index.js';
+
 export const orgAuthorities = ['coordinator', 'super', 'supervisor', 'hand'] as const;
 export type OrgAuthority = typeof orgAuthorities[number];
 export type OrgLevel = 'L0' | 'L1' | 'L2' | 'L3';
@@ -35,4 +37,9 @@ export interface OrgChart {
 
 export function isOrgAuthority(value: unknown): value is OrgAuthority {
   return orgAuthorities.some(authority => authority === value);
+}
+
+/** Stamp the version for both freshly planned and inherited organization goals. */
+export function authorOrgGoalContract(planned: Omit<GoalContract, 'contract'>): GoalContract {
+  return { ...planned, contract: 'goal-contract@1' };
 }

@@ -1,9 +1,11 @@
 // GRAPH-VOCAB-DYNAMIC-REGISTER — dynamic registration, contract/test verification, and version-pinned snapshot
 // for graph-v2 vocabulary (capabilities · verbs · outcomes). Unregistered vocabulary always fails honestly.
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { debug } from '../debug/log.js';
+import { loadPluginManifestFromDir, parseNodeDeclaration, type NodeDeclaration } from '../plugins/core/manifest.js';
 import { HARNESS_CORE_KINDS } from '../graph-kinds/registry.js';
 
 export const BUILTIN_VERBS: ReadonlySet<string> = new Set([
@@ -114,6 +116,7 @@ export interface GraphVocabRegistryDeps {
   readonly now?: () => Date;
 }
 
+const NODE_DECLARATION_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/node-declarations.yaml');
 const DEFAULT_POLICY_PATH = resolve(import.meta.dir, '../../graphs/policies/graph-vocab-register.yaml');
 const VOCAB_NAME = /^[a-z][a-z0-9-]{0,63}$/u;
 const VERSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
@@ -531,4 +534,64 @@ export function lookupPinnedVocab(
     reason: error,
   });
   return { found: false, error };
+}
+
+export interface WeavePaletteEntry {
+  readonly declaration: NodeDeclaration;
+  readonly plugin: string | null;
+}
+
+/** Project the current declarations at read time so install and removal need no daemon restart. */
+export function listWeavePaletteEntries(
+  plugins: readonly { name: string; version: string; path: string }[],
+  localSkillRoot?: string,
+): WeavePaletteEntry[] {
+  const policy = parseYaml(readFileSync(NODE_DECLARATION_POLICY_PATH, 'utf8')) as {
+    skill_dir: string;
+    skill_marker: string;
+    sidecar: string;
+  };
+  const entries = new Map<string, WeavePaletteEntry>();
+  const add = (declaration: NodeDeclaration, plugin: string | null) => {
+    if (entries.has(declaration.id)) {
+      debug.log('graph.kinds', 'node-declaration-duplicate', { plugin });
+      return;
+    }
+    entries.set(declaration.id, { declaration, plugin });
+  };
+  const readSkills = (root: string, plugin: string | null, nested: boolean) => {
+    if (!existsSync(root)) return;
+    for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isDirectory() || /^[._]/.test(entry.name)) continue;
+      const dir = join(root, entry.name);
+      if (!existsSync(join(dir, policy.skill_marker))) {
+        if (nested) readSkills(dir, plugin, false);
+        continue;
+      }
+      const sidecar = join(dir, policy.sidecar);
+      if (!existsSync(sidecar)) continue;
+      try {
+        add(parseNodeDeclaration(parseYaml(readFileSync(sidecar, 'utf8')), 'skill node declaration'), plugin);
+      } catch {
+        // YAML errors may echo source bytes. Keep the diagnostic free of declaration contents.
+        debug.log('graph.kinds', 'node-declaration-rejected', { plugin });
+      }
+    }
+  };
+  for (const plugin of plugins) {
+    try {
+      const manifest = loadPluginManifestFromDir(plugin.path, {
+        id: plugin.name, version: plugin.version, allowClaudeManifest: true,
+      }).manifest;
+      for (const declaration of manifest.contributes.nodeDeclarations ?? []) add(declaration, plugin.name);
+      readSkills(join(plugin.path, policy.skill_dir), plugin.name, false);
+    } catch {
+      debug.log('graph.kinds', 'node-declaration-read-failed', { plugin: plugin.name });
+    }
+  }
+  if (localSkillRoot) {
+    try { readSkills(localSkillRoot, null, true); }
+    catch { debug.log('graph.kinds', 'node-declaration-read-failed', { plugin: null }); }
+  }
+  return [...entries.values()].sort((a, b) => a.declaration.id.localeCompare(b.declaration.id));
 }

@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadIncidentPolicy, readIncidents, type IncidentIo, type IncidentNotice } from '../incident/index.js';
-import { judgeStateAge, liveStateWatchIo, watchStateAge } from './llm-state-watch.js';
+import { judgeStateAge, liveStateWatchIo, readHqGuardianState, watchStateAge } from './llm-state-watch.js';
 
 const T0 = Date.parse('2026-12-02T06:30:00Z');
 const packAge = 45; // llm/accounts.yaml levels.state_max_age_min
@@ -54,4 +54,13 @@ describe('watchStateAge — one incident, two detectors, resolved when fresh', (
     expect(watchStateAge(null, judgeStateAge('2026-12-02T01:34:51.831Z', 45, T0), { by: 'GUARDIAN', resolveOnFresh: true, now: new Date(T0) })).toBe('no-io');
     expect(liveStateWatchIo(mkdtempSync(join(tmpdir(), 'llm-state-watch-live-')), 'GUARDIAN')).toBeNull();
   });
+});
+
+test('HQ with no guardian sample is distinct from an invalid snapshot or a failed read', () => {
+  expect(readHqGuardianState('fake-eln', () => null)).toEqual({ state: null, warning: null });
+  for (const read of [() => ({ event: 'llm-state', levels: null }), () => { throw new Error('offline'); }]) {
+    expect(readHqGuardianState('fake-eln', read)).toEqual({
+      state: null, warning: 'HQ guardian state unavailable — unknown: subscription first, guardian phase not applied',
+    });
+  }
 });

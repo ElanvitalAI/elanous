@@ -11,9 +11,15 @@ describe('WEAVE-PLAY-CANVAS result panel', () => {
     const { tree, root } = await mount(door);
     await click(oneEl(root, 'weave.play.run'));
     const frame = oneEl(root, 'weave.play.output.web');
-    expect(frame.type).toBe('iframe');
-    expect(frame.props.sandbox).toBe('');
-    expect(frame.props.srcDoc).toContain('<h1>Release notes</h1>');
+    expect(frame.type).toBe('div');
+    expect(frame.props['data-scripts']).toBe(0);
+    for (const id of ['phone', 'tablet', 'desktop']) {
+      const sized = oneEl(root, `weave.play.output.web.size.${id}`);
+      expect(sized.type).toBe('iframe');
+      expect(sized.props.sandbox).toBe('');
+      expect(sized.props.srcDoc).toContain('<h1>Release notes</h1>');
+      expect(String(sized.props.srcDoc).toLowerCase()).not.toContain('<script');
+    }
     await click(oneEl(root, 'weave.play.output.tab.terminal'));
     expect(oneEl(root, 'weave.play.output.terminal').type).toBe('pre');
     await click(oneEl(root, 'weave.play.output.tab.message'));
@@ -75,6 +81,30 @@ describe('WEAVE-PLAY-CANVAS result panel', () => {
     let tree!: ReturnType<typeof create>;
     act(() => { tree = create(<WeavePlayOutputs graph={graph} outputs={[{ kind: 'message', node: 'crew', title: 't', body: 'b' }, { kind: 'message', node: 'draft', title: 't', body: 'b' }]} />); });
     expect(byEl(tree.root, 'weave.play.output.elan-sim-unlinked')).toHaveLength(1);
+    act(() => tree.unmount());
+  });
+
+  test('WEAVE-PLAY-OUTPUT-TERMINAL: terminal draws the ANSI-stripped tail; [전체] opens every line; empty = «No output»', () => {
+    const body = Array.from({ length: 23 }, (_, i) => `\u001b[32mrow ${i + 1}\u001b[0m`).join('\n') + '\n\n';
+    let tree!: ReturnType<typeof create>;
+    act(() => { tree = create(<WeavePlayOutputs outputs={[{ kind: 'terminal', node: 'build', title: 'cmd', body }]} />); });
+    const shown = () => text(oneEl(tree.root, 'weave.play.output.terminal')).split('\n');
+    expect(shown()).toHaveLength(20);
+    expect(shown()[0]).toBe('row 5');
+    expect(shown().join('')).not.toContain('\u001b');
+    const toggle = oneEl(tree.root, 'weave.play.output.terminal.full');
+    expect(text(toggle)).toBe('All');
+    act(() => { toggle.props.onClick(); });
+    expect(shown()).toHaveLength(25);
+    expect(shown()[0]).toBe('row 1');
+    expect(shown().slice(-3)).toEqual(['row 23', '', '']);
+    expect(text(toggle)).toBe('Last 20 lines');
+    act(() => { toggle.props.onClick(); });
+    expect(shown()).toHaveLength(20);
+    act(() => tree.unmount());
+    act(() => { tree = create(<WeavePlayOutputs outputs={[{ kind: 'terminal', node: 'build', title: 'cmd', body: '\u001b[0m\n' }]} />); });
+    expect(text(oneEl(tree.root, 'weave.play.output.terminal'))).toBe('No output');
+    expect(byEl(tree.root, 'weave.play.output.terminal.full')).toHaveLength(0);
     act(() => tree.unmount());
   });
 });

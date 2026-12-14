@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/STOP-DOOR-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-13 STALL-DOOR-CROSS-PROCESS-3",
+      "reason": "The same persisted remote stop reports pending just before the policy sweep deadline and refused=timeout in the outcome and ledger at the deadline."
+    }
+  }
+}

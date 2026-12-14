@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEB-BUILD-TEMPLATE": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The web build template graph runs end to end through runGraph in order search → make site → build → preview person step → app-publish → notify; a «fix it» answer reworks make-site capped at 3 visits and the graph then stops deterministically; the synthetic request produces a published URL in the fake host."
+    }
+  }
+}

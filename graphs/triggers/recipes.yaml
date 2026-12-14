@@ -39,6 +39,10 @@ hq-standby-ready:
 hq-standby-drill:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" hq-standby-drill'
   timeout_ms: 1200000 # The switch sim on the standby (~20 s measured · bounded 15 min) ⊕ the return leg (backup · rsync · release).
+# DR-GOLDEN-IMAGE (대표 12-13): daily HQ golden image bake (builder VM → install → sanitize → image → builder deleted).
+hq-golden-bake:
+  command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/hq-golden-bake.sh" --apply --boot-test --refresh-warm'
+  timeout_ms: 4200000 # builder boot 2 min + install/nexus build ≤ 15 min + image ≤ 20 min + boot test 5 min + margin
 # RES burst pool (src/res-graphs/res-nodes.ts · RES-READY-POOL-RESERVATION). Machines only via $ELANOUS_RES_ACTUATOR.
 res-ready-pick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" ready-pick'
@@ -103,6 +107,9 @@ res-autoscale-report:
 kpi-capacity-measure:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/kpi-capacity.ts" measure'
   timeout_ms: 60000 # JSON/YAML reads ⊕ one land ledger tail.
+capacity-rubric:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/capacity-rubric.ts"'
+  timeout_ms: 60000 # two ledger tails (8 MB each) ⊕ resource facts ⊕ the spot fleet file.
 kpi-capacity-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/kpi-capacity.ts" verify'
   timeout_ms: 30000 # one ledger read ⊕ one JSON write.
@@ -336,7 +343,7 @@ memory-steward-agent-tick:
 review-loop-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent review-loop tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one v2 tick: observe (land ledger tail ⊕ slot ledger ⊕ review-mix decision · ≤1 Claude fuel probe per account) + ≤8 acts (detached review spawn · slot release · one mail).
-  main_thread: { budget_ms: 90000, sub_timeout_ms: 1800000 } # MAIN-THREAD-BUDGET (내부 문서 `MAIN-THREAD-PROTECTION`): past budget_ms the tick becomes this node's sub-thread · the next tick adopts it · hard cap sub_timeout_ms.
+  main_thread: { budget_ms: 90000, sub_timeout_ms: 600000 } # MAIN-THREAD-BUDGET (내부 문서 `MAIN-THREAD-PROTECTION`): past budget_ms the tick becomes this node's sub-thread · the next tick adopts it · hard cap sub_timeout_ms.
 brd-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent brd tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 600000 # one v2 tick: observe (situation.json ⊕ rights table) + ≤1 rights turn (2 context reads ≤ 60 s · one LLM call ≤ 120 s · ≤6 eln commands ≤ 60 s each) + own-inbox pass.
@@ -603,6 +610,16 @@ elan-sim-sweep-tui:
 elan-sim-sweep-replay:
   command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" replay'
   timeout_ms: 300000
+elan-sim-sweep-directives:
+  command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" directives'
+  timeout_ms: 60000 # one ledger parse ⊕ one small JSON read per metric check (DIRECTIVE-CONFORMANCE-LEDGER)
 elan-sim-sweep-record:
   command: 'ELANOUS_ACTOR=OP bun "$ELANOUS_GRAPH_DIR/../../src/ux-sim/elan-sim/sweep/node.ts" record'
   timeout_ms: 120000 # one ledger append · ≤ cells.per_sweep_max board adds · ≤ 1 mail post
+# HOST-SCHEDULE-RUN-RECIPE (DR-1213 · #45956 follow-up): product triggers in this folder that run one shell line (hq-backup-chain-*)
+# resolve cmd:host-schedule-run here — before this the four backup-chain triggers failed «unknown command recipe» (12-13 16:00 KST).
+# Uses the same runtime-root command as the generated ops recipe in host-schedule-migrate.ts.
+host-schedule-run:
+  command: 'bun "$ELANOUS_RUNTIME_ROOT/src/loops/host-schedule-run.ts"'
+  dry_run_command: 'bun "$ELANOUS_RUNTIME_ROOT/src/loops/host-schedule-run.ts" --dry-run'
+  timeout_ms: 7500000 # Outer cap. Each trigger sets its own command timeout, followed by a 5 s termination grace.

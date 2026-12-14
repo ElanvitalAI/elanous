@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORLD-LEDGER-BRAIN-AXIS": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "DSP records the Claude exclusion and assigns the Codex hand on a host whose ledger allows Codex and Grok."
+    }
+  }
+}

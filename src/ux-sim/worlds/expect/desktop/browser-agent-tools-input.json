@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-AGENT-TOOLS-INPUT": {
+      "expect": "green",
+      "reason": "Hover, key, selection, wait and missing-option/timeout boundaries are exercised against a synthetic page and CDP.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

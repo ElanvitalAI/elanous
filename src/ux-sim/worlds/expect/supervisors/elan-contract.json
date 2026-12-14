@@ -51,6 +51,11 @@
       "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
       "reason": "WIP-1 behind an erroring lease holder: Jev release-and-retarget moves the lease the same tick"
     },
+    "supervisors/GOAL-ELAN-GAP-DSP-3824CD2B53862FFD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 (ELAN-HEALTH-AUDIT)",
+      "reason": "requeue a stalled hand on the ready cell without unclaiming a lease or invoking run-doctor"
+    },
     "supervisors/EIC-JEV-TIMEOUT-FALLBACK": {
       "expect": "green",
       "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
@@ -70,6 +75,11 @@
       "expect": "green",
       "greenSince": "2026-12-03 (ELAN-INTELLIGENCE-CONTRACT)",
       "reason": "rm -rf approval is never auto-approved even at Jev 0.99"
+    },
+    "supervisors/EIC-GUARDIAN-CREDENTIAL-RENEW": {
+      "expect": "green",
+      "greenSince": "2026-12-09 (ELAN-GAP-GUARDIAN-959CE6CD01EEE5C5)",
+      "reason": "codex-home team·third 자격 만료에 기관(credential-renew)이 없으면 브레인이 missing-organ으로 명명·계수 · 표가 선언하면 action record로 breached KPI를 옮기고 브레인이 더 이상 명명하지 않는다"
     }
   }
 }

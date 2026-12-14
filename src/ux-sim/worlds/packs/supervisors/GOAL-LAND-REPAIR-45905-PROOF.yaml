@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LAND-REPAIR-45905-PROOF, module: src/ux-sim/sim-world/desktop/browser-reopen-closed-tab.ts }

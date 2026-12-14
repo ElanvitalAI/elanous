@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-ROUND-BY-DIFF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 REVIEW-DISPOSITION-CARRY-FORWARD",
+      "reason": "REVIEW-DISPOSITION-CARRY-FORWARD 1차 (audit §3 ⑦): saved review rounds are counted per PR-own diff through the identity door — main-merge heads never spend the r5 cap, a real sixth change still meets it."
+    },
+    "supervisors/REVIEW-WAIVER-SAME-DIFF-CARRY": {
+      "expect": "green",
+      "greenSince": "2026-12-13 REVIEW-DISPOSITION-CARRY-FORWARD",
+      "reason": "REVIEW-DISPOSITION-CARRY-FORWARD 1차 (audit §3 ⑧): a crown card and its YES survive a main-merge-only head (same PR-own diff); an own-diff change is not covered; the old pr:head key voids the card (before shape)."
+    }
+  }
+}

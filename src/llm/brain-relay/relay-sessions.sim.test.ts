@@ -82,10 +82,10 @@ describe('pace-aware relay pin', () => {
 });
 
 describe('HQ-RELAY-SESSIONS · live mix.yaml (codex first while agy is capped)', () => {
-  test('C1 policy values: order codex → agy → claude → grok · agy 20 · codex 9 · claude 2', () => {
+  test('C1 policy values: order codex → agy → grok → claude (CLAUDE-PAYER-ZERO-UNTIL-RESET) · agy 20 · codex 9 · claude 2', () => {
     expect(live.errors).toEqual([]);
     const p = live.policy;
-    expect(p.order).toEqual(['codex', 'agy', 'claude', 'grok']);
+    expect(p.order).toEqual(['codex', 'agy', 'grok', 'claude']);
     expect(p.backends.agy!.maxSessions).toBe(20);
     expect(p.backends.codex!.maxSessions).toBe(9);
     expect(p.backends.claude!.maxSessions).toBe(2);

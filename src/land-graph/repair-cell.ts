@@ -19,7 +19,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import type { GoalContract } from '../kit/goal-contract/index.js';
+import { contractFromDocument, missingContractBlocks, type GoalContract } from '../kit/goal-contract/index.js';
+import { loadCellDoorPolicy, planCellNew } from '../kit/cell-door/index.js';
+import { prCellIds } from '../kit/cell-busy/index.js';
 import type { ChecklistAddInput } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
 import type { PrInfo, TickResult } from './land-graph.js';
@@ -108,7 +110,7 @@ const LIVE: ReadonlySet<FinishJob['state']> = new Set(['running', 'resolving']);
  * Which refused PRs get a repair cell this tick (pure). `jobs` = the finisher book's jobs · `ids` = the current board's cell ids.
  * Every PR that matched a policy class comes back as `add` (≤ perTickMax) or `skip` with the reason; unlisted classes are omitted.
  */
-export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly FinishJob[], ids: ReadonlySet<string>, p: RepairCellPolicy): RepairCellPlan[] {
+export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly FinishJob[], ids: ReadonlySet<string>, p: RepairCellPolicy, originalOf?: (pr: PrInfo) => GoalContract | undefined): RepairCellPlan[] {
   const out: RepairCellPlan[] = [];
   const seen = new Set<number>();
   let adds = 0;
@@ -150,7 +152,7 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
       pr: pr.number, kind: 'add', id, deadEnd,
       input: { id, title: `land repair #${pr.number}: ${r.cls} — ${pr.title.trim()}`.slice(0, 160), owner: p.cell.owner, priority: p.cell.priority, dispatchKind: p.cell.dispatchKind, body,
         doneCriterion: claim ?? `#${pr.number} merged or obsolete-closed, or a new head has a green same-head receipt and is no longer refused for ${r.cls}`, source: `PR #${pr.number}`,
-        contract: repairCellContract(id, pr.number, r.cls, claim) },
+        contract: repairCellContract(id, pr.number, r.cls, claim, originalOf?.(pr) ?? originalContractIn(pr.body)) },
     });
   }
   return out;
@@ -169,17 +171,19 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
  * 세 얼굴: 관측 = TickResult.repairCells `added` (was `add-failed`) / 판단 근거 = the cell door accepting the contract /
  *          수복과 인계 = the LAND-REPAIR cell → fleet conductor land-repair goal on the PR branch → pregate → the train.
  */
-export function repairCellContract(id: string, pr: number, cls: string, claim?: string | null): GoalContract {
-  const scene = { kind: 'sim' as const, ref: `supervisors/GOAL-${id}-PROOF`, status: 'new' as const };
-  return {
-    contract: 'goal-contract@1',
-    // ELAN-REPAIR-GOAL-CONTRACT-MISSING: a class with its own claim (repair-cell.yaml contract_claims · e.g. review-must-fix = a new head
-    // whose review passes, or an [review-over-strict] reason posted after the review) — else the merge claim
-    core: [{ id: 'C1', claim: claim ?? `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`, security4: 'none', proof: scene }],
-    sim: { device: 'supervisors', status: 'exists' },
-    edges: [{ id: 'E1', case: `The merged head of #${pr} still conflicts or turns red on main's new definitions`, expect: 'pinned', proof: scene }],
-    universe: [{ id: 'U1', universe: 'test', event: `A land tick reads #${pr}'s repaired head with a green same-head receipt`, proof: scene }],
-  };
+function originalContractIn(body: string | undefined): GoalContract | undefined {
+  if (!body) return undefined;
+  const parsed = contractFromDocument(body);
+  return 'value' in parsed && !missingContractBlocks(parsed.value).length ? parsed.value : undefined;
+}
+
+export function repairCellContract(id: string, pr: number, cls: string, claim?: string | null, original?: GoalContract): GoalContract {
+  return planCellNew({
+    id, sceneId: `GOAL-${id}-PROOF`, bindGoal: false, original, universeUsesScene: true,
+    claims: [claim ?? `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`],
+    edges: [`The merged head of #${pr} still conflicts or turns red on main's new definitions`],
+    universeEvent: `A land tick reads #${pr}'s repaired head with a green same-head receipt`,
+  }, loadCellDoorPolicy()).contract;
 }
 
 /** The land tick's port (LandDeps.repairCell): policy · the current board's ids · `checklist add` (live only) — `reuse` = the id
@@ -228,7 +232,20 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     refused.push({ pr, cls: x.cls, why: lines.length ? `${x.why} · red line ${lines.join(' · ')} · receipt ${r!.dir}` : x.why, finisher: fin, ...(rework ? { rework } : {}), ...(must?.length ? { mustFix: must } : {}) });
   }
   const outcomes: RepairCellTick['outcomes'] = [...held];
-  for (const p of planRepairCells(refused, jobs, board.ids, policy)) {
+  let sourceRows: ReturnType<typeof import('../release-loop/checklist.js').listChecklist>['items'] | undefined;
+  const originalOf = (pr: PrInfo): GoalContract | undefined => {
+    const ids = prCellIds(pr);
+    if (ids.size !== 1) return undefined;
+    const [id] = ids;
+    if (!id || !board.ids.has(id)) return undefined;
+    const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+    sourceRows ??= listChecklist(board.version).items;
+    return sourceRows.find(item => item.id === id && item.contract && !missingContractBlocks(item.contract).length)?.contract;
+  };
+  let plans: RepairCellPlan[];
+  try { plans = planRepairCells(refused, jobs, board.ids, policy, originalOf); }
+  catch (e) { return { version: board.version, outcomes, error: `repair planning failed: ${String(e).slice(0, 200)}` }; }
+  for (const p of plans) {
     if (p.kind === 'skip') { outcomes.push({ pr: p.pr, action: 'skip', why: p.why }); continue; }
     if (!live) { outcomes.push({ pr: p.pr, id: p.id, action: 'would-add', why: p.deadEnd }); continue; }
     try { rc.add(board.version, p.input); outcomes.push({ pr: p.pr, id: p.id, action: 'added', why: p.deadEnd }); }

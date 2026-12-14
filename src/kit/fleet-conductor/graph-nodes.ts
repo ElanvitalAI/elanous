@@ -14,7 +14,7 @@
 //   autopsy  (autopsy)   failed envelope → class (tool budget · isolation refusal · slots · done-without-artifact · blocked)
 //                        → retry | organ evidence row | human card | next goal
 //   cards    (human)     decompose / design / rejected / unclassified → one deduped card to the owner (a person decides)
-//   pregate  (code)      finished light pregates → pass | red | timeout/transient → the next gate host (≤ requeue_max) ·
+//   pregate  (code)      finished light pregates → pass | RED → repair cell | timeouts/transient → next host (≤ requeue_max) ·
 //                        queued ones start on a gate host by route purpose (pool room at once)                              [pgq.sh]
 //   pass     (code)      LIGHT_PASS → PR still open ⊕ head unchanged → ready (if draft) ⊕ board evidence command · head moved
 //                        → pregate again at the new head, never ready                                                   [onpass.sh · setproof.sh]
@@ -27,7 +27,7 @@
 import { queueAgeMinutes } from '../stage-slots/index.js';
 import { liveAuthorSlots, recordStageSignal, stageSignalsPath } from '../stage-slots/live.js';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../../self-implement/run-ledger.js';
 import { batchYield } from '../../self-implement/scaffold-pr-filter.js';
@@ -38,14 +38,21 @@ import { parse as parseYaml } from 'yaml';
 import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch, type ExecutionPath, type HostClass } from './execution-yield.js';
 import { missionDoorFor, relayPreparationFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayPreparation } from './mission-door.js';
 import { fleetBoards } from './release-line.js';
+import { classifyPregateRed, readPregateRed } from './pregate-red.js';
+import { readTar } from '../../land-graph/autofix.js';
+import { loadRepairCellPolicy, repairCellContract } from '../../land-graph/repair-cell.js';
+import type { ChecklistAddInput } from '../../release-loop/checklist.js';
 import { checkpointPass, emptyCheckpointState, liveFetchCheckpoints, liveSeedResume, pruneCheckpoints, resumeFor, resumeGoalText, type CheckpointRow, type CheckpointState, type PulledRef } from './spot-checkpoint-hq.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
 import { hostPathAbsolute } from '../../worker/host-layout.js';
 import { contractFromDocument, type GoalContract } from '../goal-contract/index.js';
+import { coreContract, liveCellAdd, loadGoalSizePolicy, planCoreEdgeSplit, type CoreEdgeSplitPolicy, type EdgeCell } from './core-edge-split.js';
 import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
+import { hqLaneHead, prePushHook, proposalComment, proposalGoalText, repairPushRight, type PushRight, type RepairPrFacts } from './foreign-pr.js';
+import { cellBusyWhy, claimsFromHistory, evidencePrNumbers, holdingPr, loadCellBusyPolicy, openPrCellMap, type CellBusyFacts, type CellBusyPolicy, type ClaimHistoryRow, type OpenPrLike } from '../cell-busy/index.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import {
-  briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
+  admitBoardCells, boardCandidateEligible, CONTRACTLESS_CELL_REASON, briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
   pregateVerdict, routeCandidate, shipBranchOf, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route, goalTextContract, inheritedContract
 } from './index.js';
 
@@ -80,7 +87,7 @@ export interface ConductorPorts {
   authorSignal?(row: Record<string, unknown>): boolean;
   missionAvailable?(host: string): MissionDoorDecision;
   prepareRelayMission?(host: string): RelayPreparation;
-  launchMission?(host: string, batchId: string, goal: string, launch: MissionLaunch, repairPr: number | null): { ok: true; id?: string } | { ok: false; detail: string; notStarted?: true };
+  launchMission?(host: string, batchId: string, goal: string, launch: MissionLaunch, repairPr: number | null, guard?: PushGuard | null): { ok: true; id?: string } | { ok: false; detail: string; notStarted?: true };
   readMission?(host: string, batchId: string, missionId?: string): MissionRead;
   cancelMission?(host: string, batchId: string, missionId?: string): boolean;
   /** the boards to read: the working board, then the next `board.lookahead` scheduled boards (release line order) */
@@ -121,7 +128,14 @@ export interface ConductorPorts {
   pregateStart(pr: number, host: string): { ok: boolean; detail: string };
   /** a finished pregate's exit code ⊕ last output line · null = still running */
   pregatePoll(pr: number): { rc: number; lastLine: string } | null;
-  prView(pr: number): { state: string; isDraft: boolean; head: string } | null;
+  pregateRedEvidence?(pr: number, host: string, path: string): { receipt: string; focused: string } | null;
+  addPregateRepair?(version: string, cell: ChecklistAddInput): void;
+  /** `branch` · `title` · `labels` = FLEET-NO-PUSH-FOREIGN-PR: who owns the PR (a view without them is never pushed to) */
+  prView(pr: number): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; labels?: readonly string[] } | null;
+  /** FLEET-NO-PUSH-FOREIGN-PR: the train's hq-lane queue text (policy foreign_pr.hq_lane_queue) · null = unreadable · absent = no lane */
+  hqLaneText?(): string | null;
+  /** FLEET-NO-PUSH-FOREIGN-PR: one comment on a PR (the proposal note on the owner's PR) · true = posted */
+  prComment?(pr: number, body: string): boolean;
   prReady(pr: number): boolean;
   /** one mail (deduped by key) · true = posted */
   mail(key: string, from: string, to: string, body: string): boolean;
@@ -142,6 +156,12 @@ export interface ConductorPorts {
   seedResume?(host: string, ck: CheckpointRow): { ok: true; ref: string } | { ok: false; detail: string };
   /** SPOT-WORK-CHECKPOINT-TO-HQ: the host has a going-away fact now (guardian-spot-watch) · absent = none */
   goingAway?(host: string): boolean;
+  /** FLEET-GOAL-SPLIT-CORE-EDGE: the cell door for one edge cell of a big goal · added · already on the board · refused (false) ·
+   *  absent = no edge cells in this world (the edges stay in the core goal) */
+  cellAdd?(cell: EdgeCell): 'added' | 'exists' | false;
+  /** FLEET-SKIP-CLAIMED-CELLS: the open PRs (the gh-governor snapshot: number · title · body) — a cell one of them names is not
+   *  placed · absent/throws = no open-PR facts (claims still apply) */
+  openPrs?(): readonly OpenPrLike[];
 }
 export interface ConductorDeps {
   readonly now: Date;
@@ -153,6 +173,10 @@ export interface ConductorDeps {
   readonly ports: ConductorPorts;
   /** SPOT-WORK-CHECKPOINT-TO-HQ: graphs/policies/spot-checkpoint.yaml · absent = no checkpoint pull and no resume */
   readonly checkpoint?: SpotCheckpointPolicy;
+  /** FLEET-GOAL-SPLIT-CORE-EDGE: graphs/policies/goal-size.yaml core_edge_split · absent = goals are written whole */
+  readonly goalSize?: CoreEdgeSplitPolicy;
+  /** FLEET-SKIP-CLAIMED-CELLS: graphs/policies/cell-busy.yaml · absent = no claim / open-PR check (older sims) */
+  readonly cellBusy?: CellBusyPolicy;
 }
 
 // ── ledger ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -216,11 +240,21 @@ export interface BatchRow extends ExecutionBatch { id: string; host: string; goa
   lostAt?: string;
   missionDoor?: Exclude<MissionDoor, 'none'>;
   missionId?: string; lastReplyAt?: string; repairHeads?: Record<string, string>;
+  /** FLEET-NO-PUSH-FOREIGN-PR: repair goals of this batch that work as a proposal (the PR belongs to another seat) */
+  proposals?: Record<string, ProposalRow>;
 }
+/** FLEET-NO-PUSH-FOREIGN-PR: a repair that pushes to `proposal` and opens a draft PR on `branch` — never to `branch` itself */
+export interface ProposalRow { pr: number; branch: string; owner: string; proposal: string; head: string;
+  /** the proposal PR once harvested · `commented` = the owner's PR got its one comment (retried by later harvests until true) */
+  proposalPr?: number; commented?: boolean }
+/** The guard a proposal mission runs under: a pre-push hook that refuses `branch`. */
+export interface PushGuard { readonly pr: number; readonly branch: string; readonly owner: string; readonly proposal: string;
+  /** the head the push right was judged on — the mission refuses to start on any other (the owner pushed meanwhile) */
+  readonly head: string }
 export type PregateState = 'queued' | 'running' | 'pass' | 'merged' | 'red' | 'error' | 'handled' | 'closed';
 export interface PregateRow {
   pr: number; cell: string | null; world: string | null; version: string | null; state: PregateState; tried: string[];
-  host?: string; head?: string | null; startedAt?: string; requeues: number; why?: string; at: string;
+  host?: string; head?: string | null; startedAt?: string; requeues: number; why?: string; at: string; repairCell?: string; timeoutRetry?: boolean;
 }
 /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a host out of placement until `until` (a host fault seen on it · infra_failure.host_cooldown_min). */
 export interface HostHold { until: string; why: string; at: string }
@@ -427,18 +461,39 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const counts: Record<string, number> = {};
   const perBoardFeat: Candidate[][] = [];
   let backfill = 0;
+  let contractless = 0;
   // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (terra r1): the boards are read also when a ledger goal still waits for its cell's contract
   // (a routed goal · a retry card · a verified goal written without one) — a full queue must not keep them contractless
   const needsContract = contractPending(d, l).length > 0;
-  if (cap.want > 0 || fWant > 0 || needsContract) {
+  // FLEET-SKIP-CLAIMED-CELLS: a goal still waiting for its batch is checked against its cell's claim / open PRs every tick
+  const busyFacts = cellBusyFacts(d);
+  const recheck = !!busyFacts && waiting.some(g => busyCheckable(g, d));
+  const busySkipped: Record<string, string> = {};
+  const busyDropped: Record<string, string> = {};
+  const evidencePrs: Record<string, number[]> = {};
+  if (cap.want > 0 || fWant > 0 || needsContract || recheck) {
     for (const v of versions) {   // every board is read: a P0 on a future board comes before a P1 on the working board
       let items: BoardRead;
       try { items = await d.ports.boardList(v); } catch (e) { items = { error: e instanceof Error ? e.message : String(e) }; }
       const err = boardError(items);
       if (err !== null || !Array.isArray(items)) { unreadable.push(v); errors[v] = (err ?? 'no items').slice(0, 300); perBoard.push([]); perBoardFeat.push([]); continue; }
       backfill += backfillContracts(l, items, d.policy);
-      const picked = pickCandidates(v, items, taken, d.policy, cap.want, d.now.getTime());
-      const feats = pickCandidates(v, items.filter(x => !isRepairKind(kindOf(x.id, d.policy), d.policy)), taken, d.policy, fWant, d.now.getTime());
+      const busy = busyFacts ? busyBoardCells(items, busyFacts, d) : new Map<string, string>();
+      if (busyFacts) for (const x of items) { const prs = evidencePrNumbers(x.evidence); if (prs.length) evidencePrs[x.id] = prs; }
+      for (const [id, why] of busy) {
+        const g = l.goals[id];
+        if (g && g.version === v && busyCheckable(g, d) && ['routed', 'written', 'verified'].includes(g.status)) {
+          delete l.goals[id]; taken.delete(id); busyDropped[id] = why;   // not placed: the cell is someone's · back to the board when free
+          continue;
+        }
+        const x = items.find(i => i.id === id);
+        if (x && boardCandidateEligible(x, taken, d.policy, d.now.getTime())) busySkipped[id] = why;
+      }
+      const free = busy.size ? items.filter(x => !busy.has(x.id)) : items;
+      const admitted = admitBoardCells(free, taken, d.policy, d.now.getTime());
+      contractless += admitted.contractless;
+      const picked = pickCandidates(v, admitted.eligible, taken, d.policy, cap.want, d.now.getTime());
+      const feats = pickCandidates(v, admitted.eligible.filter(x => !isRepairKind(kindOf(x.id, d.policy), d.policy)), taken, d.policy, fWant, d.now.getTime());
       counts[v] = picked.length;
       perBoard.push(picked); perBoardFeat.push(feats);
     }
@@ -459,6 +514,13 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
     if (!dropGoalText(d, g, true)) { g.status = 'card'; g.why = 'rewrite of a contractless goal · re-authorings spent (autopsy.reauthor_max)'; continue; }
     g.status = 'routed'; g.why = 'rewritten: the goal text had no ## CONTRACT';
   }
+  // the cells' evidence PR numbers (`pr:N`) — the place node re-checks them right before a launch (a PR opened since this read)
+  if (busyFacts) writeJson(join(d.dir, CELL_EVIDENCE_FILE), { at: d.now.toISOString(), run: d.runId, prs: evidencePrs });
+  if (Object.keys(busySkipped).length || Object.keys(busyDropped).length) {
+    // the skip row: which cells were not placed and why (claim seat · until · open PR numbers)
+    event(d, { kind: 'cell-busy-skip', skipped: busySkipped, dropped: busyDropped });
+    if (Object.keys(busyDropped).length) saveLedger(d, l);
+  }
   if (backfill || rewrite.length) {
     saveLedger(d, l);
     event(d, { kind: 'contract-backfill', goals: backfill, ...(rewrite.length ? { rewritten: rewrite.map(g => g.id) } : {}) });
@@ -469,11 +531,42 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const candidates = [...general, ...extraFeat].slice(0, d.policy.board.goalsPerTickMax);
   const from: Record<string, number> = {};
   for (const c of candidates) from[c.version] = (from[c.version] ?? 0) + 1;
-  writeJson(join(d.dir, 'candidates.json'), { at: d.now.toISOString(), boards: versions, capacity: { ...cap, hosts: hostRows, freeHosts, queued, queuedFeatures, featureWant: fWant, ...tp, why, ask }, eligible: counts, from, candidates, unreadable, errors });
-  event(d, { kind: 'read', boards: versions, want: cap.want, room: cap.room, deficit: cap.deficit, lands: tp.lands, featureWant: fWant, why, from });
+  const skipped = { [CONTRACTLESS_CELL_REASON]: contractless, ...(Object.keys(busySkipped).length ? { [CELL_BUSY_REASON]: Object.keys(busySkipped).length } : {}) };
+  writeJson(join(d.dir, 'candidates.json'), { at: d.now.toISOString(), boards: versions, capacity: { ...cap, hosts: hostRows, freeHosts, queued, queuedFeatures, featureWant: fWant, ...tp, why, ask }, eligible: counts, skipped, from, candidates, unreadable, errors });
+  event(d, { kind: 'read', boards: versions, want: cap.want, room: cap.room, deficit: cap.deficit, lands: tp.lands, featureWant: fWant, why, from, skipped });
   if (unreadable.length || errors.boards) event(d, { kind: 'board-unreadable', versions: unreadable, errors });
   if (candidates.length) return { outcome: 'candidates', candidates: candidates.map(c => `${c.id}@${c.version}`) };
   return { outcome: versions.length === 0 || (unreadable.length > 0 && unreadable.length === versions.length) ? 'error' : 'none', unreadable, want: cap.want };
+}
+
+// ── FLEET-SKIP-CLAIMED-CELLS ────────────────────────────────────────────────────────────────────────────────────────
+export const CELL_BUSY_REASON = 'Skipped (claimed or open PR)';
+/** the read node's record of each board cell's evidence PR numbers (`pr:N`) — the place node's evidence re-check */
+export const CELL_EVIDENCE_FILE = 'cell-evidence.json';
+/** A goal whose cell the busy check reads: a board cell goal — never a harness ask (no cell) nor a repair / main-red goal (it
+ *  works ON an open PR by definition). */
+export function busyCheckable(g: Pick<GoalRow, 'id' | 'kind' | 'askRunId'>, d: Pick<ConductorDeps, 'policy'>): boolean {
+  return !g.askRunId && !isRepairKind(g.kind, d.policy) && repairPrOf(g.id, d.policy) === null;
+}
+/** The open-PR facts of this tick (the gh-governor snapshot through the port) · null = no cell-busy policy in this world. */
+export function cellBusyFacts(d: Pick<ConductorDeps, 'now' | 'ports' | 'cellBusy'>): CellBusyFacts | null {
+  if (!d.cellBusy) return null;
+  let prs: readonly OpenPrLike[] = [];
+  try { prs = d.ports.openPrs?.() ?? []; } catch { prs = []; }
+  const open = prs.filter(pr => holdingPr(pr, d.now.getTime(), d.cellBusy!));
+  return { nowMs: d.now.getTime(), openByCell: openPrCellMap(open), openNumbers: new Set(open.flatMap(pr => typeof pr.number === 'number' ? [pr.number] : [])) };
+}
+/** cell id → why it is busy (a live claim on the item · an open PR naming it · its evidence `pr:N` open) for the board's cells
+ *  the fleet would build (repair kinds excluded). */
+export function busyBoardCells(items: readonly BoardItem[], facts: CellBusyFacts, d: Pick<ConductorDeps, 'policy' | 'cellBusy'>): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!d.cellBusy) return out;
+  for (const x of items) {
+    if (!busyCheckable({ id: x.id, kind: kindOf(x.id, d.policy) }, d)) continue;
+    const why = cellBusyWhy({ id: x.id, owner: x.owner ?? null, evidence: x.evidence ?? null, claim: x.claim ?? null }, facts, d.cellBusy);
+    if (why) out.set(x.id, why);
+  }
+  return out;
 }
 
 /** The launch.log bytes a mission startup failure carries back (the refusal line, not the whole log). */
@@ -633,6 +726,7 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
     if (!g || g.status !== 'routed') return;
     // REAUTHOR-INHERITS-GOAL-CONTRACT ③: no contract from the goal text or the board → the kind's common template (repair kinds)
     if (!g.contract) { const t = inheritedContract(g, d.policy); if (t) { g.contract = t.contract; event(d, { kind: 'contract-template', cell: g.id, source: t.source }); } }
+    if (g.contract && d.goalSize) g.contract = splitBigGoal(d, g, g.contract, d.goalSize);
     const cand: Candidate = { id: g.id, version: g.version, priority: g.priority, title: g.title, done: g.done, kind: g.kind, world: g.world, ...(g.contract ? { contract: g.contract } : {}) };
     g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
     g.brain = brain && brain.trim() ? 'llm' : 'template';
@@ -667,6 +761,25 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
     waitMinutes: all.flatMap(g => queueAgeMinutes(d.now.getTime(), g.at)),
   });
   return written.length ? { outcome: 'ok', written, ...(left > 0 ? { left } : {}), ...(stopped ? { slotsHeld: inflight.size } : {}) } : { outcome: 'none', ...(stopped ? { slotsHeld: inflight.size } : {}) };
+}
+
+/** FLEET-GOAL-SPLIT-CORE-EDGE: a big contract goal (goal-size.yaml core_edge_split) is written as ONE core goal — every core row ⊕
+ *  universe ⊕ the kept edges · each remaining user-path edge goes to the cell door as a P2 edge cell (one the door refuses stays in the
+ *  core goal) · every other remaining edge is dropped. One `core-edge-split` event says what went where. */
+export function splitBigGoal(d: Pick<ConductorDeps, 'dir' | 'now' | 'runId' | 'ports'>, g: GoalRow, contract: GoalContract, p: CoreEdgeSplitPolicy): GoalContract {
+  const plan = planCoreEdgeSplit({ id: g.id, version: g.version, kind: g.kind, title: g.title, done: g.done, ...(g.files ? { files: g.files } : {}), contract }, p);
+  if (!plan.split) return contract;
+  const registered = new Set<string>();
+  const refused: string[] = [];
+  for (const cell of plan.cells) {
+    let r: 'added' | 'exists' | false = false;
+    try { r = d.ports.cellAdd?.(cell) ?? false; } catch { r = false; }
+    if (r) registered.add(cell.id); else refused.push(cell.id);
+  }
+  const next = coreContract(contract, plan, registered);
+  event(d as ConductorDeps, { kind: 'core-edge-split', cell: g.id, reasons: plan.reasons, edgeCells: [...registered], refused,
+    kept: next.edges.map(e => e.id), dropped: plan.drop.map(e => e.id) });
+  return next;
 }
 
 // ── verify ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -828,6 +941,83 @@ function missionResult(summary: string, batch: BatchRow, goalId: string): ChildR
   const receipt = /^https?:\/\/[^\s]+\/pull\/(\d+) · ([a-f0-9]{40})(?:\r?\n|$)/.exec(summary);
   return receipt ? childResultOf(`CHILD_RESULT ${goalId} pr=${receipt[1]} head=${receipt[2]}\n${summary}`) : null;
 }
+/** FLEET-NO-PUSH-FOREIGN-PR: the push right of a repair goal, read once per tick and only for a goal about to be placed (one gh
+ *  view each · src/kit/fleet-conductor/foreign-pr.ts). A PR on hq-lane with a receipt at its head (or no longer open) is carded
+ *  with the reason. A PR that cannot be read waits for the next tick (null): an unknown owner is never pushed to. */
+function foreignPrRights(d: ConductorDeps): { rightOf(g: GoalRow): PushRight | null; head(g: GoalRow): string | undefined; blockedKnown(g: GoalRow): boolean; carded: string[] } {
+  const rights = new Map<string, { r: PushRight | null; head?: string }>();
+  const carded: string[] = [];
+  let lane: string | null | undefined;
+  const read = (g: GoalRow, pr: number): { r: PushRight | null; head?: string } => {
+    const v = d.ports.prView?.(pr) ?? null;
+    const facts: RepairPrFacts | null = v && typeof v.branch === 'string' && typeof v.title === 'string'
+      ? { state: v.state, head: v.head, branch: v.branch, title: v.title, labels: v.labels ?? [] } : null;
+    if (!facts) { event(d, { kind: 'foreign-pr-unread', cell: g.id, pr }); return { r: null }; }
+    if (lane === undefined) lane = d.ports.hqLaneText ? d.ports.hqLaneText() : '';
+    // an unreadable lane says nothing about a receipt — hold (never push on an unknown) and judge again next tick
+    if (lane === null) { event(d, { kind: 'foreign-pr-lane-unread', cell: g.id, pr }); return { r: null }; }
+    const r = repairPushRight(pr, facts, lane ? hqLaneHead(lane, pr) : null, d.policy.foreignPr);
+    if (r.right === 'refuse') {
+      g.status = 'carded'; g.why = `FLEET-NO-PUSH-FOREIGN-PR: ${r.why}`; g.summary = g.why;
+      event(d, { kind: 'foreign-pr-refused', cell: g.id, pr, why: r.why });
+      carded.push(g.id);
+    }
+    return { r, head: facts.head };
+  };
+  const at = (g: GoalRow) => {
+    const pr = repairPrOf(g.id, d.policy);
+    if (!pr) return null;
+    let x = rights.get(g.id);
+    if (!x) { x = read(g, pr); rights.set(g.id, x); }
+    return x;
+  };
+  return { rightOf: g => at(g)?.r ?? null, head: g => at(g)?.head, blockedKnown: g => { const x = rights.get(g.id); return !!x && (x.r ?? { right: 'refuse' }).right === 'refuse'; }, carded };
+}
+
+function postProposalComment(d: ConductorDeps, p: ProposalRow, head: string): boolean {
+  if (!p.proposalPr) return false;
+  let ok = false;
+  try { ok = d.ports.prComment?.(p.pr, proposalComment(d.policy.foreignPr, { pr: p.pr, proposalPr: p.proposalPr, proposal: p.proposal, owner: p.owner, head })) ?? false; } catch { ok = false; }
+  p.commented = ok;
+  return ok;
+}
+
+/** FLEET-NO-PUSH-FOREIGN-PR: the launch-script lines that install the pre-push hook in the mission work dir and point every git the
+ *  mission runs in that checkout at it (core.hooksPath in the checkout's own git config). */
+export function missionPushGuardLines(guard: PushGuard): string[] {
+  if (!/^[0-9a-f]{40}$/.test(guard.head)) throw new Error('push guard: head must be a full sha');
+  return [
+    // the checkout must sit on the head the right was judged on — an owner push in between = refuse, the next tick judges again
+    `[ "$(git -C "$w/tree" rev-parse HEAD)" = ${guard.head} ] || { echo "FLEET-NO-PUSH-FOREIGN-PR: #${guard.pr} head moved since placement" >&2; exit 1; }`,
+    'mkdir -p "$w/hooks" || exit 1',
+    `printf '%s' ${shellQuote(prePushHook(guard.branch, guard.pr, guard.owner, guard.proposal))} > "$w/hooks/pre-push" || exit 1`,
+    'chmod +x "$w/hooks/pre-push" || exit 1',
+    // in the checkout's own config, not GIT_CONFIG_*: `eln mission run` (missionChildEnv) drops env keys outside its allow list,
+    // so an env-only hooksPath never reached the agent's git (review r3 core FLEET-NO-PUSH-FOREIGN-PR-ENV-REACHES-AGENT)
+    // $w/tree is a linked worktree of the host's fleet checkout (fleetMissionCheckoutScript) — per-worktree config, so another
+    // mission on the same checkout never inherits (or overwrites) this guard
+    'git -C "$w/tree" config extensions.worktreeConfig true || exit 1',
+    'git -C "$w/tree" config --worktree core.hooksPath "$w/hooks" || exit 1',
+  ];
+}
+
+/** The mission launch script, exactly as the live launch runs it: checkout → cancel check → (proposal) push guard → agent → receipt.
+ *  FLEET-NO-PUSH-FOREIGN-PR: exported so the scene runs this same script with only the checkout source (GitHub) and the agent
+ *  (`eln mission run`) replaced — the guard and its order come from here, not from a copy in the test. */
+export function missionLaunchScript(o: { pathEnv: string; work: string; checkout: string; guard?: PushGuard | null; command: string }): string {
+  return [
+    o.pathEnv,
+    `w=${o.work}`,
+    o.checkout,
+    '[ ! -e "$w/cancel" ] || exit 1',
+    // a proposal mission runs with a pre-push hook that refuses the owner's branch (every git the mission spawns inherits
+    // core.hooksPath from the checkout's config)
+    ...(o.guard ? missionPushGuardLines(o.guard) : []),
+    o.command,
+    'mv "$w/receipt.tmp" "$w/receipt.json"',
+  ].join('\n');
+}
+
 const yieldSince = (d: Pick<ConductorDeps, 'now' | 'policy'>): string => new Date(d.now.getTime() - d.policy.yield.windowMin * 60_000).toISOString();
 
 export function nodeExecution(d: ConductorDeps): Out {
@@ -865,6 +1055,23 @@ export function nodePlace(d: ConductorDeps): Out {
   // the next host never starts from main while the spot's last checkpoint is still on its way
   const waiting = d.checkpoint ? new Set(queue.filter(g => awaitsCheckpoint(d, l, g)).map(g => g.id)) : new Set<string>();
   queue = queue.filter(g => !waiting.has(g.id));
+  // FLEET-SKIP-CLAIMED-CELLS: right before placement — an open PR that names the goal's cell now (opened since the read node)
+  // takes the goal off the queue (the read node checked the claim ledger this tick)
+  const busyFacts = cellBusyFacts(d);
+  if (busyFacts && d.cellBusy) {
+    const dropped: Record<string, string> = {};
+    const evidence = readJson<{ prs?: Record<string, number[]> }>(join(d.dir, CELL_EVIDENCE_FILE), {}).prs ?? {};
+    for (const g of queue) {
+      if (!busyCheckable(g, d)) continue;
+      const why = cellBusyWhy({ id: g.id, evidence: (evidence[g.id] ?? []).map(n => `pr:${n}`).join(' ') }, busyFacts, d.cellBusy);
+      if (why) { dropped[g.id] = why; delete l.goals[g.id]; }
+    }
+    if (Object.keys(dropped).length) {
+      queue = queue.filter(g => !(g.id in dropped));
+      event(d, { kind: 'cell-busy-skip', at: 'place', skipped: {}, dropped });
+      saveLedger(d, l);
+    }
+  }
   if (!queue.length) return { outcome: 'none', why: waiting.size ? `${waiting.size} goal(s) wait for the lost spot's last checkpoint pull` : 'no verified goal' };
   const hosts = d.ports.hosts(d.policy.placement.purpose);
   const normalized = (h: string) => h.toLowerCase().split('.')[0];
@@ -880,6 +1087,10 @@ export function nodePlace(d: ConductorDeps): Out {
     queue = queue.filter(g => g.status === 'verified');
     if (!queue.length) return { outcome: 'refused', why: unroutable.map(g => g.why).join(' · ') };
   }
+  const gate = foreignPrRights(d);
+  const proposalOf = (g: GoalRow): Extract<PushRight, { right: 'proposal' }> | null => { const r = gate.rightOf(g); return r?.right === 'proposal' ? r : null; };
+  /** a repair goal the fleet may not take this tick: its PR unread, or refused (carded) */
+  const repairBlocked = (g: GoalRow): boolean => repairPrOf(g.id, d.policy) !== null && (gate.rightOf(g) ?? { right: 'refuse' }).right === 'refuse';
   const tried = new Set(queue.flatMap(g => g.triedHosts));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: never place on a host held after a host fault
   // FLEET-HOST-MULTI-BATCH: busy = no batch room left (hostBatchRoom), not «any batch placed». Measured slots already reserve gate
@@ -933,7 +1144,7 @@ export function nodePlace(d: ConductorDeps): Out {
     // FLEET-SALVAGE-TO-REPAIR (12-06: 5/5 repair goals on spot capsules «the PR could not be read»): a repair works ON an open PR
     // (reads it · pushes to its branch) — a preemptible capsule has no GitHub door, so it takes only cell goals.
     // HARNESS-ASK-FLEET: an ask goal runs alone, as a capsule, only on its planned (non-preemptible) host.
-    const pool = remaining.filter(g => !g.askRunId || (!capsuleShips && !!g.askHost && normalized(g.askHost) === normalized(host)));
+    const pool = remaining.filter(g => !gate.blockedKnown(g) && (!g.askRunId || (!capsuleShips && !!g.askHost && normalized(g.askHost) === normalized(host))));
     const first = pool[0];
     if (!first) return { goals: 0 };
     const ask = !!first.askRunId;
@@ -958,24 +1169,52 @@ export function nodePlace(d: ConductorDeps): Out {
     const goals: GoalRow[] = [];
     const explored: string[] = [];
     let executionPath: ExecutionPath = 'capsule';
+    // FLEET-ROUTE-MISSION-FIRST (48 h 12-11→12-13: a goal sent as a capsule only because its host had no mission door — relay lease
+    // renewal failed · probe failed · missions silent · relay quota · a repair on a relay door — made a PR 2–3 % of the time (618 goals
+    // → 15 PRs) and spent an attempt; the same goals as missions 38–63 %). yield.forced_capsule false = such a goal is not placed on
+    // this host this tick — it waits for a mission door. Exploration capsules and ask goals are untouched; with no plan for this run
+    // (the execution node did not run) or no mission ports, placement is as before.
+    const missionFirst = !ask && !d.policy.yield.forcedCapsule && plan?.run === d.runId && !!d.ports.launchMission && !!d.ports.missionAvailable;
+    let held = 0;
     for (const g of mixed) {
+      if (repairBlocked(g)) continue;
       const canChoose = decision?.door === 'native' || (decision?.door === 'relay' && !isRepairKind(g.kind, d.policy));
+      if (missionFirst && !canChoose) { held++; continue; }
       let path = canChoose
         ? preferredPath(g.kind, explored.filter(kind => kind === g.kind).length)
         : 'capsule';
+      // FLEET-NO-PUSH-FOREIGN-PR: a proposal has one door — the native mission (its own branch and PR). Never left to the yield
+      // draw, or a capsule-preferred kind would skip it every tick.
+      if (proposalOf(g) && decision?.door === 'native') path = 'mission';
       if (path === 'mission' && decision?.door === 'relay' && relayPlaced >= d.policy.yield.relayMissionsMax) {
         if (!quotaReported) {
           event(d, { kind: 'execution-inspector', door: 'relay', limited: true, why: 'relay quota', placed: relayPlaced });
           quotaReported = true;
         }
+        if (missionFirst) { held++; continue; }
         path = 'capsule';
-      } else if (canChoose && !(path === 'mission' && goals.length)) {
+      } else if (canChoose && !(path === 'mission' && goals.length) && !(proposalOf(g) && path !== 'mission')) {
         explored.push(g.kind);
       }
+      // FLEET-NO-PUSH-FOREIGN-PR: a proposal needs the mission door (its own branch · its own PR) — a capsule pushes the PR branch
+      if (proposalOf(g) && path !== 'mission') continue;
       if (path === 'mission' && goals.length) break;
       goals.push(g);
       executionPath = path;
       if (path === 'mission') break;
+    }
+    // `held` = goals this host evaluated and left waiting this tick (a goal can be counted again on the next door-less host)
+    if (held) event(d, { kind: 'execution-inspector', host, hostClass, why: 'forced capsule off — no mission door for these goals',
+      door: decision?.door ?? (plan?.limited[hostClass] ? 'limited' : 'uninspected'), held });
+    // FLEET-NO-PUSH-FOREIGN-PR: every drawn goal was a repair the fleet may not take here — those now known blocked leave the pool
+    // and the host draws again (they never come back, so the draw ends)
+    if (!goals.length && mixed.some(g => gate.blockedKnown(g))) {
+      if (decision) rememberDoor(host, decision);
+      return placeOne(host, budget);
+    }
+    if (!goals.length && !missionFirst) {
+      if (decision) rememberDoor(host, decision);
+      return { goals: 0 };
     }
     let mission: MissionLaunch | undefined;
     if (executionPath === 'mission' && decision?.door === 'relay') {
@@ -983,24 +1222,41 @@ export function nodePlace(d: ConductorDeps): Out {
       try { prepared = d.ports.prepareRelayMission?.(host) ?? { ok: false, why: 'HQ relay lease port unavailable' }; }
       catch { prepared = { ok: false, why: 'HQ relay preparation failed' }; }
       if (prepared.ok) mission = { agent: ACP_HQ_RELAY, relayUrl: prepared.url };
-      else {
+      else if (missionFirst) {
+        decision = { door: 'none', why: prepared.why };
+        event(d, { kind: 'execution-inspector', host, hostClass, why: 'forced capsule off — relay not prepared', held: goals.length });
+        goals.length = 0;
+        explored.length = 0;
+        executionPath = 'capsule';
+      } else {
         decision = { door: 'none', why: prepared.why };
         executionPath = 'capsule';
-        goals.splice(0, goals.length, ...mixed);
+        goals.splice(0, goals.length, ...mixed.filter(g => !repairBlocked(g) && !proposalOf(g)));
         explored.length = 0;
       }
     } else if (executionPath === 'mission') {
       mission = { agent: 'codex' };
+    }
+    if (missionFirst && !goals.length) {
+      // every goal here waits for a mission door — an ask planned on this host still runs alone, as a capsule (HARNESS-ASK-FLEET)
+      const hostAsk = pool.find(g => !!g.askRunId);
+      if (decision) rememberDoor(host, decision);
+      if (!hostAsk) return { goals: 0 };
+      goals.push(hostAsk);
+      executionPath = 'capsule';
     }
     if (decision) rememberDoor(host, decision);
     const missionDoor = mission?.agent === ACP_HQ_RELAY ? 'relay' : mission ? 'native' : undefined;
     const ship = mission ? missionDoor === 'relay' : capsuleShips;
     const batchId = `fc-${d.now.toISOString().replace(/[-:T]/g, '').slice(0, 12)}-${goals.length}${Object.keys(l.batches).length + failed.length}`;
     const repairHeads: Record<string, string> = {};
+    const proposals: Record<string, ProposalRow> = {};
     for (const g of goals) {
+      const head = gate.head(g);
+      if (head) repairHeads[g.id] = head;
+      const p = proposalOf(g);
       const pr = repairPrOf(g.id, d.policy);
-      const baseline = pr && d.ports.prView?.(pr);
-      if (baseline) repairHeads[g.id] = baseline.head;
+      if (p && pr) proposals[g.id] = { pr, branch: p.branch, owner: p.owner, proposal: p.proposal, head: p.head };
     }
     // SPOT-WORK-CHECKPOINT-TO-HQ: a goal placed again after its host was lost resumes from the checkpoint HQ pulled from that host —
     // HQ pushes the commit into this host's fleet checkout and the goal text starts there (a failed seed = from main, as before)
@@ -1010,7 +1266,7 @@ export function nodePlace(d: ConductorDeps): Out {
     const batch: BatchRow = {
       id: batchId, host, goals: goals.map(g => g.id), at: d.now.toISOString(), state: 'placed',
       account: pin.account, executionPath, hostClass, explored, goalKinds: Object.fromEntries(goals.map(g => [g.id, g.kind])),
-      repairHeads, ...(missionDoor ? { missionDoor } : {}), ...(ship ? { ship: true } : {}), ...(pin.brain && !ship ? { brain: pin.brain } : {}),
+      repairHeads, ...(Object.keys(proposals).length ? { proposals } : {}), ...(missionDoor ? { missionDoor } : {}), ...(ship ? { ship: true } : {}), ...(pin.brain && !ship ? { brain: pin.brain } : {}),
     };
     const reserve = () => {
       l.batches[batchId] = batch;
@@ -1022,9 +1278,13 @@ export function nodePlace(d: ConductorDeps): Out {
         reserve();
         saveLedger(d, l); // A process loss after dispatch leaves a recoverable host and receipt locator.
         const g = goals[0]!;
-        const text = ship ? shipGoalText(resumed[g.id] ?? g.goal ?? '', d.policy) : resumed[g.id] ?? g.goal ?? '';
         const pr = repairPrOf(g.id, d.policy);
-        const hand = pr
+        const proposal = proposalOf(g);
+        const own = ship ? shipGoalText(resumed[g.id] ?? g.goal ?? '', d.policy) : resumed[g.id] ?? g.goal ?? '';
+        // FLEET-NO-PUSH-FOREIGN-PR: another seat's PR → the proposal opening and steps · its branch refused by the mission's hook
+        const text = proposal && pr ? proposalGoalText(own, pr, proposal, d.policy.foreignPr) : own;
+        const guard: PushGuard | null = proposal && pr ? { pr, branch: proposal.branch, owner: proposal.owner, proposal: proposal.proposal, head: proposal.head } : null;
+        const hand = pr && !proposal
           ? `Repair PR #${pr}. This worktree starts at its PR head. Push the changed head to the actual PR head branch yourself and verify it before reporting.
 
 `
@@ -1032,7 +1292,7 @@ export function nodePlace(d: ConductorDeps): Out {
         const prompt = mission.agent === ACP_HQ_RELAY
           ? `${text}\n\nKeep all changes local. Do not push or run gh. HQ opens the PR and the mission worker records its receipt. Include test evidence in your reply and leave the PR number and head to the worker.\n`
           : `${hand}${text}\n\nEnd your final mission reply with this one line (the conductor reads only it): CHILD_RESULT ${g.id} pr=<PR number or none> head=<the PR head commit sha, 40 hex>\n`;
-        const launched = d.ports.launchMission!(host, batchId, prompt, mission, pr);
+        const launched = d.ports.launchMission!(host, batchId, prompt, mission, pr, guard);
         if (launched.ok) { batch.missionId = launched.id; r = { ok: true, detail: 'mission launched' }; }
         else r = launched;
       } else {
@@ -1252,6 +1512,10 @@ export function recordAskEnvelope(dir: string, goal: GoalRow, batch: string, hos
 
 export function nodeHarvest(d: ConductorDeps): Out {
   const l = readLedger(d);
+  // FLEET-NO-PUSH-FOREIGN-PR: an owner comment that failed on an earlier harvest is posted now (once — `commented` keeps it so)
+  for (const b of Object.values(l.batches)) for (const [id, p] of Object.entries(b.proposals ?? {})) {
+    if (p.proposalPr && p.commented === false && postProposalComment(d, p, b.repairHeads?.[id] ?? '')) event(d, { kind: 'foreign-pr-comment-retried', cell: id, pr: p.pr });
+  }
   const batchYields: Array<ReturnType<typeof batchYield>> = [];
   const harvested: string[] = []; const failures: string[] = []; const refused: string[] = []; const queued: number[] = [];
   // A carded goal whose stored summary already names the PR its graph opened (harvested before graphOpenedPrOf) is a result, not a card.
@@ -1364,7 +1628,30 @@ export function nodeHarvest(d: ConductorDeps): Out {
         : childResultOf(e.summary) ?? graphOpenedPrOf(e.summary, g, isCellGoal(d, g));
       const repairPr = repairPrOf(g.id, d.policy);
       if (e.state === 'done' && cr?.pr) yieldRow.pr = cr.pr;
-      if (e.state === 'done' && cr?.pr && (b.executionPath !== 'mission' || cr.id === g.id)) {
+      // FLEET-NO-PUSH-FOREIGN-PR: a proposal ends in its own draft PR on the owner's branch. The owner's PR keeps its head (checked
+      // here: a moved head is reported, never hidden), gets one comment and no pregate from the fleet.
+      const proposal = b.proposals?.[g.id];
+      if (proposal) {
+        const baseline = b.repairHeads?.[g.id];
+        const owner = d.ports.prView(proposal.pr);
+        if (owner && baseline && owner.head !== baseline) {
+          event(d, { kind: 'foreign-pr-head-moved', cell: g.id, pr: proposal.pr, from: baseline, to: owner.head, batch: b.id });
+          g.summary = `FLEET-NO-PUSH-FOREIGN-PR: #${proposal.pr} head moved ${baseline.slice(0, 12)} → ${owner.head.slice(0, 12)} during the proposal · ${g.summary}`.slice(0, 600);
+        }
+        const view = e.state === 'done' && cr?.pr && cr.pr !== proposal.pr && cr.id === g.id ? d.ports.prView(cr.pr) : null;
+        // the proposal PR is the one the policy named: open · draft · head branch = the proposal branch · base = the owner's branch
+        if (view && cr?.pr && view.state === 'OPEN' && view.isDraft && view.branch === proposal.proposal && view.base === proposal.branch
+          && !!cr.head && /^[0-9a-f]{7,40}$/i.test(cr.head) && view.head.startsWith(cr.head)) {
+          (b.produced ??= {})[g.id] = `proposal:${cr.pr}:${proposal.pr}`;
+          g.status = 'done'; g.pr = cr.pr;
+          proposal.proposalPr = cr.pr; proposal.commented = false;
+          postProposalComment(d, proposal, baseline ?? '');
+          event(d, { kind: 'foreign-pr-proposal', cell: g.id, pr: proposal.pr, proposalPr: cr.pr, commented: proposal.commented });
+          continue;
+        }
+        if (e.state === 'done') g.summary = `proposal PR could not be verified: ${g.summary}`;
+      }
+      if (!proposal && e.state === 'done' && cr?.pr && (b.executionPath !== 'mission' || cr.id === g.id)) {
         const needsView = b.executionPath === 'mission' || !!repairPr;
         const actual = needsView ? d.ports.prView?.(cr.pr) : null;
         const matchesHead = !!actual && !!cr.head && /^[a-f0-9]{7,40}$/i.test(cr.head) && actual.head.startsWith(cr.head);
@@ -1465,10 +1752,63 @@ export function nodeCards(d: ConductorDeps): Out {
 }
 
 // ── pregate ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+function routePregateRed(d: ConductorDeps, r: PregateRow, lastLine: string): void {
+  if (!d.ports.pregateRedEvidence || !d.ports.addPregateRepair || !r.host || r.repairCell) return;
+  const ref = readPregateRed(lastLine);
+  const evidence = ref && d.ports.pregateRedEvidence(r.pr, r.host, ref.path);
+  const kind = ref && evidence && classifyPregateRed(ref.digest, evidence.receipt, evidence.focused, r.pr, r.head);
+  if (!ref || !kind || kind === 'unreadable') {
+    event(d, { kind: 'pregate-red-evidence-unavailable', pr: r.pr, host: r.host, head: r.head });
+    return;
+  }
+  if (kind === 'timeout-only') {
+    if (r.requeues < d.policy.pregate.requeueMax) { r.state = 'queued'; r.requeues += 1; r.timeoutRetry = true; }
+    else { r.state = 'error'; r.why = 'Bun test timeout retry budget exhausted'; }
+    event(d, { kind: 'pregate-red-timeouts', pr: r.pr, host: r.host, state: r.state, requeues: r.requeues });
+    return;
+  }
+
+  const pr = d.ports.prView(r.pr);
+  if (!pr) return; // Read again next tick before registering work for this head.
+  if (pr.state !== 'OPEN') {
+    r.state = d.policy.pregate.doneStates.includes(pr.state) ? 'merged' : 'closed';
+    return;
+  }
+  if (pr.head !== r.head) {
+    r.state = 'queued'; r.head = pr.head; r.tried = []; r.requeues = 0;
+    event(d, { kind: 'pregate-red-head-moved', pr: r.pr, head: pr.head });
+    return;
+  }
+
+  try {
+    const boards = r.version ? [r.version] : d.ports.boards(0);
+    const version = Array.isArray(boards) ? boards[0] : null;
+    if (!version) throw new Error('No board available for pregate repair');
+    const { idPrefix, priority, owner, dispatchKind } = loadRepairCellPolicy().cell;
+    const id = `${idPrefix}${r.pr}`;
+    const doneCriterion = `Fix the sealed pregate failure on PR #${r.pr} and obtain a green pregate on its new head`;
+    d.ports.addPregateRepair(version, {
+      id, title: `Repair pregate RED on PR #${r.pr}`, priority, owner, dispatchKind, doneCriterion,
+      body: `Sealed RED at ${r.head} on ${r.host}. Receipt: ${ref.path}`,
+      source: `PR #${r.pr}`, contract: repairCellContract(id, r.pr, 'pregate-red', doneCriterion),
+      doneProof: { universe: 'test', command: `eln sim run supervisors/GOAL-${id}-PROOF --cell ${id}` },
+      origin: { by: 'generator', generator: 'fleet-conductor', purpose: 'work' },
+    });
+    r.repairCell = id;
+    event(d, { kind: 'pregate-red-repair', pr: r.pr, head: r.head, cell: id, version });
+  } catch (e) {
+    event(d, { kind: 'pregate-red-repair-failed', pr: r.pr, detail: String(e).slice(0, 200) });
+  }
+}
+
 export function nodePregate(d: ConductorDeps): Out {
   const l = readLedger(d);
   const rows = Object.values(l.pregates);
   const finished: Record<string, string> = {};
+  for (const r of rows.filter(x => x.state === 'red' && !x.repairCell)) {
+    const result = d.ports.pregatePoll(r.pr);
+    if (result) routePregateRed(d, r, result.lastLine);
+  }
   for (const r of rows.filter(x => x.state === 'running')) {
     const polled = d.ports.pregatePoll(r.pr);
     // no result past the pregate's own timeout = the run died without one (host reboot) → as a timeout
@@ -1485,6 +1825,7 @@ export function nodePregate(d: ConductorDeps): Out {
     // same head is redispatched to a different host, bounded by requeue_max — the plain requeue line below handles it.
     else if ((v.verdict === 'timeout' || v.verdict === 'requeue') && r.requeues < d.policy.pregate.requeueMax) { r.state = 'queued'; r.requeues += 1; }
     else r.state = 'error';
+    if (r.state === 'red') routePregateRed(d, r, res.lastLine);
     finished[String(r.pr)] = `${v.verdict}→${r.state}`;
     // the verdict's own why (infra red, timeout, …) is the transition's audit trail — it lives on the event, while the
     // row's why is repurposed below by placement to say the current state (which host it now runs on, or the wait reason)
@@ -1498,15 +1839,18 @@ export function nodePregate(d: ConductorDeps): Out {
   for (const r of rows.filter(x => x.state === 'running' && x.host)) running[r.host!] = (running[r.host!] ?? 0) + 1;
   const started: Record<string, string> = {};
   for (const r of rows.filter(x => x.state === 'queued').sort((a, b) => a.pr - b.pr)) {
-    if (eligible.length && eligible.every(h => r.tried.includes(h))) r.tried = [];   // all eligible hosts tried: begin the next retry round
-    const host = nextPregateHost(eligible, r.tried, running, facts);
-    if (!host) { r.why = `waiting: ${eligible.filter(h => !r.tried.includes(h)).map(h => `${h} ${pregateRoom(h, running[h] ?? 0, facts[h]).why}`).join(' · ') || 'no eligible untried gate host'}`; continue; }
+    // Once a retry round is spent, reuse earlier hosts while still avoiding the host that just timed out.
+    const available = r.timeoutRetry ? eligible.filter(h => h !== r.host) : eligible;
+    if (available.length && available.every(h => r.tried.includes(h))) r.tried = [];
+    const host = nextPregateHost(available, r.tried, running, facts);
+    if (!host) { r.why = `waiting: ${available.filter(h => !r.tried.includes(h)).map(h => `${h} ${pregateRoom(h, running[h] ?? 0, facts[h]).why}`).join(' · ') || 'no eligible untried gate host'}`; continue; }
     r.why = pregateRoom(host, running[host] ?? 0, facts[host]).why;
     event(d, { kind: 'pregate-placement', pr: r.pr, host, why: r.why });
     const s = d.ports.pregateStart(r.pr, host);
     r.tried = [...r.tried, host];
     if (!s.ok) { event(d, { kind: 'pregate-start-failed', pr: r.pr, host, detail: s.detail.slice(0, 200) }); continue; }
     r.state = 'running'; r.host = host; r.startedAt = d.now.toISOString();
+    delete r.timeoutRetry;
     running[host] = (running[host] ?? 0) + 1;
     started[String(r.pr)] = host;
   }
@@ -1730,6 +2074,10 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
   const pl = policy.placement;
   let checkpoint: SpotCheckpointPolicy | undefined;
   try { checkpoint = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(REPO)); } catch { checkpoint = undefined; }   // no policy = no pull, no resume
+  let goalSize: CoreEdgeSplitPolicy | undefined;
+  try { goalSize = loadGoalSizePolicy(); } catch { goalSize = undefined; }   // no policy = goals are written whole
+  let cellBusy: CellBusyPolicy | undefined;
+  try { cellBusy = loadCellBusyPolicy(); } catch { cellBusy = undefined; }   // no policy = no claim / open-PR check (logged by the read node)
   let away: Set<string> | null = null;
   const goingAwayHosts = (): Set<string> => {
     if (away) return away;
@@ -1830,11 +2178,31 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       try {
         const [{ readRemoteChecklist }, { listChecklist }] = await Promise.all([import('../../cli/release-checklist-remote.js'), import('../../release-loop/checklist.js')]);
         const snap = await readRemoteChecklist(version) ?? listChecklist(version);
-        return Array.isArray(snap.items) ? snap.items as BoardItem[] : { error: `board ${version}: no items` };
+        if (!Array.isArray(snap.items)) return { error: `board ${version}: no items` };
+        // FLEET-SKIP-CLAIMED-CELLS: each cell's current claim from the claim ledger rows (who · when) rides on the item
+        const claims = Array.isArray(snap.history) ? claimsFromHistory(snap.history as readonly ClaimHistoryRow[]) : null;
+        return claims ? (snap.items as BoardItem[]).map(x => ({ ...x, claim: claims.get(x.id) ?? null })) : snap.items as BoardItem[];
       } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
     },
     authorCap: now => liveAuthorSlots({ now, stateRoot })?.cap ?? null,
     authorSignal: row => recordStageSignal(row, { path: stageSignalsPath(stateRoot) }),
+    ...(goalSize ? { cellAdd: (cell: EdgeCell) => liveCellAdd(cell, goalSize!, {
+      spawn: (bin, args, o) => { const r = spawnSync(bin, [...args], { encoding: 'utf8', cwd: REPO, maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: o.timeoutMs, env: o.env }); return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }; },
+      writeTemp: (name, text) => { const p = join(dir, 'edge-cells', name); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); return p; },
+    }) } : {}),
+    openPrs: () => {
+      // the governed shared snapshot (kit/gh-governor: fresh within its ttl — one refresher per host refreshes an older file), so the
+      // place node's check right before a launch sees a PR opened since the read node · unreadable → the file as it is
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { snapshotOpenPrSource } = require('../work-pull/open-pr-pages.js') as typeof import('../work-pull/open-pr-pages.js');
+        return snapshotOpenPrSource(REPO) as readonly OpenPrLike[];
+      } catch {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { readOpenPrSnapshotFile } = require('../gh-governor/open-pr-snapshot.js') as typeof import('../gh-governor/open-pr-snapshot.js');
+        return readOpenPrSnapshotFile(stateRoot, { slug: null, cwd: REPO })?.prs ?? [];
+      }
+    },
     boardSet: (cell, version, done) => {
       const [bin, ...args] = policy.board.setArgv;
       const r = spawnSync(bin!, [...args, cell, '--version', version, '--done', done], { encoding: 'utf8', maxBuffer: policy.placement.spawnMaxBufferBytes, timeout: policy.board.timeoutSec * 1000, env: { ...process.env, ...policy.board.env } });
@@ -1927,13 +2295,14 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       try { leases = sl.readStaticLeaseRecords(getElanousConfigDir()); } catch { /* no ledger = renewal alone decides */ }
       return relayPreparationFor({ url, renewed: lease.status === 0, leases, item, host, nowMs: Date.now(), needMs: policy.yield.missionDeadlineMin * 60_000 });
     },
-    launchMission: (host, batchId, goal, mission, repairPr) => {
+    launchMission: (host, batchId, goal, mission, repairPr, guard) => {
       if (!SAFE.test(host) || !SAFE.test(batchId)) return { ok: false, notStarted: true, detail: 'unsafe host or batch id' };
       const held = heldLaunchReason(host);
       if (held) return held;
       const relayUrl = mission.agent === ACP_HQ_RELAY ? mission.relayUrl : null;
       const work = missionPath(batchId);
       const missionCommand = `${relayUrl ? `ELANOUS_BRAIN_RELAY_URL=${shellQuote(relayUrl)} ELANOUS_MISSION_RELAY_HOST=${shellQuote(host)} ` : ''}eln mission run --agent ${mission.agent} --prompt-file "$w/prompt.txt" --out "$w/result.md" --json > "$w/receipt.tmp" || exit 1`;
+      const launch = missionLaunchScript({ pathEnv: missionPathEnv, work, checkout: fleetMissionCheckoutScript(policy, repairPr ?? null), guard, command: missionCommand });
       const local = join(dir, 'batches', `${batchId}.prompt.txt`);
       mkdirSync(dirname(local), { recursive: true });
       writeFileSync(local, goal);
@@ -1942,19 +2311,11 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       const target = `${host}:${pl.remoteWork.replace(/^~\//, '')}/${batchId}/prompt.txt`;
       const cp = spawnSync(pl.scpArgv[0]!, [...pl.scpArgv.slice(1), local, target], { encoding: 'utf8', timeout: pl.readTimeoutSec * 1000 });
       if (cp.status !== 0) return { ok: false, detail: 'mission prompt upload failed' };
-      const launch = [
-        missionPathEnv,
-        `w=${work}`,
-        fleetMissionCheckoutScript(policy, repairPr ?? null),
-        '[ ! -e "$w/cancel" ] || exit 1',
-        missionCommand,
-        'mv "$w/receipt.tmp" "$w/receipt.json"',
-      ].join('\n');
       const body = `(sh -c ${shellQuote(launch)} || touch ${work}/failed) > ${work}/launch.log 2>&1`;
       const script = `if mkdir ${work}/starting 2>/dev/null; then nohup sh -c ${shellQuote(body)} </dev/null >/dev/null 2>&1 & echo $! > ${work}/launch.pid; fi`;
-      const result = remote(host, script, pl.readTimeoutSec);
+      const started = remote(host, script, pl.readTimeoutSec);
       // A disconnected SSH may have started the worker. Let harvest recover the receipt.
-      if (result.status === 0 || result.status === 255 || result.error) return { ok: true };
+      if (started.status === 0 || started.status === 255 || started.error) return { ok: true };
       return { ok: false, detail: 'mission startup shell failed' };
     },
     readMission: (host, batchId, missionId) => {
@@ -2041,16 +2402,62 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       if (!existsSync(rc)) return null;
       const code = Number(readFileSync(rc, 'utf8').trim());
       let log = ''; try { log = readFileSync(join(pgDir, `${pr}.log`), 'utf8'); } catch { log = ''; }
-      return { rc: Number.isFinite(code) ? code : -1, lastLine: lastLineOf(log) };
+      // The wrapper can print receipt preservation diagnostics after the worker's verdict.
+      const summary = log.trimEnd().split('\n').reverse().find(line => line.startsWith('{"status":"RED"') && readPregateRed(line));
+      return { rc: Number.isFinite(code) ? code : -1, lastLine: summary ?? lastLineOf(log) };
+    },
+    pregateRedEvidence: (pr, host, path) => {
+      if (!SAFE.test(host)) return null;
+      // The direct wrapper archives RED logs before the worker's cleanup removes the checkout.
+      try {
+        const log = readFileSync(join(pgDir, `${pr}.log`), 'utf8');
+        const kept = /^PREGATE_RED_KEPT (.+)$/m.exec(log)?.[1];
+        const root = join(seatState, 'RES', 'evidence', 'PREGATE-RED');
+        if (kept && dirname(kept) === root && /^[a-zA-Z0-9_-]+$/.test(kept.slice(root.length + 1))) {
+          const files = readTar(readFileSync(join(kept, 'red.tar')));
+          const receipt = files.get('receipt.json');
+          if (receipt) return { receipt, focused: files.get('focused.raw') ?? '' };
+        }
+      } catch { /* read from the worker if the wrapper did not keep an archive */ }
+      const raw = join(dirname(path), 'focused.raw');
+      const result = remote(host, `cat -- ${shellQuote(path)} && printf '\\000' && { if test -f ${shellQuote(raw)}; then cat -- ${shellQuote(raw)}; fi; }`, pl.readTimeoutSec);
+      if (result.status !== 0) return null;
+      const separator = result.stdout.indexOf('\0');
+      return separator < 0 ? null : { receipt: result.stdout.slice(0, separator), focused: result.stdout.slice(separator + 1) };
+    },
+    addPregateRepair: (version, cell) => {
+      const { addItem, listChecklist } = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+      const exists = () => listChecklist(version).items.some(item => item.id === cell.id);
+      if (exists()) return;
+      try { addItem(version, cell); }
+      catch (e) { if (!exists()) throw e; } // Covers another producer winning the add.
     },
     prView: (pr) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
       // FLEET-GH-CWD (12-07): the trigger runs in the installed package dir (no .git) — gh there cannot resolve the repo, every view
       // was null and every mission PR was carded «PR/head could not be verified». gh runs in the HQ checkout (ship.cwd) instead.
-      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid'], { cwd: at(policy.ship.cwd) });
+      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid,headRefName,baseRefName,title,labels'], { cwd: at(policy.ship.cwd) });
       if (!r.ok) return null;
-      try { const j = JSON.parse(r.stdout.toString('utf8')) as { state: string; isDraft: boolean; headRefOid: string }; return { state: j.state, isDraft: j.isDraft, head: j.headRefOid }; } catch { return null; }
+      try {
+        const j = JSON.parse(r.stdout.toString('utf8')) as { state: string; isDraft: boolean; headRefOid: string; headRefName?: string; baseRefName?: string; title?: string; labels?: Array<{ name?: string }> };
+        return { state: j.state, isDraft: j.isDraft, head: j.headRefOid, branch: j.headRefName, base: j.baseRefName, title: j.title,
+          labels: (j.labels ?? []).map(x => x.name ?? '').filter(Boolean) };
+      } catch { return null; }
+    },
+    // FLEET-NO-PUSH-FOREIGN-PR: the train's own queue file · a missing file = no car on the lane · unreadable = null
+    hqLaneText: () => {
+      const file = join(stateRoot, policy.foreignPr.hqLaneQueue);
+      // a missing file in a readable train dir = no car on the lane · anything else unreadable (dir gone, no access) = null (hold)
+      try { return readFileSync(file, 'utf8'); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+        try { readdirSync(dirname(file)); return ''; } catch { return null; }
+      }
+    },
+    prComment: (pr, body) => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
+      return runGhCliWithResult(['pr', 'comment', String(pr), '--body', body], { cwd: at(policy.ship.cwd) }).ok;
     },
     prReady: (pr) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -2082,7 +2489,8 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       goingAway: (host: string) => goingAwayHosts().has(host.toLowerCase().split('.')[0]!),
     } : {}),
   };
-  return { now: new Date(), dir, runId: ctx.runId ?? `pid-${process.pid}`, policy, ports, ...(checkpoint ? { checkpoint } : {}) };
+  return { now: new Date(), dir, runId: ctx.runId ?? `pid-${process.pid}`, policy, ports, ...(checkpoint ? { checkpoint } : {}), ...(goalSize ? { goalSize } : {}),
+    ...(cellBusy ? { cellBusy } : {}) };
 }
 
 if (import.meta.main) {

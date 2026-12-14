@@ -135,8 +135,12 @@ describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)',
       'gitlab.com': { username: 'lab-person', password: 'Gl-pass-5520!' },
     };
     const reads: string[] = [];
+    let onVaultHas = () => {};
     const vault = {
-      has: async (host: string) => ({ username: Boolean(saved[host]?.username), password: Boolean(saved[host]?.password) }),
+      has: async (host: string) => {
+        onVaultHas();
+        return { username: Boolean(saved[host]?.username), password: Boolean(saved[host]?.password) };
+      },
       read: async (host: string) => { reads.push(host); return saved[host] ?? {}; },
     };
     hub = new CompanionHub({ home, port: 0, log: (l) => logs.push(l), vault });
@@ -176,13 +180,28 @@ describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)',
         const q = st.consent;
         questions.push({ host: q.host, message: q.message, detail: q.detail, buttons: q.buttons });
         const answer = answers.shift();
-        if (answer) setTimeout(() => ext.answerConsent(answer), 5);
+        if (answer) setTimeout(() => ext.answerConsent(q.requestId, answer), 5);
       }
     });
 
     await ext.connect(code);
     await waitFor(() => ext.status().paired);
     for (const id of [7, 10, 11, 12]) expect(await ext.share(id)).toEqual({ ok: true });
+
+    // A same-origin path change between tab discovery and consent must never open an approval.
+    const signInUrl = tabs[0]!.url;
+    onVaultHas = () => { tabs[0]!.url = new URL('/settings', signInUrl).href; };
+    const changed = await call({ tabId: 7 });
+    onVaultHas = () => {};
+    tabs[0]!.url = signInUrl;
+    expect(changed.code).toBe('consent-denied');
+    expect(questions).toEqual([]);
+    expect(reads).toEqual([]);
+    expect(forms[7]!.password).toBe('');
+
+    // Same-URL reload of the shared tab (the worker sees status «loading»): the token the hub last held is now stale.
+    // No manual tab-list refresh — the fill tool's own hub path must carry the fresh token so the question still opens.
+    ext.onTabUpdated(7, { status: 'loading' });
 
     // 1. github.com: the side panel asks; the person answers «Always allow»; both fields filled and the form submitted.
     answers.push('always');
@@ -237,7 +256,9 @@ describe('scene: «sign in here» from the vault (ELANOUS-BROWSER-EXT-ACCOUNT)',
     expect(questions).toHaveLength(2);
 
     // 5. A question nobody answers closes itself as «timeout» (= not allowed, nothing stored).
-    expect(await ext.handleRequest({ op: 'consent', tabId: 7, host: 'github.com', question: {}, waitMs: 10 })).toEqual({ ok: true, result: { answer: 'timeout' } });
+    const listed = await ext.handleRequest({ op: 'tabs' });
+    const [current] = (listed.result as { tabs: Array<{ url: string; navigationId: string }> }).tabs;
+    expect(await ext.handleRequest({ op: 'consent', tabId: 7, host: 'github.com', expectedUrl: current!.url, navigationId: current!.navigationId, question: {}, waitMs: 10 })).toEqual({ ok: true, result: { answer: 'timeout' } });
 
     // 6. The values are nowhere the agent or a log can reach: tool results, hub log lines, a snapshot, any file under home.
     const snap = await COMPANION_BROWSER_RUNTIMES.find((r) => r.id === 'companion_browser_snapshot')!.run({ tabId: 7 }, { surface: 'mcp' }) as Record<string, unknown>;

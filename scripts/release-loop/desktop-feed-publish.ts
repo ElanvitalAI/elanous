@@ -81,7 +81,7 @@ function signed(pointer: Pointer): boolean {
 function manifest(raw: string, path: string): Manifest {
   const value = parse(raw) as { version?: unknown; path?: unknown } | null;
   if (typeof value?.version !== 'string' || !valid(value.version) || typeof value.path !== 'string' ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._+-]*\.zip$/.test(value.path)) {
+    !/^[a-zA-Z0-9][a-zA-Z0-9._+ -]*\.(?:zip|exe)$/.test(value.path)) {
     throw new FeedFailure('invalid-manifest', path);
   }
   return { path, version: value.version, zip: value.path };
@@ -122,10 +122,10 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
     // A staging directory can contain manifests for earlier publishes to other channels.
     const unchanged = isDeepStrictEqual(entry, live?.pointer.channels[channel]);
     stable ||= channel === 'stable' && !unchanged;
-    const manifestName = channel === 'stable' ? 'latest-mac.yml' : 'dev-mac.yml';
     const targets = existsSync(channelDir) ? readdirSync(channelDir, { withFileTypes: true }) : [];
     for (const target of targets) {
-      if (!target.isDirectory() || !/^mac-[a-z0-9]+$/.test(target.name)) continue;
+      if (!target.isDirectory() || !/^(?:mac|win)-[a-z0-9]+$/.test(target.name)) continue;
+      const manifestName = `${channel === 'stable' ? 'latest' : 'dev'}${target.name.startsWith('mac-') ? '-mac' : ''}.yml`;
       const folder = `${channel}/${target.name}/`;
       const path = folder + manifestName;
       const file = resolve(stagedDir, path);

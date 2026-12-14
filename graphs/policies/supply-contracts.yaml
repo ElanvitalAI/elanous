@@ -19,8 +19,12 @@ shapes:
     brain:
       needs: [tools]
       # FLEET-BRAIN-HYDROGEN-MEDIUM (대표 12-10 08:5x «구현은 hydrogen medium»): agy Gemini Hydrogen medium first — the agy Claude/GPT
-      # bucket is at 0% until 12-13 (apex after it) · terra last.
-      ladder: [gemini-acp-medium, gemini-acp, supply.agy-apex, terra]
+      # bucket is at 0% until 12-13 (apex after it) · terra after it.
+      # FLEET-HOST-BRAIN-PREFLIGHT (OP 12-13 07:4x KST · SEG1): 12-12 06:35Z~22:14Z 259 capsule goals carded «no brain supplied» —
+      # every agy rung «tool calls 0» (agy week window 0% left until 12-13 03:46/03:54Z) and terra unusable on the host (aws2:
+      # openai-codex not signed in · msb1/minih/minim5: owner mirror missing-file). glm-plan (subscription · payer zai) is the last
+      # rung: a hand/implement brain only (GLM stays forbidden for review and authoring — those shapes never read this ladder).
+      ladder: [gemini-acp-medium, gemini-acp, supply.agy-apex, terra, glm-plan]
     receipt_ttl_min: 20
   # a document / data / media body (work-graph runtime) — same needs, lighter brain first
   document:

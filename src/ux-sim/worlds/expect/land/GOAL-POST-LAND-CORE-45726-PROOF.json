@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45726-PROOF": {
+      "expect": "green",
+      "reason": "Two-slot real land tick prioritizes valid receipts over the budget queue.",
+      "greenSince": "2026-12-12"
+    }
+  }
+}
