@@ -1,0 +1,31 @@
+# WIN-AUTOMATIONS-LOGON — Windows native daemon logon-resident policy (user-scope Task Scheduler, no administrator).
+# S: macOS uses launchd (src/nexus/install/launchd.ts) and Linux uses systemd --user (src/nexus/install/systemd.ts).
+#    Windows native had no resident mechanism so Automations stopped whenever the desktop app closed.
+# C: A user-scope scheduled task (/SC ONLOGON /RL LIMITED) starts the daemon automatically at sign-in without UAC or
+#    administrator rights, keeping scheduled automations alive after closing the app or logging off and back on.
+# Q: Which task name, schedule trigger, run level, restart interval, timeout, and shim paths govern Windows residency?
+# A: This policy pack — single source of truth read by src/nexus/install/windows-logon.ts (throws on malformed fields;
+#    numeric values are clamped at load time).
+version: 1
+daemon_resident:
+  version: 1
+  windows_logon:
+    # User-scope Task Scheduler task name (root user namespace, no elevated system folder).
+    task_name: ElanousNexus
+    # Microsoft Learn schtasks /create /SC value: run when the current user logs on.
+    trigger: ONLOGON
+    # Microsoft Learn schtasks /create /RL value: LIMITED = standard user privileges (never HIGHEST).
+    run_level: LIMITED
+    # Minimum restart backoff interval in seconds for resident daemon management (clamped 1..3600).
+    restart_interval_seconds: 10
+    # Per-command timeout for schtasks invocations in milliseconds (clamped 1000..60000).
+    schtasks_timeout_ms: 10000
+    # Default Windows native CLI prefix and wrapper shim under %LOCALAPPDATA% (matches desktop-win-native-fallback.yaml).
+    install_prefix: elanous
+    shim: bin\elanous.cmd
+    # Arguments appended after `<bun.exe> <entry>` when launching the resident daemon.
+    daemon_args: [nexus, run]
+    # World-registry actor metadata recorded when the resident logon task is installed.
+    world_actor_purpose: nexus daemon
+    world_actor_owner: TC
+    world_actor_wake: onlogon (resident)

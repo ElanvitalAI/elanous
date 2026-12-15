@@ -6,7 +6,8 @@
 //   2. stopLaunch / stopActiveGraphNode also reads activeNode from graph-runs/<graphId>/<runId>.json,
 //      verifies PID start time (never touching a reused PID), and kills the detached node group even
 //      if run-launch already exited (`lost`) or could not forward SIGTERM.
-//   3. graphs/policies/trigger-registry.yaml aligns land-graph run_timeout to 2700s (matching goal_deadline_min: 45).
+//   3. graphs/policies/trigger-registry.yaml aligns land-graph run_timeout to its goal_deadline_min (1800 s = 30 min since
+//      LAND-TICK-CELL-LINK-SWEEP-BUDGET bounded the tick · was 2700 s = 45 min).
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -183,8 +184,9 @@ describe('TRIGGER-TIMEOUT-KILL-REACH', () => {
     expect(bashDead).toBe(true);
   });
 
-  test('policy: land-graph run_timeout is aligned to 2700s (45m goal_deadline_min)', () => {
+  test('policy: land-graph run_timeout is aligned to its goal_deadline_min (1800 s = 30 min)', () => {
     const policy = loadRunTimeoutPolicy();
-    expect(policy.perGraph['land-graph']).toBe(2700);
+    expect(policy.perGraph['land-graph']).toBe(1800);
+    expect(readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'triggers', 'land-graph.yaml'), 'utf8')).toMatch(/goal_deadline_min: 30\b/u);
   });
 });

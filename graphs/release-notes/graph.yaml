@@ -1,0 +1,10 @@
+graph_id: release-notes
+version: 1
+entry_node: summarize
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: summarize, kind: prompt, recipe: 'prompt:summarize', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: summarize, on: outcome, map: { ok: done, fail: failed } }

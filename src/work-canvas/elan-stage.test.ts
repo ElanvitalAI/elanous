@@ -305,3 +305,8 @@ describe('Elan stage policy', () => {
     expect(() => parseElanStagePolicy(yaml.replace('embedQuery: { embed: stage }', 'embedQuery: {}'), workCanvasPolicy())).toThrow('link.embedQuery');
   });
 });
+
+test('the stage reducer delegates checklist folding and renderer projections', () => {
+  const source = readFileSync(join(import.meta.dir, 'elan-stage.ts'), 'utf8');
+  expect(source.match(/\bfunction (?:checkItemsOf|mergeChecks|interactionText|stageWires|visibleTiles|tileElapsedMs)\s*\(/g) ?? []).toEqual([]);
+});

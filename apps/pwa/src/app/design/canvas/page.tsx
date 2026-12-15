@@ -5,6 +5,7 @@
 // No frame in the query → the board's first frame.
 
 import { Suspense, useCallback, useEffect, useState } from 'react';
+import { createDesktopBrowserBridge, type DesktopBrowserBridge } from '@/lib/design/desktop-browser-bridge';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { DesignCanvasEditor } from '@/components/design/DesignCanvasEditor';
@@ -28,19 +29,27 @@ function DesignCanvasRoute() {
   const params = useSearchParams();
   const boardId = params.get('board') ?? '';
   const frameParam = params.get('frame');
+  const projectId = params.get('project') || undefined;
   const { client } = useDaemon();
   const [load, setLoad] = useState<Load>({ state: 'loading' });
+  // ED5: the desktop's native browser as the editor's browser column (stays «not connected» outside the desktop app).
+  const [browser, setBrowser] = useState<DesktopBrowserBridge | null>(null);
+  useEffect(() => {
+    const bridge = createDesktopBrowserBridge();
+    setBrowser(bridge);
+    return () => { bridge.dispose(); };
+  }, []);
 
   useEffect(() => {
     if (!boardId) { setLoad({ state: 'failed', reason: 'no-board' }); return; }
     let live = true;
     setLoad({ state: 'loading' });
-    void getDesignBoard(client, boardId).then((r) => {
+    void getDesignBoard(client, boardId, projectId).then((r) => {
       if (!live) return;
       setLoad(r.ok ? { state: 'ready', board: r.board } : { state: 'failed', reason: r.reason });
     });
     return () => { live = false; };
-  }, [client, boardId]);
+  }, [client, boardId, projectId]);
 
   const onSave = useCallback(async (board: DesignBoard) => {
     const r = await saveDesignBoard(client, board);
@@ -66,7 +75,7 @@ function DesignCanvasRoute() {
       )}
       {load.state === 'ready' && (() => {
         const frameId = frameParam ?? load.board.frames[0]?.id ?? '';
-        return <DesignCanvasEditor board={load.board} frameId={frameId} onSave={onSave} />;
+        return <DesignCanvasEditor key={JSON.stringify([projectId, boardId, frameId])} board={load.board} frameId={frameId} onSave={onSave} applyClient={client} browser={browser ?? undefined} />;
       })()}
     </div>
   );

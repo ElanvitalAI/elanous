@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
+import { isNextPrerenderFallback } from '../../apps/pwa/scripts/publish-static-generation.js';
 
 /** Bun omits symlinks. Materialize the active generation only in a private archive. */
 export function packPwaOutput(root: string, archive: string): void {
@@ -28,6 +29,9 @@ export function packPwaOutput(root: string, archive: string): void {
     rmSync(target, { recursive: true, force: true });
     mkdirSync(dirname(target), { recursive: true });
     cpSync(source, target, { recursive: true });
+    if (isNextPrerenderFallback(readFileSync(join(target, 'index.html'), 'utf8'))) {
+      throw new Error('PWA build invalid: apps/pwa/out/index.html contains the Next.js prerender fallback shell (__next_error__)');
+    }
     rmSync(join(staging, 'package/apps/pwa/.pwa-generations'), { recursive: true, force: true });
     // Repacking the same commit must retain the same checksum despite temporary directory times.
     const normalizeTimes = (path: string): void => {

@@ -1,0 +1,38 @@
+# PROVIDER-PICK — which engine a capability uses on this device, and from what source. 🔗 내부 문서 `COMPUTE-GRANT` §9j · §9k
+# One module, shared by the Elanous desktop (Settings › Connections · «Codex practice connection») and the Atelier app (engine · keys).
+# Sources: own-key (the person's own key in a KeyStore — vault on the Elanous desktop · Electron safeStorage in Atelier) · seat (a class /
+# event code's seat on the grant relay — token in the device seats file, never passed to a model) · subscription (the person's own
+# sign-in to the vendor's app, e.g. Codex / Higgsfield — never shared). A value (key, token) is never returned by resolve — only a handle.
+version: 1
+# the order resolve() tries the sources in, unless a capability says otherwise (first available wins)
+order: [own-key, seat, subscription]
+capabilities:
+  llm: # Codex desktop · Elanous chat
+    providers:
+      openrouter: { sources: [own-key, seat], key_ref: OPENROUTER_API_KEY, seat_jobs: [llm-key] }
+      codex-subscription: { sources: [subscription] }
+    guidance:
+      en: Connect an AI — sign in to ChatGPT (Codex), enter your OpenRouter key, or enter a class code.
+      ko: AI 를 연결하세요 — ChatGPT(Codex) 로그인, 내 OpenRouter 키, 또는 실습 코드.
+  gen3d: # photo / text → 3D (Atelier · elanous-studio gen3d)
+    providers:
+      runpod: { sources: [own-key, seat], key_ref: RUNPOD_API_KEY, seat_jobs: [image-to-3d] }
+      meshy: { sources: [own-key, seat], key_ref: MESHY_API_KEY, seat_jobs: [image-to-3d-meshy, text-to-3d] }
+      higgsfield: { sources: [own-key, subscription], key_ref: HIGGSFIELD_API_KEY }
+    guidance:
+      en: No 3D engine yet — enter a Meshy or RunPod key, or a class code.
+      ko: 3D 엔진이 없습니다 — Meshy·RunPod 키나 실습 코드를 넣으세요.
+  image:
+    providers:
+      codex-subscription: { sources: [subscription] }
+      higgsfield: { sources: [own-key, subscription], key_ref: HIGGSFIELD_API_KEY }
+      openrouter: { sources: [own-key, seat], key_ref: OPENROUTER_API_KEY, seat_jobs: [llm-key] }
+    guidance:
+      en: No image engine yet — sign in to ChatGPT, connect Higgsfield, or enter a class code.
+      ko: 이미지 엔진이 없습니다 — ChatGPT 로그인, Higgsfield 연결, 또는 실습 코드.
+  video:
+    providers:
+      higgsfield: { sources: [own-key, subscription, seat], key_ref: HIGGSFIELD_API_KEY, seat_jobs: [image-to-video-higgsfield] }
+    guidance:
+      en: No video engine yet — connect Higgsfield or enter a class code.
+      ko: 영상 엔진이 없습니다 — Higgsfield 를 연결하거나 실습 코드를 넣으세요.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-HARVEST-LANDED-BY-COMMIT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 MISSION-HARVEST-LANDED-BY-COMMIT",
+      "reason": "The real register door, the real fleet conductor harvest node and the real landing read (git fetch from the mission checkout over a local ssh hop · fetched main · ancestry · patch-id · cherry) over real git repos: a mission whose cell already has a merged PR but whose own commit is not in main ships under its goal and is never written landed (the 12-16 mission 47735931 shape) · the same commit after its squash landed reads landed by patch-id with that PR · a squash twin and a fast-forwarded head are not opened and their landed events name via, main commit and PR · an unshippable result is mailed to its seat with host, branch and commit · a failed landing read is unread, never landed."
+    }
+  }
+}

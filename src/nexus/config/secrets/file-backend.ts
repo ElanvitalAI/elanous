@@ -15,49 +15,106 @@ import { assertSharedSecretId, isAppSecretId, type SecretBackend, type SecretBac
 import { assertCredentialSlotId, assertTransferableStaticCredentialSlotId } from './cred-slot-schema.js';
 import { appSecretId, appSecretIdForExistingApp, appSecretLockKeyForLegacyId, beginAppSecretEvent, createAppSecretEvent, finishAppSecretEvent, hasAppSecretEventForId, hasCommittedAppSecretRevoke, recoverAppSecretEvents, syncAppSecretLedgerDurability, withAppSecretLock, withAppSecretLockSync } from './app-secret-ledger.js';
 
+import * as nativeDpapi from '../../../platform/dpapi.js';
+import type { Dpapi } from '../../../platform/dpapi.js';
+import { detectLocale } from '../../../expression/locale.js';
+import { DPAPI_FORMAT, SecretFileProtectionError, dpapiMessages, decodeSecrets, parseSecretsFile, protectBytes, serializeSecrets } from './dpapi-envelope.js';
+
+function activeDpapi(): Dpapi | undefined {
+  if ((secretFileSyncHooks.platform ?? process.platform) !== 'win32') return;
+  const adapter = secretFileSyncHooks.dpapi ?? nativeDpapi;
+  if (adapter.available()) return adapter;
+}
+
 function defaultSecrets(): SecretsFile {
   return { version: SECRETS_VERSION, secrets: {} };
 }
 
-function readSecretsFile(): SecretsFile {
-  const path = secretsPath();
+function readSecretsFile(path = secretsPath()): SecretsFile {
   if (!existsSync(path)) return defaultSecrets();
+  let raw: string;
   try {
-    const raw = readFileSync(path, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<SecretsFile>;
-    if (parsed?.version !== SECRETS_VERSION || !parsed.secrets || typeof parsed.secrets !== 'object'
-      || Array.isArray(parsed.secrets) || Object.values(parsed.secrets).some(value => typeof value !== 'string')) {
-      throw new Error('invalid secrets file version or contents');
-    }
-    const receipts = (parsed as Partial<SecretsFile>).credentialRegistrationReceipts;
-    if (receipts !== undefined && (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)
-      || Object.entries(receipts).some(([id, valueHash]) => !/^[a-f0-9]{64}$/.test(id) || typeof valueHash !== 'string' || !/^[a-f0-9]{64}$/.test(valueHash)))) {
-      throw new Error('invalid credential registration receipts');
-    }
-    const { syncGeneration, secretGenerations } = parsed;
-    const validGeneration = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
-    if ((syncGeneration !== undefined && !validGeneration(syncGeneration))
-      || (secretGenerations !== undefined && (!secretGenerations || typeof secretGenerations !== 'object'
-        || Array.isArray(secretGenerations) || !Object.values(secretGenerations).every(validGeneration)))) {
-      throw new Error('invalid secret generation metadata');
-    }
-    return { version: SECRETS_VERSION, secrets: parsed.secrets, ...(receipts ? { credentialRegistrationReceipts: receipts } : {}),
-      ...(syncGeneration !== undefined ? { syncGeneration } : {}), ...(secretGenerations ? { secretGenerations } : {}) };
+    raw = readFileSync(path, 'utf-8');
   } catch (error) {
     throw new Error(`cannot read secrets file at ${path}`, { cause: error });
   }
+  return parseSecretsFile(raw, path, activeDpapi);
+}
+
+// Bind a local upload receipt to the exact ciphertext snapshot. No recovery material or
+// plaintext digest is stored. A concurrent vault mutation automatically invalidates it.
+function backupDigest(slots: [string, string][]): string {
+  // Canonical ID order lets doctor compare all current slots with just the uploaded ones.
+  slots.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return createHash('sha256').update(JSON.stringify(slots)).digest('hex');
+}
+
+function protectedSnapshot() {
+  const path = secretsPath();
+  if (!existsSync(path)) return;
+  const raw = readFileSync(path, 'utf8');
+  let file: Partial<SecretsFile> & { protection?: unknown };
+  try { file = JSON.parse(raw); }
+  catch { return; }
+  if (file?.protection !== DPAPI_FORMAT || !file.secrets || !Object.keys(file.secrets).length) return;
+  return { path, file, secrets: file.secrets };
+}
+
+export function needsDpapiBackup(): boolean {
+  try {
+    const snapshot = protectedSnapshot();
+    if (!snapshot) return false;
+    try { return readFileSync(snapshot.path + '.member-backup', 'utf8') !== backupDigest(Object.entries(snapshot.secrets)); }
+    catch { return true; }
+  } catch { return false; }
+}
+
+export function dpapiBackupSnapshot(include: (id: string) => boolean, failed: (id: string) => void) {
+  if ((secretFileSyncHooks.platform ?? process.platform) !== 'win32') return;
+  const snapshot = protectedSnapshot();
+  if (!snapshot) return;
+  const { path, file, secrets } = snapshot;
+  const adapter = activeDpapi();
+  const selected = Object.entries(secrets).filter(([id]) => include(id));
+  // Validate the file metadata and decrypt only exportable slots. Never upload a partial set.
+  const metadata = { ...file, secrets: {} };
+  parseSecretsFile(JSON.stringify(metadata), path, () => adapter);
+  const entries: Record<string, string> = {};
+  let incomplete = false;
+  for (const [id, value] of selected) {
+    try { entries[id] = decodeSecrets({ [id]: value }, DPAPI_FORMAT, adapter)[id]!; }
+    catch {
+      failed(id);
+      incomplete = true;
+    }
+  }
+  if (incomplete) throw new Error('BACKUP_DPAPI_EXPORT_ABORTED');
+  return {
+    entries,
+    confirm() {
+      const temp = path + '.' + randomUUID() + '.tmp';
+      try {
+        writeFileSync(temp, backupDigest(selected), { mode: 0o600, flag: 'wx' });
+        renameSync(temp, path + '.member-backup');
+      } finally { if (existsSync(temp)) unlinkSync(temp); }
+    },
+  };
 }
 
 // Windows Bun rejects fsync on a read-only file fd but accepts an r+ fd.
 // Test hooks exercise the actual backend write path with Windows fd behavior.
 interface SecretFileSyncHooks {
   platform?: NodeJS.Platform;
+  dpapi?: Dpapi;
+  warn?: (message: string) => void;
   openFile?: (path: string, flags: 'r+') => number;
   sync?: (fd: number) => void;
 }
 let secretFileSyncHooks: SecretFileSyncHooks = {};
+let warnedDpapiFallback = false;
 export function setSecretFileSyncHooksForTest(hooks: SecretFileSyncHooks | null): void {
   secretFileSyncHooks = hooks ?? {};
+  warnedDpapiFallback = false;
 }
 function openSecretFileForSync(path: string): number {
   return (secretFileSyncHooks.openFile ?? openSync)(path, 'r+');
@@ -83,36 +140,55 @@ export interface AppSecretRevokeResult {
   alreadyAbsent: boolean;
 }
 
-function writeSecretsFile(s: SecretsFile, beforeDirectorySync?: () => void): void {
+function writeSecretsFile(s: SecretsFile, beforeDirectorySync?: () => void, allowRawRecovery = false): void {
   const path = secretsPath();
   mkdirSync(dirname(path), { recursive: true });
+  const adapter = activeDpapi();
+  const backup = `${path}.bak`;
+  // A surviving backup can predate the migration even when the primary file is absent.
+  const previousPath = existsSync(path) ? path : adapter && existsSync(backup) ? backup : undefined;
+  let backupContents: string | undefined;
+  if (previousPath) {
+    let previous: SecretsFile | undefined;
+    try {
+      previous = readSecretsFile(previousPath);
+    } catch (error) {
+      if (error instanceof SecretFileProtectionError || (adapter && (!allowRawRecovery || previousPath !== path))) throw error;
+      if (existsSync(join(dirname(path), 'app-secret-ledger.json'))) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
+      if (adapter) {
+        // Preserve unreadable bytes as an encrypted recovery artifact.
+        backupContents = JSON.stringify({
+          protection: DPAPI_FORMAT,
+          recovery: protectBytes(readFileSync(previousPath), adapter),
+        });
+      }
+    }
+    if (previous) {
+      const restorable = Object.fromEntries(Object.entries(previous.secrets).filter(([id]) => !isAppSecretId(id) || !hasAppSecretEventForId(id)));
+      backupContents = serializeSecrets({ ...previous, secrets: restorable }, adapter);
+    }
+  }
+  const contents = serializeSecrets(s, adapter);
+  if (!adapter && !warnedDpapiFallback && (secretFileSyncHooks.platform ?? process.platform) === 'win32') {
+    warnedDpapiFallback = true;
+    (secretFileSyncHooks.warn ?? console.warn)(dpapiMessages[detectLocale() === 'ko' ? 'ko' : 'en'].fallback);
+  }
   const tmp = `${path}.${randomUUID()}.tmp`;
   const backupTmp = `${path}.${randomUUID()}.bak.tmp`;
   try {
-    writeFileSync(tmp, JSON.stringify(s, null, 2), { mode: 0o600, flag: 'wx' });
+    writeFileSync(tmp, contents, { mode: 0o600, flag: 'wx' });
     chmodSync(tmp, 0o600);
     const tmpFd = openSecretFileForSync(tmp);
     try { syncSecretFile(tmpFd); }
     finally { closeSync(tmpFd); }
-    if (existsSync(path)) {
-      let backupContents: string | undefined;
-      let previous: SecretsFile | undefined;
-      try {
-        previous = readSecretsFile();
-      } catch {
-        if (existsSync(join(dirname(path), 'app-secret-ledger.json'))) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
-      }
-      if (previous) {
-        const restorable = Object.fromEntries(Object.entries(previous.secrets).filter(([id]) => !isAppSecretId(id) || !hasAppSecretEventForId(id)));
-        backupContents = JSON.stringify({ ...previous, secrets: restorable }, null, 2);
-      }
-      if (backupContents === undefined) copyFileSync(path, backupTmp);
+    if (previousPath) {
+      if (backupContents === undefined) copyFileSync(previousPath, backupTmp);
       else writeFileSync(backupTmp, backupContents, { mode: 0o600, flag: 'wx' });
       chmodSync(backupTmp, 0o600);
       const backupFd = openSecretFileForSync(backupTmp);
       try { syncSecretFile(backupFd); }
       finally { closeSync(backupFd); }
-      renameSync(backupTmp, `${path}.bak`);
+      renameSync(backupTmp, backup);
     }
     renameSync(tmp, path);
     beforeDirectorySync?.();
@@ -151,40 +227,44 @@ function modifySecretsFile(change: (s: SecretsFile) => boolean, beforeDirectoryS
   }
 }
 
-const syncReadable: SyncReadableBackend = {
-  getSync(id) { return readSecretsFile().secrets[id]; },
-  listSync() { return Object.keys(readSecretsFile().secrets); },
-};
+export function createFileBackend(): SecretBackend & { syncReadable: SyncReadableBackend } {
+  const syncReadable: SyncReadableBackend = {
+    getSync(id) { return readSecretsFile().secrets[id]; },
+    listSync() { return Object.keys(readSecretsFile().secrets); },
+  };
+  return {
+    id: 'file',
+    async get(id) { return syncReadable.getSync(id); },
+    async set(id, value) {
+      assertSharedSecretId(id);
+      modifySecretsFile(s => { s.secrets[id] = value; return true; });
+    },
+    async delete(id) {
+      const remove = (): boolean => modifySecretsFile(s => {
+        if (!Object.hasOwn(s.secrets, id)) return false;
+        delete s.secrets[id];
+        return true;
+      });
+      if (!isAppSecretId(id)) return remove();
+      return withAppSecretLock(appSecretLockKeyForLegacyId(id), async (assertHeld) => {
+        if (hasAppSecretEventForId(id)) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
+        assertHeld();
+        return remove();
+      });
+    },
+    async list() { return syncReadable.listSync(); },
+    async isAvailable(): Promise<SecretBackendAvailability> {
+      // FileBackend is always available — the file system is part of the
+      // OS contract. Returns ok=true even when the file doesn't yet exist
+      // (a write will create it).
+      return { ok: true };
+    },
+    syncReadable,
+  };
+}
 
-export const fileBackend: SecretBackend = {
-  id: 'file',
-  async get(id) { return syncReadable.getSync(id); },
-  async set(id, value) {
-    assertSharedSecretId(id);
-    modifySecretsFile(s => { s.secrets[id] = value; return true; });
-  },
-  async delete(id) {
-    const remove = (): boolean => modifySecretsFile(s => {
-      if (!Object.hasOwn(s.secrets, id)) return false;
-      delete s.secrets[id];
-      return true;
-    });
-    if (!isAppSecretId(id)) return remove();
-    return withAppSecretLock(appSecretLockKeyForLegacyId(id), async (assertHeld) => {
-      if (hasAppSecretEventForId(id)) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
-      assertHeld();
-      return remove();
-    });
-  },
-  async list() { return syncReadable.listSync(); },
-  async isAvailable(): Promise<SecretBackendAvailability> {
-    // FileBackend is always available — the file system is part of the
-    // OS contract. Returns ok=true even when the file doesn't yet exist
-    // (a write will create it).
-    return { ok: true };
-  },
-  syncReadable,
-};
+export const fileBackend = createFileBackend();
+const syncReadable = fileBackend.syncReadable;
 
 /** Convenience for callers that want the raw SecretsFile object (the
  *  pre-PR σ patten). Equivalent to fileBackend + manual file read. */
@@ -207,7 +287,7 @@ export function writeSecretsFileRaw(s: SecretsFile): void {
     } catch (error) {
       // Keep the explicit raw recovery path for a corrupt file when no
       // app-secret ledger exists; managed values must still fail closed.
-      if (existsSync(join(dirname(path), 'app-secret-ledger.json'))) throw error;
+      if (error instanceof SecretFileProtectionError || existsSync(join(dirname(path), 'app-secret-ledger.json'))) throw error;
       current = {};
     }
     const currentCredentialSlots = Object.fromEntries(Object.entries(current).filter(([id]) => id.startsWith('cred:')).sort(([a], [b]) => a.localeCompare(b)));
@@ -221,12 +301,12 @@ export function writeSecretsFileRaw(s: SecretsFile): void {
     } catch (error) {
       // Preserve the legacy explicit-recovery path when no app ledger exists.
       // If a ledger exists, the unreadable file may contain live app values.
-      if (existsSync(join(dirname(path), 'app-secret-ledger.json'))) throw error;
+      if (error instanceof SecretFileProtectionError || existsSync(join(dirname(path), 'app-secret-ledger.json'))) throw error;
       existingAppSecrets = {};
     }
     const nextAppSecrets = Object.fromEntries(Object.entries(s.secrets).filter(([id]) => isAppSecretId(id)));
     if (JSON.stringify(existingAppSecrets) !== JSON.stringify(nextAppSecrets)) throw new Error('ELANOUS_APP_SECRET_LEDGER_REQUIRED');
-    writeSecretsFile(s);
+    writeSecretsFile(s, undefined, true);
   } finally {
     release();
   }
@@ -279,6 +359,17 @@ export function importStaticSecretsAndCredentialSlotsRaw(
     if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error('ELANOUS_CREDENTIAL_SLOT_VALUE_INVALID');
   }
   return mergeImportedSecretsLocked(secrets, overwrite, expectedConflicts);
+}
+
+/** Restores slots from the encrypted HQ config backup without widening generic credential imports. */
+export function restoreHqConfigSlots(secrets: Readonly<Record<string, string>>): void {
+  for (const [id, value] of Object.entries(secrets)) {
+    if (!/^cred:hq-config\.p_[a-f0-9]{64}$/.test(id)
+      || typeof value !== 'string' || !value.trim() || value.includes('\0')) {
+      throw new Error('invalid HQ config restore slot');
+    }
+  }
+  mergeImportedSecretsLocked(secrets, true);
 }
 
 function mergeImportedSecretsLocked(

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-CAPACITY-LOSS-LADDER": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-CAPACITY-LOSS-LADDER",
+      "reason": "The resident neuron checks ledger recovery between rungs and issues one card on exhaustion."
+    },
+    "supervisors/GUARDIAN-CAPACITY-LOSS-LADDER-EDGES": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-CAPACITY-LOSS-LADDER",
+      "reason": "Invalid job rows do not inflate host potential and only ready registry hosts are ranked when the ledger exists."
+    },
+    "supervisors/GUARDIAN-CAPACITY-LOSS-LADDER-EVENT": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-CAPACITY-LOSS-LADDER",
+      "reason": "The December 13 ledger replay selects host-heal first. Persistent host down and unreadable recovery sources keep the fire open."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DSP-REQUEUE-DEAD-HARNESS-CHILD
+    module: src/ux-sim/sim-world/supervisors/dsp-requeue-dead-harness-child.ts

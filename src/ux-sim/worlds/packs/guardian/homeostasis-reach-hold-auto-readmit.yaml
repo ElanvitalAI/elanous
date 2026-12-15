@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HOMEOSTASIS-REACH-HOLD-AUTO-READMIT
+    module: src/ux-sim/sim-world/guardian/homeostasis-reach-hold-auto-readmit.ts

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-R1-EVAL-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-TRIAGE-AT-HAND-DOOR",
+      "reason": "The real hand door evaluates the first FAIL once (core 2 · scene · reject · cell), later rounds check only the r1 cores, and a new finding never blocks."
+    },
+    "supervisors/REVIEW-R1-EVAL-ONCE-CAP": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-TRIAGE-AT-HAND-DOOR",
+      "reason": "Past the round cap an open r1 core admits the round with no person; every r1 core closed is refused without a model call."
+    },
+    "supervisors/REVIEW-R1-EVAL-ONCE-REQUIREMENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-TRIAGE-AT-HAND-DOOR",
+      "reason": "An r1 core that conflicts with an existing test is flagged for a requirement decision instead of another repair round."
+    },
+    "supervisors/REVIEW-R1-EVAL-ONCE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-TRIAGE-AT-HAND-DOOR",
+      "reason": "The status file the directive sweep reads carries FAIL rounds p90 and the edge reject ratio."
+    }
+  }
+}

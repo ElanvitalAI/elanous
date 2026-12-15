@@ -6,7 +6,8 @@
  *    #45931 vs #45935 · #45940 vs #45937/#45938; the morning audit (SEG1) found 49 cells with 2+ open PRs.
  * C: the conductor read only a hand's `writer` row and an owner pattern; the open-PR reader matched only a `(CELL)` title
  *    suffix — never the `[OP] CELL-ID — …` head form most seats write, never a body `칸:` line or the cell's `pr:N` evidence.
- * A: busy = a live claim (the checklist claim ledger: who · when · until = at + claim_expire_min) or an open PR naming the cell.
+ * A: busy = a live claim (the checklist claim ledger: who · when · until = at + claim_expire_min) · a live writer lease of another
+ *    seat (CELL-CLAIM-BLOCKS-FLEET-PICK: every claim writes one) · or an open PR naming the cell.
  *    Pure functions; the callers record the skip row (conductor event `cell-busy-skip` · work-next ledger `skipped.busy`).
  *
  * 세 얼굴: 관측 = the skip rows name the cell and why (claim seat · until · PR numbers) · 판단 근거 = the claim ledger rows ⊕
@@ -183,8 +184,39 @@ export interface CellBusyFacts {
   readonly openByCell?: ReadonlyMap<string, readonly number[]>;
   /** every open PR number (for the evidence `pr:N` rule) */
   readonly openNumbers?: ReadonlySet<number>;
+  /** CELL-CLAIM-BLOCKS-FLEET-PICK C2: board·cell (leaseKey) → its live writer lease (the claim's lease row · a hand's pull) —
+   *  liveLeasesByCell · a lease of the same cell id on another board never applies (#46614 r1 core 2) */
+  readonly leases?: ReadonlyMap<string, CellLease>;
 }
-export interface BusyCell { readonly id: string; readonly owner?: string | null; readonly evidence?: string | null; readonly claim?: CellClaim | null }
+/** A live writer lease on a cell: who · since when (its last receipt or its start). */
+export interface CellLease { readonly seat: string; readonly at: string }
+
+/** The lease rows of the writer-lease ledger (src/nexus/cell-writer-lease.ts CellWriterLease, structural). */
+export interface LeaseRowLike { readonly version: string; readonly cell: string; readonly seat: string; readonly startedAt: string; readonly endedAt: string | null; readonly lastReceiptAt: string | null }
+
+/** The key of a board's cell in the lease facts (the lease ledger keys its rows by board ⊕ cell the same way). */
+export const leaseKey = (version: string, cell: string): string => `${version}\u0000${cell}`;
+
+/** CELL-CLAIM-BLOCKS-FLEET-PICK C2 — board·cell (leaseKey) → its live lease: the latest row per board·cell, not ended, its last receipt
+ *  (or start) inside `silenceMin` (the ledger's own window · E1: an expired lease no longer holds the cell). `gone` = a holder the
+ *  caller knows is gone (a dead fleet-batch pid). Boards are never merged: the same cell id on two boards keeps two leases. */
+export function liveLeasesByCell(rows: readonly LeaseRowLike[], nowMs: number, silenceMin: number, gone?: (seat: string) => boolean): Map<string, CellLease> {
+  const latest = new Map<string, LeaseRowLike>();
+  for (const r of rows) if (r && typeof r.cell === 'string' && typeof r.version === 'string') latest.set(leaseKey(r.version, r.cell), r);
+  const out = new Map<string, CellLease>();
+  for (const [key, r] of latest) {
+    if (r.endedAt) continue;
+    const at = r.lastReceiptAt ?? r.startedAt;
+    const t = Date.parse(at);
+    if (!Number.isFinite(t) || nowMs - t > silenceMin * 60_000) continue;
+    if (gone?.(r.seat)) continue;
+    out.set(key, { seat: r.seat, at });
+  }
+  return out;
+}
+export interface BusyCell { readonly id: string; readonly owner?: string | null; readonly evidence?: string | null; readonly claim?: CellClaim | null;
+  /** the board the cell is on — the lease check reads this board's lease only · absent = no lease check */
+  readonly version?: string }
 
 /** Why a cell is busy (a live claim · an open PR), or null = free to place. `exceptSeat` = the caller's own claim / nothing to skip. */
 export function cellBusyWhy(cell: BusyCell, facts: CellBusyFacts, p: CellBusyPolicy, exceptSeat?: string): string | null {
@@ -193,6 +225,9 @@ export function cellBusyWhy(cell: BusyCell, facts: CellBusyFacts, p: CellBusyPol
   const mine = (seat: string): boolean => !!exceptSeat && seatOf(seat) === seatOf(exceptSeat);
   const until = claim && !mine(claim.seat) ? liveClaimUntil(claim, cell.owner, facts.nowMs, p) : null;
   if (claim && until) return `claimed by ${claim.seat} at ${claim.at} (until ${until})`;
+  // C2: a live lease of another seat (the claim's lease row · a hand pulling the cell) holds it as a claim does
+  const lease = cell.version ? facts.leases?.get(leaseKey(cell.version, cell.id)) : undefined;
+  if (lease && !mine(lease.seat) && !p.ignoreClaimant?.test(lease.seat)) return `leased by ${lease.seat} since ${lease.at}`;
   const prs = new Set(facts.openByCell?.get(cell.id) ?? []);
   if (p.evidencePr && facts.openNumbers) for (const n of evidencePrNumbers(cell.evidence)) if (facts.openNumbers.has(n)) prs.add(n);
   if (prs.size) return `open PR ${[...prs].sort((a, b) => a - b).map(n => `#${n}`).join(' ')}`;

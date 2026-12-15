@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOT-FILE-SPLIT-FLEET-BATCH-TEST-3A63D0": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Capacity, summary and slot-wait tests have separate owners and the isolated fleet replay preserves completion and refusal outcomes."
+    }
+  }
+}

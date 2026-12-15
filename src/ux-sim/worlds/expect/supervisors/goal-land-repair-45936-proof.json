@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45936-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The simulated landing train holds a stale receipt and a merge conflict, then accepts the repaired head with a passing review and matching receipt."
+    }
+  }
+}

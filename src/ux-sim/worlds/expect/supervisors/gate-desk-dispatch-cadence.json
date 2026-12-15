@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GATE-DESK-DISPATCH-CADENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "A missed dispatch goal retries once and routes the exhausted window to the policy owner. A fresh dispatch needs neither."
+    }
+  }
+}

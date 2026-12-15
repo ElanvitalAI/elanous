@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-CAPS
+    module: src/ux-sim/sim-world/desktop/win-native-caps.ts
+  - id: WIN-NATIVE-CAPS-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-caps.ts

@@ -7,9 +7,9 @@
 //   - 막히면 omni-crawl 자율 검색 → worktree 파일로 떨궈 codex 에 read 지시(TUI 멀티라인 회피)
 //   - 증거 게이트(doc 존재 / tsc 0 / test pass)로 완료 판정 후 commit
 // 재사용: startPty(Bun 네이티브 PTY)·createWorktree·streamLLM·worktreeHasChanges·commitWorktree.
-import { terminateTree } from '../shell-primitive/terminate-tree.js';
+import { terminateTree, type TerminateTreeOptions } from '../shell-primitive/terminate-tree.js';
 import { execFileSync, spawnSync, spawn as spawnChild } from 'node:child_process';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { existsSync, writeFileSync, mkdirSync, readdirSync, readFileSync, statSync, readlinkSync, realpathSync, lstatSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative, resolve, isAbsolute, sep } from 'node:path';
@@ -114,7 +114,7 @@ export function setAgentMissionTimingForTest(over: Partial<AgentMissionTiming>):
 
 /** Terminate the PTY process and every descendant found before signalling it — through the ONE tree kill
  *  (ONE-KILL · WORKER-UNIFY §2-3 · grace = graphs/policies/process-terminate.yaml). Returns the snapshot pids, leaf-first. */
-export async function terminateMissionProcessTree(rootPid: number, deps: {
+export async function terminateMissionProcessTree(rootPid: number, deps: Pick<TerminateTreeOptions, 'platform' | 'taskkill'> & {
   processTable?: () => string;
   signal?: (pid: number, signal: NodeJS.Signals | 0) => void;
   wait?: (ms: number) => Promise<void>;
@@ -123,6 +123,7 @@ export async function terminateMissionProcessTree(rootPid: number, deps: {
   if (!Number.isSafeInteger(rootPid) || rootPid <= 0) return [];
   const result = await terminateTree({ pid: rootPid }, {
     group: false, descendants: true, site: 'agent-mission',
+    platform: deps.platform, taskkill: deps.taskkill,
     ...(deps.processTable ? { processTable: deps.processTable } : {}),
     ...(deps.signal ? { sendSignal: deps.signal } : {}),
     ...(deps.wait ? { sleep: deps.wait } : {}),
@@ -159,10 +160,12 @@ export type { EvidenceMode, AgentBackend, AgentMissionSpec, CodexMissionSpec, Ag
 import type { EvidenceMode, AgentBackend, AgentMissionSpec, AgentMissionResult } from './driver-types.js';
 export { codexBackend, claudeBackend, submitSeparately, claudeTrustChoice, agyBackend, agyNeedsTrust, grokBackend, asideBackend, resolveBackendSpawn, prepareClaudeChildSpawn, refuseNestedElanousOnBackend, buildAgentMissionPtySpawnOptions, agentBackendNames, resolveDefaultBackend, resolveBackend, initialRuntimeFallback, decideRuntimeFallback } from './backends.js';
 import type { RuntimeFallbackContext } from './backends.js';
-import { codexBackend, claudeBackend, submitSeparately, resolveBackendSpawn, prepareClaudeChildSpawn, refuseNestedElanousOnBackend, buildAgentMissionPtySpawnOptions, resolveDefaultBackend, resolveBackend, initialRuntimeFallback, decideRuntimeFallback } from './backends.js';
+import { resolveMissionCommand, type MissionCommandDeps, codexBackend, claudeBackend, submitSeparately, resolveBackendSpawn, prepareClaudeChildSpawn, refuseNestedElanousOnBackend, buildAgentMissionPtySpawnOptions, resolveDefaultBackend, resolveBackend, initialRuntimeFallback, decideRuntimeFallback } from './backends.js';
 
 /** Test seams for the mission boundary; production defaults remain the registry and worktree implementations. */
-export interface AgentMissionDeps {
+export interface AgentMissionDeps extends MissionCommandDeps {
+  /** Host filesystem root for a foreign PTY workdir in a simulated universe. */
+  filesystemRoot?: (workdir: string) => string;
   startPty?: (opts: StartOpts) => PtyHandle;
   createWorktree?: typeof createWorktree;
   recordWorktreeProvenance?: typeof recordHarnessWorktreeProvenance;
@@ -177,6 +180,7 @@ export interface AgentMissionDeps {
   runtimeFallback?: RuntimeFallbackContext;
   reemitPtyUsage?: typeof reemitPtyUsage;
   checkClaudeSubscription?: typeof checkClaudeSubscription;
+  runClaudeStatus?: Parameters<typeof checkClaudeSubscription>[0]['runCli'];
   runClaudeHeadless?: typeof runClaudeHeadless;
   runCodexExec?: typeof runCodexExec;
   checkEvidence?: typeof checkEvidence;
@@ -982,7 +986,7 @@ export async function runAgentMission(spec: AgentMissionSpec, deps: AgentMission
       rounds: 0, evidencePath: null, committed: false, usedOmniCrawl: false, detail: 'aborted' };
   }
   if (spec.workdir && spec.evidence.kind !== 'doc') throw new Error('workdir 모드는 doc 증거만');
-  const workdir = spec.workdir;
+  const workdir = spec.workdir && (deps.filesystemRoot?.(spec.workdir) ?? spec.workdir);
   const status = deps.repoStatus ?? missionRepoStatus;
   // Compare the repository that contains the workdir, not the launcher's cwd: a workdir outside any repository
   // (e.g. a media folder) must not be failed by unrelated writes in the launcher's tree, such as its own logs.
@@ -1198,7 +1202,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   if (!spec.workdir && !spec.branch) throw new Error('branch is required without workdir');
   const maxRounds = spec.maxRounds ?? loadWorkerCapabilityPolicy().mission.defaultMaxRounds;
   const omniPath = spec.omniCrawlPath ?? DEFAULT_OMNI;
-  const screensDir = spec.screensDir ?? join(process.env.TMPDIR || '/tmp', `agent-mission-${backend.name}-${spec.branch}`);
+  const screensDir = spec.screensDir ?? join(tmpdir(), `agent-mission-${backend.name}-${spec.branch}`);
   mkdirSync(screensDir, { recursive: true });
 
   debug.log('agent-mission', 'start', { agent: backend.name, branch: spec.branch, base: spec.base ?? 'HEAD', evidence: spec.evidence.kind, repoRoot });
@@ -1236,8 +1240,23 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       detail: `nested elanous refused (${nestedRefusal.reason})`,
     };
   }
+  const command = spec.headless || spec.followUp !== undefined ? backend.cmd : resolveMissionCommand(backend, deps);
+  if (!command) {
+    const hint = backend.name === 'codex' || backend.name === 'claude'
+      ? (await import('./tool-install.js')).AGENT_CLI_INSTALLERS[backend.name].display
+      : 'eln doctor --onboarding';
+    debug.log('agent-mission', 'cli-missing', { agent: backend.name });
+    return {
+      ok: false, worktree: spec.workdir ?? '', branch: spec.branch ?? null, rounds: 0,
+      evidencePath: null, committed: false, usedOmniCrawl: false,
+      detail: `${backend.cmd} ENOENT → ${hint}`,
+    };
+  }
   if (backend.name === 'claude') {
-    const status = (deps.checkClaudeSubscription ?? checkClaudeSubscription)({ env: resolveBackendSpawn(backend, process.env).env });
+    const status = (deps.checkClaudeSubscription ?? checkClaudeSubscription)({
+      env: resolveBackendSpawn(backend, process.env).env,
+      runCli: (_cmd, args, options) => (deps.runClaudeStatus ?? spawnSync)(command, args, options),
+    });
     debug.log('agent-mission.claude-subscription', 'status', {
       ok: status.ok, authMethod: status.authMethod, apiProvider: status.apiProvider, reason: status.reason,
     });
@@ -1265,12 +1284,12 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     if (!deps.handoffWorktree) recordMissionWorktreeProvenance(wt.path, buildMissionWorktreeProvenance(spec.branch!), recordWorktreeProvenance);
     debug.log('agent-mission', 'worktree', { path: wt.path, branch: wt.branch, base: wt.base });
   }
-  const spawnParams = resolveBackendSpawn(backend, process.env, wt.path);
+  const spawnParams = { ...resolveBackendSpawn(backend, process.env, wt.path), cmd: command };
   const env = spawnParams.env;
   const baselineTsc = spec.evidence.kind === 'tsc' ? (deps.initialTsc ?? collectTscDiagnostics(wt.path)) : null;
   const evidenceCheck: typeof checkEvidence = (worktree, evidence) => evidence.kind === 'tsc' && baselineTsc
     ? checkEvidence(worktree, evidence, { baseline: baselineTsc.diagnostics, executeTsc: baselineTsc.ran ? collectTscDiagnostics : () => baselineTsc })
-    : checkEvidence(worktree, evidence, spec.workdir ? { startedAt, initialFiles } : {});
+    : checkEvidence(deps.filesystemRoot?.(worktree) ?? worktree, evidence, spec.workdir ? { startedAt, initialFiles } : {});
   const verifyEvidence: typeof checkEvidence = spec.workdir ? evidenceCheck : deps.checkEvidence ?? evidenceCheck;
   // Resolve identity before either child path; both receive the same run ID through env.
   if (deps.isMissionAborted?.()) throw new Error('MISSION_ABORTED');
@@ -1541,9 +1560,10 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     decisionEvent({ step: 'input', text: s === '\r' ? 'Sent Enter' : `Sent ${s.startsWith('\x1b') ? 'key' : 'text'}: ${s.startsWith('\x1b') ? 'navigation' : s}` });
   };
 
+  const readScreen = async () => (await h.renderScreen()).replace(/\r\n/g, '\n');
   let seq = 0;
   const capture = async (label: string): Promise<string> => {
-    const s = await h.renderScreen();
+    const s = await readScreen();
     try { writeFileSync(join(screensDir, `${String(++seq).padStart(2, '0')}-${label}.txt`), s); } catch { /* noop */ }
     debug.log('agent-mission', 'screen', buildScreenLogPayload(label, s));
     return s;
@@ -1865,6 +1885,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       const inject = backend.name === 'claude' ? submitSeparately(handleDeps.inject) : handleDeps.inject;
       const pending = (deps.runControlLoop ?? runPtyControlLoop)(trustAwareBrain, {
         ...handleDeps,
+        observe: readScreen,
         inject: (text) => {
           const reply = pendingAnswer?.text === text ? pendingAnswer : undefined;
           pendingAnswer = undefined;
@@ -2044,7 +2065,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       rounds: round, evidencePath: null, evidenceSatisfied: false, committed: false, usedOmniCrawl: usedOmni, detail: control.termination.message };
   }
   const finalEv = verifyEvidence(wt.path, spec.evidence);
-  const finalScreen = await h.renderScreen();
+  const finalScreen = await readScreen();
   const driveVerdict = verdictForFinalPtyScreen({ screen: finalScreen, inputHistory: submittedInputs, exitCode: h.exitCode ?? null, artifactEvidence: finalEv.ok });
   debug.log('agent-mission', 'drive-ok', { verdict: driveVerdict.kind, reason: driveVerdict.reason.slice(0, 200), evidence: finalEv.ok });
   const recoverExhausted = control.termination.kind === 'stuck' && control.termination.reason.startsWith('사람 필요');
@@ -2059,7 +2080,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   debug.log('agent-mission', 'result', { ok: accepted, rounds: round, evidencePath, committed, usedOmni });
   decisionEvent({ step: 'done', text: accepted ? 'Mission evidence accepted' : 'Mission ended without sufficient evidence', detail: { result: { kind: evidencePath ? 'file' : 'text', ref: evidencePath ?? (control.termination.kind === 'error' ? control.termination.message : recoverExhausted ? control.termination.reason : 'evidence unavailable') } } });
   stopLive(accepted);
-  if (h.pid) await terminateMissionProcessTree(h.pid);
+  if (h.pid) await (deps.terminateProcessTree ?? terminateMissionProcessTree)(h.pid);
   try { h.kill(); } catch { /* noop */ }
 
   return {

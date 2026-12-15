@@ -90,7 +90,10 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
     },
     // INCIDENT-ONE-OWNER-CLOCK ⊕ LOOP-AGENT-V3-CLOSED-LOOP: the shared incident ledger (kit/incident) — ladder mails go out
     // through this agent's deduped mail port, the 대표 rung is one decision card. A broken policy file → no port (v2 tick).
-    ...liveIncidentPort(stateRoot, (key, to, body) => post(key, to, body, 'request')),
+    ...liveIncidentPort(stateRoot, (key, to, body) => {
+      const posted = post(key, to, body, 'request');
+      return posted ?? (openStore().findByProvenanceKey(key) !== null);
+    }),
     // LOOP-READ-INCIDENT: one context-bus line (type status · deduped by key) — the read-failure incident's open / close line
     busLine(line) {
       try {

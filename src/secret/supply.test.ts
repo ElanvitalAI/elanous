@@ -193,8 +193,8 @@ test('supply accepts an explicitly allowlisted cred slot', async () => {
 });
 
 test('supply command enforces the root allowlist and lease TTL in a fresh config directory', async () => {
-  // The mission TMPDIR can be under the default production config root.
-  const root = mkdtempSync(join(process.cwd(), 'fresh-supply-'));
+  // Keep the targets outside HOME even when the mission TMPDIR is inside it.
+  const root = mkdtempSync(join('/tmp', 'fresh-supply-'));
   try {
     const target = join(root, 'fresh-home', '.elanous');
     const denied = join(root, 'other-home', '.elanous');
@@ -240,4 +240,19 @@ test('supply command enforces the root allowlist and lease TTL in a fresh config
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+
+test('refusals never echo untrusted item or target into result or ledger', async () => {
+  policy({ version: 1, allow: [{ item: 'openrouter', targets: ['config-dir'] }] });
+  for (const request of [
+    { item: 'sk-synthetic-secret', to: '/tmp/ok' },
+    { item: 'not-allowed', to: '/tmp/sk-synthetic-secret' },
+    { item: 'openrouter', to: 'bad-target-sk-synthetic-secret' },
+  ]) {
+    const result = await supply(request, deps());
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('sk-synthetic-secret');
+  }
+  expect(JSON.stringify(readSupplyLedger(dir))).not.toContain('sk-synthetic-secret');
 });

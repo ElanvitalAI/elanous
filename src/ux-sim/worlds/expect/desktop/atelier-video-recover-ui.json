@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-VIDEO-RECOVER-UI": { "expect": "green", "reason": "Canvas recovers one billed video through seat IPC without a second submission or settlement.", "greenSince": "2026-12-16" }
+  }
+}

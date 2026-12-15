@@ -79,6 +79,11 @@ export function messageRouteFor(address: string): { msgAddress: string; replyBod
   return Object.hasOwn(SEAT_MESSAGE_ROUTES, name) ? SEAT_MESSAGE_ROUTES[name]! : null;
 }
 
+/** Process-mission identities are mail identities, separate from pane and seat routes. */
+export function isMissionMessageAddress(address: string): boolean {
+  return /^MISSION-[A-Z0-9][A-Z0-9_-]*$/i.test(address.trim());
+}
+
 /** A notice is advisory; durable posting to these valid names still succeeds. */
 export function noReplyBodyNotice(address: string): string | null {
   const name = address.trim().toUpperCase();

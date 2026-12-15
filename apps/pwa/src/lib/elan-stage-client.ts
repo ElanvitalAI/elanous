@@ -25,7 +25,7 @@ export function organForChat(organs: readonly OrganSummary[], project: string | 
 }
 
 /**
- * BRILS-REHEARSAL-1208 D5 — the organ the chat stage follows when the person picked none: the newest live organ of the
+ * CUSTOMER-A-REHEARSAL-1208 D5 — the organ the chat stage follows when the person picked none: the newest live organ of the
  * project, but never one OLDER than the organ already shown. An earlier run whose runner died (nexus restart, owner never
  * answered) stays «live» in the store; without this rule the stage kept tailing it while the new run worked, and fell back
  * to it once the new run dissolved. `shown` = the organ on stage now (live or just dissolved) · null = nothing yet.

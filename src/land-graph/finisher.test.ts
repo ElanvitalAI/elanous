@@ -1,10 +1,15 @@
+import { fileDeskStore, finish, parseJobKinds } from '../kit/gate-desk/index.js';
+import { rehomeDesk } from './land-desk.js';
+import { rehomeOne } from './receipt-rehome.js';
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readReceipt } from '../cli/land-graph-cli.js';
+import { appendKnob, knobPath, loadElanLedgerPolicy } from '../kit/elan-ledger/index.js';
+import { FINISHER_RESOLVE_KNOB, readFinisherResolve, setFinisherConcurrency, setFinisherKnob } from './finisher-knob.js';
 import { matchCell } from './cell-link.js';
-import { FINISH_CONCURRENCY, FINISH_JOB_MAX_MS, finishKindFor, jobKey, readBook, settle, stalePrs, writeBook, type FinishJob } from './finisher.js';
+import { FINISH_JOB_MAX_MS, finishKindFor, jobKey, readBook, runFinisher, settle, stalePrs, writeBook, type FinishJob } from './finisher.js';
 import { appendLedger, decide, readLedger, tickLand, type Facts, type Focused, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
 
 const ORG = join(mkdtempSync(join(tmpdir(), 'lf-org-')), 'federation.yaml');
@@ -74,7 +79,7 @@ describe('stalePrs', () => {
 const landable = (r: { decisions: Array<{ why: string }> }) => r.decisions.filter(x => x.why.startsWith('slots')).length;
 const seed = (s: string, q: ReturnType<typeof queue>) => { for (const p of q.refusedStale) appendLedger(s, { at: '2026-11-27T07:30:00Z', pr: p.number, head: p.head, mode: 'live', event: 'refused', cls: 'stale-base-revert', why: 'x' }); };
 
-function queue() {
+function queue(refreshCount = 4) {
   const prs: PrInfo[] = []; const receipts = new Map<string, Receipt>(); const focused = new Map<string, Focused>();
   const older = new Map<number, string>(); const refusedStale: PrInfo[] = [];
   let n = 41000;
@@ -85,7 +90,7 @@ function queue() {
   for (let i = 0; i < 2; i++) { const p = mk(n++); put(p, rc(p.number, p.head, { focusedExit: 1, focusedBaseline: { mine: 2, onMain: 2, newFailures: [] } }), { swept: true, exit: 1 }); }
   for (let i = 0; i < 2; i++) { const p = mk(n++); put(p, rc(p.number, p.head, { focusedExit: 1 }), { swept: true, exit: 1 }); }
   for (let i = 0; i < 3; i++) { const p = mk(n++, { base: `stack-${i}` }); put(p, rc(p.number, p.head)); }
-  for (let i = 0; i < 4; i++) { const p = mk(n++); put(p, rc(p.number, p.head)); refusedStale.push(p); }
+  for (let i = 0; i < refreshCount; i++) { const p = mk(n++); put(p, rc(p.number, p.head)); refusedStale.push(p); }
   for (let i = 0; i < 6; i++) { const p = mk(n++); put(p, rc(p.number, p.head, { focusedBaseline: { mine: 2, onMain: 0, newFailures: ['x > y'] } }), { pass: 8, fail: 2 }); }
   return { prs, receipts, focused, older, refusedStale };
 }
@@ -163,7 +168,7 @@ describe('LAND-OWNS-RECEIPT · 07:3x queue replay', () => {
     expect(landable(res)).toBe(4 + 2 + 3);
     expect(res.finisher!.filter(f => f.kind === 'refresh').map(f => f.state)).toEqual(['would-run', 'would-run', 'would-run', 'busy']);
     expect(res.finisher!.filter(f => f.kind === 'retarget').map(f => f.state)).toEqual(['would-run', 'would-run', 'would-run']);
-    expect(res.finisher!.filter(f => f.kind === 'pregate' && f.state === 'would-run')).toHaveLength(FINISH_CONCURRENCY);
+    expect(res.finisher!.filter(f => f.kind === 'pregate' && f.state === 'would-run')).toHaveLength(3);
     expect([launched.length, retargeted.length]).toEqual([0, 0]);
   });
 
@@ -173,9 +178,9 @@ describe('LAND-OWNS-RECEIPT · 07:3x queue replay', () => {
     const { tick, launched, retargeted, pushed, posts } = deps(q, s, { finisher: true, live: true });
     const first = await tick();
     expect(retargeted).toHaveLength(3);
-    expect(pushed).toHaveLength(FINISH_CONCURRENCY); // refresh cap per tick — the 4th goes next tick
-    expect(launched).toHaveLength(FINISH_CONCURRENCY);
-    expect(Object.values(readBook(s).jobs).filter(j => j.state === 'running')).toHaveLength(FINISH_CONCURRENCY);
+    expect(pushed).toHaveLength(3); // refresh cap per tick — the 4th goes next tick
+    expect(launched).toHaveLength(3);
+    expect(Object.values(readBook(s).jobs).filter(j => j.state === 'running')).toHaveLength(3);
     expect(landable(first)).toBe(4 + 2 + 3);
     const readyByTick = [landable(first)];
     for (let i = 0; i < 12; i++) readyByTick.push(landable(await tick()));
@@ -185,6 +190,75 @@ describe('LAND-OWNS-RECEIPT · 07:3x queue replay', () => {
     expect(new Set(launched).size).toBe(launched.length); // one job per (PR, head) — every PR head pregated once
     expect(launched).toHaveLength(13 + 3 + 2 + 4);
     expect(posts.filter(p => /no-receipt|stale-head/.test(p))).toEqual([]); // the graph owns these — no author card
+  });
+
+  test('Guardian changes the next live tick from 3+3 to 6+6', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lf-knob-'));
+    try {
+      const q = queue(12);
+      seed(root, q);
+      const { tick, launched, pushed } = deps(q, root, { finisher: true, live: true });
+      await tick();
+      expect([launched.length, pushed.length]).toEqual([3, 3]);
+      const row = setFinisherConcurrency(root, 6, 'Drain the backlog', new Date('2026-11-27T07:40:00Z'));
+      expect(row).toMatchObject({ elan: 'GUARDIAN', knob: 'land.finisher.concurrency', from: 3, to: 6, reason: 'Drain the backlog' });
+      await tick();
+      expect([launched.length - 3, pushed.length - 3]).toEqual([6, 6]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('autofix batches use the same Guardian cap', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lf-knob-autofix-'));
+    try {
+      const candidates = Array.from({ length: 8 }, (_, i) => ({
+        pr: mk(i + 1), kind: 'autofix' as const, red: { dir: '/red', failed: [{ name: 'diff-check', exit: 1 }] },
+      }));
+      const fixed: number[] = [];
+      const deps = {
+        stateRoot: root, now: () => new Date('2026-11-27T07:40:00Z'),
+        launchPregate: () => ({ ok: false }), alive: () => false, hasReceipt: () => null,
+        refresh: () => ({ result: 'error' as const }),
+        autofix: (pr: PrInfo) => { fixed.push(pr.number); return { result: 'fixed' as const }; },
+      };
+      runFinisher({ jobs: {} }, candidates, deps, true);
+      expect(fixed).toEqual([1, 2, 3]);
+      setFinisherConcurrency(root, 100, 'Drain the backlog', deps.now());
+      fixed.length = 0;
+      runFinisher({ jobs: {} }, candidates, deps, true);
+      expect(fixed).toEqual([1, 2, 3, 4, 5, 6]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ['out of range', 3, 3],
+    ['unreadable', 3, 3],
+    ['frozen', 6, 6],
+  ] as const)('land tick honors the %s ledger case', async (kind, pregates, refreshes) => {
+    const root = mkdtempSync(join(tmpdir(), 'lf-knob-edge-'));
+    try {
+      const q = queue(12);
+      seed(root, q);
+      const { d, launched, pushed } = deps(q, root, { finisher: true, live: true });
+      const row = setFinisherConcurrency(root, 6, 'Drain the backlog', d.now());
+      const file = knobPath(root, 'GUARDIAN', loadElanLedgerPolicy());
+      if (kind === 'unreadable') {
+        rmSync(file);
+        mkdirSync(file);
+      } else if (kind === 'out of range') {
+        appendKnob(file, [{ ...row, to: 99 }]);
+      } else {
+        appendKnob(file, [{ ...row, status: 'frozen', from: 6, to: 4 }]);
+        expect(() => setFinisherConcurrency(root, 4, 'Try another cap', d.now())).toThrow('is frozen');
+      }
+      await tickLand(d);
+      expect([launched.length, pushed.length]).toEqual([pregates, refreshes]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('a pregate that exits without a green receipt → needs-finisher card once, no relaunch', async () => {
@@ -386,5 +460,93 @@ describe('live finisher writer fencing', () => {
     const deps = { now: () => new Date(Date.parse(at) + FINISH_JOB_MAX_MS + 1000), hasReceipt: () => null, alive: () => true, headNow: () => 'abc' } as any;
     expect(settle(book, deps)).toHaveLength(0);
     expect(book.jobs[jobKey(77, 'abc', 'refresh')]?.state).toBe('resolving');
+  });
+});
+
+
+test('receipt supply with no job records no-job and reuses the same head after completion', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lf-no-job-'));
+  try {
+    const now = Date.parse('2026-12-14T13:11:00Z');
+    const kinds = parseJobKinds(readFileSync(new URL('../../graphs/policies/job-kinds.yaml', import.meta.url), 'utf8'));
+    const store = fileDeskStore(root);
+    const desk = rehomeDesk(store, kinds, 5, () => ({ stranded: false, why: 'no same-head receipt' }), () => now);
+    const pr = mk(46371);
+    const supply = () => rehomeOne(desk, pr.number, pr.head, 0, undefined, 'receipt supply: no same-head receipt');
+    const first = supply();
+    expect(first.action).toBe('requested');
+    expect(supply().action).toBe('in-flight');
+    const [job] = store.list();
+    expect(job?.params.regate).toBe('no-job');
+    if (!job) throw new Error('missing pregate job');
+    store.write({ ...job, status: 'running', host: 'host-a' });
+    finish(store, job.key, job.attempt, { rc: 0 }, now);
+    expect(supply().action).toBe('spent');
+    expect(store.list().map(j => [j.key, j.attempt])).toEqual([[job.key, 1]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// LAND-FINISHER-RESOLVE-SPLIT (OP 12-15 02:3x · batches 01:59 · 02:14 KST): pregates and LLM capsules no longer share one count.
+describe('LAND-FINISHER-RESOLVE-SPLIT', () => {
+  const at = '2026-12-14T17:14:00Z';
+  const runningPregates = () => ({ jobs: Object.fromEntries([1, 2, 3].map(n => [`${n}@x`, { pr: n, head: 'x', kind: 'pregate' as const, state: 'running' as const, at, pid: 100 + n }])) });
+  const llmDeps = (root: string, launched: number[]) => ({
+    stateRoot: root, now: () => new Date(at), alive: () => true, hasReceipt: () => null,
+    launchPregate: () => ({ ok: true, pid: 1 }),
+    refresh: () => ({ result: 'needs-llm' as const, why: 'src/shared.ts' }),
+    launchResolve: (pr: PrInfo) => { launched.push(pr.number); return { ok: true, pid: 2 }; },
+  });
+  test('three running pregates fill the pregate cap and the LLM capsules still launch', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lf-split-'));
+    try {
+      const launched: number[] = [];
+      const out = runFinisher(runningPregates(), [{ pr: mk(11), kind: 'pregate' }, { pr: mk(21), kind: 'refresh' }, { pr: mk(22), kind: 'refresh' }], llmDeps(root, launched), true);
+      expect(out.map(o => [o.pr, o.state])).toEqual([[11, 'busy'], [21, 'resolving'], [22, 'resolving']]);
+      expect(out[0]!.why).toBe('finisher 3/3 running');
+      expect(launched).toEqual([21, 22]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('the capsule knob caps capsules alone · 0 turns them off · the door clamps into land-finisher.yaml resolve.clamp', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lf-split-knob-'));
+    try {
+      expect(readFinisherResolve(root)).toBe(3);
+      const row = setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 1, 'one capsule at a time', new Date(at));
+      expect(row).toMatchObject({ elan: 'GUARDIAN', knob: 'land.finisher.resolve', from: 3, to: 1, status: 'kept' });
+      const launched: number[] = [];
+      const out = runFinisher({ jobs: {} }, [21, 22].map(n => ({ pr: mk(n), kind: 'refresh' as const })), llmDeps(root, launched), true);
+      expect(out.map(o => o.state)).toEqual(['resolving', 'busy']);
+      expect(out[1]!.why).toBe('finisher 1/1 resolving');
+      setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 0, 'capsules off', new Date(at));
+      launched.length = 0;
+      expect(runFinisher({ jobs: {} }, [{ pr: mk(23), kind: 'refresh' }], llmDeps(root, launched), true).map(o => o.why)).toEqual(['finisher 0/0 resolving']);
+      expect(launched).toEqual([]);
+      expect(setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 99, 'too many', new Date(at))).toMatchObject({ to: 6, clamped: true });
+      // the pregate knob is unchanged by the capsule knob
+      expect(setFinisherConcurrency(root, 4, 'pregates', new Date(at))).toMatchObject({ knob: 'land.finisher.concurrency', from: 3, to: 4 });
+      expect(() => setFinisherKnob(root, 'land.finisher.other', 2, 'nope', new Date(at))).toThrow('Unknown finisher knob');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+// r1 #46490 C2: every live finisher tick reports the KPI window in its tick file — a tick that harvested nothing still reads the
+// earlier rows, an empty window reads null.
+describe('LAND-FINISHER-CONCURRENCY-KNOB ① · the land tick reports finisherKpi', () => {
+  test('no harvest this tick → earlier rows in the window give the value · empty window → null · last-tick.json carries it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lf-kpi-tick-'));
+    try {
+      const q = queue(2);
+      seed(root, q);
+      const { d } = deps(q, root, { finisher: true, live: true });
+      const desk = { open: () => [] as number[], submit: () => 'land-finisher-sim', collect: () => {} };
+      const live = { ...d, finisherDesk: desk };
+      const empty = await tickLand(live);
+      expect(empty.finisherKpi).toEqual({ finisher_batch_done_per_h: null, refresh_busy_skips: null });
+      expect(JSON.parse(readFileSync(join(root, 'land-graph', 'last-tick.json'), 'utf8')).finisherKpi).toEqual({ finisher_batch_done_per_h: null, refresh_busy_skips: null });
+      mkdirSync(join(root, 'land-graph'), { recursive: true });
+      writeFileSync(join(root, 'land-graph', 'finisher-kpi.jsonl'), `${JSON.stringify({ at: '2026-11-27T07:20:00Z', done: 4, busy: 2, refreshBusy: 2 })}\n`);
+      const later = await tickLand(live);
+      expect(later.finisherKpi).toEqual({ finisher_batch_done_per_h: 4, refresh_busy_skips: 2 });
+      expect(JSON.parse(readFileSync(join(root, 'land-graph', 'last-tick.json'), 'utf8')).finisherKpi).toEqual({ finisher_batch_done_per_h: 4, refresh_busy_skips: 2 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DSP-TICK-TIMEOUT-INCIDENT-LOCK
+    module: src/ux-sim/sim-world/supervisors/dsp-tick-timeout-incident-lock.ts
+  - id: DSP-TICK-TIMEOUT-INCIDENT-LOCK-EDGES
+    module: src/ux-sim/sim-world/supervisors/dsp-tick-timeout-incident-lock.ts
+  - id: DSP-TICK-TIMEOUT-INCIDENT-LOCK-EVENT
+    module: src/ux-sim/sim-world/supervisors/dsp-tick-timeout-incident-lock.ts

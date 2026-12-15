@@ -29,7 +29,7 @@ main{padding:20px 32px;display:grid;gap:18px}.grid{display:grid;grid-template-co
 .card img,.card video{width:100%;border-radius:8px}.b{display:inline-block;background:#eef0f6;border-radius:6px;padding:2px 8px;margin:2px;font-size:13px}.na{color:#8a90a0}
 table{border-collapse:collapse;width:100%;font-size:13px}td{border-bottom:1px solid #eef0f4;padding:4px 6px;vertical-align:top}td.t{color:#8a90a0;white-space:nowrap}td.w{white-space:nowrap;font-weight:600}.k{font-family:ui-monospace,monospace;font-size:12px;color:#555}</style></head><body>
 <header><h1>Elan organ demo — «Event prep in one go»</h1>
-<p>경동기획 AI 수업(2027-01-04) 강사 시연 · 가상 RFP(누리온 홈테크 · 2027 스마트홈 리빙페어) · 실제 런 ${esc(run.graphRunId)} · ${esc(run.status)} · ${esc(run.seconds)}초 · Higgsfield ${esc(run.credits)} credits</p>
+<p>고객사 AI 수업(2027-01-04) 강사 시연 · 가상 RFP(누리온 홈테크 · 2027 스마트홈 리빙페어) · 실제 런 ${esc(run.graphRunId)} · ${esc(run.status)} · ${esc(run.seconds)}초 · Higgsfield ${esc(run.credits)} credits</p>
 <p>캡틴 엘란이 부서마다 엘란 하나(마이스 · 디자인 · 행정 · 홍보)에게 일을 나누고, 결과를 «제안 패키지»로 묶어 RFP 와 대조한 뒤 공유하고 해산합니다.</p></header>
 <main>
 <div class="grid">

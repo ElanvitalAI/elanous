@@ -17,7 +17,7 @@ import { untilLocal } from '../kit/compute-grant/client.js';
 export type LoginState = 'signed-in' | 'api-key' | 'out' | 'unknown' | 'not-installed';
 
 export interface AiConnectProvider {
-  id: string; label: string; signIn?: string; keyOnly: boolean;
+  id: string; label: string; signIn?: string; installUrl?: string; installTool?: string; keyOnly: boolean;
   loginFiles: string[]; keychain?: Partial<Record<string, string>>;
   keyEnv: string; ignoredEnv: string[]; keyFiles: string[]; keyProvider: string; keyPrefixes: string[]; keyUrl: string; keyBilling: string;
   keyToTool?: string; keyCheck: boolean; keyStore?: string;
@@ -33,7 +33,7 @@ export interface AiConnectPolicy {
 }
 
 export interface ConnectionSource { kind: 'subscription' | 'key' | 'code'; where: string }
-export type RowAction = 'sign-in' | 'key' | 'code';
+export type RowAction = 'sign-in' | 'key' | 'code' | 'install';
 /** A tool of this provider the doctor found on this side — installed, sign-in from its credential file (null = not checked). Presence
  *  only: never connects a row by itself (a ✓ needs a sign-in or a key) — the screen draws «Codex CLI is here — sign in only». */
 export interface ToolHere { tool: string; label: string; signedIn: boolean | null }
@@ -42,7 +42,7 @@ export interface ProviderConnection {
   /** Tools of this provider installed here (doctor --onboarding · AI-CONNECT-TOOLS-HERE) — absent when none. */
   tools?: ToolHere[];
   /** The buttons a row that is not ✓ shows (a ✓ row shows none — «+ add another account» lives in Settings). */
-  actions: RowAction[]; keyUrl: string;
+  actions: RowAction[]; keyUrl: string; installUrl?: string;
 }
 export interface ConnectPlan {
   /** How many rows are ✓. */
@@ -98,6 +98,8 @@ export function loadAiConnectPolicy(text = readFileSync(POLICY_PATH, 'utf8')): A
     if (typeof p.id !== 'string' || typeof p.key_env !== 'string') throw new Error(`ai-connect.yaml: providers[${i}] needs id and key_env`);
     return {
       id: p.id, label: s(p.label, p.id), ...(typeof p.sign_in === 'string' ? { signIn: p.sign_in } : {}), keyOnly: p.key_only === true,
+      ...(typeof p.install_url === 'string' ? { installUrl: p.install_url } : {}),
+      ...(typeof p.install_tool === 'string' ? { installTool: p.install_tool } : {}),
       loginFiles: strs(p.login_files), ...(p.keychain && typeof p.keychain === 'object' ? { keychain: p.keychain as Record<string, string> } : {}),
       keyEnv: p.key_env, ignoredEnv: strs(p.ignored_env), keyFiles: strs(p.key_files), keyProvider: s(p.key_provider, p.id), keyPrefixes: strs(p.key_prefixes),
       keyUrl: s(p.key_url), keyBilling: s(p.key_billing, 'billed per use'), ...(typeof p.key_to_tool === 'string' ? { keyToTool: p.key_to_tool } : {}),
@@ -137,8 +139,10 @@ export function classifyKey(key: string, policy: AiConnectPolicy): AiConnectProv
 async function detectOne(p: AiConnectProvider, deps: AiConnectDeps, vault: string[], shell: string[], here: ToolHere[]): Promise<ProviderConnection> {
   const sources: ConnectionSource[] = [];
   const notes: string[] = [];
+  let installUrl: string | undefined;
   if (!p.keyOnly) {
     const state = await deps.loginState(p).catch((): LoginState => 'unknown');
+    if (state === 'not-installed' && !here.some((tool) => tool.tool === p.installTool)) installUrl = p.installUrl;
     if (state === 'signed-in') sources.push({ kind: 'subscription', where: 'signed in' });
     else if (state === 'api-key') sources.push({ kind: 'key', where: 'signed in with an API key' });
     // a credential file / keychain item is the vendor's own sign-in kept on disk — counted when the status could not be asked
@@ -155,9 +159,10 @@ async function detectOne(p: AiConnectProvider, deps: AiConnectDeps, vault: strin
   for (const k of shell.filter((id) => keyIdMatches(id, p.keyEnv) && !envKeys.includes(id) && !vault.includes(id))) sources.push({ kind: 'key', where: `${k} (shell profile)` });
   for (const f of p.keyFiles.map((x) => expandHome(x, deps.home))) if (deps.exists(f)) sources.push({ kind: 'key', where: `key saved (${f.replace(deps.home, '~')})` });
   for (const k of p.ignoredEnv) if (deps.env[k] || shell.includes(k)) notes.push(`${k} is set, but ${p.label} does not read it — use ${p.keyEnv}`);
-  const actions: RowAction[] = [...(p.signIn ? ['sign-in' as const] : []), 'key'];
+  if (sources.length > 0) installUrl = undefined;
+  const actions: RowAction[] = installUrl ? ['install'] : [...(p.signIn ? ['sign-in' as const] : []), 'key'];
   const tools = here.filter((t) => p.tools.includes(t.tool));
-  return { id: p.id, label: p.label, connected: sources.length > 0, sources, ...(notes.length ? { notes } : {}), ...(tools.length ? { tools } : {}), actions, keyUrl: p.keyUrl };
+  return { id: p.id, label: p.label, connected: sources.length > 0, sources, ...(notes.length ? { notes } : {}), ...(tools.length ? { tools } : {}), actions, keyUrl: p.keyUrl, ...(installUrl ? { installUrl } : {}) };
 }
 
 /** The list's footer as data: how many are ✓, where [Continue] goes, and the no-AI choices when nothing is found. */
@@ -215,7 +220,7 @@ export function formatConnectReport(r: ConnectReport): string[] {
     else {
       // a tool of this provider is already here: say so — only the sign-in is left (AI-CONNECT-TOOLS-HERE)
       const here = p.tools?.length ? `${p.tools.map((t) => t.label).join(' · ')} here — sign in only:  ` : '';
-      lines.push(`    ${p.label.padEnd(22)} ${here}${p.actions.map((a) => (a === 'sign-in' ? `eln ai login ${p.id}` : `eln ai key --provider ${p.id}`)).join('  ·  ')}`);
+      lines.push(`    ${p.label.padEnd(22)} ${here}${p.actions.map((a) => (a === 'install' ? p.installUrl : a === 'sign-in' ? `eln ai login ${p.id}` : `eln ai key --provider ${p.id}`)).join('  ·  ')}`);
     }
     for (const n of p.notes ?? []) lines.push(`      note: ${n}`);
   }
@@ -258,11 +263,17 @@ export async function connectKey(deps: KeyConnectDeps, policy: AiConnectPolicy =
     if (!(await deps.validate(p, key).catch(() => false))) {
       return { ok: false, provider: p.id, questions, reason: `the key did not answer — check it at ${p.keyUrl}` };
     }
-  } else deps.print(`${p.label} key — saved; it is checked on first use`);
-  const ids = await deps.vaultIds().catch(() => [] as string[]);
+  } else deps.print(`${p.label} key — it will be checked on first use`);
+  // An unreadable vault is not an empty vault: assuming otherwise can overwrite a person's existing key.
+  let ids: string[];
+  try { ids = await deps.vaultIds(); } catch {
+    return { ok: false, provider: p.id, questions, reason: 'could not read the vault; key was not saved' };
+  }
   let id = p.keyEnv;
   for (let n = 2; ids.includes(id); n++) id = `${p.keyEnv}_${n}`;
-  await deps.storeKey(id, key, p);
+  try { await deps.storeKey(id, key, p); } catch {
+    throw new Error('could not save the key in the vault');
+  }
   deps.print(`✓ ${p.label} connected — saved in the vault as ${id} · ${p.keyBilling}`);
   const wired = await deps.wireTool?.(p, key).catch((e) => `could not connect the CLI: ${String((e as Error)?.message ?? e).replaceAll(key, '[key]')}`);
   if (wired) deps.print(wired);

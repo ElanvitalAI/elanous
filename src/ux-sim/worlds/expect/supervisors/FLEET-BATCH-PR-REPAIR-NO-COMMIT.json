@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-BATCH-PR-REPAIR-NO-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-15 FLEET-BATCH-PR-REPAIR-NO-COMMIT",
+      "reason": "Replayed with real git through the real child-harness driver: a worktree-only completion's uncommitted repair is committed in its self-impl checkout and plain-pushed to the PR branch for all five batch-49319 PRs (0 «no commit reached»); the si-pipeline walk review → main-sync → worktree-completed ends on its done terminal; a failed run is kept as a stranded commit on its local branch, an overtaken head is named head-moved with no force, a merged PR is not pushed, and a goal without a pr field keeps today's runtime."
+    }
+  }
+}

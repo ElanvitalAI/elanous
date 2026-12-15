@@ -1,4 +1,4 @@
-# Department Elan template — booth-designer (ELAN-DEPT-TEMPLATES · 0.4.5 · 대표 12-03 경동기획 «전시 행사 준비 한 번에»). One instance makes its
+# Department Elan template — booth-designer (ELAN-DEPT-TEMPLATES · 0.4.5 · 대표 12-03 고객사 «전시 행사 준비 한 번에»). One instance makes its
 # department's artifact for one RFP and writes an elanous/elan-artifact@1 envelope (graphs/loop-agents/_shared/elan-artifact.yaml) into
 # $ELANOUS_ELAN_ARTIFACTS — the event-prep organ's captain aggregates the envelopes (aggregate@1). Body = the shared kind elan.life
 # (src/loop-agent/v5/elan-life.ts · no template code). `brain:` = a uses.yaml loop-voice grade or route id (kit/elan-organ/brain.ts).

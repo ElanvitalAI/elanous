@@ -168,14 +168,17 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       if (deletions.some(ref => ref.name.startsWith('refs/heads/'))) {
         // Take the checkout snapshot just before applying the ref transaction.
         const worktreeFields = git(['worktree', 'list', '--porcelain', '-z']).split('\0');
+        // WORKTREE-REF-DELETE-GUARD (12-15 KST): compared case-folded. On a case-insensitive filesystem (APFS · NTFS default) a branch
+        // `OP/x` written into an existing `op/` directory is packed as `refs/heads/op/x`; deleting that name unlinks the checkout's own
+        // loose file and reflog too (mshq 23 · msb1 134 · minim5 24 · minih 4 worktrees went unborn). Folding only keeps more refs.
         for (const field of worktreeFields) {
-          if (field.startsWith('branch ')) protectedHeads.add(field.slice('branch '.length));
+          if (field.startsWith('branch ')) protectedHeads.add(field.slice('branch '.length).toLowerCase());
         }
         // Preserve the default HEAD of a bare repository as well.
-        if (bare) protectedHeads.add(git(['symbolic-ref', '-q', 'HEAD'], undefined, true).trim());
+        if (bare) protectedHeads.add(git(['symbolic-ref', '-q', 'HEAD'], undefined, true).trim().toLowerCase());
       }
       for (const ref of deletions) {
-        if (!protectedHeads.has(ref.name)) updates.push(`delete ${ref.name} ${ref.oid}`);
+        if (!protectedHeads.has(ref.name.toLowerCase())) updates.push(`delete ${ref.name} ${ref.oid}`);
       }
       if (updates.length) git(['update-ref', '--no-deref', '--stdin'], updates.join('\n') + '\n');
       row.refs_after = refs().length;

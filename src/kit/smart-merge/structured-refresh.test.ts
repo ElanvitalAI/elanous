@@ -1,4 +1,6 @@
 import { expect, setDefaultTimeout, test } from 'bun:test';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { GitWorld } from './fixture.js';
 import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
 import { smartRefreshSync, type SmartRefreshInput } from './smart-refresh.js';
@@ -49,8 +51,10 @@ for (const conflicted of [false, true]) {
       w.onMain({ ...mainFiles, 'both.json': both(0, 1), ...(conflicted ? { 'note.txt': 'main\n' } : {}) });
       const shown: string[] = [];
       const gitFor = (cwd: string): GitRun => { const g = gitAt(cwd); return (args, opts) => { if (args[0] === 'show') shown.push(String(args[1])); return g(args, opts); }; };
-      const extraResolve: SmartRefreshInput['extraResolve'] = (git, _wt, remaining) => {
-        for (const f of remaining) { git(['checkout', '--theirs', '--', f.path]); git(['add', '--', f.path]); }
+      const extraResolve: SmartRefreshInput['extraResolve'] = (git, wt, remaining) => {
+        expect(remaining.map(f => f.path)).toEqual(['note.txt']);
+        writeFileSync(join(wt, 'note.txt'), 'pr and main\n');
+        git(['add', '--', 'note.txt']);
         return { resolved: remaining.map(f => ({ path: f.path, rule: 'rerere' as const })), remaining: [] };
       };
       const result = smartRefreshSync({ repo: w.land, pr: 1, head, branch: 'pr', lockDir: w.lockDir, gitFor, ...(conflicted ? { extraResolve } : {}) });

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WEAVE-PLAY-DESIGN-REF
+    module: src/ux-sim/sim-world/desktop/WEAVE-PLAY-DESIGN-REF.ts
+  - id: WEAVE-PLAY-DESIGN-REF-MISSING-MEDIA
+    module: src/ux-sim/sim-world/desktop/WEAVE-PLAY-DESIGN-REF.ts

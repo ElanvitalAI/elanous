@@ -1,6 +1,6 @@
-// SIM-WORLD memory · MEMORY-DB-FOLLOWS-CONFIG-DIR (BRILS-REHEARSAL-1208 · P0 isolation)
+// SIM-WORLD memory · MEMORY-DB-FOLLOWS-CONFIG-DIR (CUSTOMER-A-REHEARSAL-1208 · P0 isolation)
 // A universe chosen by `--config-dir <dir>` alone (no ELANOUS_STATE_DIR) must keep its memory/knowledge DBs inside <dir>.
-// Rehearsal 1 on minih (12-08 12:02): `nexus run --config-dir ~/.elanous-brils-r1` indexed a demo project's 7 files into the
+// Rehearsal 1 on minih (12-08 12:02): `nexus run --config-dir ~/.elanous-customer-a-r1` indexed a demo project's 7 files into the
 // operating `~/.elanous/memory/knowledge.db` — memoryDbPath read the raw ELANOUS_STATE_DIR env, not the universe root.
 // The scene runs a child with a fake HOME (the real operating universe is never touched) and asks it where the DBs live.
 import { mkdirSync, mkdtempSync } from 'node:fs';

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 const BLOCK = 512;
 const EXCLUDED = new Set(['.git', 'node_modules', '.DS_Store']);
@@ -83,8 +83,10 @@ export function packDirDeterministic(dir: string, opts?: {
   }
   walk(dir, '');
   const destinations: string[] = [];
-  for (const { from, as } of opts?.extraDirs ?? []) {
-    if (!as || posix.isAbsolute(as) || as.split('/').some(part => !part || part === '.' || part === '..' || excluded(part)) || as.includes('\\')) {
+  for (const { from, as: destination } of opts?.extraDirs ?? []) {
+    // Validate and check collisions on the same portable name written to ustar.
+    const as = destination.replaceAll('\\', '/');
+    if (!as || posix.isAbsolute(as) || as.split('/').some(part => !part || part === '.' || part === '..' || excluded(part)) || /[:\0]/.test(as)) {
       throw new Error(`bundle-conflict: invalid destination ${as}`);
     }
     if (destinations.some(path => as === path || as.startsWith(`${path}/`) || path.startsWith(`${as}/`)) ||
@@ -118,4 +120,119 @@ export function packDirDeterministic(dir: string, opts?: {
   gzip.fill(0, 4, 8);
   gzip[9] = 255;
   return gzip;
+}
+
+// npm pack and GNU tar emit these descriptive fields. The reader only
+// installs UTF-8 paths and file bytes, so ownership, times and labels are unused.
+const ignoredPaxKeys = new Set([
+  'mtime', 'atime', 'ctime', 'uid', 'gid', 'uname', 'gname', 'comment',
+  'charset', // Describes file contents and has no effect on header names.
+]);
+// Ignore only bsdtar xattrs. Other SCHILY keys can change file size, type or device.
+const ignoredPaxKeyPrefixes = ['LIBARCHIVE.xattr.', 'SCHILY.xattr.'];
+
+/** Validate the entire ustar/GNU/PAX listing before installation. Extensions
+ * can supply a name only. Never interpret link targets or override file sizes. */
+export function readMarketTgz(bytes: Uint8Array, maxOutputLength: number) {
+  const tar = gunzipSync(bytes, { maxOutputLength });
+  const entries: { path: string; directory: boolean; data: Buffer }[] = [];
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const field = (raw: Buffer) => {
+    const end = raw.indexOf(0);
+    return decoder.decode(end < 0 ? raw : raw.subarray(0, end));
+  };
+  function number(raw: Buffer) {
+    const digits = field(raw).trim();
+    if (!/^[0-7]+$/.test(digits)) throw new Error('invalid tar number');
+    return parseInt(digits, 8);
+  }
+  function parsePax(data: Buffer) {
+    let size: number | undefined;
+    let path: string | undefined;
+    // PAX lengths include the decimal length, space and newline, in bytes.
+    for (let start = 0; start < data.length;) {
+      const space = data.indexOf(0x20, start);
+      if (space <= start) throw new Error('invalid PAX length');
+      const digits = data.toString('latin1', start, space);
+      const end = start + Number(digits);
+      if (!/^\d+$/.test(digits) || end > data.length || end <= space + 1 || data[end - 1] !== 0x0a) {
+        throw new Error('invalid PAX length');
+      }
+      const record = data.subarray(space + 1, end - 1);
+      const equals = record.indexOf(0x3d);
+      if (equals <= 0) throw new Error('invalid PAX record');
+      const key = record.toString('latin1', 0, equals);
+      if (key === 'path') {
+        if (path !== undefined) throw new Error('duplicate PAX path');
+        path = decoder.decode(record.subarray(equals + 1));
+      } else if (key === 'hdrcharset') {
+        if (record.toString('latin1', equals + 1) !== 'ISO-IR 10646 2000 UTF-8') {
+          throw new Error('unsupported PAX hdrcharset');
+        }
+      } else if (key === 'size') {
+        const digits = record.toString('latin1', equals + 1);
+        const value = Number(digits);
+        if (size !== undefined || !/^(?:0|[1-9]\d*)$/.test(digits) || !Number.isSafeInteger(value)) {
+          throw new Error('invalid PAX size');
+        }
+        size = value;
+      } else if (!ignoredPaxKeys.has(key) && !ignoredPaxKeyPrefixes.some(
+        prefix => key.length > prefix.length && key.startsWith(prefix),
+      )) {
+        throw new Error('unsupported PAX key');
+      }
+      start = end;
+    }
+    return { path, size };
+  }
+  const maxExtensionBytes = 64 * 1024; // GNU L and PAX x body, including framing
+  let pending: { path?: string; size?: number } | undefined;
+  for (let offset = 0; offset + BLOCK <= tar.length;) {
+    const header = tar.subarray(offset, offset + BLOCK);
+    if (header.every(byte => !byte)) {
+      if (pending || tar.length % BLOCK || tar.length - offset < BLOCK * 2 || tar.subarray(offset).some(Boolean)) break;
+      return entries;
+    }
+    const checksum = header.reduce((sum, byte, i) => sum + (i >= 148 && i < 156 ? 0x20 : byte), 0);
+    const gnu = header.toString('latin1', 257, 265) === 'ustar  \0';
+    if (checksum !== number(header.subarray(148, 156)) || (!gnu && header.toString('latin1', 257, 263) !== 'ustar\0')) {
+      throw new Error('invalid ustar header');
+    }
+    const type = field(header.subarray(156, 157));
+    const directory = type === '5';
+    // Reject global PAX (g): metadata must never carry over to later entries.
+    const extension = type === 'L' || type === 'x';
+    if (!extension && !directory && type !== '0' && type !== '') throw new Error('artifact contains links or special files');
+    const size = number(header.subarray(124, 136));
+    // Both readers must agree on where file data ends and the next header starts.
+    if (pending?.size !== undefined && pending.size !== size) throw new Error('PAX size mismatch');
+    offset += BLOCK;
+    if ((directory && size) || offset + size > tar.length) break;
+    const data = tar.subarray(offset, offset + size);
+    offset += Math.ceil(size / BLOCK) * BLOCK;
+    if (extension) {
+      if (pending || !size || size > maxExtensionBytes) throw new Error('invalid tar extension');
+      if (type === 'L') {
+        if (data[size - 1] !== 0) throw new Error('invalid GNU long name');
+        pending = { path: decoder.decode(data.subarray(0, -1)) };
+      } else {
+        pending = parsePax(data);
+      }
+      continue;
+    }
+    // GNU uses the ustar prefix area for other fields. A replaced name may
+    // have been cut mid-codepoint at the fixed header's byte boundary.
+    const prefix = !gnu && pending?.path === undefined ? field(header.subarray(345, 500)) : '';
+    const path = pending?.path ?? ((prefix ? prefix + '/' : '') + field(header.subarray(0, 100)));
+    pending = undefined;
+    if (directory && (path === '.' || path === './')) continue;
+    const stripped = path.replace(/^\.\//, '');
+    const relative = directory ? stripped.replace(/\/$/, '') : stripped;
+    if (/[\\:\x00-\x1f]/.test(relative) || relative.split('/').some(part =>
+      !part || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) {
+      throw new Error('unsafe plugin path: ' + path);
+    }
+    entries.push({ path: relative, directory, data });
+  }
+  throw new Error('truncated or malformed tar archive');
 }

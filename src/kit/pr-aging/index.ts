@@ -223,6 +223,9 @@ export interface PrTriagePolicy {
   /** TRIAGE-DUP-EVIDENCE: Jaccard overlap of changed files that makes two same-cell PRs the same work (0..1) */
   readonly duplicate: { readonly minFileOverlap: number };
   readonly kpi: { readonly greenDraftPrsMax: number; readonly inactivePrsMax: number; readonly openPrsMax: number };
+  /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the hold markers of both auto-ready doors (the pregate door's AUTO_READY_HOLD · one list) —
+   *  case-insensitive regexes over the title ⊕ the first `bodyChars` of the body. */
+  readonly readyHold: { readonly bodyChars: number; readonly markers: readonly RegExp[] };
 }
 
 /** Parse the `triage:` section of graphs/policies/pr-aging.yaml. A missing / invalid value throws (never defaulted). */
@@ -244,6 +247,10 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
     return a as string[];
   };
   const s = sec(''); const sig = sec('incident_signals'); const per = sec('per_run'); const kpi = sec('kpi'); const dup = sec('duplicate');
+  const rh = sec('ready_hold');
+  const markers = names(rh, 'triage.ready_hold.', 'markers').map(src => {
+    try { return new RegExp(src, 'i'); } catch { throw new Error(`pr-triage policy: invalid triage.ready_hold.markers «${src}»`); }
+  });
   const minFileOverlap = num(dup, 'triage.duplicate.', 'min_file_overlap');
   if (minFileOverlap > 1) throw new Error('pr-triage policy: invalid triage.duplicate.min_file_overlap');
   if (typeof s.ready_base !== 'string' || !s.ready_base) throw new Error('pr-triage policy: invalid triage.ready_base');
@@ -257,6 +264,7 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
     pregateJobMaxMin: num(s, 'triage.', 'pregate_job_max_min', 1),
     duplicate: { minFileOverlap },
     kpi: { greenDraftPrsMax: num(kpi, 'triage.kpi.', 'green_draft_prs_max'), inactivePrsMax: num(kpi, 'triage.kpi.', 'inactive_prs_max'), openPrsMax: num(kpi, 'triage.kpi.', 'open_prs_max') },
+    readyHold: { bodyChars: num(rh, 'triage.ready_hold.', 'body_chars', 1), markers },
   };
 }
 
@@ -289,6 +297,10 @@ export interface TriagePr {
   readonly headRef?: string;
   /** changed file paths (TRIAGE-DUP-EVIDENCE: overlap with a newer same-cell PR) · absent = unknown, never duplicate evidence */
   readonly files?: readonly string[];
+  /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the current head's open review must as the land admission reads it (review-hold.ts
+   *  reviewAdmission: review-fail · open core awaiting its delta verdict · an unreadable gate = fail closed) — its why · absent / null =
+   *  none (or not read: a non-draft PR is the land graph's). */
+  readonly reviewMust?: string | null;
 }
 
 /** The case ledger domain of triage incidents (kit/incident · the same ladder and clock as land-refusal, its own cases). */
@@ -301,6 +313,9 @@ export interface TriageRow {
   readonly dupOf?: number;
   /** incident: the refusal class the case carries (merge-conflict · stale-base-revert · stale-head · base-not-main …) */
   readonly incident?: string;
+  /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: this PR is never readied this run (readyHoldOf) — the smart-merge «up-to-date → ready» step
+   *  of an incident row refreshes it without `gh pr ready`. */
+  readonly readyHold?: string;
 }
 
 const HOUR_MS = 3_600_000;
@@ -311,6 +326,21 @@ const greenOf = (p: TriagePr, pol: PrTriagePolicy): boolean => p.green !== null 
 function triageSignal(p: Pick<TriagePr, 'redSteps' | 'landRefusals'>, pol: PrTriagePolicy): string | null {
   if (p.redSteps.some(s => pol.incidentSignals.pregateRedStages.includes(s))) return 'merge-conflict';
   return p.landRefusals.find(c => pol.incidentSignals.landRefusals.includes(c)) ?? null;
+}
+
+/** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the hold marker text a draft's title ⊕ first body_chars of its body carry (the pregate
+ *  door's rule: `title + '\n' + body[:body_chars]` against the same marker list) · null = none. */
+export function readyHoldMarker(p: Pick<TriagePr, 'title' | 'body'>, pol: Pick<PrTriagePolicy, 'readyHold'>): string | null {
+  const text = `${p.title}\n${(p.body ?? '').slice(0, pol.readyHold.bodyChars)}`;
+  for (const re of pol.readyHold.markers) { const m = re.exec(text); if (m) return m[0]; }
+  return null;
+}
+/** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: why this draft is never readied by the triage (a hold marker · the current head's open
+ *  review must) · null = it may be readied. The one judgement of the `ready` class, the smart-merge ready step and the KPI. */
+export function readyHoldOf(p: Pick<TriagePr, 'title' | 'body' | 'reviewMust'>, pol: Pick<PrTriagePolicy, 'readyHold'>): string | null {
+  const marker = readyHoldMarker(p, pol);
+  if (marker) return `hold marker «${marker}» (title/body)`;
+  return p.reviewMust ? `open review must on this head — ${p.reviewMust}` : null;
 }
 
 /** Exactly one row per open PR (numbers ascending · a PR listed twice is classified once). Order of the classes: policy header. */
@@ -329,7 +359,8 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
   for (const p of [...prs].sort((a, b) => a.pr - b.pr)) {
     if (seen.has(p.pr)) continue;
     seen.add(p.pr);
-    const row = (cls: TriageClass, why: string, incident?: string, dupOf?: number) => out.push({ pr: p.pr, head: p.head, cls, why, ...(incident ? { incident } : {}), ...(dupOf !== undefined ? { dupOf } : {}) });
+    const row = (cls: TriageClass, why: string, incident?: string, dupOf?: number, readyHold?: string | null) => out.push({ pr: p.pr, head: p.head, cls, why,
+      ...(incident ? { incident } : {}), ...(dupOf !== undefined ? { dupOf } : {}), ...(readyHold ? { readyHold } : {}) });
     const age = ageHours(p, nowMs);
     const green = greenOf(p, pol);
     const keepLabel = p.labels.find(l => pol.keepLabels.includes(l));
@@ -351,7 +382,7 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
     }
     if (!p.draft) { row('land', 'not draft — the land graph decides it'); continue; }
     const sig = triageSignal(p, pol);
-    if (sig) { row('incident', `draft · ${sig} on this head`, sig); continue; }
+    if (sig) { row('incident', `draft · ${sig} on this head`, sig, undefined, readyHoldOf(p, pol)); continue; }
     if (green && p.base !== pol.readyBase) {
       if (p.baseState === 'open') { row('wait', `waits-on-base${p.basePr !== undefined ? ` #${p.basePr}` : ''} (${p.base})`); continue; }
       if (p.baseState === 'merged') { row('wait', `base${p.basePr !== undefined ? ` #${p.basePr}` : ''} merged (${p.base}) — awaiting retarget to ${pol.readyBase}`); continue; }
@@ -359,7 +390,13 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
       row('incident', `GREEN ${p.green} but base ${p.base} ≠ ${pol.readyBase}`, 'base-not-main');
       continue;
     }
-    if (green) { row('ready', `same-head GREEN ${p.green}`); continue; }
+    if (green) {
+      // PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the pregate door's hold rule ⊕ the land admission's open must — never `gh pr ready`.
+      const hold = readyHoldOf(p, pol);
+      if (hold) { row('keep', `same-head GREEN ${p.green} · not readied: ${hold}`.slice(0, 300)); continue; }
+      row('ready', `same-head GREEN ${p.green}`);
+      continue;
+    }
     const fresh = age === null || age <= pol.pregateFreshHours;
     if (fresh && !p.redSteps.length) { row('pregate', `no same-head receipt · head ${age === null ? 'age unknown' : `${Math.floor(age)}h`} ≤ ${pol.pregateFreshHours}h`); continue; }
     if (!fresh && p.olderReceipt && !p.redSteps.length) { row('incident', `receipt only for an older head · head ${Math.floor(age!)}h unchanged > ${pol.pregateFreshHours}h`, 'stale-head'); continue; }
@@ -382,7 +419,8 @@ export interface TriageKpi {
 export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number, minus: { readied?: readonly number[]; closed?: readonly number[] } = {}): TriageKpi {
   const closed = new Set(minus.closed ?? []); const readied = new Set(minus.readied ?? []);
   const open = [...new Map(prs.map(p => [p.pr, p] as const)).values()].filter(p => !closed.has(p.pr));
-  const kept = (p: TriagePr) => p.held || p.labels.some(l => pol.keepLabels.includes(l)) || pol.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m)); // a kept PR is never acted on — not counted as waiting
+  const kept = (p: TriagePr) => p.held || p.labels.some(l => pol.keepLabels.includes(l)) || pol.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m))
+    || readyHoldOf(p, pol) !== null; // a kept PR is never acted on — not counted as waiting (C9: a ready-held draft is not «waiting for ready»)
   const greenDrafts = open.filter(p => p.draft && !kept(p) && !readied.has(p.pr) && greenOf(p, pol) && p.base === pol.readyBase && !triageSignal(p, pol)).length;
   const inactive = open.filter(p => { const a = ageHours(p, nowMs); return a !== null && a >= pol.inactiveDays * 24; }).length;
   const k = { green_draft_prs: greenDrafts, inactive_prs: inactive, open_prs: open.length };
@@ -641,6 +679,8 @@ export async function applyTriageWithSmartMerge(
     }
     if (res.result === 'up-to-date') {
       resolved += 1;
+      // PREGATE-AUTO-READY-RESPECTS-REVIEW C9: a held draft is refreshed, never readied.
+      if (r.readyHold) { acts.push({ pr: r.pr, head: r.head, cls: r.cls, state: 'refreshed', why: `smart-merge up-to-date · not readied: ${r.readyHold}`.slice(0, 300) }); continue; }
       if (done.ready < pol.perRun.ready) {
         const readyRes = tryFx(() => fx.ready(r.pr));
         if (readyRes.ok) {

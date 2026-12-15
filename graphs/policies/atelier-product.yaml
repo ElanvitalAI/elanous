@@ -1,0 +1,230 @@
+app:
+  name: { en: Atelier, ko: 아뜰리에 }
+  app_id: ai.elanous.atelier
+  artifact_base: Atelier
+  feed_key: atelier
+  save_folder: Atelier
+storyboard:
+  name: { en: Atelier Storyboard, ko: 아뜰리에 스토리보드 }
+packs:
+  - { id: pavilion, name: { en: Pavilion, ko: 파빌리온 }, studio: booth-studio, default: true }
+display: "{app} · {pack}"
+core: [canvas-scene, provider-pick, credits-byok, job-ledger]
+pack_shape:
+  kind: market-plugin
+  parts: [weave-template, elan-bundle]
+packaging:
+  windows_artifact: '{base}-${version}-windows-${arch}-setup.${ext}'
+  mac_artifact: '{base}-${version}-${arch}.${ext}'
+  output: release-atelier
+  icon: build/atelier-icon.png
+  files:
+    - dist/atelier-main.js
+    - src/booth-studio/booth-studio.html
+    - src/booth-studio/THIRD-PARTY-NOTICES
+    - dist/booth-studio/**
+    - dist/grant-preload.cjs
+    - dist/booth-gen3d-preload.cjs
+    - dist/atelier-studio-preload.cjs
+    - src/credit-redeem/grant-screen.html
+    - src/atelier-app/first-run.html
+    - src/atelier-app/settings.html
+    - src/atelier-canvas/canvas.html
+    - src/atelier-storyboard/storyboard.html
+    - dist/credit-redeem/**
+    - build/atelier-icon.png
+    - package.json
+  extra_resources:
+    - from: dist/studio-mcp
+      to: studio-mcp
+      filter: [entry.cjs]
+  nsis_toolset: '1.2.1'
+menu:
+  en:
+    file: File
+    new_window: New Window
+    close: Close
+    quit: Quit
+    edit: Edit
+    view: View
+    window: Window
+    help: Help
+    about: About {app}
+    made_with: Made with Elanous
+    notices: Open-source notices
+    latest: Up to date
+    check: Check for updates
+    failed: Update check failed
+  ko:
+    file: 파일
+    new_window: 새 창
+    close: 닫기
+    quit: 종료
+    edit: 편집
+    view: 보기
+    window: 창
+    help: 도움말
+    about: '{app} 정보'
+    made_with: Elanous로 제작
+    notices: 오픈 소스 고지
+    latest: 최신
+    check: 업데이트 확인
+    failed: 업데이트 확인 실패
+theme:
+  accent: '#F76707'
+code_entry:
+  width: 1440
+  height: 900
+  minimum_width: 720
+  minimum_height: 580
+  skip_marker: class-code-skipped
+  install_file: device-install-id
+  seats_file: seats.json
+  shared_seats_file: .elanous/grant-seats.json
+  badge_file: credit-badges.json
+  request_timeout_ms: 8000
+  badge_refresh_ms: 30000
+  result_ms: 1800
+  kinds: [credits]
+  # 이 앱이 저장하는 kind 만 요청 — relay.ts want 주석 "Atelier: credits only" · class-bundle.sim.test.ts:111
+  want: [credits]
+  words:
+    en:
+      start: Getting started
+      enter: Enter class code…
+      connections: Connections & codes
+      introduction: A creative studio for images, 3D, video, and audio.
+      features:
+        - Turn a photo into a 3D prop for a life-size booth
+        - Design panel and banner graphics with a brand kit
+        - Export PNG renders and booth tour videos
+        - Edit and export even when you’re offline
+      requirements: Windows 10 or 11 · No GPU required · 16 GB RAM recommended
+      question: Do you have a class code?
+      description: Enter the code your instructor shared to connect your class credits. Provider keys stay private.
+      code: Class code
+      link: If you opened a link or QR code, your code is already filled in.
+      confirmed: ● Verified
+      offer: What this code gives you
+      credit: Credit by {from} · {limit} per person
+      until: Until {time} · use your own keys when credits run out
+      apply: Apply code and continue
+      skip: Skip — I’ll use my own subscription or keys
+      manage: You can remove or change codes in Connections & codes.
+      own: 'Engines & keys: you can edit and export offline. Connect your own subscription or key when engine settings become available.'
+      skipped_llm: 'LLM: available in Elanous Desktop'
+      remove: Remove
+      failed: Could not complete the request. Try again.
+    ko:
+      start: 시작하기
+      enter: 실습 코드 입력…
+      connections: 연결 · 코드
+      introduction: 이미지·3D·영상·음성을 한 곳에서 만드는 창작 스튜디오
+      features:
+        - 사진 한 장 → 3D 소품 → 실치수 부스
+        - 브랜드 키트로 패널·배너 그래픽
+        - 렌더 PNG · 부스 투어 영상
+        - 인터넷이 끊겨도 편집·내보내기
+      requirements: Windows 10·11 · GPU 없어도 됩니다 · 메모리 16GB 권장
+      question: 실습 코드가 있나요?
+      description: 강사님께 받은 코드를 넣으면 실습 크레딧이 한 번에 연결돼요. 키는 화면에 나오지 않아요.
+      code: 실습 코드
+      link: 링크나 QR로 열었다면 코드가 이미 채워져 있어요.
+      confirmed: ● 확인됨
+      offer: 이 코드로 받는 것
+      credit: Credit by {from} · 1인 {limit}
+      until: '{time}까지 · 다 쓰면 내 키로 이어서'
+      apply: 코드 적용하고 계속
+      skip: 건너뛰기 — 내 구독·키로 연결할게요
+      manage: 코드는 연결 · 코드에서 언제든 빼거나 바꿀 수 있어요.
+      own: '엔진·키: 오프라인에서도 편집하고 내보낼 수 있어요. 내 구독·키는 엔진 설정이 열리면 연결할 수 있어요.'
+      skipped_llm: 'LLM: Elanous 데스크톱에서'
+      remove: 해제
+      failed: 완료하지 못했어요. 다시 시도하세요.
+  refusals:
+    en:
+      invalid-code: 'Invalid code.'
+      no-relay: 'Open the shared link, or add the relay address.'
+      unreachable: 'Could not reach the person who shared this credit.'
+      network: 'Could not reach the credit server. Check your connection and try again.'
+      timeout: 'The request timed out. Check your connection and try again.'
+      not-credit: 'This code is for an app — add it in Apps.'
+      not-an-app: 'This code is for compute credit — redeem it in Connections & codes.'
+      seat-file: 'Could not save the credit on this device. Try again.'
+      unsupported-benefit: 'This code gives something this version cannot set up yet — update and try again.'
+      missing-payload: 'The code came without its settings — nothing was set up; try again or ask whoever shared it.'
+      setup-failed: 'Could not set up this code on this device. Try again.'
+      unknown-code: 'This code is not valid.'
+      code-revoked: 'Code withdrawn.'
+      code-expired: 'This code has expired.'
+      seats-full: 'Every seat on this code is taken.'
+      already-redeemed: 'This device already has a seat on this credit.'
+      unknown-seat: 'This device has no seat on this credit.'
+      seat-revoked: 'Your seat was withdrawn by the person who shared it.'
+      grant-revoked: 'This credit was withdrawn by the person who shared it.'
+      grant-expired: 'This credit has expired.'
+      grant-paused: 'This credit is paused — the person who shared it is checking something.'
+      job-not-allowed: 'This credit cannot be used for that task.'
+      job-not-ready: 'That task is not available yet.'
+      budget-exhausted: 'This credit is used up.'
+      seat-cap-reached: 'You have used your share of this credit.'
+      rate-limited: 'Too many runs — try again later.'
+      busy: 'One run at a time — wait for the current one to finish.'
+      not-yet-open: 'This credit opens later — try again when the class starts.'
+      bad-install: 'Missing device id.'
+      nothing-wanted: 'This code has no class credits for this app.'
+      key-issue-failed: 'Could not prepare your access right now — try again in a minute.'
+      unavailable: 'The person who shared this credit has to reconnect it.'
+      not-found: 'Could not find the credit service. Check the link and try again.'
+    ko:
+      invalid-code: '올바른 코드 형식이 아니에요. 코드를 다시 확인하세요.'
+      no-relay: '공유 링크로 열거나 릴레이 주소를 함께 입력하세요.'
+      unreachable: '크레딧 서버에 연결하지 못했어요. 네트워크를 확인한 뒤 다시 시도하세요.'
+      network: '네트워크 연결이 원활하지 않아요. 인터넷 연결을 확인한 뒤 다시 시도하세요.'
+      timeout: '응답 시간이 초과됐어요. 네트워크를 확인한 뒤 다시 시도하세요.'
+      not-credit: '앱 공유 코드예요. 크레딧 코드가 맞는지 확인하세요.'
+      not-an-app: '컴퓨트 크레딧 코드예요. 연결 · 코드에서 입력하세요.'
+      seat-file: '이 기기에 크레딧 정보를 저장하지 못했어요. 다시 시도하세요.'
+      unsupported-benefit: '이 버전에서 지원하지 않는 코드예요. 앱을 업데이트한 뒤 다시 시도하세요.'
+      missing-payload: '코드 설정 정보가 비어 있어요. 다시 시도하거나 코드를 공유한 분께 문의하세요.'
+      setup-failed: '이 기기에 코드를 설정하지 못했어요. 다시 시도하세요.'
+      unknown-code: '등록되지 않은 코드예요. 오타가 없는지 확인하세요.'
+      code-revoked: '공유한 분이 취소한 코드예요.'
+      code-expired: '사용 기한이 지난 코드예요.'
+      seats-full: '이 코드의 사용 인원이 모두 찼어요.'
+      already-redeemed: '이 기기에는 이미 같은 코드가 적용되어 있어요.'
+      unknown-seat: '이 기기에 등록된 크레딧 좌석을 찾을 수 없어요.'
+      seat-revoked: '공유한 분이 이 기기의 사용 권한을 회수했어요.'
+      grant-revoked: '공유한 분이 이 크레딧을 회수했어요.'
+      grant-expired: '사용 기한이 지난 크레딧이에요.'
+      grant-paused: '이 크레딧이 잠시 멈춰 있어요. 잠시 뒤 다시 시도하세요.'
+      job-not-allowed: '이 작업에는 사용할 수 없는 크레딧이에요.'
+      job-not-ready: '아직 사용할 수 없는 작업이에요.'
+      budget-exhausted: '이 크레딧의 한도가 모두 소진됐어요.'
+      seat-cap-reached: '이 기기에 배정된 크레딧 한도를 모두 사용했어요.'
+      rate-limited: '요청이 너무 많아요. 잠시 뒤 다시 시도하세요.'
+      busy: '다른 요청을 처리하는 중이에요. 잠시 뒤 다시 시도하세요.'
+      not-yet-open: '아직 사용 시작 전인 크레딧이에요. 수업이 시작된 뒤 다시 시도하세요.'
+      bad-install: '기기 식별 정보를 확인하지 못했어요. 앱을 다시 연 뒤 시도하세요.'
+      nothing-wanted: '이 앱에서 쓸 수 있는 실습 크레딧이 없는 코드예요.'
+      key-issue-failed: '지금은 접근 권한을 준비하지 못했어요. 잠시 뒤 다시 시도하세요.'
+      unavailable: '지금은 이 크레딧을 사용할 수 없어요. 공유한 분께 확인을 요청하세요.'
+      not-found: '크레딧 주소를 찾지 못했어요. 링크를 확인한 뒤 다시 시도하세요.'
+byok:
+  runpod: false
+  vault_file: provider-keys.json
+  fallback_file: provider-fallbacks.json
+  mask_suffix: 4
+  key_max_length: 4096
+  check_timeout_ms: 8000
+  meshy_balance_url: https://api.meshy.ai/openapi/v2/balance
+fallback:
+  own_key: true
+  wall_photo: true
+  render_png: true
+  offline: true
+mcp:
+  server_key: elanous-studio
+
+canvas:
+  name: { en: Atelier Canvas, ko: 아뜰리에 캔버스 }

@@ -28,8 +28,8 @@
     },
     "desktop/AI-CONNECT-CODE": {
       "expect": "green",
-      "greenSince": "2026-12-10 AI-CONNECT-DETECT special code",
-      "reason": "the special-code row redeems once; a relay code makes Codex and Claude ✓ via code, a key code Codex only, an expired code nothing; other rows stay choosable."
+      "greenSince": "2026-12-14 UX-MAIL-376534 · scene aligned to DESKTOP-CODE-BRAIN-PROVIDER (#45172)",
+      "reason": "the special-code row redeems once; a relay code gives Codex and Claude a «via code» source — shown, never ✓ (no false ✓ · DESKTOP-CODE-BRAIN-PROVIDER); a key code makes Codex ✓; an expired code nothing; other rows stay choosable."
     }
   }
 }

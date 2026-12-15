@@ -47,6 +47,10 @@ block_resolve_p50_max_min: 60   # Source: graphs/policies/block-heal.yaml escala
 deputy_takeover_max_min: 15   # Source: incident P0 사다리 한 단 15분(throughput-targets drop · severity P0)
 # LOOP-V4-WAVE2-RUN-DOCTOR — repair work leaves the main tick (COS-LOOP-V4 #42029 shape). The main tick only decides.
 tick_budget_sec: 90
+tick_wall_budget_sec: 120
+tick_act_reserve_sec: 15
+tick_maintenance_reserve_sec: 5
+tick_finish_reserve_sec: 10
 repair_budget_sec: 60
 repair_lag_target_min: 15
 thread_backlog_ticks: 3

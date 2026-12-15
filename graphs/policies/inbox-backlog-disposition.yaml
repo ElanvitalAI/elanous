@@ -33,3 +33,8 @@ crown_refs:
   - crown
   - crown-directive
   - delegated-by-crown
+# Automatic tick work. Manual disposition and inbox inspection retain their full scan.
+tick_scan_rows: 512
+tick_max_per_run: 64
+tick_classify_sec: 2
+tick_dispose_sec: 3

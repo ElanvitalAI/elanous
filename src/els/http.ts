@@ -102,7 +102,7 @@ export async function routeElsHttp(core: ElsCore, hostName: string, method: stri
     let request: PopupTerminalRequest;
     try { request = JSON.parse(info.body ?? ''); }
     catch { return json(400, { error: 'Body must be JSON.' }); }
-    if (!request || request.op !== 'popup-terminal' || !['send', 'keys', 'read', 'close'].includes(request.action))
+    if (!request || request.op !== 'popup-terminal' || !['send', 'keys', 'read', 'close', 'focus'].includes(request.action))
       return json(400, { error: 'Invalid popup terminal request.' });
     const done = await info.popup.operate(request, source);
     return json(done.exitCode === 0 ? 200 : done.exitCode === 2 ? 400 : 409, done);

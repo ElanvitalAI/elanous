@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/BLOCKED-WAKE-EVENTS": {
+      "expect": "green",
+      "reason": "A new receipt wakes one door and eventful blocked items return within the jittered cap, re-blocking on unchanged inputs.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

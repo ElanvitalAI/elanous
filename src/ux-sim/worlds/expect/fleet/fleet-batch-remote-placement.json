@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-FLEET-BATCH-REMOTE-PLACEMENT-PROOF": {
+      "expect": "green",
+      "reason": "A CPU-full coordinator places and launches on a healthy ledger hand host and explains waiting when none has room.",
+      "greenSince": "2026-12-15"
+    },
+    "fleet/FLEET-BATCH-DISPATCHED-WORKER-LOCAL": {
+      "expect": "green",
+      "reason": "A worker HQ dispatched (signal and HQ run id) runs local under that run id; a worker that is the HQ or a dispatch without a run id keeps the refuse rule.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

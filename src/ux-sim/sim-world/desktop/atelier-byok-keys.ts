@@ -1,0 +1,346 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { JSDOM } from 'jsdom';
+import policy from '../../../../graphs/policies/atelier-product.yaml';
+import pickPack from '../../../../graphs/policies/provider-pick.yaml';
+import higgsfieldPack from '../../../../graphs/policies/higgsfield.yaml';
+import { createClassCodeSession } from '../../../../apps/desktop/src/atelier-app/first-run.js';
+import { atelierKeyRefs, createEngineSettings, createHiggsfieldKeyCheck } from '../../../../apps/desktop/src/atelier-app/settings-window.js';
+import { mountSettings } from '../../../../apps/desktop/src/atelier-app/settings-renderer.js';
+import { createSafeStorageKeyStore } from '../../../../apps/desktop/src/atelier-app/key-store-safe-storage.js';
+import { adoptSeat } from '../../../kit/compute-grant/client.js';
+import { HiggsfieldAuth } from '../../../kit/higgsfield/auth.js';
+import { HiggsfieldClient } from '../../../kit/higgsfield/client.js';
+import { parseProviderPickPolicy } from '../../../kit/provider-pick/model.js';
+import { resolve } from '../../../kit/provider-pick/resolve.js';
+import type { SimWorldScenario } from '../types.js';
+
+function cleanFiles(dir: string, secrets: readonly string[]): boolean {
+  return readdirSync(dir, { withFileTypes: true }).every(entry => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return cleanFiles(path, secrets);
+    const bytes = readFileSync(path);
+    return secrets.every(key => !bytes.includes(key));
+  });
+}
+
+async function switchTabsVisibility(): Promise<boolean> {
+  const html = readFileSync(new URL('../../../../apps/desktop/src/atelier-app/settings.html', import.meta.url), 'utf8');
+  const { window } = new JSDOM(html, { runScripts: 'outside-only' });
+  try {
+    const doc = window.document;
+    const state = {
+      engines: [],
+      rows: [{ provider: 'meshy', status: 'disconnected', editable: true }],
+      codes: [],
+      fallback: { own_key: true, wall_photo: true, render_png: true, offline: true },
+    };
+    Object.assign(window, { elanousGrant: { async accept() { return { state }; } } });
+    const mounted = Promise.withResolvers<void>();
+    const observer = new window.MutationObserver(() => { observer.disconnect(); mounted.resolve(); });
+    observer.observe(doc.getElementById('rows')!, { childList: true });
+    window.eval(`(${mountSettings.toString()})({"settings.engines":"Engines","settings.credits":"Credits"}, "", "")`);
+    await mounted.promise;
+
+    const isHidden = (id: string): boolean => Boolean(doc.getElementById(id)!.hidden);
+    const onEngines = (): boolean => !isHidden('description')
+      && !isHidden('now')
+      && !isHidden('accounts')
+      && !isHidden('fallback')
+      && isHidden('codes');
+    const onCredits = (): boolean => isHidden('description')
+      && isHidden('now')
+      && isHidden('accounts')
+      && isHidden('fallback')
+      && !isHidden('codes');
+
+    const initial = onEngines();
+    doc.querySelector<HTMLButtonElement>('#nav button[data-tab="credits"]')!.click();
+    const credits = onCredits();
+    doc.querySelector<HTMLButtonElement>('#nav button[data-tab="engines"]')!.click();
+    const returned = onEngines();
+    return initial && credits && returned;
+  } finally {
+    window.close();
+  }
+}
+
+async function seatBadgesAcrossRefreshMutation(
+  baseDir: string,
+  keys: ReturnType<typeof createSafeStorageKeyStore>,
+  jobs: readonly string[],
+  until: string,
+  now: () => number,
+): Promise<boolean> {
+  const raceDir = join(baseDir, 'seat-race');
+  mkdirSync(raceDir, { recursive: true });
+  const gate = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let inFlight = 0;
+  const raceCodes = createClassCodeSession({
+    userData: raceDir, home: raceDir, locale: 'en',
+    fetch: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1/grant/release')) return Response.json({ ok: true });
+      const auth = new Headers(init?.headers).get('authorization');
+      if (++inFlight === 2) entered.resolve();
+      await gate.promise;
+      if (auth === 'Bearer race-token-a') return Response.json({ badge: { from: 'Class A', jobs, until, left: '$1.00' } });
+      if (auth === 'Bearer race-token-b') return Response.json({ badge: { from: 'Class B', jobs, until, left: '$2.50' } });
+      return new Response(null, { status: 404 });
+    },
+  });
+  const raceSettings = createEngineSettings({ keys, codes: raceCodes, userData: raceDir, now });
+  await adoptSeat({
+    relay: 'https://relay.example.invalid', grant: 'race-grant-a', seat: 'race-seat-a', token: 'race-token-a',
+    from: 'Class A', jobs: [...jobs], until, redeemedAt: new Date(now()).toISOString(),
+  }, raceCodes.seatsPath);
+  await adoptSeat({
+    relay: 'https://relay.example.invalid', grant: 'race-grant-b', seat: 'race-seat-b', token: 'race-token-b',
+    from: 'Class B', jobs: [...jobs], until, redeemedAt: new Date(now()).toISOString(),
+  }, raceCodes.seatsPath);
+  const refreshing = raceSettings.refreshSeats();
+  await entered.promise;
+  const removed = await raceCodes.remove('race-seat-a');
+  await adoptSeat({
+    relay: 'https://relay.example.invalid', grant: 'race-grant-c', seat: 'race-seat-c', token: 'race-token-c',
+    from: 'Class C', jobs: [...jobs], until, redeemedAt: new Date(now()).toISOString(),
+  }, raceCodes.seatsPath);
+  gate.resolve();
+  await refreshing;
+  const snap = await raceSettings.snapshot();
+  const seatB = snap.codes.find(code => code.grant === 'race-seat-b');
+  const seatC = snap.codes.find(code => code.grant === 'race-seat-c');
+  return removed.ok
+    && snap.codes.length === 2
+    && seatB?.left === '$2.50' && seatB.state === 'active'
+    && seatC?.left === undefined && seatC?.state === undefined;
+}
+
+export async function saveWhileBusy(): Promise<boolean> {
+  const html = readFileSync(new URL('../../../../apps/desktop/src/atelier-app/settings.html', import.meta.url), 'utf8');
+  const { window } = new JSDOM(html, { runScripts: 'outside-only' });
+  try {
+    const refreshStarted = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<string | null>();
+    const drained = Promise.withResolvers<void>();
+    const doc = window.document;
+    let phase: 'init' | 'busy' | 'drain' = 'init';
+    let saveSeen = false;
+    const state = { engines: [], rows: [{ provider: 'meshy', status: 'disconnected', editable: true }], codes: [], fallback: {} };
+    Object.assign(window.HTMLDialogElement.prototype, {
+      showModal() {},
+      close(this: HTMLDialogElement) { this.dispatchEvent(new window.Event('close')); },
+    });
+    Object.assign(window, { elanousGrant: { async accept(command: string, input: string | null) {
+      const { action } = JSON.parse(command);
+      if (action === 'save') {
+        saveSeen = true;
+        saved.resolve(input);
+        return { message: 'saved', state };
+      }
+      if (phase === 'init') {
+        phase = 'busy';
+        return { state };
+      }
+      if (phase === 'busy') {
+        phase = 'drain';
+        refreshStarted.resolve();
+        await refresh.promise;
+        return { state };
+      }
+      drained.resolve();
+      return {};
+    } } });
+    const mounted = Promise.withResolvers<void>();
+    const observer = new window.MutationObserver(() => { observer.disconnect(); mounted.resolve(); });
+    observer.observe(doc.getElementById('rows')!, { childList: true });
+    window.eval(`(${mountSettings.toString()})({"settings.save":"Add","settings.saving":"Saving…","settings.saved":"Saved"}, "", "")`);
+    await mounted.promise;
+
+    window.dispatchEvent(new window.Event('focus'));
+    await refreshStarted.promise;
+
+    doc.querySelector<HTMLButtonElement>('#rows button')!.click();
+    doc.querySelector<HTMLInputElement>('#secret')!.value = 'queue-fixture';
+    doc.querySelector('#key-form')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    const saving = doc.getElementById('message')!.textContent === 'Saving…';
+    const queuedWhileBusy = !saveSeen;
+
+    // Queue a trailing refresh behind the save; it enters accept only after save finishes updating the DOM.
+    window.dispatchEvent(new window.Event('focus'));
+    refresh.resolve();
+    await drained.promise;
+    const value = saveSeen ? await saved.promise : null;
+    return saving && queuedWhileBusy && value === 'queue-fixture' && doc.getElementById('message')!.textContent === 'Saved';
+  } finally {
+    window.close();
+  }
+}
+
+function scene(edges: boolean): SimWorldScenario {
+  return {
+    id: edges ? 'ATELIER-BYOK-KEYS-EDGES' : 'ATELIER-BYOK-KEYS',
+    title: edges ? 'Engine settings: expiry, deletion and refusal' : 'Engine settings: encrypted BYOK and generation',
+    async run(ctx) {
+      const userData = mkdtempSync(join(tmpdir(), 'atelier-byok-'));
+      const project = join(userData, 'project');
+      const logPath = join(userData, 'engine.log');
+      const meshyKey = `test-meshy-key-${ctx.seed}-wxyz`;
+      const videoKey = `test-video-key-${ctx.seed}-abcd`;
+      const path = join(userData, policy.byok.vault_file);
+      const pad = createHash('sha256').update(userData).digest();
+      const transform = (bytes: Buffer) => Buffer.from(bytes.map((byte, index) => byte ^ pad[index % pad.length]!));
+      let available = true;
+      let expired = false;
+      let lookedUpKey = false;
+      const storage = {
+        isEncryptionAvailable: () => available,
+        encryptString: (value: string) => transform(Buffer.from(value)),
+        decryptString: transform,
+      };
+      const until = '2099-01-01T00:00:00Z';
+      const now = () => Date.parse(expired ? until : '2098-12-31T00:00:00Z');
+      const keys = createSafeStorageKeyStore(path, {
+        ...storage, decryptString: value => storage.decryptString(value).toString(),
+      }, atelierKeyRefs);
+      const pickPolicy = parseProviderPickPolicy(pickPack);
+      const jobs = pickPolicy.capabilities.gen3d!.providers.find(provider => provider.id === 'runpod')!.seatJobs;
+      const codes = createClassCodeSession({
+        userData, home: userData, locale: 'en',
+        fetch: async () => expired
+          ? Response.json({ error: { code: 'grant-expired' } }, { status: 403 })
+          : Response.json({ badge: { from: 'Class fixture', jobs, until, left: '$1.00' } }),
+      });
+      const logs: unknown[] = [];
+      let rejectVideoKey = false;
+      let videoCalls = 0;
+      const videoTransport = async (url: URL, init: RequestInit) => {
+        if (url.pathname === higgsfieldPack.estimatePath) {
+          if (new Headers(init.headers).get('Authorization') !== `Key ${videoKey}` || rejectVideoKey) {
+            return Response.json({ message: videoKey }, { status: 401 });
+          }
+          return Response.json({ usd: '0' });
+        }
+        if (url.pathname === higgsfieldPack.video.path && new Headers(init.headers).get('Authorization') === `Key ${videoKey}`) {
+          videoCalls++;
+          return Response.json({ status: 'completed', video: { url: 'https://fixture.invalid/video' } });
+        }
+        if (url.href === 'https://fixture.invalid/video') {
+          return new Response(Buffer.from('00000010667479706d70343200000000', 'hex'));
+        }
+        return new Response(null, { status: 403 });
+      };
+      const settings = createEngineSettings({
+        keys, codes, userData, now,
+        checkHiggsfield: createHiggsfieldKeyCheck(keys, videoTransport),
+        request: async (url, init) => {
+          lookedUpKey = url === policy.byok.meshy_balance_url
+            && new Headers(init?.headers).get('Authorization') === `Bearer ${meshyKey}`;
+          return edges ? Response.json({ message: meshyKey }, { status: 401 }) : Response.json({ balance: 1 });
+        },
+      });
+      const observations: string[] = [];
+      function check(name: string, pass: boolean) {
+        const event = { name, pass };
+        logs.push(event);
+        ctx.recorder.event('desktop.check', event);
+        if (!pass) observations.push(name);
+      }
+      const engine = async (capability: 'gen3d' | 'video') => (await settings.snapshot()).engines.find(row => row.capability === capability);
+      const compareDisplay = async (capability: 'gen3d' | 'video') => {
+        const actual = await engine(capability);
+        const expected = await resolve(capability, { policy: pickPolicy, keys, seatsFile: codes.seatsPath, now });
+        check(`${capability} settings match resolver`, 'none' in expected
+          ? actual?.source === 'missing' && actual.guidance === expected.guidance
+          : actual?.provider === expected.provider && actual.source === expected.source);
+      };
+      const photo = Buffer.from('fixture photo');
+      let meshyCalls = 0;
+      const generate3d = () => settings.generateWithOwnKey('gen3d', photo, {
+        meshy: async (key, bytes) => {
+          meshyCalls++;
+          if (key !== meshyKey) throw new Error('wrong fixture key');
+          return bytes;
+        },
+      });
+      try {
+        if (edges) {
+          available = false;
+          check('encryption refusal', await settings.act('save', 'meshy', meshyKey) === 'vaultUnavailable');
+          check('no plaintext or partial file', readdirSync(userData).length === 0);
+          available = true;
+          await adoptSeat({
+            relay: 'https://relay.example.invalid', grant: 'fixture-grant', seat: 'fixture-seat', token: 'fixture-seat-token',
+            from: 'Class fixture', jobs, until, redeemedAt: new Date(now()).toISOString(),
+          }, codes.seatsPath);
+          await settings.refreshSeats();
+          check('active seat', (await engine('gen3d'))?.source === 'seat');
+          await compareDisplay('gen3d');
+        }
+        mkdirSync(project);
+        check('Meshy stored', await settings.act('save', 'meshy', meshyKey) === 'saved');
+        check('own key selected', (await engine('gen3d'))?.source === 'own-key');
+        await compareDisplay('gen3d');
+        const message = await settings.act('check', 'meshy', null);
+        check('Meshy response classified', message === (edges ? 'invalidKey' : 'verified'));
+        check('balance check sent stored key', lookedUpKey);
+
+        if (edges) {
+          expired = true;
+          await settings.refreshSeats();
+          check('relay expiry observed', (await settings.snapshot()).codes[0]?.state === 'ended');
+          check('own key remains selected after expiry', (await engine('gen3d'))?.source === 'own-key');
+        }
+        const generated = await generate3d();
+        check('photo request used Meshy own key once', generated.ok && generated.output.equals(photo) && meshyCalls === 1);
+        if (generated.ok) writeFileSync(join(project, 'model.fixture'), generated.output);
+        const meshFailure = await settings.generateWithOwnKey('gen3d', photo, {
+          meshy: async key => { throw new Error(key); },
+        });
+        check('echoed provider error classified', !meshFailure.ok);
+        logs.push(meshFailure, { message, state: await settings.snapshot() });
+
+        if (edges) {
+          check('tabs switch between engines and credits sections', await switchTabsVisibility());
+          check('seat badges stay keyed across add/remove during refresh',
+            await seatBadgesAcrossRefreshMutation(userData, keys, jobs, until, now));
+          check('save queued behind refresh', await saveWhileBusy());
+          check('key removed', await settings.act('remove', 'meshy', null) === 'removed');
+          check('missing key shown after removal', (await engine('gen3d'))?.source === 'missing');
+          await compareDisplay('gen3d');
+          check('fallback change saved', await settings.act('fallback', 'wall_photo', false) === 'saved');
+          const reopened = createEngineSettings({ keys, userData });
+          check('fallback restored after reopening', (await reopened.snapshot()).fallback.wall_photo === false);
+          check('offline rule remains fixed', await settings.act('fallback', 'offline', false) === 'failed'
+            && (await reopened.snapshot()).fallback.offline);
+        } else {
+          check('Higgsfield stored', await settings.act('save', 'higgsfield', videoKey) === 'saved');
+          check('Higgsfield check accepted', await settings.act('check', 'higgsfield', null) === 'verified');
+          rejectVideoKey = true;
+          check('Higgsfield check rejected', await settings.act('check', 'higgsfield', null) === 'invalidKey');
+          await compareDisplay('video');
+          const video = await settings.generateWithOwnKey('video', 'https://fixture.invalid/photo', {
+            higgsfield: (key, image) => new HiggsfieldClient(new HiggsfieldAuth({
+              policy: higgsfieldPack, fetch: videoTransport,
+              keyStore: { async get() { return key; }, async set() {} },
+            }), project, event => logs.push(event)).imageToVideo({ image, prompt: 'fixture' }),
+          });
+          check('video request used Higgsfield own key once', video.ok && video.output.ok && videoCalls === 1);
+        }
+        logs.push(await settings.snapshot());
+        writeFileSync(logPath, JSON.stringify(logs));
+        check('zero raw keys in vault, logs, settings and project bytes',
+          cleanFiles(userData, [meshyKey, videoKey]));
+        return observations.length ? { ok: false, diff: observations.join('\n') } : { ok: true };
+      } finally {
+        rmSync(userData, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [scene(false), scene(true)];

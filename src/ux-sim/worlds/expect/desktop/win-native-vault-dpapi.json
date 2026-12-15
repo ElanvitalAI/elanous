@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-VAULT-DPAPI": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-VAULT-DPAPI",
+      "reason": "The file backend protects the primary, backup and both temporary files and reopens under the same profile."
+    },
+    "desktop/WIN-NATIVE-VAULT-DPAPI-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-VAULT-DPAPI",
+      "reason": "Legacy plaintext migrates on write, protected files survive foreign-profile and adapter-load failures, new plaintext vaults warn once when DPAPI is unavailable, and explicit recovery preserves damaged JSON or wrong-version bytes in an encrypted backup."
+    }
+  }
+}

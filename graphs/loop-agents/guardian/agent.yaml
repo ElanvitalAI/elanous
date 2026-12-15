@@ -272,6 +272,13 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   remnant_cost_usd_per_day_max: 0   # Source: 대표 12-05 14:10 «정리된 머신 즉시 삭제» — 퇴역했는데 아직 과금되는 VM 0
   healthy_hosts_ratio_min: 0.9   # Source: 배치 제외(시간 묶음)·회복 복귀 뒤 남는 호스트 — 10대 중 1대 수리 중까지
   paid_vm_standing_default_h: 24   # OP standing refusal without an explicit until, measured from decision time (or recorded time)
+  fire_capacity_weight: 6
+  fire_capacity_host_weight: 0   # classify a down host's existing fire without a second ignition for the same incident
+  fire_capacity_window_min: 60
+  fire_capacity_room_drop_ratio: 0.5
+  fire_capacity_queue_age_min: 30
+  fire_capacity_onboarding_age_min: 60
+  fire_capacity_unobservable_min: 20
 
 # GUARDIAN-FULL-ELAN — the resident Elan block (src/kit/elan-resident · ELAN.md §0i) · brain tier = apex (대표 12-03 «핵심 3 = OP·COS·수호자
 # apex(sol→terra→opus→grok)»). Brain blocked = the rules alone ⊕ «brain blocked» in the contradiction line.
@@ -477,6 +484,7 @@ supervises:
   - { graph: hq-standby, kpis: [subs_kpi_breached] }                 # 대기 본부 준비도 6칸 → 상황판 «대기 본부» ⊕ 사건 hq-standby-not-ready
   - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 05:30) → DRILL.tsv
   - { graph: hq-golden-daily, kpis: [subs_kpi_breached] }            # 본부 골든 이미지 하루 1회(05:10) → golden-ledger.tsv (DR-GOLDEN-IMAGE)
+  - { graph: cred-vault-sync, kpis: [subs_kpi_breached] }            # DR 자격 묶음 30분 동기(GCS ⊕ 거울 · 실패=실패) → cred-state/status.json (POST-LAND-CORE-45959)
   - { graph: hq-unhealthy, kpis: [unnormalized_cases] }   # HQ-MAINT-EVENT-TRIGGER (hq.unhealthy · scope host · 감독 GUARDIAN)
   - { graph: gate-desk, kpis: [unnormalized_cases] }      # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 게이트 접수처 · 감독 GUARDIAN · D18 쌍)
   - { graph: pregate-receipt-collect, kpis: [] }          # HAND-PREGATE-RECEIPT-HQ-SYNC — 손 호스트 PASS 영수 → 본부 정본(검증 후 · 주인 GATE-DESK)
@@ -543,6 +551,10 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: reroute, channel: mail, target: receiver, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: rail-revert-proposal, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
   - { id: host-converge, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: baseline-card }   # STATE-CONVERGE: sense → fix (rights.yaml deny list · backup · ledger) → re-sense
+  - { id: host-heal, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
+  - { id: stuck-onboard-resolve, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }
+  - { id: spot-scale-retry, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
+  - { id: local-host-maint-rejoin, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
   # GUARDIAN-TO-ELAN — the neuron's rungs (kit/fire · subs[neuron].fire.actions): proposals ride the COS digest, only the card is OP's
   # GUARDIAN-FULL-ELAN — ladder ② ③ are the guardian's own acts now (proposals → acts · undo = the clamp / lease expiry)
   - { id: input-cut, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }      # stage clamp (GATE-DESK pregate · DSP hands) · kit/res-organs
@@ -1123,7 +1135,7 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
     organ: observe   # GUARDIAN-LOAD-REBALANCE: organ group (liaison-map GUARDIAN.organs) · detector/action ids unchanged
     name: 신경
     duty: 시간 초과 · 거절 급증 · load · 준비 칸 부족을 영역별로 쌓아 문턱에서 한 번 판단하고 사다리를 오른다
-    actions: [route-away, input-cut, vm-burst, supply-proposal, capacity-proposal, assign-proposal, defect-route, fire-card]
+    actions: [route-away, input-cut, vm-burst, supply-proposal, capacity-proposal, assign-proposal, defect-route, fire-card, host-heal, stuck-onboard-resolve, spot-scale-retry, local-host-maint-rejoin]
     policies: [fire_host_threshold, fire_gate_threshold, fire_supply_threshold, fire_half_life_min, fire_refractory_min, fire_recover_check_min, fire_brain_per_day_max, fire_input_cut_step, fire_input_cut_ttl_min, fire_vm_burst_ttl_min, fire_vm_burst_per_day_max]
     kpi: { text: "사다리 소진(오늘) 0 — 점화마다 회복 또는 주인", name: fire_exhausted, at_most: $policies.unnormalized_cases_max }
     every_min: $policies.fire_every_min
@@ -1138,17 +1150,23 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
         supply: { threshold: $policies.fire_supply_threshold, half_life_min: $policies.fire_half_life_min, refractory_min: $policies.fire_refractory_min }
       inputs:
         - { id: load, region: host, rows: host, value: facts.ratio, over: $policies.host_load_per_cpu_max, key_from: id, weight: $policies.fire_w_load }
-        - { id: timeout, region: host, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [lost, failed] }, contains: { why: [timeout, timed out] }, key_from: host, weight: $policies.fire_w_timeout }
-        - { id: red, region: host, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [failed] }, key_from: host, weight: $policies.fire_w_red }
+        - { id: timeout, region: host, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [lost, failed] }, contains: { why: [timeout, timed out] }, not_matches: { why: &fire_invalid_job '\binvalid\b.*\binputs\b|\binvalid-commit\b' }, key_from: host, weight: $policies.fire_w_timeout }
+        - { id: red, region: host, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [failed] }, not_matches: { why: *fire_invalid_job }, key_from: host, weight: $policies.fire_w_red }
         - { id: red-all, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [failed] }, key: all, weight: $policies.fire_w_red }
         - { id: refused, region: gate, jsonl: '{stateRoot}/land-graph/ledger.jsonl', where: { event: [refused] }, key: all, weight: $policies.fire_w_refused }
         - { id: queue, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [busy] }, key: all, weight: $policies.fire_w_queue }
         - { id: requeue, region: gate, jsonl: '{stateRoot}/gate-desk/events.jsonl', where: { ev: [requeued] }, key: all, weight: $policies.fire_w_queue }
+        - { id: lane-host-down, region: gate, rows: lane-host, where: { facts.health: [down] }, key: all, key_from: id, level: true, weight: $policies.fire_capacity_weight }
+        - { id: lane-host-down-local, region: host, rows: lane-host, where: { facts.health: [down] }, key_from: id, level: true, blocks_recovery: true, weight: $policies.fire_capacity_host_weight }
+        - { id: room-drop, region: gate, jsonl: '{stateRoot}/gate-desk/capacity.jsonl', where: { type: [request] }, value: reason.room, latest: '{stateRoot}/gate-desk/last-scale.json', items: lanes, group_by: lane, latest_value: room, drop_ratio: $policies.fire_capacity_room_drop_ratio, window_min: $policies.fire_capacity_window_min, level: true, weight: $policies.fire_capacity_weight }
+        - { id: queue-age, region: gate, jsonl: '{stateRoot}/gate-desk/capacity.jsonl', where: { type: [request] }, value: reason.oldestAgeMin, latest: '{stateRoot}/gate-desk/last-scale.json', items: lanes, group_by: lane, latest_value: oldestAgeMin, at_least: $policies.fire_capacity_queue_age_min, window_min: $policies.fire_capacity_window_min, level: true, weight: $policies.fire_capacity_weight }
+        - { id: spot-stuck, region: gate, rows: spot-worker, where: { facts.state: [onboarding] }, age_from: facts.stateAt, at_least: $policies.fire_capacity_onboarding_age_min, key: all, key_from: id, level: true, weight: $policies.fire_capacity_weight }
         # GUARDIAN-FULL-ELAN: the supply row counts the hands the live panes show (VM hosts included) — 12-03 the pool saw 5 idle of 23
         - { id: ready-short, region: supply, rows: supply, value: facts.readyPerIdle, below: $policies.fire_ready_per_idle_min, key: land, weight: $policies.fire_w_ready }
         - { id: idle-hand, region: supply, rows: hand, value: facts.idleMin, over: $policies.hand_idle_alarm_min, key: land, weight: $policies.fire_w_idle_hand }
-      causes: [host-overload, input-flood, requeue-flood, under-supply, hands-idle, defect]
+      causes: [capacity-loss, host-overload, input-flood, requeue-flood, under-supply, hands-idle, defect]
       classify:   # first match · the brain may re-pick from the same table
+        - { cause: capacity-loss, any: [lane-host-down, lane-host-down-local, room-drop, queue-age, spot-stuck], ordered: true }
         - { cause: host-overload, has: [load] }
         - { cause: host-overload, has: [timeout] }
         - { cause: host-overload, has: [red] }   # reds concentrated on ONE host inside a half-life = that host · spread reds fire gate:all (defect)
@@ -1158,6 +1176,7 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
         - { cause: hands-idle, has: [idle-hand] }
         - { cause: defect }   # reds / refusals with no load and no queue = the same failure everywhere — not a machine problem
       ladder:
+        capacity-loss: [host-heal, stuck-onboard-resolve, spot-scale-retry, local-host-maint-rejoin, fire-card]
         host-overload: [route-away, input-cut, vm-burst, fire-card]
         input-flood: [input-cut, vm-burst, fire-card]
         requeue-flood: [capacity-proposal, fire-card]
@@ -1172,9 +1191,13 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
         capacity-proposal: { propose: "DSP · RES: pregate 인프라 재대기 홍수 — test 상한 유지하고 결함 호스트 격리 또는 실행 용량 증설 요청 ({key})", undo: "제안만" }
         assign-proposal: { propose: "DSP: 살아 있는 손이 hand_idle_alarm_min 넘게 논다(새 VM 손 포함) — 준비 칸을 이 손들에 배정 ({key})", undo: "제안만" }
         defect-route: { propose: "RUN-DOCTOR · TC: 여러 호스트에서 같은 거절 — 머신 문제가 아니라 결함으로 본다 · 스케일 0 ({key})", undo: "제안만" }
+        host-heal: { propose: "RES: 원장 down 레인 호스트의 경로와 워커 복구 ({key})", undo: "제안만" }
+        stuck-onboard-resolve: { argv: [eln, res, onboard, '{target}', --requester, GUARDIAN, --reason, 'capacity-loss {fire}'], targets_from: spot-stuck, undo: "새 편입을 되돌리려면 원장 호스트를 퇴역 처리한다" }
+        spot-scale-retry: { propose: "RES: 스팟 그래프의 실패 백오프 1회 예외 재시도 검토 ({key})", undo: "제안만" }
+        local-host-maint-rejoin: { propose: "RES: 로컬 정비 완료와 탐침 정상 확인 후 레인 재편입 ({key})", undo: "제안만" }
         fire-card: { card: "수호자 사다리 소진 — {key} {cause} · 정책 안 행동을 다 했다", undo: "카드 — OP 가 닫는다" }
       brain: { grade: apex, fires_per_day_max: $policies.fire_brain_per_day_max }
-      recover: { check_min: $policies.fire_recover_check_min, ratio: $policies.fire_recover_ratio }
+      recover: { check_min: $policies.fire_recover_check_min, ratio: $policies.fire_recover_ratio, observe_cause: capacity-loss, unobservable_min: $policies.fire_capacity_unobservable_min }
       mail: { digest_to: COS, every_min: $policies.digest_every_min, first_class_to: OP }
     detectors:
       - id: fire

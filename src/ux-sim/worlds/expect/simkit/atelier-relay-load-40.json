@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/ATELIER-RELAY-LOAD-40": {
+      "expect": "green",
+      "reason": "40 concurrent class seats redeem one class code and run image, 3D and video without overspending, crossing seats or double-charging on 429.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

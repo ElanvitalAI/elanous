@@ -69,3 +69,36 @@ export function planTabReclaim(params: {
     detail: `클릭이 «새 탭» ${opened.length}개를 열었다 — ${keepAtLeastOne.length}개 회수(전 ${before.length} · 후 ${after.length})`,
   };
 }
+
+/** Synthetic gestures on the tab strip rendered by the toolbar page. */
+export function toolbarTabs(win: Window & typeof globalThis) {
+  const tab = (index: number) => {
+    const element = win.document.querySelectorAll<HTMLElement>('.tab')[index];
+    if (!element) throw new Error(`Toolbar tab ${index} is missing`);
+    return element;
+  };
+  return {
+    drag(from: number, to: number): boolean {
+      const source = tab(from);
+      const target = tab(to);
+      if (!source.draggable) return false;
+      const data = new Map<string, string>();
+      // JSDOM lacks DataTransfer. Share the payload across the drag lifecycle.
+      const transfer = {
+        get types() { return [...data.keys()]; },
+        setData: (type: string, value: string) => data.set(type, value),
+        getData: (type: string) => data.get(type) ?? '',
+        effectAllowed: 'uninitialized',
+      };
+      const dispatch = (element: HTMLElement, type: string) =>
+        element.dispatchEvent(Object.assign(new win.MouseEvent(type, { bubbles: true, cancelable: true }), { dataTransfer: transfer }));
+      if (!dispatch(source, 'dragstart') || dispatch(target, 'dragover')) return false;
+      dispatch(target, 'drop');
+      dispatch(source, 'dragend');
+      return true;
+    },
+    contextMenu(index: number) {
+      tab(index).dispatchEvent(new win.MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }));
+    },
+  };
+}

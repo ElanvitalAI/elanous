@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-BANNER-BADGES
+    module: src/ux-sim/sim-world/desktop/win-native-banner-badges.ts
+  - id: WIN-NATIVE-BANNER-BADGES-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-banner-badges.ts

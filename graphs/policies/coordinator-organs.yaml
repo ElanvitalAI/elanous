@@ -32,16 +32,67 @@ mail_route:
   # a door that failed (cell door refused · COS post error) keeps the mail unread: this many reads in all, then the mail is acked
   # and the row stays open with «행동 없음: 이유» for its owner. Source: 3 ticks = 30 min = half the mail_due_min window.
   door_retry_max: 3
-  # Keep the full fleet-goal claim in the prescription for diagnostic and graph-trigger exception requests.
-  # The owner needs the upstream mail reference and every outstanding check when reading the ledger.
-  full_claim_senders: [RUN-DOCTOR, GRAPH-TRIGGER]
-  # Send the fleet author the evidence needed to investigate an absent-trigger recovery breach.
+  # Keep the full fleet-goal claim in the prescription for diagnostic, graph-trigger exception and land-graph incident requests.
+  # The owner needs the upstream mail reference and every outstanding check when reading the ledger. A land-graph pregate-red
+  # incident names the red step to re-run (e.g. changed-tsc=1) after the 160-char symptom cut, so the cut hid the one fact the fix needs.
+  full_claim_senders: [RUN-DOCTOR, GRAPH-TRIGGER, LAND-GRAPH, JUDGE-BUTLER, DSP, GUARDIAN]
+  # Send the fleet author the evidence needed to investigate recovery breaches.
   goal_guidance:
+    - sender: GUARDIAN
+      body_pattern: 'OP #374511:.*elangram.*elangram-wsl.*elanous-svc-grant-relay.*17/204.*324'
+      text: >-
+        msg:374515 원문과 OP #374511의 관측 시각·집계 창 및 대상 정의를 대조한다.
+        세 호스트 각각의 마지막 응답·heartbeat, 연결 및 서비스 상태와 오류 기록을 확인하고 공통 장애와 독립 장애를 구분한다.
+        감독자 결손 17/204의 대상 목록과 기대·실행 상태를 대조하고, 미분류 사망 324의 원본 사건을 유형·호스트·시각별로 분류해 집계한다.
+        호스트 미응답, 감독자 결손, 사망 간 인과는 사건 ID와 시간순 증거로 검증하며 증거 없는 원인은 미확인으로 남긴다.
+        복구 소유자와 안전한 조치 및 재검증 결과를 수호자에게 회신하고, 원본이나 관측이 없으면 결손을 명시해 미결로 남긴다.
+    - sender: LAND-GRAPH
+      body_pattern: 'pr-44185-tsc.*#44185@1d1c95caa03c'
+      text: >-
+        원본 우편과 사건 원장을 대조하고 #44185의 현재 head와 main의 해당 시험 및 착지 상태를 확인한다.
+        거부된 merge 결과에서 tsc-preflight TS2722의 원인을 재현하고 optional notify 호출의 타입과 실제 알림 경로를 확인한다.
+        현재 head에 결함이 남으면 최소 수정 후 동일 main-delta 타입검사와 incident episode deduplication 시험을 실행한다.
+        이미 수정되었으면 해당 커밋과 검사 증거를 기록한다. 원인 정상화와 재검증이 확인된 뒤에만 사건을 resolve하고,
+        head 또는 검사 증거가 없거나 실패하면 미결로 남겨 LAND-GRAPH에 결과를 회신한다.
+    - sender: DSP
+      body_pattern: '^\[DSP \(배정자\) → TC\] HAND-14 mail#[0-9]+:.*POST-LAND-CORE-45603.*COS.*work block'
+      text: >-
+        HAND-14 원문과 TC #372992의 COS 판정 위임 및 현재 응답을 대조한다. COS·DSP 양쪽 work block의 live pane 없음과 exit 2를 확인한다.
+        기존 cell-blocks 원장과 wait park 경로의 자격·기록·답변 연결을 확인해 소유자나 writer를 강제 변경하지 않는 등록 경로를 제시한다.
+        COS의 실제 판정과 원본 우편·셀 참조를 연결하고, 아직 답이 없으면 미결로 남긴다. 등록 경로가 없거나 자격이 맞지 않으면 불가능으로 보고하고 임의 원장 쓰기나 판정 완료를 주장하지 않는다.
+    - sender: JUDGE-BUTLER
+      body_pattern: 'SECRET-CLOUD-BACKUP:.*조직 봉투 저장.*sim L2 ④'
+      text: >-
+        PR-45295의 반대 근거와 현재 구현을 대조해 조직 GCS 암호문 봉투 저장의 실제 쓰기·복원 경로와 승인·격리·키리스 자격을 증명한다.
+        sim L2 ④ 클라우드 불가 장면에서 저장 불가를 주입하고 오류 분류와 기존 원장 및 로컬 비밀 보존을 검증한다.
+        시험만으로 조직 저장이나 장면 구현을 주장하지 않는다. 두 필수 항목의 증거를 판정 집사에 제출하고 미충족이면 서명하지 않는다.
+    - sender: COS
+      body_pattern: '^\[COS \(OP 비서실장\) → TC\].*BRD mail#[0-9]+:.*readyCells.*claim.*기술 원인'
+      text: >-
+        BRD 원문과 TC·COS 전달 우편을 근거로 기록한다. 당시 readyCells 스냅샷과 성공 claim 이력의 판 버전과 집계 시각을 확인하고,
+        스냅샷 시각과 우편 발송 시각을 분리해 각각의 직전 한 시간 claim을 재집계한다.
+        작업판·다음 판을 구분해 셀 ID로 대조한다. 준비 큐의 자격과 실제 claim 경로의 자격을 비교하고,
+        성공 claim, 자격 제외, 거절·오류를 판과 셀별로 기록한다. readyCells는 시점 재고, claim은 시간당 이벤트 수로 해석한다.
+        BRD가 수정할 셀 ID·판·수정 항목, 원본 근거 ID, 동일 경로 재검증 결과를 BRD에 회신한다.
+        당시 원장이나 오류 기록이 없으면 원인과 수정 대상은 미확인으로 표시한다. 기존 DSP 배정 요청을 유지하며 DSP 재배정 요청이나 OP 결정 카드를 추가하지 않는다.
     - sender: RUN-DOCTOR
       body_pattern: 'TRIGGER-ABSENT mail#[0-9]+:.*re_success_ratio'
       text: >-
         같은 re_success_ratio 집계 대상에서 PR의 최초 RED를 유형별로 분류하고, 유형별 대상·후속 GREEN·미회복 건수와 전체 미회복 중 비중을 기록한다.
         반복 실패의 공통 단계와 원인을 원본 RED/GREEN 증거로 확인하고, 증거가 없으면 구조 원인을 미확인으로 남긴다.
+    - sender: RUN-DOCTOR
+      body_pattern: '^\[런 닥터 → TC\] DSP mail#[0-9]+:.*re_success_ratio.*deduped.*no wake'
+      text: >-
+        동일 집계의 최초 RED와 후속 GREEN을 대조해 유형별 대상·회복·미회복 건수를 기록한다.
+        DSP 원본 우편의 dedupe 판정과 wake 발행·수신 기록을 대조해 반복 경로를 확인하고, 회복률 저하와의 인과는 근거가 확인될 때까지 미확인으로 남긴다.
+    - sender: RUN-DOCTOR
+      body_pattern: '^\[런 닥터 → TC\] HOMEOSTASIS mail#[0-9]+:[\s\S]*loops\.sidecar-stale-install:run-doctor\b'
+      text: >-
+        HOMEOSTASIS 원문과 사건 원장을 대조해 반복 발생별 호스트, heartbeat build, 현재 설치 build, 드레인·재기동 결과와 재기동 전후 heartbeat를 기록한다.
+        배포 이력과 재기동이 선택한 실행 파일의 경로·build를 대조해 이전 build가 다시 관측되는 경로를 확인하고, 동일 호스트에서 새 build로 수렴하는지 검증한다.
+        우편의 미달 시작 시각부터 같은 집계 창과 대상 정의로 re_success_ratio의 분자·분모와 정책 목표를 대조한다.
+        최초 RED 유형별 대상·후속 GREEN·미회복 수를 재집계하고, 드리프트 구간과 겹치는 실패를 원본 실행 ID로 연결한다.
+        구조 원인과 KPI 미달의 인과를 각각 확인하고, 증거가 부족한 항목은 미확인으로 기록해 RUN-DOCTOR에 회신한다.
   # kind → door (first match · '*' = every other kind · an absent kind = request). Each door is run by the organ in the intake tick:
   #   fleet-goal = the cell door (`eln release checklist add` · a yellow code cell on the working board) → the fleet conductor
   #                (graphs/policies/fleet-conductor.yaml · DSP) writes the goal through the authoring door · the row's actor = DSP

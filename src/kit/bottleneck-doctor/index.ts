@@ -4,6 +4,8 @@ import { assessBinding, assessLandingImpact, evalSignal, selectBindingReds, type
 import type { ThroughputTargets } from '../stage-slots/live.js';
 
 export const MINUTE = 60_000;
+const ORGAN_STALL_PREFIX = 'organ_stalled:';
+export const organStallMetric = (organ: string) => `${ORGAN_STALL_PREFIX}${organ}`;
 export interface Check {
   stage: string;
   signal?: Signal;
@@ -41,6 +43,12 @@ export interface DoctorPolicy {
   missed_after_min: number;
   owner_window_min: number;
   failures_before_card: number;
+  escalation?: {
+    escalate_after_min: number;
+    exhausted_notice_owner: string;
+    default: { rungs: readonly { action: string; owner?: string }[] };
+    causes: Record<string, { rungs: readonly { action: string; owner?: string }[] }>;
+  };
   storm_stop_after: number;
   brain_attempts: number;
   brain_grades: string[];
@@ -62,7 +70,10 @@ export interface DoctorPolicy {
   /** BOTTLENECK-DOCTOR-FRONT-RED-ORDER: the landing audit class (op-landing-audit.yaml) whose PRs are `review_held_prs` · absent = unread */
   review_hold?: { audit_class: string };
   /** prescription receivers' liveness (tick file under <state>/loop-agents/) · absent = every receiver counts as alive */
-  receivers?: Record<string, { tick: string; fresh_min: number }>;
+  receivers?: Record<string, {
+    tick: string; fresh_min: number; stalled_after_min?: number; stage?: string; liaison?: string;
+  }>;
+  organ_stall_action?: string;
   stand_in?: string;
   main_red_window_min?: number;
   train_tail_bytes?: number;
@@ -154,27 +165,32 @@ export function readyBinding(metrics: Facts['metrics'], policy: DoctorPolicy, at
   return binding && !binding.unmeasured ? Number(binding.evidence.length > 0) : null;
 }
 
-export function testRunQueueReason(metrics: Facts['metrics']): string | undefined {
+export function doctorReadings(facts: Facts): Readings {
+  const at = new Date(facts.at).toISOString();
+  const metrics = facts.metrics;
+  return { doctor: { ok: true, value: { at, metrics } }, job_capacity: { ok: true, value: { last: { at, lanes: [{
+    lane: 'test-run', oldestAgeMin: metrics.test_run_oldest_wait, queued: metrics.test_run_queued, running: metrics.test_run_running,
+  }] } } } };
+}
+
+export function testRunQueueReason(metrics: Facts['metrics'], policy?: DoctorPolicy, at = Date.now()): string | undefined {
   if (!Object.hasOwn(metrics, 'test_run_queued') && !Object.hasOwn(metrics, 'test_run_oldest_wait') &&
     !Object.hasOwn(metrics, 'test_run_queued_not_running')) return undefined;
   if (metrics.test_run_queued == null) return 'test-run 큐 미측정';
   if (metrics.test_run_queued === 0) return 'test-run 큐 0';
-  return undefined;
+  const missing = Object.entries(policy?.checks ?? {}).flatMap(([metric, check]) => {
+    if (!metric.startsWith('test_run_') || !check.signal) return [];
+    const verdict = evalSignal(check.signal, doctorReadings({ at, metrics } as Facts), at);
+    return verdict.values.flatMap((value, i) => value === null ? [check.signal!.all[i]?.measure.path ?? metric] : []);
+  });
+  return missing.length ? `test-run 미측정: ${[...new Set(missing)].join(', ')}` : undefined;
 }
 
 export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, targets: ThroughputTargets, owners: Readonly<Record<string, string>>): {
   candidates: Candidate[]; ignite: boolean; nonBinding?: NonBindingRed;
 } {
   const { metrics } = facts;
-  const at = new Date(facts.at).toISOString();
-  // Live observation has already checked the capacity timestamp against the policy window.
-  const readings: Readings = {
-    doctor: { ok: true, value: { at, metrics } },
-    job_capacity: { ok: true, value: { last: { at, lanes: [{
-      lane: 'test-run', oldestAgeMin: metrics.test_run_oldest_wait,
-      queued: metrics.test_run_queued, running: metrics.test_run_running,
-    }] } } },
-  };
+  const readings = doctorReadings(facts);
   const measuredRed = Object.entries(policy.checks).flatMap(([metric, check]) => {
     const value = facts.metrics[metric];
     const bound = check.target ? targets[check.target] : check.at_least ?? check.max;
@@ -204,18 +220,23 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
       const spec = policy.selection?.signals[candidate.metric];
       const binding = bindingByMetric.get(candidate.metric);
       const directEvidence = candidate.metric === 'review_tick_health'
-        ? ['review_tick_gap_min', 'review_backoff_sec', 'review_waiting', 'review_train_waiting']
+        ? ['review_tick_gap_min', 'review_backoff_sec']
           .filter(key => facts.metrics[key] != null).map(key => `${key}=${facts.metrics[key]}`)
         : [];
       const reasons = [
         spec?.throughput_direct ? `${candidate.metric}=${facts.metrics[candidate.metric]} directly constrains throughput` : null,
         binding?.unmeasured ? `${candidate.metric} 수요 조건 미측정`
           : binding?.evidence.length ? `binding: ${binding.evidence.join(', ')}` : `binding: ${candidate.metric}=${facts.metrics[candidate.metric]} ${candidate.below ? '<' : candidate.inclusive ? '≥' : '>'} ${candidate.bound}`,
-        ...directEvidence, impactByMetric.get(candidate.metric)?.evidence, ...skipped, testRunQueueReason(metrics),
+        ...directEvidence, impactByMetric.get(candidate.metric)?.evidence, ...skipped, testRunQueueReason(metrics, policy, facts.at),
       ].filter(Boolean);
       return reasons.length ? { ...candidate, cause_reason: reasons.join(' · ') } : candidate;
     }), ignite,
   });
+  const main = measuredRed.find(check => check.stage === 'main');
+  if (main) return reasoned([main], !main.owner);
+  // Simultaneous stops use the receiver order declared in the policy.
+  const stalled = measuredRed.find(check => check.metric.startsWith(ORGAN_STALL_PREFIX));
+  if (stalled) return reasoned([stalled], !stalled.owner);
   const land = policy.land_stage;
   const protectedStage = red.some(check => (land?.preempt_after ?? []).includes(check.stage));
   // upstream supplied ⊕ land red → the upstream stages are not the bottleneck (their own reds stay visible in the metrics)

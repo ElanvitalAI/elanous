@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-WEB-CELL-ORIGIN": {
+      "expect": "green",
+      "reason": "The live Nexus listener and relay serve chat to same-origin frames and refuse foreign frames or frames without a source.",
+      "greenSince": "2026-12-14 APPS-WEB-CELL-ORIGIN"
+    }
+  }
+}

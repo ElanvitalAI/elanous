@@ -12,6 +12,7 @@ import { tickAgent } from '../runtime.js';
 import { withPolicies } from '../policy-context.js';
 import type { AgentBody, BodyCtx, Observation } from '../runtime.js';
 import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triagePath, writeTriageFile, type ReviewLoopDeps } from './review-loop-kind.js';
+import { loadTickBudgetPolicy } from '../../kit/loop-tick-budget/index.js';
 import { ReviewSlotLedger } from '../../agent-substrate/review-runner-guard.js';
 import { emptyReviewLoopState, readReviewLoopState, withReviewLoopStateLock, writeReviewLoopState } from '../../kit/review-loop/index.js';
 import { loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
@@ -24,7 +25,7 @@ const k = (pr: number, head: string) => `${pr}@${head.slice(0, 12)}`;
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
-function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: number; freeSlots?: number; unreadableLedger?: boolean; refuseStart?: boolean } = {}) {
+function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: number; freeSlots?: number; unreadableLedger?: boolean; refuseStart?: boolean; nowMs?: () => number } = {}) {
   // Mission TMPDIR can sit under the operational root, where the test write guard blocks stage-ledger writes.
   const root = mkdtempSync(join('/tmp', 'review-loop-clear-stale-')); dirs.push(root);
   const stateRoot = join(root, 'state'); const results = join(root, 'review-results'); mkdirSync(results, { recursive: true });
@@ -32,6 +33,7 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
   const started: number[] = []; const triaged: string[] = [];
   const dec = (pr: number): ReviewDecision => ({ pr, primary: 'terra', reviewer: null, order: ['terra'], fallback: [], blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: '' });
   const deps: ReviewLoopDeps = {
+    ...(o.nowMs ? { nowMs: o.nowMs } : {}),
     landRows: () => o.unreadableLedger ? null : rows,
     decide: dec,
     freeSlots: () => o.freeSlots ?? 4,
@@ -52,16 +54,89 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
   const model = reviewerModel('claude-acp', loadReviewMixPolicy());
   const save = (pr: number, head: string, verdict: string, extra: Record<string, unknown> = {}) =>
     writeFileSync(join(results, `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict, headCommit: head, reviewer: 'claude-acp', model, respondedModel: `claude-${model}`, mustFix: ['이름 바꾸기'], shouldFix: [], ...extra }));
-  const tick = (at = now) => withPolicies(policies, async () => {
+  const tick = (at = now, beforeActions?: () => void) => withPolicies(policies, async () => {
     const ctx = { now: at, card } as unknown as BodyCtx;
     const obs = await body.observe(ctx) as Observation;
     const planned = body.plan(obs, ctx);
+    beforeActions?.();
     const lines: string[] = [];
     for (const p of planned) lines.push((await body.actions[p.action]!.run(p.target ?? '', { ...ctx, obs, by: 'test' })).line);
     return { obs, planned: planned.map(p => `${p.action}:${p.target}`), lines };
   });
   return { tick, save, results, home, started, triaged, body, card, stateRoot, deps, state: () => readReviewLoopState(home) };
 }
+
+test('the deadline after planning cannot starve eight planned reviews', async () => {
+  const w = world(Array.from({ length: 8 }, (_, i) => ({ pr: 51000 + i, head: headOf(51000 + i) })));
+  const budgetMs = loadTickBudgetPolicy(w.card.id).budgetMs;
+  let clock = now.getTime();
+  const deps: ReviewLoopDeps = {
+    ...w.deps,
+    nowMs: () => clock,
+    freeSlots: () => 8,
+  };
+  const body = createReviewLoopBody(w, deps);
+  const report = await tickAgent(w.card, { ...body, plan: (obs, ctx) => {
+    const planned = body.plan(obs, ctx);
+    clock += budgetMs;
+    return planned;
+  } }, {
+    memory: fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor), post: () => null, beat: () => {}, llm: null,
+  }, now);
+  expect({ planned: report.planned, started: w.started.length, deferred: report.deferred?.length ?? 0 }).toEqual({
+    planned: 8, started: 2, deferred: 6,
+  });
+  expect(report.acted).toHaveLength(2);
+  expect(report.acted).toContain('review:51000@0000c738abab');
+  expect(report.deferred?.every(line => line.endsWith('리뷰 시작 예산 소진 — 다음 틱'))).toBe(true);
+});
+
+test('cold author cache cannot starve starts after observation exhausts the budget', async () => {
+  const w = world(Array.from({ length: 8 }, (_, i) => ({ pr: 51000 + i, head: headOf(51000 + i) })));
+  const policy = loadTickBudgetPolicy(w.card.id);
+  let clock = now.getTime();
+  const deps: ReviewLoopDeps = {
+    ...w.deps,
+    nowMs: () => clock,
+    freeSlots: () => { clock += policy.budgetMs; return 8; },
+    authorFamilies: () => ['fixture-family'],
+    decide: (pr, families) => {
+      const pick = w.deps.decide(pr);
+      return families?.includes('fixture-family')
+        ? { ...pick, primary: 'gemini-acp', reviewer: 'gemini-acp', order: ['gemini-acp'] }
+        : pick;
+    },
+  };
+  const report = await tickAgent(w.card, createReviewLoopBody(w, deps), {
+    memory: fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor), post: () => null, beat: () => {}, llm: null,
+  }, now);
+  expect(report.planned).toBe(8);
+  expect(w.started).toEqual([51000, 51001]);
+  expect(w.state().runs.map(run => run.reviewer)).toEqual(['gemini-acp', 'gemini-acp']);
+});
+
+test('author lookup receives only the pre-start budget', async () => {
+  const pr = 51000;
+  const w = world([{ pr, head: headOf(pr) }]);
+  let clock = now.getTime();
+  const timeouts: Array<number | undefined> = [];
+  const deps: ReviewLoopDeps = {
+    ...w.deps,
+    nowMs: () => clock,
+    authorFamilies: (_pr, _head, _repo, timeoutMs) => {
+      timeouts.push(timeoutMs);
+      clock += timeoutMs ?? 0;
+      return ['fixture-family'];
+    },
+  };
+  const report = await tickAgent(w.card, createReviewLoopBody(w, deps), {
+    memory: fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor), post: () => null, beat: () => {}, llm: null,
+  }, now);
+  expect(timeouts).toEqual([105_000]);
+  expect(w.started).toEqual([51000]);
+  expect(report.phaseMs?.budgetWaits).toBe(105_000);
+  expect(report.deferred).toBeUndefined();
+});
 
 test('missing land ledger is unreadable rather than an empty queue', () => {
   const root = mkdtempSync(join(tmpdir(), 'review-loop-missing-ledger-')); dirs.push(root);
@@ -177,6 +252,35 @@ describe('review loop settle — same-head older results without a settle record
     expect(t.lines[0]).toContain('같은 head 옛 결과 정리');
     expect(readFileSync(join(w.home, 'verdicts.jsonl'), 'utf8').trim().split('\n').length).toBe(1);
     expect(t.obs.kpi).toBe(0);
+  });
+
+  test('a settle just before the hard deadline is checkpointed without running reclaim', async () => {
+    const pr = 51001; const head = headOf(pr);
+    const w = world([]);
+    w.save(pr, head, 'PASS');
+    const state = w.state();
+    state.runs.push({ pr, head, reviewer: 'terra', startedAt: now.toISOString(), pid: null, token: 'finished-slot', log: '', attempt: 1 });
+    writeReviewLoopState(w.home, state);
+    const { budgetMs } = loadTickBudgetPolicy(w.card.id);
+    const deadline = now.getTime() + budgetMs;
+    let clock = now.getTime();
+    let released = 0;
+    const deps: ReviewLoopDeps = {
+      ...w.deps,
+      nowMs: () => clock,
+      freeSlots: () => { clock = deadline - 1; return 8; },
+      release: () => { released++; clock += budgetMs; },
+    };
+    const memory = fileAgentMemory(w.stateRoot, w.card.id, w.card.supervisor);
+    const report = await tickAgent(w.card, createReviewLoopBody(w, deps), {
+      memory, post: () => null, beat: () => {}, llm: null,
+    }, now);
+    expect(clock).toBeLessThanOrEqual(deadline);
+    expect(released).toBe(0);
+    expect(report.acted).toEqual([]);
+    expect(report.deferred?.[0]).toContain('리뷰 정리 예산 소진 — 다음 틱');
+    expect(memory.readState().marks?.['review-loop:maintenance']).toBe('["settle","51001@0000c739abab"]');
+    expect(w.state().settled[k(pr, head)]).toBeUndefined();
   });
 
   test('(a2) a same-head PASS result → settled with no triage file (the land graph clears PASS itself) · security finding → author card', async () => {
@@ -636,5 +740,52 @@ describe('REVIEW-POOL-NO-VERDICT — the body bounds no-result runs per key and 
     const { planned } = await w.tick();
     expect(w.started).toEqual([]);
     expect(planned).toContain(`settle:${k(pr, newHead)}`);
+  });
+});
+
+// REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD (12-15 02:20 KST: 13 train-held heads whose PR-own diff carried an older settled FAIL were
+// skipped by the loop · the train never carries a classified review across heads, so its ask needs this exact head on the record).
+describe('a train ask on a head whose equal-identity older head is settled', () => {
+  const pr = 52010; const oldHead = headOf(pr, 'cd'); const head = headOf(pr, 'ef');
+  const id = 'f'.repeat(64); const key = `${pr}@id:${id}`;
+  const setup = () => {
+    const w = world([]);
+    w.deps.identityKey = () => id;
+    w.deps.sameIdentity = () => true;
+    w.deps.trainRequests = () => [{ pr, head, since: now.toISOString(), trainAskedAt: now.toISOString() }];
+    const s = w.state();
+    s.settled[key] = { at: now.toISOString(), pr, head: oldHead, reviewer: 'terra', verdict: 'fail', disposition: 'author-card', must: ['core finding'], edge: [], rejected: [] };
+    writeReviewLoopState(w.home, s);
+    return w;
+  };
+
+  test('is reviewed on the asked head (was: skipped as «already settled» · 0 candidates)', async () => {
+    const w = setup();
+    const { planned, obs } = await w.tick();
+    expect(planned).toEqual([`review:${key}`]);
+    expect(w.started).toEqual([pr]);
+    expect(w.state().runs.map(r => r.head)).toEqual([head]);
+    expect(obs.kpi).toBe(0);
+  });
+
+  test('a saved result of the asked head settles it under the same key (not «이미 정리됨») · the next tick plans nothing', async () => {
+    const w = setup();
+    w.save(pr, head, 'fail');
+    const first = await w.tick();
+    expect(first.planned).toEqual([`settle:${key}`]);
+    expect(first.lines.some(l => l.includes('이미 정리됨'))).toBe(false);
+    expect(w.state().settled[key]?.head).toBe(head);
+    const second = await w.tick();
+    expect(second.planned).toEqual([]);
+    expect(w.started).toEqual([]);
+  });
+
+  test('without a train ask the identity carry still answers it (one review per PR-own diff)', async () => {
+    const w = setup();
+    w.deps.trainRequests = () => [];
+    w.deps.landRows = () => [{ at: now.toISOString(), pr, head, event: 'decision', cls: 'review-required' }];
+    const { planned } = await w.tick();
+    expect(planned).toEqual([]);
+    expect(w.started).toEqual([]);
   });
 });

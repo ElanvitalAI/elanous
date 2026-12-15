@@ -3,6 +3,7 @@
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { acquireLock, graphLandingClaims, readLedger } from '../land-graph/land-graph.js';
 import type { LandTrainPolicy } from '../land-graph/train/plan.js';
 import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
 import type { GreenGitHub, LivePaths } from '../land-graph/train/live.js';
@@ -30,6 +31,20 @@ export function trainIdentityPorts(live: Pick<typeof import('../land-graph/train
   };
 }
 
+/** Serialize train reservation with the single-PR tick's decision and landing reservation. */
+export function liveClaimTake(stateRoot: string): NonNullable<ServeDeps['claimTake']> {
+  return (cars, take) => {
+    const release = acquireLock(stateRoot);
+    if (!release) return [];
+    try {
+      const claims = graphLandingClaims(readLedger(stateRoot));
+      const accepted = cars.filter(car => claims.get(car.pr) !== car.head);
+      take(accepted);
+      return accepted;
+    } finally { release(); }
+  };
+}
+
 export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   deps: Omit<ServeDeps, 'queue' | 'wait' | 'greenIntake' | 'greenDeparture'> & { queue: ReturnType<typeof fileQueueStore> },
   clock?: { wait(ms: number): Promise<void> },
@@ -38,7 +53,10 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
 ) {
   const { createGreenIntake, watchGreenReceipts } = await import('../land-graph/train/green-intake.js');
   const { liveGreenSource } = await import('../land-graph/train/live.js');
-  const { serveQueue, lastIntakeHolds, recordedDrillTakeovers } = await import('../land-graph/train/queue.js');
+  const { serveQueue, lastIntakeHolds, recordedDrillTakeovers, landTrainQueuePath } = await import('../land-graph/train/queue.js');
+  // LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: the recorded drops beside the queue (`eln land train drop`) — the intake never re-adds that PR@head.
+  const { queueDropFile, queueDropReader } = await import('../land-graph/train/queue-drop.js');
+  const dropped = queueDropReader(queueDropFile(landTrainQueuePath(paths.stateRoot, env)));
   const now = deps.now ?? Date.now;
   const source = liveGreenSource(paths, github, env, policy.check.timeoutSec * 1000);
   // TRAIN-STALE-PR-EVICT (graphs/policies/land-train.yaml intake.stale_evict): old PRs refused for one cause N× leave the queue → BRD.
@@ -53,7 +71,7 @@ export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,
   const cap = policy.intake.greenReadmitCap;
   if (cap === undefined) throw new Error('land-train policy: intake.green_readmit_cap is required for serve');
   const tickMs = policy.intake.idleSec * 1000;
-  const intake = createGreenIntake({ ...deps, ...source, ledgerFile: paths.ledgerFile,
+  const intake = createGreenIntake({ ...deps, ...source, ledgerFile: paths.ledgerFile, dropped,
     ...(evictMod ? { evicted: evictedNow } : {}) }, {
     cap, tickMs, windowMs: policy.train.receiptMaxAgeMin * 60_000,
     ...(policy.intake.greenOrphanLookbackH === undefined ? {} : { orphanLookbackMs: policy.intake.greenOrphanLookbackH * HOUR_MS }),
@@ -132,6 +150,28 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count }) : `GREEN PRs outside the queue: ${count}`);
       } catch (e) { console.error(`land train status: ${String(e)}`); process.exitCode = 1; }
     });
+  // LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: the one door to take a PR@head off the lane with a reason the green intake honors.
+  train.command('drop').argument('<pr>').requiredOption('--head <sha>', 'the head being dropped (12–40 hex) — a new head boards again')
+    .requiredOption('--reason <text>', 'why (shown on every intake skip)').option('--by <seat>', 'who drops', process.env.ELANOUS_TRACK ?? 'OP').option('--json')
+    .description('take a PR off the lane queue for this head and record why (<queue>.drops.jsonl) — the green intake never re-adds that PR@head')
+    .action(async (pr: string, o: { head: string; reason: string; by: string; json?: boolean }) => {
+      try {
+        const live = await import('../land-graph/train/live.js');
+        const { fileQueueStore, landTrainQueuePath } = await import('../land-graph/train/queue.js');
+        const { dropQueueLine, queueDropFile } = await import('../land-graph/train/queue-drop.js');
+        const paths = statusIo.paths?.() ?? live.livePaths();
+        const file = landTrainQueuePath(paths.stateRoot, statusIo.env);
+        const now = () => new Date(statusIo.now?.() ?? Date.now());
+        const res = dropQueueLine(fileQueueStore(file), queueDropFile(file), { pr: Number(pr), head: o.head, by: o.by, why: o.reason }, now);
+        if (!res) throw new Error('queue lock busy — nothing written, retry');
+        appendFileSync(paths.ledgerFile, `${JSON.stringify({ at: res.drop.at, event: 'train.queue-drop', pr: res.drop.pr, head: res.drop.head,
+          by: res.drop.by, why: res.drop.why, removed: res.removed, kept: res.kept })}\n`);
+        (statusIo.print ?? console.log)(o.json ? JSON.stringify({ ...res.drop, removed: res.removed, kept: res.kept })
+          : [`dropped #${res.drop.pr} @${res.drop.head.slice(0, 12)} by ${res.drop.by} · ${res.drop.why}`,
+            res.removed.length ? `  removed: ${res.removed.join(' ')}` : '  removed: none (no line for this head · the drop is recorded)',
+            ...(res.kept.length ? [`  kept (another head): ${res.kept.join(' ')}`] : [])].join('\n'));
+      } catch (e) { console.error(`land train drop: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
   train.command('serve').option('--json').description('serve the lane queue file (LAND_TRAIN_QUEUE · `PR|note` lines · its flock) — up to intake.workers trains in flight with disjoint files · sent-back cars go back to the queue head')
     .action(async () => {
       try {
@@ -195,6 +235,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const { trainDepartureLease } = await import('../land-graph/train/serve-fence.js');
         const res = await serveLandTrain(policy, paths, {
           queue,
+          claimTake: liveClaimTake(paths.stateRoot),
           departureLease: trainDepartureLease,
           stacks: (reservedPrs) => {
             const read = () => stackStore.read().filter(pair => !reservedPrs.has(pair.child) && !reservedPrs.has(pair.base));
@@ -249,7 +290,16 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const paths = live.livePaths();
         const { cars, skipped } = await live.resolveCars(prsOf(args), paths);
         for (const s of skipped) console.error(`LAND_TRAIN skip #${s.pr} · ${s.why}`);
-        const res = await runLandTrain(cars, live.livePorts(policy, paths), policy);
+        const ports = live.livePorts(policy, paths);
+        let boarded: typeof cars = [];
+        liveClaimTake(paths.stateRoot)(cars, accepted => {
+          boarded = accepted;
+          if (accepted.length) ports.ledger({ event: 'train.take', prs: accepted.map(c => c.pr) });
+        });
+        for (const c of cars) if (!boarded.includes(c)) skipped.push({ pr: c.pr, why: 'single-PR claim or claim lock busy', transient: true });
+        let res;
+        try { res = await runLandTrain(boarded, ports, policy); }
+        finally { if (boarded.length) ports.ledger({ event: 'train.serve-done', cars: boarded.map(c => c.pr) }); }
         console.log(o.json ? JSON.stringify({ ...res, skipped }) : [
           `land train · ${res.status} · landed ${res.landed.map((l) => '#' + l.pr).join(' ') || '—'} · checks ${res.kpis.checks} (wasted ${res.kpis.wastedChecks}) · checks/landing ${res.kpis.checksPerLanding ?? '-'}`,
           `신선도 제외 ${res.staleDiverts?.length ?? 0} (behind ${res.staleDiverts?.filter(r => r.why === 'behind').length ?? 0} · age ${res.staleDiverts?.filter(r => r.why === 'age').length ?? 0} · conflict ${res.staleDiverts?.filter(r => r.why === 'conflict').length ?? 0} · pretsc ${res.staleDiverts?.filter(r => r.why === 'pretsc-red').length ?? 0})`,

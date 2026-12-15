@@ -71,7 +71,7 @@ export interface ReceiptRehome {
   /** The desk job for (pr, head) that is not terminal · null = none. */
   open(pr: number, head: string): RehomeJob | null;
   /** Submit (idempotent by the desk launchKey pr ⊕ head). `security` = the one security re-gate of this head (RECEIPT-SOURCE-REGATE). */
-  submit(pr: number, head: string, why: string, o?: { readonly security?: boolean }): { key: string; reused: boolean; terminal: boolean; status: string; skip?: string };
+  submit(pr: number, head: string, why: string, o?: { readonly security?: boolean; readonly supply?: boolean }): { key: string; reused: boolean; terminal: boolean; status: string; skip?: string };
   /** This requester's terminal jobs not yet collected (collecting lets the desk gc them after keep_done_min). */
   collect(): RehomeJob[];
 }
@@ -92,7 +92,8 @@ export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedT
       : supplyWhy !== undefined ? { stranded: true, why: supplyWhy } : r.stranded(pr, head);
     if (!s.stranded) return { pr, head, action: 'not-stranded', why: s.why };
     if (requestedThisTick >= r.perTickMax) return { pr, head, action: 'capped', why: `${s.why} · re-gate cap ${r.perTickMax}/tick reached · next tick` };
-    const sub = securityRepairWhy !== undefined ? r.submit(pr, head, s.why, { security: true }) : r.submit(pr, head, s.why);
+    const reason = securityRepairWhy !== undefined ? { security: true } : supplyWhy !== undefined ? { supply: true } : undefined;
+    const sub = r.submit(pr, head, s.why, reason);
     if (sub.skip) return { pr, head, action: 'skipped', why: sub.skip, key: sub.key };
     if (sub.reused && sub.terminal) return { pr, head, action: 'spent', why: `${s.why} · re-gate ${sub.key} already ${sub.status} (desk retries spent)`, key: sub.key };
     return { pr, head, action: sub.reused ? 'in-flight' : 'requested', why: `${s.why} · re-gate ${sub.key}${sub.reused ? ' (reused)' : ''}`, key: sub.key };

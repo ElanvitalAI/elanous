@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RESOURCE-LADDER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RESOURCE-LADDER-PROOF.ts
+  - id: GOAL-LAND-REPAIR-45834-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RESOURCE-LADDER-PROOF.ts

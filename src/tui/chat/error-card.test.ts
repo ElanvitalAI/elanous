@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { nextTuiErrorCard } from './error-card.js';
+import { classifyTurnFailure, nextTuiErrorCard } from './error-card.js';
 
 test('failure card keeps public detail safe and gives one compact recovery line', () => {
   const secret = `sk-or-v1-${'d'.repeat(64)}`;
@@ -28,4 +28,10 @@ test('public turn failure card renders old and new failure detail in English', (
   expect(nextTuiErrorCard('요청을 처리하지 못했습니다. (Rate limit exceeded)')[0])
     .toBe('✘ Could not process the request. (Rate limit exceeded)');
   expect(nextTuiErrorCard('unrelated failure')[0]).toBe('✘ unrelated failure');
+});
+
+test('TUI-MODEL-SWITCH-EASY: Gemini «API key not valid» (HTTP 400) is classed as an authentication failure', () => {
+  expect(classifyTurnFailure('ApiError: {"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}')).toBe('Authentication was denied');
+  expect(classifyTurnFailure('the api key is expired')).toBe('Authentication was denied');
+  expect(classifyTurnFailure('model not valid for this request')).toBeNull();
 });

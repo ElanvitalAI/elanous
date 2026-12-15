@@ -29,7 +29,6 @@ let hang: Set<string>;
 let security: Set<string>;
 let detected: Record<string, Detected>;
 let pollRows: string[];
-let nextNotes: string | null;
 const procs = new Map<number, { step: string; logPath: string }>();
 
 function probes(): ConditionProbes {
@@ -61,7 +60,6 @@ function deps(mode: Mode): ExecDeps {
     alive: (p) => hang.has(procs.get(p)?.step ?? ''),
     post: (to, kind, body) => { mail.push({ to, kind, body }); return `msg#${mail.length}`; },
     planOptions: OPTS,
-    readNextNotes: () => nextNotes,
   };
 }
 
@@ -74,7 +72,7 @@ const op = (answer: 'GO' | 'NO-GO') => JSON.stringify({ poll: '0.3.36:L-3', vote
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'release-graph-'));
-  mail = []; started = []; exits = {}; exitLogs = {}; hang = new Set(); security = new Set(); detected = {}; pollRows = [op('GO')]; nextNotes = '## What you get\nA benefit\n'; procs.clear();
+  mail = []; started = []; exits = {}; exitLogs = {}; hang = new Set(); security = new Set(); detected = {}; pollRows = [op('GO')]; procs.clear();
   at('2026-11-25T12:00:00.000Z');
   createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: '/h/prep' }, now, OPTS);
 });
@@ -99,12 +97,20 @@ test('dev-bump: pr land --hold exit 1 hard-stops without finishing and wakes REL
   expect(started).not.toContain('publish');
 });
 
-test('empty What you get emits one advisory and does not stop cut', async () => {
-  nextNotes = '# Next\n## What you get\n<!-- fill this in -->\n\n## Feat\n- Other changes\n';
+test('notes waits for the recorded cut and blocks publication on failure', () => {
+  const notes = releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, OPTS)
+    .find(step => step.id === 'notes');
+  expect(notes?.needs).toEqual(['cut']);
+  expect(notes?.hard).toBe(true);
+});
+
+test('a failed notes command stops publication and cards OP once', async () => {
+  exits.notes = 1;
   await tickFor('live', 10 * 60);
   expect(started.filter(x => x === 'cut')).toHaveLength(1);
-  expect(mail.filter(x => x.body.includes('What you get is empty or missing'))).toHaveLength(1);
-  expect(loadRun(root, V)!.hardStop).toBeFalsy();
+  expect(started).not.toContain('publish');
+  expect(mail.filter(x => x.to === 'OP' && x.body.includes('notes exited 1'))).toHaveLength(1);
+  expect(loadRun(root, V)!.hardStop?.step).toBe('notes');
 });
 
 test('failed active HQ rail blocks restart and update-all', async () => {
@@ -115,13 +121,6 @@ test('failed active HQ rail blocks restart and update-all', async () => {
   expect(started).toContain('rail');
   expect(started).not.toContain('els-restart');
   expect(started).not.toContain('update-all');
-});
-
-test('populated What you get does not emit the empty-section advisory', async () => {
-  nextNotes = '# Next\n## What you get\n- A user benefit\n\n## Feat\n';
-  await tickFor('live', 10 * 60);
-  expect(started.filter(x => x === 'cut')).toHaveLength(1);
-  expect(mail.filter(x => x.body.includes('What you get'))).toHaveLength(0);
 });
 
 test('rollover follows actual cut, retries failure, and does not wait for publish', async () => {
@@ -201,7 +200,7 @@ describe('plan', () => {
 
   test('hard-stops on build, publish, and rail failure; update-all waits for the els restart', () => {
     const steps = stepsFor(loadRun(root, V)!, OPTS);
-    expect(steps.filter(s => s.hard).map(s => s.id)).toEqual(['cut', 'prepare', 'publish', 'npm', 'rail', 'dev-bump']);
+    expect(steps.filter(s => s.hard).map(s => s.id)).toEqual(['notes', 'cut', 'prepare', 'publish', 'npm', 'rail', 'dev-bump']);
     expect(steps.find(s => s.id === 'update-all')!.needs).toEqual(['els-restart']);
     expect(steps.find(s => s.id === 'publish')!.needs).toEqual(['prepare', 'go', 'notes-public']);
     expect(steps.filter(s => s.always).map(s => s.id)).toEqual(['traffic-restore']);
@@ -331,7 +330,7 @@ describe('plan', () => {
   test('critical path with the measured warm durations', () => {
     const cp = criticalPath(stepsFor(loadRun(root, V)!, OPTS));
     // RELEASE-DOCS-ZERO-CHANGE: the notes PR's wait for main (20 min expected) is now the long pole after publish
-    expect(cp.path).toEqual(['cut', 'cut-push', 'prepare', 'publish', 'notes-land', 'docs', 'verify']); // prepare-remote needs release/<v> pushed
+    expect(cp.path).toEqual(['cut', 'notes', 'prepare', 'publish', 'notes-land', 'docs', 'verify']); // notes and cut-push tie
     expect(cp.minutes).toBe(42);
     expect(cp.serialMinutes).toBe(110);
   });

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-CANVAS-RUN-DAEMON-DOOR": { "expect": "green", "reason": "Operator-gated saved graph execution, stop and shell continuation.", "greenSince": "2026-12-15" }
+  }
+}

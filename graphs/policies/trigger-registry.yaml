@@ -21,7 +21,9 @@ run_concurrency:
   # 07:50Z → 12-11 07:50Z, the non-reserve think graphs) → 8 · 18 open = the HQ host's 18 cores (one mostly LLM-waiting run per core,
   # ~0.5 GB each = 9 GB of 128 GB) — boot CPU is bounded by start_rate below and its load shed, not by this. Replay: ordinary 6 →
   # fleet-conductor deferred 4–8 ticks · 8 → 0. Was 12 (12-01 → 12-11).
-  hq_max: 18
+  # LAND-GRAPH-RESERVE-MEMBER (OP 12-15 00:5x KST · 착지 KPI 1순위): 19 = reserve 11 ⊕ ordinary 8 — the land body joins the reserve with
+  # its own slot (below) and the ordinary floor stays 8. Was 18 (12-11 → 12-15).
+  hq_max: 19
   # TRIGGER-SUPERVISOR-RESERVED-SLOTS (12-09 08:2x KST): train-manager had no tick for 2 h while hq_max stayed full of ordinary
   # runs (185 deferred windows) and landing fell to 7–9/h. Supervisor loops admit into their own slots outside hq_max; a
   # supervisor window still deferred past lag_min sheds the newest ordinary live runs (exact pid ⊕ start · the run's own retry
@@ -62,7 +64,8 @@ run_concurrency:
     #            held it 20–60 min and shed fleet-conductor 23×). Classed every tick from the REGISTERED declarations.
     derive_kpi_inputs: primary
     # 1800 s = the loop agents' own think-tick deadline (failure.goal_deadline_min 30 on dsp · run-doctor · train-manager · fleet-conductor):
-    # a think tick fits, a 45 min+ body (land-graph 2700 · guardian-spot-workers 45 · landing-heal/repair 70 · res-burst-lease 120) is a batch.
+    # a think tick fits, a 45 min+ body (guardian-spot-workers 45 · landing-heal/repair 70 · res-burst-lease 120) is a batch. land-graph left
+    # the batch class (LAND-TICK-CELL-LINK-SWEEP-BUDGET 12-15): its run is bounded at 1800 s below → a reserve member by the derive rule.
     batch_over_sec: 1800
     # `partition` = two fixed shares that never borrow (reserved first attempts ≤ slots · the rest ≤ hq_max − slots · the start gate
     # splits the same way) — the reserve can no longer empty the ordinary floor, and no shed is needed (an ordinary run never holds a
@@ -71,7 +74,10 @@ run_concurrency:
     # RESERVE-SLOTS-10 (SUPERVISOR-RESERVE-RESHAPE · replay src/loops/supervisor-reserve-reshape.sim.test.ts): the 25 members' open
     # runs on the 24 h ledger 12-10 07:50Z → 12-11 07:50Z: mean 7.0 · p90 10 → 10. Replay of 12-11 02:54–03:38Z ⊕ 04:00–05:00Z:
     # 9 slots → supervisor ticks 88 % · 10 → 97–98 %. Was 8 (carve · 29 members).
-    slots: 10
+    # LAND-GRAPH-RESERVE-MEMBER (OP 12-15): land-graph is a member again (run cap 1800 s · run_timeout below) — replay 12-11 04:00–05:00Z
+    # with its bounded runs (≤ tickLand 314 s ⊕ sweep.budget_sec): 10 slots → supervisor ticks 82.5 % (land-graph 5/5 starts) · 11 → 90.2 %
+    # (5/5) · as a batch it started 0 of 5 windows in that hour (27 defer ticks). Was 10.
+    slots: 11
     # exceptions (no supervises edge names them yet — the owner adds the edge to its agent.yaml, then the line goes · a batch here is
     # still classed out: cron-latest-refresh-e8f2 declares 65 min → first in line in the ordinary share):
     # supervisor-auditor-agent: judge-butler supervises it for watch_only_agents, a KPI its agent.yaml does not declare (12-11 ran 9 of 50).
@@ -169,8 +175,13 @@ run_timeout:
   # failure.goal_deadline_min gets that deadline × 60 instead (TRIGGER-RUN-CAP-DEADLINE) — per_graph entries stay authoritative.
   default_sec: 1200
   per_graph:
-    # land-graph goal_deadline_min 45 — matches goal_deadline_min (45 min = 2700 s; TRIGGER-TIMEOUT-KILL-REACH: 1800 s tripped mid-pass at 31–46 min while tick was still finishing).
-    land-graph: 2700
+    # land-graph goal_deadline_min 30 = 1800 s (LAND-TICK-CELL-LINK-SWEEP-BUDGET · OP 12-15 00:3x KST). Was 2700 (TRIGGER-TIMEOUT-KILL-REACH:
+    # 1800 s tripped mid-pass at 31–46 min while lands ran inside the tick). Since TRAIN-MANAGER v4 the lands are desk jobs (tick budget
+    # 600 s · decide 180 s) and the post-merge cell-link sweep now runs in a worker killed at sweep.budget_sec (180 s): a run is
+    # tickLand ~3 min ⊕ ≤ 3 min sweep. The 2700 s cap classed land-graph a batch (> batch_over_sec 1800) → ordinary share → 12-12..14
+    # 40–55 starts a day (12-09 87 · 12-11 84), every start after 3–5 cap-deferred windows, finisher batches (≤ 3 pregate ⊕ 3 refresh
+    # a tick) every ~40 min · pending 108. At 1800 s it is a reserve member again (train-manager · lands_per_hour primary).
+    land-graph: 1800
     # gate-desk goal_deadline_min 5 — one desk pass is seconds; 5 min is a hung desk.
     gate-desk: 300
   # A first-attempt launch later than this after its window is shown «late» in the watchers roll-up (tick beat 60 s + one miss).
@@ -230,3 +241,11 @@ memo:
   ignore_fields: [at, runId, window, durationMs, ageMs, startedAt, endedAt, pid]
   # Bypasses include event predicates, manual fires, retries, explicit wake signals, and graph mtime or pinned path changes.
   exempt: ['cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
+# LAND-TICK-FAIL-REASON-VISIBLE: a failed tick says why in ONE line — exit code ⊕ the child's last stderr line, secrets masked.
+# The cap holds for the recipe result line (scripts/graph-cmd-outcome.ts → graph run reason → launch error) and for the
+# `· why:` of the repeated-failure alarm card (memoAlarm). Readers: src/graph-runner/failure-reason.ts parseFailureWhyMax.
+failure_why:
+  max_chars: 300
+  # The wrapper keeps only this many trailing bytes of the child's stdout and of its stderr (each) — a loud or long tick never
+  # grows its memory (review core#7.1); the why is read from that tail.
+  tail_bytes: 16384

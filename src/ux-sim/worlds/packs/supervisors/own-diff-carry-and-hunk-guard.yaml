@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OWN-DIFF-CARRY-AND-HUNK-GUARD, module: src/ux-sim/sim-world/supervisors/own-diff-carry-and-hunk-guard.ts }

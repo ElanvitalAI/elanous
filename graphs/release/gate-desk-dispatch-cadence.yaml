@@ -1,0 +1,4 @@
+# The registry watches last-dispatch, retries a missed goal, and hands off an exhausted window.
+stallMinutes: 5
+maxRestarts: 1
+owner: GUARDIAN

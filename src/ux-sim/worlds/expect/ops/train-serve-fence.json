@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-SERVE-FENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The original HQ finishes its running train. After lease transfer, the departure fence records the successor and the waiting car stays queued."
+    }
+  }
+}

@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { buildDashboardControlManual } from '../src/chat/mode/manual.js';
 import {
@@ -12,6 +12,7 @@ import {
 } from '../src/tool-runtime/index.js';
 import { resetSearchLoopGuardForTest } from '../src/skills/tools/search-loop-guard';
 import {
+  type SearchPlannerState,
   armSessionQuickControl,
   buildSessionRuntimeSystemMessages,
   buildSessionRuntimeTurnSystemMessages,
@@ -33,6 +34,7 @@ import {
   resolveSessionTurnProfile,
   setSessionPreferredSurface,
   summarizeSessionSurface,
+  SEAT_SEARCH_NATIVE_FAMILY_IDS,
 } from '../src/session-runtime/index.js';
 
 function runGit(cwd: string, args: string[]): void {
@@ -48,6 +50,29 @@ function runGit(cwd: string, args: string[]): void {
     },
   });
 }
+
+// Seat surfaces (control · ops-ui · ops-fleet …) ship the read-only search families immediately after their host
+// families (#40040 · #40047 · #40070 → SEAT_SEARCH_NATIVE_FAMILY_IDS), and self-ops carries memory_save · firecrawl.
+// MAIN-INDEX-TEST-RED 12-15: the old (2)-family block asserted the posture from before those PRs.
+const CONTROL_SURFACE_FAMILIES_BLOCK = [
+  '## Surface families (7)',
+  'These families define the operator posture for the current surface before any extra intent-based tools are opened.',
+  '',
+  '- **ui-inspect** [host] — Read-only Elanous UI and pane/view inspection.',
+  '  Tools: `view_getConfig`, `pane_getState`',
+  '- **self-ops** [host] — Elanous self-awareness and autonomous-system observability (missions, ops, memory, sessions, schedules).',
+  '  Tools: `ops_status`, `autopilot_missions`, `self_recall`, `memory_recall`, `memory_save`, `session_manage`, `schedule_manage`, `fact_check`, `firecrawl`, `se_build`',
+  '- **code-glob** [native] — Find files by path pattern.',
+  '  Tools: `Glob`',
+  '- **code-grep** [native] — Search source text and symbols by pattern.',
+  '  Tools: `Grep`',
+  '- **code-read** [native] — Read a file from disk for coding and source analysis.',
+  '  Tools: `Read`',
+  '- **code-list-dir** [native] — List directory entries with metadata.',
+  '  Tools: `ListDir`',
+  '- **docs-search** [native] — Search the project design docs (and configured reference sources) by topic.',
+  '  Tools: `DocsSearch`',
+].join('\n');
 
 describe('session-runtime system messages', () => {
   let repo: string;
@@ -310,15 +335,7 @@ describe('session-runtime surface profiles', () => {
     expect(sections).toContain('## Surface posture');
     expect(sections).toContain('- selection mode: fixed');
     expect(sections).toContain('- preferred surface: `control/agent`');
-    expect(sections).toContain([
-      '## Surface families (2)',
-      'These families define the operator posture for the current surface before any extra intent-based tools are opened.',
-      '',
-      '- **ui-inspect** [host] — Read-only Elanous UI and pane/view inspection.',
-      '  Tools: `view_getConfig`, `pane_getState`',
-      '- **self-ops** [host] — Elanous self-awareness and autonomous-system observability (missions, ops, memory, sessions, schedules).',
-      '  Tools: `ops_status`, `autopilot_missions`, `self_recall`, `memory_recall`, `session_manage`, `schedule_manage`, `fact_check`, `se_build`',
-    ].join('\n'));
+    expect(sections).toContain(CONTROL_SURFACE_FAMILIES_BLOCK);
     expect(sections).toContain('## Conditional families (3)');
   });
 
@@ -499,6 +516,7 @@ describe('dashboard control manual', () => {
     expect(summary.defaultFamilies.map(family => family.id)).toEqual([
       'ui-inspect',
       'self-ops',
+      ...SEAT_SEARCH_NATIVE_FAMILY_IDS,
     ]);
     expect(summary.conditionalFamilies.map(family => family.id)).toEqual([
       'ui-mutate',
@@ -513,6 +531,7 @@ describe('dashboard control manual', () => {
     expect(summary.defaultFamilies.map(family => family.id)).toEqual([
       'ui-inspect',
       'self-ops',
+      ...SEAT_SEARCH_NATIVE_FAMILY_IDS,
     ]);
     expect(summary.conditionalFamilies.map(family => family.id)).toEqual([
       'ui-mutate',
@@ -527,6 +546,7 @@ describe('dashboard control manual', () => {
     expect(summary.defaultFamilies.map(family => family.id)).toEqual([
       'self-ops',
       'fleet-core',
+      ...SEAT_SEARCH_NATIVE_FAMILY_IDS,
     ]);
     expect(summary.conditionalFamilies.map(family => family.id)).toEqual([
       'fleet-team',
@@ -556,15 +576,7 @@ describe('dashboard control manual', () => {
     expect(manual).toContain('Operator posture for elanous runtime control.');
     expect(manual).toContain('- selection mode: fixed');
     expect(manual).toContain('- preferred surface: `control/agent`');
-    expect(manual).toContain([
-      '## Surface families (2)',
-      'These families define the operator posture for the current surface before any extra intent-based tools are opened.',
-      '',
-      '- **ui-inspect** [host] — Read-only Elanous UI and pane/view inspection.',
-      '  Tools: `view_getConfig`, `pane_getState`',
-      '- **self-ops** [host] — Elanous self-awareness and autonomous-system observability (missions, ops, memory, sessions, schedules).',
-      '  Tools: `ops_status`, `autopilot_missions`, `self_recall`, `memory_recall`, `session_manage`, `schedule_manage`, `fact_check`, `se_build`',
-    ].join('\n'));
+    expect(manual).toContain(CONTROL_SURFACE_FAMILIES_BLOCK);
     expect(manual).toContain('## Conditional families (3)');
     expect(manual).toContain('- conditional families: `ui-mutate`, `prompt-ops`, `runtime-debug`');
     expect(manual).toContain('## Live tools (2)');
@@ -583,21 +595,17 @@ describe('dashboard control manual', () => {
           displayName: 'Read',
           description: 'read',
           promptSummary: 'read prompt',
-          surface: ['all'],
+          kind: 'read',
+          aliases: [],
+          host: ['all'],
+          safety: ['read-only'],
+          supportsParallel: true,
           defaultEnabled: true,
         },
       ],
     });
     expect(manual).toContain('## Surface posture');
-    expect(manual).toContain([
-      '## Surface families (2)',
-      'These families define the operator posture for the current surface before any extra intent-based tools are opened.',
-      '',
-      '- **ui-inspect** [host] — Read-only Elanous UI and pane/view inspection.',
-      '  Tools: `view_getConfig`, `pane_getState`',
-      '- **self-ops** [host] — Elanous self-awareness and autonomous-system observability (missions, ops, memory, sessions, schedules).',
-      '  Tools: `ops_status`, `autopilot_missions`, `self_recall`, `memory_recall`, `session_manage`, `schedule_manage`, `fact_check`, `se_build`',
-    ].join('\n'));
+    expect(manual).toContain(CONTROL_SURFACE_FAMILIES_BLOCK);
     expect(manual).toContain('## Conditional families (3)');
     expect(manual).not.toContain('## Native tools');
     expect(manual).toContain('`runtime-debug`');
@@ -688,7 +696,7 @@ describe('session-runtime turn system messages', () => {
       chatModeState: researchState,
     }), ordinaryText);
     expect(ordinaryMessages).toHaveLength(2);
-    expect(ordinaryMessages.some(message => message.content.includes('## Proactive Reconciliation'))).toBe(false);
+    expect(ordinaryMessages.some(message => (message.content as string).includes('## Proactive Reconciliation'))).toBe(false);
 
     const challengeText = '앞선 답변에서 출처를 확인했나? 근거가 빠졌다면 원래 질문을 다시 조사해 정정해줘.';
     const challengeMessages = buildSessionRuntimeTurnSystemMessages(resolveSessionTurnProfile({
@@ -731,6 +739,32 @@ describe('session-runtime turn system messages', () => {
 describe('session-runtime dispatch', () => {
   beforeEach(() => {
     resetSearchLoopGuardForTest();
+  });
+
+  // MAIN-INDEX-TEST-RED 12-15: the real-ripgrep tests below used to search the live repo `src` (≈ thousands of files,
+  // 0.75–1.2 s idle) and hit Bun's 5 s test deadline at gate load (msb1 load 16–21) — a RED that depended on the host,
+  // not on the guard. They now search a small fixture tree with the same shape (a subtree path, not the project root),
+  // so the scoped-analysis guard takes the same branch and the result is decided by the guard alone.
+  let grepFixtureRoot = '';
+  let grepFixtureSrc = '';
+  beforeAll(() => {
+    grepFixtureRoot = mkdtempSync(join(tmpdir(), 'session-runtime-grep-'));
+    grepFixtureSrc = join(grepFixtureRoot, 'src');
+    const files: Record<string, string> = {
+      'logger.ts': 'export const logger = { level: "debug" };\n',
+      'debug/log.ts': 'export function debug(message: string): void { void message; }\nexport function trace(): void {}\n',
+      'debug/call-stack.ts': '// trace the call stack for debug output\nexport const depth = 0;\n',
+      'display/debug-panel.ts': 'export const debugPanel = "debug";\n',
+      'session-runtime/router.ts': '// dashboard · session-runtime · llm routing\nexport const route = "llm";\n',
+    };
+    for (const [rel, body] of Object.entries(files)) {
+      const file = join(grepFixtureSrc, rel);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, body);
+    }
+  });
+  afterAll(() => {
+    if (grepFixtureRoot) rmSync(grepFixtureRoot, { recursive: true, force: true });
   });
 
   test('routes unresolved scheduler-named tools through plugin dispatch', async () => {
@@ -844,7 +878,7 @@ describe('session-runtime dispatch', () => {
   test('allows narrower path-scoped Grep during scoped structural analysis turns', async () => {
     const result = await dispatchSessionRuntimeTool('Grep', {
       pattern: 'debug|trace|logger',
-      path: 'src',
+      path: grepFixtureSrc,
       glob: '*.ts',
       output_mode: 'files_with_matches',
     }, {
@@ -860,16 +894,17 @@ describe('session-runtime dispatch', () => {
   });
 
   test('blocks repeated candidate-listing searches in the same scoped analysis turn until narrowing occurs', async () => {
-    const plannerState = {
-      phase: 'idle' as const,
+    const plannerState: SearchPlannerState = {
+      phase: 'idle',
       pendingCandidateScopeKey: null as string | null,
       suggestedCandidates: [] as string[],
       nextCandidateIndex: 0,
       maxAutoNarrowCandidates: 2,
+      scopeOpenedAtTurn: null,
     };
     const first = await dispatchSessionRuntimeTool('Grep', {
       pattern: 'debug|trace|logger',
-      path: 'src',
+      path: grepFixtureSrc,
       glob: '**/*.{ts,tsx}',
       output_mode: 'files_with_matches',
     }, {
@@ -884,7 +919,7 @@ describe('session-runtime dispatch', () => {
 
     const blocked = await dispatchSessionRuntimeTool('Grep', {
       pattern: 'dashboard|session-runtime|llm',
-      path: 'src',
+      path: grepFixtureSrc,
       glob: '**/*.{ts,tsx}',
       output_mode: 'files_with_matches',
     }, {
@@ -899,16 +934,17 @@ describe('session-runtime dispatch', () => {
   });
 
   test('Read clears the repeated candidate-listing guard for the same scoped analysis turn', async () => {
-    const plannerState = {
-      phase: 'idle' as const,
+    const plannerState: SearchPlannerState = {
+      phase: 'idle',
       pendingCandidateScopeKey: null as string | null,
       suggestedCandidates: [] as string[],
       nextCandidateIndex: 0,
       maxAutoNarrowCandidates: 2,
+      scopeOpenedAtTurn: null,
     };
     await dispatchSessionRuntimeTool('Grep', {
       pattern: 'debug|trace|logger',
-      path: 'src',
+      path: grepFixtureSrc,
       glob: '**/*.{ts,tsx}',
       output_mode: 'files_with_matches',
     }, {
@@ -935,16 +971,17 @@ describe('session-runtime dispatch', () => {
   });
 
   test('AstGrep clears the repeated candidate-listing guard for the same scoped analysis turn', async () => {
-    const plannerState = {
-      phase: 'idle' as const,
+    const plannerState: SearchPlannerState = {
+      phase: 'idle',
       pendingCandidateScopeKey: null as string | null,
       suggestedCandidates: [] as string[],
       nextCandidateIndex: 0,
       maxAutoNarrowCandidates: 2,
+      scopeOpenedAtTurn: null,
     };
     await dispatchSessionRuntimeTool('Grep', {
       pattern: 'debug|trace|logger',
-      path: 'src',
+      path: grepFixtureSrc,
       glob: '**/*.{ts,tsx}',
       output_mode: 'files_with_matches',
     }, {
@@ -972,12 +1009,13 @@ describe('session-runtime dispatch', () => {
   });
 
   test('codex auto-narrows repeated candidate-listing searches into Read on the top suggested candidate', async () => {
-    const plannerState = {
-      phase: 'listed' as const,
+    const plannerState: SearchPlannerState = {
+      phase: 'listed',
       pendingCandidateScopeKey: 'grep|src|**/*.{ts,tsx}|',
       suggestedCandidates: ['test/session-runtime.test.ts'],
       nextCandidateIndex: 0,
       maxAutoNarrowCandidates: 2,
+      scopeOpenedAtTurn: null,
     };
     const result = await dispatchSessionRuntimeTool('Grep', {
       pattern: 'dashboard|session-runtime|llm',
@@ -1001,12 +1039,13 @@ describe('session-runtime dispatch', () => {
   });
 
   test('remembers fallback candidates from generic files_with_matches output when no shortlist block is present', async () => {
-    const plannerState = {
-      phase: 'idle' as const,
+    const plannerState: SearchPlannerState = {
+      phase: 'idle',
       pendingCandidateScopeKey: null as string | null,
       suggestedCandidates: [] as string[],
       nextCandidateIndex: 0,
       maxAutoNarrowCandidates: 2,
+      scopeOpenedAtTurn: null,
     };
     const result = await dispatchSessionRuntimeTool('Grep', {
       pattern: 'debug|trace|logger',
@@ -1035,12 +1074,13 @@ describe('session-runtime dispatch', () => {
   });
 
   test('merges shortlist candidates with fallback file paths from the same listing output', async () => {
-    const plannerState = {
-      phase: 'idle' as const,
+    const plannerState: SearchPlannerState = {
+      phase: 'idle',
       pendingCandidateScopeKey: null as string | null,
       suggestedCandidates: [] as string[],
       nextCandidateIndex: 0,
       maxAutoNarrowCandidates: 2,
+      scopeOpenedAtTurn: null,
     };
     await dispatchSessionRuntimeTool('Grep', {
       pattern: 'debug|trace|logger',

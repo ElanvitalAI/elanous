@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { githubAutomationToken } from '../auth/github-app-token.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import { POD_GITHUB_CREDENTIAL_TOKEN_ENV, POD_GITHUB_CREDENTIAL_URL_ENV } from '../nexus/api/pod-credential-api.js';
+import { gitPushTimeoutMs } from '../git-fs/push-policy.js';
 import { runGitWithRetry } from '../git-fs/retry.js';
 import { DEFAULT_BRANCH_WORKTREE_BASE } from '../git-fs/worktree.js';
 import { effectiveStateRoot, prodInstanceRoot } from '../instance/resolve.js';
@@ -151,6 +152,8 @@ export function extractPrNumber(prUrl: string): number | null {
 export interface UpsertPrInput {
   /** 안정 브랜치명(se/…-<phaseHex>) — 재활용 키. */
   branch: string;
+  /** The caller is landing the current checkout, whose HEAD must name branch exactly. */
+  landCurrentHead?: boolean;
   /** Owning self-implement run; used to keep temporary upload refs inside its Pod push fence. */
   runId?: string;
   /** 격리 worktree 경로(git cwd). */
@@ -183,7 +186,7 @@ export interface UpsertPrResult { url: string; reused: boolean }
  *  특히 `noop`(nothing to commit)은 **실패가 아니라 이미 반영된 no-op** — 호출부가 정직 PASS 처리.
  *  나머지 reason(add/commit/push/gh)은 진짜 실패로 detail(stderr)과 함께 관측·pr-failed. */
 export type UpsertPrOutcome =
-  | { ok: true; url: string; reused: boolean; labelsApplied?: boolean; labelsOmitted?: boolean;
+  | { ok: true; url: string; reused: boolean; labelsApplied?: boolean; labelsOmitted?: boolean; labelFailureDetail?: string;
       supersededPr?: number; boundCardHeadRefName?: string }
   | { ok: false; reason: 'add' | 'commit' | 'base' | 'noop' | 'push' | 'gh' | 'guard'; detail: string;
       incident?: PrCreateFailureIncident };
@@ -426,7 +429,7 @@ const CREDENTIAL_REDACTION_PATTERNS: readonly { pattern: RegExp; replacement: st
 export function sanitizeCredentialText(text: string): string {
   let out = text;
   for (const { pattern, replacement } of CREDENTIAL_REDACTION_PATTERNS) out = out.replace(pattern, replacement);
-  return redactSecretText(out);
+  return redactSecretText(out).replace(/((?:https?|ssh|git\+ssh):\/\/)\*\*\*@/g, '$1[REDACTED]@');
 }
 
 /** stderr 를 자격증명 제거 뒤 꼬리(기본 400자)만 남긴다. 비면 undefined. */
@@ -923,12 +926,12 @@ export function makePrManager(
         return { ok: false, reason: 'guard', detail: `task card PR body missing or conflicting card marker: expected=${taskCardId}` };
       const cwd = input.worktreePath;
       const opts = { cwd };
-      const runGitWrite = (args: string[]): CmdResult => {
+      const runGitWrite = (args: string[], timeoutMs?: number): CmdResult => {
         let lastRc: number | undefined;
         const result = runGitWithRetry(
           args,
           (gitArgs) => {
-            const command = run('git', gitArgs, opts);
+            const command = run('git', gitArgs, timeoutMs === undefined ? opts : { ...opts, timeoutMs });
             lastRc = command.rc;
             return { status: command.ok ? 0 : (command.rc && command.rc !== 0 ? command.rc : 1), stdout: command.out, stderr: command.err ?? '' };
           },
@@ -1120,9 +1123,11 @@ export function makePrManager(
       };
       const failedCreate = (reason: 'push' | 'gh', detail: string): UpsertPrOutcome =>
         prCreateFailureOutcome(input, reason, detail, pushStage, ghStage);
-      const pushArgs = candidateCardId
-        ? ['-C', cwd, 'push', '-u', 'origin', input.branch]
-        : ['-C', cwd, 'push', '--force', '-u', 'origin', input.branch];
+      const targetRef = `refs/heads/${input.branch}`;
+      // HEAD avoids resolving a short source branch through case-colliding loose/packed refs.
+      const refspec = input.landCurrentHead ? `HEAD:${targetRef}` : input.branch;
+      const pushArgs = ['-C', cwd, 'push', ...(candidateCardId ? [] : ['--force']), '-u', 'origin', refspec];
+      const pushTimeoutMs = input.landCurrentHead ? gitPushTimeoutMs() : undefined;
       // PR-PUSH-CONFLICT-DRYRUN: forecast only; measurement/storage failures never change push behavior.
       if (comparisonBase) {
         const bound = process.env.ELANOUS_TASK_BOUND_PR;
@@ -1161,11 +1166,20 @@ export function makePrManager(
           debug.log('pr-manager', 'push-conflict-forecast-unmeasured', { error: error instanceof Error ? error.message : 'unknown' }, { level: 'warn' });
         }
       }
-      let pushR = runGitWrite(pushArgs);
+      const push = () => {
+        if (input.landCurrentHead) {
+          const current = run('git', ['-C', cwd, 'symbolic-ref', '--quiet', 'HEAD'], opts);
+          if (!current.ok || current.out.trim() !== targetRef) {
+            return { ok: false, out: '', err: 'checked-out branch changed before push' };
+          }
+        }
+        return runGitWrite(pushArgs, pushTimeoutMs);
+      };
+      let pushR = push();
       let pushAttempts = 1;
       while (!pushR.ok && pushAttempts < MAX_PUSH_ATTEMPTS && isTransientPushFailure(detailOf(pushR))) {
         waitForPushRetry(pushAttempts);
-        pushR = runGitWrite(pushArgs);
+        pushR = push();
         pushAttempts += 1;
       }
       pushStage.ran = true;
@@ -1293,10 +1307,12 @@ export function makePrManager(
           ...(requestedLabels.length > 0 ? { labelsApplied: true } : {}),
         };
       }
-      if (requestedLabels.length > 0 && isLabelNotFoundFailure(created, requestedLabels)) {
-        const retryArgs = [...createArgs];
-        for (const label of requiredLabels) retryArgs.push('--label', label);
-        const retry = markGhRan(run('gh', retryArgs, opts));
+      const labelReadFailure = [...commandOutputLines(created.err), ...commandOutputLines(created.out)]
+        .find(line => /^failed to read repository labels: .+$/i.test(line));
+      if (requestedLabels.length > 0 && (isLabelNotFoundFailure(created, requestedLabels) || labelReadFailure)) {
+        // A missing seat/guard label can also be the unavailable label. After the
+        // best-effort creation attempt, omit all labels so it cannot block the PR.
+        const retry = markGhRan(run('gh', createArgs, opts));
         if (retry.ok && retry.out) {
           logHunkOverlapWarn(retry.out);
           debug.log('autopilot.pr-manager', 'create.labels-omitted', {
@@ -1305,7 +1321,7 @@ export function makePrManager(
             detail: detailOf(created),
             url: retry.out,
           });
-          return { ok: true, url: retry.out, reused: false, labelsOmitted: true };
+          return { ok: true, url: retry.out, reused: false, labelsOmitted: true, ...(labelReadFailure ? { labelFailureDetail: sanitizeCredentialText(labelReadFailure) } : {}) };
         }
         return failedCreate('gh', detailOf(retry) || 'gh pr create 실패');
       }

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUARDIAN-CAPACITY-LOSS-LADDER
+    module: src/ux-sim/sim-world/supervisors/guardian-capacity-loss-ladder.ts
+  - id: GUARDIAN-CAPACITY-LOSS-LADDER-EDGES
+    module: src/ux-sim/sim-world/supervisors/guardian-capacity-loss-ladder.ts
+  - id: GUARDIAN-CAPACITY-LOSS-LADDER-EVENT
+    module: src/ux-sim/sim-world/supervisors/guardian-capacity-loss-ladder.ts

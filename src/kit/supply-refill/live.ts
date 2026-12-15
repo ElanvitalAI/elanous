@@ -14,7 +14,7 @@ import { withConductorLock } from '../fleet-conductor/external-goal.js';
 import { withPrivateFileLock } from '../../nexus/api/private-file-lock.js';
 import { loadPipelineCheckPolicy, type PipelineCheckPolicy } from '../pipeline-check/index.js';
 import { extractOpenPrCellIds, type OpenPrRef } from '../supply-watermark/index.js';
-import { formatRefill, heldFiles, loadRefillPolicy, parsePromotion, refillTick, type BoardSlice, type HoldRow, type Pin, type PinRepo, type PromoteAnswer, type PromoteAsk, type RefillGoal, type RefillPolicy, type RefillResult } from './index.js';
+import { cellTextHash, formatRefill, heldFiles, loadRefillPolicy, parsePromotion, refillTick, type BoardSlice, type HoldRow, type Pin, type PinRepo, type PromoteAnswer, type PromoteAsk, type RefillGoal, type RefillPolicy, type RefillResult } from './index.js';
 
 export interface RefillWorld {
   now(): Date;
@@ -119,6 +119,8 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
 
   const pinsPath = join(dir, 'pins.json');
   const store = readJson<Record<string, PinRow>>(pinsPath, {});
+  const cooldownPath = join(dir, 'cooldown.json');
+  const cooldowns = readJson<Record<string, { at: string; hash: string; reason: string; files: readonly string[] }>>(cooldownPath, {});
   const refireMs = policy.refire_after_h * 3_600_000;
   const fresh = (at?: string) => !!at && now.getTime() - Date.parse(at) < refireMs;
 
@@ -186,6 +188,18 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
       liveFiles: heldFiles(goals, policy, openPrNumbers(), now.getTime()),
     }),
     repo,
+    cooldown: (cell, liveFiles) => {
+      const row = cooldowns[cell.id];
+      if (!row || row.hash !== cellTextHash(cell)) return;
+      const age = now.getTime() - Date.parse(row.at);
+      if (!(age >= 0) || !policy.cooldown_min) return;
+      if (row.reason === 'live-files' && !row.files.some(f => liveFiles.some(b => f === b || f.startsWith(b + '/') || b.startsWith(f + '/')))) return;
+      return age < policy.cooldown_min * 60_000 ? 'skip' : 'retry';
+    },
+    recordCooldown: entries => {
+      for (const { pin, reason } of entries) cooldowns[pin.cell] = { at: now.toISOString(), hash: pin.textHash ?? '', reason, files: pin.files };
+      writeJson(cooldownPath, cooldowns);
+    },
     hot: () => new Set(world.hotFiles()),
     // rung (a) only when the world has a brain · an answer for other text or older than refire_after_h is asked again
     ...(world.brain ? { promotion: (cell: string, textHash: string) => {

@@ -75,6 +75,10 @@ export interface ShardResult { verdict: CheckVerdict | 'preempted'; detail: stri
 export const REVIEWER_SUPPLY_EMPTY = 'reviewer-supply-empty';
 /** SECURITY-PRE-LAND-GATE-REMOVE: does a held car go to the human node? A hub car always (a transport hold never) · a security-4 car
  *  only while the security review is pre-land (`mode: blocking`) — post-land its hold is an ordinary hold (대표 12-07 · 12-13). */
+/** LAND-REVIEW-FAIL-BLOCKS-AT-MERGE (0.4.16 P0 · 12-15 #45922): the reason a car carries when the merge step's re-read of the review
+ *  admission finds a blocking FAIL on its exact head (saved after the car boarded) — it parks (backoff hold · its line stays queued). */
+export const REVIEW_FAIL_AFTER_BOARDING = 'review FAIL after boarding';
+
 export function holdNeedsHuman(o: { readonly transport: boolean; readonly hub: boolean; readonly security: boolean; readonly postLand: boolean }): boolean {
   return !o.transport && (o.hub || (o.security && !o.postLand));
 }
@@ -113,7 +117,7 @@ export interface TrainPorts {
   /** ONE combined check (ratchet ⊕ tsc ⊕ isolation) of a commit against main · used when no shard ports exist and for main probes. */
   check(commit: string, main: string, cars: readonly Car[], opts: { isolation: boolean; signal?: AbortSignal }): Promise<CheckResult>;
   /** Land one car with the batch receipt of the passing check (main · commit · pr → head). Never merges anything else. */
-  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean }>;
+  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean; refLock?: boolean }>;
   now(): number;
   /** Run ledger line (one JSON object per event). */
   ledger(event: Record<string, unknown>): void;
@@ -135,7 +139,8 @@ export interface TrainPorts {
   securityRequired?(car: Car): boolean;
   /** `transient` = the PR or its head could not be READ right now (GitHub / git fetch) — not a fact about the car: the body re-reads it
    *  (policy verify.read_retries × verify.read_retry_sec) before it sends anything back (TRAIN-VERIFY-RECEIPT-TRANSIENT). */
-  verifyReceipt?(car: Car): Promise<{ reviewRequired: boolean; head?: string; receipt?: string; boarding?: Car['boarding'] } | { why: string; reboard?: { to: string | null }; transient?: boolean }>;
+  /** `reviewFail` = LAND-REVIEW-FAIL-BLOCKS-AT-MERGE: the admission re-read blocks the exact head on a review FAIL (the car parks). */
+  verifyReceipt?(car: Car): Promise<{ reviewRequired: boolean; head?: string; receipt?: string; boarding?: Car['boarding'] } | { why: string; reboard?: { to: string | null }; transient?: boolean; reviewFail?: true }>;
   /** Wait this long (live: a timer · sims: the virtual clock) — absent = a real timer. */
   wait?(ms: number): Promise<void>;
   /** Whether to defer the security review until after landing. */
@@ -384,6 +389,13 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     // hold — never the human node (12-12: securityRequired() is true for every security-4 car post-land, so each hold paged a person).
     if (holdNeedsHuman({ transport, hub: isHub(car), security: isSecurity(car), postLand: ports.postLand?.() === true })) { out.human.push({ pr: car.pr, why }); ports.ledger({ event: 'train.human', pr: car.pr, why }); }
     ports.ledger({ event: 'train.hold', pr: car.pr, why, ...(transport ? { transport: true } : {}) });
+  };
+  /** LAND-REVIEW-FAIL-BLOCKS-AT-MERGE: the land verify's admission re-read (verifyReceipt) blocks the exact head on a review FAIL —
+   *  one `train.review-fail-at-merge` row, then the same hold every other land-verify refusal takes (backoff · line kept · no person:
+   *  the review loop / waiver tick owns a FAIL, never the human node). The car is never merged. */
+  const parkReviewFail = (car: Car, why: string): void => {
+    ports.ledger({ event: 'train.review-fail-at-merge', pr: car.pr, head: car.head, why: why.slice(0, 240) });
+    hold(car, `${REVIEW_FAIL_AFTER_BOARDING}: ${why}`, false, true);
   };
   /** v1 culprit heuristic (the deterministic fallback when no brain answers): failing files all outside the car → re-check once,
    *  then HOLD as a flaky suspect · otherwise the car is the culprit. */
@@ -698,7 +710,8 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             if (result.reboard) {
               out.sentBack.push({ pr: car.pr, why: `reboard-wait: ${result.why}` });
               ports.ledger({ event: 'train.reboard-wait', pr: car.pr, from: car.head, to: result.reboard.to, why: result.why });
-            } else hold(car, result.why, false, true);
+            } else if (result.reviewFail) parkReviewFail(car, result.why);
+            else hold(car, result.why, false, true);
           } else if (result.reviewRequired && !car.reviewRequired) {
             invalid = true;
             out.sentBack.push({ pr: car.pr, why: 'review required after receipt revalidation' });
@@ -745,14 +758,23 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             if ('why' in verified && verified.reboard) {
               out.sentBack.push({ pr: car.pr, why: `reboard-wait: ${why}` });
               ports.ledger({ event: 'train.reboard-wait', pr: car.pr, from: car.head, to: verified.reboard.to, why });
-            } else out.sentBack.push({ pr: car.pr, why });
+            } else if ('why' in verified && verified.reviewFail) parkReviewFail(car, why);
+            else out.sentBack.push({ pr: car.pr, why });
             for (const later of c.cars.slice(index + 1)) out.sentBack.push({ pr: later.pr, why: 'bundle changed before landing' });
             dropSpeculation('receipt changed immediately before land');
             return ok({ landed, cars: c.cars.length });
           }
         }
         if (signal?.aborted || (beforeLand && !beforeLand())) break;
-        const r = await ports.land(car, receipt, signal, beforeLand, drillAdmission);
+        let r = await ports.land(car, receipt, signal, beforeLand, drillAdmission);
+        if (!r.landed && r.refLock && !signal?.aborted && (!beforeLand || beforeLand())) {
+          ports.ledger({ event: 'train.ref-lock-retry', run: runTag, train: c.id, pr: car.pr, head: car.head });
+          let refreshed = false;
+          try { await ports.main(); refreshed = true; } // re-fetch; keep the original checked receipt
+          catch (error) { r = { landed: false, refLock: true, detail: `ref-lock refresh failed: ${String(error)}` }; }
+          if (refreshed && !signal?.aborted && (!beforeLand || beforeLand())) r = await ports.land(car, receipt, signal, beforeLand, drillAdmission);
+        }
+        if (!r.landed && r.refLock) r = { ...r, held: true };
         if (signal?.aborted && !r.landed) break;
         if (r.landed) { landed++; out.landed.push({ pr: car.pr, head: car.head, train: c.id, ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) }); }
         else if (r.held) out.sentBack.push({ pr: car.pr, why: `land held (transport): ${r.detail.slice(0, 200)}` });

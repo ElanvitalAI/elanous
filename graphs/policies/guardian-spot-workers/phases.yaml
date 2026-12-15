@@ -1,0 +1,52 @@
+# Phases (대표 12-04 07:11 «정상화 = 토 12-06 23:00 KST · msb1·mshq 복귀»). Which phase = the world registry's HQ host (hq: true):
+#   hq_on_cloud — the HQ-move special case: HQ runs on a paid cloud VM, local hosts are away → spot first, floor 2 (the approved pilot).
+#     Approved optimum (대표 07:0x): gcp3 · gcp4 · aws2 · aws1 → same-shape/half-shape spot, the cloud HQ stays ≈ $4.36/h vs $8.12/h.
+#   hq_local — the HQ is back on a local machine: local hosts first, spot only on overflow (stage blocked by host room), floor 0.
+# Entering hq_local raises each card below ONCE to 대표 (a decision, never an action): stopping the cloud HQ after the handback is
+# verified, and deleting the stopped on-demand disks kept for rollback (they must not outlive the need — deleted only by 대표).
+phases:
+  hq_on_cloud: { min_workers: 2, spot_first: true }
+  hq_local: { min_workers: 0, spot_first: false }
+  on_hq_local_cards:
+    - key: stop-cloud-hq
+      title: "본부 복귀 확인 뒤 클라우드 임시 본부 VM 정지"
+      category: money
+      s: "본부가 로컬 머신으로 돌아와 세계 원장의 HQ 행이 로컬이다. 임시 본부 VM(n2-standard-32 · $2.00/h)은 아직 켜져 있다."
+      c: "이사 특수 상황이 끝났는데 임시 본부가 켜져 있으면 한 달 약 $1,460 이 나간다."
+      pending_question: "근거: 세계 원장 HQ 행 = 로컬 · 수호자 30분 보고의 온디맨드 $/h\n무엇이 바뀌나: 임시 본부 VM 정지(디스크 유지) — 되살림은 시작 한 번\n기본값 시 결과: 결정 전까지 켜 둔다(돈이 나간다)"
+      options: ["stop=정지:핸드백 검증 뒤 정지 · 디스크 유지", "keep=유지:예비 본부로 둔다 · 시간당 $2.00"]
+      recommend: stop
+      why: "핸드백 검증이 끝났고 웜 스탠바이는 로컬 머신이다"
+    - key: delete-replaced-disks
+      title: "스팟으로 바꾼 온디맨드 VM 의 보관 디스크 삭제"
+      category: irreversible
+      s: "스팟으로 바꾼 온디맨드 워커 VM 들(세계 원장 · cloud-meter 의 stop 행)은 되돌리기용으로 정지·디스크 보관 중이다."
+      c: "보관 디스크는 쓰지 않으면 매달 돈이 나가고, 삭제는 되돌릴 수 없다."
+      pending_question: "근거: 스팟 교체 뒤 48시간 이상 문제 없음(수호자 30분 보고)\n무엇이 바뀌나: 정지된 VM 과 디스크 삭제 — 되돌릴 수 없음\n기본값 시 결과: 결정 전까지 디스크 보관(돈이 나간다)"
+      options: ["delete=삭제:보관 디스크 삭제", "keep=보관:한 주 더 보관"]
+      recommend: delete
+      why: "본부 복귀 뒤엔 로컬이 먼저이고 스팟이 넘침을 받는다 — 옛 온디맨드로 돌아갈 일이 없다"
+
+# Step-down (대표 12-04 07:15 approved · 07:17 «시계만으로는 한 단계도 안 간다 · 단계 0 = aws1 만»): on-demand workers leave one KPI
+# gate at a time; each stop of the plan is pre-approved (stop, never delete · disks kept until 대표 decides after the HQ return).
+# Advance to the next step only when the current step held ≥ flat_h AND landings/h ≥ landed_ratio_min × the step-start baseline AND
+# the gate wait p50 (stages) ≤ wait_rise_max × baseline AND the local hosts still have room (mean load/cpu ≤ local_load_per_cpu_max).
+# Otherwise hold and say why in the :13/:43 line; spot re-grows by demand whenever landings drop. Which VMs: the running on-demand
+# workers of the host table (not HQ · not PROTECT · not azure), most expensive first — none named here.
+stepdown:
+  approved_by: "CEO 12-04 07:15/07:17"
+  steps:
+    - { step: 0, on_demand_workers_max: 3, spot_floor: 2, spot_max: 4 }   # now: the first on-demand worker out (대표 07:17 named it)
+    - { step: 1, on_demand_workers_max: 2, spot_floor: 2, spot_max: 4 }   # the next one, only through the KPI gate
+    - { step: 2, on_demand_workers_max: 0, spot_floor: 2, spot_max: 4 }   # the spot pool takes over (demand-driven)
+    - { step: 3, on_demand_workers_max: 0, spot_floor: 2, spot_max: 2 }   # spot −2 as gate minutes drop
+    - { step: 4, on_demand_workers_max: 0, spot_floor: 1, spot_max: 2 }   # spot → 1 · local hosts carry the rest · demand regrows it
+  kpi:
+    flat_h: 1
+    landed_ratio_min: 0.9
+    wait_rise_max: 1.25
+    stages: [test, land]
+    local_load_per_cpu_max: 1.0
+  drain:
+    quiet_checks: 2                  # two quiet work signals in a row (15 min apart) → stop
+    max_wait_min: 150                # a host still busy after this is stopped anyway (its work requeues)

@@ -153,6 +153,163 @@ export function identityAt(git: GitRun, h: string, mergeBase: string, policy: Re
   }
 }
 
+/** Count the same signed, context-free lines used by identityAt, keeping multiplicity per file. */
+function ownLineCounts(diff: string): Map<string, Map<string, number>> {
+  const files = new Map<string, Map<string, number>>();
+  let path = '';
+  let inBody = false;
+  for (const line of ownChangeLines(diff).split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      path = '';
+      inBody = false;
+    } else if (!inBody && (line.startsWith('--- ') || line.startsWith('+++ '))) {
+      const header = line.slice(4).replace(/\t$/u, '');
+      if (header !== '/dev/null') path = header.replace(/^("?)[ab]\//u, '$1');
+      inBody = line.startsWith('+++ ');
+    } else if (inBody && path && (line.startsWith('+') || line.startsWith('-'))) {
+      let counts = files.get(path);
+      if (!counts) { counts = new Map(); files.set(path, counts); }
+      counts.set(line, (counts.get(line) ?? 0) + 1);
+    }
+  }
+  return files;
+}
+
+const oppositeLine = (line: string): string => (line.startsWith('+') ? '-' : '+') + line.slice(1);
+
+/**
+ * Compare signed PR lines against the result's PR diff. Main's diff from the old base can
+ * account for missing lines only to the extent that the result doesn't undo them again.
+ * For a stack's commit patches, cancel intermediate additions/removals within the stack.
+ */
+export function lostOwnChangeLines(
+  own: string, result: string, absorbed = '', ownCommitPatches = false,
+): { file: string; lines: number }[] {
+  const resultFiles = ownLineCounts(result);
+  const absorbedFiles = ownLineCounts(absorbed);
+  const lost: { file: string; lines: number }[] = [];
+  for (const [file, ownCounts] of ownLineCounts(own)) {
+    const resultCounts = resultFiles.get(file);
+    const absorbedCounts = absorbedFiles.get(file);
+    let lines = 0;
+    for (const [line, count] of ownCounts) {
+      const opposite = oppositeLine(line);
+      const required = count - (ownCommitPatches ? ownCounts.get(opposite) ?? 0 : 0);
+      const kept = resultCounts?.get(line) ?? 0;
+      const onMain = Math.max(0, (absorbedCounts?.get(line) ?? 0) - (resultCounts?.get(opposite) ?? 0));
+      lines += Math.max(0, required - kept - onMain);
+    }
+    if (lines) lost.push({ file, lines });
+  }
+  return lost;
+}
+
+interface DiffRange { start: number; end: number }
+interface DiffHunk { before: DiffRange; after: DiffRange; lines: string[] }
+interface DiffFile { patch: string[]; hunks: DiffHunk[] }
+
+function zeroContextFiles(diff: string): Map<string, DiffFile> {
+  const files = new Map<string, DiffFile>();
+  let file: DiffFile | undefined;
+  let hunk: DiffHunk | undefined;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      // With --no-renames both sides of this header encode the same path at equal widths.
+      const names = line.slice('diff --git '.length);
+      const path = names.slice(0, (names.length - 1) / 2).replace(/^("?)[ab]\//u, '$1');
+      file = files.get(path) ?? { patch: [], hunks: [] };
+      files.set(path, file);
+      hunk = undefined;
+    }
+    file?.patch.push(line);
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line);
+    if (header && file) {
+      const range = (lineNumber: string, count: string | undefined): DiffRange => {
+        const length = Number(count ?? 1);
+        const start = Number(lineNumber) - Number(length > 0);
+        return { start, end: start + length };
+      };
+      hunk = { before: range(header[1]!, header[2]), after: range(header[3]!, header[4]), lines: [] };
+      file.hunks.push(hunk);
+    } else if (hunk && (line.startsWith('+') || line.startsWith('-') || line.startsWith('\\'))) {
+      // Keep the no-newline marker with the signed line it qualifies.
+      if (line.startsWith('\\')) {
+        const last = hunk.lines.length - 1;
+        hunk.lines[last] += `\n${line}`;
+      } else {
+        hunk.lines.push(line);
+      }
+    }
+  }
+  return files;
+}
+
+function overlaps(a: DiffRange, b: DiffRange): boolean {
+  if (a.start === a.end && b.start === b.end) return a.start === b.start;
+  return a.start < b.end && b.start < a.end;
+}
+
+/** Project a base hunk onto main, including the replacement lines of overlapping main edits. */
+function onMain(range: DiffRange, edits: readonly DiffHunk[]): DiffRange {
+  let start = range.start;
+  let end = range.end;
+  for (const { before, after } of edits) {
+    const delta = (after.end - after.start) - (before.end - before.start);
+    if (delta === 0) continue;
+    if (overlaps(range, before)) {
+      start = Math.min(start, after.start);
+      end = before.end >= range.end ? after.end : end + delta;
+    } else if (before.end <= range.start) {
+      start += delta;
+      end += delta;
+    }
+  }
+  return { start, end };
+}
+
+/** Report own files absent from the result diff and own hunk locations left verbatim on main. */
+export function droppedOwnHunks(
+  own: string, result: string, main: string, ownCommitPatches: boolean,
+): { file: string; lines: number }[] {
+  const resultFiles = zeroContextFiles(result);
+  const mainFiles = zeroContextFiles(main);
+  const missing = new Map(lostOwnChangeLines(own, result, main, ownCommitPatches).map(({ file, lines }) => [file, lines]));
+  const dropped: { file: string; lines: number }[] = [];
+  for (const [file, patch] of zeroContextFiles(own)) {
+    const resultFile = resultFiles.get(file);
+    const mainFile = mainFiles.get(file);
+    if (!resultFile) {
+      const lines = missing.get(file);
+      if (lines !== undefined || (!patch.hunks.length && patch.patch.join('\n').trimEnd() !== mainFile?.patch.join('\n').trimEnd())) {
+        dropped.push({ file, lines: lines ?? 0 });
+      }
+      continue;
+    }
+    // Stack commit patches have different preimages. Only compare file membership for stacks.
+    if (ownCommitPatches) continue;
+    const mainHunks = mainFile?.hunks ?? [];
+    let lines = 0;
+    for (const hunk of patch.hunks) {
+      const location = onMain(hunk.before, mainHunks);
+      const insertion = hunk.before.start === hunk.before.end;
+      if (resultFile.hunks.some(({ before }) => overlaps(location, before)
+        || (insertion && before.start === before.end && (before.start === location.start || before.start === location.end)))) continue;
+      const localMain = new Map<string, number>();
+      for (const edit of mainHunks) {
+        if (!overlaps(hunk.before, edit.before)) continue;
+        for (const line of edit.lines) localMain.set(line, (localMain.get(line) ?? 0) + 1);
+      }
+      for (const line of hunk.lines) {
+        const absorbed = localMain.get(line) ?? 0;
+        if (absorbed) localMain.set(line, absorbed - 1);
+        else lines++;
+      }
+    }
+    if (lines) dropped.push({ file, lines });
+  }
+  return dropped;
+}
+
 export const NO_MERGE_BASE = 'no merge-base with main';
 /** The failure says the head itself could not be read (ownBase's own wording) — the only miss worth sharing across processes. */
 export const headUnreadable = (id: OwnIdentity): boolean => !id.ok && /^head \S+ unreadable$/u.test(id.reason);

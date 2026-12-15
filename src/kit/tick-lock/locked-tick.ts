@@ -1,7 +1,8 @@
 // The tick report records completion. SQLite's writer lock is held for the entire
 // tick, so a busy tick is skipped and process exit releases the lock automatically.
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
 
@@ -21,6 +22,15 @@ export interface LockedTickOptions {
 }
 
 const HOLDER_FILE = 'tick-holder.json';
+
+// the file's identity ⊕ its bytes: an atomic rewrite (tmp + rename) is a new inode, an in-place rewrite changes the bytes — neither
+// depends on the clock or the filesystem's mtime resolution (review #46355). Byte-identical rewrite = the same report either way.
+const stampOf = (path: string): string | null => {
+  try { const s = statSync(path); return `${s.ino}:${s.mtimeMs}:${s.size}:${createHash('sha1').update(readFileSync(path)).digest('hex')}`; } catch { return null; }
+};
+const readReport = (path: string): Record<string, unknown> | null => {
+  try { const j = JSON.parse(readFileSync(path, 'utf8')) as unknown; return j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { return null; }
+};
 
 function readHolder(home: string, nowMs: number): TickHolder | undefined {
   try {
@@ -57,8 +67,20 @@ export async function runLockedTick<T extends { at: string; error?: string }>(
 
     // the holder record: a skipped run reads its age (the lock itself has no time) · overwritten by the next holder
     try { writeFileSync(join(home, HOLDER_FILE), JSON.stringify({ pid: process.pid, startedAt: now().toISOString() })); } catch { /* the age is observation */ }
-    const report = { ...await tick(), at: now().toISOString() };
     const path = join(home, 'last-tick.json');
+    const before = stampOf(path);
+    const startedMs = Date.now();
+    const returned = await tick();
+    // TICK-RECORD-NO-CLOBBER (12-14 · judge-butler · gate-desk · tc/mk/ux-super-agent last-tick.json = 33 bytes {"at"} → every KPI
+    // «모름»): a body that writes its own report during the tick (the judge-butler.tick runner's kpi/queue/budget · the walk record)
+    // was replaced by the wrapper's thin return value. A report rewritten during THIS tick (inode · mtime · size changed) is kept and the return value lands on
+    // top; a file left from an earlier tick is still replaced (no stale keys carried forward).
+    // this tick's report = the file changed (identity ⊕ bytes) or its own `at` falls inside this tick [start, now] — a future `at`
+    // (skew) or an older one never counts by time alone. A body that re-saves the previous report byte for byte reported nothing new.
+    const current = readReport(path);
+    const ownAt = typeof current?.at === 'string' ? Date.parse(current.at) : NaN;
+    const written = current && (stampOf(path) !== before || (ownAt >= startedMs && ownAt <= Date.now())) ? current : null;
+    const report = { ...(written ?? {}), ...returned, at: now().toISOString() } as T;
     const tmp = `${path}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(report));
     renameSync(tmp, path);

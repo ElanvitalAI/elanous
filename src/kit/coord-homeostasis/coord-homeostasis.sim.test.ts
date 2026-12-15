@@ -10,6 +10,8 @@ import { readJsonlSince, type ReadStats } from '../../loop-agent/v3/jsonl-cursor
 import { abandonCycle, commitCycle, homeostasisRollupLine, liveCyclePorts, loadHomeostasisPolicy, observeCycle, runHomeostasisCycle, type CyclePorts } from './live.js';
 import { infraOf, type InfraSource } from './index.js';
 import { readQueue } from '../homeostasis/ledger.js';
+import { auditBrain } from '../../ux-sim/sim-world/supervisors/guardian-brain-key-card-false.js';
+
 
 const policy = loadHomeostasisPolicy();
 const T0 = Date.parse('2026-12-05T00:00:00Z');
@@ -694,4 +696,10 @@ describe('OP-RX-NO-DEPUTY · hand-duty-to-deputy only for an agent that declares
     expect(r.diagnosis.prescriptions.filter(x => x.state === 'resolved')).toEqual([]);
     expect(rxRows().filter(x => x.action === 'restart-tick' && x.finding === 'brd:acting')).toEqual([]);
   });
+});
+
+test('two self-addressed GUARDIAN messages do not produce a swap-brain prescription', () => {
+  const { swaps, findings } = auditBrain(false);
+  expect(swaps).toHaveLength(0);
+  expect(findings).toContainEqual(expect.objectContaining({ sign: 'escalation_route', why: '자기 자신에게 올림 2' }));
 });

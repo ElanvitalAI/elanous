@@ -181,10 +181,22 @@ async function runMainSweep(ctx: Parameters<SimWorldScenario['run']>[0]): Return
     return { ok: false, diff: `non-spot host must NOT be auto-retired: ${JSON.stringify(permHost)}` };
   }
 
-  // Assert stalled loop re-ticked
-  const tick = JSON.parse(readFileSync(join(root, 'loop-agents', 'dsp', 'last-tick.json'), 'utf8')) as { status: string; triggeredBy?: string };
-  if (tick.status !== 're-ticked' || tick.triggeredBy !== 'GUARDIAN') {
-    return { ok: false, diff: `stalled loop not re-ticked: ${JSON.stringify(tick)}` };
+  // TICK-RECORD-NO-CLOBBER: the stalled loop is WOKEN (wake.signal) and its last report is left as it was — a fake fresh stamp
+  // ({status:'re-ticked'}) would hide the stall and erase the KPI the report carried
+  const tick = JSON.parse(readFileSync(join(root, 'loop-agents', 'dsp', 'last-tick.json'), 'utf8')) as { at: string; status: string };
+  if (tick.at !== expiredIso || tick.status !== 'running') {
+    return { ok: false, diff: `stalled loop report overwritten (stall hidden): ${JSON.stringify(tick)}` };
+  }
+  const wake = existsSync(join(root, 'loop-agents', 'dsp', 'wake.signal')) ? readFileSync(join(root, 'loop-agents', 'dsp', 'wake.signal'), 'utf8') : '';
+  if (!wake.includes('restart-tick by GUARDIAN')) {
+    return { ok: false, diff: `stalled loop not woken: wake.signal=${JSON.stringify(wake)}` };
+  }
+  // the prescription ledger names the target and the door (review r1)
+  const consumed = existsSync(join(root, 'coord-homeostasis', 'prescriptions-consumed.jsonl'))
+    ? readFileSync(join(root, 'coord-homeostasis', 'prescriptions-consumed.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as { finding?: string; action?: string; via?: string })
+    : [];
+  if (!consumed.some(r => r.finding === 'loop-stalled:dsp' && r.action === 'restart-tick' && r.via === 'wake.signal')) {
+    return { ok: false, diff: `restart-tick not recorded via wake.signal: ${JSON.stringify(consumed.filter(r => r.action === 'restart-tick'))}` };
   }
 
   // Assert expired oauth lease renewed & grok <4h refreshed

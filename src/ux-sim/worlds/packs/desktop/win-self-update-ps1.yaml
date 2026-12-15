@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-SELF-UPDATE-PS1
+    module: src/ux-sim/sim-world/desktop/win-self-update-ps1.ts
+  - id: WIN-SELF-UPDATE-PS1-EDGES
+    module: src/ux-sim/sim-world/desktop/win-self-update-ps1.ts

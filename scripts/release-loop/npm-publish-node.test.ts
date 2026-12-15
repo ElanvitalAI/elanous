@@ -118,9 +118,10 @@ test('published version becomes visible with latest tag and removes 0600 npmrc',
 test('E409 previously staged reports human action, logs and alerts once without republishing', async () => {
   const f = fixture({ publish: { status: 1, stdout: '', stderr: `npm ERR! code E409 Cannot publish over previously staged version "${VERSION}"` } });
   try {
-    expect(await runNpmPublish(f.context, f.deps)).toMatchObject({ outcome: 'ok', npm: 'staged-not-visible', humanAction: 'npm-support', summary: 'npm 스테이징 — 레지스트리에 아직 없음' });
+    expect(await runNpmPublish(f.context, f.deps)).toMatchObject({ outcome: 'ok', npm: 'staged-not-visible', humanAction: 'npm-support', summary: 'npm package is staged and is still pending registry visibility',
+      diagnostic: `\nnpm ERR! code E409 Cannot publish over previously staged version "${VERSION}"` });
     expect(f.commands.filter((command) => command.startsWith('npm publish'))).toHaveLength(1);
-    expect(f.alerts).toEqual([`npm ${VERSION} 가 스테이징에 멈춤 — 계정 소유자 확인 필요`]);
+    expect(f.alerts).toEqual([`npm ${VERSION} is still staged and requires account owner action`]);
     expect(f.logs).toEqual([[VERSION, 0]]);
     expect(existsSync(f.npmrc)).toBe(false);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
@@ -459,6 +460,7 @@ test('E401 and thrown command errors fail without disclosing token, cleaning npm
     const result = await runNpmPublish(f.context, f.deps);
     expect(result.outcome).toBe('fail');
     expect(JSON.stringify(result)).not.toContain(TOKEN);
+    expect(result.diagnostic).toBe(`[REDACTED]\nE401 unauthorized [REDACTED]`);
     expect(existsSync(f.npmrc)).toBe(false);
     expect(f.alerts).toEqual([]);
     let thrownNpmrc = '';

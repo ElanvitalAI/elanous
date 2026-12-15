@@ -327,7 +327,7 @@ test('HUMAN-SIGNOFF: the checked package goes to the owner · rework-design send
     ]);
     expect(r.events.filter(e => e.type === 'signal.sent' && e.kind === 'send-back').map(e => e.role)).toEqual(['design']);
     expect([r.dissolved, r.delivered]).toEqual([true, true]);
-    // BRILS 예행 3 D11 — every part's node.done is on the board BEFORE the owner is asked (the stage showed the last writer
+    // CUSTOMER-A 예행 3 D11 — every part's node.done is on the board BEFORE the owner is asked (the stage showed the last writer
     // «Working» through the whole sign-off wait, and its done/artifact lines arrived after the approval with the old time).
     const firstAsk = r.events.findIndex(e => e.type === 'human.needed');
     const unitsDoneBeforeAsk = new Set(r.events.slice(0, firstAsk).filter(e => e.type === 'node.done').map(e => e.node));

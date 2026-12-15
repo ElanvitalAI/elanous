@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { parseMcpConfig } from '../../user-config/mcp.js';
 import { currentBackendId, getBackend, registerBackend, useBackend } from '../config/secrets.js';
 import { debug } from '../../debug/log.js';
 import { failureReason } from '../../domains/repeated-failure.js';
@@ -33,6 +34,56 @@ const successfulClient = () => ({
   listTools: async () => [],
   callTool: async () => ({ content: [] }),
   dispose: async () => {},
+});
+
+test('stdio env rejects malformed rows and retains legacy command env', () => {
+  const parse = (env: unknown) => parseMcpConfig({ servers: [{ id: 'probe', command: ['probe'], env }] })?.servers ?? [];
+  for (const env of [null, [], 'text', { '1KEY': '' }, { 'BAD-KEY': '' }, { KEY: 1 }, { KEY: false }]) {
+    expect(parse(env)).toEqual([]);
+  }
+  expect(parse({ _KEY2: '' })[0]).toMatchObject({ env: { _KEY2: '' } });
+});
+
+test('stdio child receives server env but cannot override declared plugin credentials', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mcp-env-'));
+  const previous = process.env.ELANOUS_STATE_DIR;
+  const originalLog = debug.log;
+  const lines: string[] = [];
+  (debug as { log: typeof debug.log }).log = ((...args: unknown[]) => { lines.push(JSON.stringify(args)); }) as typeof debug.log;
+  process.env.ELANOUS_STATE_DIR = root;
+  try {
+    const dir = join(root, 'plugins', 'local', 'sample-plugin', '1.0.0');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'plugin.ts'), 'export default {}');
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({
+      id: 'sample-plugin', version: '1.0.0', main: './plugin.ts',
+      contributes: { connectors: [{ id: 'service', fields: [{ name: 'api-key', secret: true }] }] },
+    }));
+    const probe = join(root, 'probe.js');
+    const result = join(root, 'result.json');
+    writeFileSync(probe, `
+      console.error('probe-echo', process.env.MCP_ENV_PROBE);
+      require('node:fs').writeFileSync(${JSON.stringify(result)}, JSON.stringify({
+        passed: process.env.MCP_ENV_PROBE === 'child-only',
+        protected: process.env.ELANOUS_PLUGIN_SAMPLE_PLUGIN_API_KEY === undefined,
+      }));
+    `);
+    // The probe exits before handshake. Only the spawned process can write the observation.
+    const handle = await registerMcpClients({
+      servers: [{ ...stdioServer('probe'), command: [process.execPath, probe],
+        env: { MCP_ENV_PROBE: 'child-only', ELANOUS_PLUGIN_SAMPLE_PLUGIN_API_KEY: 'blocked' } }],
+      logger: { info() {}, warn() {} },
+    });
+    await handle.shutdown();
+    expect(JSON.parse(readFileSync(result, 'utf8'))).toEqual({ passed: true, protected: true });
+    expect(lines.some(line => line.includes('probe-echo'))).toBe(true);
+    expect(lines.some(line => line.includes('child-only'))).toBe(false);
+  } finally {
+    (debug as { log: typeof debug.log }).log = originalLog;
+    if (previous === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe('registerMcpClients HTTP bearer secret', () => {

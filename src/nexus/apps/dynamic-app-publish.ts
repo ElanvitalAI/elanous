@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { NexusAppHost } from './app-host.js';
 import { reopenSealedAppSource, sealAppSource } from './app-source-seal.js';
 import { startAppService, type AppServiceBinding } from './app-service-runtime.js';
@@ -10,6 +10,7 @@ import type { DynamicAppDeployHook } from '../../agent/app-deploy-plugin.js';
 import type { MemberStore } from '../members/member-store.js';
 import type { DeploymentApprovalProvider, PendingDeploymentApproval } from './app-deployment-approval-intent.js';
 import type { AutoPublicAppRegistration } from '../../relay/public-app-auto-registration.js';
+import { openToOthers } from '../../platform/private-mode.js';
 import {
   observeDeploymentParity,
   readArchitectureDocDigest,
@@ -23,7 +24,7 @@ const RUN = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
 function refuse(): never { throw new Error('dynamic app publish refused'); }
 function privateDirectory(path: string): void {
   const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 || realpathSync(path) !== path) refuse();
+  if (!stat.isDirectory() || stat.isSymbolicLink() || openToOthers(stat.mode) || realpathSync(path) !== path) refuse();
 }
 export interface DynamicOwner { readonly memberId: string; readonly userSlug: string }
 /** Server-backed authority. The provider keeps the dpg_ credential in private state. */
@@ -128,9 +129,10 @@ interface LiveDeployment { id: string; ownerId: string; runId: string; appSlug: 
 
 export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
   const now = options.now ?? Date.now;
-  const sources = resolve(options.sourceRoot);
-  const seals = resolve(options.sealRoot);
-  const runtime = resolve(options.runtimeRoot);
+  // Follow configured root aliases once at startup so later checks use the pinned paths.
+  const sources = realpathSync(options.sourceRoot);
+  const seals = realpathSync(options.sealRoot);
+  const runtime = realpathSync(options.runtimeRoot);
   for (const path of [sources, seals, runtime]) privateDirectory(path);
   const stateRoot = join(seals, '.deployment-state');
   const ensureState = () => {
@@ -329,7 +331,7 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
   const sourceFor = (owner: DynamicOwner, runId: string, appSlug: string): { sourceRoot: string; issuerExpiresAt: string } => {
     const item = slot(owner, runId, appSlug);
     const stat = lstatSync(item.claim);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 2048 || (stat.mode & 0o077) !== 0) refuse();
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 2048 || openToOthers(stat.mode)) refuse();
     const claim = JSON.parse(readFileSync(item.claim, 'utf8')) as Record<string, unknown>;
     const sourceRoot = claim.root;
     if (claim.ownerId !== owner.memberId || claim.userSlug !== owner.userSlug || claim.runId !== runId

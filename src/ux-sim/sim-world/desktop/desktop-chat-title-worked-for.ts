@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type { SimWorldScenario } from '../types.js';
 
-// BRILS-REHEARSAL-1208 — two small on-camera lies seen in rehearsal 1 (minih 12:24): the sidebar named a chat
+// CUSTOMER-A-REHEARSAL-1208 — two small on-camera lies seen in rehearsal 1 (minih 12:24): the sidebar named a chat
 // «이번 주 **R&D 취합 보고 패키지 초…» / «# 이번 주 R&D 보고 패키지 — …» (the answer's raw markdown), and a 35 s turn whose one
 // tool ran for a second read «Worked for 1s · 1 step» (the span of tool calls, not the turn).
 const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));

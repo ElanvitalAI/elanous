@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESK-ROOM-BY-KIND-TAGS": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "C1 and E1 pin per-kind room and need, untagged room and tick snapshot timing. U1 pins the capability block, queued count and persisted guardian request. C1 (r1 core) pins that busy capable hosts covering the queue (need <= 0) stay steady with no paid scale-up request."
+    }
+  }
+}

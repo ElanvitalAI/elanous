@@ -83,11 +83,11 @@ export async function liveBrainRouteDeps(): Promise<BrainRouteDeps> {
 /** ONE brain judgment for every process that asks «is there a brain?» — the daemon at boot and the CLI commands that judge it
  *  (`eln setup` · `eln doctor` · `eln ai`): the vault keys of the ai-connect.yaml rows into this process's environment (the same
  *  source the list's ✓ reads), then the route healed. Never logs a value. */
-export async function loadBrainKeys(env: NodeJS.ProcessEnv = process.env): Promise<{ filled: string[]; healed: BrainRouteResult | null }> {
+export async function loadBrainKeys(env: NodeJS.ProcessEnv = process.env, deps?: { vault: import('../nexus/boot-vault-keys.js').VaultKeyDeps; route: BrainRouteDeps }): Promise<{ filled: string[]; healed: BrainRouteResult | null }> {
   const { hydrateEnvFromVault, liveVaultKeyDeps } = await import('../nexus/boot-vault-keys.js');
   const { loadAiConnectPolicy } = await import('./ai-connect.js');
-  const filled = await hydrateEnvFromVault(await liveVaultKeyDeps(), env);
+  const filled = await hydrateEnvFromVault(deps?.vault ?? await liveVaultKeyDeps(), env);
   let healed: BrainRouteResult | null = null;
-  try { healed = healBrainRoute(loadAiConnectPolicy().providers, env, await liveBrainRouteDeps()); } catch { healed = null; }
+  try { healed = healBrainRoute(loadAiConnectPolicy().providers, env, deps?.route ?? await liveBrainRouteDeps()); } catch { healed = null; }
   return { filled, healed };
 }

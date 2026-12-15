@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   NAV_GROUPS,
@@ -31,6 +31,13 @@ function builtRoutes(directory = app): string[] {
 }
 
 describe('PWA screens-out navigation', () => {
+  test('landing autofix targets a standalone non-menu route registry', () => {
+    const policy = readFileSync(new URL('../../../../../graphs/policies/land-autofix.yaml', import.meta.url), 'utf8');
+    const registry = new URL('./sidebar-non-menu-routes.ts', import.meta.url);
+    expect(policy).toContain(`nav_file: apps/pwa/src/components/shell/${registry.pathname.split('/').at(-1)}`);
+    expect(readFileSync(registry, 'utf8')).toContain('export const NON_MENU_SIDEBAR_ROUTES');
+  });
+
   test('keeps the public screens, member board and App Studio destinations', () => {
     expect(SIDEBAR_NAV_ITEMS.map((item) => item.href)).toEqual([
       '/chat', '/rooms', '/live-run', '/board', '/term', '/editor', '/apps', '/design', '/vault', '/voice-notes', '/settings', '/credentials',

@@ -18,6 +18,7 @@ import {
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
+import { readAgentYamlSection } from '../agent-yaml-section.js';
 import { HOUR_MS } from '../kpi/index.js';
 import type { VerdictRow } from './calibrate.js';
 import { baselineKpi, cardAnswered, diffSig, kpiIn, predictFloor, routeCalibration, unverifiedDelegations, verifyVerdict, type EscalationRow, type Kpi, type OpCardRow, type Route, type VerifyRow } from './delegate.js';
@@ -71,8 +72,9 @@ export function liveAgentDefs(policy: PhasePolicy, root = repoRoot()): AgentDefs
   let ids: string[] = [];
   try { ids = readdirSync(dir).filter(d => existsSync(join(dir, d, 'agent.yaml'))); } catch { ids = []; }
   const key = ids.map(d => `${d}:${mtime(join(dir, d, 'agent.yaml'))}`).join('|');
-  const hit = memo.get(`agents:${dir}`);
-  if (hit && hit.m === key.length && (hit.v as AgentDefs & { key: string }).key === key) return hit.v as AgentDefs;
+  const hit = memo.get(`agents:${dir}`)?.v as ({ defs: AgentDefs; key: string; modules: Map<string, number> }) | undefined;
+  if (hit?.key === key && [...hit.modules].every(([file, stamp]) => mtime(file) === stamp)) return hit.defs;
+  const modules = new Map<string, number>();
   const subs: PhaseSubscription[] = []; const bases: Record<string, Record<string, number>> = {}; const dirOf: Record<string, string> = {}; const errors: string[] = [];
   for (const d of ids) {
     try {
@@ -82,13 +84,14 @@ export function liveAgentDefs(policy: PhasePolicy, root = repoRoot()): AgentDefs
       const pol: Record<string, number> = {};
       for (const [k, v] of Object.entries((doc.policies ?? {}) as Record<string, unknown>)) if (typeof v === 'number') pol[k] = v;
       bases[actor] = pol; dirOf[actor] = d;
-      const s = parsePhaseSubscription(doc, Object.keys(policy.phases));
+      const phase = readAgentYamlSection(doc.phase, join(dir, d), 'phase', file => modules.set(file, mtime(file)));
+      const s = parsePhaseSubscription({ ...doc, phase }, Object.keys(policy.phases));
       if (s) subs.push(s);
     } catch (e) { errors.push(`${d}: ${e instanceof Error ? e.message : String(e)}`); }
   }
-  const v = { subs, bases, dirOf, errors, key };
-  memo.set(`agents:${dir}`, { m: key.length, v });
-  return v;
+  const defs = { subs, bases, dirOf, errors };
+  memo.set(`agents:${dir}`, { m: key.length, v: { defs, key, modules } });
+  return defs;
 }
 
 // ── the phase in force (and its expiry row, once) ──────────────────────────────────────────────────────────────────────────

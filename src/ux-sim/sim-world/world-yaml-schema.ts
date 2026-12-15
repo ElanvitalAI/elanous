@@ -15,6 +15,7 @@ const SCENARIO_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
 const MODULE_PATH_RE = /^src\/ux-sim\/sim-world\/[A-Za-z0-9/_.-]+\.ts$/u;
 const DEVICE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const INJECTION_AT_RE = /^\+\d+(?:ms|s|m)$/u;
+const INTERNAL_INPUT_PATH_RE = /^(?:context|nodeInput|node_input)(?:[./\[]|$)/u;
 const EXPECT_STATUSES = ['green', 'xfail', 'red'] as const;
 
 export type SimWorldExpectStatus = (typeof EXPECT_STATUSES)[number];
@@ -166,6 +167,27 @@ function lintDevices(devices: unknown, errors: string[]): void {
   });
 }
 
+function lintInternalInputs(value: unknown, prefix: string, errors: string[]): void {
+  const seen = new WeakSet<object>();
+  const inspect = (value: unknown, path: string): void => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => inspect(entry, `${path}[${index}]`));
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      const next = `${path}.${key}`;
+      if (INTERNAL_INPUT_PATH_RE.test(key) || (['target', 'path', 'to'].includes(key) && typeof child === 'string' && INTERNAL_INPUT_PATH_RE.test(child))) {
+        errors.push(`${next}: direct internal node input injection is forbidden; inject at a world boundary`);
+      } else if (!['llm', 'github', 'host', 'clock', 'logs'].includes(key)) {
+        inspect(child, next);
+      }
+    }
+  };
+  inspect(value, prefix);
+}
+
 function lintInjections(injections: unknown, prefix: string, errors: string[]): void {
   if (injections === undefined) return;
   if (!Array.isArray(injections)) {
@@ -177,6 +199,7 @@ function lintInjections(injections: unknown, prefix: string, errors: string[]): 
       errors.push(`${prefix}[${idx}]: must be an object`);
       return;
     }
+    lintInternalInputs(inj, `${prefix}[${idx}]`, errors);
     const at = (inj as { at?: unknown }).at;
     if (typeof at !== 'string' || !INJECTION_AT_RE.test(at)) {
       errors.push(`${prefix}[${idx}].at: must match +<n>(ms|s|m)`);
@@ -225,6 +248,8 @@ export function lintSimWorldYaml(yamlText: string, file = '<inline>'): SimWorldY
     errors.push('world: required lowercase slug matching /^[a-z0-9][a-z0-9_-]{0,63}$/');
   }
 
+  const { scenarios: _scenarios, injections: _injections, ...worldInput } = doc;
+  lintInternalInputs(worldInput, 'world', errors);
   const schemaVersion = typeof doc.schema === 'number' ? doc.schema : null;
   if (doc.schema !== undefined && doc.schema !== SIM_WORLD_YAML_SCHEMA_VERSION) {
     errors.push(`schema: unsupported version ${String(doc.schema)} (expected ${SIM_WORLD_YAML_SCHEMA_VERSION})`);
@@ -263,6 +288,9 @@ export function lintSimWorldYaml(yamlText: string, file = '<inline>'): SimWorldY
       }
       seenIds.add(row.id);
 
+      const { injections: _injections, expect: _expect, ...sceneInput } = row;
+      lintInternalInputs(sceneInput, `scenarios[${idx}]`, errors);
+      lintInjections(row.injections, `scenarios[${idx}].injections`, errors);
       if (typeof row.module === 'string') {
         hasModuleRows = true;
         if (!MODULE_PATH_RE.test(row.module) || row.module.includes('..')) {
@@ -274,7 +302,6 @@ export function lintSimWorldYaml(yamlText: string, file = '<inline>'): SimWorldY
         if (typeof status !== 'string' || !(EXPECT_STATUSES as readonly string[]).includes(status)) {
           errors.push(`scenarios[${idx}].expect.status: must be one of ${EXPECT_STATUSES.join('|')}`);
         }
-        lintInjections(row.injections, `scenarios[${idx}].injections`, errors);
       } else {
         errors.push(`scenarios[${idx}]: must declare either module (built-in pack) or expect (declarative user scenario)`);
       }

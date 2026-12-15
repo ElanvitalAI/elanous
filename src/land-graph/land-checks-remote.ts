@@ -15,6 +15,7 @@ import { formatRanking, liveCapacityRanking } from './land-check-hosts.js';
 import { radiusSkips } from '../kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy } from '../kit/tsc-radius/live.js';
 import { memoizeGit } from '../kit/hq-git-offload/index.js';
+import { KNOB, knobOf, liveKnobLookup, type KnobCarrier } from '../kit/resource-facts/cap-knobs.js';
 
 export type LandCheckKind = 'tsc' | 'isolation';
 type CheckStatus = 'passed' | 'failed' | 'conflict' | 'unmeasured';
@@ -42,6 +43,8 @@ export interface RemoteIo {
   hostKind?(host: string): ReserveKind;
   /** Block for `ms` between slot re-probes when every host is full · absent = no wait (one pass, then no-free-slot). */
   sleep?(ms: number): void;
+  /** GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: the host's registry row (its mem_reserve_gb knob) · absent = the YAML reserve for its host kind. */
+  knobs?(host: string): KnobCarrier | undefined;
 }
 
 /** The remote probe (stdin-free one-liner · `[t]sc` keeps pgrep from counting the probe's own shell). Portable: Linux reads
@@ -117,6 +120,12 @@ export function parseSlotProbe(probeOut: string): { totalGb: number; availGb: nu
   return { totalGb: gb(total!), availGb: gb(avail!), tscN: tscN!, isoN: isoN! };
 }
 
+/** GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: the host's ledger mem_reserve_gb overrides the YAML reserve for its host kind. */
+export function hostSlots(slots: NonNullable<LandChecksPolicy['slots']>, f: KnobCarrier | null | undefined): NonNullable<LandChecksPolicy['slots']> {
+  const r = knobOf(f, KNOB.memReserveGb);
+  return r === null ? slots : { ...slots, memReserveGb: r, memReserveGateSpotGb: r };
+}
+
 /** The free RAM one more `kind` check needs on a host: slots.mem_gb[kind] ⊕ the host kind's reserve (the same YAML numbers slotVerdict uses). */
 export const memFloorGb = (kind: LandCheckKind, slots: NonNullable<LandChecksPolicy['slots']>, hostKind: ReserveKind = 'permanent'): number => slots.memGb[kind] + reserveGbFor(slots, hostKind);
 
@@ -134,7 +143,8 @@ export interface TscMemoryOrder {
  * the floor. A failed or unreadable probe keeps the host where it was — the slot gate still decides there (no new refusal from a probe).
  */
 export async function orderByTscMemory(hosts: readonly string[], probe: (host: string) => Promise<{ status: number | null; stdout: string }>,
-  slots: NonNullable<LandChecksPolicy['slots']>, kindOf: (host: string) => ReserveKind = () => 'permanent'): Promise<TscMemoryOrder> {
+  slots: NonNullable<LandChecksPolicy['slots']>, kindOf: (host: string) => ReserveKind = () => 'permanent',
+  knobs?: (host: string) => KnobCarrier | undefined): Promise<TscMemoryOrder> {
   const floorGb = memFloorGb('tsc', slots);
   const answers = await Promise.all(hosts.map(async (host) => {
     try { const r = await probe(host); return r.status === 0 ? parseSlotProbe(r.stdout) : null; } catch { return null; }
@@ -142,7 +152,7 @@ export async function orderByTscMemory(hosts: readonly string[], probe: (host: s
   const short: TscMemoryOrder['short'] = [];
   const ordered = hosts.filter((host, i) => {
     const p = answers[i];
-    if (p && p.availGb < memFloorGb('tsc', slots, kindOf(host))) { short.push({ host, availGb: Math.round(p.availGb * 10) / 10 }); return false; }
+    if (p && p.availGb < memFloorGb('tsc', hostSlots(slots, knobs?.(host)), kindOf(host))) { short.push({ host, availGb: Math.round(p.availGb * 10) / 10 }); return false; }
     return true;
   });
   return { ordered, short, floorGb };
@@ -253,6 +263,7 @@ export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
     },
     removeLocal(path) { rmSync(path, { force: true }); rmSync(resolve(path, '..'), { recursive: true, force: true }); },
     now: () => Date.now(),
+    knobs: (() => { let lookup: ((host: string) => KnobCarrier | undefined) | null = null; return (host: string) => (lookup ??= liveKnobLookup())(host); })(),
     probe(host, timeoutMs) {
       const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, host, SLOT_PROBE], { encoding: 'utf8', timeout: timeoutMs });
       return { status: (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 124 : r.status, stdout: r.stdout ?? '' };
@@ -301,7 +312,7 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
       for (const host of input.hosts) {
         if (policy.slots && io.probe) {
           const p = io.probe(host, policy.sshConnectTimeoutSec * 3000);
-          const v = p.status === 0 ? slotVerdict(kind, p.stdout, policy.slots, io.hostKind?.(host)) : { ok: false, why: `probe exit ${p.status}`, cap: null };
+          const v = p.status === 0 ? slotVerdict(kind, p.stdout, hostSlots(policy.slots, io.knobs?.(host)), io.hostKind?.(host)) : { ok: false, why: `probe exit ${p.status}`, cap: null };
           if (!v.ok) { if (v.cap !== null) full++; tried.push({ host, status: 'skipped', why: v.why }); continue; }
         }
         ran = true;

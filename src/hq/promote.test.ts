@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
+import { createHqConfigVaultFixture, missingVaultTools, vaultTestSkipReason } from '../../scripts/hq-config-vault.test-fixture.js';
 import { defaultHqMovePorts, defaultPromoteRunner, mirrorAgeLimits, formatPromote, promoteHq, promoteLockAcquire, promoteLockRelease, type HqMoveStepOutcome, type PromoteRunner } from './promote.js';
 
 function hostRunner(holder: string | null = 'MacStudioB1') {
@@ -158,7 +159,7 @@ function mirrorHome(stampAgeSeconds = 60) {
     db.close();
   }
   writeFileSync(join(mirror, 'federation.yaml'), 'version: 1\n');
-  writeFileSync(join(mirror, 'config.redacted.json'), '{"redacted":true}\n');
+  writeFileSync(join(mirror, 'config.redacted.json'), '{"telegram":{"enabled":false}}\n');
   writeFileSync(join(mirror, '.mirror-applied'), `${Math.floor(Date.now() / 1000) - stampAgeSeconds} ${MIRROR_TAG}\n`);
   const bin = join(dir, 'bin');
   mkdirSync(bin);
@@ -239,7 +240,7 @@ test('DR-STANDBY-UNITS-PROD-UNIVERSE C4: entries named in host-local.list surviv
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });
 
-test('copy installs the pinned mirror (rows · host config for the redacted one · stale files gone) and the old standby tree is never read', () => {
+test('copy installs the pinned mirror while preserving target config and never reads the old standby tree', () => {
   const home = mirrorHome(60);
   try {
     mkdirSync(join(home.dir, '.elanous'));
@@ -248,6 +249,7 @@ test('copy installs the pinned mirror (rows · host config for the redacted one 
     writeFileSync(join(home.dir, '.elanous-standby', 'core', 'stale-20-days'), 'must not be read');
     const target = join(home.dir, '.elanous-hqstate');
     mkdirSync(target);
+    writeFileSync(join(target, 'config.json'), '{"host":"host-a"}');
     writeFileSync(join(target, 'obsolete.db'), 'previous universe');
     const scripts: string[] = [];
     const result = promoteHq(STANDBY, true, realMirrorRunner(home.env, (script) => scripts.push(script)));
@@ -258,7 +260,7 @@ test('copy installs the pinned mirror (rows · host config for the redacted one 
     try { expect(db.query('select body from msg_messages').all()).toEqual([{ body: 'mirror-row' }]); } finally { db.close(); }
     expect(existsSync(join(target, 'obsolete.db'))).toBe(false);
     expect(existsSync(join(target, 'stale-20-days'))).toBe(false);
-    expect(readFileSync(join(target, 'config.json'), 'utf8')).toBe('{"host":"msb1"}');
+    expect(JSON.parse(readFileSync(join(target, 'config.json'), 'utf8'))).toEqual({ host: 'host-a' });
     expect(statSync(join(target, 'config.json')).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(target, '.mirror-applied'), 'utf8')).toContain(MIRROR_TAG);
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
@@ -700,6 +702,142 @@ test('promotion during sync stops before the swap and refuses a stale store afte
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });
 
+test.skipIf(Boolean(missingVaultTools))('T1 backs up inline config secrets while promotion preserves the existing target config' + vaultTestSkipReason, () => {
+  const home = mirrorHome();
+  try {
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    const localValue = 'fixture-local';
+    const vaultValue = 'fixture-source';
+    writeFileSync(join(target, 'config.json'), JSON.stringify({
+      telegram: { enabled: false, botToken: localValue, localOnly: true },
+      workspaceKey: 'stale-route', repoPath: '/target/local-repo', targetOnly: true,
+    }));
+    const source = join(home.dir, 'source');
+    renameSync(home.mirror, source);
+    const vault = createHqConfigVaultFixture(home.dir, source);
+    const workspaceKey = 'public-routing-key';
+    writeFileSync(join(source, 'config.json'), JSON.stringify({
+      telegram: { enabled: true, botToken: vaultValue, channels: [{ name: 'main', botToken: vaultValue }] },
+      'fixture/~': { password: vaultValue },
+      workspaceKey, repoPath: '/source/repo', cwd: '/home/host-b/tools', label: '/home/host-b-extra/tools',
+    }));
+    const graph = join(home.dir, 'backup-graph.json');
+    writeFileSync(graph, JSON.stringify([
+      { host: 'host-a', path: 'release/features.sqlite', tags: ['backup', 't1', 'sqlite'] },
+      { host: 'host-a', path: 'federation.yaml', tags: ['backup', 't1', 'path'] },
+    ]));
+    const standby = join(home.dir, 'standby');
+    const backup = vault.backup({
+      ...home.env, HOME: '/home/host-b', HQ_BACKUP_SRC: source, HQ_BACKUP_GRAPH_FILE: graph,
+      HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: join(home.dir, 'work'),
+      HQ_BACKUP_STANDBY_ROOT: standby, HQ_BACKUP_MIRROR: home.mirror,
+    });
+    expect(backup.status, backup.stderr).toBe(0);
+    const mirrorText = readFileSync(join(home.mirror, 'config.redacted.json'), 'utf8');
+    expect(mirrorText.includes(vaultValue)).toBe(false);
+    expect(JSON.parse(mirrorText).cwd).toBe('/home/host-b/tools');
+    expect(existsSync(join(home.mirror, 'config-secrets.json.age'))).toBe(false);
+    expect(existsSync(join(target, 'secrets.json'))).toBe(false);
+    const archive = join(standby, 't1/latest/config-secrets.json.age');
+    expect(readFileSync(archive).includes(vaultValue)).toBe(false);
+    const restore = vault.restore(archive, target, home.env);
+    expect(restore.status, restore.stderr).toBe(0);
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.ok, formatPromote(result)).toBe(true);
+    expect(JSON.parse(readFileSync(join(target, 'config.json'), 'utf8'))).toEqual({
+      telegram: { enabled: false, botToken: localValue, localOnly: true },
+      workspaceKey: 'stale-route', repoPath: '/target/local-repo', targetOnly: true,
+    });
+    // Exercise the original vault-restore path too: target preservation must not
+    // mask a regression when a fresh standby has no config of its own.
+    renameSync(join(target, 'config.json'), join(home.dir, 'saved-target-config.json'));
+    const freshResult = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(freshResult.ok, formatPromote(freshResult)).toBe(true);
+    const freshConfig = JSON.parse(readFileSync(join(target, 'config.json'), 'utf8'));
+    expect(freshConfig.telegram.enabled).toBe(true);
+    expect(freshConfig.telegram.botToken).toBe(vaultValue);
+    expect(freshConfig.telegram.channels[0].botToken).toBe(vaultValue);
+    expect(freshConfig['fixture/~'].password).toBe(vaultValue);
+    expect([backup.stdout, backup.stderr, restore.stdout, restore.stderr, formatPromote(result), formatPromote(freshResult)]
+      .every(output => !output.includes(localValue) && !output.includes(vaultValue))).toBe(true);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+test('promotion refuses both configs missing without changing target state', () => {
+  const home = mirrorHome();
+  try {
+    unlinkSync(join(home.mirror, 'config.redacted.json'));
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    writeFileSync(join(target, 'sentinel'), 'original');
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.ok).toBe(false);
+    const measurement = result.lines.at(-1)?.measurement;
+    expect(measurement?.startsWith('config-missing-both')).toBe(true);
+    expect(measurement).toContain(' · 해소 = DR 어댑터 config 문(대상 config 를 넣고 다시 승격)');
+    expect(readFileSync(join(target, 'sentinel'), 'utf8')).toBe('original');
+    expect(existsSync(join(target, 'config.json'))).toBe(false);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+test.each([false, true])('older mirror preserves the config and checks Telegram enabled=%s before warning', (enabled) => {
+  const home = mirrorHome();
+  try {
+    unlinkSync(join(home.mirror, 'config.redacted.json'));
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    const localConfig = JSON.stringify({ owner: 'target', telegram: { enabled } });
+    writeFileSync(join(target, 'config.json'), localConfig);
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.ok, formatPromote(result)).toBe(true);
+    const warning = result.lines.find(line => line.step === 'config-redacted-missing');
+    expect(warning?.measurement).toBe(enabled ? undefined : 'telegram off until vault restore');
+    expect(readFileSync(join(target, 'config.json'), 'utf8')).toBe(localConfig);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+test('promotion restores an omitted Telegram bot token from the catalogued vault entry', () => {
+  const home = mirrorHome();
+  try {
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    const fixtureValue = 'fixture-restored';
+    writeFileSync(join(target, 'secrets.json'), JSON.stringify({ version: 1, secrets: { ELANOUS_TELEGRAM_BOT_TOKEN: fixtureValue } }));
+    writeFileSync(join(home.mirror, 'config.redacted.json'), '{"telegram":{"enabled":true}}');
+    const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+    expect(result.ok, formatPromote(result)).toBe(true);
+    const config = JSON.parse(readFileSync(join(target, 'config.json'), 'utf8'));
+    expect(config.telegram.botToken === fixtureValue).toBe(true);
+    expect(formatPromote(result).includes(fixtureValue)).toBe(false);
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
+test('promotion refuses an enabled Telegram config without restored secrets or with inline credentials', () => {
+  const home = mirrorHome();
+  try {
+    const redacted = join(home.mirror, 'config.redacted.json');
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    const assertRefused = (reason: string, hint?: string) => {
+      const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
+      const measurement = result.lines.at(-1)?.measurement;
+      expect(measurement?.startsWith(reason)).toBe(true);
+      if (hint) expect(measurement).toContain(hint);
+      expect(result.ok).toBe(false);
+      expect(existsSync(join(target, 'config.json'))).toBe(false);
+      expect(existsSync(join(target, 'release'))).toBe(false);
+    };
+    const hint = ' · 해소 = DR 어댑터 config 문(대상 config 또는 금고 항목을 넣고 다시 승격)';
+    writeFileSync(redacted, '{"telegram":{"enabled":true}}');
+    assertRefused('config-secret-unresolved:/tabs/telegram:1/tokenRef', hint);
+    writeFileSync(redacted, '{"telegram":{"enabled":true,"botToken":"<redacted>"}}');
+    assertRefused('config-secret-unresolved:/telegram/botToken', hint);
+    writeFileSync(redacted, '{"telegram":{"enabled":true,"channels":[{"botToken":"fixture-value"}]}}');
+    assertRefused('promotion redacted config contains inline credential fields');
+  } finally { rmSync(home.dir, { recursive: true, force: true }); }
+});
+
 function standbyUnitPromotion(mode: 'missing' | 'install' | 'ready' | 'incomplete', apply = true) {
   const { runner } = hostRunner();
   const installed = new Set<string>();
@@ -760,10 +898,16 @@ test('installer success cannot override incomplete verification, and dry-run doe
   expect(dry.leaseCalls).toBe(0);
 });
 
+// Enabled Telegram requires a token from the restored vault when no target config exists.
 test('promotion uses mirrored redacted telegram config when no target config exists', () => {
   const home = mirrorHome();
   try {
     mkdirSync(join(home.dir, '.elanous'));
+    const target = join(home.dir, '.elanous-hqstate');
+    mkdirSync(target);
+    writeFileSync(join(target, 'secrets.json'), JSON.stringify({
+      version: 1, secrets: { ELANOUS_TELEGRAM_BOT_TOKEN: 'fixture-restored' },
+    }));
     writeFileSync(join(home.mirror, 'config.redacted.json'), JSON.stringify({ telegram: { enabled: true } }));
     const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
     expect(result.ok, formatPromote(result)).toBe(true);
@@ -771,15 +915,18 @@ test('promotion uses mirrored redacted telegram config when no target config exi
   } finally { rmSync(home.dir, { recursive: true, force: true }); }
 });
 
+// A matching redacted mirror leaves the enabled target config and its local token intact.
 test('promotion preserves existing target config and fails closed without any config', () => {
   const home = mirrorHome();
   try {
     const target = join(home.dir, '.elanous-hqstate');
     mkdirSync(target);
-    writeFileSync(join(target, 'config.json'), '{"telegram":{"enabled":true}}');
+    const existing = { telegram: { enabled: true, botToken: 'fixture-local' } };
+    writeFileSync(join(target, 'config.json'), JSON.stringify(existing));
+    writeFileSync(join(home.mirror, 'config.redacted.json'), '{"telegram":{"enabled":true}}');
     const result = promoteHq(STANDBY, true, realMirrorRunner(home.env));
     expect(result.ok, formatPromote(result)).toBe(true);
-    expect(JSON.parse(readFileSync(join(target, 'config.json'), 'utf8')).telegram.enabled).toBe(true);
+    expect(JSON.parse(readFileSync(join(target, 'config.json'), 'utf8'))).toEqual(existing);
     rmSync(join(target, 'config.json'));
     rmSync(join(home.mirror, 'config.redacted.json'));
     const missing = promoteHq(STANDBY, true, realMirrorRunner(home.env));

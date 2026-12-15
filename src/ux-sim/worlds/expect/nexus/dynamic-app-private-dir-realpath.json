@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/DYNAMIC-APP-PRIVATE-DIR-REALPATH": {
+      "expect": "green",
+      "reason": "The publisher starts through a directory alias and refuses a later symlink below its canonical root.",
+      "greenSince": "2026-12-15 DYNAMIC-APP-PRIVATE-DIR-REALPATH"
+    }
+  }
+}

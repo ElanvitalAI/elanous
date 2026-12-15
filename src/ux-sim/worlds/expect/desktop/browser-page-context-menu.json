@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/BROWSER-PAGE-CONTEXT-MENU":{"expect":"green","reason":"Page context menu actions and unsafe link guard.","greenSince":"2026-12-13"}}}

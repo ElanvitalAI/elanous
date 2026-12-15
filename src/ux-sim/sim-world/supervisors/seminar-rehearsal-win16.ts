@@ -1,5 +1,5 @@
 // SIM-WORLD supervisors · SEMINAR-REHEARSAL-WIN16 (0.4.4 P0 · PLAN-DESKTOP-DEC-FEB-1203 §7):
-// The 01-04 세미나 scenario rehearsal for the 경동기획 수강생 profile (Windows 노트북 16GB ·
+// The 01-04 세미나 scenario rehearsal for the 고객사 수강생 profile (Windows 노트북 16GB ·
 // 구독 1개). Verifies, per seed 1..5 on both engines:
 //   1) the sim-only rehearsal record (profile → five pillars → demo-els surfaces → memory
 //      ceiling) advances in order with per-stage events and PASSes its budget checks;
@@ -177,7 +177,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SUP-SEMINAR-REHEARSAL-WIN16',
     title:
-      'SEMINAR-REHEARSAL-WIN16: 경동기획 수강생 꼴(Windows 16GB · 구독 1) 리허설 래더 — five pillars + els demo surfaces + 16GB memory ceiling with fail-closed rejections; sim never claims the live trial',
+      'SEMINAR-REHEARSAL-WIN16: 고객사 수강생 꼴(Windows 16GB · 구독 1) 리허설 래더 — five pillars + els demo surfaces + 16GB memory ceiling with fail-closed rejections; sim never claims the live trial',
     async run(ctx) {
       // 1. Sim-only rehearsal: all sim stages advance in order, stop before the live trial.
       const ladder = createSeminarRehearsalWin16();

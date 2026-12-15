@@ -1,0 +1,8 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: HETERO-BODY-REVIEW
+    module: src/ux-sim/sim-world/elan-organ/hetero-body-review.ts
+fixture:
+  graphId: body-review
+  nodeId: draft

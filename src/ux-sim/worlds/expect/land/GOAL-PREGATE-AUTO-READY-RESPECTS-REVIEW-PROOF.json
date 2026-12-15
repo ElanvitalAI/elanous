@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-PREGATE-AUTO-READY-RESPECTS-REVIEW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 PREGATE-AUTO-READY-RESPECTS-REVIEW C9",
+      "reason": "The standing PR triage never readies a draft the pregate door would hold (a title/body hold marker of the shared list) or whose current head has an open review must (blocking FAIL · open core awaiting its delta verdict), also through the smart-merge up-to-date step; a clear or unreviewed draft is still readied and a delta clear releases the fix head."
+    }
+  }
+}

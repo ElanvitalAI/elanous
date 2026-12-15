@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LOCAL-GIT-SKIP-MISSING-PR-REF
+    module: src/ux-sim/sim-world/ops/local-git-skip-missing-pr-ref.ts

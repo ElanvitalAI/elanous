@@ -51,3 +51,14 @@ prescribe:
   hygiene_class: land-host-reroute   # graphs/loop-agents/guardian/homeostasis/consume-prescriptions.yaml map
   ledger: coord-homeostasis/prescriptions.jsonl
   spot_ask_ttl_min: 60
+
+# GUARDIAN-CAPACITY-KNOBS-IN-LEDGER (대표 12-13 16:4x «수호자가 DB 를 통해서 이런 리스트 관리 · YAML 로 관리해도 결국 PR 이 생긴다»):
+# the lever a host finding pulls AT ONCE — capacity knobs written on the finding's host row in the world registry through the one
+# door (`eln world host set <host> --cap k=v` as loop:guardian · range-checked by host-registry.yaml capacity_knobs · audited row).
+# No PR moves a host in or out of a pool any more; this table says which knob each rule turns (the rule is reviewed, the value per
+# host is the ledger's). `eln world host set <host> --cap <knob>=- --by GUARDIAN --reason …` puts a host back on the YAML default.
+knob_rx:
+  # routed out for CPU while RAM is free (macOS load counts disk-bound work) → its own load line ⊕ free-core floor
+  stranded_capacity: { load_line: 1.0, min_free_cores: 1 }
+  # a gate spot whose RAM can never take a tsc slot → out of the tsc pool (it keeps test · hand)
+  spot_tsc_floor: { eligible.tsc: 0 }

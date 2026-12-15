@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PREGATE-HOSTS-FULL-CLONE-NO-FIXED-LIST
+    module: src/ux-sim/sim-world/fleet/pregate-hosts-full-clone.ts

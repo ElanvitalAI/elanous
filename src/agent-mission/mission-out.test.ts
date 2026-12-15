@@ -748,6 +748,35 @@ test('exhausted start failures retain the last reason and attempt every body onl
   ] });
 });
 
+// MISSION-AUTO-HARVEST C2 (#46686 r1): every body try records its structural end — exit code · provider work frames (turn.started is not
+// work) · whether the result file was written — the HQ harvester judges «the provider never worked» from these, never from log words
+test('a body try records code · provider items · result file — a codex 401 stream has zero items, a working run does not', async () => {
+  const runs: Array<[string, string[], number]> = [
+    ['codex 401', ['{"type":"thread.started"}', '{"type":"turn.started"}', '{"type":"error","message":"401 Unauthorized"}', '{"type":"turn.failed"}'], 1],
+    ['worked then failed', ['{"type":"thread.started"}', '{"type":"turn.started"}', '{"type":"item.started"}', '{"type":"item.completed"}', '{"type":"turn.failed"}'], 1],
+    ['a non-JSON line', ['{"type":"turn.started"}', 'panic: something'], 1],
+  ];
+  const seen: Array<Record<string, unknown>> = [];
+  for (const [name, frames, code] of runs) {
+    const root = makeLeasedRoot();
+    const store = createMissionOutStore(root);
+    const record = store.create({ agent: 'codex', prompt: name, cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+    const fakeSpawn = (() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: { end: () => undefined } });
+      queueMicrotask(() => { child.stdout.write(`${frames.join('\n')}\n`); child.emit('close', code); });
+      return child;
+    }) as unknown as typeof spawn;
+    await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn), { bodyOrder: () => ['codex'] });
+    const t = store.read(record.missionId)!.tried!.at(-1)!;
+    seen.push({ name, code: t.code, items: t.items, output: t.output });
+  }
+  expect(seen).toEqual([
+    { name: 'codex 401', code: 1, items: 0, output: false },
+    { name: 'worked then failed', code: 1, items: 2, output: false },
+    { name: 'a non-JSON line', code: 1, items: null, output: false },
+  ]);
+});
+
 test('codex turn.started prevents body swap on subsequent authentication failure', async () => {
   const root = makeLeasedRoot();
   const store = createMissionOutStore(root);

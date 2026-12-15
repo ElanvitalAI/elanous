@@ -1,4 +1,4 @@
-// COPILOT-ABSORB ④ ⊕ ELAN-CAPTAIN-DECOMPOSE profiles (대표 12-06 20:4x «경동기획은 Codex 계정만 → codex terra·sol·luna 로만 되는
+// COPILOT-ABSORB ④ ⊕ ELAN-CAPTAIN-DECOMPOSE profiles (대표 12-06 20:4x «고객사는 Codex 계정만 → codex terra·sol·luna 로만 되는
 // 프로필») — which brains and bodies a copilot run (a goal, a Practice track) may use on THIS machine.
 //
 // S: the conductor thought with the `clarify` role brain and could hand parts to any body of its mode; a class machine with only

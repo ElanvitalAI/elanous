@@ -1222,6 +1222,8 @@ interface McpServerSpecBase {
 export interface McpStdioServerSpec extends McpServerSpecBase {
   transport: 'stdio';
   command: string[];
+  /** Per-child overrides. Declared plugin credentials remain reserved. */
+  env?: Record<string, string>;
   /** Opposite-transport field is not representable. */
   url?: never;
 }

@@ -100,6 +100,25 @@ test('Guardian converges a wide fetch while protecting open PR heads and recent 
     expect(after).not.toContain('refs/heads/published');
     expect(after).not.toContain('refs/remotes/origin/closed');
     expect(after).not.toContain(gateExpired);
+
+    // WORKTREE-REF-DELETE-GUARD (12-15): a worktree on OP/topic ⊕ the folded packed copy refs/heads/op/topic that pack-refs leaves on
+    // a case-insensitive filesystem (same merged tip · not upstream → a deletion candidate). The checkout match is case-folded: kept.
+    const topic = join(home, 'topic');
+    git(managed, 'worktree', 'add', '-b', 'OP/topic', topic, sha);
+    git(managed, 'pack-refs', '--all');
+    const packedPath = join(managed, '.git', 'packed-refs');
+    const packedLines = readFileSync(packedPath, 'utf8').split('\n').filter(Boolean);
+    const entries: string[][] = [];
+    for (const line of packedLines.filter(l => !l.startsWith('#'))) {
+      if (line.startsWith('^')) entries.at(-1)!.push(line); else entries.push([line]);
+    }
+    entries.push([`${sha} refs/heads/op/topic`]);
+    entries.sort((a, b) => (a[0]!.split(' ')[1]! < b[0]!.split(' ')[1]! ? -1 : 1));
+    writeFileSync(packedPath, `${[...packedLines.filter(l => l.startsWith('#')), ...entries.flat()].join('\n')}\n`);
+    expect(refList(managed)).toContain('refs/heads/op/topic');
+    expect(convergeGitHost(policy, now + 3, home)[0]).toMatchObject({ status: 'ok' });
+    expect(refList(managed)).toEqual(expect.arrayContaining(['refs/heads/op/topic', 'refs/heads/OP/topic']));
+    expect(git(topic, 'rev-parse', 'HEAD')).toBe(sha);
   } finally {
     process.env.PATH = originalPath;
     rmSync(home, { recursive: true, force: true });

@@ -11,6 +11,7 @@ import { Command } from 'commander';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { simWorldScenarios as handT1Scenarios } from '../../ux-sim/sim-world/supervisors/qa-up-mail-question-hand-t1-tc-581016.js';
 import { MsgStore } from '../../msg/msg-store.js';
 import { dispatchMsgPost } from '../../skills/tools/ops-ledger.js';
 import { registerMsgCommands } from '../../cli/msg-cli.js';
@@ -422,3 +423,27 @@ test('QA-UP-MAIL-QUESTION-HAND-HAND-5D85EA: known peer questions get a door owne
     expect(peer.to).toBe(addressed);
   }
 });
+
+test('QA-UP-MAIL-QUESTION-HAND-T1-TC-581016: tagged HAND-T1 questions get the delegated door', async () => {
+  const dir = tmp('qpg-hand-t1-');
+  const post = env({ from: 'HAND-T1', to: 'TC', refs: ['cause:missing-prereq-cell'] });
+  const moves = await routeAtEntrance(post, gateOpts(dir));
+  expect(moves).toEqual([expect.objectContaining({
+    kind: 'policy-batch', to: 'TC', into: 'COS', owner: 'HAND-T1',
+    rule: 'hand-coordinator-open-prerequisite', door: DOOR_SUBCELL,
+  })]);
+  expect(receipts(dir)).toEqual([expect.objectContaining({ addressed: 'TC', executor: 'HAND-T1' })]);
+});
+
+test('HAND-T1→TC QA ledger and untouched delivery in the same window across three seeds', async () => {
+  const root = tmp('qa-hand-t1-sim-');
+  for (const seed of [1, 2, 3]) {
+    const events: unknown[] = [];
+    const result = await handT1Scenarios[0]!.run({
+      engine: 'legacy', seed, universeRoot: root,
+      recorder: { event: (_: string, data: unknown) => events.push(data) },
+    } as unknown as Parameters<(typeof handT1Scenarios)[number]['run']>[0]);
+    expect(result).toEqual({ ok: true });
+    expect(events).toEqual([{ counts: [{ total: 9, noAnswer: 6 }, { total: 5, noAnswer: 2 }] }]);
+  }
+}, 180_000);

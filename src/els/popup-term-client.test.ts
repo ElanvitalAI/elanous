@@ -104,3 +104,13 @@ test('server side: a term layer opened without a pane gets the server popup pane
     registry.dispose();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a focused popup shows how to hide it or exit the shell', () => {
+  const { pt } = harness([]);
+  const help = plain(pt.render(layer('ppop1'), { w: 80, h: 6 }, true).at(-1)!);
+  expect(help).toContain('ctrl+b Esc hide');
+  expect(help).toContain('ctrl+b x close');
+  expect(help).toContain('exit');
+  const compact = plain(pt.render(layer('ppop1'), { w: 30, h: 6 }, true).at(-1)!);
+  expect(compact).toContain('ctrl+b x close · exit');
+});

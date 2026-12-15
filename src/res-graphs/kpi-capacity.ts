@@ -465,7 +465,7 @@ export async function runKpiCapacityNode(command: string, d: KpiCapacityDeps): P
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main) void (async () => {
   try {
     const p = process.env.ELANOUS_GRAPH_CONTEXT;
     const ctx = p && existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as NodeContext : {};
@@ -474,4 +474,4 @@ if (import.meta.main) {
     console.log(JSON.stringify({ outcome: 'error', error: error instanceof Error ? error.message : String(error) }));
     process.exitCode = 1;
   }
-}
+})();

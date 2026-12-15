@@ -161,6 +161,7 @@ export interface ActivePlugin {
 }
 
 export interface HostHooks {
+  shellHookDeps?: Parameters<typeof import('../../plugin-hooks/shell-hook.js').createShellHookHandler>[1];
   /** Append a line to the log pane. */
   log(line: string): void;
   /** Set / clear a HUD segment. */
@@ -416,7 +417,7 @@ export class PluginHost {
         ...(spec.matcher ? { matcher: spec.matcher } : {}),
         command: spec.command,
         ...(spec.cwd ? { cwd: spec.cwd } : {}),
-      });
+      }, this.hooks.shellHookDeps);
       try {
         const dispose = globalHookDispatcher.register(handler);
         active.ownedHookDisposers.push(dispose);

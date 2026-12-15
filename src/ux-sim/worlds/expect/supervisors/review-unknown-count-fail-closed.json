@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-UNKNOWN-COUNT-FAIL-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "On the shipped policy (unknown_count_reread 0 until REVIEW-UNKNOWN-REREAD-LOOP) the first FAIL whose only must is the parse placeholder goes straight to the delegation list (land graph refuses review-must-fix · train holds FAIL); with the allowance pinned to 1 it waits one same-head re-read (land graph waits · train asks once) and a second unknown reading goes to the delegation list; a classified security FAIL with no open core still lands post-land with the receipt line, and a re-read that counts its findings decides."
+    }
+  }
+}

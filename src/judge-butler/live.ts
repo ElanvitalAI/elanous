@@ -1,13 +1,15 @@
+import { landTrainQueuePath, parseQueue } from '../land-graph/train/queue.js';
+import { TickBudgetExpired, tickTimeoutMs } from '../kit/tick-clock/index.js';
 import { contractReviewEvidence } from '../kit/requirement-judge/contract-review.js';
 import { classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute } from '../kit/requirement-judge/index.js';
-import { readSimSummaries, SIM_E4_PREFIX, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import { gitSceneSourceAt, readSimSummaries, SIM_E4_PREFIX, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import type { Job } from '../kit/gate-desk/index.js';
 // 판정 집사 — live I/O: the view from the real ledgers, the ports onto the real doors, the mail voice inbox, the configured LLM.
 // Every reader fails open into «unknown» (never «0»): an unknown PR fact keeps the cell unsigned, it never signs it.
 import { spawnSync } from 'node:child_process';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { homedir } from 'node:os';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { loadRestrictionSnapshot, type RestrictionSnapshot } from '../kit/restriction-policy/restrictions.js';
 import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
@@ -32,6 +34,7 @@ import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
 import { GREEN_RULES } from './done-when.js';
 import { liveSecurityReviewState } from '../land-graph/security-review-policy.js';
 import { BUTLER_SEAT, butlerHome, fileMemory } from './memory.js';
+import { fileLeaseStore, indexActiveLeases } from '../nexus/cell-writer-lease.js';
 import type { VoiceInbox, VoiceLlm, VoiceMessage } from './voice.js';
 
 const refValue = (refs: readonly string[] | undefined, prefix: string): string | undefined => refs?.find(r => r.startsWith(prefix))?.slice(prefix.length);
@@ -39,21 +42,45 @@ const refValue = (refs: readonly string[] | undefined, prefix: string): string |
 export interface LiveContext { readonly view: ButlerView; readonly ports: ButlerPorts; readonly inbox: VoiceInbox; readonly store: MsgStore; readonly stateRoot: string; close(): void }
 
 /** JUDGE-COLLECT-BUDGET: the tick's collect budget (agent.yaml collect_budget_sec · collect_carry_max_min) · absent = unbudgeted. */
-export interface LiveContextOpts { readonly collect?: { readonly budgetSec: number; readonly hardBudgetSec: number; readonly carryMaxMin: number } }
+export interface LiveContextOpts { readonly collect?: { readonly budgetSec: number; readonly hardBudgetSec: number; readonly carryMaxMin: number };
+  readonly mark?: (name: string, sub?: unknown) => void;
+  readonly admit?: (name: string) => boolean;
+  readonly observe?: (name: string, row: unknown) => void;
+}
 
 export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}): LiveContext {
+  const enter = (name: string): void => {
+    opts.mark?.(name);
+    if (opts.admit?.(name) === false) throw new TickBudgetExpired();
+  };
+  enter('collect.prep');
   const stateRoot = effectiveInstanceRoot();
   // TARGET-VERSION (11-27 · same class as #40339): the release in play is release.graph.version read from config.json on
   // every call — never the plan/package fallback while the graph target is set — and a published release is never acted on.
   const target = butlerTarget({ hqRoot: join(homedir(), 'elanous-hq') });
   const version = target.version;
   const items = listChecklist(version).items;
-  const leaseSeatFor = (cellId: string): string | undefined => {
+  const leasePath = join(stateRoot, 'nexus', 'cell-writer-leases.jsonl');
+  const leaseStore = fileLeaseStore(leasePath);
+  const leaseNowMs = now.getTime();
+  let leaseRevision: string | undefined;
+  let activeLeases: ReturnType<typeof indexActiveLeases> | undefined;
+  const refreshLeases = () => {
     try {
-      const { activeLease, fileLeaseStore } = require('../nexus/cell-writer-lease.js') as typeof import('../nexus/cell-writer-lease.js');
-      return activeLease(fileLeaseStore(join(stateRoot, 'nexus', 'cell-writer-leases.jsonl')).read(), version, cellId, now.getTime())?.seat;
-    } catch { return undefined; }
+      // Capture the revision before reading so an append during the read is checked again.
+      const stat = statSync(leasePath, { bigint: true, throwIfNoEntry: false });
+      const revision = stat && `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+      if (revision === leaseRevision) return;
+      activeLeases = revision === undefined ? undefined : indexActiveLeases(leaseStore.read(), leaseNowMs);
+      leaseRevision = revision;
+    } catch {
+      activeLeases = undefined;
+      leaseRevision = undefined;
+    }
   };
+  opts.mark?.('collect.prep', { step: 'writer-leases', cells: items.length });
+  refreshLeases();
+  const leaseSeatFor = (cellId: string): string | undefined => activeLeases?.(version, cellId)?.seat;
   const cellInput = (i: ChecklistItem) => judgeCellInput(i, leaseSeatFor(i.id) ?? i.writer?.seat);
   const cells = items.map(cellInput);
   const triage = readGreenTriageSources({ binding: () => undefined }); // merged only (the butler builds its own binding below)
@@ -88,6 +115,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     for (const f of own) if (moved.has(f)) return true;
     return false;
   };
+  let collecting = false;
   const envelope = createPrFactsPort({
     home: butlerHome(stateRoot),
     inputs: () => {
@@ -99,6 +127,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     prefetchMax: GREEN_RULES.prMetaFetchPerTick,
     overlap: prFactsOverlap,
     log: (outcome, row) => {
+      if (collecting) opts.observe?.('pr-facts', { outcome, row });
       try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler.pr-facts', outcome, row); }
       catch { /* observation only */ }
     },
@@ -111,14 +140,20 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     jobs.push(job);
     simJobs.set(cell, jobs);
   }
+  const landingPrs = new Set<number>();
+  try { for (const row of parseQueue(readFileSync(landTrainQueuePath(stateRoot), 'utf8'))) landingPrs.add(row.pr); }
+  catch { /* the old queue may be absent */ }
   const prs = cells.filter(c => c.status === 'yellow' || (simJobs.has(c.id) && c.evidence?.includes(SIM_E4_PREFIX)))
     .flatMap(c => evidencePrRefs(c.evidence ?? '')).filter(pr => triage.merged.has(pr));
   const contractPrs = new Set(cells.filter(c => c.contract).flatMap(c => evidencePrRefs(c.evidence ?? '')));
+  const collectGit = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
   const collectorDeps: CollectorDeps = {
     envelope, merged: triage.merged, landedHead: pr => landed.get(pr) ?? null, cacheDir: butlerHome(stateRoot),
     cells: items, pipelineCells: binding.pipeline!, ...(binding.trail ? { trail: binding.trail } : {}), metaFetchPerTick: GREEN_RULES.prMetaFetchPerTick,
     prMeta: pr => {
-      const r = spawnSync('gh', ['pr', 'view', String(pr), '--json', 'headRefOid,files,title,body,headRefName'], { cwd: HQ_REPO_DIR, encoding: 'utf8', timeout: 30_000 });
+      const timeout = tickTimeoutMs(30_000);
+      if (!timeout) return null;
+      const r = spawnSync('gh', ['pr', 'view', String(pr), '--json', 'headRefOid,files,title,body,headRefName'], { cwd: HQ_REPO_DIR, encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
       if (r.status !== 0) return null;
       const j = JSON.parse(r.stdout) as { headRefOid?: string; files?: Array<{ path?: string }>; title?: string; body?: string | null; headRefName?: string };
       return { head: j.headRefOid ?? null, files: Array.isArray(j.files) ? j.files.map(f => String(f.path ?? '')).filter(Boolean) : null,
@@ -126,7 +161,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     },
     // SIM-SCENES-OWN-DIFF: the PR-own change lines of the landed head (the one delta definition · HQ repo)
     ownChange: (pr, head) => {
-      const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+      const g = collectGit;
       if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
       const d = prDelta(g, head);
       return 'error' in d ? null : ownChangeLines(d.diff);
@@ -145,7 +180,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     // RECEIPT-VALIDITY (judge-standards.yaml receipt_validity · 대표 12-01): «head 가 달라도 델타로 유효» — the refusal names the delta
     // gate (own files' focused only) instead of a full re-gate. A valid delta here is already a reused receipt (land graph reuseByPatchId).
     receiptDelta: (pr, oldHead, head) => {
-      const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
+      const g = collectGit;
       if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
       return receiptDeltaVerdict({ receiptHead: oldHead, head, ...receiptDeltaFacts(g, oldHead, head) });
     },
@@ -158,11 +193,18 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   };
   // JUDGE-COLLECT-BUDGET: the tick's view pass is budgeted (stalest first · past the budget the last facts carry); the fresh read
   // before a sign (freshFacts below) is not — a carried fact never signs on its own
-  const prFacts = collectPrFacts(prs, opts.collect && opts.collect.budgetSec > 0 ? { ...collectorDeps, budget: {
+  enter('collect.prs');
+  collecting = true;
+  const prFacts = collectPrFacts(prs, opts.collect ? { ...collectorDeps, budget: {
     budgetMs: opts.collect.budgetSec * 1000, hardBudgetMs: opts.collect.hardBudgetSec * 1000, carryMaxMs: opts.collect.carryMaxMin * 60_000,
-    onPass: (row) => { try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler.collect', 'pass', row, { level: row.ms > opts.collect!.budgetSec * 1000 * 2 ? 'warn' : 'info' }); } catch { /* observation only */ } },
+    onPr: (sub) => opts.mark?.('collect.prs', sub),
+    onPass: (row) => { opts.observe?.('collect', row); try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler.collect', 'pass', row, { level: row.ms > opts.collect!.budgetSec * 1000 * 2 ? 'warn' : 'info' }); } catch { /* observation only */ } },
   } } : collectorDeps);
+  collecting = false;
+  enter('collect.msg-open');
   const store = openMsgStore(defaultMsgStorePath());
+  try {
+  enter('collect.hands');
   const ladder = loadFederationLadder();
   const hands: HandIn[] = openHands(store, { now: now.getTime(), ladder, windowMs: 24 * 3_600_000 }).map(h => ({
     id: h.id, rootId: h.rootId, sender: h.sender, receiver: h.receiver, blockedSeat: h.blockedSeat, cell: refValue(h.refs, 'cell:') ?? h.blockId, reason: h.reason,
@@ -177,7 +219,8 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     const verifiedSimE4 = linkedSimEvidence(cell, version, facts(), jobs).find(l => cell.evidence!.split('\n').includes(l));
     return verifiedSimE4 ? { ...cell, verifiedSimE4 } : cell;
   };
-  const view: ButlerView = { now, version, actable: target.actable, targetWhy: target.why, build, cells: cells.map(c => withSimE4(c, () => prFacts)), prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
+  enter('collect.view');
+  const view: ButlerView = { landingPrs, now, version, actable: target.actable, targetWhy: target.why, build, cells: cells.map(c => withSimE4(c, () => prFacts)), prFacts, restrictionSnapshot, holds: readHolds(stateRoot, now), blocks: readLiveBlocks(stateRoot, version, now.getTime() - 60 * 60_000, now.getTime()), hands };
   const memory = fileMemory(stateRoot);
   const post = (key: string, to: string, body: string, kind = 'request'): number | null => {
     const w = appendOnce(store, key, () => ({ from: BUTLER_SEAT, to, body, kind, intent: kind === 'status' || kind === 'info' ? 'info' : 'decision', refs: [key] }));
@@ -188,7 +231,13 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion' | 'contract' | 'doneProof'>, attribution); },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
-    readCell: (cell) => { const i = listChecklist(version).items.find(x => x.id === cell); if (!i) return null; const c = cellInput(i); return withSimE4(c, () => freshFacts(c)); },
+    readCell: (cell) => {
+      const i = listChecklist(version).items.find(x => x.id === cell);
+      if (!i) return null;
+      refreshLeases();
+      const c = cellInput(i);
+      return withSimE4(c, () => freshFacts(c));
+    },
     simLinks: {
       cells: () => [...simJobs.keys()],
       // every required scene's receipt is linked (one per tick) — null once all desk-backed lines are on the cell
@@ -224,7 +273,9 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
       receipt: (msgId, state) => { try { store.recordReceipt({ messageId: msgId, recipient: BUTLER_SEAT, state, source: 'loop-agent' }); return true; } catch { return false; } },
       mail: (to, body, kind) => post(`rights:${to}:${Bun.hash(body).toString(36)}`, to, body, kind),
       eln: argv => {
-        const r = spawnElanousSync([...argv], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ELANOUS_TRACK: BUTLER_SEAT } });
+        const timeout = tickTimeoutMs(60_000);
+        if (!timeout) return { ok: false, out: 'tick budget exhausted' };
+        const r = spawnElanousSync([...argv], { encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: { ...process.env, ELANOUS_TRACK: BUTLER_SEAT } });
         return { ok: r.status === 0, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}` };
       },
       evidence: cell => listChecklist(version).items.find(x => x.id === cell)?.evidence ?? '',
@@ -255,6 +306,9 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
       const c = carryProofAt(HQ_REPO_DIR, oldHead, head);
       return c.ok ? { ok: true } : { ok: false, reason: c.reason };
     },
+    // JUDGE-RULE-NO-INJECTED-RESULT r1: the scene module as committed at the receipt's PR head (HQ repo · the PR head is fetched once
+    // when absent, as simCarries does · bounded memo) · unreadable = the gate refuses (fail closed)
+    simSourceAt: gitSceneSourceAt(HQ_REPO_DIR),
     // JUDGE-MAIN-RED-NOT-BLOCKING: a main baseline run counts only on a commit of origin/main that does not carry the PR
     simMainIndependent: (main12, pr, head) => mainIndependentLive(main12, pr, head),
     // JUDGE-MAIN-RED-NOT-BLOCKING ③: the PR's comments ⊕ body (sim world summary JSON blocks) — one gh call per PR per 30 min
@@ -292,6 +346,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     },
   };
   return { view, ports, inbox: mailVoiceInbox(store), store, stateRoot, close: () => store.close() };
+  } catch (e) { store.close(); throw e; }
 }
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING: `main12` is a commit of origin/main (HQ repo) and does not carry PR `pr`@`head` (landedIn) —
@@ -313,7 +368,9 @@ function prSimSummariesLive(pr: number, home: string, now: Date): SimSummaryIn[]
   try { cache = JSON.parse(readFileSync(path, 'utf8')) as typeof cache; } catch { cache = {}; }
   const row = cache[String(pr)];
   if (row && now.getTime() - Date.parse(row.at) < 30 * 60_000) return row.summaries;
-  const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'body,comments'], { cwd: HQ_REPO_DIR, timeoutMs: 30_000 }); // the one gh door (governor)
+  const timeoutMs = tickTimeoutMs(30_000);
+  if (!timeoutMs) return row?.summaries ?? [];
+  const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'body,comments'], { cwd: HQ_REPO_DIR, timeoutMs }); // the one gh door (governor)
   if (r.exitCode !== 0) return row?.summaries ?? [];
   let summaries: SimSummaryIn[] = [];
   try {

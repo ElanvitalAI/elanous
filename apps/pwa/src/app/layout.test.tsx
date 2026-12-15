@@ -23,9 +23,14 @@ test('root layout places the route-selected banner before every page', async () 
   visit(file);
   expect(appShellChildren).toBeDefined();
   const children = appShellChildren!.filter((node) => !ts.isJsxText(node) || node.getText(file).trim());
-  expect(children).toHaveLength(2);
-  expect(ts.isJsxSelfClosingElement(children[0]!) && children[0]!.tagName.getText(file) === 'MaturityBanner').toBe(true);
-  expect(ts.isJsxExpression(children[1]!) && children[1]!.expression?.getText(file) === 'children').toBe(true);
+  // WIN-NATIVE-FALLBACK: the limited-mode banner first, the maturity banner, then the page inside the «WSL 필요» gate.
+  expect(children).toHaveLength(3);
+  expect(ts.isJsxSelfClosingElement(children[0]!) && children[0]!.tagName.getText(file) === 'LimitedModeBanner').toBe(true);
+  expect(ts.isJsxSelfClosingElement(children[1]!) && children[1]!.tagName.getText(file) === 'MaturityBanner').toBe(true);
+  const gate = children[2]!;
+  expect(ts.isJsxElement(gate) && gate.openingElement.tagName.getText(file) === 'WslRequiredGate').toBe(true);
+  const inner = ts.isJsxElement(gate) ? gate.children.filter((node) => !ts.isJsxText(node) || node.getText(file).trim()) : [];
+  expect(inner.length === 1 && ts.isJsxExpression(inner[0]!) && inner[0]!.expression?.getText(file) === 'children').toBe(true);
   expect(routeMaturity('/settings')).toBe('beta');
   expect(routeMaturity('/morning')).toBeUndefined();
   expect(routeMaturity('/chat')).toBe('stable');

@@ -35,8 +35,8 @@ test('a manifest added to the registry appears everywhere; an unverified one sta
   );
   const next = parseDesktopUtilities(doc);
   expect(utilityCommandItems(next, { advanced: false }).map((i) => i.label)).toEqual(['Absorb', 'Notes', 'Clipper']);
-  expect(utilityHref(next.utilities[2]!)).toBe('/scraps');
-  expect(utilityMenuRoutes(next, { advanced: true }).map((i) => i.label)).toEqual(['Absorb', 'Notes', 'Clipper', 'Voice memo']);
+  expect(utilityHref(next.utilities.find((u) => u.id === 'clipper')!)).toBe('/scraps');
+  expect(utilityMenuRoutes(next, { advanced: true }).map((i) => i.label)).toEqual(['Absorb', 'Notes', 'Stock indicators', 'Clipper', 'Voice memo']);
 });
 
 test('an unmet need is a setup step, never an error', () => {
@@ -65,4 +65,12 @@ test('a malformed manifest throws at load with the field named', () => {
   const dup = structuredClone(registryDoc) as { utilities: Record<string, unknown>[] };
   dup.utilities.push({ ...dup.utilities[0]! });
   expect(() => parseDesktopUtilities(dup)).toThrow(/repeats the id «absorb»/);
+});
+
+// DESKTOP-DEFAULT-HOME-GENERIC: the stock indicators view is an opt-in utility — absent for a new person, back with Advanced.
+test('stock indicators is a hidden utility: not offered to a new person, offered with Settings → Advanced', () => {
+  expect(shownUtilities(registry, { advanced: false }).map((u) => u.id)).not.toContain('stock-indicators');
+  const stock = shownUtilities(registry, { advanced: true }).find((u) => u.id === 'stock-indicators');
+  expect(stock?.entry).toEqual({ view: 'stock' });
+  expect(stock?.needs).toEqual([]);
 });

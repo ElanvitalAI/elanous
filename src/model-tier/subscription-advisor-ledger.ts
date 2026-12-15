@@ -10,6 +10,7 @@
 //
 // ⛔ 가격 미관측 — monthlyPriceUsd 는 null(등급간 가격표 비공개 · JUD-B #125712 estRatio=null 과 같은 계약).
 
+import type { AcpQuotaObservation } from '../budget/types.js';
 import { readAccountWindowSnapshot } from './account-window-snapshot.js';
 import { ACP_BRAIN_PROVIDERS, LLM_USAGE_STALE_MS, acpWindowRows, readLlmUsageSnapshot, type LlmUsageSnapshot } from '../statusline/sources/llm-usage.js';
 import type { LogQuery, LogStoreRow } from '../mss/logging/log-store.js';
@@ -54,6 +55,22 @@ export interface SubscriptionAdvisorCostLedgerSummary {
   readonly unknownCostCalls: number;
 }
 
+interface QuotaLedgerKey {
+  readonly provider: string;
+  readonly account: string | null;
+  readonly pool: string | null;
+  readonly window: string | null;
+}
+
+interface QuotaLedgerRow extends QuotaLedgerKey {
+  status?: AcpQuotaObservation['status'];
+  observedAtMs?: number;
+  remainingPercent?: number;
+  resetsAtMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
 export interface SubscriptionAdvisorLedgerInput {
   readonly windows: readonly SubscriptionWindow[];
   readonly usage: readonly SubscriptionUsage[];
@@ -66,6 +83,7 @@ export interface SubscriptionAdvisorLedgerInput {
     readonly monthlyAllExhaustedRefusals: number;
     /** #39502 비용 원장 연결 집계(실측 비용 + 미측정 호출 수). */
     readonly costLedger?: SubscriptionAdvisorCostLedgerSummary;
+    readonly quotaLedger?: readonly QuotaLedgerRow[];
   };
 }
 
@@ -75,6 +93,11 @@ export const MONTH_WINDOW_MS = 30 * 86_400_000;
 interface UsageRowShape {
   readonly billingProvider?: unknown;
   readonly billing?: unknown;
+  readonly account?: unknown;
+  readonly pool?: unknown;
+  readonly window?: unknown;
+  readonly inputTokens?: unknown;
+  readonly outputTokens?: unknown;
   readonly cost?: { readonly kind?: unknown; readonly usd?: unknown } | null;
 }
 
@@ -83,6 +106,52 @@ function parseUsageRow(row: LogStoreRow): UsageRowShape | null {
   try {
     return row.data ? JSON.parse(row.data) as UsageRowShape : null;
   } catch { return null; }
+}
+
+/** ACP quota and usage share a key only when the source identifies the same account, pool and window. */
+function acpQuotaLedger(
+  snapshot: LlmUsageSnapshot | null,
+  usageRows: readonly LogStoreRow[],
+  nowMs: number,
+): QuotaLedgerRow[] {
+  const rows = new Map<string, QuotaLedgerRow>();
+  const key = ({ provider, account, pool, window }: QuotaLedgerKey) => JSON.stringify([provider, account, pool, window]);
+  for (const source of snapshot?.accounts ?? []) {
+    if (!ACP_BRAIN_PROVIDERS.includes(source.provider)) continue;
+    for (const observation of Array.isArray(source.quotaObservations) ? source.quotaObservations : []) {
+      if (!observation || typeof observation !== 'object') continue;
+      const { account, pool, window, status } = observation;
+      if (typeof account !== 'string' || !(pool === null || typeof pool === 'string')
+        || !(window === null || typeof window === 'string') || !['ok', 'unknown', 'error'].includes(status)) continue;
+      const entry: QuotaLedgerRow = {
+        provider: acpLedgerProvider(source.provider), account, pool, window, status,
+        observedAtMs: Number.isFinite(observation.observedAtMs) ? observation.observedAtMs : snapshot!.ts,
+      };
+      if (observation.status === 'ok' && Number.isFinite(observation.remainingPercent)) {
+        entry.remainingPercent = observation.remainingPercent;
+        if (Number.isFinite(observation.resetsAtMs)) entry.resetsAtMs = observation.resetsAtMs;
+      }
+      rows.set(key(entry), entry);
+    }
+  }
+
+  const providers = new Set(ACP_BRAIN_PROVIDERS.map(acpLedgerProvider));
+  const label = (value: unknown) => typeof value === 'string' && value.length > 0 ? value : null;
+  const tokens = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  for (const row of usageRows) {
+    if (row.ts_ms < nowMs - MONTH_WINDOW_MS || row.ts_ms > nowMs) continue;
+    const usage = parseUsageRow(row);
+    if (!usage || usage.billing !== 'subscription' || typeof usage.billingProvider !== 'string' || !providers.has(usage.billingProvider)) continue;
+    const { inputTokens, outputTokens } = usage;
+    if (!tokens(inputTokens) && !tokens(outputTokens)) continue;
+    const identity = { provider: usage.billingProvider, account: label(usage.account), pool: label(usage.pool), window: label(usage.window) };
+    const id = identity.account && identity.pool && identity.window ? key(identity) : `unattributed:${key(identity)}`;
+    const entry: QuotaLedgerRow = rows.get(id) ?? identity;
+    if (tokens(inputTokens)) entry.inputTokens = (entry.inputTokens ?? 0) + inputTokens;
+    if (tokens(outputTokens)) entry.outputTokens = (entry.outputTokens ?? 0) + outputTokens;
+    rows.set(id, entry);
+  }
+  return [...rows.values()];
 }
 
 function isSubscriptionCall(row: LogStoreRow, provider: string): boolean {
@@ -195,7 +264,9 @@ export function subscriptionAdvisorLedgerInput(deps: SubscriptionAdvisorLedgerDe
   }
   // SUB-QUOTA-SENSE(ACP-PARITY-FUEL-LEDGER): the ACP brains' windows (the same snapshot rows the guardian fuel ledger reads) ⊕
   // their subscription calls (billingProvider acp:<brain>) — the advisor judges claude · agy like codex. No snapshot = no rows.
-  const acpWindows = acpSubscriptionWindows((deps.readUsageSnapshot ?? readLlmUsageSnapshot)(), nowMs).filter((w) => w.provider !== provider);
+  const usageSnapshot = (deps.readUsageSnapshot ?? readLlmUsageSnapshot)();
+  const acpWindows = acpSubscriptionWindows(usageSnapshot, nowMs).filter((w) => w.provider !== provider);
+  const quotaLedger = acpQuotaLedger(usageSnapshot, usageRows, nowMs);
   const acpUsage = ACP_BRAIN_PROVIDERS.map(acpLedgerProvider).filter((p) => p !== provider).flatMap((p) => {
     const cost = summarizeCostLedgerForProvider(usageRows, nowMs, p);
     return subscriptionUsageFromLedgerRows(usageRows, nowMs, p).map((row) => ({
@@ -215,6 +286,7 @@ export function subscriptionAdvisorLedgerInput(deps: SubscriptionAdvisorLedgerDe
       weeklyAllExhaustedRefusals: refusals.weekly,
       monthlyAllExhaustedRefusals: refusals.monthly,
       costLedger,
+      ...(quotaLedger.length > 0 ? { quotaLedger } : {}),
     },
   };
 }

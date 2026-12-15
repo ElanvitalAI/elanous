@@ -57,6 +57,10 @@ export type QueueAudit = (result: 'queued' | 'delivering' | 'delivered' | 'deliv
 export interface ElsResult {
   readonly exitCode: 0 | 1 | 2;
   readonly message: string;
+  /** Prepared popup send only: the text reached the PTY even though the focus request failed. */
+  readonly sent?: true;
+  readonly focus?: 'failed';
+  readonly reason?: string;
   /** submitExisting only: false = refused before any byte reached the PTY · true = Enter was written (turn may not have started). */
   readonly wrote?: boolean;
   /** 보안 HOLD 수리(OP #129232): adopt-verify 답 전용 — challenge-HMAC 증명과 답하는 서버의 pid+시작시각(홀더가 검증). */
@@ -1700,6 +1704,7 @@ export function createElsCore(deps: ElsCoreDeps) {
       const hit = resolve(ref);
       return hit && livePty(hit.pane) ? foregrounds.get(hit.pane.id)?.kind : undefined;
     },
+    hasLivePanes(): boolean { return ptys.size > 0; },
     /** ELS-PANE-AGENT-DETECT: the live panes with a known shell pid (what the server probes). */
     shellPids(): { readonly pane: string; readonly pid: number }[] {
       return journal.panes.flatMap((pane) => { const pid = livePty(pane)?.pid; return pid ? [{ pane: pane.id, pid }] : []; });

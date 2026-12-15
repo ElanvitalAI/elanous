@@ -1,0 +1,19 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-MAIN-TEST-TSC-DEBT-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-MAIN-TEST-TSC-DEBT-PROOF.ts
+fixture:
+  baselineEntries: 468
+  changedTests:
+    - src/agent-mission/driver-recover.test.ts
+    - src/cli/pty-takeover-cli.test.ts
+    - src/graph-runner/capability-providers/notify.test.ts
+    - src/nexus/api/http-server-board.test.ts
+    - src/self-dev/dev-cli.test.ts
+  diagnostics: |
+    src/agent-mission/driver-recover.test.ts(74,46): error TS2339: dirRel
+    src/cli/pty-takeover-cli.test.ts(65,37): error TS2769: exitCode
+    src/graph-runner/capability-providers/notify.test.ts(153,68): error TS2352: fetch
+    src/nexus/api/http-server-board.test.ts(39,5): error TS2322: boardEventStore
+    src/self-dev/dev-cli.test.ts(626,91): error TS2345: readProposals

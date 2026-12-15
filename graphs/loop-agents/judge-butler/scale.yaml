@@ -1,0 +1,12 @@
+queue_age_target_min: $policies.scale_queue_age_target_min
+max_parallel: $policies.scale_max_parallel
+per_host: $policies.scale_per_host
+shard_by: cell+head
+lease_ttl_min: $policies.scale_lease_ttl_min
+retry_max: $policies.scale_retry_max
+retry_backoff_min: $policies.scale_retry_backoff_min
+park_min: $policies.scale_park_min
+# ELAN-CAPSULE-TASK (대표 12-06 «캡슐은 엘란이긴 한 거죠?»): each leased capsule of these kinds is a task Elan (_templates/scale-capsule-task ·
+# startElan through the one assignment door · its own lease · body · memory) · outcome = the door's same-head evidence · signing ·
+# retry · park · reap stay the executor's (kit/loop-scale-out/elan-runner) · a PR-less E4 cell run stays the plain door. No shadow mode.
+elan: { template: scale-capsule-task, kinds: [judge-candidate, e4-run] }

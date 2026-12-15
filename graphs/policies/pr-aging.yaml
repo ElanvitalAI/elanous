@@ -60,6 +60,17 @@ triage:
   # is never readied by the triage (12-05: #42826 · #42831 were OP's blocking drafts and the triage readied both at 01:27:07Z).
   keep_labels: [elanous:keep, 'hold:review', 'elanous:do-not-land']
   keep_title_markers: ['[verification · do-not-land]', '[hold:review]']   # = land-review-hold.yaml held.title_markers
+  # PREGATE-AUTO-READY-RESPECTS-REVIEW C9 (12-16 01:22:16 KST · #46741 security4 authz · r1 FAIL with 3 musts open · body first line
+  # «[hold] r1/델타 clear 전 ready 금지»): the triage `ready` class readied it on a same-head GREEN (it read title markers only) · green
+  # intake boarded it 01:22:44 · landed 01:25:45 — while the pregate door had refused the same PR (`PREGATE_AUTO_READY skip=hold-marker`).
+  # One rule for both auto-ready doors: a draft whose title ⊕ first `body_chars` of its body match one of `markers` (regex · case-
+  # insensitive · = the pregate door's AUTO_READY_HOLD in seat-state/RES/tools/pregate.py, the same list), or whose current head has an
+  # open review must as the land admission reads it (review-hold.ts reviewAdmission: review-fail · open core awaiting its delta verdict ·
+  # an unreadable gate fails closed), is never readied (class keep · its why names the hold) and is not counted in green_draft_prs.
+  # It keeps every other class (pregate · incident · close) as before — only `gh pr ready` is withheld (also smart-merge up-to-date → ready).
+  ready_hold:
+    body_chars: 6000
+    markers: ['ready\s*금지', 'do[-\s]?not[-\s]?ready', '\[hold\]', '\bWIP\b', 'draft\s*유지']
   incident_signals:
     pregate_red_stages: [merge-main]                               # same-head PREGATE-RED step → class merge-conflict
     land_refusals: [merge-conflict, stale-base-revert]             # same-head land ledger refusal → that class (main-moved-overlap is transient: the land incident policy skips it)

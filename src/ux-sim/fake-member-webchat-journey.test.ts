@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createFakeMemberOidcWorld, FAKE_MEMBER_OIDC_REDIRECT_URI } from './fake-member-oidc-world.js';
-import { createRelayWebChatLedger, createWebChatHandoffLedger, membersApiWebChatServingGate, routeBareWebChatHostRequest, routeRequest } from '../nexus/api/http-server.js';
+import { completedSignupReply } from './member-signup-verdict.js';
+import { createMemberWebChatRelay } from './member-webchat-relay.js';
+import { routeBareWebChatHostRequest, routeRequest } from '../nexus/api/http-server.js';
 import { DaemonSessionHistory } from '../boot/daemon-runtime.js';
 import { createDevProxyRuntimeRef } from '../nexus/api/admin-dev-proxy.js';
 
@@ -48,22 +50,11 @@ test('fake signup and reserved handle reach the product webchat handoff only aft
   process.env.ELANOUS_SESSION_ROOT = root;
   process.env.ELANOUS_TEST_FAKE_LLM = '1';
   process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = '안녕하세요. 첫 웹채팅 답입니다.';
-  const host = {};
-  const pins = createRelayWebChatLedger(host);
-  pins.setPinQueryChannel(async (handle, memberId) => pins.pinOwners.get(handle) === memberId);
-  const handoffs = createWebChatHandoffLedger(host);
+  const { pins, handoffs, hooks, bind } = createMemberWebChatRelay(root);
   const world = createFakeMemberOidcWorld({
     now: () => Date.parse('2026-11-14T01:00:00.000Z'),
     reservedJoosungGoogleEmailSha256: createHash('sha256').update('member-1@example.test').digest('hex'),
-    pinPublicHandle: (handle, memberId) => pins.recordPin(handle, memberId, Promise.resolve()),
-    webChatServing: membersApiWebChatServingGate(host, host),
-    webChatHandoff: {
-      issue: ({ handle, memberId }) => {
-        const token = handoffs.issue(memberId, handle);
-        return token ? `https://${handle}.elanous.app/app/chat/handoff?handoff-token=${encodeURIComponent(token)}` : undefined;
-      },
-      revokeDerivedForMember: handoffs.revokeDerivedForMember,
-    },
+    ...hooks,
   });
   try {
     world.memberStore.provisionEventCode({ code: 'KAIST-2026', maxUses: 1 });
@@ -83,19 +74,22 @@ test('fake signup and reserved handle reach the product webchat handoff only aft
     const memberCookie = callback!.headers.getSetCookie().find(value => value.startsWith('__Host-elanous_member_session='))!.split(';', 1)[0]!;
     const profile = await world.membersApi.handle(new Request(`${API}/v1/members`, { headers: { cookie: memberCookie } }));
     const memberId = ((await profile!.json()) as { member: { id: string } }).member.id;
+    bind(world.memberStore, memberId);
     const claim = await world.membersApi.handle(new Request(`${API}/v1/members/handle`, {
       method: 'PUT', headers: { origin: SITE, cookie: memberCookie, 'content-type': 'application/json' },
       body: JSON.stringify({ handle: 'joosung' }),
     }));
     expect(claim?.status).toBe(200);
-    world.memberStore.createMemberKey(memberId, 'fake-device');
+    const enter = () => world.membersApi.handle(new Request(`${API}/v1/members/webchat-handoff`, { headers: { cookie: memberCookie } }));
+    expect((await enter())?.status).toBe(503);
+    const device = world.memberStore.createMemberKey(memberId, 'fake-device');
     await Promise.resolve();
     expect(pins.pinOwners.get('joosung')).toBe(memberId);
     expect(world.memberStore.appSlotForMember(memberId)).not.toBeNull();
     const home = await world.membersApi.handle(new Request(`${API}/v1/members/home`, { headers: { cookie: memberCookie } }));
     const html = await home!.text();
     expect(html).toContain('data-member-webchat-entry href="https://members.example.test/v1/members/webchat-handoff"');
-    const handoff = await world.membersApi.handle(new Request(`${API}/v1/members/webchat-handoff`, { headers: { cookie: memberCookie } }));
+    const handoff = await enter();
     expect(handoff?.status).toBe(303);
     const location = handoff!.headers.get('location')!;
     expect(location).toMatch(/^https:\/\/joosung\.elanous\.app\/app\/chat\/handoff\?handoff-token=wch_/);
@@ -113,8 +107,14 @@ test('fake signup and reserved handle reach the product webchat handoff only aft
     expect(prompt?.status).toBe(200);
     const reply = await prompt!.text();
     const expectedReply = '안녕하세요. 첫 웹채팅 답입니다.';
-    expect(reply).toContain(expectedReply);
-    captureSyntheticJourney(html, expectedReply);
+    const answer = completedSignupReply(reply, 'a1a1a1a1-1111-4111-8111-111111111111');
+    expect(answer).toBe(expectedReply);
+    captureSyntheticJourney(html, answer!);
+    world.memberStore.revokeMemberKey(memberId, device.id);
+    expect((await enter())?.status).toBe(503);
+    world.memberStore.createMemberKey(memberId, 'reconnected');
+    pins.onConnectionClosed();
+    expect((await enter())?.status).toBe(503);
   } finally {
     world.close();
     rmSync(root, { recursive: true, force: true });

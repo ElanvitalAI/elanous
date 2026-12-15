@@ -62,6 +62,19 @@ export function recordStageSignal(row: Record<string, unknown>, opts: { path?: s
   } catch { return false; }
 }
 
+/** TEST-RUN-DESK-TICK-TIMEOUT: active host-slot leases per host, folded once per frozen ledger snapshot (the desk asks for every
+ *  lane each pass · the shared reader hands back the same frozen array until the ledger grows). Read-only for callers. */
+const activeSlotMemo = new WeakMap<readonly unknown[], ReadonlyMap<string, number>>();
+export function activeHostSlots<E>(events: readonly E[], records: (events: readonly E[]) => ReadonlyArray<{ kind: string; state: string; host: string }>): ReadonlyMap<string, number> {
+  const frozen = Object.isFrozen(events); // r2: only the shared reader's frozen snapshot is memoized — a mutable array refolds
+  const hit = frozen ? activeSlotMemo.get(events) : undefined;
+  if (hit) return hit;
+  const active = new Map<string, number>();
+  for (const l of records(events)) if (l.kind === 'host' && l.state === 'active') active.set(l.host, (active.get(l.host) ?? 0) + 1);
+  if (frozen) activeSlotMemo.set(events, active);
+  return active;
+}
+
 /** The lane hosts: every registry host with the route purpose's role, its eligibility, its RES host-slot numbers and the
  *  guardian's measured load (a load older than `loadMaxAgeMin` is unmeasured — the lane then gives that host one slot). */
 export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin = 15): LaneHost[] {
@@ -72,8 +85,7 @@ export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin =
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
     const events = r.readResourceLedgerShared(r.resourceLedgerPath());
-    const active = new Map<string, number>();
-    for (const l of r.slotLeaseRecords(events)) if (l.kind === 'host' && l.state === 'active') active.set(l.host, (active.get(l.host) ?? 0) + 1);
+    const active = activeHostSlots(events, r.slotLeaseRecords);
     capOf = (h) => r.latestSlotCapacityPolicy(events, 'host', h)?.capacity ?? null;
     activeOf = (h) => active.get(h) ?? 0;
   } catch { /* no RES ledger: slots_per_host alone bounds each host */ }

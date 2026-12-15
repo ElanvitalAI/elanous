@@ -1,5 +1,12 @@
 import { expect, test } from 'bun:test';
-import { misplacedOptionHint, withNewDefaults } from './cli-args.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ShellAdapterDeps } from '../platform/default-shell.js';
+import { misplacedOptionHint, popupShellCommand, sideShellCommand, withNewDefaults } from './cli-args.js';
+import { requestEls } from './client.js';
+import { elsSocketPath } from './protocol.js';
+import { startElsServer } from './server.js';
 import { keyBytes, keysToBytes } from './keys.js';
 import { herdrCreated, herdrPanes, herdrTabs, herdrWorkspaces } from './herdr-shape.js';
 
@@ -50,4 +57,103 @@ test('herdr-shaped JSON: *_id fields under result, workspace filter, creation sh
   expect(herdrTabs(listed, 'w2')).toEqual({ result: { tabs: [] } });
   const created = herdrCreated({ address: 'w1/t1/p1', pane: 'p1', ptyId: 'x', cwd: '/work' }) as { result: { pane: { pane_id: string }; root_pane: { pane_id: string }; tab: { tab_id: string } } };
   expect([created.result.pane.pane_id, created.result.root_pane.pane_id, created.result.tab.tab_id]).toEqual(['p1', 'p1', 't1']);
+});
+
+test('POSIX shell argv stays unchanged across $SHELL set/unset for new, side-shell, and popup; win32 uses userShell', () => {
+  const posixFiles = () => true;
+  expect(withNewDefaults({ command: [] }, { PATH: '/bin', SHELL: '/bin/zsh' }, '/work', { platform: 'darwin', existsSync: posixFiles }).command).toEqual(['/bin/zsh']);
+  expect(withNewDefaults({ command: [] }, { PATH: '/bin' }, '/work', { platform: 'darwin', existsSync: posixFiles }).command).toEqual(['/bin/sh']);
+  expect(withNewDefaults({ command: [] }, { PATH: '/bin', SHELL: '/bin/zsh' }, '/work', { platform: 'linux', existsSync: posixFiles }).command).toEqual(['/bin/zsh']);
+  expect(withNewDefaults({ command: [] }, { PATH: '/bin' }, '/work', { platform: 'linux', existsSync: posixFiles }).command).toEqual(['/bin/sh']);
+
+  expect(sideShellCommand({ platform: 'darwin', env: { PATH: '/bin', SHELL: '/bin/bash' }, existsSync: posixFiles })).toEqual(['/bin/bash']);
+  expect(sideShellCommand({ platform: 'darwin', env: { PATH: '/bin' }, existsSync: posixFiles })).toEqual(['/bin/zsh']);
+  expect(sideShellCommand({ platform: 'linux', env: { PATH: '/bin', SHELL: '/bin/zsh' }, existsSync: posixFiles })).toEqual(['/bin/zsh']);
+  expect(sideShellCommand({ platform: 'linux', env: { PATH: '/bin' }, existsSync: posixFiles })).toEqual(['/bin/sh']);
+
+  expect(popupShellCommand({ platform: 'darwin', env: { PATH: '/bin', SHELL: '/bin/zsh' }, existsSync: posixFiles })).toEqual(['/bin/zsh']);
+  expect(popupShellCommand({ platform: 'darwin', env: { PATH: '/bin' }, existsSync: posixFiles })).toEqual(['/bin/sh']);
+  expect(popupShellCommand({ platform: 'linux', env: { PATH: '/bin', SHELL: '/bin/zsh' }, existsSync: posixFiles })).toEqual(['/bin/zsh']);
+  expect(popupShellCommand({ platform: 'linux', env: { PATH: '/bin' }, existsSync: posixFiles })).toEqual(['/bin/sh']);
+
+  const winDeps = { platform: 'win32' as const, env: { PATH: 'C:\\tools' }, existsSync: (path: string) => path === 'C:\\tools\\pwsh.exe' };
+  expect(withNewDefaults({ command: [] }, { PATH: 'C:\\tools' }, 'C:\\work', winDeps).command).toEqual(['C:\\tools\\pwsh.exe', '-NoLogo']);
+  expect(sideShellCommand(winDeps)).toEqual(['C:\\tools\\pwsh.exe', '-NoLogo']);
+  expect(popupShellCommand(winDeps)).toEqual(['C:\\tools\\pwsh.exe', '-NoLogo']);
+});
+
+test('startElsServer side-shell and popup paths pass userShell on win32 and unchanged POSIX literals to spawn', async () => {
+  const cases: Array<{
+    shellDeps: ShellAdapterDeps;
+    expectedSide: string[];
+    expectedPopup: string[];
+  }> = [
+    {
+      shellDeps: { platform: 'win32', env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\tools' }, existsSync: p => p === 'C:\\tools\\pwsh.exe' },
+      expectedSide: ['C:\\tools\\pwsh.exe', '-NoLogo'],
+      expectedPopup: ['C:\\tools\\pwsh.exe', '-NoLogo'],
+    },
+    {
+      shellDeps: { platform: 'darwin', env: { ...process.env, NODE_ENV: 'test', PATH: '/bin', SHELL: '/bin/zsh' }, existsSync: () => true },
+      expectedSide: ['/bin/zsh'],
+      expectedPopup: ['/bin/zsh'],
+    },
+    {
+      shellDeps: { platform: 'linux', env: { ...process.env, NODE_ENV: 'test', PATH: '/bin', SHELL: undefined }, existsSync: () => true },
+      expectedSide: ['/bin/sh'],
+      expectedPopup: ['/bin/sh'],
+    },
+  ];
+
+  const socketSafeTmp = tmpdir().length > 40 ? '/tmp' : tmpdir();
+  const prevOwner = process.env.ELANOUS_ELS_OWNER_TOKEN;
+  const prevPane = process.env.ELANOUS_ELS_PANE_TOKEN;
+  delete process.env.ELANOUS_ELS_PANE_TOKEN;
+  try {
+    for (const c of cases) {
+      const stateRoot = mkdtempSync(join(socketSafeTmp, 'els-sh-'));
+      const spawned: Array<{ title: string; command: string[] }> = [];
+      let nextId = 0;
+      const server = await startElsServer({
+        stateRoot,
+        shellDeps: c.shellDeps,
+        spawn: (command, _cwd, title) => {
+          spawned.push({ title, command: [...command] });
+          return {
+            id: `pty-${++nextId}`,
+            isAlive: () => true,
+            write() {},
+            renderScreen: async () => '',
+            onExit() {},
+            kill() {},
+          };
+        },
+      });
+      try {
+        if ('exitCode' in server) throw new Error(server.message);
+        const socketPath = elsSocketPath(stateRoot);
+        const base = server.core.newPane({ ws: 'work', cwd: stateRoot, command: ['echo', 'tab'], title: 'chat' });
+        expect(base.exitCode).toBe(0);
+        const { pane } = JSON.parse(base.message) as { pane: string };
+
+        const side = await requestEls(socketPath, { op: 'side-shell', action: 'ensure', pane });
+        expect(side.exitCode).toBe(0);
+        const popup = await requestEls(socketPath, { op: 'overlay', action: 'open', kind: 'term', props: {} });
+        expect(popup.exitCode).toBe(0);
+
+        expect(spawned).toEqual([
+          { title: 'chat', command: ['echo', 'tab'] },
+          { title: 'side-shell', command: c.expectedSide },
+          { title: 'popup', command: c.expectedPopup },
+        ]);
+      } finally {
+        if (!('exitCode' in server)) await server.close();
+        rmSync(stateRoot, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    if (prevPane !== undefined) process.env.ELANOUS_ELS_PANE_TOKEN = prevPane;
+    if (prevOwner === undefined) delete process.env.ELANOUS_ELS_OWNER_TOKEN;
+    else process.env.ELANOUS_ELS_OWNER_TOKEN = prevOwner;
+  }
 });

@@ -327,16 +327,32 @@ echo "agy=$(su - "${u:-root}" -c 'agy --version' 2>/dev/null | head -n 1)"
 echo "arch=$(uname -m)"
 # Sign-in evidence per subscription (files only, never their contents): ChatGPT/Codex, Claude, Google (Gemini/agy).
 h=$(getent passwd "${u:-root}" | cut -d: -f6)
+# An old CLI can print provider names even when no one is signed in.
+e=$(su - "${u:-root}" -c 'eln login status --json --refresh' 2>/dev/null) ||
+  e=$(su - "${u:-root}" -c 'eln login status --json' 2>/dev/null) || e=""
+providers=$(printf '%s' "$e" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)
+if not isinstance(rows, list) or not all(
+    isinstance(r, dict) and isinstance(r.get("provider"), str) and
+    isinstance(r.get("signedIn"), bool)
+    for r in rows
+):
+    sys.exit(1)
+signed = {r["provider"].split(":", 1)[0] for r in rows if r["signedIn"]}
+print("openai-codex" in signed, bool(signed & {"anthropic", "claude"}),
+      bool(signed & {"google", "gemini", "antigravity"}))
+' 2>/dev/null) && echo "elnstatus=known" || { providers=""; echo "elnstatus=unknown"; }
+read -r codexIn claudeIn googleIn <<FLAGS
+$providers
+FLAGS
 s=""
-# eln keeps its own sign-ins (12-03 VM: eln signed in to ChatGPT while `codex login status` said Not logged in) - read both.
-e=$(su - "${u:-root}" -c 'eln login status' 2>/dev/null)
-{ su - "${u:-root}" -c 'codex login status' >/dev/null 2>&1 || printf '%s' "$e" | grep -q 'openai-codex'; } && s="$s ChatGPT(Codex)"
-printf '%s' "$e" | grep -qi -E 'anthropic|claude' && s="$s Claude"
-printf '%s' "$e" | grep -qi -E 'google|gemini|antigravity' && s="$s Google(Gemini)"
-s=$(printf '%s\n' $s | awk '!seen[$0]++' | tr '\n' ' ')
-{ [ -s "$h/.claude/.credentials.json" ] || grep -q '"oauthAccount"' "$h/.claude.json" 2>/dev/null; } && s="$s Claude"
-ls "$h"/.gemini/*oauth* "$h"/.gemini/google_accounts.json "$h"/.antigravity/*cred* 2>/dev/null | grep -q . && s="$s Google(Gemini)"
+{ su - "${u:-root}" -c 'codex login status' >/dev/null 2>&1 || [ "$codexIn" = True ]; } && s="ChatGPT(Codex)"
+{ [ -s "$h/.claude/.credentials.json" ] || [ "$claudeIn" = True ]; } && s="$s Claude"
+{ ls "$h"/.gemini/*oauth* "$h"/.gemini/google_accounts.json "$h"/.antigravity/*cred* 2>/dev/null | grep -q . ||
+  [ "$googleIn" = True ]; } && s="$s Google(Gemini)"
 echo "signedin=${s# }"
+if [ -n "$s" ]; then echo "signinstatus=OK"; else echo "signinstatus=FAIL"; fi
 echo "systemd=$(systemctl is-system-running 2>/dev/null)"
 '@ 180
       $linux = @{}
@@ -388,7 +404,14 @@ echo "version=$ver"
     if (-not $agyArm -and -not ($linux -and $linux.agy)) { $missing += 'agy in Ubuntu (run the setup line again)' }
     $rows.Tools = if ($missing.Count -eq 0) { @('OK', 'Codex app + Claude app on Windows; codex + agy + eln in Ubuntu') } else { @('FAIL', ('missing: ' + ($missing -join '; '))) }
     $signed = if ($linux) { [string]$linux.signedin } else { '' }
-    $rows.SignIn = if ($signed) { @('OK', "signed in: $signed (one subscription is enough)") } else { @('FAIL', 'no subscription signed in yet - open Ubuntu, type eln, and sign in with the one you have (ChatGPT, Claude or Google)') }
+    $signInText = @{
+      en = @{ unknown = 'Sign-in unknown - update eln in Ubuntu and check again'; out = 'Not signed in - open Ubuntu, type eln, and sign in with the one you have (ChatGPT, Claude or Google)' }
+      ko = ConvertFrom-Json '{"unknown": "\ub85c\uadf8\uc778 \uc0c1\ud0dc\ub97c \ud655\uc778\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. Ubuntu\uc5d0\uc11c eln\uc744 \uc5c5\ub370\uc774\ud2b8\ud558\uace0 \ub2e4\uc2dc \ud655\uc778\ud558\uc138\uc694.", "out": "\ub85c\uadf8\uc778\ud558\uc9c0 \uc54a\uc558\uc2b5\ub2c8\ub2e4. Ubuntu\uc5d0\uc11c eln\uc744 \uc2e4\ud589\ud558\uace0 \uad6c\ub3c5 \uacc4\uc815\uc73c\ub85c \ub85c\uadf8\uc778\ud558\uc138\uc694."}'
+    }
+    $lang = if ((Get-UICulture).TwoLetterISOLanguageName -eq 'ko') { 'ko' } else { 'en' }
+    $rows.SignIn = if ($signed -and $linux.signinstatus -eq 'OK') { @('OK', "signed in: $signed (one subscription is enough)") }
+      elseif ($linux -and $linux.elnstatus -eq 'known') { @('FAIL', $signInText[$lang].out) }
+      else { @('FAIL', $signInText[$lang].unknown) }
     $base += ('Codex CLI in Ubuntu: {0} - agy: {1}' -f $(if ($linux -and $linux.codex) { $linux.codex } else { 'MISSING' }), $(if ($agyArm) { 'skipped on ARM' } elseif ($linux -and $linux.agy) { $linux.agy } else { 'MISSING' }))
 
     if ($script:ElanousKitBlocked) { $itLines += $script:ElanousKitBlocked }

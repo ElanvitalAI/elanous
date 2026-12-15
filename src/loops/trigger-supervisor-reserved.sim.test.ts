@@ -114,9 +114,10 @@ test('shipped pack: supervisor_reserve lists the supervisor loops; a malformed b
   expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['train-manager-agent', 'review-loop-agent', 'judge-butler', 'guardian', 'run-doctor-agent']));
   // TRIGGER-PIPELINE-BODIES-RESERVE: the desk pass and the land body are in the reserve too (12-09 10:03 · 10:11 gate-desk deferred)
   // (GATE-DESK-UNDERFILL-1209: the desk pass itself left for the reflex lane — outside hq_max altogether)
-  // SUPERVISOR-RESERVE-RESHAPE: land-graph stays a candidate (lands_per_hour is primary) but its 2700 s run cap classes it a batch — first in line in the ordinary share
+  // SUPERVISOR-RESERVE-RESHAPE: land-graph is a candidate (lands_per_hour is primary) · LAND-TICK-CELL-LINK-SWEEP-BUDGET (12-15): its run cap
+  // is 1800 s (the bounded tick) — a member, no longer a batch in the ordinary share
   expect(p.reserve!.graphs).toContain('gate-desk-agent');
-  expect(classifyReserve(p, [{ graphId: 'land-graph', goalDeadlineMin: 45 }]).reserve!.inputs).toContain('land-graph');
+  expect(classifyReserve(p, [{ graphId: 'land-graph', goalDeadlineMin: 30 }]).reserve!.graphs).toContain('land-graph');
   // TRIGGER-OP-ORGANS-RESERVE: the OP organ's judges (OP 10:50 audit: bottleneck-doctor deferred · last-tick 47 min old)
   expect(p.reserve!.graphs).toEqual(expect.arrayContaining(['bottleneck-doctor', 'op-landing-auditor', 'op-ceo-tick']));
   // TRIGGER-RESERVE-CARVE → SUPERVISOR-RESERVE-RESHAPE (12-11): two fixed shares inside hq_max (partition) — ordinary runs keep a floor

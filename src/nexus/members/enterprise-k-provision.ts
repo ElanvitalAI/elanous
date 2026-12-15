@@ -5,8 +5,8 @@
 // - Seeds verified internal enterprise market plugins (2-3 curated plugins, static-safe only).
 // - Renders a 1-page Korean workshop onboarding guide (signup code -> market install -> BYOK -> Desktop app tab -> bucket share).
 
-import { Database } from 'bun:sqlite';
-import { ensureOrgsSchema } from './org-schema';
+import type { Database } from 'bun:sqlite';
+import { migrateOrgLedger } from './org-ledger.js';
 import { createHash } from 'node:crypto';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 
@@ -52,17 +52,10 @@ const CODE_RE = /^[A-Z0-9][A-Z0-9-]{3,47}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/;
 
 export function ensureEnterpriseProvisionSchema(db: Database): void {
-  ensureOrgsSchema(db);
+  migrateOrgLedger(db);
+  // Seed metadata has no artifact digest or storage key. The signed index serves uploaded artifacts.
   db.exec(`
-    CREATE TABLE IF NOT EXISTS org_signup_codes (
-      code TEXT PRIMARY KEY,
-      org_id TEXT NOT NULL,
-      max_uses INTEGER NOT NULL,
-      uses INTEGER NOT NULL DEFAULT 0,
-      revoked INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS org_market_items (
+    CREATE TABLE IF NOT EXISTS org_workshop_seed_plugins (
       org_id TEXT NOT NULL,
       item_id TEXT NOT NULL,
       title TEXT NOT NULL,
@@ -145,71 +138,6 @@ export function provisionEnterpriseWorkshopSpace(
     }
   }
 
-  ensureEnterpriseProvisionSchema(db);
-
-  const existingOrg = db.prepare('SELECT id FROM orgs WHERE id = ?').get(input.orgId) as { id: string } | null;
-  let orgCreated = false;
-  if (!existingOrg) {
-    db.prepare(
-      'INSERT INTO orgs (id, slug, display_name, plan, trial_ends_at, quota_bytes, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(
-      input.orgId,
-      input.orgSlug,
-      input.orgDisplayName,
-      input.planKey,
-      input.trialEndsAtIso,
-      input.quotaBytes,
-      '',
-      input.nowIso,
-      input.nowIso,
-    );
-    orgCreated = true;
-  }
-
-  const existingCode = db
-    .prepare('SELECT code, org_id FROM org_signup_codes WHERE code = ?')
-    .get(input.signupCode) as { code: string; org_id: string } | null;
-  let signupCodeCreated = false;
-  if (existingCode) {
-    if (existingCode.org_id !== input.orgId) {
-      throw new Error(`signupCode ${input.signupCode} is already bound to another org`);
-    }
-  } else {
-    db.prepare(
-      'INSERT INTO org_signup_codes (code, org_id, max_uses, uses, revoked, created_at) VALUES (?, ?, ?, 0, 0, ?)',
-    ).run(input.signupCode, input.orgId, input.signupMaxUses, input.nowIso);
-    signupCodeCreated = true;
-  }
-
-  const seededPluginIds: string[] = [];
-  for (const plugin of input.seedPlugins) {
-    const existingItem = db
-      .prepare('SELECT item_id FROM org_market_items WHERE org_id = ? AND item_id = ?')
-      .get(input.orgId, plugin.id) as { item_id: string } | null;
-    if (!existingItem) {
-      db.prepare(
-        'INSERT INTO org_market_items (org_id, item_id, title, version, license, visibility, status, summary, listed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      ).run(
-        input.orgId,
-        plugin.id,
-        plugin.title,
-        plugin.version,
-        plugin.license,
-        'internal',
-        'listed',
-        plugin.summary,
-        input.nowIso,
-      );
-      seededPluginIds.push(plugin.id);
-    }
-  }
-
-  const totalListedPlugins = (
-    db
-      .prepare("SELECT COUNT(*) AS c FROM org_market_items WHERE org_id = ? AND visibility = 'internal' AND status = 'listed'")
-      .get(input.orgId) as { c: number }
-  ).c;
-
   const guideMarkdown = renderEnterpriseWorkshopGuide({
     orgDisplayName: input.orgDisplayName,
     workspaceUrl: input.workspaceUrl,
@@ -220,6 +148,11 @@ export function provisionEnterpriseWorkshopSpace(
   if (redactSecretText(guideMarkdown) !== guideMarkdown) {
     throw new Error('rendered workshop guide contains secret-shaped text');
   }
+
+  ensureEnterpriseProvisionSchema(db);
+
+  const { orgCreated, signupCodeCreated, seededPluginIds, totalListedPlugins } =
+    db.transaction(() => writeWorkshopSpace(db, input)).immediate();
 
   const payload = {
     schemaVersion: 'enterprise-workshop-provision@1' as const,
@@ -245,4 +178,75 @@ export function provisionEnterpriseWorkshopSpace(
     guideMarkdown,
     digestSha256,
   };
+}
+
+function writeWorkshopSpace(db: Database, input: EnterpriseWorkshopProvisionInput) {
+  const existingOrg = db.prepare('SELECT id FROM orgs WHERE id = ?').get(input.orgId) as { id: string } | null;
+  let orgCreated = false;
+  if (!existingOrg) {
+    db.prepare(
+      "INSERT INTO orgs (id, slug, display_name, plan, trial_ends_at, quota_bytes, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)",
+    ).run(
+      input.orgId,
+      input.orgSlug,
+      input.orgDisplayName,
+      input.planKey,
+      input.trialEndsAtIso,
+      input.quotaBytes,
+      input.nowIso,
+      input.nowIso,
+    );
+    orgCreated = true;
+  }
+
+  db.prepare(`
+    INSERT OR IGNORE INTO org_bucket_quotas (org_id, max_bytes, max_files, max_file_bytes, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(input.orgId, input.quotaBytes, input.quotaBytes, input.quotaBytes, input.nowIso);
+
+  const existingCode = db
+    .prepare('SELECT code, org_id FROM org_signup_codes WHERE code = ? COLLATE NOCASE')
+    .get(input.signupCode) as { code: string; org_id: string } | null;
+  let signupCodeCreated = false;
+  if (existingCode) {
+    if (existingCode.org_id !== input.orgId) {
+      throw new Error(`signupCode ${input.signupCode} is already bound to another org`);
+    }
+  } else {
+    db.prepare(
+      "INSERT INTO org_signup_codes (code, org_id, starts_at, max_uses, created_at, created_by) VALUES (?, ?, ?, ?, ?, '')",
+    ).run(input.signupCode, input.orgId, input.nowIso, input.signupMaxUses, input.nowIso);
+    signupCodeCreated = true;
+  }
+
+  const seededPluginIds: string[] = [];
+  for (const plugin of input.seedPlugins) {
+    const existingItem = db
+      .prepare('SELECT item_id FROM org_workshop_seed_plugins WHERE org_id = ? AND item_id = ?')
+      .get(input.orgId, plugin.id) as { item_id: string } | null;
+    if (!existingItem) {
+      db.prepare(
+        'INSERT INTO org_workshop_seed_plugins (org_id, item_id, title, version, license, visibility, status, summary, listed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        input.orgId,
+        plugin.id,
+        plugin.title,
+        plugin.version,
+        plugin.license,
+        'internal',
+        'listed',
+        plugin.summary,
+        input.nowIso,
+      );
+      seededPluginIds.push(plugin.id);
+    }
+  }
+
+  const totalListedPlugins = (
+    db
+      .prepare("SELECT COUNT(*) AS c FROM org_workshop_seed_plugins WHERE org_id = ? AND visibility = 'internal' AND status = 'listed'")
+      .get(input.orgId) as { c: number }
+  ).c;
+
+  return { orgCreated, signupCodeCreated, seededPluginIds, totalListedPlugins };
 }

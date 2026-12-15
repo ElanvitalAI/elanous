@@ -5,6 +5,7 @@
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parsePaletteHex, paletteBodyContrastWarning } from './design-tokens.js';
 import { defaultDesignSystemsDir } from './design-systems.js';
 
 export const BUNDLED_TOKEN_SCHEMA = [
@@ -120,4 +121,47 @@ export function readBundledSchema(systemsDir?: string): readonly string[] {
   if (!intersection || intersection.length === 0) return [];
   const keep = new Set(intersection);
   return order.filter((name) => keep.has(name));
+}
+
+const PALETTE_ROLE_TOKENS = {
+  primary: 'accent-active',
+  secondary: 'border',
+  accent: 'accent',
+  surface: 'surface',
+  text: 'fg',
+} as const satisfies Record<string, typeof BUNDLED_TOKEN_SCHEMA[number]>;
+
+type PaletteRole = keyof typeof PALETTE_ROLE_TOKENS;
+
+/** Assign neutral extremes first, then rank the remaining colors by chroma.
+ * Sparse palettes reuse supplied colors so every role still has a value.
+ */
+export function mapPaletteRoles(colors: readonly string[]) {
+  if (colors.length === 0) throw new Error('Palette is empty.');
+  const parsed = colors.map((value, index) => {
+    const color = parsePaletteHex(value);
+    if (!color) throw new Error(`Invalid opaque HEX at palette position ${index + 1}.`);
+    return color;
+  });
+  const unique = [...new Map(parsed.map((color) => [color.hex, color])).values()];
+  unique.sort((a, b) => b.lightness - a.lightness || a.hex.localeCompare(b.hex));
+
+  const surface = unique[0]!;
+  const text = unique[unique.length - 1]!;
+  const byChroma = unique.slice(1, -1).sort((a, b) => b.chroma - a.chroma || b.lightness - a.lightness);
+  const [accent = text, primary = accent, secondary = primary] = byChroma;
+  const roles: Record<PaletteRole, string> = {
+    primary: primary.hex,
+    secondary: secondary.hex,
+    accent: accent.hex,
+    surface: surface.hex,
+    text: text.hex,
+  };
+  const tokens = Object.entries(PALETTE_ROLE_TOKENS).map(([role, token]) => ({
+    token,
+    value: roles[role as PaletteRole],
+    from: role === 'accent' ? 'palette · 채도 최고' : `palette · ${role}`,
+  }));
+  const warning = paletteBodyContrastWarning(roles.text, roles.surface);
+  return { roles, tokens, warnings: warning === undefined ? [] : [warning] };
 }

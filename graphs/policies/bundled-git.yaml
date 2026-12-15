@@ -1,0 +1,8 @@
+version: '2.56.1.2'
+url: 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-{version}-64-bit.zip'
+source: 'https://github.com/git-for-windows/git/tree/v2.56.1.windows.2'
+sha256: e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28
+dir: mingit
+git_rel: 'cmd\git.exe'
+sh_rel: 'usr\bin\sh.exe'
+prefer_system_git: true

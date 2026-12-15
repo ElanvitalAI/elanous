@@ -1,7 +1,8 @@
 // 인스턴스 우주: 명시 루트 → 부모 스탬프 → 운영 집. 트리 위치는 우주를 고르지 않는다.
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { hostPath, hostPathAbsolute } from '../worker/host-layout.js';
 
 export type InstanceKind = 'prod' | 'test';
 export type ResolutionLayer = 'explicit-flag' | 'parent-stamp' | 'installed' | 'default';
@@ -73,15 +74,24 @@ export function sameInstanceRoot(a: string, b: string): boolean {
   try { return realpathSync(a) === realpathSync(b); } catch { return false; }
 }
 
-export function resolveInstance(deps: ResolveDeps = {}): InstanceResolution {
+export function resolveInstance(deps: ResolveDeps = {}, env: NodeJS.ProcessEnv = process.env): InstanceResolution {
   const prodRoot = normRoot(deps.prodRoot ?? prodInstanceRoot());
+  const stamp = deps.stampedStateDir ?? env.ELANOUS_STATE_DIR;
+  const isOperatingRoot = (root: string): boolean => {
+    if (env.ELANOUS_HQ_UNIVERSE === 'hqstate' && env.ELANOUS_STATE_DIR_SOURCE === 'test') return false;
+    if (sameInstanceRoot(root, prodRoot)) return true;
+    if (env.ELANOUS_HQ_UNIVERSE !== 'hqstate' || env.ELANOUS_STATE_DIR_SOURCE !== 'explicit'
+      || !stamp?.trim() || normRoot(stamp) !== root) return false;
+    const hqRoot = normRoot(hostPathAbsolute(hostPath('hq', { id: 'state' }), dirname(prodRoot)));
+    return root === hqRoot && !sameInstanceRoot(root, homeTestInstanceRoot(dirname(prodRoot)));
+  };
   if (deps.explicitFlagRoot?.trim()) {
     const root = normRoot(deps.explicitFlagRoot);
-    return { kind: sameInstanceRoot(root, prodRoot) ? 'prod' : 'test', root, layer: 'explicit-flag', why: '명시 루트(--test/--test-state-dir/--config-dir)' };
+    return { kind: isOperatingRoot(root) ? 'prod' : 'test', root, layer: 'explicit-flag', why: '명시 루트(--test/--test-state-dir/--config-dir)' };
   }
   if (deps.stampedStateDir?.trim()) {
     const root = normRoot(deps.stampedStateDir);
-    return { kind: sameInstanceRoot(root, prodRoot) ? 'prod' : 'test', root, layer: 'parent-stamp', why: '부모 스탬프 ELANOUS_STATE_DIR' };
+    return { kind: isOperatingRoot(root) ? 'prod' : 'test', root, layer: 'parent-stamp', why: '부모 스탬프 ELANOUS_STATE_DIR' };
   }
   const installed = deps.installedCopy ?? isInstalledExecution();
   if (installed) return { kind: 'prod', root: prodRoot, layer: 'installed', why: '설치본으로 실행' };

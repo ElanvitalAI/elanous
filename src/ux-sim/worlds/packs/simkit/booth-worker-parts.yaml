@@ -1,0 +1,9 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: BOOTH-WORKER-PARTS
+    module: src/ux-sim/sim-world/simkit/booth-worker-parts.ts
+  - id: BOOTH-WORKER-PARTS-EDGES
+    module: src/ux-sim/sim-world/simkit/booth-worker-parts.ts
+  - id: BOOTH-WORKER-PARTS-EVENT
+    module: src/ux-sim/sim-world/simkit/booth-worker-parts.ts

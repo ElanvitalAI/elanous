@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-CAPS-UNLOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-CAPS-UNLOCK-2",
+      "reason": "Native doctor reports two remaining out-of-scope WSL requirements and cross-verifies every unlocked row against packs and green expect entries."
+    },
+    "desktop/WIN-CAPS-UNLOCK-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-CAPS-UNLOCK-2",
+      "reason": "Missing or non-green unlocked scenes fail verification, out-of-scope needs-wsl rows stay locked, and locked routes retain WSL gating."
+    }
+  }
+}

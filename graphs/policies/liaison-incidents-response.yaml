@@ -1,0 +1,40 @@
+# 사건 종류 → 주인 ⊕ 구독자. match = kit/incident 사건 키(정규식). 사건이 열리면 구독자마다 버스 한 줄(같은 사건은 접힘 · 해소도 같은
+# 줄의 짝) · 구독자인 루프는 이 사건에 대한 답을 목소리 예산으로 접지 못한다.
+# RNR-MAP-ONE-SOURCE: domain = 아래 rnr 의 영역 → 주인 = 그 영역의 A · 구독자 = 그 영역의 R(A 제외) ⊕ C ⊕ I 의 행위자(묶음은 버스에 안 감)
+# 에서 «자동 파생» · also = R&R 밖에 더 알릴 자리(명시 · 파생과 겹치면 lint 경고). 손으로 쓴 subscribers 가 파생과 다르면 lint 빨강.
+# domain: ~ = R&R 영역 밖의 운영 메타 사건(손으로 쓴 subscribers 를 그대로 쓴다) · domain 이 아예 없으면 lint 경고.
+land-stall:
+  match: '^land-stall(:|$)'
+  domain: 착지
+  also: [DSP, BRD, OP]        # 착지 정지 = P0 — 배정(DSP)·공급(BRD)·HQ(OP)도 같은 줄을 듣는다
+kpi-drop:             # OP-TURN-KPI-FIRST (대표 12-02 21:4x) — 착지/h 또는 초록/h 가 목표 × drop.below_ratio 밑으로 drop.consecutive 회 연속
+  match: '^kpi-drop(:|$)'   # (graphs/policies/throughput-targets.yaml drop · src/kit/kpi-drop) · 회복하면 자동 해소
+  domain: ~                   # KPI 나무 뿌리 = OP 일급(KPI 정렬) — 단계 주인은 원인 후보로 듣는다
+  owner: OP
+  subscribers: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, BRD, GUARDIAN, COS, RUN-DOCTOR]   # RNR-REFRESH-1203: + COS(단계 상한) · RUN-DOCTOR(멈춘 손)
+loop-read-failure:
+  match: '^subject-lost:'
+  domain: ~
+  owner: GUARDIAN
+  subscribers: [TC, OP]
+voice-folded:
+  match: '^voice-action-folded:'
+  domain: ~
+  owner: OP
+  subscribers: [GUARDIAN]
+voice-refused:        # DSP-VOICE-REFUSAL-LOOP (0.4.5 P0) — a loop voice refused its own role on every model asked (reply withheld)
+  match: '^voice-refused:'
+  domain: ~
+  owner: TC                   # the prompt / the model chain is a tech fault
+  subscribers: [OP, GUARDIAN] # GUARDIAN = the LLM supply (the route order)
+land-refusal:
+  match: '^(land-refusal:|pr-[1-9][0-9]*-)'   # RISK-PHASE-KEY 12-03: the real key = src/land-graph/refusal-incident.ts caseId `pr-<n>-<cls>` (domain land-refusal) — the bare prefix never matched
+  domain: 착지
+  also: [DSP]                 # 거절 다음 손 = DSP 가 재배정
+hand-switch-slow:     # WIP-GUARD-AUTOPARK (대표 12-01 06:1x) — a hand not claiming its next cell past hand_switch_incident_min after its PR went ready ⊕ green (or block)
+  match: '^hand-switch-slow:'
+  domain: 배정
+hq-standby-not-ready: # HQ-STANDBY-READINESS (대표 12-01 08:4x «본부 이사는 누가 책임지고 점검 태세가 있나») — 상황판 «대기 본부» 줄이 빨강
+  match: '^hq-standby-not-ready(:|$)'   # 원천 = hq-survival-backup.sh ready(5분 거울 원장 LEDGER.tsv ⊕ 연습 원장 DRILL.tsv) · 한 칸이라도 빨강이면 열림 · 전부 초록이면 해소
+  domain: 임시 본부·비상 승격           # A = GUARDIAN(대기 본부 준비) · 이사 계획 A/D = OP(본부 이사 영역)
+  also: [OP]

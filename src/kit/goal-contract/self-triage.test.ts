@@ -40,11 +40,12 @@ test('a spawn diff predicts the whole process-lifecycle catalogue; the listed ed
   expect(triageAgainstContract(t.amended, predicted, policy).outcome).toBe('ready');
 });
 
-test('a security-4 hit the contract does not declare is a core outside the contract → back to implement; declared → in contract', () => {
+test('a security-4 hit is post-land (never back to implement · REVIEW-TRIAGE-AT-HAND-DOOR); declared → in contract', () => {
   const diff = 'diff --git a/src/kit/x.ts b/src/kit/x.ts\n+++ b/src/kit/x.ts\n+  git(cwd, \'reset\', \'--hard\'); // git reset --hard origin/main';
   const t = triageAgainstContract(contract, predictFindings(diff, policy), policy);
-  expect(t.outcome).toBe('implement');
-  expect(t.newCore.map((f) => f.key)).toEqual(['security4/data-loss']);
+  expect(t.outcome).toBe('ready');
+  expect(t.newCore).toEqual([]);
+  expect(t.postLand.map((f) => f.key)).toEqual(['security4/data-loss']);
   const declared = { ...contract, core: [...contract.core, { id: 'C2', claim: 'Deletes only its own scratch dir', security4: 'data-loss' as const, proof }] };
   expect(triageAgainstContract(declared, predictFindings(diff, policy), policy).outcome).toBe('ready');
 });
@@ -132,7 +133,7 @@ test('a deleted file\'s path is still on the review surface', () => {
 
 test('security 4 is not predicted from test files or a temp-dir cleanup', () => {
   const diff = ['diff --git a/src/a.test.ts b/src/a.test.ts', '+  execSync("git reset --hard")', 'diff --git a/src/a.ts b/src/a.ts', '+  rmSync(tmp, { recursive: true, force: true });'].join('\n');
-  expect(predictFindings(diff, policy).filter((f) => f.class === 'core')).toEqual([]);
+  expect(predictFindings(diff, policy).filter((f) => f.class !== 'edge')).toEqual([]);
 });
 
 test('a goal document outside the worktree is never edited — reported as not written', async () => {

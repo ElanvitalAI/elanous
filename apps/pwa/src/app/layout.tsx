@@ -11,6 +11,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppShell } from '@/components/shell/AppShell';
 import { DeviceConnectGate } from '@/components/shell/DeviceConnectGate';
 import { MaturityBanner } from '@/components/shell/MaturityBanner';
+import { LimitedModeBanner, WslRequiredGate } from '@/components/shell/LimitedModeBanner';
 import { ServiceWorkerRegister } from '@/components/providers/ServiceWorkerRegister';
 import { NewBuildBanner } from '@/components/providers/NewBuildBanner';
 import { UiScaleBoot } from '@/components/providers/UiScaleBoot';
@@ -65,7 +66,7 @@ export default function RootLayout({
               <ThemeProvider>
                 <TooltipProvider>
                   <ToastProvider>
-                    <AppShell><MaturityBanner />{children}</AppShell>
+                    <AppShell><LimitedModeBanner /><MaturityBanner /><WslRequiredGate>{children}</WslRequiredGate></AppShell>
                   </ToastProvider>
                 </TooltipProvider>
               </ThemeProvider>

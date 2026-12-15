@@ -1,0 +1,144 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { workerFleetPolicyPath } from './fleet.js';
+
+// ---------- policy (graphs/policies/worker-fleet.yaml `batch:`) ----------
+
+export interface FleetBatchPolicy {
+  /** RSS of one idle capsule process (MiB). */
+  readonly capsuleRssMb: number;
+  /** What one capsule's test run adds at its peak (MiB). */
+  readonly testPeakMb: number;
+  /** RAM kept for the OS and the parent (MiB) — never handed to capsules. */
+  readonly osReserveMb: number;
+  /** CPU cores one capsule needs. */
+  readonly cpuPerCapsule: number;
+  /** FLEET-GATE-RESERVE: on a host with at least `minCpus` cores, `cpus` cores no capsule may take — the gates' (pregate · ratchet ·
+   *  tsc) room · absent = none (a small single machine keeps every core). */
+  readonly gateReserve?: { readonly minCpus: number; readonly cpus: number };
+  readonly pollMs: number;
+  /** FLEET-BATCH-SLOT-WAIT-REMEASURE: a local batch that finds no room waits up to `maxMin`, re-measuring the host every
+   *  `remeasureSec`, and starts lanes as room appears · absent = refuse at once (the old one-shot measure). */
+  readonly slotWait?: { readonly maxMin: number; readonly remeasureSec: number };
+  readonly goalTimeoutMin: number;
+  readonly dominantPhaseCutMin?: number;
+  /** Time reserved inside the wallclock cap for stopping, ledger writes and salvage. */
+  readonly wallclockFinalizeReserveMs?: number;
+  /** true: on the declared HQ host heavy children are placed elsewhere or refused, never run locally. */
+  readonly refuseLocalOnHq: boolean;
+  /** ELAN-LIGHT-BODY-SLOTS: bodies whose work is a model's (document · data · media work graphs — no build, no test run) — their own
+   *  RSS, no test peak, and no CPU share (the host's load does not gate them; RAM and LLM still do) · absent = every body
+   *  is a code capsule. */
+  readonly lightBodies?: { readonly kinds: readonly string[]; readonly capsuleRssMb: number };
+}
+
+const posInt = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : null);
+const nonNeg = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+/** Parse the `batch:` block of the worker-fleet policy. Every missing or bad key is listed — the batch never runs on a guess. */
+export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy | null; errors: string[] } {
+  const errors: string[] = [];
+  let raw: Record<string, unknown> = {};
+  try {
+    const doc = parseYaml(text) as { batch?: unknown } | null;
+    if (doc?.batch && typeof doc.batch === 'object') raw = doc.batch as Record<string, unknown>;
+    else errors.push('batch: a mapping is required');
+  } catch (error) {
+    errors.push(`batch: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (Object.hasOwn(raw, 'max_parallel')) errors.push('batch.max_parallel: unsupported; remove this setting and use RAM, CPU and LLM capacity');
+  const need = <T>(key: string, v: T | null, what: string): T => { if (v === null) errors.push(`batch.${key}: ${what}`); return v as T; };
+  const p = {
+    capsuleRssMb: need('capsule_rss_mb', posInt(raw.capsule_rss_mb), 'a positive integer is required'),
+    testPeakMb: need('test_peak_mb', nonNeg(raw.test_peak_mb), 'a number ≥ 0 is required'),
+    osReserveMb: need('os_reserve_mb', nonNeg(raw.os_reserve_mb), 'a number ≥ 0 is required'),
+    cpuPerCapsule: need('cpu_per_capsule', typeof raw.cpu_per_capsule === 'number' && raw.cpu_per_capsule > 0 ? raw.cpu_per_capsule : null, 'a number > 0 is required'),
+    ...(raw.gate_reserve === undefined ? {} : (() => {
+      const g = (raw.gate_reserve ?? {}) as Record<string, unknown>;
+      const minCpus = nonNeg(g.min_cpus); const cpus = nonNeg(g.cpus);
+      if (minCpus === null) errors.push('batch.gate_reserve.min_cpus: a number ≥ 0 is required');
+      if (cpus === null) errors.push('batch.gate_reserve.cpus: a number ≥ 0 is required');
+      return minCpus === null || cpus === null ? {} : { gateReserve: { minCpus, cpus } };
+    })()),
+    pollMs: need('poll_ms', posInt(raw.poll_ms), 'a positive integer is required'),
+    ...(raw.slot_wait === undefined ? {} : (() => {
+      const w = (raw.slot_wait ?? {}) as Record<string, unknown>;
+      const maxMin = nonNeg(w.max_min); const remeasureSec = posInt(w.remeasure_sec);
+      if (maxMin === null) errors.push('batch.slot_wait.max_min: a number ≥ 0 is required');
+      if (remeasureSec === null) errors.push('batch.slot_wait.remeasure_sec: a positive integer is required');
+      return maxMin === null || remeasureSec === null ? {} : { slotWait: { maxMin, remeasureSec } };
+    })()),
+    goalTimeoutMin: need('goal_timeout_min', posInt(raw.goal_timeout_min), 'a positive integer is required'),
+    ...(raw.dominant_phase_cut_min === undefined ? {} : {
+      dominantPhaseCutMin: need('dominant_phase_cut_min', posInt(raw.dominant_phase_cut_min), 'a positive integer is required'),
+    }),
+    ...(raw.wallclock_finalize_reserve_ms === undefined ? {} : (() => {
+      const reserve = nonNeg(raw.wallclock_finalize_reserve_ms);
+      if (reserve === null) errors.push('batch.wallclock_finalize_reserve_ms: a number ≥ 0 is required');
+      else if (reserve >= Number(raw.goal_timeout_min) * 60_000) errors.push('batch.wallclock_finalize_reserve_ms: must be less than goal_timeout_min');
+      return reserve === null ? {} : { wallclockFinalizeReserveMs: reserve };
+    })()),
+    ...(raw.light_bodies === undefined ? {} : (() => {
+      const l = (raw.light_bodies ?? {}) as Record<string, unknown>;
+      const kinds = Array.isArray(l.kinds) && l.kinds.length && l.kinds.every(k => typeof k === 'string' && k) ? (l.kinds as string[]) : null;
+      const rss = posInt(l.capsule_rss_mb);
+      if (!kinds) errors.push('batch.light_bodies.kinds: a non-empty list of deliverable kinds is required');
+      if (rss === null) errors.push('batch.light_bodies.capsule_rss_mb: a positive integer is required');
+      return kinds && rss !== null ? { lightBodies: { kinds, capsuleRssMb: rss } } : {};
+    })()),
+    refuseLocalOnHq: need('refuse_local_on_hq', typeof raw.refuse_local_on_hq === 'boolean' ? raw.refuse_local_on_hq : null, 'true or false is required'),
+  };
+  return errors.length > 0 ? { policy: null, errors } : { policy: p, errors };
+}
+
+export function loadFleetBatchPolicy(path = workerFleetPolicyPath()): FleetBatchPolicy {
+  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
+  const parsed = parseFleetBatchPolicy(readFileSync(path, 'utf8'));
+  if (!parsed.policy) throw new Error(parsed.errors.join('; '));
+  return parsed.policy;
+}
+
+// ---------- slots ----------
+
+export interface BatchHost {
+  readonly hostname: string;
+  /** Total RAM in MiB; null when the host fact only reports available RAM (then the OS reserve comes off the available RAM). */
+  readonly totalRamMb: number | null;
+  /** RAM the OS says is available now (MiB). */
+  readonly freeRamMb: number;
+  readonly cpus: number;
+  /** 1-minute load average — a busy host (pregate · other capsules) gives fewer CPU slots. */
+  readonly load1?: number;
+}
+
+export type SlotLimit = 'ram' | 'cpu' | 'llm';
+
+export interface BatchSlots {
+  readonly slots: number;
+  readonly ramSlots: number;
+  readonly cpuSlots: number;
+  /** null = no LLM ceiling known (not limiting). */
+  readonly llmSlots: number | null;
+  readonly limitedBy: SlotLimit;
+  readonly perCapsuleMb: number;
+  readonly usableRamMb: number;
+}
+
+/** Pure: how many capsules may run at once. RAM: (min(total − reserve, available)) ÷ (capsule rss + test peak) —
+ *  16 GiB → 3 · 32 GiB → 8 with the policy's 450 + 3100 MiB and 4096 MiB reserve. CPU: (cores − load) ÷ cores per capsule. */
+export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: number | null = null, deliverable: string | null = null): BatchSlots {
+  const light = deliverable !== null && !!policy.lightBodies?.kinds.includes(deliverable);
+  const perCapsuleMb = light ? policy.lightBodies!.capsuleRssMb : policy.capsuleRssMb + policy.testPeakMb;
+  const usableRamMb = Math.max(0, host.totalRamMb === null ? host.freeRamMb - policy.osReserveMb : Math.min(host.totalRamMb - policy.osReserveMb, host.freeRamMb));
+  const ramSlots = Math.floor(usableRamMb / perCapsuleMb);
+  // FLEET-GATE-RESERVE (12-06 msb1 load 108–128 on 32 cores: 16 nested decompose batches each saw idle cores — gates timed out):
+  // the reserved cores are never handed to capsules, whatever the load reads now.
+  const reserve = policy.gateReserve && host.cpus >= policy.gateReserve.minCpus ? policy.gateReserve.cpus : 0;
+  const cpuSlots = Math.floor(Math.max(0, host.cpus - reserve - Math.max(0, host.load1 ?? 0)) / policy.cpuPerCapsule);
+  const llm = llmSlots === null ? null : Math.max(0, Math.floor(llmSlots));
+  // a light body waits on a model, not on this host's cores — the load never gates it (RAM · llm still do)
+  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]])];
+  let [limitedBy, slots] = candidates[0]!;
+  for (const [k, n] of candidates.slice(1)) if (n < slots) { limitedBy = k; slots = n; }
+  return { slots, ramSlots, cpuSlots, llmSlots: llm, limitedBy, perCapsuleMb, usableRamMb };
+}

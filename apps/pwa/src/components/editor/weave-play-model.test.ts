@@ -4,7 +4,7 @@ import { getWeavePlayAssumptions, playWeave, PLAY_DOOR_MISSING, WEAVE_PLAY_OUTPU
 import type { EdgeReport, PlayOutput } from '../../../../../src/nexus/api/weave-play-wire';
 import { FAKE_ASSUMPTIONS, FAKE_GRAPH, FAKE_GRAPH_ID, fakePlayDoor } from './weave-play-fake';
 import {
-  activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, edgeRowsSorted, elanSimUnlinked, emptySession, liveEditDraft, outputTabs,
+  activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, designOutputView, edgeRowsSorted, elanSimUnlinked, emptySession, liveEditDraft, outputTabs,
   overlayLedgerOf, parseSetYaml, parseWeavePlayOutputPolicy, parseWebPreviewSizes, passRateText, phaseOf, pickOutputTab, playOverlay,
   playRequest, playStatusLine, renderWebPreview, setDiffLines, setYaml, stripAnsi, terminalView, terminalWorkbenchCell, TERMINAL_EMPTY_LINE,
   valueOf, WEB_PREVIEW_SIZES, webSandboxFrame,
@@ -249,4 +249,19 @@ describe('WEAVE-PLAY-OUTPUT-TERMINAL terminal output (ANSI stripped · monospace
     expect(terminalWorkbenchCell(out(body), tail, true).view.lines).toHaveLength(tail + 1);
     expect(terminalWorkbenchCell(out(''), tail).view.lines).toEqual(['No output']);
   });
+});
+
+test('design media opens the exact project frame and unsafe URLs never fall back to a frame', () => {
+  const view = (mediaRef?: string) => designOutputView({ kind: 'design', node: 'n', title: 'Draft', body: '',
+    design: { boardId: 'checkout', frameId: 'payment', projectId: 'shop', mediaRef } });
+  const href = '/design/canvas?board=checkout&frame=payment&project=shop';
+  expect(view('design/artifact')).toEqual({ src: null, href, reason: null,
+    target: { boardId: 'checkout', frameId: 'payment', projectId: 'shop' } });
+  for (const src of ['data:image/png;base64,AA==', 'https://example.org/preview?id=1']) {
+    expect(view(src)).toMatchObject({ src, href, reason: null });
+  }
+  expect(view()).toMatchObject({ href: null, target: null, reason: 'mediaRef 없음' });
+  for (const bad of ['javascript:alert(1)', '//host/x.png', 'https://', 'https://user:pw@host/x.png', 'data:text/html,x']) {
+    expect(view(bad)).toEqual({ src: null, href: null, target: null, reason: '시안 이미지 주소를 사용할 수 없음' });
+  }
 });

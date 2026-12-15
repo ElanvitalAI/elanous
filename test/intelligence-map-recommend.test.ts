@@ -63,7 +63,7 @@ describe('PFC-S5 P4 — recommendModel', () => {
     expect([
       'claude-opus-4-7', 'grok-4-1-fast', 'gemini-2.5-flash',
       'nemotron3-nano-omni:30b-a3b',
-    ]).toContain(rec.recommended);
+    ]).toContain(rec.recommended!);
   });
 
   test('cheap task — local wins when available (cheapest = free)', () => {
@@ -85,7 +85,7 @@ describe('PFC-S5 P4 — recommendModel', () => {
 
   test('local_preferred returns local-only', () => {
     const rec = recommendModel('local_preferred', {}, buildCtx({ system: system(48) }));
-    expect(['qwen2.5-coder:32b', 'llama3:70b']).toContain(rec.recommended);
+    expect(['qwen2.5-coder:32b', 'llama3:70b']).toContain(rec.recommended!);
   });
 
   test('force_local drops paid even when task does not imply local', () => {
@@ -121,7 +121,7 @@ describe('PFC-S5 P4 — recommendModel', () => {
       'grok-4-1-fast', 'llama3:70b', 'nemotron3-nano-omni:30b-a3b',
       'qwen3.6-35b-a3b-ud-mlx', 'qwen3.6:35b-a3b', 'qwen3.6:27b',
       'glm-z1:32b', 'glm-z1:9b',
-    ]).toContain(rec.recommended);
+    ]).toContain(rec.recommended!);
   });
 
   test('MLX Qwen recommendation retains its selected serving-recipe ID', () => {

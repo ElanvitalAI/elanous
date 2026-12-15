@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { registerOpsCommands } from './cli/ops-cli.js';
 import { setUserConfigOverlay } from './user-config.js';
 import * as podDispatch from './harness/harness-pod-dispatch.js';
+import * as askFleet from './self-dev/harness-ask-fleet.js';
 import { registerPublishCommands } from './cli/publish-cli.js';
 import { registerKnowCommand } from './cli/know-cli.js';
 import { program } from './index.js';
@@ -755,10 +756,22 @@ describe('harness ask production entry wiring', () => {
   // The outer harness run carries its own TA card; the in-process `harness ask` handlers
   // must not lint the tests' goal files against that foreign card.
   const originalTaskCardId = process.env.ELANOUS_TASK_CARD_ID;
+  // MAIN-INDEX-TEST-RED 12-15: `harness ask` (local) asks liveAskFleetPlan, which resolves this machine's HQ identity
+  // through `ssh -G` + dscacheutil/getent with a 2 s spawn timeout. Under gate load (msb1 load 16–21) that lookup times
+  // out → identity «unknown» → refuse_local_on_hq refuses the launch, so the same head flipped RED/GREEN on the same
+  // host. These tests guard the ask → dev-pipeline wiring, not placement: pin the plan a verified non-HQ host gets.
+  // Placement itself stays covered by src/self-dev/harness-ask-fleet.test.ts (planAskFleet) and the sim scene
+  // src/ux-sim/sim-world/guardian/hq-identity-alias-hostname.ts.
+  const realAskFleetPlan = askFleet.liveAskFleetPlan;
+  let askFleetPlanSpy: ReturnType<typeof spyOn> | undefined;
   beforeEach(() => {
     delete process.env.ELANOUS_TASK_CARD_ID;
+    askFleetPlanSpy = spyOn(askFleet, 'liveAskFleetPlan').mockImplementation(async (requested) =>
+      requested === 'local' ? { substrate: 'local' } : realAskFleetPlan(requested));
   });
   afterEach(() => {
+    askFleetPlanSpy?.mockRestore();
+    askFleetPlanSpy = undefined;
     if (originalElanousRunId === undefined) delete process.env.ELANOUS_RUN_ID;
     else process.env.ELANOUS_RUN_ID = originalElanousRunId;
     if (originalTaskCardId === undefined) delete process.env.ELANOUS_TASK_CARD_ID;

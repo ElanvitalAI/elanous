@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-LAND-GATE-WAIVER-NOT-REVIEW-WAIVER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 LAND-GATE-WAIVER-NOT-REVIEW-WAIVER",
+      "reason": "The land train's gate stamp (review-results/opwaiver-<PR>-<head12>.json · reviewer OP-waiver · bundled preflight) never admits a head with an open review FAIL (live admission · single lane · pr land), releases no round cap and is never an r1 / inter-round row; the hold row names the stamp beside the FAIL; a CROWN waiver row admits only until a later FAIL and no seat or script can write one."
+    }
+  }
+}

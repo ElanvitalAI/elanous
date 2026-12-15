@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LOCAL-GIT-SKIP-MISSING-PR-REF, module: src/ux-sim/sim-world/supervisors/local-git-skip-missing-pr-ref.ts }

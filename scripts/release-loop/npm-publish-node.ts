@@ -6,10 +6,10 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { debug } from '../../src/debug/log.js';
 import { sendOutbound } from '../../src/domains/outbound-alert.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../../src/instance/resolve.js';
-import { emitNodeResult, readGraphContext, type GraphContext } from './node-verdict.js';
+import { emitNodeResult, readGraphContext } from './node-verdict.js';
 import { prereleaseKind } from './release-version.js';
 
-type Result = { outcome: 'ok' | 'fail'; verdict: 'pass' | 'fail'; summary: string; npm?: 'published' | 'already-published' | 'staged-not-visible'; humanAction?: 'npm-support' };
+export type NpmPublishResult = { outcome: 'ok' | 'fail'; verdict: 'pass' | 'fail'; summary: string; npm?: 'published' | 'already-published' | 'staged-not-visible'; humanAction?: 'npm-support'; diagnostic?: string };
 type ExecResult = { status: number | null; stdout: string; stderr: string; durationMs?: number; signal?: NodeJS.Signals | null };
 type Exec = (command: string, args: string[], env?: NodeJS.ProcessEnv) => ExecResult;
 type Registry = (url: string) => Promise<{ status: number; body: unknown }>;
@@ -25,6 +25,13 @@ export interface NpmPublishDeps {
   alert?: (text: string, kind: string) => boolean;
   log?: (version: string, waitedMinutes: number) => void;
   publishSpawn?: (event: PublishSpawn) => void;
+}
+
+/** Minimum context needed by both the graph node and the manual release CLI path. */
+export interface NpmPublishContext {
+  runId?: string;
+  input: { version: string; npmWaitMinutes?: number; npmTokenFile?: string };
+  outputs: Record<string, Record<string, unknown>>;
 }
 
 const exec: Exec = (command, args, env) => {
@@ -68,7 +75,7 @@ function registryFailure(error: unknown, url: string): Error {
   }
   return new Error(`npm registry fetch failed (${endpoint || '/'}): ${message}`);
 }
-function publishLogDirectory(context: GraphContext, stateDir: string): string {
+function publishLogDirectory(context: NpmPublishContext, stateDir: string): string {
   const contextLocation = process.env.ELANOUS_GRAPH_CONTEXT;
   if (contextLocation && !contextLocation.trimStart().startsWith('{')) {
     const contextPath = resolve(contextLocation);
@@ -86,9 +93,10 @@ function publishLogDirectory(context: GraphContext, stateDir: string): string {
   return join(stateDir, 'release', context.input.version, 'npm-publish');
 }
 
-export async function runNpmPublish(context: GraphContext = readGraphContext(), deps: NpmPublishDeps = {}): Promise<Result> {
+export async function runNpmPublish(context: NpmPublishContext = readGraphContext(), deps: NpmPublishDeps = {}): Promise<NpmPublishResult> {
   const version = context.input.version;
   let token = '';
+  let publishDiagnostic: string | undefined;
   // RELEASE-REHEARSAL-RC: a prerelease goes to `next` so `npm i elanous` never resolves to a rehearsal build.
   let distTag = 'latest';
   try {
@@ -147,6 +155,7 @@ export async function runNpmPublish(context: GraphContext = readGraphContext(), 
         try { (deps.publishSpawn ?? ((event) => debug.log('release-loop.npm', 'publish-spawn', event)))({ version, durationMs, status: published.status, signal: published.signal ?? null }); } catch { /* telemetry must not mask publish result */ }
       } finally { rmSync(dir, { recursive: true, force: true }); }
       const output = `${published.stdout}\n${published.stderr}`;
+      publishDiagnostic = output;
       const staged = published.status !== 0 && /\bE409\b/i.test(output) && /previously staged/i.test(output);
       if (published.status !== 0 && !staged) throw new Error(`npm publish failed (rc=${published.status}): ${redact(output, token)}`);
     }
@@ -159,14 +168,16 @@ export async function runNpmPublish(context: GraphContext = readGraphContext(), 
     }
     if (last.visible) throw new Error(`npm ${version} visible but dist-tags.${distTag} did not reach ${version} within ${waitMinutes} minutes`);
     try { (deps.log ?? ((v, minutes) => debug.log('release-loop.npm', 'staged-not-visible', { version: v, waitedMinutes: minutes })))(version, waitMinutes); } catch { /* observation must not mask npm's staged state */ }
-    try { (deps.alert ?? sendOutbound)(`npm ${version} 가 스테이징에 멈춤 — 계정 소유자 확인 필요`, 'alert'); } catch { /* alert failure must not block docs */ }
-    return { outcome: 'ok', verdict: 'pass', npm: 'staged-not-visible', humanAction: 'npm-support', summary: 'npm 스테이징 — 레지스트리에 아직 없음' };
+    try { (deps.alert ?? sendOutbound)(`npm ${version} is still staged and requires account owner action`, 'alert'); } catch { /* alert failure must not block docs */ }
+    return { outcome: 'ok', verdict: 'pass', npm: 'staged-not-visible', humanAction: 'npm-support', summary: 'npm package is staged and is still pending registry visibility',
+      ...(publishDiagnostic ? { diagnostic: redact(publishDiagnostic, token) } : {}) };
   } catch (error) {
-    return { outcome: 'fail', verdict: 'fail', summary: `npm ${version} failed: ${reason(error, token)}` };
+    return { outcome: 'fail', verdict: 'fail', summary: `npm ${version} failed: ${reason(error, token)}`,
+      ...(publishDiagnostic ? { diagnostic: redact(publishDiagnostic, token) } : {}) };
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main) void (async () => {
   let version = '';
   try {
     const context = readGraphContext();
@@ -179,4 +190,4 @@ if (import.meta.main) {
     emitNodeResult({ outcome: 'fail', verdict: 'fail', summary: 'npm publish context unavailable' });
     process.exitCode = 1;
   }
-}
+})();

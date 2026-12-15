@@ -1,0 +1,584 @@
+{
+  "schema": 2,
+  "cell": "RAIL-HOSTS-FROM-WORLD-FACTS-4-2",
+  "head": "d499d3133429778d627fddfda857afe4d549bc09",
+  "bunVersion": "1.4.2",
+  "verdict": "PASS",
+  "records": [
+    {
+      "head": "d499d3133429778d627fddfda857afe4d549bc09",
+      "scenario": "HOSTFACTS-ROUTED",
+      "focusedTest": {
+        "argv": [
+          "bun",
+          "test",
+          "src/guardian-agent/host-facts.test.ts",
+          "src/kit/resource-facts/resource-facts.test.ts"
+        ],
+        "status": 0,
+        "stdout": "bun test v1.4.2 (744846f84)\n",
+        "stderr": "\nsrc/guardian-agent/host-facts.test.ts:\n(pass) 임대관 host facts > one probe → resource-facts schema (health · healthNote · load · ncpu · leases) — never roles [1.12ms]\n(pass) 임대관 host facts > rewritten only on a material change or after 5 min [0.04ms]\n(pass) 임대관 host facts > a row in a maintenance window stays reserved even while its probe is healthy [0.04ms]\n(pass) 임대관 host facts > end to end: written facts drive kit/resource-facts — an unhealthy host leaves pregate routing; recovery brings it back [10.90ms]\n(pass) 임대관 host facts > a facts write that cannot land returns 0 and never throws [0.27ms]\n(pass) 임대관 host facts > placement candidates exclude HQ for tsc, test, review and hand tabs [1.84ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > unpaid hosts always (any health — they must come back) · approved unreserved VMs · reserved / unapproved / HQ never [0.05ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > no facts → nothing to probe (no office host list)\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > sanitizing and hand-disk include registered paid fleet hosts, including reserved hosts [0.01ms]\n\nsrc/kit/resource-facts/resource-facts.test.ts:\n(pass) pregate list routes reject low and missing disk without changing other purposes [0.51ms]\n(pass) ledger and policy both missing → code defaults, a «default used» warning, never a throw [0.76ms]\n(pass) a corrupt policy file and a corrupt ledger fall back with warnings [1.57ms]\n(pass) policy file overrides defaults: roles, health, review, caps, expiries, retry hosts [1.08ms]\n(pass) migrated call sites pick hosts from the registry: ledger roles and health win over defaults [1.60ms]\n(pass) pickHost: least load per core wins; needCpu, exclude, leases at capacity and unreachable hosts are skipped [0.35ms]\n(pass) paid VMs: routed only once approved — for burst too [0.99ms]\n(pass) a malformed policy entry is dropped alone: the ledger and the other entries still apply [0.24ms]\n(pass) a policy reservation holds over a ledger «healthy» (the stronger exclusion wins) [0.18ms]\n(pass) caps out of range are refused with a warning (shares 0..1 · Percent 0..100) [0.16ms]\n(pass) a host declared off in the world registry disappears from routing [1.24ms]\n(pass) LLM account rows feed account names and usage [0.23ms]\n(pass) review policy: primary and fallback accepted (fallback role named), forbidden family refused [2.00ms]\n(pass) the cache answers within the TTL and re-reads after it [1.17ms]\n\n 23 pass\n 0 fail\n 74 expect() calls\nRan 23 tests across 2 files. [822.00ms]\n"
+      },
+      "simKit": {
+        "argv": [
+          "bun",
+          "run",
+          "src/index.ts",
+          "sim",
+          "run",
+          "machine-infra/HOSTFACTS-ROUTED"
+        ],
+        "status": 0,
+        "stdout": "GREEN machine-infra:machine-infra/HOSTFACTS-ROUTED · 1 scene × 5 seed (both) · pass 5/5 · 65ms · digest 4a5a41fec951\n  receipt /tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102936-83463/simkit-receipt.json\n",
+        "stderr": "[elanous config] XDG_CONFIG_HOME is set; reading /tmp/rail42-3N8MU9qo/home/.config/elanous/config.json (legacy).\n  Canonical path is now ~/.elanous/config.json (since 2026-05-10).\n  Unset XDG_CONFIG_HOME to migrate · ELANOUS_SUPPRESS_XDG_WARNING=1 to silence.\nPASS HOSTFACTS-ROUTED seed 1 legacy=pass graph=pass 16ms\nPASS HOSTFACTS-ROUTED seed 2 legacy=pass graph=pass 13ms\nPASS HOSTFACTS-ROUTED seed 3 legacy=pass graph=pass 12ms\nPASS HOSTFACTS-ROUTED seed 4 legacy=pass graph=pass 12ms\nPASS HOSTFACTS-ROUTED seed 5 legacy=pass graph=pass 12ms\n"
+      },
+      "receipt": {
+        "schema": "simkit-receipt@1",
+        "ref": "machine-infra/HOSTFACTS-ROUTED",
+        "world": "machine-infra",
+        "scenes": [
+          "HOSTFACTS-ROUTED"
+        ],
+        "seeds": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "engine": "both",
+        "sandbox": "sandbox",
+        "sourceHead": "d499d3133429778d627fddfda857afe4d549bc09",
+        "pr": null,
+        "cell": null,
+        "runs": [
+          {
+            "seed": 1,
+            "scene": "HOSTFACTS-ROUTED",
+            "runId": "simkit-20261215102936-83463-s1-HOSTFACTS-ROUTED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102936-83463/sim-world/simkit-20261215102936-83463-s1-HOSTFACTS-ROUTED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 16,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 2,
+            "scene": "HOSTFACTS-ROUTED",
+            "runId": "simkit-20261215102936-83463-s2-HOSTFACTS-ROUTED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102936-83463/sim-world/simkit-20261215102936-83463-s2-HOSTFACTS-ROUTED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 13,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 3,
+            "scene": "HOSTFACTS-ROUTED",
+            "runId": "simkit-20261215102936-83463-s3-HOSTFACTS-ROUTED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102936-83463/sim-world/simkit-20261215102936-83463-s3-HOSTFACTS-ROUTED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 12,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 4,
+            "scene": "HOSTFACTS-ROUTED",
+            "runId": "simkit-20261215102936-83463-s4-HOSTFACTS-ROUTED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102936-83463/sim-world/simkit-20261215102936-83463-s4-HOSTFACTS-ROUTED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 12,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 5,
+            "scene": "HOSTFACTS-ROUTED",
+            "runId": "simkit-20261215102936-83463-s5-HOSTFACTS-ROUTED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102936-83463/sim-world/simkit-20261215102936-83463-s5-HOSTFACTS-ROUTED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 12,
+            "metrics": {},
+            "published": null
+          }
+        ],
+        "totals": {
+          "runs": 5,
+          "pass": 5,
+          "xfail": 0,
+          "failures": 0,
+          "wallMs": 65,
+          "metrics": {}
+        },
+        "verdict": "green",
+        "why": [],
+        "events": [],
+        "digest": "4a5a41fec9518e6fa8a81c157b578fbed2d8a9203543e16d696712a340dc974d",
+        "e4": null
+      },
+      "ok": true
+    },
+    {
+      "head": "d499d3133429778d627fddfda857afe4d549bc09",
+      "scenario": "HOSTFACTS-MAINT-RESERVED",
+      "focusedTest": {
+        "argv": [
+          "bun",
+          "test",
+          "src/guardian-agent/host-facts.test.ts",
+          "src/guardian-agent/maintenance.test.ts"
+        ],
+        "status": 0,
+        "stdout": "bun test v1.4.2 (744846f84)\n",
+        "stderr": "\nsrc/guardian-agent/maintenance.test.ts:\n(pass) maintenance policy > code defaults: every 24 h · 2 h block · T-15 · cut 03:00–06:30 · defer ≤ 2 · dry until apply [0.12ms]\n(pass) maintenance policy > cut window overlap (local time) [0.07ms]\n(pass) planMaintenance > the most overdue host drains (T-15 · 2 h block) — one at a time [0.21ms]\n(pass) planMaintenance > never overlaps the cut window (wait, not a defer) [0.04ms]\n(pass) planMaintenance > the only gate lease is never taken — not even after the defers run out [0.02ms]\n(pass) planMaintenance > capacity tight → defer (1 h step) at most 2×, then forced [0.07ms]\n(pass) planMaintenance > draining → begin once in-flight work is 0 · still busy at window end → cancel (counted) [0.07ms]\n(pass) planMaintenance > maintenance → finish at window end (holdFullBlock) or as soon as healthy (holdFullBlock false) [0.03ms]\n(pass) planMaintenance > per-host skip / cadence from policy [0.02ms]\n(pass) routing + world row > a host in a window is out of kit/resource-facts routing (draining and maintenance) · pool rows are untouched [23.29ms]\n(pass) routing + world row > schedule lines for `eln loop guardian world` [0.09ms]\n(pass) runMaintenanceTick > begin runs the steps (destructive ones dry until apply) + orphan reap, saves state, one digest line [0.20ms]\n(pass) codex-version drift step (CODEX-VERSION-PIN-ALL-HOSTS) > non-destructive sanitize step compares PATH codex with the highest codex-pin and its report flows into the digest [0.05ms]\n\nsrc/guardian-agent/host-facts.test.ts:\n(pass) 임대관 host facts > one probe → resource-facts schema (health · healthNote · load · ncpu · leases) — never roles [0.85ms]\n(pass) 임대관 host facts > rewritten only on a material change or after 5 min [0.04ms]\n(pass) 임대관 host facts > a row in a maintenance window stays reserved even while its probe is healthy [0.04ms]\n(pass) 임대관 host facts > end to end: written facts drive kit/resource-facts — an unhealthy host leaves pregate routing; recovery brings it back [2.91ms]\n(pass) 임대관 host facts > a facts write that cannot land returns 0 and never throws [0.23ms]\n(pass) 임대관 host facts > placement candidates exclude HQ for tsc, test, review and hand tabs [1.63ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > unpaid hosts always (any health — they must come back) · approved unreserved VMs · reserved / unapproved / HQ never [0.04ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > no facts → nothing to probe (no office host list)\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > sanitizing and hand-disk include registered paid fleet hosts, including reserved hosts [0.01ms]\n\n 22 pass\n 0 fail\n 68 expect() calls\nRan 22 tests across 2 files. [656.00ms]\n"
+      },
+      "simKit": {
+        "argv": [
+          "bun",
+          "run",
+          "src/index.ts",
+          "sim",
+          "run",
+          "machine-infra/HOSTFACTS-MAINT-RESERVED"
+        ],
+        "status": 0,
+        "stdout": "GREEN machine-infra:machine-infra/HOSTFACTS-MAINT-RESERVED · 1 scene × 5 seed (both) · pass 5/5 · 72ms · digest 895ca7e6fbc9\n  receipt /tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102940-83672/simkit-receipt.json\n",
+        "stderr": "[elanous config] XDG_CONFIG_HOME is set; reading /tmp/rail42-3N8MU9qo/home/.config/elanous/config.json (legacy).\n  Canonical path is now ~/.elanous/config.json (since 2026-05-10).\n  Unset XDG_CONFIG_HOME to migrate · ELANOUS_SUPPRESS_XDG_WARNING=1 to silence.\nPASS HOSTFACTS-MAINT-RESERVED seed 1 legacy=pass graph=pass 18ms\nPASS HOSTFACTS-MAINT-RESERVED seed 2 legacy=pass graph=pass 14ms\nPASS HOSTFACTS-MAINT-RESERVED seed 3 legacy=pass graph=pass 14ms\nPASS HOSTFACTS-MAINT-RESERVED seed 4 legacy=pass graph=pass 13ms\nPASS HOSTFACTS-MAINT-RESERVED seed 5 legacy=pass graph=pass 13ms\n"
+      },
+      "receipt": {
+        "schema": "simkit-receipt@1",
+        "ref": "machine-infra/HOSTFACTS-MAINT-RESERVED",
+        "world": "machine-infra",
+        "scenes": [
+          "HOSTFACTS-MAINT-RESERVED"
+        ],
+        "seeds": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "engine": "both",
+        "sandbox": "sandbox",
+        "sourceHead": "d499d3133429778d627fddfda857afe4d549bc09",
+        "pr": null,
+        "cell": null,
+        "runs": [
+          {
+            "seed": 1,
+            "scene": "HOSTFACTS-MAINT-RESERVED",
+            "runId": "simkit-20261215102940-83672-s1-HOSTFACTS-MAINT-RESERVED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102940-83672/sim-world/simkit-20261215102940-83672-s1-HOSTFACTS-MAINT-RESERVED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 18,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 2,
+            "scene": "HOSTFACTS-MAINT-RESERVED",
+            "runId": "simkit-20261215102940-83672-s2-HOSTFACTS-MAINT-RESERVED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102940-83672/sim-world/simkit-20261215102940-83672-s2-HOSTFACTS-MAINT-RESERVED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 14,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 3,
+            "scene": "HOSTFACTS-MAINT-RESERVED",
+            "runId": "simkit-20261215102940-83672-s3-HOSTFACTS-MAINT-RESERVED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102940-83672/sim-world/simkit-20261215102940-83672-s3-HOSTFACTS-MAINT-RESERVED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 14,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 4,
+            "scene": "HOSTFACTS-MAINT-RESERVED",
+            "runId": "simkit-20261215102940-83672-s4-HOSTFACTS-MAINT-RESERVED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102940-83672/sim-world/simkit-20261215102940-83672-s4-HOSTFACTS-MAINT-RESERVED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 13,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 5,
+            "scene": "HOSTFACTS-MAINT-RESERVED",
+            "runId": "simkit-20261215102940-83672-s5-HOSTFACTS-MAINT-RESERVED",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102940-83672/sim-world/simkit-20261215102940-83672-s5-HOSTFACTS-MAINT-RESERVED/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 13,
+            "metrics": {},
+            "published": null
+          }
+        ],
+        "totals": {
+          "runs": 5,
+          "pass": 5,
+          "xfail": 0,
+          "failures": 0,
+          "wallMs": 72,
+          "metrics": {}
+        },
+        "verdict": "green",
+        "why": [],
+        "events": [],
+        "digest": "895ca7e6fbc956e1bfdb51f793b8cf5c310642e0470d4c3603ad5eed6bf3024b",
+        "e4": null
+      },
+      "ok": true
+    },
+    {
+      "head": "d499d3133429778d627fddfda857afe4d549bc09",
+      "scenario": "HOSTFACTS-LEDGER-FAULT",
+      "focusedTest": {
+        "argv": [
+          "bun",
+          "test",
+          "src/guardian-agent/host-facts.test.ts",
+          "src/kit/resource-facts/resource-facts.test.ts"
+        ],
+        "status": 0,
+        "stdout": "bun test v1.4.2 (744846f84)\n",
+        "stderr": "\nsrc/guardian-agent/host-facts.test.ts:\n(pass) 임대관 host facts > one probe → resource-facts schema (health · healthNote · load · ncpu · leases) — never roles [1.08ms]\n(pass) 임대관 host facts > rewritten only on a material change or after 5 min [0.04ms]\n(pass) 임대관 host facts > a row in a maintenance window stays reserved even while its probe is healthy [0.04ms]\n(pass) 임대관 host facts > end to end: written facts drive kit/resource-facts — an unhealthy host leaves pregate routing; recovery brings it back [8.96ms]\n(pass) 임대관 host facts > a facts write that cannot land returns 0 and never throws [0.27ms]\n(pass) 임대관 host facts > placement candidates exclude HQ for tsc, test, review and hand tabs [1.65ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > unpaid hosts always (any health — they must come back) · approved unreserved VMs · reserved / unapproved / HQ never [0.04ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > no facts → nothing to probe (no office host list)\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > sanitizing and hand-disk include registered paid fleet hosts, including reserved hosts [0.01ms]\n\nsrc/kit/resource-facts/resource-facts.test.ts:\n(pass) pregate list routes reject low and missing disk without changing other purposes [0.39ms]\n(pass) ledger and policy both missing → code defaults, a «default used» warning, never a throw [0.56ms]\n(pass) a corrupt policy file and a corrupt ledger fall back with warnings [1.14ms]\n(pass) policy file overrides defaults: roles, health, review, caps, expiries, retry hosts [0.75ms]\n(pass) migrated call sites pick hosts from the registry: ledger roles and health win over defaults [1.28ms]\n(pass) pickHost: least load per core wins; needCpu, exclude, leases at capacity and unreachable hosts are skipped [0.30ms]\n(pass) paid VMs: routed only once approved — for burst too [1.20ms]\n(pass) a malformed policy entry is dropped alone: the ledger and the other entries still apply [0.28ms]\n(pass) a policy reservation holds over a ledger «healthy» (the stronger exclusion wins) [0.19ms]\n(pass) caps out of range are refused with a warning (shares 0..1 · Percent 0..100) [0.17ms]\n(pass) a host declared off in the world registry disappears from routing [0.86ms]\n(pass) LLM account rows feed account names and usage [0.18ms]\n(pass) review policy: primary and fallback accepted (fallback role named), forbidden family refused [2.21ms]\n(pass) the cache answers within the TTL and re-reads after it [1.10ms]\n\n 23 pass\n 0 fail\n 74 expect() calls\nRan 23 tests across 2 files. [685.00ms]\n"
+      },
+      "simKit": {
+        "argv": [
+          "bun",
+          "run",
+          "src/index.ts",
+          "sim",
+          "run",
+          "machine-infra/HOSTFACTS-LEDGER-FAULT"
+        ],
+        "status": 0,
+        "stdout": "GREEN machine-infra:machine-infra/HOSTFACTS-LEDGER-FAULT · 1 scene × 5 seed (both) · pass 5/5 · 57ms · digest 841a47c435fe\n  receipt /tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102944-83799/simkit-receipt.json\n",
+        "stderr": "[elanous config] XDG_CONFIG_HOME is set; reading /tmp/rail42-3N8MU9qo/home/.config/elanous/config.json (legacy).\n  Canonical path is now ~/.elanous/config.json (since 2026-05-10).\n  Unset XDG_CONFIG_HOME to migrate · ELANOUS_SUPPRESS_XDG_WARNING=1 to silence.\nPASS HOSTFACTS-LEDGER-FAULT seed 1 legacy=pass graph=pass 14ms\nPASS HOSTFACTS-LEDGER-FAULT seed 2 legacy=pass graph=pass 13ms\nPASS HOSTFACTS-LEDGER-FAULT seed 3 legacy=pass graph=pass 10ms\nPASS HOSTFACTS-LEDGER-FAULT seed 4 legacy=pass graph=pass 11ms\nPASS HOSTFACTS-LEDGER-FAULT seed 5 legacy=pass graph=pass 9ms\n"
+      },
+      "receipt": {
+        "schema": "simkit-receipt@1",
+        "ref": "machine-infra/HOSTFACTS-LEDGER-FAULT",
+        "world": "machine-infra",
+        "scenes": [
+          "HOSTFACTS-LEDGER-FAULT"
+        ],
+        "seeds": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "engine": "both",
+        "sandbox": "sandbox",
+        "sourceHead": "d499d3133429778d627fddfda857afe4d549bc09",
+        "pr": null,
+        "cell": null,
+        "runs": [
+          {
+            "seed": 1,
+            "scene": "HOSTFACTS-LEDGER-FAULT",
+            "runId": "simkit-20261215102944-83799-s1-HOSTFACTS-LEDGER-FAULT",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102944-83799/sim-world/simkit-20261215102944-83799-s1-HOSTFACTS-LEDGER-FAULT/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 14,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 2,
+            "scene": "HOSTFACTS-LEDGER-FAULT",
+            "runId": "simkit-20261215102944-83799-s2-HOSTFACTS-LEDGER-FAULT",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102944-83799/sim-world/simkit-20261215102944-83799-s2-HOSTFACTS-LEDGER-FAULT/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 13,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 3,
+            "scene": "HOSTFACTS-LEDGER-FAULT",
+            "runId": "simkit-20261215102944-83799-s3-HOSTFACTS-LEDGER-FAULT",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102944-83799/sim-world/simkit-20261215102944-83799-s3-HOSTFACTS-LEDGER-FAULT/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 10,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 4,
+            "scene": "HOSTFACTS-LEDGER-FAULT",
+            "runId": "simkit-20261215102944-83799-s4-HOSTFACTS-LEDGER-FAULT",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102944-83799/sim-world/simkit-20261215102944-83799-s4-HOSTFACTS-LEDGER-FAULT/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 11,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 5,
+            "scene": "HOSTFACTS-LEDGER-FAULT",
+            "runId": "simkit-20261215102944-83799-s5-HOSTFACTS-LEDGER-FAULT",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102944-83799/sim-world/simkit-20261215102944-83799-s5-HOSTFACTS-LEDGER-FAULT/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 9,
+            "metrics": {},
+            "published": null
+          }
+        ],
+        "totals": {
+          "runs": 5,
+          "pass": 5,
+          "xfail": 0,
+          "failures": 0,
+          "wallMs": 57,
+          "metrics": {}
+        },
+        "verdict": "green",
+        "why": [],
+        "events": [],
+        "digest": "841a47c435feecdc80a3326ec564f996694f2af795189984aac93c9242b24625",
+        "e4": null
+      },
+      "ok": true
+    },
+    {
+      "head": "d499d3133429778d627fddfda857afe4d549bc09",
+      "scenario": "HOSTFACTS-ON-CHANGE",
+      "focusedTest": {
+        "argv": [
+          "bun",
+          "test",
+          "src/guardian-agent/host-facts.test.ts"
+        ],
+        "status": 0,
+        "stdout": "bun test v1.4.2 (744846f84)\n",
+        "stderr": "\nsrc/guardian-agent/host-facts.test.ts:\n(pass) 임대관 host facts > one probe → resource-facts schema (health · healthNote · load · ncpu · leases) — never roles [1.07ms]\n(pass) 임대관 host facts > rewritten only on a material change or after 5 min [0.04ms]\n(pass) 임대관 host facts > a row in a maintenance window stays reserved even while its probe is healthy [0.04ms]\n(pass) 임대관 host facts > end to end: written facts drive kit/resource-facts — an unhealthy host leaves pregate routing; recovery brings it back [9.14ms]\n(pass) 임대관 host facts > a facts write that cannot land returns 0 and never throws [0.28ms]\n(pass) 임대관 host facts > placement candidates exclude HQ for tsc, test, review and hand tabs [1.84ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > unpaid hosts always (any health — they must come back) · approved unreserved VMs · reserved / unapproved / HQ never [0.05ms]\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > no facts → nothing to probe (no office host list)\n(pass) VM-ROLES 12-02 · CLOUD-HQ-FORMAL: the pulse probes the facts' capacity hosts and approved paid VMs > sanitizing and hand-disk include registered paid fleet hosts, including reserved hosts [0.01ms]\n\n 9 pass\n 0 fail\n 25 expect() calls\nRan 9 tests across 1 file. [621.00ms]\n"
+      },
+      "simKit": {
+        "argv": [
+          "bun",
+          "run",
+          "src/index.ts",
+          "sim",
+          "run",
+          "machine-infra/HOSTFACTS-ON-CHANGE"
+        ],
+        "status": 0,
+        "stdout": "GREEN machine-infra:machine-infra/HOSTFACTS-ON-CHANGE · 1 scene × 5 seed (both) · pass 5/5 · 34ms · digest d83d2adf8f00\n  receipt /tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102947-83926/simkit-receipt.json\n",
+        "stderr": "[elanous config] XDG_CONFIG_HOME is set; reading /tmp/rail42-3N8MU9qo/home/.config/elanous/config.json (legacy).\n  Canonical path is now ~/.elanous/config.json (since 2026-05-10).\n  Unset XDG_CONFIG_HOME to migrate · ELANOUS_SUPPRESS_XDG_WARNING=1 to silence.\nPASS HOSTFACTS-ON-CHANGE seed 1 legacy=pass graph=pass 7ms\nPASS HOSTFACTS-ON-CHANGE seed 2 legacy=pass graph=pass 8ms\nPASS HOSTFACTS-ON-CHANGE seed 3 legacy=pass graph=pass 8ms\nPASS HOSTFACTS-ON-CHANGE seed 4 legacy=pass graph=pass 6ms\nPASS HOSTFACTS-ON-CHANGE seed 5 legacy=pass graph=pass 5ms\n"
+      },
+      "receipt": {
+        "schema": "simkit-receipt@1",
+        "ref": "machine-infra/HOSTFACTS-ON-CHANGE",
+        "world": "machine-infra",
+        "scenes": [
+          "HOSTFACTS-ON-CHANGE"
+        ],
+        "seeds": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "engine": "both",
+        "sandbox": "sandbox",
+        "sourceHead": "d499d3133429778d627fddfda857afe4d549bc09",
+        "pr": null,
+        "cell": null,
+        "runs": [
+          {
+            "seed": 1,
+            "scene": "HOSTFACTS-ON-CHANGE",
+            "runId": "simkit-20261215102947-83926-s1-HOSTFACTS-ON-CHANGE",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102947-83926/sim-world/simkit-20261215102947-83926-s1-HOSTFACTS-ON-CHANGE/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 7,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 2,
+            "scene": "HOSTFACTS-ON-CHANGE",
+            "runId": "simkit-20261215102947-83926-s2-HOSTFACTS-ON-CHANGE",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102947-83926/sim-world/simkit-20261215102947-83926-s2-HOSTFACTS-ON-CHANGE/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 8,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 3,
+            "scene": "HOSTFACTS-ON-CHANGE",
+            "runId": "simkit-20261215102947-83926-s3-HOSTFACTS-ON-CHANGE",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102947-83926/sim-world/simkit-20261215102947-83926-s3-HOSTFACTS-ON-CHANGE/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 8,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 4,
+            "scene": "HOSTFACTS-ON-CHANGE",
+            "runId": "simkit-20261215102947-83926-s4-HOSTFACTS-ON-CHANGE",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102947-83926/sim-world/simkit-20261215102947-83926-s4-HOSTFACTS-ON-CHANGE/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 6,
+            "metrics": {},
+            "published": null
+          },
+          {
+            "seed": 5,
+            "scene": "HOSTFACTS-ON-CHANGE",
+            "runId": "simkit-20261215102947-83926-s5-HOSTFACTS-ON-CHANGE",
+            "summaryPath": "/tmp/rail42-3N8MU9qo/tmp/simkit/simkit-20261215102947-83926/sim-world/simkit-20261215102947-83926-s5-HOSTFACTS-ON-CHANGE/summary.json",
+            "status": "pass",
+            "ok": true,
+            "verdicts": {
+              "legacy": "pass",
+              "graph": "pass"
+            },
+            "firstDiff": null,
+            "wallMs": 5,
+            "metrics": {},
+            "published": null
+          }
+        ],
+        "totals": {
+          "runs": 5,
+          "pass": 5,
+          "xfail": 0,
+          "failures": 0,
+          "wallMs": 34,
+          "metrics": {}
+        },
+        "verdict": "green",
+        "why": [],
+        "events": [],
+        "digest": "d83d2adf8f007cf3394e2e60d0e65583d390dd9092055677d208c610c3f23b91",
+        "e4": null
+      },
+      "ok": true
+    }
+  ]
+}

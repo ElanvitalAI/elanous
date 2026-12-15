@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-VAULT-OAUTH-MIRROR-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The owner refreshes and leases via the canonical CLI. The consumer rejects expired or revoked copies, and unrelated inputs retain their static lease behavior."
+    }
+  }
+}

@@ -65,6 +65,7 @@ ownerless:
 # wait before a raise / tick / readback call gives up — the caller's next tick retries the same detection.
 lock:
   wait_ms: 3000
+  poll_ms: 10  # Initial contention sleep, doubled up to the remaining wait.
   # A lock file with no readable pid (empty · garbage) older than this is a holder that died between open and write — taken
   # over (INCIDENT-CASE-RESOLVE-VERB · 12-11: an empty incident.lock from 12-09 21:35 refused every raise/tick/resolve ~48 h).
   stale_empty_ms: 10000
@@ -93,6 +94,7 @@ auto_resolve:
 mail:
   default_kind: event
   action_required_kind: request
+  card_timeout_ms: 10000  # Delivery runs outside the incident lock and retries after failure.
   thread_ref_prefix: 'incident:'
 
 # Ordered newest to oldest; fold older rows before the current ledger.

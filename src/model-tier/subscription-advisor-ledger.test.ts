@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'bun:test';
 import { Command } from 'commander';
 import { registerUsageCommand, type UsageCliDeps } from '../cli/usage-cli.js';
-import { subscriptionUsageFromLedgerRows } from './subscription-advisor-ledger.js'; // 정적 import — interference-ratchet 본문 동적 import 금지(PREGATE-RED 39662-9c72761b6365-msb1)
+import { subscriptionAdvisorLedgerInput, subscriptionUsageFromLedgerRows } from './subscription-advisor-ledger.js'; // 정적 import — interference-ratchet 본문 동적 import 금지(PREGATE-RED 39662-9c72761b6365-msb1)
 import type { LogStoreRow } from '../mss/logging/log-store.js';
 
 function row(data: unknown, category = 'llm.usage', event = 'llm-usage', ageMs = 0, id = 1): LogStoreRow {
@@ -192,5 +192,41 @@ describe('usage advisor 시계 주입 — CLI 도 고정 시계(terra r1 mustFix
       advisorNow: () => FIXED_NOW }); // 시계 주입 — deps 없으면 실시간(r1: 시계 없음)
     await command.parseAsync(['usage', 'advisor'], { from: 'user' });
     expect(lines.join('\n')).toContain('최근 7일 구독 호출 2건 · 30일 3건'); // 시각 2026-11-22 고정 기준
+  });
+});
+
+describe('account, pool and window quota ledger', () => {
+  it('keeps a query failure distinct from measured zero and attributes tokens only to their key', () => {
+    const key = { account: 'team', pool: 'shared', window: 'five_hour' };
+    const weekly = { ...key, window: 'week' };
+    const otherPool = { ...key, pool: 'dedicated' };
+    const otherAccount = { ...key, account: 'personal' };
+    const normal = { ...key, remainingPercent: 65, resetsAtMs: FIXED_NOW + HOUR, status: 'ok' as const };
+    const zero = { ...weekly, remainingPercent: 0, resetsAtMs: FIXED_NOW + DAY, status: 'ok' as const };
+    const failed = { ...otherPool, status: 'error' as const };
+    const snapshot = { ts: FIXED_NOW, accounts: [{
+      provider: 'agy' as const, account: key.pool, usedPercent: 35, status: 'ok' as const,
+      quotaObservations: [normal, zero, failed, { ...normal, ...otherAccount }],
+    }] };
+    const usage = { billingProvider: 'acp:agy', billing: 'subscription' };
+    const rows = [
+      row({ ...usage, ...key, inputTokens: 11, outputTokens: 3 }),
+      row({ ...usage, ...key, inputTokens: 7 }),
+      row({ ...usage, ...weekly, inputTokens: 0 }),
+      row({ ...usage, inputTokens: 900 }),
+    ];
+    const result = subscriptionAdvisorLedgerInput({
+      readRunLogs: () => rows, readSnapshot: snapshotStub([]),
+      readUsageSnapshot: () => snapshot, now: () => FIXED_NOW,
+    });
+    const byKey = (target: typeof key) => result.observed.quotaLedger?.find(
+      (entry) => entry.account === target.account && entry.pool === target.pool && entry.window === target.window,
+    );
+    expect(byKey(key)).toMatchObject({ ...normal, observedAtMs: FIXED_NOW, inputTokens: 18, outputTokens: 3 });
+    expect(byKey(weekly)).toMatchObject({ ...zero, observedAtMs: FIXED_NOW, inputTokens: 0 });
+    expect(byKey(failed)).toMatchObject({ ...failed, observedAtMs: FIXED_NOW });
+    expect(byKey(failed)).not.toHaveProperty('remainingPercent');
+    expect(byKey(otherAccount)).not.toHaveProperty('inputTokens');
+    expect(result.usage).toEqual([expect.objectContaining({ provider: 'acp:agy', account: null, monthlyCalls: 4 })]);
   });
 });

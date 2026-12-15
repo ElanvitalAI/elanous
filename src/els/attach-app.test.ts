@@ -837,42 +837,42 @@ test('unreachable host stays visible in a narrow terminal', async () => {
 // ---- ELS-REMOTE-MARKER: a host reported down keeps its last known panes, marked «✕» (they no longer vanish) ------------
 test('app: a host reported down keeps its space and tab marked «✕»; they come back live when it answers again', async () => {
   let reach: 'up' | 'down' = 'up';
-  const answer = (): ElsResult => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'msb1', reach }], workspaces: [], tabs: [],
-    panes: reach === 'up' ? [fedRow('msb1', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) });
+  const answer = (): ElsResult => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'h-a', reach }], workspaces: [], tabs: [],
+    panes: reach === 'up' ? [fedRow('h-a', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) });
   const { app, screens, tick } = remoteApp({ list: async () => answer(), read: async () => ({ exitCode: 1, message: 'unreachable' }) });
   await app.start(); await Bun.sleep(20);
-  expect(screens.at(-1)!).toContain(' ⇄MSB1 WA');
-  app.key('\u0002w'); await Bun.sleep(20);                         // the msb1 space: its pane is the tab
+  expect(screens.at(-1)!).toContain(' ⇄H-A WA');
+  app.key('\u0002w'); await Bun.sleep(20);                         // the h-a space: its pane is the tab
   expect(screens.at(-1)!).toContain('│  REVIEW 🌐 🟡    +');
   reach = 'down'; tick(); await Bun.sleep(30);
-  expect(screens.at(-1)!).toContain('✕ ⇄MSB1 WA');             // the space stays, marked unreachable
-  expect(screens.at(-1)!).toContain('│  REVIEW 🌐 ✕    +');                            // and so does its last known tab
-  expect(screens.at(-1)!).toContain('⇄msb1 ✕');                    // the status line says so too (#38616)
+  expect(screens.at(-1)!).toContain('✕ ⇄H-A WA');             // the space stays, marked unreachable
+  expect(screens.at(-1)!).toContain('│  ⇄h-a REVIEW ✕    +');                            // and so does its last known tab
+  expect(screens.at(-1)!).toContain('⇄h-a ✕');                    // the status line says so too (#38616)
   reach = 'up'; tick(); await Bun.sleep(30);
   expect(screens.at(-1)!).toContain('│  REVIEW 🌐 🟡    +');
-  expect(screens.at(-1)!).not.toContain('REVIEW 🌐 ✕');
+  expect(screens.at(-1)!).not.toContain('⇄h-a REVIEW ✕');
 });
 
 // ELS-REMOTE-MARKER: every surface (list · tab title · status line) × wide / narrow shows ⇄host, and a down host shows ✕ (not «?»).
 for (const [cols, name] of [[120, 'wide'], [40, 'narrow']] as const) {
-  test(`app (${name} ${cols} cols): remote pane is ⇄msb1 on list/tab/status; after the host goes down the marker is ✕, never «?»`, async () => {
+  test(`app (${name} ${cols} cols): remote pane is ⇄h-a on list/tab/status; after the host goes down the marker is ✕, never «?»`, async () => {
     let reach: 'up' | 'down' = 'up';
     const { app, screens, tick } = remoteApp({ read: async () => ({ exitCode: 0, message: 'remote screen' }),
-      list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'msb1', reach }], workspaces: [], tabs: [],
-        panes: reach === 'up' ? [fedRow('msb1', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) }) }, cols);
+      list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [{ name: 'h-a', reach }], workspaces: [], tabs: [],
+        panes: reach === 'up' ? [fedRow('h-a', 'wa', 'tb', 'pc', 'review', 'blocked')] : [] }) }) }, cols);
     await app.start(); await Bun.sleep(20);
     app.key('\u0002w'); await Bun.sleep(20);
     const up = screens.at(-1)!;
-    expect(up).toContain('⇄msb1 wa');                    // list (wide: side list · narrow: dropdown line)
+    expect(up).toContain('⇄h-a wa');                    // list (wide: side list · narrow: dropdown line)
     expect(up).toContain(cols >= 60 ? '│  REVIEW 🌐' : 'REVIEW 🌐');   // tab title
-    expect(up).toContain('⇄msb1 wa ▸ review');            // status line
-    expect(up).not.toContain('⇄msb1 ✕');
-    expect(up).not.toContain('✕ ⇄msb1');
+    expect(up).toContain('⇄h-a wa ▸ review');            // status line
+    expect(up).not.toContain('⇄h-a ✕');
+    expect(up).not.toContain('✕ ⇄h-a');
     reach = 'down'; tick(); await Bun.sleep(30);
     const down = screens.at(-1)!;
-    expect(down).toContain('⇄msb1 ✕');  // status line host chip
-    expect(down).not.toContain('⇄msb1 ?');
-    if (cols >= 60) { expect(down).toContain('✕ ⇄MSB1 WA'); expect(down).toContain('│  REVIEW 🌐 ✕'); }
+    expect(down).toContain('⇄h-a ✕');  // status line host chip
+    expect(down).not.toContain('⇄h-a ?');
+    if (cols >= 60) { expect(down).toContain('✕ ⇄H-A WA'); expect(down).toContain('│  ⇄h-a REVIEW ✕'); }
   });
 }
 
@@ -1385,4 +1385,85 @@ test('reconnect: a restart the server announced («the server is stopping») is 
   expect(h.attachments).toHaveLength(2);
   expect(h.attachments[1]!.pane).toBe('p1');
   h.app.key('\u0002q');
+});
+
+test('idle relaunch waits while the pane context menu is open', async () => {
+  let now = 0;
+  const idleMs = 3_000;
+  const serverBuild = { sha: 'new', builtAt: 2 };
+  const panes = [row('operator', 'p1', 'One', 'idle')];
+  const attempted: string[] = [];
+  const h = harness(listOf(...panes), { cols: 120, rows: 24 }, {}, undefined, {
+    now: () => now, ownBuild: { sha: 'old', builtAt: 1 },
+    relaunch: { idleMs, prepare: async sha => { attempted.push(sha); return false; } },
+  });
+  await h.app.start('p1');
+  h.attachments[0]!.handlers.onFrame({ pane: 'p1', seq: 1, screen: 'One', back: 0, rows: 12, cols: 80 });
+  h.setListing(JSON.stringify({ panes, serverBuild, clientRefreshSha: serverBuild.sha }));
+  h.tick(); await Bun.sleep(0);
+  h.app.key('\u001b[<2;50;10M');
+  expect(h.lastScreen()).toContain('Split');
+  now += idleMs * 2;
+  h.tick(); await Bun.sleep(0);
+  expect(attempted).toEqual([]);
+  h.app.key('q');
+  now += idleMs;
+  h.tick(); await Bun.sleep(0);
+  expect(attempted).toEqual([serverBuild.sha]);
+  h.app.key('\u0002q');
+});
+
+test('relaunch scene: a newer installed build waits for typing and restores the selected pane and scrollback', async () => {
+  let now = 0;
+  const idleMs = 3_000;
+  const oldBuild = { sha: 'old', builtAt: 1 };
+  const serverBuild = { sha: 'new', builtAt: 2 };
+  const panes = [row('operator', 'p1', 'One', 'idle'), row('review', 'p2', 'Two', 'working')];
+  const listing = JSON.stringify({ panes, serverBuild, clientRefreshSha: serverBuild.sha });
+  const attempted: string[] = [];
+  let installReady!: (value: boolean) => void;
+  const old = harness(listOf(...panes), { cols: 120, rows: 24 }, {}, undefined, {
+    now: () => now, ownBuild: oldBuild, relaunch: {
+      idleMs, prepare: sha => {
+        attempted.push(sha);
+        return new Promise(resolve => { installReady = resolve; });
+      },
+    },
+  });
+  await old.app.start('p2');
+  const attachment = old.attachments.at(-1)!;
+  attachment.handlers.onFrame({ pane: 'p2', seq: 1, screen: 'Two', back: 12, rows: 12, cols: 80 });
+  old.setListing(listing);
+  old.tick(); await Bun.sleep(0);
+  expect(old.lastScreen()).toContain('Update ready · restarting when idle');
+  now += idleMs - 1;
+  old.app.key('still typing');
+  old.tick(); await Bun.sleep(0);
+  expect(attempted).toEqual([]);
+  expect(attachment.typed).toEqual(['still typing']);
+  now += idleMs;
+  old.tick(); await Bun.sleep(0);
+  expect(attempted).toEqual([serverBuild.sha]);
+  old.app.key('more');
+  installReady(true);
+  await Bun.sleep(0);
+  expect(attachment.detached).toBe(false);
+  now += idleMs;
+  old.tick(); await Bun.sleep(0);
+  installReady(true);
+  const { relaunch } = await old.app.done;
+  expect(relaunch).toMatchObject({ pane: 'p2', back: 12 });
+  expect(attachment.detached).toBe(true);
+
+  const newView = harness(listing, { cols: 120, rows: 24 }, { lastPane: 'p1' }, undefined, {
+    now: () => now, ownBuild: serverBuild, relaunch: { idleMs, resume: relaunch, prepare: async () => { throw new Error('Already current'); } },
+  });
+  await newView.app.start();
+  expect(newView.attachments.map(view => view.pane)).toEqual(['p2']);
+  const restored = newView.attachments[0]!;
+  restored.handlers.onFrame({ pane: 'p2', seq: 1, screen: 'Two', back: 0, rows: 12, cols: 80 });
+  expect(restored.scrolls).toEqual([12]);
+  expect(newView.lastScreen()).not.toContain('Update ready');
+  expect(newView.requests.some(req => req.op === 'new')).toBe(false);
+  newView.app.key('\u0002q');
 });

@@ -66,7 +66,7 @@ describe('organ starts and ends on the list (DESKTOP-SIDE-PANEL-WORK)', () => {
   });
 });
 
-describe('stageOrganToFollow (BRILS-REHEARSAL-1208 D5)', () => {
+describe('stageOrganToFollow (CUSTOMER-A-REHEARSAL-1208 D5)', () => {
   const o = (organ: string, lastAt: string, dissolved = false, project = 'p') => ({ organ, title: null, project, gen: 1, lastSeq: 1, lastAt, dissolved });
   test('moves to a newer run, stays on the newest, never falls back to an older live one', () => {
     const old = o('old', '2026-12-08T03:11:00Z');

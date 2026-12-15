@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Promo-video step of the event-prep Elan organ demo (경동기획 class · 2027-01-04).
+ * Promo-video step of the event-prep Elan organ demo (고객사 class · 2027-01-04).
  *
  * makePromo(): booth image(s) + RFP brief → 20–30 s Korean event promo MP4 (16:9, optional 9:16).
  *   storyboard + on-screen copy  ← brain (the Promo-video Elan's LLM, JSON)

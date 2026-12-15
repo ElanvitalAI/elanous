@@ -1,6 +1,6 @@
 // ── PX-4 P3: mission evaluator shell runner ──
 //
-// Spawns the evaluator command via `/bin/sh -c`, pipes JSON input on
+// Spawns the evaluator command via the script shell, pipes JSON input on
 // stdin, parses JSON from stdout, enforces a hard timeout, and maps
 // every failure path to a MissionResult with the right `error` field.
 // The runtime (MissionRegistry.tick) catches the returned Result and
@@ -13,7 +13,8 @@
 // chain ; mission: record error), and keeping them separate makes each
 // easier to reason about.
 
-import { requirePosixShellCommand } from '../platform/default-shell.js';
+import type { ShellAdapterDeps } from '../platform/default-shell.js';
+import { scriptInvocation } from '../plugin-hooks/shell-hook.js';
 import { spawn } from 'node:child_process';
 import type {
   MissionDefinition,
@@ -33,6 +34,7 @@ export interface EvaluatorRunInput {
 }
 
 export interface EvaluatorRunOpts {
+  shellDeps?: ShellAdapterDeps & { spawn?: typeof spawn };
   /** Forwarded to the child process as abort signal. When the caller's
    *  parent context cancels (e.g. plugin deactivate) the child dies. */
   abortSignal?: AbortSignal;
@@ -59,7 +61,7 @@ export async function runMissionEvaluator(
     abortSignal: opts.abortSignal ?? new AbortController().signal,
     stdin,
     onStderr,
-  });
+  }, opts.shellDeps);
   if (timedOut) {
     return { done: false, keep: false, error: 'timeout' };
   }
@@ -119,16 +121,16 @@ interface RunShellResult {
   error?: string;
 }
 
-function runShell(opts: RunShellOpts): Promise<RunShellResult> {
+function runShell(opts: RunShellOpts, deps: ShellAdapterDeps & { spawn?: typeof spawn } = {}): Promise<RunShellResult> {
   return new Promise((resolve) => {
-    let shell: string;
-    try { shell = requirePosixShellCommand('/bin/sh'); }
-    catch (error) {
-      opts.onStderr((error as Error).message);
-      resolve({ stdout: '', exitCode: 127, timedOut: false, error: (error as Error).message });
+    const shell = scriptInvocation(opts.command, deps);
+    if (!shell.found) {
+      const { error } = shell;
+      opts.onStderr(error);
+      resolve({ stdout: '', exitCode: 127, timedOut: false, error });
       return;
     }
-    const child = spawn(shell, ['-c', opts.command], {
+    const child = (deps.spawn ?? spawn)(shell.path, shell.args, {
       cwd: opts.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
     });

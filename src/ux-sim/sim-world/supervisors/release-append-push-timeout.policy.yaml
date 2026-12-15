@@ -1,0 +1,9 @@
+branch: OP/x
+collidingBranch: op/x
+legacyPushTimeoutMs: 120000
+upToDatePushMs: 127000
+releasePushMs: 610000
+testTimeoutMs: 120000
+repositoryUrl: https://github.com/example/repo.git
+prUrl: https://github.com/example/repo/pull/1
+version: 0.4.11

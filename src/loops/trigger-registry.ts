@@ -35,6 +35,7 @@ import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-le
 import { detectorOwner } from '../kit/supervisor-index/owners.js';
 import { evaluatePredicate, parsePredicate, parseWhen, type ConditionProbes, type Predicate } from './trigger-conditions.js';
 import { graphDigest, parseMemoPolicy, readMemoStreak, warnMemo } from './trigger-memo.js';
+import { clipWhy, NO_REASON, parseFailureWhyMax } from '../graph-runner/failure-reason.js';
 import type { OutcomeProbe } from './outcome-alarms.js';
 import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { isNowInQuietWindow, isQuietWindowExempt, type ReleaseWindowQuietPolicy } from './release-window-quiet.js';
@@ -93,6 +94,7 @@ export interface TriggerDecl {
   /** Minutes after dispatch by which the goal must hold, else the window counts as failed. */
   goalDeadlineMin: number;
   maxAttempts: number;
+  cadencePolicy?: string;
   /** Backoff before attempt k+1 (seconds), indexed by k-1; the last value repeats. */
   backoffSec: number[];
   legacy?: LegacyDecl;
@@ -266,12 +268,14 @@ export interface TickEvent {
 }
 
 /** Declaration defaults — graphs/policies/trigger-registry.yaml (read once per process; a malformed pack throws). */
-export interface TriggerDeclDefaults { goalDeadlineMin: number; maxAttempts: number; backoffSec: number[]; cutoverAfter: number; staleAfterMin: number; memo?: ReturnType<typeof parseMemoPolicy> }
+export interface TriggerDeclDefaults { goalDeadlineMin: number; maxAttempts: number; backoffSec: number[]; cutoverAfter: number; staleAfterMin: number; memo?: ReturnType<typeof parseMemoPolicy>
+  /** LAND-TICK-FAIL-REASON-VISIBLE: `failure_why.max_chars` — the cap of a failed tick's one-line why (absent block = uncut). */
+  failureWhyMaxChars?: number }
 export const triggerRegistryPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'trigger-registry.yaml');
 
 /** Pure: the pack text → defaults. Throws on a missing or negative key. */
 export function parseTriggerRegistryPolicy(text: string, root = resolve(import.meta.dir, '../..')): TriggerDeclDefaults {
-  const y = (parseYaml(text) ?? {}) as { version?: unknown; defaults?: Record<string, unknown>; memo?: unknown };
+  const y = (parseYaml(text) ?? {}) as { version?: unknown; defaults?: Record<string, unknown>; memo?: unknown; failure_why?: unknown };
   if (y.version !== 1) throw new Error('trigger-registry policy: version must be 1');
   const n = (k: string): number => {
     const v = y.defaults?.[k];
@@ -282,7 +286,8 @@ export function parseTriggerRegistryPolicy(text: string, root = resolve(import.m
   if (!Array.isArray(backoff) || !backoff.length || !backoff.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0))
     throw new Error('trigger-registry policy: defaults.backoff_sec must be a non-empty list of numbers ≥ 0');
   return { goalDeadlineMin: n('goal_deadline_min'), maxAttempts: n('max_attempts'), backoffSec: backoff as number[],
-    cutoverAfter: n('cutover_after'), staleAfterMin: n('stale_after_min'), ...(y.memo === undefined ? {} : { memo: parseMemoPolicy(y.memo, root) }) };
+    cutoverAfter: n('cutover_after'), staleAfterMin: n('stale_after_min'), ...(y.memo === undefined ? {} : { memo: parseMemoPolicy(y.memo, root) }),
+    ...(y.failure_why === undefined ? {} : { failureWhyMaxChars: parseFailureWhyMax(y) }) };
 }
 
 let declDefaults: TriggerDeclDefaults | undefined;
@@ -493,6 +498,19 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
   const trigger = (loop.trigger ?? {}) as Record<string, unknown>;
   const goal = loop.goal as Record<string, unknown> | undefined;
   const failure = (loop.failure ?? {}) as Record<string, unknown>;
+  if (loop.cadence_policy !== undefined) {
+    if (typeof loop.cadence_policy !== 'string' || !loop.cadence_policy.trim())
+      throw new Error(`trigger ${doc.graph_id}: loop.cadence_policy must be a policy path`);
+    const policy = parseYaml(readFileSync(resolve(root, loop.cadence_policy), 'utf8'));
+    if (!policy || typeof policy.stallMinutes !== 'number' || !Number.isFinite(policy.stallMinutes) || policy.stallMinutes <= 0
+      || !Number.isSafeInteger(policy.maxRestarts) || policy.maxRestarts < 0
+      || typeof policy.owner !== 'string' || !policy.owner.trim())
+      throw new Error(`trigger ${doc.graph_id}: invalid cadence policy ${loop.cadence_policy}`);
+    loop.owner = policy.owner.trim();
+    failure.goal_deadline_min = policy.stallMinutes;
+    // maxAttempts counts the initial dispatch as well as the permitted restarts.
+    failure.max_attempts = 1 + policy.maxRestarts;
+  }
   const legacy = loop.legacy as Record<string, unknown> | undefined;
   const hasCron = typeof trigger.cron === 'string';
   if (hasCron === (trigger.condition !== undefined)) throw new Error(`trigger ${doc.graph_id}: loop.trigger needs exactly one of cron | condition`);
@@ -556,6 +574,7 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
     goal: goal.kind === 'ledger-line' ? { kind: 'ledger-line', path: goal.path as string, contains: goal.contains as string } : { kind: goal.kind, path: goal.path as string },
     goalDeadlineMin: num(failure.goal_deadline_min, defaults.goalDeadlineMin),
     maxAttempts: Math.max(1, Math.floor(num(failure.max_attempts, defaults.maxAttempts))),
+    ...(typeof loop.cadence_policy === 'string' ? { cadencePolicy: loop.cadence_policy } : {}),
     backoffSec: backoff.length ? backoff : [...defaults.backoffSec],
     ...(legacyDecl ? { legacy: legacyDecl } : {}),
     cutoverAfter: Math.max(0, Math.floor(num(loop.cutover_after, defaults.cutoverAfter))),
@@ -818,7 +837,10 @@ async function memoAlarm(db: Database, row: TriggerRow, deps: TriggerTickDeps, e
     return;
   }
   const summary = `same failure across ${repeated.streak} launches`;
-  const card = await safeCard(deps, alarmSeat(row, deps.outcomeCc), `[graph-outcome alarm] ${row.graphId}: ${summary} · fingerprint ${repeated.last.result_fp}`);
+  // LAND-TICK-FAIL-REASON-VISIBLE: the card names what failed — the last launch's recorded reason (the graph run reason · e.g.
+  // «tick: exit 3: <stderr last line>») — or says no-reason aloud; before, the owner got only a fingerprint.
+  const why = memoAlarmWhy(repeated.last.error);
+  const card = await safeCard(deps, alarmSeat(row, deps.outcomeCc), `[graph-outcome alarm] ${row.graphId}: ${summary} · fingerprint ${repeated.last.result_fp} · why: ${why}`);
   const antigen = (require('./trigger-tick-immune.js') as typeof import('./trigger-tick-immune.js')).recordRetryStormAntigen({
     stateRoot: deps.vars.stateRoot,
     now: deps.now(),
@@ -828,6 +850,14 @@ async function memoAlarm(db: Database, row: TriggerRow, deps: TriggerTickDeps, e
     fingerprint: repeated.last.result_fp ?? '',
   });
   events.push({ graphId: row.graphId, event: 'outcome-alarm', cause, detail: `${summary} → ${card}${antigen.recorded ? ` · ${antigen.detail}` : ''}` });
+}
+
+/** The `· why:` of a repeated-failure card: the launch's reason capped at failure_why.max_chars · NO_REASON when it has none. */
+function memoAlarmWhy(error: string | null | undefined): string {
+  const text = error?.trim();
+  if (!text) return NO_REASON;
+  const max = triggerDeclDefaults().failureWhyMaxChars;
+  return max === undefined ? text : clipWhy(text, max);
 }
 
 function memoLivenessKey(row: TriggerRow, deps: TriggerTickDeps, now: Date, window: string): string | null {
@@ -1880,7 +1910,8 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
           }
         } else if (raw.check_at && nowMs >= Date.parse(String(raw.check_at))) {
           if (!writeFireGuarded(db, deps, row.graphId, w, { status: 'running' }, deps.now().toISOString(), { status: 'dispatched', attempt })) continue;
-          await fail(db, row, w, attempt, `goal not met by deadline: ${goal.why}`, deps, events);
+          const incident = row.cadencePolicy ? ` ${String(raw.check_at)} (owner ${row.owner})` : '';
+          await fail(db, row, w, attempt, `goal not met by deadline${incident}: ${goal.why}`, deps, events);
         } else events.push({ graphId: row.graphId, window: w, event: 'goal-pending', detail: goal.why });
       } else if (raw.status === 'retry-wait') {
         await runDueRetry(raw);

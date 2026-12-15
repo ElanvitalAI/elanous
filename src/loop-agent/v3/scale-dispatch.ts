@@ -364,7 +364,7 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
     const health = capsuleHealthLive(id, stateRoot, join(home, 'capsule-receipts.jsonl'), agent.address);
     writeFileSync(join(home, 'last-scale.json'), JSON.stringify({
       ...r.status,
-      ...(health ? { successRatio: health.successRatio, successWindow: health.window, failStreak: health.failStreak } : {}),
+      ...(health ? { successRatio: health.successRatio, successWindow: health.window, failStreak: health.failStreak, ...(health.staleDropped !== undefined ? { staleDropped: health.staleDropped } : {}) } : {}),
       leased: r.leased,
       hostsRegistered: r.hostsRegistered,
       cards: r.cards,
@@ -475,15 +475,19 @@ export function capsuleHealthLive(id: string, stateRoot: string, ledgerPath: str
     const c = pl.loadPipelineContract();
     if (!c) return null;
     const { readCapsuleReceipts } = require('../../kit/loop-scale-out/capsule-executor.js') as typeof import('../../kit/loop-scale-out/capsule-executor.js');
-    const h = pk.capsuleHealth(readCapsuleReceipts(ledgerPath, c.capsule.successWindow) as unknown as Parameters<typeof pk.capsuleHealth>[0], c.capsule.successWindow);
+    // review #46356 r1·r2: read the whole ledger — infra rows and (with the freshness window) old rows are dropped inside capsuleHealth,
+    // so a window-sized tail behind a burst of infra refusals would hide a fresh success
+    const h = pk.capsuleHealth(readCapsuleReceipts(ledgerPath, Number.POSITIVE_INFINITY) as unknown as Parameters<typeof pk.capsuleHealth>[0], c.capsule.successWindow, // the reader parses the whole ledger anyway — no tail cut before the infra · freshness filters
+      c.capsule.successMaxAgeMin === undefined ? undefined : { nowMs: now.getTime(), maxAgeMin: c.capsule.successMaxAgeMin });
     try {
       const k = require('../../kit/incident/index.js') as typeof import('../../kit/incident/index.js');
       const live = require('../../kit/incident/live.js') as typeof import('../../kit/incident/live.js');
       const io = live.liveIncidentIo(stateRoot, live.msgStoreMail(address));
       const key = `capsule-failing:${id}`;
-      if (io && h.failStreak >= c.capsule.failStreakIncident) k.raise(io, { key, owner: c.capsule.incidentOwner, by: address, severity: 'P1', refs: [`loop:${id}`],
+      const step = pk.capsuleIncidentStep(h, c.capsule.failStreakIncident);
+      if (io && step === 'raise') k.raise(io, { key, owner: c.capsule.incidentOwner, by: address, severity: 'P1', refs: [`loop:${id}`],
         detail: `[${id} · 캡슐 연속 실패 ${h.failStreak}] 성공률 ${h.successRatio ?? '?'}(최근 ${h.window}) · 마지막: ${h.lastError ?? '?'} — 용량 문제 아님(단계판 failing · 상한 고정) · 문·도구·argv 진단` }, now);
-      else if (io && h.failStreak === 0) k.resolve(io, key, { by: address, why: `캡슐 성공 — 성공률 ${h.successRatio ?? '?'}` }, now);
+      else if (io && step === 'resolve') k.resolve(io, key, { by: address, why: `캡슐 성공 — 성공률 ${h.successRatio ?? '?'}` }, now);
     } catch { /* incident kit unreadable — last-scale.json still carries the ratio */ }
     return h;
   } catch { return null; }

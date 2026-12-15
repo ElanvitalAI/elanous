@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45710-PROOF": {
+      "expect": "green",
+      "reason": "The real SSH proof implementation enforces signed exact invocations, replay and expiry boundaries, replay cleanup, and verification-key revocation in an isolated universe.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

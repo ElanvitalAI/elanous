@@ -389,8 +389,41 @@ describe('ratchet: heavy readers go through the one door', () => {
       expect(src.includes('--paginate')).toBe(false);
     });
   }
-  test('src/cli/land-graph-cli.ts makes 0 gh pr view calls (LATEST-LOCAL-GIT-SOURCE)', () => {
+  // LATEST-LOCAL-GIT-SOURCE: open PRs (the per-tick hot path) are read from local git + the shared snapshot — never `gh pr view`.
+  // MAIN-RED-GH-GOVERNOR-PR-VIEW-RATCHET (12-15): the snapshot holds OPEN PRs only, so three later single-PR reads of a PR it cannot
+  // answer go through the governed ghJson/json door (#45418 merged-repair reconcile · #45695 rebuild view · #45932 landed facts).
+  // The old «0 calls» regex went red on main 12-12 and failed every focused gate that touches this directory. The ratchet now pins
+  // each call site to its named non-open reader: a new `pr view` anywhere else (an open-PR hot-path read) is still refused.
+  // Whole-file scan (\s spans newlines — a call split as `['pr',\n 'view']` is still a site); a site is allowed only inside what a
+  // named reader opens: a top-level function up to its closing `}` line · a const up to the next `;` at line end.
+  const PR_VIEW = /['"]pr['"]\s*,\s*['"]view['"]/g;
+  const READERS: readonly (readonly [RegExp, RegExp])[] = [
+    [/export function landedPrFromGh\(/g, /\n\}\n/], // a MERGED PR's facts for the post-land window (#45932)
+    [/const readPr = deps\.readPr \?\? /g, /;\s*\n/],  // merged-repair reconcile: state ⊕ mergeCommit of a landed repair PR (#45418)
+    [/const viewRebuildPr = /g, /;\s*\n/],               // rebuild-or-close: one PR re-read before a rebuild decision (#45695)
+  ];
+  const unnamedPrViews = (src: string): number[] => {
+    const spans = READERS.flatMap(([open, close]) => [...src.matchAll(open)].map(m => {
+      const from = m.index!;
+      const stop = src.slice(from).search(close);
+      return [from, stop < 0 ? src.length : from + stop] as const;
+    }));
+    return [...src.matchAll(PR_VIEW)].map(m => m.index!).filter(at => !spans.some(([a, b]) => at >= a && at <= b));
+  };
+  test('src/cli/land-graph-cli.ts reads open PRs without gh pr view — pr view only in the named non-open single-PR readers', () => {
     const src = readFileSync(join(repo, 'src/cli/land-graph-cli.ts'), 'utf8');
-    expect(src.match(/['"]pr['"]\s*,\s*['"]view['"]/g)).toBeNull();
+    const lineOf = (at: number) => src.slice(0, at).split('\n').length;
+    expect(unnamedPrViews(src).map(at => `${lineOf(at)}: ${src.slice(at, at + 60)}`)).toEqual([]);
+  });
+  test('the pr view ratchet catches a new hot-path read — single-line and split across lines — outside the named readers', () => {
+    const allowed = "const viewRebuildPr = (n: number) => ghJson(['pr', 'view', String(n)], target);\n";
+    expect(unnamedPrViews(allowed)).toEqual([]);
+    expect(unnamedPrViews(`${allowed}const hot = ghJson(['pr', 'view', '1'], target);\n`)).toHaveLength(1);
+    expect(unnamedPrViews(`${allowed}const hot = ghJson(['pr',\n  'view', '1'], target);\n`)).toHaveLength(1);
+    expect(unnamedPrViews(`const x = 1;\nconst hot = gh([\n  "pr" ,\n  "view"]);\n`)).toHaveLength(1);
+    // a function reader covers its own body only — a read after its closing brace is a new site
+    const fn = "export function landedPrFromGh(n: number) {\n  let raw;\n  raw = json(['pr', 'view', String(n)]);\n}\n";
+    expect(unnamedPrViews(fn)).toEqual([]);
+    expect(unnamedPrViews(`${fn}const hot = json(['pr',\n'view']);\n`)).toHaveLength(1);
   });
 });

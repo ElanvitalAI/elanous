@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LAND-TICK-CELL-LINK-SWEEP-BUDGET-PROOF, module: src/ux-sim/sim-world/supervisors/goal-land-tick-cell-link-sweep-budget-proof.ts }

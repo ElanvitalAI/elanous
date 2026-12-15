@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-BYOK-KEYS
+    module: src/ux-sim/sim-world/desktop/atelier-byok-keys.ts
+  - id: ATELIER-BYOK-KEYS-EDGES
+    module: src/ux-sim/sim-world/desktop/atelier-byok-keys.ts

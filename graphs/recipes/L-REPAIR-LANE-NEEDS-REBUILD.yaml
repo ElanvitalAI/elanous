@@ -16,6 +16,7 @@ device:
   evidence: "src/kit/smart-merge/repair-lane.ts"
 manual:
   - "같은 PR·head 가 수리 차선에 3회 이상 실패했으면 큐에서 빼고 작성자에게 «새 가지로 다시 올리거나 닫기» 한 줄"
+  - "착지 가능 수를 읽기 전에 수리 원장의 PR·head 제외 판정을 캐시에 적용한다. 같은 head의 needs-rebuild는 캐시에서 제외하고 새 head는 다시 판단한다."
   - "착지 감사 상위를 읽을 때 needs-rebuild 는 aside(정리 대기)로 따로 센다"
 owner: "TRAIN-MANAGER"
 lesson: "정책 해시가 바뀔 때마다 제외가 풀리면 같은 실패가 무한히 돈다 — 실패 횟수는 head 에 붙인다"

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/AUTOPSY-LAND-NO-FOCUSED-STAGE": {
+      "expect": "green",
+      "reason": "A code diff with no runnable focused test is RED no-focused-stage at the light pregate; a sibling test still runs focused, and a doc diff stays L0.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

@@ -20,6 +20,14 @@ if (!shouldRunCliEntry()) {
 }
 
 async function dispatch(setSpawnRoute) {
+  if (process.env.ELANOUS_TRACK?.trim().toUpperCase() === 'CLAUDE-OP') {
+    const { forwardClaudeOp } = await import('../src/proxy/ssh-forward.ts');
+    const status = forwardClaudeOp(process.argv.slice(2));
+    if (status !== undefined) {
+      process.exitCode = status;
+      return;
+    }
+  }
   const { prependElanousBinToPath } = await import('../src/instance/cli-bin.ts');
   prependElanousBinToPath(process.env);
   // REMOTE-CHILD-TEST-UNIVERSE: a test/sim parent's child on a worker host refuses to boot in the host's operational root.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UX-MAIL-377446": {
+      "expect": "green",
+      "greenSince": "UX-MAIL-377446",
+      "reason": "PR #45580 merged; the four review-must-fix findings are answered by the shipped attach path and the proof scene no longer imports the non-public Windows host."
+    }
+  }
+}

@@ -602,7 +602,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
     rounds: 2,
     executePiece: async () => selfResult({ stage: 'merged', merged: true }),
     readProposals: () => ({
-      proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+      proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
         { id: 'part-a', feature: 'part a', dependsOn: [] },
         { id: 'part-b', feature: 'part b', dependsOn: [] },
       ] }]]),
@@ -2341,6 +2341,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         readProposals: (input) => ({
           proposals: new Map((input?.runIds ?? []).map((runId) => [runId, {
             shardId: runId,
+            hotPathOverlaps: [],
             pieces: [
               { id: 'part-a', feature: 'part a', dependsOn: [] },
               { id: 'part-b', feature: 'part b', dependsOn: [] },
@@ -2371,6 +2372,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         readProposals: (input) => ({
           proposals: new Map((input?.runIds ?? []).map((runId) => [runId, {
             shardId: runId,
+            hotPathOverlaps: [],
             pieces: [
               { id: 'part-a', feature: 'part a', dependsOn: [] },
               { id: 'part-b', feature: 'part b', dependsOn: [] },
@@ -2566,7 +2568,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         rounds: 1,
         // ⛔ executePiece 를 «주지 않는다» — 승격이 no-piece-executor 로 막히는 입력이다.
         readProposals: () => ({
-          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [], hotPaths: ['src/x.ts'] },
             { id: 'part-b', feature: 'part b', dependsOn: ['part-a'], hotPaths: ['src/x.ts'] },
           ] }]]), goalPlanRevisions: new Map(),
@@ -2600,7 +2602,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         rounds: 3,
         executePiece: async (piece) => { pieceCalls.push(piece); return selfResult(); },
         readProposals: () => ({
-          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: ['part-a'] },
           ] }]]), goalPlanRevisions: new Map(),
@@ -2644,7 +2646,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
       executePiece: async () => selfResult(),
       readSoftStopRequest: () => null,
       readProposals: () => ({
-        proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+        proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
           { id: 'part-a', feature: 'part a', dependsOn: [] },
           { id: 'part-b', feature: 'part b', dependsOn: ['part-a'] },
         ] }]]), goalPlanRevisions: new Map(),
@@ -2666,6 +2668,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
       readProposals: (input) => ({
         proposals: new Map((input?.runIds ?? []).map((runId) => [runId, {
           shardId: runId,
+          hotPathOverlaps: [],
           pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: [] },
@@ -2694,6 +2697,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
       readProposals: (input) => ({
         proposals: new Map((input?.runIds ?? []).map((runId) => [runId, {
           shardId: runId,
+          hotPathOverlaps: [],
           pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: [] },
@@ -2718,6 +2722,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
       readProposals: (input) => ({
         proposals: new Map((input?.runIds ?? []).map((runId) => [runId, {
           shardId: runId,
+          hotPathOverlaps: [],
           pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: [] },
@@ -2744,6 +2749,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
       readProposals: (input) => ({
         proposals: new Map((input?.runIds ?? []).map((runId) => [runId, {
           shardId: runId,
+          hotPathOverlaps: [],
           pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: [] },
@@ -2795,7 +2801,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         readProposals: (input) => {
           const runIds = input?.runIds ?? [];
           return {
-            proposals: new Map(runIds.map((runId) => [runId, { shardId: runId, pieces: [
+            proposals: new Map(runIds.map((runId) => [runId, { shardId: runId, hotPathOverlaps: [], pieces: [
               { id: 'part-a', feature: 'part a', dependsOn: [] },
               { id: 'part-b', feature: 'part b', dependsOn: [] },
             ] }])),
@@ -2851,11 +2857,11 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
       logs.push({ event, data: data as Record<string, unknown> });
     });
     try {
-      await devCli.executeDevSelfRun('unclassified goal', async () => selfResult({ ok: false, stage: 'error', outcome: 'abandoned' as never,
+      await devCli.executeDevSelfRun('unclassified goal', async () => selfResult({ ok: false, stage: 'error' as SelfImplementResult['stage'], outcome: 'abandoned' as never,
         detail: 'TypeError: undefined is not a function' }), {
         rounds: 2,
         executePiece: async (piece) => { calls.push(piece); return selfResult({ stage: 'merged', merged: true }); },
-        readProposals: () => ({ proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+        readProposals: () => ({ proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
           { id: 'part-a', feature: 'part a', dependsOn: [] },
           { id: 'part-b', feature: 'part b', dependsOn: [] },
         ] }]]), goalPlanRevisions: new Map(), scannedFiles: 1, unreadableFiles: 0, directoryMissing: false, ledgerDirectory: '/ledger' }),
@@ -2881,7 +2887,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         ...(completion === undefined ? {} : { completion }),
         executePiece: async (piece) => { calls.push(piece); return selfResult(); },
         readProposals: () => ({
-          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: [] },
           ] }]]), goalPlanRevisions: new Map(),
@@ -2912,7 +2918,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
           return selfResult({ branch: piece === 'part a' ? 'b1' : 'b2' });
         },
         readProposals: () => ({
-          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: [] },
           ] }]]), goalPlanRevisions: new Map(),
@@ -2942,7 +2948,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         return selfResult({ branch: piece === 'part a' ? 'b1' : 'b2' });
       },
       readProposals: () => ({
-        proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+        proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
           { id: 'part-a', feature: 'part a', dependsOn: [] }, { id: 'part-b', feature: 'part b', dependsOn: [] },
         ] }]]), goalPlanRevisions: new Map(), scannedFiles: 1, unreadableFiles: 0, directoryMissing: false, ledgerDirectory: '/ledger',
       }),
@@ -2960,7 +2966,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         return selfResult();
       },
       readProposals: () => ({
-        proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+        proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
           { id: 'part-a', feature: 'part a', dependsOn: [] }, { id: 'part-b', feature: 'part b', dependsOn: [] },
         ] }]]), goalPlanRevisions: new Map(), scannedFiles: 1, unreadableFiles: 0, directoryMissing: false, ledgerDirectory: '/ledger',
       }),
@@ -2970,7 +2976,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
 
   it('dev는 executePiece 없이 반복된 제안을 승격하지 않고 단일 재실행을 보존한다', async () => {
     const calls: string[] = [];
-    const proposal = { shardId: 'run-dev-supervision', pieces: [
+    const proposal = { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
       { id: 'part-a', feature: 'part a', dependsOn: [] },
       { id: 'part-b', feature: 'part b', dependsOn: [] },
     ] };
@@ -3002,7 +3008,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         readProposals: () => ({
           // ⭐ 의존 조각(part-b)을 배열에서 «먼저» 둔다 — 정렬이 실제로 «순서를 바꾸는지» 재려는 것이다.
           //   배열 순서를 그대로 쓰는 구현이면 이 기대가 깨진다(시험이 정렬을 «문다»).
-          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
             { id: 'part-b', feature: 'part b', dependsOn: ['part-a'] },
             { id: 'part-a', feature: 'part a', dependsOn: [] },
           ] }]]), goalPlanRevisions: new Map(),
@@ -3034,7 +3040,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         rounds: 2,
         // ⛔ executePiece 를 «주지 않는다» — 이것이 이 시험이 가르는 축이다
         readProposals: () => ({
-          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: [] },
             { id: 'part-b', feature: 'part b', dependsOn: ['part-a'] },
           ] }]]), goalPlanRevisions: new Map(),
@@ -3157,7 +3163,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         rounds: 2,
         executePiece: async () => selfResult(),
         readProposals: () => ({
-          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', pieces: [
+          proposals: new Map([['run-dev-supervision', { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
             { id: 'part-a', feature: 'part a', dependsOn: ['part-b'] },
             { id: 'part-b', feature: 'part b', dependsOn: ['part-a'] },
           ] }]]), goalPlanRevisions: new Map(),
@@ -3207,7 +3213,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
         data: expect.objectContaining({ surface: 'dev', readFailure: undefined, found: 0, attached: 0 }),
       }));
 
-      const ledgerProposal = { shardId: 'run-dev-supervision', pieces: [
+      const ledgerProposal = { shardId: 'run-dev-supervision', hotPathOverlaps: [], pieces: [
         { id: 'part-a', feature: 'part a', dependsOn: [] },
         { id: 'part-b', feature: 'part b', dependsOn: [] },
       ] };
@@ -3279,6 +3285,7 @@ describe('buildDevCliSpec — 옵션 축 라우팅(T7)', () => {
     });
     const ledgerProposal = {
       shardId: 'run-dev-supervision',
+      hotPathOverlaps: [],
       pieces: [
         { id: 'part-a', feature: 'part a', dependsOn: [] },
         { id: 'part-b', feature: 'part b', dependsOn: [] },

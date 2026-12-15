@@ -5,7 +5,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import {
@@ -62,7 +61,8 @@ const leaseFile = () => join(target(), 'auth.json');
 const readLease = () => JSON.parse(readFileSync(leaseFile(), 'utf8')) as { providers: Record<string, any> };
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'vault-v2-lease-'));
+  // Mission TMPDIR can be inside the protected owner tree, which rejects lease targets.
+  root = mkdtempSync(join('/tmp', 'vault-v2-lease-'));
   ownerStore = join(root, 'owner', 'auth.json');
   stateRoot = join(root, 'owner-state');
   events = [];

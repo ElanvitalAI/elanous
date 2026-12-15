@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/ATELIER-VIDEO-RECOVER": { "expect": "green", "reason": "Only the charged seat can retrieve the retained movie without another submission or ledger entry.", "greenSince": "2026-12-16" }
+  }
+}

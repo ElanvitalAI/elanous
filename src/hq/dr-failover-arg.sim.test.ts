@@ -134,6 +134,25 @@ describe('DR-FAILOVER-ARG VM entry — the ladder decision alone starts the run 
   });
 });
 
+describe('DR-FAILOVER-ARG survey honesty — a measured RED is never printed GREEN nor «survived» (12-14 07:00)', () => {
+  test('a probe reporting SURVEY-RED is a red receipt and the run ends failed · DEFERRED is a deferred receipt', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'drf-survey-'));
+    try {
+      const h = createDrSimHarness({ id: 'SURVEY', title: 'survey' }, join(root, 'w.json'));
+      const ports = { ...h.ports, step: async (node: string, ctx: Parameters<typeof h.ports.step>[1]) => {
+        if (node === 'f0-decision') return { ok: true, measurement: 'f0-decision rc=0 · SURVEY-RED: GSM HQ_DR_DECISION_HMAC missing' };
+        if (node === 'f4-runtime') return { ok: true, measurement: 'f4-runtime rc=0 · DEFERRED vm hq-cloud stopped — measured at apply' };
+        return h.ports.step(node, ctx);
+      } };
+      const r = await runDrFailoverGraph({ ports, brains: [], runsRoot: root, runId: 'SURVEY' });
+      expect(r.receipts.find((x) => x.node === 'f0-decision')?.status).toBe('red');
+      expect(r.receipts.find((x) => x.node === 'f4-runtime')?.status).toBe('deferred');
+      expect(r.surveyRed).toEqual(['f0-decision']);
+      expect(r.terminal).toBe('failed');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
 describe('DR-FAILOVER-ARG policy — fail-closed reader', () => {
   const raw = () => parse(readFileSync(resolveDrFailoverPolicyPath(), 'utf8')) as Record<string, any>;
   test('the shipped policy loads: seven classes, every signature names an allowed recipe, the last one is the catch-all', () => {

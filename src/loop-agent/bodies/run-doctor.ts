@@ -1,3 +1,4 @@
+import { budget, tickHasTime, tickRead, tickTimeoutMs, withTickBudget, TickBudgetExpired } from '../../kit/tick-clock/index.js';
 // run-doctor (런 닥터 · L0 TC) — LOOP-AGENT v2 body. Stage 2 of the run lifecycle (detect → diagnose → autopsy).
 //
 // 세 얼굴:
@@ -25,6 +26,7 @@ import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncRetur
 import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subject } from '../runtime.js';
 import { agentHome } from '../memory.js';
 import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scanRunLedgers, seatStateRoot } from './run-lifecycle-shared.js';
+import { pregateFailedStage } from '../../kit/failure-class/pregate.js';
 import { pn } from '../policy-context.js';
 import { deskRepeatDiagnosis, type RepeatedWhy } from '../../kit/gate-desk/index.js';
 import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault, type LoopScan } from './loop-exceptions.js';
@@ -73,12 +75,6 @@ type SpawnReceipt = (command: string, args: string[], options: SpawnSyncOptionsW
 const RED_PENDING = 'pending:red-receipts';
 const RED_FACTS = 'red:receipt-facts';
 const STALL_PENDING = 'pending:stall-screens';
-
-// Same admission contract as src/kit/tick-clock's pending tickDeadline.
-function tickDeadline(startMs: number, budgetSec: number, clock: () => number = Date.now): () => boolean {
-  const end = startMs + budgetSec * 1000; // not-policy: unit conversion
-  return () => clock() < end;
-}
 
 export interface RunDoctorDeps {
   monotonicNow?(): number;
@@ -178,7 +174,7 @@ export function diagnoseRed(g: Pick<RedGate, 'stage' | 'exit' | 'failure' | 'hos
   if (g.stage === 'baseline-focused' && g.failure !== 'FOCUSED_NEW_FAILURE') return { cls: 'baseline-failing-focused', kind: 'baseline', rx: 'main 도 같은 이름으로 실패 — 착지 차단 아님(OPS-RULES 11-27 ④) · 이름 대조만' };
   if (g.failure === 'FOCUSED_NEW_FAILURE' || g.stage === 'focused' || g.stage === 'baseline-focused') return { cls: 'focused-new-failure', kind: 'content', rx: 'main 대비 새 집중 시험 실패 — 작성자 수리(L7)' };
   if (g.stage === 'interference-ratchet') return { cls: 'interference-ratchet', kind: 'content', rx: '간섭 래칫 RED(본문 동적 import 등) — 시험 파일 정적 import 로(L9)' };
-  if (g.stage === 'rules-and-ratchets') return { cls: 'rules-and-ratchets', kind: 'content', rx: '규칙 시험 RED — 원문 줄대로 작성자 수리(L9)' };
+  if (g.stage === 'rules-and-ratchets' || g.stage === 'ratchet') return { cls: 'rules-and-ratchets', kind: 'content', rx: '규칙 시험 RED — 원문 줄대로 작성자 수리(L9)' };
   if (g.stage === 'diff-check') return { cls: 'diff-check', kind: 'content', rx: 'git diff --check RED(끝 공백·빈 줄) — 작성자 수리' };
   if (g.stage === 'merge-main') return { cls: 'merge-main-conflict', kind: 'content', rx: 'main 병합 충돌 — main 위 새 가지로 다시(L1)' };
   if (g.stage === 'changed-tsc') return { cls: 'tsc-error', kind: 'content', rx: '변경 타입검사 오류 — 작성자 수리' };
@@ -213,7 +209,10 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
   const missingReceipt: ReceiptFacts = { exit: null, failure: null, focused: [] };
   const receiptFacts = (dir: string, timeout: number, capped: boolean): ReceiptFacts | null => {
     try {
-      const r = (io.spawnReceipt ?? spawnSync)('tar', ['xOf', join(dir, 'red.tar'), 'receipt.json'], { encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 * 1024 });
+      // the light pregate leaves receipt.json beside SUMMARY.json (no red.tar) — read it directly; only the full lane packs it in red.tar
+      const plain = join(dir, 'receipt.json');
+      const r = fs.existsSync(plain) ? { status: 0, stdout: fs.readFileSync(plain, 'utf8'), error: undefined as Error | undefined }
+        : (io.spawnReceipt ?? spawnSync)('tar', ['xOf', join(dir, 'red.tar'), 'receipt.json'], { encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: 32 * 1024 * 1024 });
       if (capped && (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') return null;
       if (r.status !== 0) return missingReceipt;
       const j = JSON.parse(r.stdout) as { failure?: unknown; steps?: Array<{ exit?: unknown }>; focused?: unknown };
@@ -224,9 +223,10 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
   };
   return {
     async stalledHands(_now) {
+      if (!tickHasTime()) return null;
       try {
         const bin = process.env.ELANOUS_BIN || 'elanous';
-        const result = spawnSync(bin, ['side', 'status-board', '--json'], { encoding: 'utf8', timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+        const result = spawnSync(bin, ['side', 'status-board', '--json'], { encoding: 'utf8', timeout: tickTimeoutMs(15_000), killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024 });
         if (result.status !== 0 || !result.stdout) return null;
         const parsed = JSON.parse(result.stdout) as { stalledHands?: StallSummary };
         return parsed.stalledHands && Array.isArray(parsed.stalledHands.stalls) ? parsed.stalledHands : null;
@@ -246,10 +246,14 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       for (const s of candidates) {
         const key = JSON.stringify([s.dir, s.at]);
         const timeout = Math.floor(Math.min(remainingMs(), requestMs));
-        const f = previous.get(key) ?? (timeout > 0 ? receiptFacts(s.dir, timeout, timeout < requestMs) : null);
+        // a fact cached before the light receipt.json was readable (tar only · empty facts) is read again — the plain read is cheap (review r1)
+        const cached = previous.get(key);
+        const stale = !!cached && cached.failure === null && cached.exit === null && fs.existsSync(join(s.dir, 'receipt.json'));
+        const f = (stale ? undefined : cached) ?? (timeout > 0 ? receiptFacts(s.dir, timeout, timeout < requestMs) : null);
         if (!f) { deferred.push(s.id); continue; }
         next.set(key, f);
-        result.push({ id: s.id, pr: s.pr, head: s.head, host: s.host, at: s.at, stage: s.stages.at(-1) ?? '', mode: s.mode, ...f });
+        const failed = pregateFailedStage(s.stages, f);
+        result.push({ id: s.id, pr: s.pr, head: s.head, host: s.host, at: s.at, mode: s.mode, ...f, stage: failed.stage, exit: failed.exit });
       }
       if (deferred.length) marks[RED_PENDING] = deferred.join('\n');
       else delete marks[RED_PENDING];
@@ -483,6 +487,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const clock = deps.monotonicNow ?? (() => performance.now());
   const accountability = new WeakMap<BodyCtx, { readings: readonly KpiReading[]; organs: Readonly<Record<string, string>>; demand: number | null; kpi: number | null }>();
   const startedAt = new WeakMap<BodyCtx, number>();
+  const makeBudget = (key: string, startedMs = clock()) => budget(key, { [key]: pn(key) }, { clock, startedMs });
   const observedReds = new WeakMap<BodyCtx['state'], Map<string, RedGate>>();
   const stallScreenPath = join(agentHome(env.stateRoot, env.card.id), 'stall-screen-batch.json');
   const plans = new WeakMap<BodyCtx, ReturnType<typeof select>>();
@@ -536,13 +541,14 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     if (r.elanKind === 'silent' && release) return release;
     return step ? { action: step.action, why: step.why } : null;
   };
-  const screenBatch = (ctx: BodyCtx, key: string, budget: string, facts: string[], carried?: Set<string>): ReadHandScreens | undefined => {
+  const screenBatch = (ctx: BodyCtx, key: string, budgetKey: string, facts: string[], carried?: Set<string>): ReadHandScreens | undefined => {
     const read = deps.readHandScreen;
     if (!read) return undefined;
     return async (addresses, concurrency = 1) => {
       const started = clock();
       // Both fan-outs also consume the tick's wall-clock budget.
-      const deadline = Math.min(started + pn(budget) * 1000, (startedAt.get(ctx) ?? started) + pn('tick_budget_sec') * 1000); // not-policy: unit conversion
+      const batch = makeBudget(budgetKey);
+      const tick = makeBudget('tick_budget_sec', startedAt.get(ctx) ?? started);
       const requestMs = pn('hand_screen_timeout_sec') * 1000; // not-policy: unit conversion
       const marks = ctx.state ? (ctx.state.marks ??= {}) : {};
       const live = new Set(addresses);
@@ -569,25 +575,17 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       let next = 0;
       await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
         while (next < queue.length) {
-          const remaining = deadline - clock();
+          const remaining = Math.min(batch.remainingMs(), tick.remainingMs(), tickTimeoutMs(requestMs));
           if (remaining <= 0) break;
           const address = queue[next++]!;
-          const timeoutMs = Math.ceil(Math.min(remaining, requestMs));
-          const timeout = Symbol();
-          let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            const value = await Promise.race([
-              read(address).catch(() => null),
-              new Promise<typeof timeout>(resolve => { timer = setTimeout(() => resolve(timeout), timeoutMs); }),
-            ]);
-            if (value === timeout) {
-              timedOut.push(address);
-              if (remaining <= requestMs) break;
-            } else {
-              screens.set(address, value);
-              if (carried) samples.set(address, { at: nowMs, value });
-            }
-          } finally { clearTimeout(timer); }
+            const value = await tickRead(Math.min(remaining, requestMs), () => read(address).catch(() => null));
+            screens.set(address, value);
+            if (carried) samples.set(address, { at: nowMs, value });
+          } catch (e) {
+            if (!(e instanceof TickBudgetExpired)) throw e;
+            timedOut.push(address);
+          }
         }
       }));
       const deferred = [...queue.slice(next), ...timedOut];
@@ -773,7 +771,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const stallFacts: string[] = [];
     const stallSubjects = await observeStalls(ctx, stallFacts);
     const coachFacts: string[] = [];
-    if (deps.coaching) {
+    if (deps.coaching && tickHasTime()) {
       try {
         const coach = evaluateDoctorCoachingAndRecovery(
           {
@@ -797,7 +795,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     }
     const obs = observeSync(ctx);
     let boardStallSummary: StallSummary | null = null;
-    try { boardStallSummary = await deps.stalledHands?.(ctx.now) ?? null; } catch { boardStallSummary = null; }
+    try { if (deps.stalledHands && tickHasTime()) boardStallSummary = await tickRead(Infinity, () => deps.stalledHands!(ctx.now)); } catch { boardStallSummary = null; }
     const boardStallFacts = boardStallSummary ? [boardStallSummary.summaryLine] : deps.stalledHands ? ['멈춘 손 상태 관측 실패(모름)'] : [];
     const boardStallSubjects: Subject[] = (boardStallSummary?.stalls ?? []).map((stall) => ({ id: `board-stall:${stall.address}`, kind: `stall-${stall.kind}`, summary: stall.boardLine, ageMin: stall.minutes }));
     // COS-LOOP-V4: a stopped loop agent (threads or stall_watch) is the run doctor's case — one incident per agent (merged while open)
@@ -921,8 +919,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const readErrors: string[] = [];
     const marks = (ctx.state.marks ??= {});
     const pending = new Set((marks[RED_PENDING] ?? '').split('\n'));
-    const deadline = (startedAt.get(ctx) ?? clock()) + pn('tick_budget_sec') * 1000; // not-policy: unit conversion
-    try { reds = deps.redGates(ctx.now, { marks, remainingMs: () => deadline - clock() }); } catch (e) { readErrors.push(`redGates: ${e instanceof Error ? e.message : String(e)}`); }
+    const scan = makeBudget('tick_budget_sec', startedAt.get(ctx));
+    try { reds = deps.redGates(ctx.now, { marks, remainingMs: () => tickTimeoutMs(scan.remainingMs()) }); } catch (e) { readErrors.push(`redGates: ${e instanceof Error ? e.message : String(e)}`); }
     try { greens = deps.greens(ctx.now); } catch (e) { readErrors.push(`greens: ${e instanceof Error ? e.message : String(e)}`); }
     try { runs = deps.failedRuns(ctx.now); } catch (e) { readErrors.push(`failedRuns: ${e instanceof Error ? e.message : String(e)}`); }
     try { diagRows = deps.diagnoses(); } catch (e) { readErrors.push(`diagnoses: ${e instanceof Error ? e.message : String(e)}`); }
@@ -1018,12 +1016,10 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     }
     // patterns: one per class per tick (the runtime counts ticks, not rows)
     const seen = new Set<string>();
-    return { kpi, subjects, facts, ...(readErrors.length ? { unreadable: readErrors.join('; ').slice(0, 200) } : {}), patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
+    return { kpi, subjects, facts, ...(deferred.length ? { partial: true as const } : {}), ...(readErrors.length ? { unreadable: readErrors.join('; ').slice(0, 200) } : {}), patterns: patterns.filter(p => (seen.has(p.key) ? false : (seen.add(p.key), true))) };
   };
 
   const select = (obs: Observation, ctx: BodyCtx) => {
-    const tickStart = startedAt.get(ctx) ?? clock();
-    const repairLeft = tickDeadline(tickStart, pn('repair_budget_sec'), clock);
     let diagRows: DiagnosisRow[] = [];
     let retryRows: RetryRow[] = [];
     let readWarn: string | undefined;
@@ -1084,13 +1080,12 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       }
       if (!diagnosed.has(s.id)) cards.push({ action: 'diagnose', target: s.id, why: s.summary });
     }
-    // The repair thread is a slice of the main tick. Past its budget the tick still decides (cards) and leaves repairs for the next tick.
-    const retry = executableActions([...(repairLeft() ? urgent : []), ...(repairLeft() ? repairs : [])], hasOrgan, registered);
+    const retry = executableActions([...urgent, ...repairs], hasOrgan, registered);
     const retryTargets = new Set(retry.executable.filter(p => p.action === 'retry-other-host').map(p => p.target));
     const rest = executableActions(cards.filter(p => p.action !== 'diagnose' || !retryTargets.has(p.target)), hasOrgan, registered);
     return {
       executable: [...retry.executable, ...rest.executable],
-      skipped: [...(repairLeft() ? [] : [...urgent, ...repairs].map(p => ({ action: p.action, target: p.target, reason: 'repair-budget' }))), ...retry.skipped, ...rest.skipped],
+      skipped: [...retry.skipped, ...rest.skipped],
       canSubstitute: (action: string, target: string) => registered(action) && hasOrgan({ action, target, why: '' }),
       warning,
     };
@@ -1125,7 +1120,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     if ((r.ok || s.kind === 'zombie-working') && ctx.state) (ctx.state.marks ??= {})[elanMark(s, action)] = ctx.now.toISOString();
     return r;
   };
-  const actions: AgentBody['actions'] = {
+  const actions: Record<string, AgentBody['actions'][string]> = {
     'probe-zombie': {
       describe: 'Ask the hand to acknowledge its assignment and check for progress on the next observation.',
       cooldownMin: () => 0,
@@ -1382,13 +1377,28 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       },
     },
   };
+  // Start the repair allowance on the first repair, leaving observation on its own slice.
+  const repairBudgets = new WeakMap<BodyCtx['state'], ReturnType<typeof makeBudget>>();
+  for (const id of [...ELAN_REPAIRS, 'retry-loop', 'retry-other-host', 'overlap-notice']) {
+    const action = actions[id];
+    if (!action) continue;
+    actions[id] = { ...action, run(target, ctx) {
+      let repair = repairBudgets.get(ctx.state);
+      if (!repair) {
+        repair = makeBudget('repair_budget_sec');
+        repairBudgets.set(ctx.state, repair);
+      }
+      if (!repair.hasTime() || !tickHasTime()) return { ok: false, deferred: true, line: `${target}: repair budget exhausted` };
+      return withTickBudget(repair, () => action.run(target, ctx));
+    } };
+  }
   return { observe, actions,
     plan: (obs, ctx) => (plans.get(ctx) ?? select(obs, ctx)).executable,
     canSubstitute: (action, target, ctx) => plans.get(ctx)?.canSubstitute(action, target) ?? true,
     planHandoff(ctx) {
       const selection = plans.get(ctx);
       if (!selection || selection.executable.length || !selection.skipped.length) return null;
-      const ids = [...new Set(selection.skipped.flatMap(s => 'candidate' in s ? [s.candidate.action] : [s.action]))].sort();
+      const ids = [...new Set(selection.skipped.map(s => s.candidate.action))].sort();
       const reasons = ids.map(id => `no organ: ${id}`).join('; ');
       return {
         key: `missing-organs:${ids.join('+')}`,

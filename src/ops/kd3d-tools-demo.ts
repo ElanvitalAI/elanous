@@ -1,4 +1,4 @@
-// KD-3D-TOOLS-DEMO — Kyungdong 1-4 single-prop 3D tools comparison & Blender headless inspection runner.
+// KD-3D-TOOLS-DEMO — Customer C 1-4 single-prop 3D tools comparison & Blender headless inspection runner.
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

@@ -149,7 +149,7 @@ describe('LAND-AUTOFIX-RESHA-ROUTES · scene ② a new PWA page the route lists 
 
   test('refused → merge main (registration-file conflict takes main\'s side) → registered in all four lists → landed', async () => {
     const w = world({
-      'src/maturity/feature-maturity.ts': MATURITY, 'apps/pwa/src/components/shell/sidebar-nav-items.ts': NAV,
+      'src/maturity/feature-maturity.ts': MATURITY, 'apps/pwa/src/components/shell/sidebar-non-menu-routes.ts': NAV,
       'src/maturity/feature-maturity.test.ts': list(['/', '/space']), 'apps/pwa/src/components/shell/sidebar-nav-items.test.ts': list(['/', '/space']),
       'apps/pwa/src/lib/route-maturity.test.ts': list(['/', '/space']),
     });
@@ -169,13 +169,13 @@ describe('LAND-AUTOFIX-RESHA-ROUTES · scene ② a new PWA page the route lists 
     expect(w.show(s.newHead, 'apps/pwa/src/components/shell/sidebar-nav-items.test.ts')).toBe("const retainedRoutes = ['/', '/space', '/space/bucket', '/work'];");
     expect(w.show(s.newHead, 'apps/pwa/src/lib/route-maturity.test.ts')).toBe("const retainedRoutes = ['/', '/space', '/space/bucket', '/work'];");
     expect(w.show(s.newHead, 'src/maturity/feature-maturity.ts')).toContain("    '/space': { pwa: 'beta' },\n    // #41554 — /space/bucket 새 PWA 화면 (착지 자동 등록 · LAND-AUTOFIX-RESHA-ROUTES)\n    '/space/bucket': { pwa: 'beta' },\n  },");
-    expect(w.show(s.newHead, 'apps/pwa/src/components/shell/sidebar-nav-items.ts')).toContain("  { href: '/space/bucket', category: 'beta-direct-link', reason: '#41554 — /space/bucket 새 PWA 화면 (착지 자동 등록 · LAND-AUTOFIX-RESHA-ROUTES)' },\n];");
+    expect(w.show(s.newHead, 'apps/pwa/src/components/shell/sidebar-non-menu-routes.ts')).toContain("  { href: '/space/bucket', category: 'beta-direct-link', reason: '#41554 — /space/bucket 새 PWA 화면 (착지 자동 등록 · LAND-AUTOFIX-RESHA-ROUTES)' },\n];");
     expect(s.landed).toEqual([41554]);
     expect(s.landedHead).toBe(s.newHead);
   });
 
   test('a merge conflict outside the registration files → semantic (the refresh lane owns it) · branch untouched', () => {
-    const w = world({ 'src/maturity/feature-maturity.ts': MATURITY, 'apps/pwa/src/components/shell/sidebar-nav-items.ts': NAV, 'src/other.ts': 'export const o = 1;\n' });
+    const w = world({ 'src/maturity/feature-maturity.ts': MATURITY, 'apps/pwa/src/components/shell/sidebar-non-menu-routes.ts': NAV, 'src/other.ts': 'export const o = 1;\n' });
     const head = w.onBranch('feat/x', { 'apps/pwa/src/app/space/x/page.tsx': 'export default function P() { return null; }\n', 'src/other.ts': 'export const o = 2;\n' }, 'feat', 'main');
     w.onMain({ 'src/other.ts': 'export const o = 3;\n' });
     const r = autofixPr({ repo: w.land, pr: 41555, head, branch: 'feat/x', red: [{ step: 'rules-and-ratchets', text: ROUTE_RAW }], lockDir: w.lockDir, nowMs: LATER, policy: POLICY });

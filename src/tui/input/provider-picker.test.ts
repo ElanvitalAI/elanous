@@ -29,3 +29,18 @@ test('arrows move, 더 보기 unfolds in place, Enter selects, Esc closes withou
   expect(other.handleKey(key('escape'))).toEqual({ kind: 'dismissed' });
   expect(other.panel).toBeNull();
 });
+
+test('TUI-MODEL-SWITCH-EASY: model rows carry their own command and detail; the title names the list', () => {
+  const panel = createProviderPickerPanel([
+    { provider: 'terra', model: 'gpt-6.1-terra', current: true, ready: true, command: 'use openai-codex gpt-6.1-terra', detail: 'codex subscription' },
+    { provider: 'agy claude', model: 'agy:claude-opus-5-5-high', current: false, ready: true, command: 'use auto agy:claude-opus-5-5-high', detail: 'agy subscription' },
+    { provider: 'claude', model: 'claude:opus', current: false, ready: true, command: 'use auto claude:opus', detail: 'claude subscription · HELD quota until 12-18 00:00' },
+  ], 'Model');
+  const text = formatInlinePanel(panel.panel!).join('\n');
+  expect(panel.panel!.title).toBe('Model');
+  expect(text).toContain('○ agy claude — agy:claude-opus-5-5-high · agy subscription');
+  expect(text).toContain('HELD quota until 12-18 00:00');
+  expect(text).not.toContain('자격 없음');
+  expect(panel.handleKey(key('down'))).toEqual({ kind: 'moved' });
+  expect(panel.handleKey(key('enter'))).toEqual({ kind: 'selected', provider: 'agy claude', command: 'use auto agy:claude-opus-5-5-high' });
+});

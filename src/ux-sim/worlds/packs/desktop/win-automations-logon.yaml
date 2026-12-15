@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-AUTOMATIONS-LOGON
+    module: src/ux-sim/sim-world/desktop/win-automations-logon.ts
+  - id: WIN-AUTOMATIONS-LOGON-EDGES
+    module: src/ux-sim/sim-world/desktop/win-automations-logon.ts

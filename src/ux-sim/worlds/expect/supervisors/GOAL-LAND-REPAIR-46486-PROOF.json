@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46486-PROOF": {
+      "expect": "green",
+      "reason": "The landing tick requires a green receipt and a clearing review for the repaired head.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

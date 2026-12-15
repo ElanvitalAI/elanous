@@ -15,7 +15,7 @@ import {
 } from '../../../release/public-launch-gate.js';
 import type { SimWorldScenario } from '../types.js';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
+const baseScenarios: readonly SimWorldScenario[] = [
   {
     id: 'PUBLIC-LAUNCH-GATE',
     title: 'Public launch gate blocks 0.4.5 until all same-release receipts and MK kit are green',
@@ -502,6 +502,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         deps,
       );
 
+      // Exercise one distinct real gate input per seed, in addition to the fixed regression checks below.
+      const variant = ((ctx.seed ?? 0) % 3 + 3) % 3;
+      const seededReceipts = variant === 2 ? mismatched : variant === 1
+        ? baseReceipts.map((receipt) => receipt.id === 'GENERAL-SIGNUP'
+            ? { ...receipt, status: 'red' as const }
+            : receipt)
+        : baseReceipts;
+      const seeded = evaluatePublicLaunchGate(
+        { releaseId, receipts: seededReceipts, approved: false, publicPostCount: 0 }, deps,
+      );
+      const seededId = variant === 1 ? 'GENERAL-SIGNUP' : 'DESKTOP-MAC-RELEASE';
+      const seededOk = variant === 0
+        ? seeded.prerequisitesGreen && seeded.canApprove
+        : !seeded.prerequisitesGreen && !seeded.canApprove && !seeded.prerequisites[seededId].ok;
+      ctx.recorder.event('public-launch-gate-047.seed', {
+        seed: ctx.seed ?? 0, variant: ['green', 'failed', 'mismatch'][variant],
+        status: seeded.status, canApprove: seeded.canApprove,
+        prerequisite: seededId, problems: seeded.prerequisites[seededId].problems,
+      });
+
       ctx.recorder.step('matching-artifacts-await-approval');
       const matched = evaluatePublicLaunchGate(
         { releaseId, receipts: baseReceipts, approved: false, publicPosts: [], publicPostCount: 0 },
@@ -578,9 +598,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ];
       for (const check of checks) ctx.recorder.event('public-launch-gate-047.check', check);
       const failed = checks.find((check) => !check.ok);
+      if (!seededOk) return { ok: false, reason: 'seeded gate verdict unexpected', diff: JSON.stringify(seeded) };
       return failed
         ? { ok: false, reason: failed.reason, diff: `${failed.reason}: ${JSON.stringify(failed.detail)}` }
         : { ok: true };
     },
   },
+];
+
+// Pack entries are executable scenarios, not seed annotations: each fixes its own seed.
+const launch047 = baseScenarios.find((scenario) => scenario.id === 'PUBLIC-LAUNCH-GATE-047')!;
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  ...baseScenarios,
+  ...(['GREEN', 'FAILED', 'MISMATCH'] as const).map((variant, seed) => ({
+    id: `PUBLIC-LAUNCH-GATE-047-${variant}`,
+    title: `Public launch gate 0.4.7 ${variant.toLowerCase()} seed`,
+    run: (ctx: Parameters<SimWorldScenario['run']>[0]) => launch047.run({ ...ctx, seed }),
+  })),
 ];

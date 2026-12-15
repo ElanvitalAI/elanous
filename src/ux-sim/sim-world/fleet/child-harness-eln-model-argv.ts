@@ -4,19 +4,22 @@
 // Done-when: invalid model IDs are refused before spawn; synthetic provider rejections after spawn never become done.
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { streamOpenAIEvents } from '../../../llm.js';
 import { createChildHarnessFleetDriver } from '../../../worker/fleet-child-harness.js';
 import { createWorkerFleet, loadWorkerFleetPolicy } from '../../../worker/fleet.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
-import type { SimWorldScenario } from '../types.js';
+import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'CHILD-HARNESS-ELN-MODEL-ARGV',
-  title: 'Child harness eln-model passes its model through environment without root-only flags',
-  async run(ctx) {
+type Seed = { id: string; model: string; goal: string; expectedEnv: string; expectedSpawn: boolean; expectedStatus?: number; expectedRefusal?: string };
+export const loadModelArgvSeeds = (): Seed[] => (Bun.YAML.parse(readFileSync(new URL('../../worlds/packs/fleet/child-harness-eln-model-argv.yaml', import.meta.url), 'utf8')) as { modelArgvCases: Seed[] }).modelArgvCases;
+
+
+export async function runModelArgvSeeds(ctx: SimWorldScenarioContext, seeds: Seed[]): Promise<SimWorldScenarioOutcome> {
+    const [alpha, beta, edge] = seeds;
+    if (!alpha || !beta || !edge || !alpha.expectedSpawn || !beta.expectedSpawn || !edge.expectedSpawn || !edge.expectedStatus || !edge.expectedRefusal || !edge.expectedEnv) return { ok: false, diff: 'invalid model argv pack seeds', reason: 'invalid model argv pack seeds' };
     const starts: { argv: string[]; model: string | undefined }[] = [];
     const repo = join(ctx.universeRoot, 'repo');
     mkdirSync(repo, { recursive: true });
@@ -38,23 +41,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       rssBytes: () => null,
     });
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
-    for (const model of ['test-model-alpha', 'test-model-beta']) {
-      ctx.recorder.step(`spawn:${model}`);
-      await driver.spawn({ owner: 'sim', goal: 'fix the widget', params: { repo, runtime: 'eln-model', model } }, policy, () => {});
+    for (const seed of [alpha, beta]) {
+      ctx.recorder.step(`spawn:${seed.model}`);
+      await driver.spawn({ owner: 'sim', goal: seed.goal, params: { repo, runtime: 'eln-model', model: seed.model } }, policy, () => {});
     }
     ctx.recorder.event('child-harness.starts', { starts });
     const first = starts[0]; const second = starts[1];
     // the fleet appends the verify_how block to the goal text — the goal the child sees starts with the requested goal
     const argvTail = (s: { argv: string[] } | undefined) => s ? [s.argv.slice(-3)[0], s.argv.slice(-3)[1], s.argv.slice(-3)[2] ?? ''] : [];
-    const goalOk = (s: { argv: string[] } | undefined) => {
+    const goalOk = (s: { argv: string[] } | undefined, goal: string) => {
       const tail = argvTail(s);
-      return tail[0] === 'agent' && tail[1] === '--json' && (tail[2] ?? '').startsWith('fix the widget');
+      return tail[0] === 'agent' && tail[1] === '--json' && (tail[2] ?? '').startsWith(goal);
     };
-    if (!first || !goalOk(first) || first.argv.includes('--provider') || first.argv.includes('--model')) {
+    if (!first || !goalOk(first, alpha.goal) || first.argv.includes('--provider') || first.argv.includes('--model')) {
       return { ok: false, diff: 'eln-model child argv still contains root-only provider/model flags', reason: 'eln-model child argv still contains root-only provider/model flags' };
     }
-    if (first.model !== 'test-model-alpha') return { ok: false, diff: 'selected model is not passed in ELANOUS_LLM_MODEL', reason: 'selected model is not passed in ELANOUS_LLM_MODEL' };
-    if (!second || second.model !== 'test-model-beta' || !goalOk(second) || second.argv.includes('--provider') || second.argv.includes('--model')) {
+    if (first.model !== alpha.expectedEnv) return { ok: false, diff: 'selected model is not passed in ELANOUS_LLM_MODEL', reason: 'selected model is not passed in ELANOUS_LLM_MODEL' };
+    if (!second || second.model !== beta.expectedEnv || !goalOk(second, beta.goal) || second.argv.includes('--provider') || second.argv.includes('--model')) {
       return { ok: false, diff: 'second selected model or unchanged goal is not passed correctly', reason: 'second selected model or unchanged goal is not passed correctly' };
     }
     // provider-rejection edge: a model id that is not the shape the fleet accepts (spaces) is refused before any child starts
@@ -78,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     // A syntactically valid model reaches the provider. These are synthetic responses, not live provider calls.
     for (const fixture of [
-      { name: 'unknown-model', reply: 'provider rejected unknown model', status: 400 },
+      { name: 'unknown-model', reply: edge.expectedRefusal, status: edge.expectedStatus },
       { name: 'unauthorized', reply: 'provider rejected authentication', status: 401 },
       { name: 'rate-limited', reply: 'provider rejected rate limit', status: 429 },
     ]) {
@@ -113,8 +116,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
         rssBytes: () => null,
       });
-      const model = `synthetic-${fixture.name}`;
-      const spawned = await rejectingDriver.spawn({ owner: 'sim', goal: 'fix the widget',
+      const model = fixture.name === 'unknown-model' ? edge.model : `synthetic-${fixture.name}`;
+      const goal = fixture.name === 'unknown-model' ? edge.goal : 'fix the widget';
+      const spawned = await rejectingDriver.spawn({ owner: 'sim', goal,
         params: { repo, runtime: 'eln-model', model, budget: JSON.stringify({ turns: 1 }) } }, policy, () => {});
       for (let i = 0; i < 100 && !rejectingDriver.end(spawned.ref); i++) await new Promise((resolve) => setTimeout(resolve, 10));
       const end = rejectingDriver.end(spawned.ref);
@@ -122,10 +126,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('child-harness.synthetic-provider-rejection', {
         seed: ctx.seed, fixture: fixture.name, status: fixture.status, providerError, received, attempts, end,
       });
-      if (attempts.length !== 1 || attempts[0]?.model !== model || !goalOk(attempts[0]) || received.length !== 1 || received[0] !== model || !providerError.includes(String(fixture.status)) || !end || end.state === 'done') {
+      if (attempts.length !== 1 || attempts[0]?.model !== model || !goalOk(attempts[0], goal) || received.length !== 1 || received[0] !== model || !providerError.includes(String(fixture.status)) || !providerError.includes(fixture.reply) || (fixture.name === 'unknown-model' && attempts[0]?.model !== edge.expectedEnv) || !end || end.state === 'done') {
         return { ok: false, diff: `synthetic provider rejection ${fixture.name} was not observed as incomplete`, reason: 'provider rejection accepted as success' };
       }
     }
     return { ok: true };
-  },
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'CHILD-HARNESS-ELN-MODEL-ARGV',
+  title: 'Child harness eln-model passes its model through environment without root-only flags',
+  run: (ctx) => runModelArgvSeeds(ctx, loadModelArgvSeeds()),
 }];

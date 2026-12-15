@@ -203,6 +203,16 @@ export const DR_FAILOVER_SCENES: readonly DrSceneSpec[] = [
     expect: { terminal: 'survived',
       check: (r, w) => w.pinSha !== 'sha-golden' ? `pinned ${w.pinSha}` : w.cloudBuild !== 'sha-golden' ? `cloud ${w.cloudBuild}` : w.officeBuild !== 'sha-start' ? 'office reinstalled (must stay)'
         : w.officeBuildDiffAllowed !== 'sha-start' ? 'office difference not recorded' : r.argLedger.some((x) => x.recipe === 'build-pin') ? 'build-pin ran though the golden VM already matches' : null } },
+  { id: 'DRF-U34', group: 'unattended', title: 'launchd 최소 환경(PATH=/usr/bin:/bin · 12-14 07:00) → 도구 없음은 RED → 감독이 선언 PATH 로', minimalEnv: true,
+    expect: { terminal: 'survived', heals: [{ node: 'r0-rail-freeze', recipe: 'env-path', effect: 'repair' }],
+      check: (_r, w) => w.envFixed ? null : 'env never fixed' } },
+  { id: 'DRF-U35', group: 'unattended', title: '운영자 gcloud 로그인 만료(invalid_grant · 12-14 07:00) → 감독이 자동화 SA 자격으로', userLoginExpired: true,
+    expect: { terminal: 'survived', heals: [{ node: 'c0-cloud-start', recipe: 'gcloud-automation-identity', effect: 'repair' }],
+      check: (r, w) => w.gcloudIdentity !== 'automation' ? `gcloud identity ${w.gcloudIdentity}` : r.argLedger.some((x) => x.verb === 'triage' && x.node === 'chain-full') ? 'chain-full failed after the identity switch' : null } },
+  { id: 'DRF-U36', group: 'unattended', title: '새 골든 VM 이 tailnet 이름을 못 씀(오프라인 옛 노드가 쥠 · 12-14 09:2x) → 임대 전 👑 카드 · 보류(되돌림 없음)',
+    faults: [{ node: 'c0-cloud-start', message: 'tailnet: stale offline node hq-cloud holds the name — new VM would join as hq-cloud-1 (remove it in the tailscale admin console)' }],
+    expect: { terminal: 'held', cards: { count: 1, via: 'emergency-bot' },
+      check: (_r, w) => w.leaseAcquires ? 'lease moved with no reachable target' : w.rolledBack ? 'rolled back though nothing moved' : null } },
 ];
 
 /** Re-measure survival from the world (not from the graph's own V receipt). */

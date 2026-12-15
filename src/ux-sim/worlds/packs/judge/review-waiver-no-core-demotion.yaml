@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-WAIVER-NO-CORE-DEMOTION
+    module: src/ux-sim/sim-world/judge/review-waiver-no-core-demotion.ts

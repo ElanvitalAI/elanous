@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GREEN-INTAKE-NO-STALE-OVERWRITE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "C1 E1 U1: green-intake keeps a newer p0 head and refreshes only to a newer head."
+    }
+  }
+}

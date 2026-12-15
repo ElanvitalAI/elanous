@@ -13,6 +13,11 @@ export interface PublishStaticGenerationOptions {
 
 export const LIBGHOSTTY_WASM_FILES = ['ghostty-vt.wasm', 'LICENSE.ghostty', 'VERSION'] as const;
 
+/** Next can emit this HTML even when the export command exits successfully. */
+export function isNextPrerenderFallback(html: string): boolean {
+  return html.includes('__next_error__');
+}
+
 export const WASM_MAGIC_HEADER = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
 export function isLibghosttyWasmRequired(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -52,7 +57,7 @@ export async function validateStaticGeneration(generation: string): Promise<void
 
   // A prerender failure still emits a shell; refuse to publish or serve it
   // (PWA-APP-ROOT-EXPORT-CRASH).
-  if ((await readFile(indexPath, 'utf8')).includes('__next_error__')) {
+  if (isNextPrerenderFallback(await readFile(indexPath, 'utf8'))) {
     throw new Error(`Static generation index.html is the Next.js prerender fallback shell (__next_error__): ${generation}`);
   }
 
@@ -71,7 +76,7 @@ export async function validateStaticGeneration(generation: string): Promise<void
   if (!termIndex.isFile()) {
     throw new Error(`Static generation is missing a regular term/index.html: ${generation}`);
   }
-  if ((await readFile(termIndexPath, 'utf8')).includes('__next_error__')) {
+  if (isNextPrerenderFallback(await readFile(termIndexPath, 'utf8'))) {
     throw new Error(`Static generation term/index.html is the Next.js prerender fallback shell (__next_error__): ${generation}`);
   }
 

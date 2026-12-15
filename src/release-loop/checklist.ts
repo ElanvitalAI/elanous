@@ -434,6 +434,11 @@ export interface AtomicWipGuard {
   readonly versions?: readonly string[];
   /** Cell ids already known to be waiting/parked (excluded from active WIP conflict). */
   readonly excludeCells?: readonly string[];
+  /** Shared seats count distinct work cells, including PR-backed cells from the pull snapshot. */
+  readonly sharedCapacity?: number;
+  readonly knownActiveCells?: readonly string[];
+  /** Coordinator-owned rows without a writer are queue entries. */
+  readonly writerOnly?: boolean;
 }
 
 function findActiveWipConflict(
@@ -447,6 +452,8 @@ function findActiveWipConflict(
   const target = targetSeatRaw.split('/')[0]!.trim().toUpperCase();
   if (!target) return null;
   const excluded = new Set(guard.excludeCells ?? []);
+  const active = new Set(guard.knownActiveCells?.filter(id => id !== currentId && !excluded.has(id)));
+  const cap = guard.sharedCapacity ?? 1;
   const versions = [...new Set([currentVersion, ...(guard.versions ?? [])])];
   for (const ver of versions) {
     let board: Checklist;
@@ -461,12 +468,13 @@ function findActiveWipConflict(
       if (other.status !== 'yellow') continue;
       if (other.dispatchKind === 'decision' || other.dispatchKind === 'umbrella') continue;
       if (excluded.has(other.id)) continue;
-      const holderRaw = writers.get(other.id)?.seat ?? other.owner ?? '';
+      const holderRaw = writers.get(other.id)?.seat ?? (guard.writerOnly ? '' : other.owner ?? '');
       const holder = holderRaw.split('/')[0]!.trim().toUpperCase();
-      if (holder === target) return other.id;
+      if (holder === target) active.add(other.id);
+      if (active.size >= cap) return active.values().next().value ?? null;
     }
   }
-  return null;
+  return active.size >= cap ? active.values().next().value ?? null : null;
 }
 
 export class HandPushWipError extends CliUserError {}
@@ -1223,7 +1231,7 @@ export function noteDispatchSkip(v: string, id: string, reason: string, expected
 /** Apply a measured verdict only while the release cell is still the snapshot that was judged. */
 export function setItemIfSnapshot(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, attribution?: GreenAttribution): Checklist {
   const before = patch.status === 'green' ? expected : null;
-  const out = setItemGuarded(v, id, patch, by, expected);
+  const out = setItemGuarded(v, id, patch, by, expected, true);
   // A measured green is a green fact too (the judge-butler signs through here) — attribution names the decider and the doer.
   if (before) recordCellFacts(v, [id], patch, by, attribution, out);
   return out;
@@ -1240,8 +1248,8 @@ export function appendEvidenceLine(v: string, id: string, line: string, by: stri
   try { setItemIfSnapshot(v, id, { evidence: i.evidence ? `${i.evidence}\n${line}` : line }, by, { title: i.title, status: i.status, evidence: i.evidence }); return true; } catch { return false; }
 }
 
-function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>): Checklist {
-  return setItemsGuarded(v, [id], patch, by, expected);
+function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, signature = false): Checklist {
+  return setItemsGuarded(v, [id], patch, by, expected, signature);
 }
 
 export function setItems(v: string, ids: string[], patch: Parameters<typeof setItem>[2], by: string): Checklist {
@@ -1266,7 +1274,7 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
   }
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>): Checklist {
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, signature = false): Checklist {
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
   ids.forEach(assertNoOuterWhitespaceCellId);
   const replays = new Map<string, { snapshot: ChecklistItem; evidence: string; receipt: string }>();
@@ -1295,6 +1303,9 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         (Object.hasOwn(expected, 'contract') && !isDeepStrictEqual(item.contract, expected.contract)) ||
         (Object.hasOwn(expected, 'doneProof') && !isDeepStrictEqual(item.doneProof, expected.doneProof))))
         throw new CliUserError(`판정 중 칸 변경: ${id}`, '현재 칸으로 다시 측정한다');
+      if (((patch.status === 'green' || patch.status === 'done') || (patch.status === undefined && patch.contract && (item.status === 'green' || item.status === 'done'))) && (item.contract || patch.contract) && !id.startsWith('LAND-REPAIR-') &&
+          !(signature && patch.status === 'green' && patch.contract === undefined && by === 'JUDGE-BUTLER' && expected && Object.hasOwn(expected, 'contract') && Object.hasOwn(expected, 'doneProof') && Object.hasOwn(expected, 'doneCriterion')))
+        throw new CliUserError('Contract cell green = judge-butler signature; use the judge door');
       if (patch.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(patch.status)) throw new CliUserError(`잘못된 상태: ${patch.status}`);
       if (patch.disposition !== undefined && !['move', 'known-issue', 'block'].includes(patch.disposition)) throw new CliUserError(`잘못된 처분: ${patch.disposition}`);
       // #134310 ②(JUD-2 보안 HOLD) — green 전환의 가드는 CLI 가 아니라 원장 공통 전환 문에 둔다: 다른 명령 경로
@@ -1460,7 +1471,7 @@ export function unassignItem(v: string, id: string, options: { actor?: string; r
   return { outcome: state.outcome, id, version: v, previousOwner: state.previousOwner, owner: null, checklist };
 }
 
-export function claimItem(v: string, id: string, by: string, options: { force?: boolean; actor?: string; reason?: string } = {}): Checklist {
+export function claimItem(v: string, id: string, by: string, options: { force?: boolean; actor?: string; reason?: string } = {}): Checklist & { readonly lease?: ClaimLease } {
   const requested = parseOwner(by);
   const actor = process.env.ELANOUS_TRACK ?? options.actor ?? '';
   let actorSeat: string | undefined;
@@ -1481,7 +1492,14 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
       found = true;
       priority = item.priority;
       from = item.owner ?? null;
-      if (from === by) { outcome = 'same'; return false; }
+      // CELL-CLAIM-BLOCKS-FLEET-PICK C1 (12-15: OP's claims of cells it already owned printed «✅ 주인 OP» and wrote nothing, so the
+      // fleet's claim reader saw no claim and capsules built the same cells — #46603 · #46585): a claim of the owner it already has
+      // is still a claim — one `claim` row (the claim ledger the fleet reads · claimsFromHistory) ⊕ the lease row below.
+      if (from === by) {
+        outcome = 'same';
+        data.history.push({ at: new Date().toISOString(), by, id, field: 'claim', from, to: by, released: data.released, dev: data.dev });
+        return true;
+      }
       // OP-signed force with a reason can repair legacy owner text; keep it verbatim in history.
       const currentOwner = from && !options.force ? parseOwner(from) : undefined;
       if (process.env.ELANOUS_TRACK !== 'OP' && (!currentOwner || currentOwner.seat !== actorSeat)) {
@@ -1505,7 +1523,15 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
       outcome = 'claimed';
       return true;
     });
-    return result;
+    // C1: every claim also holds the cell in the writer-lease ledger (the door DSP's offer and the fleet's busy check read).
+    // #46614 r1 core 1: a lease row that could not be written is the caller's error (not a quiet success) — the claim row already
+    // stands, so the same claim again is the retry (idempotent: one more claim row ⊕ the lease) · another seat's live lease is not an
+    // error: it is kept and named on the result.
+    const lease = recordClaimLease(v, id, requested.seat);
+    if (lease.outcome === 'failed') {
+      throw new CliUserError(`${id}: claim recorded, but its lease row was not written (${lease.error})`, 'run the same claim again — it records the lease (and one more claim row)');
+    }
+    return { ...result, lease };
   } catch (error) {
     if (error instanceof HandPushWipError) found = false;
     throw error;
@@ -1514,6 +1540,29 @@ export function claimItem(v: string, id: string, by: string, options: { force?: 
     if (found) atDoor({ version: v, cell: id, via: 'claim', field: 'owner', actor: (options.force ? actor : by) || 'cli', reason: options.reason?.trim() || 'release checklist claim',
       from, to: by, ...(options.force ? { force: true } : {}), ...(priority ? { priority } : {}) }, outcome);
     for (const m of moved) atDoor(m, 'swapped');
+  }
+}
+
+/** The claim's lease outcome: written (`leased`) · another seat's live lease kept (`held` · holder named) · not written (`failed`). */
+export type ClaimLease = { readonly outcome: 'leased' } | { readonly outcome: 'held'; readonly holder: string } | { readonly outcome: 'failed'; readonly error: string };
+
+/** CELL-CLAIM-BLOCKS-FLEET-PICK C1 — the claim's lease row in the instance's writer-lease ledger (seat = the claimant · receipt =
+ *  «checklist claim»): a second seat inside the silence window keeps its lease (`held` · named on the result and the debug log) · an
+ *  unwritable ledger is `failed` with its error (claimItem turns it into the caller's error). Never throws. */
+export function recordClaimLease(v: string, id: string, seat: string, nowMs = Date.now()): ClaimLease {
+  try {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { acquireLease, cellWriterLeasePath, fileLeaseStore, writerLeaseSilenceMin } = require('../nexus/cell-writer-lease.js') as typeof import('../nexus/cell-writer-lease.js');
+    const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const r = acquireLease(fileLeaseStore(cellWriterLeasePath(effectiveInstanceRoot())), { version: v, cell: id, seat, worktree: process.cwd(), head: 'unknown', nowMs,
+      receipt: 'checklist claim' }, writerLeaseSilenceMin());
+    if (!r.ok) { debug.log('release-loop.checklist', 'claim-lease-held', { version: v, id, seat, holder: r.holder.seat }); return { outcome: 'held', holder: r.holder.seat }; }
+    return { outcome: 'leased' };
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200);
+    debug.log('release-loop.checklist', 'claim-lease-failed', { version: v, id, seat, error: message });
+    return { outcome: 'failed', error: message };
   }
 }
 
@@ -1564,7 +1613,7 @@ export function assignItem(v: string, id: string, seat: string, options: { actor
  * seats racing for one cell: the first commit wins, the second sees a changed owner and gets `lost`. History keeps a
  * `claim` row (actor ⊕ reason) like a forced claim.
  */
-export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard; parkedAt?: string; parkedRevision?: number; parkedClaim?: { by: string; on: string; reason?: string }; captureParkedRevision?: boolean }):
+export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard; selfWriter?: boolean; parkedAt?: string; parkedRevision?: number; parkedClaim?: { by: string; on: string; reason?: string }; captureParkedRevision?: boolean }):
   { outcome: 'swapped' | 'lost' | 'missing'; owner: string | null; wipConflict?: string; parkedRevision?: number; ambiguousPark?: true } {
   if (input.to !== null) parseOwner(input.to);
   let outcome: 'swapped' | 'lost' | 'missing' = 'missing';
@@ -1617,6 +1666,10 @@ export function swapOwnerIf(v: string, id: string, input: { expectedOwner: strin
     const forced = owner !== null;
     data.history.push({ at, by: input.actor, id, field: 'claim', from: owner, to: forced ? { owner: input.to, force: true, actor: input.actor, reason: input.reason } : input.to,
       released: data.released, dev: data.dev, ...(forced ? { force: true as const, reason: input.reason } : {}) });
+    if (input.selfWriter && input.to !== null) {
+      data.history.push({ at, by: input.actor, id, field: 'writer', from: null, to: { seat: input.to },
+        released: data.released, dev: data.dev, reason: input.reason });
+    }
     if (input.captureParkedRevision) parkedRevision = ownershipRevision(data.history, id);
     outcome = 'swapped';
     owner = input.to;

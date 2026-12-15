@@ -1,4 +1,4 @@
-# KD-ELAN-DEMO-SCENARIO — «Event prep in one go» (경동기획 AI class 2027-01-04 · instructor demo · 대표 12-03 23:3x · 12-04 00:1x).
+# KD-ELAN-DEMO-SCENARIO — «Event prep in one go» (고객사 AI class 2027-01-04 · instructor demo · 대표 12-03 23:3x · 12-04 00:1x).
 # One exhibition RFP → the event-prep organ (organ.yaml) splits these nodes onto one Elan per department `lane`
 # (mice · design · admin · promo) ⊕ the captain. Every node names the department need it answers (the client's mail: 공통 ·
 # 마이스사업본부 · 디자인사업본부 · 행정) so the instructor can say «this one is the MICE team's ask».

@@ -32,7 +32,9 @@ export async function runDeltaMergeFixture(root: string, options: {
       reviewInputChars: 3000, reviewDurationMs: 3000,
     }));
     const authored = diff(options.overBudget ? 179_198 : 30);
-    const full = diff(179_198);
+    // Prior findings belong to this PR, even when its latest interdiff only changes x.ts.
+    const full = diff(179_198) + ['one.ts', 'two.ts', 'three.ts', 'four.ts', 'five.ts']
+      .map(file => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-old\n+new\n`).join('');
     const h = harness({ reviews: [
       reply(options.rows ?? [extra]),
       options.fullFailure

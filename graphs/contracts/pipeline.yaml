@@ -32,6 +32,7 @@ balance:
 # 사건 capsule-failing:<agent>).
 capsule:
   success_window: 50          # 최근 이만큼의 캡슐 영수로 성공률(capsule_success_ratio)
+  success_max_age_min: 180    # 그중 이 분보다 오래된 영수는 뺀다 — 남는 게 없으면 «모름»(JUDGE-CAPSULE-RATIO-FRESH · 12-14 03:37Z 뒤 캡슐 0 인데 0.36 «위반» 6h+)
   fail_streak_incident: 8     # 연속 실패가 이만큼 = 사건 capsule-failing:<agent>(주인 incident_owner · 성공 한 번이면 해소)
   incident_owner: RUN-DOCTOR
 
@@ -91,11 +92,11 @@ supply_owner:   { A: GUARDIAN, kpi: supply_lag_min }
 # 칸 초록은 조건이 아니다(판정은 착지 뒤). land_time = 착지 몸의 결과(병합 결과 위 검사 · 일시 사건 · 마무리) — «착지 가능» 다음, 착지 단계 A 의 몫.
 landable:
   - { id: not-held,            refuse: [held],                    owner: OP }
-  - { id: base-main,           refuse: [base-not-main],           owner: AUTHOR }
-  - { id: same-head-receipt,   refuse: [no-receipt, stale-head],  owner: GATE-DESK }
-  - { id: receipt-green,       refuse: [pregate-red, baseline-failing-focused, no-focused-stage, focused-unreadable, tsc-timeout], owner: AUTHOR }
+  - { id: base-main,           refuse: [base-not-main, waits-on-base], owner: AUTHOR }
+  - { id: same-head-receipt,   refuse: [no-receipt, stale-head, receipt-security-repair], owner: GATE-DESK }
+  - { id: receipt-green,       refuse: [pregate-red, baseline-failing-focused, no-focused-stage, focused-unreadable, tsc-timeout, ratchet-unmeasured], owner: AUTHOR }
   - { id: no-security-finding, refuse: [security-finding],        owner: JUDGE-BUTLER }
   - { id: no-must-fix,         refuse: [review-must-fix],         owner: AUTHOR }
   - { id: security4-reviewed,  refuse: [review-required],         owner: REVIEW-LOOP }
 land_time: [head-moved, gh-error, main-moved-overlap, land-error, merge-conflict, stale-base-revert, needs-finisher,
-  isolation-gate, test-interference, ratchet-preflight, tsc, review-disposition]
+  isolation-gate, test-interference, ratchet-preflight, tsc, review-disposition, tsc-preflight, content-vanished]

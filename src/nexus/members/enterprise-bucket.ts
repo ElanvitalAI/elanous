@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { nexusRootDir } from '../paths.js';
 import type { MemberStore } from './member-store.js';
+import { effectiveOrgStatus } from './enterprise-trial-clock.js';
+import { migrateOrgLedger, type OrgStatus } from './org-ledger.js';
 
 const SESSION_COOKIE = '__Host-elanous_member_session';
 const ORG_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
@@ -150,22 +152,10 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
   try { chmodSync(options.dbPath, 0o600); } catch { /* ignore on filesystems without POSIX chmod */ }
   db.run('PRAGMA journal_mode = WAL');
   db.run('PRAGMA foreign_keys = ON');
+  db.run('PRAGMA busy_timeout = 5000');
+  // Memberships and quotas live in the shared member ledger (ENT-LEDGER-UNIFY-8).
+  migrateOrgLedger(db);
   db.run(`
-    CREATE TABLE IF NOT EXISTS org_memberships (
-      org_id TEXT NOT NULL,
-      member_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      status TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      PRIMARY KEY (org_id, member_id)
-    );
-    CREATE TABLE IF NOT EXISTS org_bucket_quotas (
-      org_id TEXT PRIMARY KEY,
-      max_bytes INTEGER NOT NULL,
-      max_files INTEGER NOT NULL,
-      max_file_bytes INTEGER NOT NULL,
-      updated_at TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS org_bucket_objects (
       org_id TEXT NOT NULL,
       object_key TEXT NOT NULL,
@@ -197,14 +187,15 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
   const nowIso = (): string => (options.now ? options.now() : new Date()).toISOString();
 
   function setOrgMembership(record: OrgMembershipRecord): void {
+    const at = nowIso();
     db.query(`
-      INSERT INTO org_memberships (org_id, member_id, role, status, updated_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO org_memberships (org_id, member_id, role, joined_at, left_at, bucket_grace)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(org_id, member_id) DO UPDATE SET
         role = excluded.role,
-        status = excluded.status,
-        updated_at = excluded.updated_at
-    `).run(record.orgId, record.memberId, record.role, record.status, nowIso());
+        left_at = excluded.left_at,
+        bucket_grace = excluded.bucket_grace
+    `).run(record.orgId, record.memberId, record.role, at, record.status === 'revoked' ? at : null, Number(record.status === 'grace'));
   }
 
   function setOrgQuota(orgId: string, quota: OrgBucketQuota): void {
@@ -227,13 +218,29 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
     `).run(orgId, quota.maxBytes, quota.maxFiles, quota.maxFileBytes, nowIso());
   }
 
-  function resolveMembership(memberId: string, orgId: string): OrgMembershipRecord | null {
+  function resolveMembership(memberId: string, orgId: string, now: string): OrgMembershipRecord | null {
     if (options.membershipPort) return options.membershipPort.membershipForMember(memberId, orgId);
-    const row = db.query(`
-      SELECT org_id, member_id, role, status FROM org_memberships WHERE org_id = ? AND member_id = ?
-    `).get(orgId, memberId) as { org_id: string; member_id: string; role: OrgMembershipRole; status: OrgMembershipStatus } | null;
+    // The shared ledger is the authority. The route may name the org by id or slug, and an
+    // expired enterprise trial reads as grace (ENT-LEDGER-UNIFY-4).
+    const row = db.query<{
+      org_id: string; member_id: string; role: OrgMembershipRole; left_at: string | null; bucket_grace: number;
+      org_status: OrgStatus | 'deleted' | null; plan: string | null; trial_ends_at: string | null;
+    }, [string, string, string, string, string]>(`
+      SELECT m.org_id, m.member_id, m.role, m.left_at, m.bucket_grace,
+        o.status AS org_status, o.plan, o.trial_ends_at
+      FROM org_memberships m LEFT JOIN orgs o ON o.id = m.org_id
+      WHERE m.member_id = ? AND m.org_id = COALESCE(
+        (SELECT id FROM orgs WHERE id = ? OR slug = ? COLLATE NOCASE ORDER BY id = ? DESC LIMIT 1), ?)
+    `).get(memberId, orgId, orgId, orgId, orgId);
     if (!row) return null;
-    return { orgId: row.org_id, memberId: row.member_id, role: row.role, status: row.status };
+    const orgStatus = row.org_status === null || row.org_status === 'deleted'
+      ? row.org_status
+      : effectiveOrgStatus({ status: row.org_status, plan: row.plan ?? '', trialEndsAt: row.trial_ends_at }, Date.parse(now));
+    const status: OrgMembershipStatus =
+      row.left_at !== null || orgStatus === 'suspended' || orgStatus === 'deleted' ? 'revoked'
+        : row.bucket_grace || orgStatus === 'grace' ? 'grace'
+          : 'active';
+    return { orgId: row.org_id, memberId: row.member_id, role: row.role, status };
   }
 
   function resolveQuota(orgId: string): OrgBucketQuota | null {
@@ -318,7 +325,7 @@ export function createEnterpriseBucketApi(options: EnterpriseBucketApiOptions) {
       return json(401, { error: 'unauthorized' });
     }
 
-    const membership = resolveMembership(member.id, route.orgId);
+    const membership = resolveMembership(member.id, route.orgId, now);
     if (!membership) {
       return json(403, { error: 'org-forbidden', orgId: route.orgId });
     }

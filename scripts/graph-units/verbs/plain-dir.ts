@@ -16,10 +16,13 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { parsePlainVerdict } from '../../../src/harness/review-adapter.js';
 import { childNestEnv } from '../../../src/agent/nest-depth.js';
 import { loadHeteroBodyContract, parseHandoffReference, writeHandoffManifest, type HandoffReference, type HeteroBodyContract } from '../../../src/kit/hetero-body/contract.js';
 import { receiveHandoff } from '../../../src/worker/child-work-graph.js';
 import { parseChildHarnessTurn } from '../../../src/worker/child-harness-continue.js';
+
+export { parsePlainVerdict };
 
 export type PlainContext = {
   graphId: string;
@@ -106,7 +109,7 @@ export function writeDocEnvelopes(input: { workdir: string; artifactsDir: string
   return ids;
 }
 
-// WORKGRAPH-ENVELOPE-PART-CONTRACT (12-08 brils rehearsal: the research body wrote good notes but only its generic envelope
+// WORKGRAPH-ENVELOPE-PART-CONTRACT (12-08 customer-a rehearsal: the research body wrote good notes but only its generic envelope
 // `verb-make-doc.doc-*` with facts {bytes}; the department contract asked for `research.notes` with company_name · source_count, so
 // the reviewer sent it back three times and the department failed). The organ appends one contract line to every part's goal
 // (kit/elan-organ/live.ts partContract): «deliver: elan-artifact@1 envelope(s) <id> (facts: a, b) · <id2> — optional — each
@@ -322,20 +325,6 @@ export function plainReviewPrompt(intent: string, files: readonly string[]): str
     'Judge whether the files meet the request. Answer with exactly one JSON line as your last line:',
     '{"verdict":"pass"|"fail","must-fix":["<what to fix>"],"summary":"<one line>"}',
   ].join('\n');
-}
-
-/** The last JSON object in the reply carrying a verdict. */
-export function parsePlainVerdict(reply: string): { verdict: string; mustFix: string[]; summary: string } | null {
-  const found = reply.match(/\{[^{}]*"verdict"[^{}]*\}/gu);
-  for (const raw of (found ?? []).reverse()) {
-    try {
-      const j = JSON.parse(raw) as Record<string, unknown>;
-      if (typeof j.verdict !== 'string') continue;
-      const fix = Array.isArray(j['must-fix']) ? j['must-fix'].map(String) : [];
-      return { verdict: j.verdict, mustFix: fix, summary: typeof j.summary === 'string' ? j.summary : '' };
-    } catch { /* next */ }
-  }
-  return null;
 }
 
 /** verify review in a plain folder: the brain reads the handed-over copies (re-checked first) and answers a verdict. */

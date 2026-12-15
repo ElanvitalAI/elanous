@@ -114,6 +114,8 @@ export interface RailLedgerCliDeps extends RailSeams {
   readonly readWorldFacts?: () => ResourceFacts;
   readonly installHost?: (call: HostInstallCall) => Promise<RailInstallOutcome>;
   readonly railAllowed?: () => boolean;
+  /** WORLD-PHASE-PRODUCER-MISSING: the world.phase snapshot the world-host gate reads (live = readWorldPhase on the state root). */
+  readonly worldPhase?: () => import('../world-phase/index.js').WorldPhaseSnapshot;
   readonly out?: (line: string) => void;
   readonly err?: (line: string) => void;
   readonly env?: RailEnv;
@@ -183,11 +185,15 @@ export async function railLedgerRun(
   if (opts.worldHosts) {
     const { resourceFacts } = await import('../kit/resource-facts/facts.js');
     const { createRailInstallDevice, worldRailTargets } = await import('../kit/stage-ledger/rail-world-install.js');
-    const { worldPhaseRailAllowed } = await import('../world-phase/index.js');
+    const { readWorldPhase, worldPhaseRailRefusal } = await import('../world-phase/index.js');
     const localHost = deps.host ?? liveHost();
     try {
-      if (!(deps.railAllowed ?? (() => worldPhaseRailAllowed({ root: stateRoot }) === true))()) {
-        err('rail run: current world phase does not allow rail installation');
+      // WORLD-PHASE-PRODUCER-MISSING: the refusal names its cause — no world.phase fact (and the producer door) or the phase
+      // that forbids rail — instead of one line for both (graph:rail read «no reason given» on 59 of 60 runs since 12-02)
+      const refusal = deps.railAllowed ? (deps.railAllowed() ? null : 'current world phase does not allow rail installation')
+        : worldPhaseRailRefusal((deps.worldPhase ?? (() => readWorldPhase({ root: stateRoot })))());
+      if (refusal) {
+        err(`rail run: refused — ${refusal}`);
         return 78;
       }
       const hosts = worldRailTargets((deps.readWorldFacts ?? resourceFacts)(), localHost, opts.hosts ?? env.RAIL_HOSTS);

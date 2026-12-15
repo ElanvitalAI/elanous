@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-BUTLER-TICK-OVER-WALL
+    module: src/ux-sim/sim-world/supervisors/judge-butler-tick-over-wall.ts
+  - id: JUDGE-BUTLER-TICK-OVER-WALL-EDGES
+    module: src/ux-sim/sim-world/supervisors/judge-butler-tick-over-wall.ts
+  - id: JUDGE-BUTLER-TICK-OVER-WALL-EVENT
+    module: src/ux-sim/sim-world/supervisors/judge-butler-tick-over-wall.ts

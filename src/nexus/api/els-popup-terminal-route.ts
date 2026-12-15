@@ -21,7 +21,11 @@ async function remoteInput(argv: string[], payload: object): Promise<ElsResult> 
   return result;
 }
 
-export async function handleElsPopupTerminal(req: Request, stateRoot: string): Promise<Response> {
+export async function handleElsPopupTerminal(
+  req: Request,
+  stateRoot: string,
+  requestLocal: typeof popupOwnerRequest = popupOwnerRequest,
+): Promise<Response> {
   const registry = loadHostRegistry(elsHostsPath(stateRoot));
   const localHost = elsHostName();
   const hosts = registry.hosts.filter(host => host.kind !== 'herdr');
@@ -46,7 +50,7 @@ export async function handleElsPopupTerminal(req: Request, stateRoot: string): P
   try {
     const host = hosts.find(row => row.name === address.host);
     const result = address.host === localHost
-      ? await popupOwnerRequest(elsSocketPath(stateRoot), { ...input, pane })
+      ? await requestLocal(elsSocketPath(stateRoot), { ...input, pane })
       : host?.update
         ? await remoteInput(pinnedElsSshArgv({ ...host, attach: host.update }), { ...value as object, pane })
         : { exitCode: 1, message: 'Direct typing is unavailable on this host.' };

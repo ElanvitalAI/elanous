@@ -135,6 +135,10 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911 «R&R·KPI 업데이트») — 흐름 주 KPI 목표 · 숫자는 여기만(측정 = 정보 줄 · 상한 래칫 아님)
   assign_to_pr_45m_ratio_min: 0.7   # Source: 12-05 실측 배정 202 · 실패 108(≈0.47) — 사실 필터(임대·WIP 손 제외) 뒤 첫 목표 · 45분 = 점유 임대(work-pull)
   # LOOP-V4-WAVE2-DSP (LOOP-AGENT v4 · 본보기 = COS #42029): main tick completes within decision budget; work runs in bounded threads with visible KPIs; stopped main tick opens one RUN-DOCTOR incident.
+  tick_wall_budget_sec: 300         # whole tick, inside the deployed trigger cap
+  tick_act_reserve_sec: 45         # dispatch gets a share even after slow observation
+  tick_maintenance_reserve_sec: 15 # learn and judge after dispatch
+  tick_finish_reserve_sec: 15      # heartbeat and persisted tick report
   tick_budget_sec: 45               # dispatch budget of the threads, clocked from the act phase (observe is reported, not charged · DSP-ASSIGN-OBSERVE-STARVE)
   thread_assign_budget_sec: 25      # in-tick slice for assign thread (idle hand ↔ ready cell pairing · pull hints · model directives)
   thread_claim_budget_sec: 20       # in-tick slice for claim thread (stale hint claim-for · no-start unclaim · unhealthy lease recovery)

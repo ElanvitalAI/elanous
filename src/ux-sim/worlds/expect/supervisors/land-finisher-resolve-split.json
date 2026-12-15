@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-FINISHER-RESOLVE-SPLIT": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-FINISHER-CONCURRENCY-KNOB",
+      "reason": "Three running pregates fill the pregate cap while all three LLM merge capsules still launch; with the capsule knob at 0 the KPI row counts the three refreshes the cap turned away."
+    }
+  }
+}

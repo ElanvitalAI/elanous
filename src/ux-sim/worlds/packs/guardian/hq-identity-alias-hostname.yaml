@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HQ-IDENTITY-ALIAS-HOSTNAME
+    module: src/ux-sim/sim-world/guardian/hq-identity-alias-hostname.ts

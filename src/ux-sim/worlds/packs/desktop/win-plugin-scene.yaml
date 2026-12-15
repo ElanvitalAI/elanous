@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-PLUGIN-SCENE
+    module: src/ux-sim/sim-world/desktop/win-plugin-scene.ts
+  - id: WIN-PLUGIN-SCENE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-plugin-scene.ts

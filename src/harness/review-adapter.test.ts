@@ -1,4 +1,9 @@
 // Reviewer 어댑터(H1) — combineReview(테스트게이트 하드 + critique 소프트)·buildReviewSeam 검증.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkBodyReview } from '../ux-sim/sim-world/elan-organ/hetero-body-review.js';
+
 import { test, expect, describe } from 'bun:test';
 import { appendGateWorktreeFreshnessEvidence, combineReview, buildReviewSeam, gateEvidenceNote, reviewResultToCritiqueLike, reviewResultToVerdict, type GateLike, type CritiqueLike } from './review-adapter.js';
 import type { ReviewResult } from '../agent-substrate/pr-reviewer.js';
@@ -361,4 +366,13 @@ describe('절단 표기 통일', () => {
     expect(src).toContain("import { omission } from '../agent-substrate/review-intent.js'");
     expect(src).not.toMatch(/lines omitted/);
   });
+});
+
+test('live body dispatch preserves review verdicts for a published handoff', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-adapter-body-'));
+  try {
+    await checkBodyReview(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

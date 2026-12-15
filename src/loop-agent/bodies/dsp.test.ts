@@ -1,3 +1,4 @@
+import { observeDspEdge } from '../../ux-sim/sim-world/supervisors/dsp-tick-budget-resume.js';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -570,5 +571,15 @@ describe('ELAN-GAP-DSP-DA7ED0B044989470 recover-stopped-hand', () => {
     expect(hinted2).toEqual([]);
     rmSync(h.root, { recursive: true, force: true });
     rmSync(h2.root, { recursive: true, force: true });
+  });
+});
+
+test('slow observation leaves dispatch time and preserves the first measured breach', async () => {
+  expect(await observeDspEdge(1)).toEqual({
+    partial: [true, true, false, false],
+    confirmed: [null, null, false, false],
+    wakeCalls: [2000, 2000, 4000, 4000], // two observation-limited wakes and two fast wakes
+    breaches: 1,
+    heartbeat: true,
   });
 });

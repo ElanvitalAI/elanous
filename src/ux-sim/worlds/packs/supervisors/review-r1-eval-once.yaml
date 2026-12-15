@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-R1-EVAL-ONCE, module: src/ux-sim/sim-world/supervisors/review-r1-eval-once.ts }
+  - { id: REVIEW-R1-EVAL-ONCE-CAP, module: src/ux-sim/sim-world/supervisors/review-r1-eval-once.ts }
+  - { id: REVIEW-R1-EVAL-ONCE-REQUIREMENT, module: src/ux-sim/sim-world/supervisors/review-r1-eval-once.ts }
+  - { id: REVIEW-R1-EVAL-ONCE-EVENT, module: src/ux-sim/sim-world/supervisors/review-r1-eval-once.ts }

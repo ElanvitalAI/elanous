@@ -1,6 +1,6 @@
 import pack from '../../../../graphs/policies/booth-studio.yaml';
 import {
-  boothScene, boothStudioPolicy, cameraPreset, handleExportViewsEvent, parseBoothStudioPolicy,
+  boothScene, boothStudioPolicy, cameraPreset, constrainOrbit, handleExportViewsEvent, parseBoothStudioPolicy,
   type BoothCamera, type BoothDims, type BoxPart, type Vec3,
 } from '../../../../apps/desktop/src/booth-studio/booth-model.js';
 import type { SimWorldScenario } from '../types.js';
@@ -111,6 +111,11 @@ const scenes: Array<{ id: string; title: string; check: (check: Check) => void }
         }
       }
     }
+    const { dims } = framingCases[2];
+    const panned = constrainOrbit([1, 4, 5], [1, 1, -4], 'corner', dims, policy);
+    check('pan target stops at the back wall', panned, { position: [1, 4, 6], target: [1, 1, -3] });
+    const turned = constrainOrbit([1, 4, -7], panned.target, 'corner', dims, policy);
+    check('rearward turn keeps the camera in front', turned, { position: [1, 4, 3.002], target: [1, 1, -3] });
     check('missing elevation', policyError({ ...pack, camera: { ...pack.camera, presets: { ...pack.camera.presets, top: { azimuth_deg: 0 } } } }),
       'booth-studio.yaml: camera.presets.top.elevation_deg must be a number ≥ 0');
     check('zero margin', policyError({ ...pack, camera: { ...pack.camera, frame_margin: 0 } })?.includes('camera.frame_margin'), true);

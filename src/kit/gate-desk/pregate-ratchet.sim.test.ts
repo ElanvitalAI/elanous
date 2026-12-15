@@ -22,7 +22,7 @@ const ONLY_RATCHETS: PregateRatchet = { ...SHIPPED!, tests: ['scripts/ratchets/*
 
 interface Payload { failure: string | null; grade: string; steps: { name: string; exit: number; sec?: number; missing?: string[] }[] }
 
-function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = true, extraRatchet?: [string, string]): Payload {
+function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = true, extraRatchet?: [string, string], siblingTest = false): Payload {
   const repo = mkdtempSync(join(tmpdir(), 'pregate-ratchet-'));
   try {
     const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -39,7 +39,9 @@ function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = t
     if (extraRatchet) put(extraRatchet[0], extraRatchet[1]);
     git('add', '-A'); git('commit', '-qm', 'base');
     git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
-    put(prFile, 'pr\n'); git('add', '-A'); git('commit', '-qm', 'pr');
+    put(prFile, 'export const changed = 1;\n');
+    if (siblingTest) put(prFile.replace(/\.[cm]?[jt]sx?$/u, '.test.ts'), "import { expect, test } from 'bun:test';\ntest('covers the change', () => { expect(1).toBe(1); });\n");
+    git('add', '-A'); git('commit', '-qm', 'pr');
     let out = '';
     try { out = execFileSync(process.execPath, ['-e', buildPregateLightScript(ratchet)], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (e) { out = String((e as { stdout?: string }).stdout ?? ''); }
@@ -90,6 +92,17 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
   test('④ fail closed: the policy asks for a ratchet and none of its tests is in the checkout → RED ratchet-missing (never a silent GREEN)', () => {
     const none = pregate('docs/notes.md', SHIPPED, false);
     expect([none.failure, none.steps.find((s) => s.name === 'ratchet')?.exit, none.steps.find((s) => s.name === 'ratchet')?.sec]).toEqual(['ratchet-missing', 1, 0]);
+  });
+
+  test('AUTOPSY-LAND-NO-FOCUSED-STAGE: code with no sibling test is RED no-focused-stage, not a green L2 that skipped focused', () => {
+    const bare = pregate('src/land-graph/bare-module.ts', null);
+    const covered = pregate('src/land-graph/covered.ts', null, true, undefined, true);
+    const doc = pregate('docs/notes.md', null);
+    console.log(`[no-focused-stage] bare ${bare.failure} ${bare.grade} ${bare.steps.map((s) => s.name).join(',')} | covered ${covered.failure} ${covered.grade} ${covered.steps.map((s) => s.name).join(',')} | doc ${doc.failure} ${doc.grade}`);
+    expect([bare.failure, bare.grade, bare.steps.map((s) => [s.name, s.exit])]).toEqual(['no-focused-stage', 'L2', [['diff-check', 0], ['no-focused-stage', 1]]]);
+    const focused = covered.steps.find((s) => s.name === 'focused');
+    expect([focused?.exit === 0, covered.steps.some((s) => s.name === 'no-focused-stage')]).toEqual([true, false]);
+    expect([doc.failure, doc.grade, doc.steps.map((s) => s.name)]).toEqual([null, 'L0', ['diff-check']]);
   });
 
   test('③ the policy is the switch · shell characters in the test list are refused', () => {

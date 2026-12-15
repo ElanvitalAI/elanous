@@ -158,13 +158,13 @@ export function workedForMs(blocks: readonly ChatBlock[], turnStartedAt?: number
   const starts = tools.map((t) => t.startedAt).filter((v): v is number => typeof v === 'number');
   const ends = tools.map((t) => t.endedAt).filter((v): v is number => typeof v === 'number');
   if (!starts.length || !ends.length) return null;
-  // BRILS-REHEARSAL-1208 — the turn's own start (the assistant message's timestamp) counts when it precedes the first tool:
+  // CUSTOMER-A-REHEARSAL-1208 — the turn's own start (the assistant message's timestamp) counts when it precedes the first tool:
   // a 35 s turn whose one tool ran for a second read «Worked for 1s». A restored message (timestamp after the tools, or 0)
   // keeps the tool span.
   const first = Math.min(...starts);
   const startKnown = typeof turnStartedAt === 'number' && turnStartedAt > 0 && turnStartedAt <= first;
   const from = startKnown ? turnStartedAt : first;
-  // BRILS-WORKED-FOR (예행 3 D13) — a live turn knows its own end (the answer after the last tool): the whole turn counts.
+  // CUSTOMER-A-WORKED-FOR (예행 3 D13) — a live turn knows its own end (the answer after the last tool): the whole turn counts.
   const last = Math.max(...ends);
   const to = startKnown && typeof turnEndedAt === 'number' && turnEndedAt >= last ? turnEndedAt : last;
   return Math.max(0, to - from);

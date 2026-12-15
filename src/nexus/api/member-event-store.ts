@@ -10,6 +10,7 @@ import {
 } from '../../graph-runner/capabilities.js';
 import { createDefaultMarketDataRegistry } from '../../graph-runner/capability-providers/market-data/registry.js';
 import { withPrivateFileLock } from './private-file-lock.js';
+import { openToOthers } from '../../platform/private-mode.js';
 
 export interface MemberEvent {
   readonly type: string;
@@ -62,7 +63,7 @@ function memberFile(directory: string, memberId: string): string {
 function ensurePrivateDirectory(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = lstatSync(directory);
-  if (!stat.isDirectory() || (stat.mode & 0o077) !== 0) throw new Error('member event directory must be a private directory');
+  if (!stat.isDirectory() || openToOthers(stat.mode)) throw new Error('member event directory must be a private directory');
 }
 
 function parseEvent(value: unknown, memberId: string): MemberEvent {
@@ -101,7 +102,7 @@ function readMemberEvents(directory: string, memberId: string): MemberEvent[] {
   const path = memberFile(directory, memberId);
   if (!existsSync(path)) return [];
   const stat = lstatSync(path);
-  if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('member event journal must be a private regular file');
+  if (!stat.isFile() || openToOthers(stat.mode)) throw new Error('member event journal must be a private regular file');
   const contents = readFileSync(path, 'utf8');
   if (!contents) return [];
   return contents.split('\n').filter(Boolean).map(line => {
@@ -130,7 +131,7 @@ export function createJsonlMemberEventStore(directory: string): MemberEventStore
         const fd = openSync(path, flags, 0o600);
         try {
           const stat = fstatSync(fd);
-          if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('member event journal must be a private regular file');
+          if (!stat.isFile() || openToOthers(stat.mode)) throw new Error('member event journal must be a private regular file');
           appendJournalRecord(fd, serialized);
         } finally { closeSync(fd); }
       }, 'nexus.member-event-store', true);
@@ -161,7 +162,7 @@ export function createJsonlMemberEventStore(directory: string): MemberEventStore
         const fd = openSync(path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
         try {
           const stat = fstatSync(fd);
-          if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('member event journal must be a private regular file');
+          if (!stat.isFile() || openToOthers(stat.mode)) throw new Error('member event journal must be a private regular file');
           appendJournalRecord(fd, serialized);
         } finally { closeSync(fd); }
         return { status: 'appended' as const };
@@ -197,7 +198,7 @@ export function createJsonlMemberEventStore(directory: string): MemberEventStore
         const fd = openSync(path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
         try {
           const stat = fstatSync(fd);
-          if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('member event journal must be a private regular file');
+          if (!stat.isFile() || openToOthers(stat.mode)) throw new Error('member event journal must be a private regular file');
           appendJournalRecord(fd, serialized);
         } finally { closeSync(fd); }
         return latest?.claimId === event.claimId ? 'renewed' as const : 'claimed' as const;
@@ -229,7 +230,7 @@ export function createJsonlMemberEventStore(directory: string): MemberEventStore
         const fd = openSync(path, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
         try {
           const stat = fstatSync(fd);
-          if (!stat.isFile() || (stat.mode & 0o077) !== 0) throw new Error('member event journal must be a private regular file');
+          if (!stat.isFile() || openToOthers(stat.mode)) throw new Error('member event journal must be a private regular file');
           appendJournalRecord(fd, serialized);
         } finally { closeSync(fd); }
         return { status: 'appended' as const };

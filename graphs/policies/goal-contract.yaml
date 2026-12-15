@@ -34,12 +34,17 @@ edge_catalogue:
       inherited-fd: inherited fd
 # PRE-PR-SELF-TRIAGE (GOAL-CONTRACT §4.2 self-triage) — before the PR opens, the implementation reads its own diff (added lines ⊕
 # changed paths) and predicts the review findings: an edge_catalogue group whose `match` hits → each of its cases is a predicted
-# edge · a security_patterns hit → a predicted core of that security4 class (review treats security 4 as core, always).
-# Predicted edges outside the contract are appended (planned scene, status new) · predicted cores outside it send the work back.
+# edge · a security_patterns hit → a predicted `security_class` finding of that security4 class: post-land (security-review.yaml
+# window · REVIEW-TRIAGE-AT-HAND-DOOR · 대표 12-07 21:5x «보안 4종 = 사전 관문 아님» · 12-14 18:5x «보안은 사후»). Only a security defect
+# that breaks the function itself is a core — the review's finding triage decides that (review-finding-triage.yaml first rule), not
+# a diff pattern. Predicted edges outside the contract are appended (planned scene, status new) · security hits are named for the
+# post-land review and never send the work back.
 self_triage:
   receipt_kind: self-triage
   # an appended edge's planned scene = <contract sim device>/<GOAL-ID>-<edge_scene_infix>-<CASE-ID>
   edge_scene_infix: EDGE
+  # The class of a security_patterns hit — must be security-post (the loader refuses anything else: no pre-PR security gate).
+  security_class: security-post
   security_patterns:
     secret: '\b(api[_-]?keys?|access[_-]?tokens?|passwords?|private[_-]?keys?|client[_-]?secrets?)\b'
     # destructive by intent (a temp-dir cleanup `rmSync(tmp)` is not a data-loss finding) · test files are not judged for security 4

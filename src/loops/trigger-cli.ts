@@ -311,7 +311,9 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
       const { openMsgStore } = await import('../msg/msg-store.js');
       const store = openMsgStore(join(stateRoot, 'msg', 'messages.db'));
       try {
-        const posted = store.post({ from: 'graph-trigger', to: owner, kind: 'request', body } as Parameters<typeof store.post>[0]);
+        // LAND-TICK-FAIL-REASON-VISIBLE r2 (OP 12-15 05:1x): every graph-trigger card is a request the owner must answer — intent
+        // request (an intent-less request is absorbed as info at COS) ⊕ needsAck (an unanswered alarm escalates through the ack net).
+        const posted = store.post({ from: 'graph-trigger', to: owner, kind: 'request', intent: 'request', needsAck: true, body } as Parameters<typeof store.post>[0]);
         return `msg#${posted.id}`;
       } finally { store.close(); }
     }),
@@ -399,7 +401,8 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
     for (const d of organs) {
       const target = ov.organViewTarget(d);
       if (!d.autoOpen || organDecls.some((t) => t.agent === target)) continue;
-      for (const p of localPanes) if (p.tab && p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === target && !organViews.close.some((c) => c.tab === p.tab)) organViews.close.push({ tab: p.tab, agent: target });
+      // An exited pane still occupies a tab, including when the old HQ's view process died before handoff.
+      for (const p of localPanes) if (p.tab && lv.loopViewPaneAgent(p.command) === target && !organViews.close.some((c) => c.tab === p.tab)) organViews.close.push({ tab: p.tab, agent: target });
     }
   }
   const views = { open: [...loopViews.open, ...organViews.open], close: [...loopViews.close, ...organViews.close] };

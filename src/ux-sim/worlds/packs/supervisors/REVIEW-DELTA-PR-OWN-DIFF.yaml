@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-DELTA-PR-OWN-DIFF, module: src/ux-sim/sim-world/supervisors/REVIEW-DELTA-PR-OWN-DIFF.ts }

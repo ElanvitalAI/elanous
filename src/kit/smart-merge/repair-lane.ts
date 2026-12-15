@@ -405,15 +405,22 @@ export function excludedHeads(rows: readonly RepairRow[], policy: Pick<RepairPol
   }
   return out;
 }
+/** Current live exclusions keyed by PR and head, shared by the land graph and its decide cache. */
+export function readExcludedRepairHeads(stateRoot: string, policy?: ReturnType<typeof loadRepairPolicy>): Map<string, RepairExclusion> {
+  const rows = readRepairRows(stateRoot).filter(r => !r.synthetic);
+  if (!rows.length) return new Map();
+  const active = policy === undefined ? loadRepairPolicy() : policy;
+  return active ? excludedHeads(rows, active) : new Map();
+}
+
 /** The land graph's read: open PR → why its CURRENT head is off the land line (no slot · no churn re-record). */
-export function landExcluded(stateRoot: string, prs: readonly { number: number; head: string }[], policy = loadRepairPolicy()): Map<number, string> {
+export function landExcluded(stateRoot: string, prs: readonly { number: number; head: string }[], policy?: ReturnType<typeof loadRepairPolicy>): Map<number, string> {
   return new Map([...landExcludedDetail(stateRoot, prs, policy)].map(([n, e]) => [n, e.why] as const));
 }
 /** landExcluded with the state and the deciding row's full why (LAND-AUTOFIX-ON-MERGE-CONFLICT routes rework heads by it). */
-export function landExcludedDetail(stateRoot: string, prs: readonly { number: number; head: string }[], policy = loadRepairPolicy()): Map<number, RepairExclusion> {
+export function landExcludedDetail(stateRoot: string, prs: readonly { number: number; head: string }[], policy?: ReturnType<typeof loadRepairPolicy>): Map<number, RepairExclusion> {
   const out = new Map<number, RepairExclusion>();
-  if (!policy) return out;
-  const ex = excludedHeads(readRepairRows(stateRoot).filter(r => !r.synthetic), policy);
+  const ex = readExcludedRepairHeads(stateRoot, policy);
   for (const p of prs) { const e = ex.get(`${p.number}@${p.head}`); if (e) out.set(p.number, e); }
   return out;
 }

@@ -10,6 +10,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { appendRepairRow } from '../kit/smart-merge/repair-lane.js';
 import { buildIncrementalDecideDeps } from '../cli/land-graph-cli.js';
 import {
   classifyPrDirtyReason,
@@ -150,6 +151,47 @@ describe('LAND-DECIDE-INCREMENTAL', () => {
       pr, prev: undefined, metaHash, receiptFp: prev.receiptFp, holdFp,
       mainSha: sha('m', 1), mainChangedFiles: new Set(),
     })).toBe('cache-miss');
+  });
+
+  test('same-head needs-rebuild removes the cached land verdict and prevents single-PR re-admission', async () => {
+    const stateRoot = makeRoot('repair-exclusion');
+    const pr = makePr(101);
+    const other = makePr(102);
+    const now = () => new Date('2026-12-01T07:10:00.000Z');
+    const deps: LandDeps = {
+      now, stateRoot, mode: 'shadow', slots: 2,
+      listPrs: async () => [pr, other],
+      prNow: async (n) => [pr, other].find(p => p.number === n) ?? null,
+      receipt: makeGreenReceipt,
+      olderReceiptHead: () => null,
+      focused: () => ({ pass: 1, fail: 0 }),
+      security: () => [],
+      land: async () => ({ rc: 0, text: '' }),
+      post: () => {},
+      record: () => {},
+      incremental: {
+        mainSha: () => sha('m', 1),
+        mainChangedFiles: () => new Set(),
+        receiptFingerprint: () => 'green',
+      },
+    };
+    await tickLand(deps);
+    expect(readDecideCache(stateRoot).entries[pr.number]?.action).toBe('land');
+    const repair = { at: now().toISOString(), result: 'needs-rebuild', why: 'repair attempts exhausted' } as const;
+    appendRepairRow(stateRoot, { ...repair, pr: pr.number, head: pr.head });
+    appendRepairRow(stateRoot, { ...repair, pr: other.number, head: sha('b', other.number) });
+    appendRepairRow(stateRoot, { ...repair, pr: other.number, head: other.head, synthetic: true });
+
+    expect(readDecideCache(stateRoot).entries[pr.number]).toBeUndefined();
+    const warm = await tickLand(deps);
+    expect(warm.decisions.find(d => d.pr === pr.number)).toMatchObject({ action: 'skip', why: expect.stringContaining('needs-rebuild') });
+    expect(JSON.parse(readFileSync(decideCachePath(stateRoot), 'utf8')).entries[pr.number]).toBeUndefined();
+    expect(readDecideCache(stateRoot).entries[other.number]?.action).toBe('land');
+    expect(redecideSinglePr(deps, pr, { trigger: 'repair', now: now() }).action).toBe('skip');
+    expect(readLedger(stateRoot).filter(row => row.pr === pr.number && row.event === 'decision').at(-1)?.action).toBe('skip');
+    const refreshed = { ...pr, head: sha('b', pr.number) };
+    expect(redecideSinglePr(deps, refreshed, { trigger: 'repair-push', now: now() }).action).toBe('land');
+    expect(readDecideCache(stateRoot).entries[pr.number]).toMatchObject({ head: refreshed.head, action: 'land' });
   });
 
   test('250-PR tickLand reuses 247 unchanged PRs on warm tick, evaluates only 3 dirty PRs, and keeps decideMs well under 60000ms', async () => {

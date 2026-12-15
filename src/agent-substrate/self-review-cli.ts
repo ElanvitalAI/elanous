@@ -22,9 +22,10 @@ import { HQ_RELAY_PROVIDER_NAME } from '../llm/brain-relay/client.js';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { classificationAudit, isUncategorizedSecurityHold } from './security-hold-policy.js';
 import { liveSecurityReviewState } from '../land-graph/security-review-policy.js';
+import { loadReviewHoldPolicy, parseScopedReviewFile, SAME_HEAD_REREVIEW_SCOPE, savedReviewCountUnknown, scopedReviewFile } from '../land-graph/review-hold.js';
 
 /** SECURITY-PRE-LAND-GATE-REMOVE: is the security review post-land now? (the one switch · unreadable → the standing post-land rule) */
 function securityReviewPostLandNow(): boolean {
@@ -60,6 +61,8 @@ import { createReceiptIdentity, identityGroups, loadReceiptIdentityPolicy, type 
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { classifyFinding, findingClaim, loadInterRoundPolicy, type InterRoundPolicy } from '../kit/review-loop/inter-round.js';
 import { consolidateDeltaPrior, sameDeltaClaim, type DeltaPriorConsolidation } from '../kit/review-loop/delta-prior.js';
+import { isLandGateWaiver } from '../kit/review-loop/land-gate-waiver.js';
+import { applyR1Door, diffSize, loadR1DoorPolicies, observeR1Round, r1CapState, recordR1Door, type R1DoorResult } from './review-r1-door.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 import { judSeatForSavePrefix, signJudVerdict } from '../kit/verdict-sign/index.js';
 import { appendDecompositionContext, loadReviewerContext, renderReviewerContextStatus, reviewerContextOutput, type DecompositionLookupResult, type LoadedReviewerContext, type ReviewerContextOptions } from './self-review-context.js';
@@ -72,6 +75,12 @@ export const ROLE_REVIEWER_FALLBACK_MODEL = 'openrouter/z-ai/glm-5.3';
 export const DEFAULT_REVIEWER_MIX: ReviewerMixSpec = { sol: 1, claude: 1, glm: 0 };
 /** Legacy lanes (an explicit `reviewerMix` object · tests) ⊕ the review-mix policy reviewers (graphs/policies/review-mix.yaml). */
 type ReviewLane = keyof ReviewerMixSpec | MixPolicyReviewer;
+// REVIEW-INPUT-NO-SILENT-TRUNCATION (PR46558): decimal UTF-8 byte budgets per
+// rendered turn. Reserve the larger budget for Terra, including its ACP channel.
+function reviewInputCap(lane: ReviewLane | undefined, model = ''): number {
+  return lane === 'terra' || (!lane && /\bterra\b/i.test(model)) ? 1_000_000 : 200_000;
+}
+
 const REVIEW_LANES: readonly (keyof ReviewerMixSpec)[] = ['sol', 'claude', 'glm'];
 
 /** The API model of a review-mix reviewer (graphs/policies/review-mix.yaml `reviewers.<r>.args` · never spelled here). */
@@ -170,6 +179,9 @@ export interface SelfReviewCliOpts extends ReviewerContextOptions {
   sinceReview?: string | undefined;
   /** Force a complete PR review even when a previous review is saved. */
   full?: boolean | undefined;
+  /** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review (merge-resolution · delta · excerpt — land-review-hold.yaml scoped_review.kinds) —
+   *  saved beside the head's verdict (review-results/scoped-<kind>-<PR>-<head12>.json · no stage-ledger row) · only its FAIL counts. */
+  scope?: string | undefined;
   /** Internal delta self-heal metadata; never parsed from user CLI arguments. */
   deltaHeal?: { cause: string; prescription: string } | undefined;
   /** One invocation past r5, only for a PR in OP's traffic.json allowlist; the reason is recorded before review starts. */
@@ -467,7 +479,8 @@ export function selectSavedReviewForDelta(pr: string, selector?: string, root = 
   const records: Array<SavedReviewForDelta & { mtimeMs: number }> = [];
   let sawPolicyInvalidCandidate = false;
   for (const name of names) {
-    if (!name.toLowerCase().endsWith('.json')) continue;
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review is never a delta base (it judged part of the change).
+    if (!name.toLowerCase().endsWith('.json') || parseScopedReviewFile(name)) continue;
     let raw: unknown;
     try { raw = JSON.parse(readFileSync(join(dir, name), 'utf8')); } catch { continue; }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
@@ -900,8 +913,10 @@ const reviewIdentities = new Map<GitRun, ReceiptIdentity>();
 /**
  * LAND-SMART-RECEIPT-PATCHID (대표 12-05 11:46): before any model call, a saved review of an older head whose PR-own diff identity
  * equals the current head's is THE verdict of this head (kit/receipt-identity · the land graph reads the same identity). A FAIL
- * carries as much as a PASS: when any equal-identity head failed, the newest such FAIL is reused (no reviewer shopping, no main
- * merge clearing a FAIL). The reuse is not a model round (`liveModelCalls: 0`), so a main merge never pushes a PR over the r5 cap.
+ * carries as much as a PASS: the NEWEST verdict of the equal-identity heads is reused (REVIEW-DELTA-PR-OWN-DIFF FU · OP 12-15 — was
+ * «any FAIL first», which kept #46280's main-file FAIL on every later merge head after a newer carried PASS; a main merge alone
+ * still clears nothing — it makes no new verdict). The reuse is not a model round (`liveModelCalls: 0`), so a main merge never
+ * pushes a PR over the r5 cap.
  * null = nothing to carry (no git seam · no saved review · head unread · identity changed) → the normal review path runs.
  */
 /** The review side of the one identity door (kit/receipt-identity) for this git seam — one per seam per process (memoized identities). */
@@ -942,13 +957,15 @@ export function identityCarriedReview(pr: string, currentHead: string, deps: Pic
   const byName = new RegExp(`(?:^|-)${escapedPr}(?:-|\\.json$)`, 'i');
   const saved: Array<{ file: string; head: string; row: Record<string, unknown>; at: number }> = [];
   for (const name of names) {
-    if (!name.toLowerCase().endsWith('.json') || !byName.test(name)) continue;
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review is never carried to another head.
+    if (!name.toLowerCase().endsWith('.json') || !byName.test(name) || parseScopedReviewFile(name)) continue;
     let row: Record<string, unknown>;
     try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
     const recordPr = typeof row.pr === 'string' ? row.pr : Number.isSafeInteger(row.pr) ? String(row.pr) : undefined;
     if (recordPr !== pr || typeof row.headCommit !== 'string' || !SHA40.test(row.headCommit.toLowerCase())) continue;
-    if (!isSavedReviewReusable(row).reusable) continue;
+    // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: a FAIL whose finding count is unknown is read again, never carried to another head.
+    if (!isSavedReviewReusable(row).reusable || savedReviewCountUnknown(row)) continue;
     let at = typeof row.reviewedAt === 'number' && Number.isFinite(row.reviewedAt) ? row.reviewedAt : 0;
     if (!at) try { at = statSync(join(dir, name)).mtimeMs; } catch { continue; }
     saved.push({ file: name, head: row.headCommit.toLowerCase(), row, at });
@@ -967,8 +984,96 @@ export function identityCarriedReview(pr: string, currentHead: string, deps: Pic
     verdictOf.set(key, m.same);
     if (m.same) matches.push({ ...r, patchId: m.patchId, via: m.via, kind });
   }
-  const pick = matches.find(r => r.kind === 'review-fail') ?? matches[0];
+  // REVIEW-CARRY-SAFETY-HOLES C2 (#46556 r6 edge): a head that holds a FAIL is that FAIL — a later PASS on the SAME head (forbidden
+  // FAIL→PASS on one head · fail_blocks_head) is never the verdict carried to another head; a clear of a different head still is.
+  const failHeads = new Set(saved.filter(r => String(r.row.verdict).toLowerCase() === 'fail').map(r => r.head));
+  const pick = matches.find(r => r.kind === 'review-fail' || !failHeads.has(r.head)); // newest first (the train readback's rule)
   return pick ? { row: pick.row, file: pick.file, fromHead: pick.head, patchId: pick.patchId, via: pick.via, kind: pick.kind } : null;
+}
+
+/** The PR-own files of `head` (merge-base(origin/main, head)..head) through the review git seam — added · modified · deleted, and both
+ *  sides of a rename (`--no-renames`) · null = unmeasured. */
+function prOwnFiles(git: GitRun, head: string): string[] | null {
+  if (git(['cat-file', '-e', `${head}^{commit}`]).status !== 0 && git(['fetch', '-q', 'origin', head]).status !== 0) return null;
+  const mb = git(['merge-base', 'origin/main', head]);
+  const base = mb.stdout.trim();
+  if (mb.status !== 0 || !SHA40.test(base.toLowerCase())) return null;
+  const files = git(['diff', '--name-only', '--no-renames', '-z', `${base}..${head}`]);
+  return files.status === 0 ? files.stdout.split('\0').filter(Boolean) : null;
+}
+function prOwnFileCount(git: GitRun, head: string): number | null {
+  return prOwnFiles(git, head)?.length ?? null;
+}
+
+/**
+ * REVIEW-DELTA-PR-OWN-DIFF FU r6 (#46556 terra r1–r5 · OP 12-15): was this saved review shown MORE than its head's PR-own change? —
+ * structural only (no reading of the must text: a valid finding need not name a PR-own file, #46556 terra r5). New results record
+ * `reviewedDiffScope`; older rows compare files shown (authoredFiles of an authored-only evidence, else prDiffFiles) with the head's
+ * PR-own files (#46280 938232: 495 vs 25). Such a verdict is undetermined: it is never lifted by a carry, but a fresh PR-own `--full`
+ * review does not inherit it as its delta base. Unmeasured = false.
+ */
+export function reviewShownBeyondOwnDiff(row: Record<string, unknown>, git: GitRun): boolean {
+  if (row.reviewedDiffScope === 'beyond-own') return true;
+  if (row.reviewedDiffScope === 'pr-own') return false;
+  const head = typeof row.headCommit === 'string' ? row.headCommit.toLowerCase() : '';
+  const seen = row.evidence === 'authored-only' && typeof row.authoredFiles === 'number' ? row.authoredFiles : row.prDiffFiles;
+  if (!SHA40.test(head) || typeof seen !== 'number' || !Number.isFinite(seen)) return false;
+  const own = prOwnFileCount(git, head);
+  return own !== null && seen > own;
+}
+
+/**
+ * REVIEW-DELTA-PR-OWN-DIFF FU r2·r6 (#46556 terra r1 · r5 cores): before an older verdict is carried to `currentHead`, ANY FAIL of the same
+ * PR-own diff identity saved after that verdict stands — valid or range-contaminated (undetermined), a main merge never lifts it; only
+ * a fresh PR-own review (`--full`) makes a newer verdict. `fail` names the newest · `clear` = none · `unmeasured` = no git seam (the
+ * caller then carries without saving, the pre-FU behavior).
+ */
+export function newerFailOfIdentity(pr: string, currentHead: string, base: { headCommit: string; file: string; result: Record<string, unknown> },
+  deps: Pick<SelfReviewCliDeps, 'reviewGitRun' | 'reviewRepositoryPath'>, root = effectiveInstanceRoot()):
+  { status: 'clear' | 'unmeasured' } | { status: 'fail'; head: string; file: string } {
+  const head = currentHead.toLowerCase();
+  const git = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
+  if (!git || !SHA40.test(head)) return { status: 'unmeasured' };
+  const dir = join(root, 'review-results');
+  const timeOf = (row: Record<string, unknown>, name: string): number => {
+    const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
+    if (Number.isFinite(at)) return at;
+    if (typeof row.reviewedAt === 'number' && Number.isFinite(row.reviewedAt) && row.reviewedAt > 1e12) return row.reviewedAt;
+    try { return statSync(join(dir, name)).mtimeMs; } catch { return 0; }
+  };
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return { status: 'clear' }; }
+  const baseAt = timeOf(base.result, base.file);
+  const baseHead = base.headCommit.toLowerCase();
+  const escapedPr = pr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const byName = new RegExp(`(?:^|-)${escapedPr}(?:-|\\.json$)`, 'i');
+  const fails: Array<{ file: string; head: string; at: number; row: Record<string, unknown> }> = [];
+  for (const name of names) {
+    if (!name.toLowerCase().endsWith('.json') || !byName.test(name) || name === base.file) continue;
+    let row: Record<string, unknown>;
+    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const recordPr = typeof row.pr === 'string' ? row.pr : Number.isSafeInteger(row.pr) ? String(row.pr) : undefined;
+    if (recordPr !== pr || row.reviewed !== true || String(row.verdict).toLowerCase() !== 'fail'
+      || typeof row.headCommit !== 'string' || !SHA40.test(row.headCommit.toLowerCase())) continue;
+    if (!isSavedReviewReusable(row).reusable) continue;
+    const at = timeOf(row, name);
+    // REVIEW-CARRY-SAFETY-HOLES C2: a FAIL on the carried verdict's own head stands whatever its time (FAIL→PASS on one head is
+    // forbidden — a later PASS there is never carried to another head)
+    if (at > baseAt || row.headCommit.toLowerCase() === baseHead) fails.push({ file: name, head: row.headCommit.toLowerCase(), at, row });
+  }
+  if (!fails.length) return { status: 'clear' };
+  git(['fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+  const id = reviewIdentityDoor(git);
+  // REVIEW-CARRY-SAFETY-HOLES C3: an identity that cannot be measured is not «a different change» — the carry is not stored.
+  let unmeasured = false;
+  for (const f of fails.sort((a, b) => b.at - a.at)) {
+    if (f.head === head || f.head === baseHead) return { status: 'fail', head: f.head, file: f.file };
+    const m = id.carries('review-fail', f.head, head);
+    if (m.same) return { status: 'fail', head: f.head, file: f.file };
+    if (m.unmeasured) unmeasured = true;
+  }
+  return unmeasured ? { status: 'unmeasured' } : { status: 'clear' };
 }
 
 /** Keep PR first-parent segments while excluding only merges whose second parent is on the PR base branch. */
@@ -1103,6 +1208,75 @@ export function reviewDeltaFromR2(load: () => { deltaFromR2: boolean } = () => l
  */
 export function deltaPriorFindings(base: SavedReviewForDelta): string[] {
   return base.security ? [...base.mustFix] : normalizePriorFindings(base.mustFix);
+}
+
+/** Scope the saved must list before consolidation caps it or the prompt assigns assessment numbers. */
+function scopeDeltaPrior(base: SavedReviewForDelta, pr: string, current: DiffRead, fullDiff: boolean, deps: SelfReviewCliDeps): SavedReviewForDelta {
+  const filesByFinding = new Map<string, Set<string>>();
+  if (Array.isArray(base.result.findings)) {
+    for (const row of base.result.findings) {
+      if (typeof row?.text !== 'string' || typeof row.file !== 'string' || !row.file.trim()) continue;
+      const claim = findingClaim(row.text);
+      const files = filesByFinding.get(claim) ?? new Set<string>();
+      files.add(row.file.trim().replace(/^\.\//, '').replace(/:\d+(?::\d+)?$/, ''));
+      filesByFinding.set(claim, files);
+    }
+  }
+  const barePath = /(?<![^\s("'\[,;])([\w.@+/-]+\.[\w-]+(?::\d+(?::\d+)?)?)(?=$|[\s)"'\],;!?]|\.(?:\s|$))/g;
+  const priors = base.mustFix.map(finding => {
+    const prose = finding.replace(/`[^`]*`/g, ' ');
+    const bare = [...prose.matchAll(barePath)].flatMap(([, path]) => citedReviewPaths('`' + path + '`'));
+    return [...new Set([...citedReviewPaths(finding), ...bare, ...(filesByFinding.get(findingClaim(finding)) ?? [])])];
+  });
+  if (!priors.some(files => files.length) || current.headCommitState !== 'known' || current.stale) return base;
+
+  // A saved-head interdiff omits unchanged PR-owned files. A stale tracking ref can include merged base changes.
+  const head = { state: 'known' as const, value: current.headCommit };
+  const anchors = prCompareAnchors(pr, deps);
+  if (!anchors.baseOid) return base;
+  const full = fullDiff && current.source === 'sha-pinned' && current.baseCommit === anchors.baseOid ? current
+    : readDiffViaGit(pr, head, deps, anchors.baseOid) ?? (() => {
+        const pinned = readDiffPinnedToSha(pr, head, deps, anchors);
+        return 'read' in pinned ? pinned.read : undefined;
+      })();
+  if (!full || full.stale || full.diff.status !== 0) return base;
+  const ownFiles = new Set<string>();
+  for (const line of full.diff.stdout.split('\n')) {
+    if (!line.startsWith('diff --git ')) continue;
+    const paths = diffHeaderPaths(line);
+    if (!paths) return base;
+    for (const path of paths) ownFiles.add(path);
+  }
+  if (!ownFiles.size) return base;
+
+  let policy: InterRoundPolicy;
+  try { policy = loadInterRoundPolicy(process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY || undefined); }
+  catch { return base; }
+  const securityTexts = Array.isArray(base.result.securityFindings)
+    ? base.result.securityFindings.flatMap(row => typeof row === 'string' ? [row] : typeof row?.text === 'string' ? [row.text as string] : [])
+    : [];
+  // Legacy rows may flag the entire review without identifying individual security findings.
+  if (base.result.securityClass && !securityTexts.length) return base;
+  const excludedFiles = new Set<string>();
+  const excludedClaims = new Set<string>();
+  const mustFix = base.mustFix.filter((finding, index) => {
+    const files = priors[index]!;
+    if (files.length === 0 || files.some(file => ownFiles.has(file))
+      || classifyFinding(finding, policy).class === 'security4'
+      || securityTexts.some(text => sameDeltaClaim(text, finding))) return true;
+    for (const file of files) excludedFiles.add(file);
+    excludedClaims.add(findingClaim(finding));
+    return false;
+  });
+  const n = base.mustFix.length - mustFix.length;
+  if (!n) return base;
+  deps.log('review.carried-out-of-scope', { pr, head: current.headCommit, basedOn: base.headCommit, n, files: [...excludedFiles].sort() }, { level: 'info' });
+  // The result writer also inherits structured core rows from the saved proof.
+  const result = Array.isArray(base.result.findings)
+    ? { ...base.result, findings: base.result.findings.filter(row => row?.class !== 'core' || row.fixed === true
+        || typeof row.text !== 'string' || !excludedClaims.has(findingClaim(row.text))) }
+    : base.result;
+  return { ...base, mustFix, result };
 }
 
 export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNewFindings = false, fullDiff = false): string {
@@ -1296,9 +1470,13 @@ export function reviewClearedHeads(pr: number, root: string): Set<string> {
   let names: string[];
   try { names = readdirSync(dir); } catch { return out; }
   for (const name of names) {
-    if (!name.toLowerCase().endsWith('.json') || !name.includes(`-${pr}-`)) continue;
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped clear never clears a head.
+    if (!name.toLowerCase().endsWith('.json') || !name.includes(`-${pr}-`) || parseScopedReviewFile(name)) continue;
     let row: Record<string, unknown>;
     try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
+    // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C1: the landing door's gate stamp (opwaiver-* · reviewer OP-waiver · verdict «pass») is no review —
+    // its «pass» said the bundled preflight passed, and counting it as a cleared head released the green intake's round cap.
+    if (isLandGateWaiver(name, row)) continue;
     const head = typeof row.headCommit === 'string' && COMMIT_OID.test(row.headCommit) ? row.headCommit.toLowerCase() : undefined;
     if (!head) continue;
     const triage = REVIEW_TRIAGE_FILE.test(name);
@@ -1371,6 +1549,8 @@ function savedReviewEvidence(
     if (!name.toLowerCase().endsWith('.json')) continue;
     // Round-cap defect ①: the triage file carries no `pr` and was counted as an unreadable round (#43013 · #42944 capped at 4).
     if (REVIEW_TRIAGE_FILE.test(name)) continue;
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review is not a review round of the head (its file stands beside the head's verdict).
+    if (parseScopedReviewFile(name)) continue;
     const nameSuggestsPr = matchingPrInName.test(name);
     try {
       const raw: unknown = JSON.parse(readFileSync(join(dir, name), 'utf8'));
@@ -1488,13 +1668,34 @@ export function savedReviewHeads(pr: string, root = effectiveInstanceRoot()): st
   return savedReviewEvidence(pr, root).heads;
 }
 
+/**
+ * REVIEW-DELTA-PR-OWN-DIFF FU r6 (OP 12-15 · #46280 1f0f0082): a verdict saved by a carry (승계·이월 · `liveModelCalls: 0` with its
+ * source head) is not a review the model ran on this head — savedReviewEvidence already never counts it as a round. It does not spend
+ * the head either: the head's first model review (`--full`) is admitted and replaces it as the newest verdict; a second one meets the
+ * same-head rule as ever. (The saved row is never edited by an agent — only a real review of the head replaces it.)
+ */
+function isCarriedForwardRow(result: Record<string, unknown> | null | undefined): boolean {
+  return !!result && result.reviewed === true && (result.liveModelCalls === 0 || result.modelStarted === false)
+    && (result.deltaOutcome === 'reused' || typeof result.reusedFromHead === 'string');
+}
+function isCarriedForwardResult(path: string, pr: string, head: string): boolean {
+  try {
+    const result = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+    const recordPr = typeof result.pr === 'string' ? result.pr : Number.isSafeInteger(result.pr) ? String(result.pr) : undefined;
+    return recordPr === pr && typeof result.headCommit === 'string' && result.headCommit.toLowerCase() === head.toLowerCase()
+      && isCarriedForwardRow(result);
+  } catch { return false; }
+}
+
 function isReplaceableErrorArtifact(path: string, pr: string, head: string): boolean {
   try {
     const result = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
     const recordPr = typeof result.pr === 'string' ? result.pr
       : Number.isSafeInteger(result.pr) ? String(result.pr) : undefined;
-    return recordPr === pr && result.headCommit === head && result.reviewed === false
-      && typeof result.error === 'string' && result.error.length > 0;
+    // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ②): a same-head FAIL whose finding count is unknown is not «spent» either — the
+    // land admission asks this head to be read once more (no person) before the delegation list.
+    return recordPr === pr && result.headCommit === head && ((result.reviewed === false
+      && typeof result.error === 'string' && result.error.length > 0) || (result.reviewed === true && savedReviewCountUnknown(result)));
   } catch { return false; }
 }
 
@@ -1679,7 +1880,7 @@ async function reconcileSavedReviewCapUse(
     if (readCapOverride(pr, claim)?.head !== head || !existsSync(path)) return;
     const result = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
     if (String(result?.pr) !== pr || result?.reviewed !== true || result.stale === true
-      || result.headCommit !== head || result.currentHeadCommit !== head) return;
+      || result.headCommit !== head || result.currentHeadCommit !== head || savedReviewCountUnknown(result) || isCarriedForwardRow(result)) return;
     const ledger = join(dir, 'waiver-events.jsonl');
     const grants = reviewCapGrants(dir, pr, head);
     if (grants.some((event) => event.uses > 0)) return;
@@ -2065,10 +2266,10 @@ function prCompareAnchors(pr: string, deps: SelfReviewCliDeps): { baseOid?: stri
 
 /** ⭐ diff 를 **두 SHA 에 결속해서** 산출한다 — `A→B→A` 에도 안전하다.
  *  못 하면 `null` 을 내고 호출부가 종전 sandwich 로 폴백한다(이유를 함께 기록한다). */
-function readDiffPinnedToSha(pr: string, head: CommitIdentity, deps: SelfReviewCliDeps):
+function readDiffPinnedToSha(pr: string, head: CommitIdentity, deps: SelfReviewCliDeps, anchors?: ReturnType<typeof prCompareAnchors>):
   { read: DiffRead } | { fallback: NonNullable<DiffRead['pinFallbackReason']> } {
   if (head.state !== 'known') return { fallback: 'head-unknown' };
-  const { baseOid, repo } = prCompareAnchors(pr, deps);
+  const { baseOid, repo } = anchors ?? prCompareAnchors(pr, deps);
   if (!baseOid) return { fallback: 'base-oid-unknown' };
   if (!repo) return { fallback: 'repo-unknown' };
   // ⭐ `compare/<base>...<head>` 는 **삼점**이다(merge-base 기준) — `gh pr diff` 와 같은 의미이고,
@@ -2115,15 +2316,15 @@ function readDiffPinnedToSha(pr: string, head: CommitIdentity, deps: SelfReviewC
  * (`git ls-remote origin refs/pull/<N>/head` · `git merge-base origin/main <head>` · `git diff <mergeBase>..<head>`)
  * with 0 gh GraphQL calls when `deps.git` can resolve both merge-base and head commit.
  */
-function readDiffViaGit(pr: string, head: CommitIdentity, deps: SelfReviewCliDeps): DiffRead | null {
+function readDiffViaGit(pr: string, head: CommitIdentity, deps: SelfReviewCliDeps, baseOid?: string): DiffRead | null {
   if (!deps.git || head.state !== 'known' || !/^\d+$/.test(pr)) return null;
   const hasHead = deps.git(['cat-file', '-e', `${head.value}^{commit}`], 10_000);
   if (hasHead.status !== 0) {
     const fetched = deps.git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`], 25_000);
     if (fetched.status !== 0) return null;
   }
-  let mb = deps.git(['merge-base', 'origin/main', head.value], 15_000);
-  if (mb.status !== 0) mb = deps.git(['merge-base', 'main', head.value], 15_000);
+  let mb = deps.git(['merge-base', baseOid ?? 'origin/main', head.value], 15_000);
+  if (mb.status !== 0 && !baseOid) mb = deps.git(['merge-base', 'main', head.value], 15_000);
   const mergeBase = mb.status === 0 ? mb.stdout.trim() : '';
   if (!COMMIT_OID.test(mergeBase)) return null;
   const diff = deps.git(['diff', `${mergeBase}..${head.value}`], 25_000);
@@ -2940,6 +3141,48 @@ export function requestSavedClassification(input: {
   } catch { return 'request-failed'; }
 }
 
+/**
+ * REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE (0.4.17 P0 · 12-16 #46741): would saving `next` at the head's own file lower a verdict the land
+ * reads? = the file is `pr-<PR>-<head12>.json` of this head holding a reviewed, known-count FAIL with open musts (not a carry) and `next`
+ * does not still block the head — judged by its open core set, never by its verdict word (#46773 r1: a «fail» with no open core —
+ * edge-only · musts dropped — clears in the admission like a warn). Only these replace the file: a result that still blocks (a classified
+ * open core · an unknown finding count), this same head's delta assessment (E1: a later full review whose assessment closes every open
+ * must releases the head), and the door's conscious fresh review of an undetermined base (`sameHeadFresh`). Unreadable file = no.
+ */
+export function sameHeadLowering(path: string, pr: string | number, head: string, next: Record<string, unknown>): boolean {
+  if (basename(path) !== `pr-${pr}-${head.slice(0, 12)}.json`) return false;
+  if (next.reviewed !== true || typeof next.sameHeadFresh === 'string') return false;
+  const nextProof = readReviewProof(next);
+  const stillBlocks = String(next.verdict ?? '').toLowerCase() === 'fail'
+    // an unknown count or an invalid classification blocks in the admission (fail closed) · a valid one blocks with an open core
+    && (savedReviewCountUnknown(next) || nextProof.invalidFindings === true || (!!nextProof.findings && sameHeadOpenMusts(next).length > 0));
+  if (stillBlocks) return false;
+  if (next.deltaOutcome === 'reviewed' && typeof next.basedOn === 'string' && next.basedOn.toLowerCase() === head.toLowerCase()) return false;
+  let saved: Record<string, unknown>;
+  try { saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>; } catch { return false; }
+  if (saved.reviewed !== true || typeof saved.headCommit !== 'string' || saved.headCommit.toLowerCase() !== head.toLowerCase()
+    || String(saved.verdict ?? '').toLowerCase() !== 'fail' || isCarriedForwardRow(saved) || savedReviewCountUnknown(saved)) return false;
+  return sameHeadOpenMusts(saved).length > 0;
+}
+
+/** The open musts of a saved review row (a classified row: its open core findings · else its mustFix) — the parse placeholder and a
+ *  «no finding» note (`(없음)` …) never count. */
+export function sameHeadOpenMusts(row: Record<string, unknown>): string[] {
+  const proof = readReviewProof(row);
+  const musts = proof.findings ? openCore(proof).map(f => f.text)
+    : Array.isArray(row.mustFix) ? row.mustFix.filter((m): m is string => typeof m === 'string') : [];
+  return musts.filter(m => !isUnparsedFailPlaceholder(m) && !isNoneSentinelFinding(m));
+}
+
+/** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: why `--scope` is refused (not a policy kind · rides --full / --since-review) · null = fine / absent. */
+export function reviewScopeRefusal(opts: Pick<SelfReviewCliOpts, 'scope' | 'full' | 'sinceReview'>): string | null {
+  if (opts.scope === undefined) return null;
+  let kinds: readonly string[] = [];
+  try { kinds = loadReviewHoldPolicy().scopedReview?.kinds ?? []; } catch { kinds = []; }
+  if (!kinds.includes(opts.scope)) return `--scope 는 ${kinds.length ? kinds.join(' · ') : '(정책에 scoped_review.kinds 없음)'} 중 하나여야 합니다: ${opts.scope}`;
+  return opts.full || opts.sinceReview !== undefined ? '--scope 는 --full · --since-review 와 함께 쓸 수 없습니다(범위 한정 판정은 head 판정을 대체하지 않는다).' : null;
+}
+
 export async function persistReviewedResult(input: {
   enriched: Record<string, unknown>; pinnedHead: string; pr: string | number; canonicalResultPath: string;
   normalized: { result: Record<string, unknown>; count: number };
@@ -2951,13 +3194,21 @@ export async function persistReviewedResult(input: {
   /** r22 — JUD-C #128865/OP #128881: false 이면 must-fix 신호를 발화하지 않는다 — 믹스 lane 자식의
    *  --save 저장처럼 같은 head 의 발화 주체가 다른 경로(믹스 집계)에 있을 때 이중 발화를 막는다. */
   lessonSignal?: boolean;
-}): Promise<void> {
-  const { enriched, pinnedHead, pr, canonicalResultPath, normalized, stageReview, lessonOptions, lessonSignal = true } = input;
-  mkdirSync(dirname(canonicalResultPath), { recursive: true });
+}): Promise<{ path: string; scope?: string }> {
+  const { enriched, pinnedHead, pr, normalized, lessonOptions } = input;
+  mkdirSync(dirname(input.canonicalResultPath), { recursive: true });
   if (enriched.headCommit !== pinnedHead || enriched.stale === true
     || enriched.currentHeadCommit !== pinnedHead) {
     throw new Error('review result is not pinned to the confirmed current PR head');
   }
+  // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review (declared) — or an undeclared clear that would lower this head's open-must FAIL —
+  // is saved beside the head's verdict (scoped-<kind>-<PR>-<head12>.json) with no stage-ledger row on the head and no must-fix signal: the
+  // head's own file and the review ledger keep the strictest verdict for every land reader.
+  const declared = typeof enriched.reviewScope === 'string' && enriched.reviewScope ? enriched.reviewScope : null;
+  const scope = declared ?? (sameHeadLowering(input.canonicalResultPath, pr, pinnedHead, enriched) ? SAME_HEAD_REREVIEW_SCOPE : null);
+  const canonicalResultPath = scope ? join(dirname(input.canonicalResultPath), scopedReviewFile(scope, pr, pinnedHead)) : input.canonicalResultPath;
+  const stageReview = scope ? undefined : input.stageReview;
+  const lessonSignal = scope ? false : input.lessonSignal ?? true;
   const stageMeta = stageReview
     ? recordSavedReviewStage(
       String(pr),
@@ -2976,6 +3227,7 @@ export async function persistReviewedResult(input: {
     ...normalized.result,
     ...(securityFindings !== undefined ? { securityFindings } : {}),
     ...(resolvedLedgerId ? { ledgerId: resolvedLedgerId, reviewId: resolvedLedgerId } : {}),
+    ...(scope ? { reviewScope: scope, ...(declared ? {} : { sameHeadKept: basename(input.canonicalResultPath) }) } : {}),
   };
   const output: Record<string, unknown> = { ...baseResult, classificationAudit: classificationAudit(baseResult) };
   // LAND-SMART-MERGE-NOT-REFUSE ③(c) REVIEW-LOOP: the overlap record's smart-merge forecast rides on the review result —
@@ -2998,6 +3250,7 @@ export async function persistReviewedResult(input: {
       await emitReviewMustFixSignal(lessonOptions ?? {}, pr, pinnedHead, mustFix);
     }
   } catch { /* lesson emission cannot break review persistence */ }
+  return { path: canonicalResultPath, ...(scope ? { scope } : {}) };
 }
 
 function writeReviewArtifact(path: string, contents: string): void {
@@ -3113,6 +3366,12 @@ export async function runSelfReviewCliCommand(
   const pins: ReviewWorktree[] = [];
   const capAttempt: ReviewCapAttempt = {};
   try {
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a bad --scope is refused before any route (the mix pre-checks included).
+    const scopeWhy = reviewScopeRefusal(opts);
+    if (scopeWhy) {
+      deps.error(scopeWhy);
+      return { results: opts.json ? [{ reviewed: false, refusal: 'review-scope-conflict', failureReason: scopeWhy }] : [], failed: 1 };
+    }
     // REVIEW-MIX-CLAUDE-ACP-HALF (대표 11-30): no explicit mix → the ONE policy (graphs/policies/review-mix.yaml) decides the
     // reviewer per PR. An explicit `reviewerMix` object keeps the legacy sol/claude/glm lanes (tests); null disables the mix.
     // The legacy config keys (llm-policy roles.reviewerMix · roleLlm.reviewerMix) are no longer a second source.
@@ -3199,8 +3458,9 @@ export async function runSelfReviewCliCommand(
         const mixRoundSame = priorEvidence.heads.length > 1 ? reviewRoundSame(deps) : null;
         const capWasActive = reviewRoundCount(priorEvidence.heads, priorEvidence.unreadableFiles.length, undefined, mixRoundSame ?? undefined).rounds >= REVIEW_CAP_R5_LIMIT;
         const canonicalResultPath = join(effectiveInstanceRoot(), 'review-results', `pr-${pr}-${pinnedHead.slice(0, 12)}.json`);
-        if (capWasActive && existsSync(canonicalResultPath)
-          && !isReplaceableErrorArtifact(canonicalResultPath, pr, pinnedHead)) {
+        // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review is saved beside and spends no round of the head.
+        if (capWasActive && existsSync(canonicalResultPath) && opts.scope === undefined
+          && !isReplaceableErrorArtifact(canonicalResultPath, pr, pinnedHead) && !isCarriedForwardResult(canonicalResultPath, pr, pinnedHead)) {
           const refusalFields = capRefusalFields('same-head-spent', { existingResult: canonicalResultPath,
             requestedReason: opts.overCapReason?.trim(), authorizationReason: readCapOverride(pr)?.reason });
           const message = capRefusalLine(pr, refusalFields, '동일 head 리뷰 결과가 이미 저장되어 있습니다.');
@@ -3220,7 +3480,10 @@ export async function runSelfReviewCliCommand(
             : [{ lane }]);
         let completedChannel: ReviewChannel | undefined;
         let attemptedChannel: ReviewChannel | undefined;
+        let rejectedCap = 0;
+        let packDropped = false;
         for (const [index, { lane, channel }] of attempts.entries()) {
+          if (reviewInputCap(lane) <= rejectedCap) continue;
           const observedHead = prHeadCommit(pr, deps);
           if (observedHead.state !== 'known' || observedHead.value !== pinnedHead) {
             last = { pr, reviewed: false, refusal: 'reviewer-mix-head-changed', stale: true,
@@ -3230,7 +3493,7 @@ export async function runSelfReviewCliCommand(
             break;
           }
           const laneOpts: SelfReviewCliOpts = {
-            ...opts, reviewerMix: undefined, reviewerMixPrimaryLane: lanes[0], reviewerMixAttemptLane: lane,
+            ...opts, ...(packDropped ? { noContextPack: true } : {}), reviewerMix: undefined, reviewerMixPrimaryLane: lanes[0], reviewerMixAttemptLane: lane,
             reviewerMixExpectedHead: pinnedHead, reviewerMixCapClaimed: Boolean(capAttempt.finish),
             disableClaudeGlmFallback: true, json: true,
             ...(channel ? { reviewChannel: channel } : {}),
@@ -3259,6 +3522,12 @@ export async function runSelfReviewCliCommand(
             last = { pr, reviewed: false, failureReason: safeLogText(error instanceof Error ? error.message : String(error), 400) };
           } finally {
             for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+          }
+          if (last?.inputTooLarge) {
+            rejectedCap = reviewInputCap(lane);
+            packDropped ||= Array.isArray(last.droppedParts) && last.droppedParts.includes('context-pack');
+            deps.log('review.input-too-large', { pr, lane, inputBytes: last.inputBytes, cap: rejectedCap, packDropped }, { level: 'warn' });
+            continue; // No model call, quota failure or PR-side retry spent.
           }
           // REVIEW-ON-SPOT-VIA-RELAY: the relay refused / dropped the turn — a refusal class (retry wait), not a reviewer failure.
           const relayCode = placed?.relay && last?.reviewed !== true ? relayFailureCode(last?.failureReason ?? last?.error) : null;
@@ -3312,7 +3581,9 @@ export async function runSelfReviewCliCommand(
         if (result) {
           const selectedLane = completedLane ?? attemptedLane;
           const selectedChannel = completed ? completedChannel : attemptedChannel;
-          const enriched: Record<string, unknown> = { ...result, ...(placed ? { headCommit: result.headCommit ?? pinnedHead, reviewer: placed.reviewer, ...(placed.fallback ? { fallback: placed.fallback } : {}) } : {}),
+          const enriched: Record<string, unknown> = { ...result,
+            ...(packDropped ? { droppedParts: ['context-pack'] } : {}),
+            ...(placed ? { headCommit: result.headCommit ?? pinnedHead, reviewer: placed.reviewer, ...(placed.fallback ? { fallback: placed.fallback } : {}) } : {}),
             reviewerMixPrimaryLane: placed?.decision?.primary ?? lanes[0],
             ...(placed?.decision ? { reviewerFingerprint: placed.fallback
               ? placed.decision.fingerprint.replace(/^reviewer=\S+/u, `reviewer=${placed.reviewer}`).replace(/ · account=[^ ·]+/u, '')
@@ -3330,7 +3601,7 @@ export async function runSelfReviewCliCommand(
               // r22 — JUD-C #128865/OP #128881: 믹스 집계가 이 head 의 유일한 canonical 저장·발화
               // 주체다 — lane 자식(r21 이후 persistReviewedResult 진입)은 reviewerMixPrimaryLane
               // 플래그로 canonical 저장을 건너뛰므로 여기가 정확히 1회만 저장·발화한다.
-              await persistReviewedResult({
+              const saved = await persistReviewedResult({
                 enriched, pinnedHead, pr, canonicalResultPath, normalized,
                 stageReview: {
                   reviewer: placed?.reviewer ?? String(enriched.reviewer ?? enriched.model ?? 'review'),
@@ -3340,7 +3611,14 @@ export async function runSelfReviewCliCommand(
                 ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}),
               });
               capAttempt.markSaved?.();
-              const classificationStatus = requestSavedClassification({ path: canonicalResultPath, pr, head: pinnedHead,
+              if (saved.scope) {
+                deps.log('review.saved-beside', { pr, head: pinnedHead, scope: saved.scope, file: basename(saved.path), kept: basename(canonicalResultPath) }, { level: saved.scope === SAME_HEAD_REREVIEW_SCOPE ? 'warn' : 'info' });
+                deps.error(`PR ${pr}: ${saved.scope === SAME_HEAD_REREVIEW_SCOPE ? '이 head 의 열린 must FAIL 을 낮추는 재판정 — ' : `범위 한정(${saved.scope}) 판정 — `}head 판정(${basename(canonicalResultPath)})은 그대로 · 이 결과는 옆에 저장: ${basename(saved.path)}`);
+              }
+              // REVIEW-TRIAGE-AT-HAND-DOOR: the mix saved the lane's row — observe it here (ledger ⊕ status ⊕ reject comment), once.
+              const seen = observeR1Round({ root: effectiveInstanceRoot(), row: enriched, pr, head: pinnedHead, now: new Date(deps.now()), gh: deps.gh });
+              if (seen.error || seen.commented !== undefined) deps.log('review.r1-observed', { pr, head: pinnedHead, ...seen }, { level: seen.error || (seen.commented ?? 0) !== 0 ? 'warn' : 'info' });
+              const classificationStatus = requestSavedClassification({ path: saved.path, pr, head: pinnedHead,
                 result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,
                 currentHead: () => { const current = prHeadCommit(pr, deps); return current.state === 'known' ? current.value : undefined; } });
               if (opts.classificationFrom || opts.classificationTo) deps.log('review.classification-request', { pr, head: pinnedHead, status: classificationStatus });
@@ -3349,7 +3627,8 @@ export async function runSelfReviewCliCommand(
               deps.error(`PR ${pr}: 리뷰 결과 저장 실패 (${canonicalResultPath}): ${error instanceof Error ? error.message : String(error)}`);
             }
           }
-          if (!opts.json) deps.print(`\n━━ PR ${pr} (${String(enriched.model ?? 'review failed')}) ━━\n${deps.renderReview(enriched as unknown as ReviewResult)}`);
+          if (!opts.json && enriched.inputTooLarge) deps.error(String(enriched.failureReason));
+          else if (!opts.json) deps.print(`\n━━ PR ${pr} (${String(enriched.model ?? 'review failed')}) ━━\n${deps.renderReview(enriched as unknown as ReviewResult)}`);
         }
         if (!completed || completedWithError) failed += 1;
       }
@@ -3421,6 +3700,13 @@ async function runSelfReviewCliCommandPinned(
   if (opts.full && opts.sinceReview !== undefined) {
     deps.error('--full 과 --since-review 는 함께 쓸 수 없습니다.');
     return { results: opts.json ? [{ reviewed: false, refusal: 'review-scope-conflict' }] : [], failed: 1 };
+  }
+  // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: --scope names a scope of the policy (land-review-hold.yaml scoped_review.kinds) and is a partial
+  // judgement — never a full / delta round (those judge the whole change and may release a head).
+  const scopeWhy = reviewScopeRefusal(opts);
+  if (scopeWhy) {
+    deps.error(scopeWhy);
+    return { results: opts.json ? [{ reviewed: false, refusal: 'review-scope-conflict', failureReason: scopeWhy }] : [], failed: 1 };
   }
   // An explicit API model is the caller's reviewer choice even when a default ACP lane supplied both flags.
   const requestedModel = opts.model?.trim() || undefined;
@@ -3629,10 +3915,31 @@ async function runSelfReviewCliCommandPinned(
     }
     deps.observeDoctorReview?.('round-counted', { pr, previousRoundCount, round: previousRoundCount + 1 });
     const opAllowed = opAllowsReviewOverCap(pr);
+    // REVIEW-TRIAGE-AT-HAND-DOOR (대표 12-14 19:0x «r5 상한은 r1 코어가 아직 열려 있을 때만 추가 라운드»): past the cap the PR's r1
+    // evaluation decides — an open r1 core admits the round (no person) · every r1 core closed = no review needed (the land door).
+    // No r1 evaluation (never failed · no policy) = the old release (OP allowlist ⊕ --over-cap-reason).
+    const r1Cap = previousRoundCount >= REVIEW_CAP_R5_LIMIT && capExemptHead === undefined && !opts.reviewerMixCapClaimed
+      ? r1CapState(pr, effectiveInstanceRoot(), 'author') : null;
+    const r1CoreOpen = (r1Cap?.open ?? 0) > 0;
+    if (r1Cap && !r1CoreOpen && !(opAllowed && reason)) {
+      const message = `PR ${pr}: all r1 cores are closed (r1 ${r1Cap.r1Head.slice(0, 12)}). After the review cap (${REVIEW_CAP_R5_LIMIT}), an extra round requires an open r1 core or an OP allowlist entry and --over-cap-reason <reason>.`;
+      deps.observeDoctorReview?.('cap-refused', { pr, head: capPolicyHead, previousRoundCount, round: previousRoundCount + 1, reason: 'r1-core-closed' }, { level: 'info' });
+      deps.log('review.r1-cap', { pr, head: capPolicyHead, decision: 'r1-core-closed', previousRoundCount, r1Head: r1Cap.r1Head }, { level: 'info' });
+      try { const pol = loadR1DoorPolicies(); if (pol) recordR1Door(effectiveInstanceRoot(), pol, [{ at: new Date(deps.now()).toISOString(), kind: 'cap', pr: Number(pr), head: capPolicyHead, decision: 'r1-core-closed', open: 0, previousRounds: previousRoundCount }], new Date(deps.now())); } catch { /* observation only */ }
+      deps.error(message);
+      if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, verdict: null, refusal: 'r1-core-closed',
+        failureReason: 'r1-core-closed', previousRoundCount, headCommit: capPolicyHead, r1Cap });
+      failed += 1;
+      continue;
+    }
+    if (r1Cap && r1CoreOpen) {
+      deps.log('review.r1-cap', { pr, head: capPolicyHead, decision: 'r1-core-open', previousRoundCount, open: r1Cap.open, r1Head: r1Cap.r1Head }, { level: 'info' });
+      try { const pol = loadR1DoorPolicies(); if (pol) recordR1Door(effectiveInstanceRoot(), pol, [{ at: new Date(deps.now()).toISOString(), kind: 'cap', pr: Number(pr), head: capPolicyHead, decision: 'r1-core-open', open: r1Cap.open, previousRounds: previousRoundCount }], new Date(deps.now())); } catch { /* observation only */ }
+    }
     const capPreflightPolicy = decideReviewCapPolicy({ pr, head: capPolicyHead,
       previousReviewCount: previousRoundCount, opAllowlisted: opAllowed, overCapReason: reason,
       priorAuthorization: authorization !== undefined && opAllowed, capClaimed: opts.reviewerMixCapClaimed,
-      mainMergeReviewInherited: capExemptHead !== undefined });
+      mainMergeReviewInherited: capExemptHead !== undefined, r1CoreOpen });
     if (previousRoundCount >= REVIEW_CAP_R5_LIMIT) {
       deps.observeDoctorReview?.('cap-attempt', { pr, previousRoundCount, round: previousRoundCount + 1, reasonProvided: Boolean(reason), opAllowed, mainMergeExempt: capExemptHead !== undefined }, { level: 'warn' });
     }
@@ -3667,6 +3974,15 @@ async function runSelfReviewCliCommandPinned(
     // the reviewer sees the PR's whole change, the verdict is the delta verdict (review-inter-round.yaml delta_from_r2).
     const deltaFromR2 = !fullAfterMainMerge && opts.sinceReview === undefined && reviewDeltaFromR2();
     let assessFullDiff: string | undefined;
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: the door chose a fresh review over this head's own FAIL (its base is undetermined) — the save may replace it.
+    let sameHeadFresh: string | undefined;
+    // REVIEW-DELTA-PR-OWN-DIFF FU ②: --full = merge-base(head, origin/main)..head read in the review repository (readDiffViaGit) — a
+    // stale tracking ref puts main commits into «the PR's whole change». Refresh it once before the read and before the delta base is judged (fail-soft · observed).
+    if (opts.full && deps.git) {
+      const fetched = deps.git(['fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main'], 30_000);
+      deps.log('review.full-main-refresh', { pr, status: fetched.status, ...(fetched.status !== 0 ? { stderr: fetched.stderr.slice(-200) } : {}) },
+        { level: fetched.status === 0 ? 'info' : 'warn' });
+    }
     if (!opts.full || deltaFromR2) {
       const selected = selectSavedReviewForDelta(pr, opts.sinceReview);
       if ('error' in selected && opts.full) {
@@ -3693,8 +4009,42 @@ async function runSelfReviewCliCommandPinned(
           fullDiffForContextualDelta = current.state === 'known' && current.value.toLowerCase() === deltaBase.headCommit;
         } else if (opts.sinceReview === undefined) {
           const current = prHeadCommit(pr, deps);
-          if (current.state === 'known' && current.value.toLowerCase() === deltaBase.headCommit) deltaBase = undefined;
-          else if (opts.full) assessFullDiff = 'full-requested';
+          // REVIEW-CARRY-SAFETY-HOLES C1 (#46556 r6 edge): a verdict carried onto this very head is not a review of it — under --full a
+          // carried FAIL whose reviewer saw only the PR-own change stays the delta base (its musts must be judged · no fresh PASS
+          // covers an unfixed defect); a scope-contaminated one is dropped below like any other (one fresh PR-own review · #46280).
+          const sameHead = current.state === 'known' && current.value.toLowerCase() === deltaBase.headCommit;
+          const carriedHere = sameHead && opts.full && isCarriedForwardRow(deltaBase.result);
+          // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE ② (12-16 #46741: two «merge resolution only» re-reviews of the r1 FAIL head ran fresh and
+          // saved warn over 3 open core musts): an undeclared re-review of a head whose saved verdict is a known-count FAIL with open musts
+          // keeps that FAIL as its delta base — the reviewer assesses every open must over the whole PR-own diff (an incomplete assessment
+          // saves nothing · all closed = the head is released, E1). A declared --scope review runs fresh and is saved beside (never here).
+          const openHere = sameHead && !carriedHere && !opts.scope && !isCarriedForwardRow(deltaBase.result)
+            && String(deltaBase.result.verdict).toLowerCase() === 'fail' && !savedReviewCountUnknown(deltaBase.result)
+            && sameHeadOpenMusts(deltaBase.result).length > 0;
+          if (sameHead && !carriedHere && !openHere) deltaBase = undefined;
+          else if (openHere) {
+            const scopeGit = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
+            if (scopeGit && reviewShownBeyondOwnDiff(deltaBase.result, scopeGit)) {
+              // #46280: a FAIL shown more than its head's PR-own change is undetermined — one fresh PR-own review replaces it.
+              deps.log('review.full-fresh', { pr, basedOn: deltaBase.headCommit, basedOnReview: deltaBase.file, reason: 'base-shown-beyond-own-diff' }, { level: 'info' });
+              sameHeadFresh = 'base-shown-beyond-own-diff';
+              deltaBase = undefined;
+            } else {
+              assessFullDiff = 'same-head-open-must';
+              deps.log('review.same-head-open-must', { pr, head: deltaBase.headCommit, basedOnReview: deltaBase.file,
+                open: sameHeadOpenMusts(deltaBase.result).length }, { level: 'info' });
+            }
+          } else if (opts.full) {
+            // REVIEW-DELTA-PR-OWN-DIFF FU r6 (#46556 terra r5): a FAIL whose reviewer was shown more than its head's PR-own change is
+            // undetermined — its priors cannot be judged against the PR-own diff (#46280 1f0f0082: delta-assessment-invalid on a main-file
+            // CSP must). --full then reviews the PR-own diff fresh (no delta base · its verdict is saved as this head's and is the newest
+            // of the identity); any other base keeps the delta-from-r2 verdict (no reviewer shopping by --full).
+            const scopeGit = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
+            if (String(deltaBase.result.verdict).toLowerCase() === 'fail' && scopeGit && reviewShownBeyondOwnDiff(deltaBase.result, scopeGit)) {
+              deps.log('review.full-fresh', { pr, basedOn: deltaBase.headCommit, basedOnReview: deltaBase.file, reason: 'base-shown-beyond-own-diff' }, { level: 'info' });
+              deltaBase = undefined;
+            } else assessFullDiff = 'full-requested';
+          }
         }
       }
     }
@@ -3757,14 +4107,26 @@ async function runSelfReviewCliCommandPinned(
       failed += 1;
       continue;
     }
+    // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ②): a head with no PR-authored delta never inherits a FAIL whose finding count is
+    // unknown — the land asks that change to be read again, so the head is read whole (a delta round over it still drops the placeholder).
+    // REVIEW-DELTA-PR-OWN-DIFF: an explicit --since-review base whose delta is empty (the new head only merged main) is the same
+    // «no PR-authored change» — delta 0 carries that saved verdict (was: an empty diff sent on to the reviewer / the cap range).
+    if (deltaBase && !assessFullDiff && !fullDiffForContextualDelta && 'read' in diffResult && !diffResult.read.diff.stdout.trim()
+      && savedReviewCountUnknown(deltaBase.result)) {
+      deltaBase = undefined;
+      diffResult = { read: readDiffAtHead(pr, deps) };
+    }
     // A head containing only clean main merges has no PR-authored delta.
     // REVIEW-INTERDIFF-ONLY + REVIEW-DELTA-OWN-DIFF: reuse ONLY when the saved verdict is valid under current policy.
-    if (deltaBase && !assessFullDiff && opts.sinceReview === undefined && 'read' in diffResult && !diffResult.read.diff.stdout.trim()
+    if (deltaBase && !assessFullDiff && !fullDiffForContextualDelta && 'read' in diffResult && !diffResult.read.diff.stdout.trim()
       && isSavedReviewReusable(deltaBase.result).reusable) {
       const { headCommit, currentHeadCommit, currentHeadCommitState, stale } = diffResult.read;
       if (currentHeadCommitState === 'known' && currentHeadCommit === headCommit && !stale) {
-        const reused = { ...deltaBase.result, headCommit, currentHeadCommit, stale: false, liveModelCalls: 0, modelStarted: false,
-          deltaOutcome: 'reused',
+        // REVIEW-DELTA-PR-OWN-DIFF FU: the carried row is a new result at the carry time (`at`) — the base's own time, ledger id and
+        // explicit reviewedAt stay with the base row.
+        const { reviewedAt: _reviewedAt, ledgerId: _ledgerId, reviewId: _reviewId, ...baseRow } = deltaBase.result;
+        const reused: Record<string, unknown> = { ...baseRow, headCommit, currentHeadCommit, stale: false, liveModelCalls: 0, modelStarted: false,
+          at: new Date().toISOString(), deltaOutcome: 'reused',
           reusedFromHead: ownDiffReuseMeta?.reusedFromHead ?? deltaBase.headCommit,
           reusedReviewFile: ownDiffReuseMeta?.reusedReviewFile ?? deltaBase.file,
           ...(ownDiffReuseMeta?.oldPatchId !== undefined ? { oldPatchId: ownDiffReuseMeta.oldPatchId } : {}),
@@ -3772,6 +4134,52 @@ async function runSelfReviewCliCommandPinned(
           deltaHeal: { cause: 'delta-no-authored-change', prescription: 'reuse-saved-verdict', result: 'verdict-reused' } };
         deps.log('review.delta-heal', { pr, cause: 'delta-no-authored-change', prescription: 'reuse-saved-verdict',
           result: 'verdict-reused', headCommit: diffResult.read.headCommit, reusedFromHead: deltaBase.headCommit, reusedReviewFile: deltaBase.file }, { level: 'info' });
+        // REVIEW-DELTA-PR-OWN-DIFF FU (OP 12-15 · #46280 1f0f0082: «main 병합만 → 저장 PASS 승계» printed PASS but saved nothing, so the land
+        // graph and the identity carry kept reading the older FAIL): the carried verdict IS this head's result — saved as this head's
+        // result file ⊕ the review stage ledger, its source in reusedReviewFile. A mix lane returns its row to the mix (which saves it);
+        // a reviewed result already saved for this very head is never overwritten (no verdict shopping on one head).
+        // REVIEW-DELTA-PR-OWN-DIFF FU r2·r6 (#46556 terra r1 · r5 cores): any FAIL of this PR-own diff saved after the carried verdict
+        // stands — a main merge plus `--since-review <older PASS>` never lifts it (a range-contaminated FAIL is undetermined, not void:
+        // `--full` makes the fresh verdict). No git seam = carried for this run only, never saved (the pre-FU behavior).
+        const standing = String(reused.verdict).toLowerCase() === 'fail' ? { status: 'clear' as const }
+          : newerFailOfIdentity(pr, headCommit, deltaBase, deps);
+        if (standing.status === 'fail') {
+          const message = `PR ${pr}: 같은 PR-own diff 의 더 최근 FAIL(${standing.head.slice(0, 12)} · ${standing.file})이 있어 ${deltaBase.headCommit.slice(0, 12)} 의 판정을 승계하지 않는다 — main 병합만으로 FAIL 은 풀리지 않는다 · 새 판정은 PR-own 전체 리뷰(--full)로.`;
+          deps.log('review.carry-refused', { pr, head: headCommit, basedOn: deltaBase.headCommit, standingFail: standing.head, standingFailFile: standing.file }, { level: 'warn' });
+          deps.error(message);
+          if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, verdict: null, refusal: 'newer-fail',
+            failureReason: 'carry-refused:newer-fail', deltaOutcome: 'refused', deltaRefusal: 'newer-fail', headCommit,
+            standingFailHead: standing.head, standingFailFile: standing.file });
+          failed += 1;
+          continue;
+        }
+        if (!opts.reviewerMixPrimaryLane && COMMIT_OID.test(headCommit) && standing.status === 'clear') {
+          const resultsDir = join(effectiveInstanceRoot(), 'review-results');
+          const canonical = join(resultsDir, `pr-${pr}-${headCommit.slice(0, 12)}.json`);
+          const named = opts.save !== undefined && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)
+            ? join(resultsDir, `${opts.save}-${pr}-${headCommit.slice(0, 12)}.json`) : undefined;
+          const normalized = normalizeSavedReviewMustFix(reused);
+          try {
+            // #46556 terra r1 core 2: a reviewed result already saved for this head wins — neither the canonical nor a named copy is written.
+            if (existsSync(canonical) && !isReplaceableErrorArtifact(canonical, pr, headCommit)) {
+              deps.log('review.carried-not-saved', { pr, head: headCommit, reason: 'head-result-exists', existing: basename(canonical) }, { level: 'warn' });
+            } else {
+              await persistReviewedResult({ enriched: reused, pinnedHead: headCommit, pr, canonicalResultPath: canonical, normalized,
+                stageReview: { reviewer: String(reused.reviewer ?? reused.model ?? 'review'), resultsDir }, lessonSignal: false });
+              deps.log('review.carried-saved', { pr, head: headCommit, file: basename(canonical), reusedReviewFile: deltaBase.file,
+                verdict: reused.verdict }, { level: 'info' });
+              if (named && named !== canonical) {
+                await persistReviewedResult({ enriched: reused, pinnedHead: headCommit, pr, canonicalResultPath: named, normalized, lessonSignal: false });
+              }
+            }
+          } catch (error) {
+            failed += 1;
+            deps.error(`PR ${pr}: 승계 판정 저장 실패: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        } else if (standing.status === 'unmeasured') {
+          // REVIEW-CARRY-SAFETY-HOLES C3: «identity unmeasured» — the carried verdict is shown for this run only and never stored.
+          deps.log('review.carried-not-saved', { pr, head: headCommit, reason: 'identity-unmeasured' }, { level: 'warn' });
+        }
         if (opts.json || opts.save !== undefined) results.push(reused);
         else deps.print(`\n━━ PR ${pr} (${String(deltaBase.result.model ?? 'saved review')}) ━━\n${deps.renderReview(reused as unknown as ReviewResult)}\n판정 재사용: ${deltaBase.headCommit}`);
         continue;
@@ -3897,7 +4305,7 @@ async function runSelfReviewCliCommandPinned(
       const pinnedCapPolicy = decideReviewCapPolicy({ pr, head: diffRead.headCommit,
         previousReviewCount: previousRoundCount, opAllowlisted: opAllowed, overCapReason: reason,
         priorAuthorization: authorization !== undefined && opAllowed, capClaimed: opts.reviewerMixCapClaimed,
-        mainMergeReviewInherited: mainMergeCapExempt });
+        mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen });
       if (!pinnedCapPolicy.allowed) {
         const message = `PR ${pr}: pinned diff head가 main-merge-only 예외를 충족하지 않아 r5 상한 예외가 필요합니다.`;
         if (COMMIT_OID.test(diffRead.headCommit)) writeReviewLoopBreakerLock(pr, diffRead.headCommit, 'review-cap-exceeded');
@@ -3932,7 +4340,7 @@ async function runSelfReviewCliCommandPinned(
     const loopPolicy = decideReviewCapPolicy({ pr, head: diffRead.headCommit, previousReviewCount: previousRoundCount,
       opAllowlisted: opAllowed, overCapReason: reason,
       priorAuthorization: authorization !== undefined && opAllowed, capClaimed: opts.reviewerMixCapClaimed,
-      mainMergeReviewInherited: mainMergeCapExempt,
+      mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen,
       ...(loopLock ? { loopBreaker: { reason: String(loopLock.reason ?? 'review-loop-lock-corrupt'),
         ...(typeof loopLock.head === 'string' ? { head: loopLock.head } : {}) } } : {}),
     });
@@ -3958,7 +4366,8 @@ async function runSelfReviewCliCommandPinned(
       ? join(effectiveInstanceRoot(), 'review-results', `pr-${pr}-${diffRead.headCommit.slice(0, 12)}.json`)
       : undefined;
     if ((shouldPersistCapResult || loopWaiverClaimRequired) && canonicalResultPath && existsSync(canonicalResultPath)
-      && !isReplaceableErrorArtifact(canonicalResultPath, pr, diffRead.headCommit)) {
+      && !isReplaceableErrorArtifact(canonicalResultPath, pr, diffRead.headCommit)
+      && !isCarriedForwardResult(canonicalResultPath, pr, diffRead.headCommit)) {
       const refusalFields = capRefusalFields('same-head-spent', { existingResult: canonicalResultPath,
         requestedReason: reason, authorizationReason: authorization?.reason });
       const message = capRefusalLine(pr, refusalFields, '동일 head 리뷰 결과가 이미 저장되어 있습니다.');
@@ -3980,7 +4389,9 @@ async function runSelfReviewCliCommandPinned(
       continue;
     }
     let mergeOnlyDeltaRange: { base: string; head: string } | undefined;
-    if (authorization && authorization.head !== diffRead.headCommit.toLowerCase() && !opts.reviewerMixCapClaimed) {
+    // REVIEW-TRIAGE-AT-HAND-DOOR (#46362 terra r1 #3): an open r1 core admits the round itself — an old OP grant of another head is not
+    // this round's authority, so its merge-only proof is not asked (a reason given now still takes the OP path).
+    if (authorization && authorization.head !== diffRead.headCommit.toLowerCase() && !opts.reviewerMixCapClaimed && !(r1CoreOpen && !reason)) {
       const git = deps.git;
       if (!git || diffRead.source !== 'sha-pinned' || diffRead.headCommitState !== 'known'
         || diffRead.currentHeadCommitState !== 'known' || diffRead.stale || diffRead.diff.status !== 0) {
@@ -4043,7 +4454,17 @@ async function runSelfReviewCliCommandPinned(
         if (commits.stdout.trim() === '') mergeOnlyDeltaRange = { base: classificationBase, head: diffRead.headCommit.toLowerCase() };
       }
     }
-    if (mergeOnlyDeltaRange) {
+    // REVIEW-DELTA-PR-OWN-DIFF (12-15 · PR 46280): `<base>...<head>` of a merge-only successor IS the main commits the merge brought in
+    // (495 files where the PR's own diff is 25 · a FAIL of 3 main-file musts · `--full` overwritten to 61 main files). A diff already read
+    // as the PR's own change is kept: --full (and the delta-from-r2 full assessment) = merge-base(head, main)..head · a delta from a saved
+    // review = main merges excluded. Only with neither does the old range stay — the evidence narrowing below keeps its PR-authored files.
+    const prOwnKept = !mergeOnlyDeltaRange ? undefined
+      : opts.full || assessFullDiff !== undefined || fullDiffForContextualDelta ? 'pr-own-full-diff' as const
+        : deltaBase ? 'saved-review-delta' as const : undefined;
+    if (mergeOnlyDeltaRange && prOwnKept) {
+      deps.log('review.merge-only-delta', { pr, head: mergeOnlyDeltaRange.head, base: mergeOnlyDeltaRange.base, source: prOwnKept,
+        diffBase: diffRead.baseCommit ?? null, chars: diffRead.diff.stdout.length }, { level: 'info' });
+    } else if (mergeOnlyDeltaRange) {
       const deltaArgs = ['diff', '--no-ext-diff', `${mergeOnlyDeltaRange.base}...${mergeOnlyDeltaRange.head}`];
       const repository = deps.reviewRepositoryPath ? resolve(deps.reviewRepositoryPath) : undefined;
       const delta = deps.git ? (repository ? deps.git(['-C', repository, ...deltaArgs], 25_000) : deps.git(deltaArgs, 25_000)) : undefined;
@@ -4062,8 +4483,10 @@ async function runSelfReviewCliCommandPinned(
       diffRead.diff = delta;
       diffRead.baseCommit = mergeOnlyDeltaRange.base;
     }
+    // REVIEW-TRIAGE-AT-HAND-DOOR (#46362 terra r1 #3): an open r1 core admits the round past the cap with no person — an old OP
+    // cap-override of an earlier head must not send it back into the OP claim flow (only a reason given now asks for the claim).
     const needsCapClaim = !opts.reviewerMixCapClaimed
-      && (loopWaiverClaimRequired || (previousRoundCount >= REVIEW_CAP_R5_LIMIT && Boolean(authorization || reason)));
+      && (loopWaiverClaimRequired || (previousRoundCount >= REVIEW_CAP_R5_LIMIT && Boolean(authorization || reason) && !(r1CoreOpen && !reason)));
     if (needsCapClaim) {
       const head = diffRead.headCommit.toLowerCase();
       const dir = join(effectiveInstanceRoot(), 'review-results');
@@ -4097,7 +4520,8 @@ async function runSelfReviewCliCommandPinned(
         const sameHead = currentAuthorization?.head === head;
         const claimReason = currentAuthorization?.reason ?? reason;
         if ((currentAuthorization && previousHeads.includes(head))
-          || (existsSync(canonicalResultPath) && !isReplaceableErrorArtifact(canonicalResultPath, pr, diffRead.headCommit))) {
+          || (existsSync(canonicalResultPath) && !isReplaceableErrorArtifact(canonicalResultPath, pr, diffRead.headCommit)
+            && !isCarriedForwardResult(canonicalResultPath, pr, diffRead.headCommit))) {
           refusalReason = 'same-head-spent';
           throw new Error(`A review result already exists for this head.`);
         }
@@ -4210,19 +4634,51 @@ async function runSelfReviewCliCommandPinned(
       },
     }));
     const contextWithPack = pack
-      ? { ...baseReviewerContext, items: [...baseReviewerContext.items, { label: 'review context pack', body: pack.text }] }
+      ? { ...baseReviewerContext, items: [...baseReviewerContext.items, { label: 'review context pack', body: pack.text, optionalContextPack: true }] }
       : baseReviewerContext;
     const reviewScopeContract = buildReviewScopeContractContext({
       prBody: body ?? '', previouslyFixedFindings: savedEvidence.latestFixedFindings,
     });
-    const reviewerContext = appendDecompositionContext(contextWithPack, decompositionContext);
-    const reviewerContextStatus = renderReviewerContextStatus(reviewerContext, decompositionContext);
+    let reviewerContext = appendDecompositionContext(contextWithPack, decompositionContext);
+    let reviewerContextStatus = renderReviewerContextStatus(reviewerContext, decompositionContext);
     let intent: string;
     let intentSource: 'flag' | 'flag+pr-body' | 'pr-body' | 'pr-title' | 'fallback';
     let intentTruncation: ReturnType<typeof reviewIntentTruncationObservation>;
     // REVIEW-MUSTFIX-INFLATION: the prior-must list is consolidated before the prompt (one row per claim · FIXED dropped · cap).
     // Default delta only — its base is the PR's latest saved round, so every saved FIXED verdict is older than the base. An explicit
     // --since-review <older> keeps its narrow all-or-fail contract (a later round's FIXED must not erase the chosen base's rows).
+    // REVIEW-TRIAGE-AT-HAND-DOOR (대표 12-14 19:0x «r2 부터는 재분류하지 않고 r1 코어 목록이 고쳐졌는지만»): once the PR has an r1
+    // evaluation, a delta round's prior list is its open r1 cores only (the latest carried wording of each when the base holds one).
+    if (deltaBase && opts.sinceReview === undefined) {
+      const r1Pol = loadR1DoorPolicies();
+      const r1Open = r1Pol ? r1CapState(pr, effectiveInstanceRoot(), 'author', r1Pol) : null;
+      if (r1Pol && r1Open) {
+        // The last delta remains the scope for new findings. Re-checking r1 cores also needs
+        // the PR-authored repairs between r1 and this head, including earlier rounds.
+        if (!assessFullDiff && r1Open.r1Head.toLowerCase() !== deltaBase.headCommit.toLowerCase()) {
+          const repairs = readDeltaDiffAtHead(pr, r1Open.r1Head, deps);
+          if ('error' in repairs || repairs.read.headCommit.toLowerCase() !== diffRead.headCommit.toLowerCase()) {
+            const reason = 'error' in repairs ? repairs.error : 'current-pr-head-moved';
+            deps.error(`PR ${pr}: cannot read r1 repair evidence (${reason}).`);
+            if (opts.json || opts.save !== undefined) results.push({ pr, reviewed: false, verdict: null,
+              refusal: 'delta-base-invalid', deltaOutcome: 'refused', deltaRefusal: reason });
+            failed += 1;
+            continue;
+          }
+          const own = reviewRangeDelta(r1Open.r1Head, diffRead.headCommit, deps);
+          const repairDiff = own ? own.rangeDiff : repairs.read.diff.stdout;
+          reviewerContext = { ...reviewerContext, items: [...reviewerContext.items, {
+            label: 'r1 repair evidence (not the latest delta)',
+            body: `Use this PR-own diff only to assess prior r1 findings, not to report new findings. PR body path:line tables are hints, not proof.\n${repairDiff}`,
+          }] };
+        }
+        const priors = deltaPriorFindings(deltaBase);
+        const { security: _security, carried: _carried, ...rest } = deltaBase;
+        deltaBase = { ...rest, mustFix: r1Open.openCores.map(core => [...priors].reverse().find(f => r1Pol.same(core, f)) ?? core) };
+        deps.log('review.r1-delta-prior', { pr, r1Head: r1Open.r1Head, priors: priors.length, shown: deltaBase.mustFix.length }, { level: 'info' });
+      }
+    }
+    if (deltaBase) deltaBase = scopeDeltaPrior(deltaBase, pr, diffRead, fullDiffForContextualDelta || assessFullDiff !== undefined, deps);
     if (deltaBase && opts.sinceReview === undefined) deltaBase = consolidateDeltaBase(deltaBase, savedEvidence.fixedFindings);
     if (deltaBase) {
       intent = deltaReviewIntent(deltaBase, opts.sinceReview === undefined, assessFullDiff !== undefined);
@@ -4430,6 +4886,7 @@ async function runSelfReviewCliCommandPinned(
     //   했다가 intent 배선 테스트 3개가 즉시 깨졌다).
     // ⛔ 사람 `--intent`(phaseIntent) 와 골 acceptance 는 다른 인자 — 충돌하지 않고, 충돌해도 intent 가 이긴다.
     const reviewInput: ReviewInput = {
+      inputCapBytes: reviewInputCap(opts.reviewerMixAttemptLane ?? opts.placedBrain?.reviewer, primaryModel),
       prDiff: evidence.diff,
       phaseIntent: intent,
       reviewScopeContract,
@@ -4456,7 +4913,7 @@ async function runSelfReviewCliCommandPinned(
       const roleStartedAt = deps.now();
       try {
         const attempt = await deps.reviewPullRequest(reviewInput, prRoleReviewer.llm);
-        if (attempt.reviewed === true) roleReview = attempt;
+        if (attempt.reviewed === true || attempt.inputTooLarge) roleReview = attempt;
         // Code, not the reviewer's raw failure text (same rule as the throw path above).
         else roleReviewerFallbackReason = 'acp-review-not-completed';
       } catch (error) {
@@ -4479,7 +4936,7 @@ async function runSelfReviewCliCommandPinned(
     let fallbackTriggerReason: string | undefined;
     let fallbackNotAttemptedReason: 'explicit-acp' | 'primary-review-succeeded' | 'explicit-model' | undefined;
     const fallbackFailures: Array<{ backend: string; reason: string }> = [];
-    if (!opts.placedBrain && !useAcp && !roleReview && !opts.acpModel?.trim() && (!requestedModel || Boolean(opts.acpBackend)) && review.reviewed !== true) {
+    if (!review.inputTooLarge && !opts.placedBrain && !useAcp && !roleReview && !opts.acpModel?.trim() && (!requestedModel || Boolean(opts.acpBackend)) && review.reviewed !== true) {
       fallbackAttempted = true;
       fallbackTriggerReason = safeLogText(review.failureReason || 'reviewed=false', 400);
       for (const backend of fallbackAcpBackends) {
@@ -4492,7 +4949,8 @@ async function runSelfReviewCliCommandPinned(
         }, { level: 'warn' });
         try {
           const fallbackReview = await deps.reviewPullRequest(
-            reviewInput,
+            reviewInput.inputCapBytes === reviewInputCap(undefined, backend) ? reviewInput
+              : { ...reviewInput, inputCapBytes: reviewInputCap(undefined, backend) },
             deps.makeAcpLlm({ backend, timeoutMs: acpTimeoutSecFor(backend) * 1000, ...(reviewCwd ? { cwd: reviewCwd } : {}), onResolved: onAcpResolved }),
           );
           if (fallbackReview.reviewed === true) {
@@ -4539,7 +4997,27 @@ async function runSelfReviewCliCommandPinned(
         deltaHeal = { cause: 'no-verdict-line', prescription: 'retry-delta-once' };
       }
     }
+    if (review.droppedParts?.includes('context-pack')) {
+      reviewerContext = { ...reviewerContext, items: reviewerContext.items.filter(item => !item.optionalContextPack) };
+      reviewerContextStatus = renderReviewerContextStatus(reviewerContext, decompositionContext);
+    }
+    if (review.inputTooLarge || review.diffBudget?.truncated) {
+      const reason = review.inputTooLarge ? review.failureReason : 'Incomplete review diff';
+      deps.log('done', { pr, model: selectedModel, reviewed: false, failureReason: reason,
+        inputBytes: review.inputBytes, ...reviewDiffBudgetObservation(review) }, { level: 'warn' });
+      results.push({ pr, model: selectedModel, ...review, reviewed: false, verdict: null, failureReason: reason,
+        refusal: review.inputTooLarge ? 'input-too-large' : 'incomplete-diff', headCommit: diffRead.headCommit });
+      if (!opts.json) deps.error(`PR ${pr}: ${reason}`);
+      failed += 1;
+      continue;
+    }
     const reviewDurationMs = Math.max(0, deps.now() - startedAt);
+    // REVIEW-TRIAGE-AT-HAND-DOOR (#46362 terra r1 #4): the reviewer's own verdict, before a delta round recomputes it from its rows.
+    const modelVerdictRaw = String(review.verdict);
+    const modelProof = readReviewProof({ ...review });
+    const modelCoreFindings = (modelProof.findings ?? []).filter(f => f.class === 'core' && f.fixed !== true
+      && [...review.mustFix, ...review.shouldFix].includes(f.text)).map(f => f.text);
+    const modelFailReasons = [...review.mustFix, ...review.shouldFix];
     let deltaReceipt: Record<string, unknown> = {};
     let deltaFindingsForLoop: Array<{ finding: string; status: 'fixed' | 'open' }> = [];
     // An unreviewed failure has no loop-breaker assessment; do not report a false `clear` round.
@@ -4549,7 +5027,9 @@ async function runSelfReviewCliCommandPinned(
       const invalidRows = assessed.deltaAssessmentInvalid?.length ?? 0;
       if (review.reviewed === true && !assessed.valid
         && (assessed.reason === 'delta-assessment-incomplete' || assessed.reason === 'delta-assessment-invalid')
-        && (diffRead.mainMergeObserved || assessFullDiff?.startsWith('delta-diff-over-')) && !fullAfterMainMerge) {
+        && (diffRead.mainMergeObserved || assessFullDiff?.startsWith('delta-diff-over-')) && !fullAfterMainMerge
+        // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: an incomplete same-head assessment is refused as is — a fresh retry would judge the head anew.
+        && assessFullDiff !== 'same-head-open-must') {
         deps.log('review.delta-heal', { pr, headCommit: diffRead.headCommit, cause: assessed.reason,
           prescription: 'full-review-once', result: 'retrying', deltaAssessmentInvalid: invalidRows }, { level: 'info' });
         const retry = await runSelfReviewCliCommandPinned([pr], {
@@ -4587,6 +5067,7 @@ async function runSelfReviewCliCommandPinned(
           mustFix: assessed.mustFix, shouldFix: [] };
         deltaReceipt = { basedOn: deltaBase.headCommit, basedOnReview: deltaBase.file,
           deltaFindings: assessed.deltaFindings, excludedNewFindings: assessed.excludedNewFindings,
+          ...(modelVerdictRaw === 'fail' || modelVerdictRaw === 'warn' ? { modelFailReasons } : {}),
           deltaInputChars: reviewInputChars, deltaDurationMs: reviewDurationMs, deltaEfficiency, deltaOutcome: 'reviewed',
           ...(assessed.unassessed.length ? { deltaUnassessed: assessed.unassessed.length } : {}),
           ...(deltaBase.unparsedDropped || assessed.unparsedCurrent
@@ -4628,7 +5109,7 @@ async function runSelfReviewCliCommandPinned(
       opAllowlisted: opAllowed, overCapReason: reason,
         priorAuthorization: authorization !== undefined && opAllowed,
         capClaimed: capReviewClaimed && previousRoundCount >= REVIEW_CAP_R5_LIMIT,
-        mainMergeReviewInherited: mainMergeCapExempt,
+        mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen,
         ...(nextStreak >= 2 ? { loopBreaker: { reason: 'two-consecutive-stale-reopen-rounds', head: diffRead.headCommit } } : {}),
       });
       if (nextStreak >= 2 && !postReviewLoopPolicy.allowed) {
@@ -4853,8 +5334,26 @@ async function runSelfReviewCliCommandPinned(
       continue;
     }
     const contextOutput = reviewerContextOutput(reviewerContext, decompositionContext);
-    const jsonReview = review.reviewed === true ? review : { ...review, verdict: null,
-      ...(deltaHeal ? { failureReason: safeLogText(review.failureReason || 'reviewed-false', 400) } : {}) };
+    // REVIEW-TRIAGE-AT-HAND-DOOR (대표 12-14 18:5x «5라운드까지 갈 이유가 없다» · 19:0x «1라운드에서 평가하고 한 번만» · 19:1x «과한
+    // 엣지는 리젝»): the PR's first FAIL is evaluated ONCE by the waiver judge's own reader (r1 cores · edges → scene / reject / cell /
+    // post-land) and saved on the row; every later round is the r1 gate (FAIL only while an r1 core is open). kit/review-loop/r1-eval.ts.
+    let r1Door: R1DoorResult | null = null;
+    const r1Pol = review.reviewed === true && landingGateAdmitted && !reviewInvalid && COMMIT_OID.test(diffRead.headCommit) ? loadR1DoorPolicies() : null;
+    if (r1Pol) {
+      try {
+        r1Door = applyR1Door({ pr, head: diffRead.headCommit, at: new Date(deps.now()).toISOString(), root: effectiveInstanceRoot(), owner: 'author',
+          review: { verdict: review.verdict, mustFix: review.mustFix, shouldFix: review.shouldFix, ...('findings' in review ? { findings: (review as { findings?: unknown }).findings } : {}) },
+          size: diffSize(diffRead.diff.stdout, diffFilePaths(diffRead.diff.stdout).length), modelVerdict: modelVerdictRaw, modelCoreFindings }, r1Pol);
+      } catch (error) {
+        deps.log('review.r1-door-error', { pr, head: diffRead.headCommit, error: safeLogText(error instanceof Error ? error.message : String(error), 300) }, { level: 'warn' });
+      }
+      if (r1Door) {
+        review = { ...review, verdict: r1Door.review.verdict as typeof review.verdict, mustFix: r1Door.review.mustFix, shouldFix: r1Door.review.shouldFix,
+          ...(r1Door.review.findings !== undefined ? { findings: r1Door.review.findings } : {}) } as typeof review;
+        deps.log('review.r1-door', { pr, head: diffRead.headCommit, mode: r1Door.mode, modelVerdict: r1Door.modelVerdict, verdict: review.verdict,
+          core: r1Door.r1.core.length, ...(r1Door.gate ? { open: r1Door.gate.open.length, late: r1Door.gate.late.length } : { counts: r1Door.r1.counts }) }, { level: 'info' });
+      }
+    }
     // ⛔ 금지 백엔드가 낸 판정은 «근거 거부»다 — verdict·mustFix 를 그대로 실어 보내면 읽는 쪽이
     //    그것을 착지 판정으로 쓴다(관문도 reviewed===true 를 근거 조건으로 본다).
     const refusalOverride = landingGateAdmitted ? {} : { reviewed: false, verdict: null, refusal: 'review-forbidden-acp-backend' as const };
@@ -4906,7 +5405,9 @@ async function runSelfReviewCliCommandPinned(
         continue;
       }
       if (findings.get(f.text)?.class === 'core') continue;
-      const fixedNow = deltaFindingsForLoop.some(d => d.status === 'fixed' && (d.finding === f.text || (consolidatedPrior && sameDeltaClaim(d.finding, f.text))));
+      // REVIEW-TRIAGE-AT-HAND-DOOR (#46280 r3 · r9): a carried «앞 지적(…): <claim> — 근거: …» row is the same claim as its FIXED original —
+      // match by claim on every delta round (the exact-text match left the carried wrapper open: verdict pass with mustFix 1).
+      const fixedNow = deltaFindingsForLoop.some(d => d.status === 'fixed' && (d.finding === f.text || sameDeltaClaim(d.finding, f.text)));
       // Closed only when the consolidation dropped it (FIXED in an earlier round · never a shown/carried row, never security-4).
       const fixedEarlier = consolidatedPrior
         && ![...deltaBase!.mustFix, ...(deltaBase!.carried ?? [])].some(t => sameDeltaClaim(t, f.text))
@@ -4921,12 +5422,41 @@ async function runSelfReviewCliCommandPinned(
     if (review.securityClass) for (const text of review.mustFix) {
       findings.set(text, { ...findings.get(text), text, class: 'core' });
     }
+    // REVIEW-TRIAGE-AT-HAND-DOOR: a gated round's open cores are exactly the gate's blocking findings — a carried core that is a closed r1
+    // core is fixed, one that is no r1 core is an edge (#46280: verdict pass with a fixed finding carried in mustFix, r3 · r9).
+    if (r1Door?.mode === 'gate') {
+      const blocking = r1Door.review.mustFix;
+      for (const [text, f] of findings) {
+        if (f.class !== 'core' || f.fixed === true || blocking.includes(text)) continue;
+        if (!r1Door.isCore(text)) findings.set(text, { ...f, class: 'edge' });
+        else if (!r1Door.isOpen(text)) findings.set(text, { ...f, fixed: true });
+      }
+    }
     const classified = [...findings.values()];
+    // The persisted gate is determined by the actual open findings, not the model's prose verdict.
+    if (review.reviewed === true && landingGateAdmitted && !reviewInvalid) {
+      const blocking = openCore({ findings: classified }).length;
+      const edges = classified.some(f => f.class === 'edge');
+      review = { ...review, verdict: blocking > 0 ? 'fail' : edges ? 'warn' : 'pass' };
+    }
+    const jsonReview = review.reviewed === true ? review : { ...review, verdict: null,
+      ...(deltaHeal ? { failureReason: safeLogText(review.failureReason || 'reviewed-false', 400) } : {}) };
     const recipes = classified.some(f => f.class === 'edge')
       ? edgeRecipes(classified, resolveWriterSeat({
         pr: { body, headRef: prHeadRef(pr, deps)?.branch },
       }, liveWriterRules()).seat) : [];
-    const resultOutput = { pr, model: selectedModel, ...jsonReview, findings: classified, edgeRecipes: recipes,
+    // REVIEW-DELTA-PR-OWN-DIFF FU r2: record whether the reviewer saw only the PR's own change (files shown ≤ the head's PR-own files) —
+    // `reviewShownBeyondOwnDiff` reads it instead of measuring again. Unmeasured = no field (the reader then measures).
+    const reviewedDiffScopeOf = (e: { evidence: string; prDiffFiles: number; authoredFiles?: number }): Record<string, unknown> => {
+      const scopeGit = deps.reviewGitRun ?? (deps.reviewRepositoryPath ? gitAt(resolve(deps.reviewRepositoryPath), { timeoutMs: 30_000 }) : null);
+      const shown = e.evidence === 'authored-only' && typeof e.authoredFiles === 'number' ? e.authoredFiles : e.prDiffFiles;
+      if (!scopeGit || !SHA40.test(diffRead.headCommit.toLowerCase()) || !Number.isFinite(shown)) return {};
+      try {
+        const own = prOwnFileCount(scopeGit, diffRead.headCommit.toLowerCase());
+        return own === null ? {} : { prOwnFiles: own, reviewedDiffScope: shown <= own ? 'pr-own' : 'beyond-own' };
+      } catch { return {}; }
+    };
+    const resultOutput = { pr, model: selectedModel, ...jsonReview, modelVerdict: modelVerdictRaw, ...(r1Door ? r1Door.fields : {}), findings: classified, edgeRecipes: recipes,
       mustFix: openCore({ findings: classified }).map(f => f.text),
       shouldFix: classified.filter(f => f.class === 'edge').map(f => f.text),
       // REVIEW-DELTA-UNPARSED-CARRYOVER: a FAIL whose only must is the parse placeholder is marked as this round's reviewer-tool
@@ -4941,7 +5471,8 @@ async function runSelfReviewCliCommandPinned(
       ...reviewCwdOutput, ...provenance, ...contextOutput, ...relayRefusal, ...refusalOverride, ...landingGateFields, ...engineValidityFields,
       ...(mainMergeCapExempt ? { mainMergeOnlyCapExempt: true } : {}), ...(mergeBaseReview ?? {}),
       findingPathHeadChecks, pathWarnings, evidence: evidence.evidence, prDiffFiles: evidence.prDiffFiles,
-      ...(evidence.authoredFiles !== undefined ? { authoredFiles: evidence.authoredFiles } : {}) };
+      ...(evidence.authoredFiles !== undefined ? { authoredFiles: evidence.authoredFiles } : {}), ...reviewedDiffScopeOf(evidence),
+      ...(opts.scope ? { reviewScope: opts.scope } : {}), ...(sameHeadFresh ? { sameHeadFresh } : {}) };
     // Audit the same normalized findings that persistence writes, without changing stdout's findings.
     Object.assign(resultOutput, { classificationAudit: classificationAudit(normalizeSavedReviewMustFix(resultOutput).result) });
     if (opts.json || opts.save !== undefined || shouldPersistCapResult) results.push(resultOutput);
@@ -4958,7 +5489,7 @@ async function runSelfReviewCliCommandPinned(
         // r21 — JUD-C #128820/OP #128823: 단일 리뷰 저장 경로(믹스 밖)도 persistReviewedResult seam 을
         // 탄다 — 저장 → must-fix 신호 → 요약자 → 원장 후보가 이 경로에서도 이어진다(fail-soft 발화).
         // A successful review replaces an earlier error artifact for the same PR head.
-        await persistReviewedResult({ enriched: resultOutput, pinnedHead: diffRead.headCommit, pr,
+        const saved = await persistReviewedResult({ enriched: resultOutput, pinnedHead: diffRead.headCommit, pr,
           canonicalResultPath: path, normalized,
           stageReview: {
             reviewer: placedBrain?.reviewer ?? selectedModel,
@@ -4967,7 +5498,12 @@ async function runSelfReviewCliCommandPinned(
           },
           ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
         capAttempt.markSaved?.();
-        const classificationStatus = requestSavedClassification({ path, pr, head: diffRead.headCommit,
+        if (saved.scope) {
+          // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: the head's own verdict stands — this result sits beside it (observed · told).
+          deps.log('review.saved-beside', { pr, head: diffRead.headCommit, scope: saved.scope, file: basename(saved.path), kept: basename(path) }, { level: saved.scope === SAME_HEAD_REREVIEW_SCOPE ? 'warn' : 'info' });
+          deps.error(`PR ${pr}: ${saved.scope === SAME_HEAD_REREVIEW_SCOPE ? '이 head 의 열린 must FAIL 을 낮추는 재판정 — ' : `범위 한정(${saved.scope}) 판정 — `}head 판정(${basename(path)})은 그대로 · 이 결과는 옆에 저장: ${basename(saved.path)}`);
+        }
+        const classificationStatus = requestSavedClassification({ path: saved.path, pr, head: diffRead.headCommit,
           result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,
           currentHead: () => { const current = prHeadCommit(pr, deps); return current.state === 'known' ? current.value : undefined; } });
         if (opts.classificationFrom || opts.classificationTo) deps.log('review.classification-request', { pr, head: diffRead.headCommit, status: classificationStatus });
@@ -4977,9 +5513,16 @@ async function runSelfReviewCliCommandPinned(
         deps.error(`PR ${pr}: 리뷰 결과 저장 실패 (${path}): ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    // REVIEW-TRIAGE-AT-HAND-DOOR: observation of every reviewed round (ledger ⊕ status for FAIL rounds p90 · edge reject ratio) and
+    // one PR comment naming the rejected (over-strict) edges of the r1 evaluation — best effort, never a verdict.
+    // (A reviewer-mix lane returns its row to the mix, which saves it and observes it there — once.)
+    if (r1Pol && review.reviewed === true && landingGateAdmitted && !reviewInvalid && !opts.reviewerMixPrimaryLane) {
+      const seen = observeR1Round({ root: effectiveInstanceRoot(), row: resultOutput, pr, head: diffRead.headCommit, now: new Date(deps.now()), gh: deps.gh }, r1Pol);
+      if (seen.error || seen.commented !== undefined) deps.log('review.r1-observed', { pr, head: diffRead.headCommit, ...seen }, { level: seen.error || (seen.commented ?? 0) !== 0 ? 'warn' : 'info' });
+    }
     if (!opts.json) {
       if (!landingGateAdmitted) deps.print(`\n━━ PR ${pr} (${selectedModel}) ━━\n${renderProvenance(diffRead)}\n⛔ LANDING GATE: review-forbidden-acp-backend (${landingGateDeniedBackend ?? 'unknown'}) — 이 리뷰는 착지 근거가 아닙니다.\n${reviewerContextStatus}`);
-      else deps.print(`\n━━ PR ${pr} (${selectedModel}) ━━\n${renderProvenance(diffRead)}\n${evidenceLine}\n${reviewerContextStatus}\n${deps.renderReview(review)}${pathWarnings.length ? `\n${pathWarnings.join('\n')}` : ''}${designTransition ? `\n⚠ 설계 전환 신호 (${designTransition.category}, 라운드 ${designTransition.round}): ${designTransition.recommendation}` : ''}`);
+      else deps.print(`\n━━ PR ${pr} (${selectedModel}) ━━\n${renderProvenance(diffRead)}\n${evidenceLine}\n${reviewerContextStatus}\n${deps.renderReview(review)}${pathWarnings.length ? `\n${pathWarnings.join('\n')}` : ''}${designTransition ? `\n⚠ 설계 전환 신호 (${designTransition.category}, 라운드 ${designTransition.round}): ${designTransition.recommendation}` : ''}${r1Door ? `\n${r1Door.print}` : ''}`);
     }
     // REVIEW-ERROR-RC — 기본(API)·role 경로가 1차·폴백 모두 실패해 reviewed≠true 로 끝나도 «못 리뷰한 PR» 이다(verdict:null).
     // ⛔ 착지 관문 거부도 같은 회계다 — 금지 백엔드가 판정을 냈으면 리뷰가 «성공»해도 근거가 아니다(rc≠0).

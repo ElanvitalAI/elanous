@@ -4,8 +4,8 @@
 //   `eln work cell check`    refuses a PR head whose cell names a scene that is not registered there (or is still red) — by name.
 //   `eln work cell proof-gaps`    the board's contract cells whose scenes are missing, grouped by owner (supply, not a ceiling).
 // World-general: a cell/contract is a product concept (anyone's automations/goals) — no host, seat or HQ path literals here.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { Command } from 'commander';
 import { parse, stringify } from 'yaml';
@@ -66,8 +66,8 @@ export function sceneRegistry(root: string, policy: CellDoorPolicy): ReadonlyMap
   const { discoverSimWorldIds } = require('../../ux-sim/sim-world/world-registry.js') as typeof import('../../ux-sim/sim-world/world-registry.js');
   const expects = expectRows(packRoot);
   for (const world of discoverSimWorldIds(packRoot)) {
-    let rows: readonly { id: string }[] = [];
-    try { rows = kernel.loadSimWorldPack(world, packRoot).scenarios; } catch { continue; }
+    // Refuse the check if any discovered world cannot be read or parsed.
+    const rows = kernel.loadSimWorldPack(world, packRoot).scenarios;
     // A pack with no scene row is still a device world, as read by settledDeviceRow.
     out.set(`${world}/`, { world, expect: null });
     for (const row of rows) {
@@ -105,8 +105,10 @@ function expectRows(packRoot: string): Map<string, 'green' | 'red'> {
     else if (statSync(p).isDirectory()) for (const f of readdirSync(p)) if (f.endsWith('.json')) files.push(join(p, f));
   }
   for (const file of files) {
+    // A missing/unreadable shard is an I/O failure, not an absent expectation.
+    const text = readFileSync(file, 'utf8');
     try {
-      const t = JSON.parse(readFileSync(file, 'utf8')) as { entries?: Record<string, { expect?: string }> };
+      const t = JSON.parse(text) as { entries?: Record<string, { expect?: string }> };
       for (const [key, row] of Object.entries(t.entries ?? {})) {
         const k = key.replace(/@(legacy|graph)$/u, '');
         if (row?.expect === 'green' || row?.expect === 'red') { if (out.get(k) !== 'red') out.set(k, row.expect); }
@@ -118,7 +120,114 @@ function expectRows(packRoot: string): Map<string, 'green' | 'red'> {
 
 // ── gaps: the contract's scene proofs that cannot settle on a tree ─────────────────────────────────────────────────────────
 export interface SceneGap { readonly ref: string; readonly why: 'unregistered' | 'red' | 'wrong-world' }
+
+/** A split child must not register a proof that is merely a name. Planned scenes
+ * must already have all their shards and be listed among the child's PR files. */
+export function splitProofRefusal(contract: GoalContract, repo: string, files: readonly string[], policy: CellDoorPolicy): string | null {
+  const registry = sceneRegistry(repo, policy);
+  for (const { proof: rawProof } of proofRows(contract)) {
+    const proof = splitResolvedProof(rawProof, contract, policy);
+    if (proof.kind === 'test') {
+      if (!existingSplitTest(repo, proof.ref)) return `test proof not found: ${proof.ref} — supply an existing test`;
+      continue;
+    }
+    if (proof.kind !== 'sim') return `unsupported split proof: ${proof.ref} — supply an existing scene or test, or plan a scene`;
+    const match = SCENE_REF.exec(proof.ref);
+    if (!match) return `invalid scene proof: ${proof.ref} — use <world>/<SCENE>`;
+    const row = registry.get(match[2]!);
+    if (row?.world === match[1] && proof.status === 'exists') {
+      if (!existingSplitScene(repo, policy, match[1]!, match[2]!)) return `scene module not found: ${proof.ref} — restore the registered scene`;
+      continue;
+    }
+    const slug = match[2]!.toLowerCase();
+    const world = match[1]!;
+    const shards = [`src/ux-sim/sim-world/${world}/${slug}.ts`, `${policy.sceneRegistry}/packs/${world}/${slug}.yaml`, `${policy.sceneRegistry}/expect/${world}/${slug}.json`];
+    if (row?.world !== world || !shards.every(file => files.includes(file) && existsSync(join(repo, file)))) return `scene proof not registered: ${proof.ref} — scaffold its shards and include them in the implementing PR`;
+  }
+  return null;
+}
 const proofRows = (c: GoalContract): { id: string; proof: GoalProof }[] => [...c.core, ...c.edges, ...(c.universe ?? [])];
+
+function splitResolvedProof(proof: GoalProof, contract: GoalContract, policy: CellDoorPolicy): GoalProof {
+  if (proof.kind !== 'synthetic') return proof;
+  const test = proofRows(contract).find(row => row.proof.kind === 'test' && policy.e4.test.replace('{ref}', row.proof.ref) === proof.ref);
+  if (test) return test.proof;
+  const match = /^eln sim run ([a-z][a-z0-9-]*\/[A-Z][A-Z0-9-]*)(?:\s|$)/u.exec(proof.ref);
+  if (!match) return proof;
+  const ref = match[1]!;
+  const planned = proofRows(contract).some(row => row.proof.kind === 'sim' && row.proof.ref === ref && row.proof.status === 'new');
+  return { kind: 'sim', ref, status: planned ? 'new' : 'exists' };
+}
+
+function existingSplitScene(repo: string, policy: CellDoorPolicy, world: string, scene: string): boolean {
+  try {
+    const kernel = require('../../ux-sim/sim-world/kernel.js') as typeof import('../../ux-sim/sim-world/kernel.js');
+    const row = kernel.loadSimWorldPack(world as SimWorldPackId, join(repo, policy.sceneRegistry)).scenarios.find(item => item.id === scene);
+    return !!row && existingSplitFile(repo, row.module);
+  } catch { return false; }
+}
+
+function existingSplitTest(repo: string, ref: string): boolean {
+  return /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(ref) && existingSplitFile(repo, ref);
+}
+
+function existingSplitFile(repo: string, ref: string): boolean {
+  try {
+    const root = realpathSync(repo);
+    const path = realpathSync(resolve(root, ref));
+    return path.startsWith(root + '/') && statSync(path).isFile();
+  } catch { return false; }
+}
+
+/** Resolve child proofs against the target checkout. Only explicitly planned
+ * scenes may be scaffolded; an unregistered `exists` reference is refused. */
+export function planSplitProofs(contract: GoalContract, repo: string, policy: CellDoorPolicy): { scenes: string[]; files: string[] } {
+  const registry = sceneRegistry(repo, policy);
+  const { planSimKitScene } = require('../../ux-sim/simkit/scaffold.js') as typeof import('../../ux-sim/simkit/scaffold.js');
+  const scenes = new Set<string>();
+  const files = new Set<string>();
+  for (const { proof: rawProof } of proofRows(contract)) {
+    const proof = splitResolvedProof(rawProof, contract, policy);
+    if (proof.kind === 'test') {
+      if (!existingSplitTest(repo, proof.ref)) throw new Error(`test proof not found: ${proof.ref} — supply an existing test`);
+      continue;
+    }
+    if (proof.kind !== 'sim') throw new Error(`unsupported split proof: ${proof.ref} — supply an existing scene or test, or plan a scene`);
+    const match = SCENE_REF.exec(proof.ref);
+    if (!match) throw new Error(`invalid scene proof: ${proof.ref} — use <world>/<SCENE>`);
+    const row = registry.get(match[2]!);
+    if (row?.world === match[1]) {
+      if (!existingSplitScene(repo, policy, match[1]!, match[2]!)) throw new Error(`scene module not found: ${proof.ref} — restore the registered scene`);
+      if (proof.status === 'new') {
+        const slug = match[2]!.toLowerCase();
+        const shards = [`src/ux-sim/sim-world/${match[1]}/${slug}.ts`, `${policy.sceneRegistry}/packs/${match[1]}/${slug}.yaml`, `${policy.sceneRegistry}/expect/${match[1]}/${slug}.json`];
+        for (const file of shards) {
+          if (!existingSplitFile(repo, file)) throw new Error(`scene scaffold missing: ${file} — restore the planned shard`);
+          files.add(file);
+        }
+      }
+      continue;
+    }
+    if (row || proof.status !== 'new') throw new Error(`scene proof not registered: ${proof.ref} — use a registered scene or explicitly plan a new scene`);
+    if (scenes.has(proof.ref)) continue;
+    const plan = planSimKitScene(proof.ref, { repoRoot: repo, packRoot: join(repo, policy.sceneRegistry) });
+    for (const path of Object.keys(plan.files)) {
+      if (existsSync(path)) throw new Error(`scene scaffold would overwrite ${relative(repo, path)} — resolve the conflict first`);
+      files.add(relative(repo, path));
+    }
+    scenes.add(proof.ref);
+  }
+  return { scenes: [...scenes], files: [...files] };
+}
+
+/** Materialize exactly the planned shards inside the implementing checkout. */
+export function scaffoldSplitProofs(contract: GoalContract, repo: string, policy: CellDoorPolicy, expectedFiles: readonly string[]): string[] {
+  const plan = planSplitProofs(contract, repo, policy);
+  if (plan.files.some(file => !expectedFiles.includes(file))) throw new Error('split proof scaffold is absent from the implementing PR file list');
+  const { writeSimKitScene } = require('../../ux-sim/simkit/scaffold.js') as typeof import('../../ux-sim/simkit/scaffold.js');
+  for (const scene of plan.scenes) writeSimKitScene(scene, { repoRoot: repo, packRoot: join(repo, policy.sceneRegistry), cell: contract.goal });
+  return plan.files;
+}
 
 /** Every sim proof of the contract that is not a registered scene of `registry` (or is still red there) — named, deduplicated. */
 export function contractSceneGaps(contract: GoalContract, registry: ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>): SceneGap[] {

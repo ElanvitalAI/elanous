@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-SINGLE-RESPECTS-HOLDS": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-SINGLE-RESPECTS-HOLDS",
+      "reason": "The single lane respects draft, train drop, and unresolved review holds."
+    }
+  }
+}

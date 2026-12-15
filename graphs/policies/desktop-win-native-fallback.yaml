@@ -1,0 +1,71 @@
+# WIN-NATIVE-FALLBACK (대표 12-14 15:4x «wsl 설치가 안 되면 네이티브로 진행»):
+# S: the Windows first run had one road — the WSL setup kit. On a PC where WSL cannot run for a reason outside the app
+#    (CPU virtualization off in the BIOS, a company policy, a Windows edition/build too old) the kit stopped with a line for
+#    IT, and Elanous never started. WSL stays the standard road (videos, guides, the class); this is the limited mode.
+# C: the CLI and the daemon also run on Windows itself: the official install.ps1 (bun bootstrap, no administrator, no
+#    restart) and `eln nexus run` answered /v1/health in 4 s on the 12-14 test PC once the boot path stopped assuming POSIX.
+# Q: which kit outcomes move the first run to Windows itself (limited mode), where does the native install live, how does the
+#    app start it? (The banner and the «Needs WSL» screens: src/ui/windows-limited-mode.ts.)
+# A: this file. One reader: apps/desktop/src/first-run-win-native.ts. The kit's `blocked` codes come from check.json
+#    (scripts/windows-setup.ps1 — keys of its $it table).
+version: 1
+desktop_win_native_fallback:
+  version: 1
+  # check.json `blocked` codes that mean «WSL cannot run on this PC for now» — an outside cause (대표 12-14 17:0x «WSL 이 외부
+  # 요인(가상화·에디션·정책)으로 막힌 PC 에서만 자동으로 제한 모드»): CPU virtualization off · a Windows edition/build too old
+  # · a company policy. Not here, so the standard WSL road keeps them: admin (IT runs the kit once) · restarts (try again) ·
+  # winget (only PowerShell 7 — WSL itself goes on).
+  on_blocked: [virtualization, policy, build]
+  # A kit that also stopped on one of these keeps its own failure even when an outside cause is listed too: the native
+  # install would hit the same wall (review r4 — «virtualization + network» must not start a native install that fails).
+  never_with: [network, disk]
+  # The person said «No» to the one administrator prompt: that is an answer, not an outside cause — the kit step stops with
+  # «Press Fix to ask again» (the standard road), it does not move to limited mode.
+  on_uac_declined: false
+  # Under %LOCALAPPDATA%: the app's own native state (the mode marker, the installer it wrote, the daemon's log).
+  state_dir: Elanous\native
+  marker_file: mode.json
+  daemon_log: nexus.log
+  # The official installer's default prefix (scripts/install.ps1 · %LOCALAPPDATA%\elanous): bin\elanous.cmd names bun by its
+  # absolute path; the app reads it from there and starts bun itself (a .cmd cannot be started without a shell).
+  install_prefix: elanous
+  shim: bin\elanous.cmd
+  # The daemon runs in the background without a console: `nexus run` with no terminal stays in the foreground of its own
+  # (hidden) process. Stopped with `nexus stop` (the restart after a sign-in, or when WSL takes over).
+  start_args: [nexus, run]
+  stop_args: [nexus, stop]
+  # How long the app waits for a woken daemon. 12-14 elangram: the first boot of a fresh install answered after 49 s
+  # (caches, the virus scan of new files); later wakes 3-6 s. Same ceiling as desktop-first-run.yaml health.wait_ms.
+  wake_wait_ms: 120000
+  # ~/.elanous/nexus/runtime.json — the same sidecar the macOS app reads (desktop-daemon-probe.yaml runtime_files).
+  runtime_file: .elanous\nexus\runtime.json
+  # The installer (bun bootstrap + package + dependencies): 370 s on the 12-14 test PC with an empty bun cache.
+  install_timeout_ms: 900000
+  # The kit step's line when the first run moved to Windows itself (the one line the person reads).
+  ready_line: "Ready (on Windows) — turn on WSL for more features: File › Linux side (WSL)… › Check again"
+  # Prefer PowerShell 7 from PATH, then its MSI location or the Store execution alias.
+  install_shells: [pwsh.exe, powershell.exe]
+  install_shell_paths:
+    - '%ProgramFiles%\PowerShell\7\pwsh.exe'
+    - '%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe'
+  # Retry only a startup failure before the installer reports work.
+  install_startup_ms: 5000
+  install_progress:
+    start: 5
+    daemon: 95
+    clock_max: 80
+    clock_interval_ms: 5000
+    clock_timeout_percent: 50
+    legacy_line_percent: 90
+    # These are the English stage lines in scripts/install.ps1 (ELANOUS_INSTALL_LANG=en).
+    stages:
+      - { prefix: 'dependencies not in the local bun cache', percent: 45 }
+      - { prefix: 'Installed elanous ', percent: 75 }
+      - { prefix: 'ELN command:', percent: 80 }
+      - { prefix: 'ELN available on current PATH:', percent: 84 }
+      - { prefix: 'Install summary:', percent: 88 }
+      - { prefix: 'Next:', percent: 90 }
+    # This many streaming lines cover half the distance to the next stage.
+    line_half_count: 3
+    # A retry covers half the remaining distance to the next boundary in this time.
+    fallback_clock_half_ms: 60000

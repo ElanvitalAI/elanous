@@ -26,10 +26,11 @@
 //   → 3-스택 중 하나(nexus/webterm dup-fd) 제거·정체성(id/nickname/accessMode) 획득.
 //   (PWA/iOS 라이브 셸은 별개 스택 PreviewTerminal+ACP — 후속 P0b-2.)
 
-import { requirePosixShell } from '../../platform/default-shell.js';
+import { userShell, webtermShellArgs, type ShellAdapterDeps } from '../../platform/default-shell.js';
 import { startPty as realStartPty, onPtyEvent as realOnPtyEvent } from '../../pty-shell/registry.js';
 import type { StartOpts, PtyHandle, PtyEvent } from '../../pty-shell/registry.js';
 
+import { readUserConfig } from '../config/user-config.js';
 import { debug } from '../../debug/log.js';
 import { resolveSessionProjectContext } from '../../project/session-context.js';
 
@@ -123,7 +124,7 @@ export function terminatePty(
 }
 
 export interface NodePtyBackendOpts {
-  /** Absolute path to the shell binary. Defaults to `$SHELL` then `/bin/bash`. */
+  /** Absolute path to the shell binary. Defaults to the platform interactive shell. */
   shell?: string;
   /** Args passed to the shell. Defaults to `['-l', '-i']` for POSIX user shells. */
   shellArgs?: readonly string[];
@@ -138,15 +139,7 @@ export interface NodePtyBackendOpts {
   rows?: number;
 }
 
-const USER_SHELL_RE = /(^|\/)(zsh|bash|fish|sh|dash|ksh)$/;
-
-/** Default argv for spawning a user shell (login+interactive so `.zprofile`
- *  AND `.zshrc` source). Mirrors `defaultShellArgsFor` in preview/terminal.ts. */
-export function defaultShellArgsFor(shell: string): string[] {
-  if (process.platform === 'win32') return [];
-  if (!USER_SHELL_RE.test(shell)) return [];
-  return ['-l', '-i'];
-}
+export const defaultShellArgsFor = webtermShellArgs;
 
 /** node-pty/registry report exit signal as a number; the PtyBackend
  *  interface uses NodeJS.Signals strings. Translate the common ones;
@@ -167,6 +160,7 @@ export function signalNumberToName(n: number | undefined): NodeJS.Signals | unde
 /** 테스트 주입 seam — registry 진입점(기본=실제). 유닛은 fake 를 주입해 mock.module(프로세스 전역
  *  오염) 없이 어댑터 로직을 검증. */
 export interface RegistryBackendDeps {
+  shellDeps?: ShellAdapterDeps;
   startPty: (opts: StartOpts) => PtyHandle;
   onPtyEvent: (cb: (ev: PtyEvent) => void) => () => void;
 }
@@ -182,8 +176,11 @@ export function createRegistryBackend(
   opts: NodePtyBackendOpts = {},
   deps: RegistryBackendDeps = { startPty: realStartPty, onPtyEvent: realOnPtyEvent },
 ): PtyBackend {
-  const shell = opts.shell ?? requirePosixShell('/bin/bash');
-  const args = opts.shellArgs ? [...opts.shellArgs] : defaultShellArgsFor(shell);
+  const selected = opts.shell === undefined
+    ? userShell(deps.shellDeps ?? { shellPath: readUserConfig().global.shellPath }, 'webterm')
+    : { path: opts.shell, args: opts.shellArgs ?? defaultShellArgsFor(opts.shell, deps.shellDeps?.platform) };
+  const shell = selected.path;
+  const args = [...(opts.shellArgs ?? selected.args)];
   const cwd = opts.cwd ?? process.cwd();
   const term = opts.termName ?? 'xterm-256color';
   const cols = opts.cols ?? 80;
@@ -238,9 +235,9 @@ export function resolveWebtermCwd(input: {
   toolCwd?: string;
   instance: { kind: 'prod' | 'test'; root: string };
   processCwd: string;
-}): { cwd: string; source: 'tab' | 'project' | 'tool-cwd' | 'isolated-root' | 'process-cwd' } {
+}, resolveProject = resolveSessionProjectContext): { cwd: string; source: 'tab' | 'project' | 'tool-cwd' | 'isolated-root' | 'process-cwd' } {
   if (input.tabCwd) return { cwd: input.tabCwd, source: 'tab' };
-  const projectCwd = resolveSessionProjectContext(input.sessionId)?.cwd;
+  const projectCwd = resolveProject(input.sessionId)?.cwd;
   if (projectCwd) return { cwd: projectCwd, source: 'project' };
   if (input.toolCwd) return { cwd: input.toolCwd, source: 'tool-cwd' };
   if (input.instance.kind === 'test') return { cwd: input.instance.root, source: 'isolated-root' };
@@ -253,12 +250,13 @@ export function resolveWebtermCwd(input: {
  *  registry-backed(공유 버스). */
 export function createWebtermSpawn(
   baseOpts: NodePtyBackendOpts = {},
+  deps?: RegistryBackendDeps,
 ): (perTab: { id: string; cwd?: string }) => PtyBackend {
   return (perTab) => {
     const merged: NodePtyBackendOpts = {
       ...baseOpts,
       ...(perTab.cwd ? { cwd: perTab.cwd } : {}),
     };
-    return createRegistryBackend(merged);
+    return createRegistryBackend(merged, deps);
   };
 }

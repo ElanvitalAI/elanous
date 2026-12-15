@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "member-journey/HANDLE-JOOSUNG-PERSONAL-SPACE-1121": {
+      "expect": "green",
+      "greenSince": "0.4.16",
+      "reason": "Fake-OIDC signup, handle joosung, HMAC webchat handoff on joosung.elanous.app with a fake-LLM first reply, the app named through the real app-slot API at todo--joosung.elanous.app, and the app-build tool materializes source in the isolated build host. The real graph persists an undecided review-publish node without deploying."
+    }
+  }
+}

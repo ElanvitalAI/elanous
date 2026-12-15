@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-REJECT-AUTO-REPAIR-OWNER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 REVIEW-REJECT-AUTO-REPAIR-OWNER",
+      "reason": "The real waiver graph gives an r1 core-returned fleet-branch PR with no live author a core-only r2 fleet batch goal and a repair owner on its PR card in the same tick (requested while FLEET-BATCH-PR-REPAIR-NO-COMMIT is open, launched once when it turns green, never twice); a hand PR, a leased capsule PR and an OP PR inside its grace get no owner, an edge-only FAIL is delegated, and a PR whose cell is already green is closed with a reason."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TEST-RUN-DESK-ZERO-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A guardian spot row keeps capability:userns over its registry row (tags [] or cloud tags only), the desk launches a sim-scene on it, and a person's policy row still yields to its registry row."
+    }
+  }
+}

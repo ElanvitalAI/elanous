@@ -42,7 +42,7 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
         const m = /test -f '([^']+)'/.exec(cmd);
         const path = m?.[1] ?? '';
         const content = files.get(path);
-        return { status: content && content.includes('.elanous-hqstate') ? 0 : 1, stdout: '', stderr: '' };
+        return { status: content?.includes('.elanous-hqstate') && content.includes('ELANOUS_HQ_UNIVERSE') ? 0 : 1, stdout: '', stderr: '' };
       }
       if (cmd.includes('base64 -d >')) {
         const b64 = /printf '%s' '([^']+)'/.exec(cmd)?.[1] ?? '';
@@ -271,7 +271,7 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
     expect(standbyServiceCodeFromSeatState(handWritten)).toEqual([`${home}/elanous-hq/seat-state/OP/tools/train-manager.py`]);
   });
 
-  test('ensureStandbyServicePlists on Linux writes systemd units and rewrites a hand-written seat-state unit', () => {
+  test('ensureStandbyServicePlists on Linux writes systemd units and upgrades pre-marker and hand-written units', () => {
     const home = '/home/standby';
     const files = new Map<string, string>();
     const tmPath = `${home}/.config/systemd/user/com.elanous.train-manager.service`;
@@ -280,6 +280,8 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
       '[Service]',
       `ExecStart=/usr/bin/python3 ${home}/elanous-hq/seat-state/OP/tools/train-manager.py --interval 15`,
     ].join('\n'));
+    const telegram = standbyHqServiceSpecs({ home, platform: 'linux' }).find(spec => spec.label === 'com.elanous.telegram')!;
+    files.set(telegram.plistPath, renderStandbyServiceSystemdUnit(telegram).replace('Environment=ELANOUS_HQ_UNIVERSE=hqstate\n', ''));
     const cmds: string[] = [];
     const run: SshRunner = (_host, cmd) => {
       cmds.push(cmd);
@@ -287,7 +289,7 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
         const path = /test -f '([^']+)'/.exec(cmd)?.[1] ?? '';
         const content = files.get(path) ?? '';
         const runsSeatStateCode = /(^|[ /="])seat-state\/[^ ]*\.(py|sh|mjs|js|ts)/m.test(content);
-        return { status: content.includes('.elanous-hqstate') && !runsSeatStateCode ? 0 : 1, stdout: '', stderr: '' };
+        return { status: content.includes('.elanous-hqstate') && content.includes('ELANOUS_HQ_UNIVERSE') && !runsSeatStateCode ? 0 : 1, stdout: '', stderr: '' };
       }
       if (cmd.includes('base64 -d >')) {
         const b64 = /printf '%s' '([^']+)'/.exec(cmd)?.[1] ?? '';
@@ -314,3 +316,27 @@ describe('HQ-MOVE-SERVICES-ON-STANDBY · standby plists, promote preflight, and 
 });
 
 testSystemUnitRetirement();
+
+test('Linux standby unit selects the operating universe with a separate login config directory', () => {
+  const home = mkdtempSync(join(tmpdir(), 'hq-unit-home-'));
+  try {
+    mkdirSync(join(home, '.elanous'));
+    const [spec] = standbyHqServiceSpecs({ home, platform: 'linux' });
+    const resolveUnit = (testFlag: boolean) => spawnSync(process.execPath, ['-e', `
+      import { applyCliUniverseFlags } from './src/cli/universe-flags.ts';
+      import { resolveCurrentInstance } from './src/instance/current.ts';
+      import { homeTestInstanceRoot } from './src/instance/resolve.ts';
+      const root = process.env.ELANOUS_STATE_DIR;
+      process.argv = ['bun', 'elanous', '--config-dir', root, 'telegram', 'run'];
+      if (${testFlag}) process.argv.splice(2, 0, '--test=' + homeTestInstanceRoot());
+      applyCliUniverseFlags();
+      console.log(resolveCurrentInstance().kind);
+    `], { encoding: 'utf8', env: { ...process.env, ...spec!.environment } });
+    const production = resolveUnit(false);
+    expect(production.status).toBe(0);
+    expect(production.stdout.trim()).toBe('prod');
+    const isolated = resolveUnit(true);
+    expect(isolated.status).toBe(0);
+    expect(isolated.stdout.trim()).toBe('test');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

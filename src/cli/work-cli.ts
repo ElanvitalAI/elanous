@@ -1,5 +1,21 @@
 import type { HqDeps } from '../hq/hq.js';
 import type { Command } from 'commander';
+import type { ElsRequest } from '../els/protocol.js';
+
+/** CLI-WORKER-SOCKET-COMMANDS — `work workers <pane> --send|--steer|--answer` → the els `cli-worker` request, or the refusal line. */
+export function cliWorkerSocketRequest(pane: string | undefined, o: { send?: string; steer?: string; answer?: string }): Extract<ElsRequest, { op: 'cli-worker' }> | string {
+  const given = (['send', 'steer', 'answer'] as const).filter(key => o[key] !== undefined);
+  if (given.length !== 1) return 'give exactly one of --send <text> · --steer <text> · --answer allow|deny';
+  if (!pane) return 'a CLI worker pane is required (the pane `els new` with cli answered)';
+  const action = given[0]!;
+  if (action === 'answer') {
+    if (o.answer !== 'allow' && o.answer !== 'deny') return '--answer takes allow or deny';
+    return { op: 'cli-worker', action, pane, allow: o.answer === 'allow' };
+  }
+  const text = o[action] ?? '';
+  if (!text.trim()) return `--${action} needs text`;
+  return { op: 'cli-worker', action, pane, text };
+}
 
 /**
  * CLI-LAZY-IMPORT — the `eln work …` command group on its own registrar.
@@ -115,9 +131,21 @@ export function registerWorkCommands(program: Command, hqDeps?: HqDeps): void {
   (require('./browser-worker-cli.js') as typeof import('./browser-worker-cli.js')).registerBrowserWorkerCommands(workCmd);
   // WORKER-UNIFY-V2 census — every worker (local/VM hand tabs · ACP brains · harness children · Elans · missions · Pod · TA) as one
   // row, one idle count, one KPI line: the same join every supervisor reads (src/worker/census.ts).
-  workCmd.command('workers').description('Every worker as one row — hand tabs (local and VM, ACP brains included) ⊕ the worker registry (harness children · Elans · missions · Pod · TA): one KPI line (idle · working · stalled · unobserved · per brain) and the idle order a cell goes to')
+  workCmd.command('workers [pane]').description('Every worker as one row — hand tabs (local and VM, ACP brains included) ⊕ the worker registry (harness children · Elans · missions · Pod · TA): one KPI line (idle · working · stalled · unobserved · per brain) and the idle order a cell goes to · <pane> with --send / --steer / --answer drives a CLI worker opened with `els new` cli through the els socket')
     .option('--json', 'JSON output')
-    .action(async (opts: { json?: boolean }) => {
+    .option('--send <text>', 'CLI worker <pane>: start a turn with this text')
+    .option('--steer <text>', 'CLI worker <pane>: redirect the running turn with this text')
+    .option('--answer <allow|deny>', 'CLI worker <pane>: answer its open approval')
+    .action(async (pane: string | undefined, opts: { json?: boolean; send?: string; steer?: string; answer?: string }) => {
+      if (pane !== undefined || opts.send !== undefined || opts.steer !== undefined || opts.answer !== undefined) {
+        const request = cliWorkerSocketRequest(pane, opts);
+        if (typeof request === 'string') { console.error(`work workers: ${request}`); process.exitCode = 2; return; }
+        const [{ requestEls }, { elsSocketPath }] = await Promise.all([import('../els/client.js'), import('../els/protocol.js')]);
+        const answer = await requestEls(elsSocketPath(), request);
+        (answer.exitCode === 0 ? console.log : console.error)(answer.message);
+        process.exitCode = answer.exitCode;
+        return;
+      }
       const { liveWorkerCensus, formatKpiLine } = await import('../worker/census.js');
       const c = await liveWorkerCensus();
       if (opts.json) { const { panes: _panes, ...rest } = c; console.log(JSON.stringify(rest)); return; }

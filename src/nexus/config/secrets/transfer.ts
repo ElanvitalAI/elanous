@@ -1,3 +1,7 @@
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { getElanousConfigDir } from '../../../elanous-config-dir.js';
 import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCallback } from 'node:crypto';
 import type { SecretsFile } from '../types.js';
 
@@ -90,5 +94,37 @@ export async function decryptSecretBundle(serialized: string, passphrase: string
   } finally {
     key.fill(0);
     plaintext?.fill(0);
+  }
+}
+
+/** Local operator-managed pins. Distribute this file through a trusted channel. */
+export function readRegisteredSecretMoveTarget(machine: string): { publicKey: Buffer; keyVersion: number } | undefined {
+  const path = join(getElanousConfigDir(), 'secret-move-targets.yaml');
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o022) !== 0
+      || stat.size > MAX_BUNDLE_BYTES) throw new Error('invalid secret move registry');
+    const registry = parse(readFileSync(fd, 'utf8'), { maxAliasCount: 0 });
+    const machines = registry?.machines;
+    if (!machines || typeof machines !== 'object' || Array.isArray(machines)) {
+      throw new Error('invalid secret move registry');
+    }
+    if (!Object.hasOwn(machines, machine)) return undefined;
+    const target = machines[machine];
+    if (!target || !Number.isSafeInteger(target.keyVersion) || target.keyVersion < 1) {
+      throw new Error('invalid secret move target');
+    }
+    const publicKey = decodeBase64(target.publicKey, 32);
+    if (publicKey.toString('base64') !== target.publicKey) throw new Error('invalid secret move target');
+    return { publicKey, keyVersion: target.keyVersion };
+  } finally {
+    closeSync(fd);
   }
 }

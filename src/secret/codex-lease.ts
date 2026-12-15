@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { homeTestInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { REMOTE_MIRROR_LOCK_ACQUIRE, REMOTE_MIRROR_LOCK_RELEASE } from '../task-agent/parent-host.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { decodeJWTPayload } from '../oauth/jwt.js';
 import { emitSecretEvent, readCodexLeaseMarker, type CodexLeaseMarker } from './codex-lease-guard.js';
@@ -259,13 +260,18 @@ export const REMOTE_LEASE_SCRIPT = [
   'const p=JSON.parse(fs.readFileSync(0,"utf8"));if(!/^[A-Za-z0-9._/-]+$/.test(p.dir)||p.dir.includes(".."))process.exit(3);',
   'const dir=path.join(os.homedir(),p.dir),file=path.join(dir,"auth.json");if(p.mode!=="check")fs.mkdirSync(dir,{recursive:true,mode:0o700});',
   'for(const q of [dir,file]){try{if(fs.lstatSync(q).isSymbolicLink())process.exit(4)}catch{}}',
-  'let s={};try{s=JSON.parse(fs.readFileSync(file,"utf8"))}catch(e){if(e.code!=="ENOENT")process.exit(5)}',
+  'if(p.mode==="check"&&!fs.existsSync(file))process.exit(9);',
+  '(()=>{',
+  ...REMOTE_MIRROR_LOCK_ACQUIRE,
+  'let s={};try{s=JSON.parse(fs.readFileSync(file,"utf8"))}catch(e){if(e.code!=="ENOENT")return void(process.exitCode=5)}',
   's.version=typeof s.version==="number"?s.version:1;s.providers={...(s.providers||{})};const cur=s.providers["openai-codex"];',
   'const isLease=!!(cur&&cur.lease),t=(cur&&cur.tokens)||{},real=!!cur&&!isLease&&((typeof t.refreshToken==="string"&&t.refreshToken)||(typeof t.refresh_token==="string"&&t.refresh_token));',
-  'if(p.mode==="check")process.exit(isLease&&cur.lease.leaseId===p.leaseId&&!cur.lease.revokedAt&&cur.lease.expiresAt>p.now&&typeof t.accessToken==="string"&&t.accessToken.length>0&&t.expiresAt>p.now&&!t.refreshToken&&!t.refresh_token?0:9);',
-  'if(p.mode==="install"){if(real)process.exit(6);s.providers["openai-codex"]=p.entry}',
-  'else if(p.mode==="revoke"){if(!isLease||cur.lease.leaseId!==p.leaseId)process.exit(7);s.providers["openai-codex"]={...cur,tokens:{accessToken:"",refreshToken:"",refresh_token:"",expiresAt:0},lease:{...cur.lease,revokedAt:p.revokedAt}}}',
-  'else process.exit(8);const tmp=file+"."+process.pid+".tmp";fs.writeFileSync(tmp,JSON.stringify(s),{mode:0o600});fs.chmodSync(tmp,0o600);fs.renameSync(tmp,file);',
+  'if(p.mode==="check")return void(process.exitCode=isLease&&cur.lease.leaseId===p.leaseId&&!cur.lease.revokedAt&&cur.lease.expiresAt>p.now&&typeof t.accessToken==="string"&&t.accessToken.length>0&&t.expiresAt>p.now&&!t.refreshToken&&!t.refresh_token?0:9);',
+  'if(p.mode==="install"){if(real)return void(process.exitCode=6);s.providers["openai-codex"]=p.entry}',
+  'else if(p.mode==="revoke"){if(!isLease||cur.lease.leaseId!==p.leaseId)return void(process.exitCode=7);s.providers["openai-codex"]={...cur,tokens:{accessToken:"",refreshToken:"",refresh_token:"",expiresAt:0},lease:{...cur.lease,revokedAt:p.revokedAt}}}',
+  'else return void(process.exitCode=8);const tmp=file+"."+process.pid+".tmp";fs.writeFileSync(tmp,JSON.stringify(s),{mode:0o600});fs.chmodSync(tmp,0o600);fs.renameSync(tmp,file);',
+  REMOTE_MIRROR_LOCK_RELEASE,
+  '})();',
 ].join('');
 
 function runRemote(deps: CodexLeaseDeps, target: Extract<LeaseTarget, { kind: 'host' }>, payload: Record<string, unknown>): void {
@@ -365,7 +371,11 @@ export async function issueCodexLease(
   const owner = deps.ownerHost();
   const now = deps.now();
 
-  const active = findActiveLease(readLeaseRecords(ledger), target);
+  const rows = readLeaseRecords(ledger);
+  const active = findActiveLease(rows, target);
+  if (input.renew && !active && rows.some((row) => leaseTargetKey(row.target) === targetKey && row.revokedAt !== undefined)) {
+    refuse(targetKey, 'no-lease', new CodexLeaseRefusedError('no-lease', 'revoked; issue explicitly to grant access again'));
+  }
   if (input.renew && active && active.account === account && now < active.expiresAt && now < renewPoint(active)) {
     let present: boolean;
     try { present = targetHasCurrentLease(deps, target, active.leaseId, now); }

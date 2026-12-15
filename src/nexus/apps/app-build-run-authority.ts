@@ -1,7 +1,10 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
+import { openToOthers } from '../../platform/private-mode.js';
+import { closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
   realpathSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import * as currentUser from '../../platform/dpapi.js';
+import { nexusRootDir } from '../paths.js';
 import type { TuiMemberSession } from '../../tui/member-session-contract.js';
 import { readRelayMemberKeyFile } from '../../relay/member-token-provider.js';
 import { DeploymentGrantAuthorizationError,
@@ -43,33 +46,121 @@ export function relayMemberKeyFingerprint(configDir: string): string | undefined
   } catch { return undefined; }
 }
 
-/** Persistent Nexus-only signing material, separate from the ACP control bearer. */
-export function loadAppBuildRunAuthorityKey(path: string): string {
+type KeyOptions = {
+  root: string;
+  platform?: NodeJS.Platform;
+  dpapi?: currentUser.Dpapi;
+  warn?: (message: string) => void;
+};
+
+const keyHeader = Buffer.from('NEXUS-DPAPI-v1\0');
+const keyBytes = 32;
+
+function windowsAuthorityKey(path: string, options: KeyOptions): string | undefined {
+  const { root, dpapi = currentUser, warn = console.warn } = options;
+  let reason = 'unsafe key path';
   try {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    try { writeFileSync(path, randomBytes(32), { flag: 'wx', mode: 0o600 }); }
+    // Check every component before creating anything. realpath alone would accept a junction.
+    if (!isAbsolute(root) || !isAbsolute(path) || resolve(root) !== root
+      || path !== join(root, 'app-build-authority.key') || resolve(path) !== path) refuse();
+    const directories: string[] = [];
+    for (let dir = root; dirname(dir) !== dir; dir = dirname(dir)) directories.push(dir);
+    for (const dir of directories.reverse()) {
+      const stat = lstatSync(dir, { throwIfNoEntry: false });
+      if (!stat) mkdirSync(dir);
+      else if (!stat.isDirectory() || stat.isSymbolicLink()) refuse();
+    }
+    if (realpathSync(root) !== root) refuse();
+
+    // Bind even a same-user envelope to this Nexus path. The digest stays inside DPAPI.
+    const binding = Buffer.from(sha('app-build-authority\0' + path), 'hex');
+    const wrap = (key: Buffer) => {
+      reason = 'DPAPI protection failed';
+      const payload = Buffer.concat([binding, key]);
+      const encrypted = dpapi.protect(payload);
+      if (!encrypted.length || !payload.equals(dpapi.unprotect(encrypted))) refuse();
+      return Buffer.concat([keyHeader, encrypted]);
+    };
+    const read = () => {
+      reason = 'unsafe key file';
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || realpathSync(path) !== path) refuse();
+      const fd = openSync(path, 'r');
+      try {
+        const opened = fstatSync(fd);
+        if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.nlink !== 1) refuse();
+        return readFileSync(fd);
+      } finally { closeSync(fd); }
+    };
+    if (!lstatSync(path, { throwIfNoEntry: false })) {
+      const envelope = wrap(randomBytes(keyBytes));
+      reason = 'key creation failed';
+      writeFileSync(path, envelope, { flag: 'wx' });
+    }
+    let stored = read();
+    if (stored.length === keyBytes && !stored.subarray(0, keyHeader.length).equals(keyHeader)) {
+      // Replace atomically so a failed DPAPI write never destroys the only legacy signing key.
+      const envelope = wrap(stored);
+      reason = 'key migration failed';
+      const temp = path + '.' + randomUUID();
+      writeFileSync(temp, envelope, { flag: 'wx' });
+      try {
+        if (!read().equals(stored)) refuse();
+        renameSync(temp, path);
+      } finally { rmSync(temp, { force: true }); }
+      stored = read();
+    }
+    reason = 'invalid DPAPI envelope';
+    if (!stored.subarray(0, keyHeader.length).equals(keyHeader)) refuse();
+    reason = 'DPAPI user or key binding failed';
+    const clear = Buffer.from(dpapi.unprotect(stored.subarray(keyHeader.length)));
+    if (clear.length !== binding.length + keyBytes || !clear.subarray(0, binding.length).equals(binding)) refuse();
+    return clear.subarray(binding.length).toString('hex');
+  } catch {
+    warn('[nexus] build run authority disabled: ' + reason);
+    return undefined;
+  }
+}
+
+/** Persistent Nexus-only signing material, separate from the ACP control bearer. */
+export function loadAppBuildRunAuthorityKey(path: string): string;
+export function loadAppBuildRunAuthorityKey(path: string, options: KeyOptions): string | undefined;
+export function loadAppBuildRunAuthorityKey(path: string, options?: KeyOptions): string | undefined {
+  if ((options?.platform ?? process.platform) === 'win32') {
+    const key = windowsAuthorityKey(path, options ?? { root: nexusRootDir() });
+    if (!options && !key) refuse();
+    return key;
+  }
+  try {
+    const directory = dirname(path);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const keyPath = join(realpathSync(directory), basename(path));
+    try { writeFileSync(keyPath, randomBytes(32), { flag: 'wx', mode: 0o600 }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    const stat = lstatSync(path);
+    const stat = lstatSync(keyPath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== 32
-      || (stat.mode & 0o077) !== 0 || process.getuid && stat.uid !== process.getuid()
-      || realpathSync(path) !== path) refuse();
-    return readFileSync(path).toString('hex');
+      || openToOthers(stat.mode, options?.platform) || process.getuid && stat.uid !== process.getuid()
+      || realpathSync(keyPath) !== keyPath) refuse();
+    return readFileSync(keyPath).toString('hex');
   } catch { refuse(); }
 }
 
 /** Nexus alone issues this run-bound capability after the live official owner check.
  * Its local key and private file never enter a graph input or public response. */
 export function createAppBuildRunAuthority(options: {
-  root: string; hostKey: string; retainedSession: () => TuiMemberSession | undefined;
+  root: string; hostKey: string; platform?: NodeJS.Platform; retainedSession: () => TuiMemberSession | undefined;
   relayKeyFingerprint: () => string | undefined; now?: () => number;
   writeRevocationMarker?: (path: string) => void;
 }) {
   const now = options.now ?? Date.now;
   const revokedInProcess = new Set<string>();
-  if (!options.root.startsWith('/') || options.hostKey.length < 32) refuse();
+  if (!isAbsolute(options.root) || options.hostKey.length < 32) refuse();
+  // Pin the configured root so later checks detect links introduced after setup.
+  mkdirSync(options.root, { recursive: true, mode: 0o700 });
+  const root = realpathSync(options.root);
   const signature = (value: SealLike) => createHmac('sha256', options.hostKey)
     .update('elanous-app-build-run-authority-v1\0').update(payload(value)).digest('hex');
-  const pathFor = (runId: string) => { if (!RUN.test(runId)) refuse(); return join(options.root, runId + '.json'); };
+  const pathFor = (runId: string) => { if (!RUN.test(runId)) refuse(); return join(root, runId + '.json'); };
   const revokedFor = (runId: string) => pathFor(runId) + '.revoked';
   const isRevoked = (runId: string) => {
     if (revokedInProcess.has(runId)) return true;
@@ -101,7 +192,7 @@ export function createAppBuildRunAuthority(options: {
   const readLedger = (runId: string): SessionLedger | null => {
     try {
       const stat = lstatSync(ledgerFor(runId));
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || openToOthers(stat.mode, options.platform)
         || stat.size > 4096 || process.getuid && stat.uid !== process.getuid()) return null;
       const lines = readFileSync(ledgerFor(runId), 'utf8').split('\n');
       if (lines[lines.length - 1] === '') lines.pop(); // the trailing newline of the last append
@@ -120,10 +211,10 @@ export function createAppBuildRunAuthority(options: {
     catch { return false; } // persistence failure (ENOSPC): the caller refuses the rebinding
   };
   const privateRoot = () => {
-    mkdirSync(options.root, { recursive: true, mode: 0o700 });
-    const stat = lstatSync(options.root);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0
-      || process.getuid && stat.uid !== process.getuid() || realpathSync(options.root) !== options.root) refuse();
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(root);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || openToOthers(stat.mode, options.platform)
+      || process.getuid && stat.uid !== process.getuid() || realpathSync(root) !== root) refuse();
   };
   return {
     issue(grant: Grant, liveSession: TuiMemberSession): void {
@@ -151,7 +242,7 @@ export function createAppBuildRunAuthority(options: {
         privateRoot();
         if (isRevoked(runId)) return null;
         const path = pathFor(runId); const stat = lstatSync(path);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || openToOthers(stat.mode, options.platform)
           || stat.size > 2048 || process.getuid && stat.uid !== process.getuid() || realpathSync(path) !== path) return null;
         const item = JSON.parse(readFileSync(path, 'utf8')) as SealLike & { signature?: string };
         if (!item || typeof item !== 'object' || !['appSlug,expiresAt,issuedAt,ownerId,previousSessionHash,relayKeyHash,runId,sessionHash,signature,sourceHead,userSlug,version',
@@ -241,16 +332,18 @@ export function createAppDeploymentGrantProvider(options: {
   const endpoint = 'https://api.elanous.ai/v1/members/deployment-grants';
   const denied = (): never => { throw new Error('DEPLOYMENT_GRANT_REFUSED'); };
   const authDenied = (): never => { throw new DeploymentGrantAuthorizationError(); };
+  if (!isAbsolute(options.root)) denied();
+  mkdirSync(options.root, { recursive: true, mode: 0o700 });
+  const root = realpathSync(options.root);
   const privateRoot = () => {
-    if (!isAbsolute(options.root)) denied();
-    mkdirSync(options.root, { recursive: true, mode: 0o700 });
-    const stat = lstatSync(options.root);
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(root);
     if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0
-      || process.getuid && stat.uid !== process.getuid() || realpathSync(options.root) !== options.root) denied();
+      || process.getuid && stat.uid !== process.getuid() || realpathSync(root) !== root) denied();
   };
   const pathFor = (grantId: string) => {
     if (!grantIdPattern.test(grantId)) denied();
-    return join(options.root, grantId + '.json');
+    return join(root, grantId + '.json');
   };
   const writeCredential = (grantId: string, binding: DeploymentGrantBinding, credential: string) => {
     const path = pathFor(grantId);
@@ -265,7 +358,7 @@ export function createAppDeploymentGrantProvider(options: {
         offset += count;
       }
       fsyncSync(file); closeSync(file); file = undefined;
-      const directory = openSync(options.root, 'r');
+      const directory = openSync(root, 'r');
       try { fsyncSync(directory); } finally { closeSync(directory); }
     } catch {
       if (file !== undefined) { try { closeSync(file); } catch { /* preserve denial */ } }

@@ -1,18 +1,17 @@
 import { createRequire } from 'node:module';
 import { insideDesktopTerminal } from './desktop-terminal.js';
 import { spawnSync } from 'node:child_process';
-import { createInterface } from 'node:readline/promises';
 import { hostname, networkInterfaces, userInfo } from 'node:os';
 import { findNexusLifecycleState } from '../nexus/supervisor/lock.js';
 import { isLanReachableBind, isPrivateIpv4, pickLanAddress } from './lan-address.js';
-import { buildRemoteTunnelPlan } from './remote-web-reach.js';
+import { buildRemoteTunnelPlan, maskSetupTokenInUrl } from './remote-web-reach.js';
 import { isHeadlessEnv } from '../acp/codex-auth.js';
 import { runBgLaunch, type BgLaunchResult } from '../cli/bg-launch.js';
 import { joinRestHealthUrl, runNexusShow, type NexusShowResult } from '../cli/nexus-show.js';
 import { issueSetupLinkToken } from '../auth/setup-link-tokens.js';
 import { debug } from '../debug/log.js';
 import { detectLocale, type Locale } from '../expression/locale.js';
-import { browserUnavailableReason } from '../oauth/browser-availability.js';
+import { browserUnavailableReason, isSshEnvironment } from '../oauth/browser-availability.js';
 import type { UserConfig } from '../user-config/types.js';
 
 export interface WebFirstSetupDeps {
@@ -121,10 +120,34 @@ function setupUrl(pwa: string, token: string, remote: boolean): string {
   return `${pwa.replace(/\/$/, '')}/setup/${remote ? '?remote=1' : ''}#t=${encodeURIComponent(token)}`;
 }
 
-async function readSetupChoice(prompt: string): Promise<string> {
-  const input = createInterface({ input: process.stdin, output: process.stdout });
-  try { return await input.question(prompt); }
-  finally { input.close(); }
+function readSetupChoice(prompt: string): Promise<string> {
+  const { stdin: input, stdout: output } = process;
+  const wasRaw = input.isRaw;
+  const wasFlowing = input.readableFlowing === true;
+  return new Promise((resolve, reject) => {
+    const finish = (choice?: string) => {
+      input.off('data', onData);
+      input.off('end', onEnd);
+      input.setRawMode(wasRaw);
+      if (!wasFlowing) input.pause();
+      output.write('\n');
+      if (choice === undefined) reject(new Error('setup-choice-cancelled'));
+      else resolve(choice);
+    };
+    const onEnd = () => finish();
+    const onData = (chunk: Buffer | string) => {
+      // Ignore escape sequences and pasted text. Only a single key chooses a route.
+      const key = chunk.toString();
+      if (key === '\x03' || key === '\x04') finish();
+      else if (key === '1' || key === '2') finish(key);
+      else if (key === '\r' || key === '\n' || key === '\r\n') finish('');
+    };
+    input.setRawMode(true);
+    input.on('data', onData);
+    input.once('end', onEnd);
+    output.write(prompt);
+    input.resume();
+  });
 }
 
 export async function runWebFirstSetup(deps: WebFirstSetupDeps): Promise<'link-shown' | 'fallback'> {
@@ -146,12 +169,11 @@ export async function runWebFirstSetup(deps: WebFirstSetupDeps): Promise<'link-s
   if (deps.terminal) { observe('fallback', 'terminal'); return 'fallback'; }
 
   const env = deps.browserEnv ?? process.env;
-  // DEMO-ZEROBASE-FIXES: an eln tab inside els is driven by `els send`, which a line prompt refuses (no paste mode).
-  // There the chooser would be a dead end, so terminal setup goes on without asking.
+  // Managed els panes already have their own setup handoff.
   if (env.ELANOUS_ELS_PANE) { observe('fallback', 'els-pane'); return 'fallback'; }
   // DESKTOP-ELN-NO-SETUP: inside the desktop app (which already holds the web app) — no chooser, straight on.
   if (insideDesktopTerminal(env)) { observe('fallback', 'desktop-pane'); return 'fallback'; }
-  const ssh = !!(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
+  const ssh = isSshEnvironment(env);
   const noDisplay = !!browserUnavailableReason(env, deps.browserPlatform ?? process.platform);
   const isHeadless = (deps.isHeadless ?? (() => isHeadlessEnv(env)))();
   const remoteSetup = ssh || noDisplay || isHeadless;
@@ -161,10 +183,15 @@ export async function runWebFirstSetup(deps: WebFirstSetupDeps): Promise<'link-s
     print(text.setupChoice(recommended));
     let answer: string;
     try { answer = (await (deps.chooseSetupMode ?? readSetupChoice)(text.setupPrompt(recommended))).trim(); }
-    catch { answer = recommended; }
-    const remember = (): void => { try { deps.rememberTerminalChoice?.(); } catch { /* the choice still applies to this run */ } };
-    if ((answer || recommended) === '1') { remember(); observe('fallback', 'terminal-choice'); return 'fallback'; }
-    // Only an explicit Terminal choice is remembered: a typo must not hide web setup for good.
+    catch { observe('fallback', 'choice-cancelled'); return 'fallback'; }
+    if ((answer || recommended) === '1') {
+      // Enter uses the recommendation for this session. Only the explicit key persists it.
+      if (answer === '1') {
+        try { deps.rememberTerminalChoice?.(); } catch { /* the choice still applies to this run */ }
+      }
+      observe('fallback', 'terminal-choice');
+      return 'fallback';
+    }
     if (answer !== '' && answer !== '2') { observe('fallback', 'invalid-choice'); return 'fallback'; }
   }
 
@@ -281,8 +308,8 @@ export async function runWebFirstSetup(deps: WebFirstSetupDeps): Promise<'link-s
     }
   }
   const lan: 'shown' | 'loopback-bind' | 'no-address' | 'unknown' = lanInspectionUnknown ? 'unknown' : !reachable ? 'loopback-bind' : lanAddress ? 'shown' : 'no-address';
-  const lanLink = lanAddress ? setupUrl(`http://${lanAddress}:${port}/app/`, token, remoteSetup) : undefined;
-  const tailnetLink = shown.urls.pwa.tailnet ? setupUrl(shown.urls.pwa.tailnet, token, remoteSetup) : undefined;
+  const lanLink = lanAddress ? setupUrl(`http://${lanAddress}:${port}/app/`, token, true) : undefined;
+  const tailnetLink = shown.urls.pwa.tailnet ? setupUrl(shown.urls.pwa.tailnet, token, true) : undefined;
   const phoneLink = tailnetLink ?? lanLink;
   const why = browserUnavailableReason(env, deps.browserPlatform ?? process.platform);
   const tunnelHint = ssh || noDisplay || isHeadless || (deps.isTty ?? (process.stdin.isTTY === true)) !== true;
@@ -310,12 +337,12 @@ export async function runWebFirstSetup(deps: WebFirstSetupDeps): Promise<'link-s
   // The raw claim link is shown once for copying; secondary routes are QR-only.
   print(link);
   if (lanLink) {
-    print(text.phoneOnSameWifi(lanLink.replace(/#t=.*/, '#t=••••')));
-    print(text.linkSingleUse);
+    print(text.phoneOnSameWifi(maskSetupTokenInUrl(lanLink)));
   } else if (lan === 'loopback-bind') {
     print(text.sameWifiRestart);
   }
-  if (tailnetLink) print(text.tailnetLink(tailnetLink.replace(/#t=.*/, '#t=••••')));
+  if (tailnetLink) print(text.tailnetLink(maskSetupTokenInUrl(tailnetLink)));
+  print(text.linkSingleUse);
   const linkShownMs = now() - startedAt;
   let qr = false;
   if (qrLink) {

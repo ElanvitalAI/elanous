@@ -18,13 +18,15 @@ import { DecisionLedger } from '../decisions/decision-ledger.js';
 import * as generation from '../secret/sync/generation.js';
 const { requestSecretCloudScope } = generation;
 
-test('new organization cloud scope raises one owner card through the isolated CLI', async () => {
+// Repeated full CLI startup is environment-sensitive; this exercises the same registered action in isolated state.
+// Local baseline: spawned 6279 ms; in-process 1274 ms (unloaded host, 2026-12-15).
+test('new organization cloud scope raises one owner card through the in-process isolated CLI', async () => {
   expect(typeof requestSecretCloudScope).toBe('function');
   const dir = mkdtempSync(join(tmpdir(), 'secret-cloud-scope-'));
   try {
     const run = (names: string[]) => simCli(['--test', dir, '--config-dir', dir, 'secret', 'backup', 'request-org-scope',
       '--bucket', 'synthetic-bucket', '--names', ...names],
-    { mode: 'spawn', stateRoot: dir, configRoot: dir, allowPaths: [['secret', 'backup', 'request-org-scope']] });
+    { stateRoot: dir, configRoot: dir, allowPaths: [['secret', 'backup', 'request-org-scope']] });
     const first = await run(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY']);
     const second = await run(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
     expect(first.exitCode).toBe(0);
@@ -143,7 +145,8 @@ test('member route and secret backup CLI service keep values client-side and enf
   const dir = mkdtempSync(join(tmpdir(), 'secret-backup-cli-'));
   const dbPath = join(dir, 'cloud-backups.sqlite');
   const store = createMemberStore({ path: join(dir, 'members.sqlite') });
-  const route = createMemberCloudBackupRoute({ memberStore: store, dbPath });
+  const route = createMemberCloudBackupRoute({ memberStore: store, dbPath,
+    now: () => new Date('2026-11-14T00:00:00Z') });
   try {
     const api = createMembersApi({ store, cloudBackupRoute: route,
       google: { redirectUri: 'https://api.example.test/v1/members/oauth/google/callback' } as never,
@@ -234,6 +237,37 @@ test('member route and secret backup CLI service keep values client-side and enf
     expect((await statusSecretBackup(options, deps)).generation).toBe(1);
     expect((await restoreSecretBackup(options, deps)).count).toBe(1);
     expect(imported).toEqual({ OPENAI_API_KEY: 'SYNTHETIC-STATIC-KEY' });
+    // A distinct empty synthetic target receives only a copied recovery identity and member session.
+    const targetDir = mkdtempSync(join(dir, 'empty-target-'));
+    const targetIdentity = join(targetDir, 'identity');
+    writeFileSync(targetIdentity, readFileSync(identityFile), { mode: 0o600 });
+    const target: Record<string, string> = {};
+    let targetImports = 0;
+    const targetDeps = { ...deps, importSecrets: async (secrets: Readonly<Record<string, string>>) => {
+      targetImports++;
+      Object.assign(target, secrets);
+      return { imported: true, conflicts: [], changedSinceConfirmation: false };
+    } };
+    const targetOptions = { ...options, identityFile: targetIdentity };
+    expect(target).toEqual({});
+    expect(await restoreSecretBackup(targetOptions, targetDeps)).toEqual({ count: 1, generation: 1 });
+    expect(target).toEqual({ OPENAI_API_KEY: 'SYNTHETIC-STATIC-KEY' });
+    const validIdentity = readFileSync(targetIdentity, 'utf8');
+    const wrongIdentity = JSON.parse(validIdentity);
+    wrongIdentity.recoverySecretKey = Buffer.alloc(32, 5).toString('base64');
+    writeFileSync(targetIdentity, JSON.stringify(wrongIdentity), { mode: 0o600 });
+    await expect(restoreSecretBackup(targetOptions, targetDeps)).rejects.toThrow('BACKUP_RECOVERY_DENIED');
+    expect(targetImports).toBe(1);
+    writeFileSync(targetIdentity, validIdentity, { mode: 0o600 });
+    const tamperedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await fakeFetch(input, init);
+      if (new Request(input, init).method !== 'GET' || !response.ok) return response;
+      const body = await response.json() as { backup: { ciphertext: string } };
+      body.backup.ciphertext = (body.backup.ciphertext[0] === 'A' ? 'B' : 'A') + body.backup.ciphertext.slice(1);
+      return Response.json(body);
+    }) as typeof fetch;
+    await expect(restoreSecretBackup(targetOptions, { ...targetDeps, fetch: tamperedFetch })).rejects.toThrow();
+    expect(targetImports).toBe(1);
     await expect(restoreSecretBackup({ ...options, sessionFile: bobSession }, deps)).rejects.toThrow('BACKUP_RECOVERY_DENIED');
     const second = await pushSecretBackup(options, deps);
     expect(second.generation).toBe(2);

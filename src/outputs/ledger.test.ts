@@ -3,17 +3,21 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import * as childProcess from 'node:child_process';
 import { setElanousConfigDir, resetElanousConfigDir } from '../elanous-config-dir.js';
 import { debug } from '../debug/log.js';
 import { ExecRequestRunner } from '../exec-requests/runner.js';
 import { ExecRequestStore } from '../exec-requests/store.js';
-import { readFieldReelStatus, scheduleFieldReel } from '../field/field-reel.js';
+import { readFieldReelStatus, scheduleFieldReel, type FieldReelRunner } from '../field/field-reel.js';
 import { listOutputs, recordOutput } from './ledger.js';
 import { writeDraft, draftPath, type FeedDraft } from '../../scripts/field-feed/lib.js';
 
 const roots: string[] = [];
+let restoreReelProbe: (() => void) | undefined;
 afterEach(() => {
+  restoreReelProbe?.();
+  restoreReelProbe = undefined;
   setSystemTime();
   resetElanousConfigDir();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -32,13 +36,35 @@ async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 100; i++) { if (check()) return; await Bun.sleep(10); }
   throw new Error('output did not complete');
 }
+async function runReel(event: string, runner: FieldReelRunner, expectedState: 'done' | 'failed'): Promise<void> {
+  // field-reel.test.ts covers real decoding. Here only the external decoder is stubbed.
+  const execFileSync = childProcess.execFileSync;
+  const probe = spyOn(childProcess, 'execFileSync').mockImplementation(((command: string, ...args: unknown[]) => {
+    if (command === 'ffprobe') return '{"streams":[{"codec_type":"video"}],"frames":[{"media_type":"video"}]}';
+    return Reflect.apply(execFileSync, childProcess, [command, ...args]);
+  }) as typeof execFileSync);
+  restoreReelProbe = () => probe.mockRestore();
+  try {
+    // onDone runs after the status and ledger writes. Bun's test timeout bounds a missing callback.
+    await new Promise<void>(resolve => {
+      scheduleFieldReel(event, {
+        quietMs: 1,
+        runner,
+        startFeed: () => ({ started: false }),
+        onDone: () => resolve(),
+      });
+    });
+    expect(readFieldReelStatus(event)).toMatchObject({ state: expectedState });
+  } finally {
+    restoreReelProbe?.();
+    restoreReelProbe = undefined;
+  }
+}
 function reelFile(dir: string): string {
   const file = join(dir, 'reel', 'reel-9x16.mp4');
   mkdirSync(join(dir, 'reel'), { recursive: true });
-  const rendered = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:r=1',
-    '-frames:v', '1', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'], { maxBuffer: 1024 * 1024 });
-  if (rendered.status !== 0) throw new Error(`video fixture failed: ${rendered.stderr.toString()}`);
-  writeFileSync(file, rendered.stdout);
+  // An MP4 file-type box supplies a nonempty file for the ledger test.
+  writeFileSync(file, Buffer.from('000000146674797069736f6d0000000069736f6d', 'hex'));
   return file;
 }
 
@@ -153,6 +179,25 @@ test('two processes racing to write the same output append only one line', async
   expect(listOutputs({}, root)).toHaveLength(1);
   expect(readFileSync(monthFile(root), 'utf8').trim().split('\n')).toHaveLength(1);
   expect(readdirSync(join(root, 'outputs')).sort()).toEqual([monthFile(root).split('/').at(-1)!, `${monthFile(root).split('/').at(-1)}.lock`]);
+});
+
+test('WIN-NATIVE-FALLBACK · Windows writers (no libc flock) racing the same output still append one line', async () => {
+  const root = fixture();
+  const script = `import { recordOutput } from ${JSON.stringify(join(import.meta.dir, 'ledger.ts'))};
+    recordOutput({ source: 'exec', sourceId: 'same', kind: 'report', title: 'race', url: '/same' }, process.argv[1], 'win32');`;
+  const children = Array.from({ length: 12 }, () => spawn('bun', ['-e', script, root], { stdio: 'ignore' }));
+  const codes = await Promise.all(children.map(child => new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', code => resolve(code));
+  })));
+  expect(codes).toEqual(Array(12).fill(0));
+  expect(readFileSync(monthFile(root), 'utf8').trim().split('\n')).toHaveLength(1);
+  // the exclusive-create lock file goes with its holder; no flock file is made on that road
+  expect(readdirSync(join(root, 'outputs'))).toEqual([monthFile(root).split('/').at(-1)!]);
+  // a holder that died (its pid gone) does not wedge the next writer
+  writeFileSync(`${monthFile(root)}.xlock`, '99999999\n');
+  recordOutput({ source: 'exec', sourceId: 'after', kind: 'report', title: 'after', url: '/after' }, root, 'win32');
+  expect(listOutputs({}, root).map(entry => entry.sourceId).sort()).toEqual(['after', 'same']);
 });
 
 test('two processes discovering a stale owner keep one lock inode and append once', async () => {
@@ -274,12 +319,10 @@ test('delegated graph results (including replay) and successful reel share one l
   const event = join(root, 'field', 'event-one');
   mkdirSync(event, { recursive: true });
   writeFileSync(join(event, 'title.txt'), '가을 행사\n현장');
-  scheduleFieldReel(event, { quietMs: 1, runner: async dir => ({ ok: true, file: reelFile(dir), seconds: 1 }), startFeed: () => ({ started: false }) });
-  await until(() => readFieldReelStatus(event)?.state === 'done');
+  await runReel(event, async dir => ({ ok: true, file: reelFile(dir), seconds: 1 }), 'done');
   const failed = join(root, 'field', 'event-two');
   mkdirSync(failed, { recursive: true });
-  scheduleFieldReel(failed, { quietMs: 1, runner: async () => ({ ok: false, seconds: 0, error: 'renderer failed' }), startFeed: () => ({ started: false }) });
-  await until(() => readFieldReelStatus(failed)?.state === 'failed');
+  await runReel(failed, async () => ({ ok: false, seconds: 0, error: 'renderer failed' }), 'failed');
   const entries = listOutputs();
   expect(entries).toHaveLength(3);
   expect(entries.filter(entry => entry.source === 'exec').sort((a, b) => a.title.localeCompare(b.title))).toMatchObject([
@@ -317,8 +360,7 @@ test('unwritable ledger logs write-failed without failing delegated work or rend
     expect(store.get(request.id)?.results).toHaveLength(1);
     const event = join(root, 'field', 'success');
     mkdirSync(event, { recursive: true });
-    scheduleFieldReel(event, { quietMs: 1, runner: async dir => ({ ok: true, file: reelFile(dir), seconds: 1 }), startFeed: () => ({ started: false }) });
-    await until(() => readFieldReelStatus(event)?.state === 'done');
+    await runReel(event, async dir => ({ ok: true, file: reelFile(dir), seconds: 1 }), 'done');
     expect(log.mock.calls.filter(call => call[0] === 'outputs.ledger' && call[1] === 'write-failed').map(call => (call[2] as { source: string }).source)).toEqual(['exec', 'field-reel']);
   } finally { log.mockRestore(); }
 });

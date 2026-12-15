@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  batchHealLoopAlert,
   createEmptyResAlertBatchState,
   flushExpiredResAlertBatches,
   ingestResLoopRedAlert,
@@ -26,6 +27,41 @@ function tempStatePath(): string {
 }
 
 describe('RES-LOOP-ALERT-BATCH', () => {
+  test('heal-loop retries failed delivery and renews at the first delivery boundary', () => {
+    const root = mkdtempSync(join(tmpdir(), 'heal-alert-batch-'));
+    dirs.push(root);
+    const alert = { loopId: 'heal-loop', alertKey: 'probe unavailable', summary: 'probe failed' };
+    const deliveries: number[] = [];
+    const clock = spyOn(Date, 'now').mockReturnValue(BASE_NOW_MS);
+    const deliverAt = (atMs: number) => {
+      clock.mockReturnValue(atMs);
+      return batchHealLoopAlert(root, alert, () => { deliveries.push(atMs); });
+    };
+
+    try {
+      expect(() => batchHealLoopAlert(root, alert, () => { throw new Error('mailbox unavailable'); }))
+        .toThrow('mailbox unavailable');
+      expect(deliverAt(BASE_NOW_MS).reason).toBe('first_occurrence');
+      expect(deliverAt(BASE_NOW_MS + 1_799_999).reason).toBe('within_batch_window');
+      expect(deliverAt(BASE_NOW_MS + 1_800_000).reason).toBe('first_occurrence');
+      expect(deliveries).toEqual([BASE_NOW_MS, BASE_NOW_MS + 1_800_000]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('shared RES state updates an existing file in place and retains its permissions', () => {
+    const statePath = tempStatePath();
+    writeFileSync(statePath, '{}');
+    chmodSync(statePath, 0o640);
+    const before = statSync(statePath);
+    saveResAlertBatchState(statePath, { schema: 1, buckets: {} });
+    const after = statSync(statePath);
+    expect(after.ino).toBe(before.ino);
+    expect(after.mode & 0o777).toBe(0o640);
+    expect(loadResAlertBatchState(statePath)).toEqual({ schema: 1, buckets: {} });
+  });
+
   test('loads declarative 30-minute batch policy cleanly', () => {
     const policy = loadResLoopAlertBatchPolicy();
     expect(policy.schema).toBe(1);

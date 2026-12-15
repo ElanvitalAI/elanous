@@ -1,0 +1,63 @@
+windows:
+  interactive: [pwsh, powershell]
+  script: [git-bash, mingit-sh]
+posix:
+  interactive: [env-shell, bash, sh]
+  script: [sh, bash]
+
+profiles:
+  pwsh:
+    executable: pwsh.exe
+    interactive: [-NoLogo]
+    command: [-NoLogo, -Command]
+    locations:
+      - { root: ProgramFiles, path: 'PowerShell\7\pwsh.exe' }
+      - { root: LOCALAPPDATA, path: 'Programs\PowerShell\7\pwsh.exe' }
+      - { root: LOCALAPPDATA, path: 'Microsoft\WindowsApps\pwsh.exe' }
+  powershell:
+    executable: powershell.exe
+    interactive: [-NoLogo]
+    command: [-NoLogo, -Command]
+    locations:
+      - { root: SystemRoot, path: 'System32\WindowsPowerShell\v1.0\powershell.exe' }
+  bash:
+    executable: bash
+    interactive: [-i]
+    command: [-c]
+    locations:
+      - { path: /bin/bash }
+      - { path: /usr/bin/bash }
+  sh:
+    executable: sh
+    interactive: [-i]
+    command: [-c]
+    locations:
+      - { path: /bin/sh }
+      - { path: /usr/bin/sh }
+  zsh:
+    executable: zsh
+    interactive: [-i]
+    command: [-c]
+  dash:
+    executable: dash
+    interactive: [-i]
+    command: [-c]
+  ksh:
+    executable: ksh
+    interactive: [-i]
+    command: [-c]
+
+gitBash:
+  executable: bash.exe
+  relativeToGitRoot: 'bin\bash.exe'
+  locations:
+    - { root: ProgramFiles, path: 'Git\bin\bash.exe' }
+    - { root: LOCALAPPDATA, path: 'Programs\Git\bin\bash.exe' }
+
+mingit-sh:
+  root: ELANOUS_BUNDLED_GIT_DIR
+
+webterm:
+  login_shells: [zsh, bash, fish, sh, dash, ksh]
+  login_args: [-l, -i]
+  powershell_utf8: [-NoExit, -Command, '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)']

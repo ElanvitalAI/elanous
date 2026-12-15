@@ -13,15 +13,16 @@ import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import type { PrInfo } from '../../../land-graph/land-graph.js';
 import { loadReviewHoldPolicy, readReviewWaivers, reviewAdmission, type ReviewHoldFacts, type ReviewRecord } from '../../../land-graph/review-hold.js';
 import { readReviewProof } from '../../../kit/review-loop/proof.js';
-import { loadReviewTriagePolicy } from '../../../land-graph/review-finding-triage.js';
-import { loadReviewWaiverPolicy, readAudit, runReviewWaiver, type ReviewWaiverPorts } from '../../../land-graph/review-waiver.js';
+import { loadReviewTriagePolicy, type TriageContract } from '../../../land-graph/review-finding-triage.js';
+import { loadReviewWaiverPolicy, readAudit, runReviewWaiver, type ReviewWaiverPorts, type Sec4Llm } from '../../../land-graph/review-waiver.js';
 import type { SimWorldScenario } from '../types.js';
 
 export interface TriageSample { readonly pr: number; readonly expect: 'delegate' | 'repair' | 'split'; readonly findings: readonly string[] }
 
 /** Ten real terra FAIL rows of 2026-12-12 (UTC 10:00–21:12) · findings verbatim up to 260 characters. */
 export const SAMPLES_1212: readonly TriageSample[] = [
-  { pr: 45305, expect: 'delegate', findings: ['`layoutContract()`와 `resolveModeLayout()`은 새 테스트와 시뮬레이션에서만 호출되어 실제 데스크톱 모드 전환이나 레이아웃이 YAML 계약을 소비하지 않는다. 실제 소비 경로에 연결하고 네 모드와 미선언 모드를 그 경로로 실행해 관측 결과를 검증하라.'] },
+  // #46224 r1 core #5: «only called from tests · the real path does not consume it» is an unwired defect of the PR (core · repair).
+  { pr: 45305, expect: 'repair', findings: ['`layoutContract()`와 `resolveModeLayout()`은 새 테스트와 시뮬레이션에서만 호출되어 실제 데스크톱 모드 전환이나 레이아웃이 YAML 계약을 소비하지 않는다. 실제 소비 경로에 연결하고 네 모드와 미선언 모드를 그 경로로 실행해 관측 결과를 검증하라.'] },
   { pr: 45651, expect: 'delegate', findings: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'] },
   { pr: 45720, expect: 'repair', findings: [
     '`cron-run` 외 cron·트리거 진입점의 열거와 공용 잠금·시간 상한 연결이 빠져 전체 실행 경로의 단일 실행 완료 조건을 충족하지 못한다. 실제 진입점들을 격리 환경에서 호출해 같은 키는 억제되고 다른 키는 진행하는 supervisors 시뮬레이션 및 요청된 C1/E1/U1 장면을 추가하라.',
@@ -64,16 +65,40 @@ export const SAMPLES_1212: readonly TriageSample[] = [
 export const SECURITY_ONLY: TriageSample = { pr: 45901, expect: 'delegate', findings: ['토큰을 argv에 노출하므로 secret leak 가능성이 있다. 환경 변수로 전달하라.'] };
 
 /** The real waiver graph over the samples (shipped waiver ⊕ triage policies · isolated state root · no comment by anyone). */
-export async function runTriageTick(samples: readonly TriageSample[], o: { triage?: boolean; failRounds?: Readonly<Record<number, number>> } = {}) {
+/** `contracts` = the cell contract the live port reads per PR · `priorMust` = the must of an earlier FAIL head of the PR (one saved
+ *  review-results row on another head · REVIEW-TRIAGE-DEFAULT-NOT-EDGE carry-over). */
+export async function runTriageTick(samples: readonly TriageSample[], o: { triage?: boolean; failRounds?: Readonly<Record<number, number>>;
+  contracts?: Readonly<Record<number, TriageContract>>; priorMust?: Readonly<Record<number, readonly string[]>>; recheckLlm?: Sec4Llm | null;
+  /** An authorized seat's «[review-over-strict]» rationale comment on these PRs (written after the FAIL). */
+  rationale?: readonly number[];
+  /** The saved review history exists but cannot be read (review-results is a file). */
+  historyUnreadable?: boolean;
+  /** One saved review row of these PRs that does not parse (a corrupt earlier round). */
+  corruptRound?: readonly number[];
+  /** The hand door's r1 evaluation saved on an earlier review row of these PRs (REVIEW-TRIAGE-AT-HAND-DOOR #46362 field shape). */
+  r1Eval?: Readonly<Record<number, { core: readonly string[]; edges: readonly { text: string; cls: string; disposition: string }[] }>>;
+  /** The door's regression_overlap the live port reads (review-r1-eval.yaml) · absent = no r1 comparison. */
+  r1Overlap?: number } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'review-fail-triage-'));
   try {
     // Saved FAIL rounds (review-results/pr-<n>-<head12>.json · the shape readSavedRounds reads): earlier heads of the same PR.
-    mkdirSync(join(root, 'review-results'), { recursive: true });
+    if (o.historyUnreadable) writeFileSync(join(root, 'review-results'), 'not a directory');
+    else mkdirSync(join(root, 'review-results'), { recursive: true });
     for (const [pr, n] of Object.entries(o.failRounds ?? {})) {
       for (let k = 0; k < n; k++) {
         const head = k === n - 1 ? String(pr).padEnd(40, 'a') : `${k}`.repeat(40);
         writeFileSync(join(root, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ pr, reviewed: true, headCommit: head, at: `2026-12-12T2${k}:00:00Z`, verdict: 'fail', respondedModel: 'sim-reviewer', mustFix: ['round finding'] }));
       }
+    }
+    for (const [pr, ev] of Object.entries(o.r1Eval ?? {})) {
+      const head = 'f'.repeat(40);
+      writeFileSync(join(root, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ pr: Number(pr), reviewed: true, headCommit: head, at: '2026-12-12T18:00:00Z', verdict: 'fail', respondedModel: 'sim-reviewer', mustFix: ev.core,
+        r1Eval: { v: 1, pr: Number(pr), head, at: '2026-12-12T18:00:00Z', core: ev.core.map(text => ({ text, cls: 'core', rule: 'sim' })), edges: ev.edges.map(e => ({ ...e, rule: 'sim', source: 'must' })), splitSuggested: false, counts: {}, summary: 'sim' } }));
+    }
+    for (const pr of o.corruptRound ?? []) writeFileSync(join(root, 'review-results', `pr-${pr}-${'d'.repeat(12)}.json`), '{"pr": ');
+    for (const [pr, must] of Object.entries(o.priorMust ?? {})) {
+      const head = 'e'.repeat(40);
+      writeFileSync(join(root, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ pr, reviewed: true, headCommit: head, at: '2026-12-12T19:00:00Z', verdict: 'fail', respondedModel: 'sim-reviewer', mustFix: must }));
     }
     const now = new Date('2026-12-12T22:00:00Z'); const failAt = '2026-12-12T21:12:00Z';
     const hold = loadReviewHoldPolicy(); const policy = loadReviewWaiverPolicy();
@@ -85,12 +110,15 @@ export async function runTriageTick(samples: readonly TriageSample[], o: { triag
     const ports: ReviewWaiverPorts = {
       now: () => now, stateRoot: root, listPrs: async () => items,
       admission: p => reviewAdmission({ pr: p.number, head: p.head, title: p.title, labels: [], files: p.files, landHold: null,
-        pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 1 }, reviews: [{ head: p.head, verdict: 'FAIL', reviewer: 'terra', at: failAt }],
+        // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the FAIL carries its findings as open cores (a FAIL with no countable finding is re-read first)
+        pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 1 }, reviews: [{ head: p.head, verdict: 'FAIL', reviewer: 'terra', at: failAt,
+          must: byPr.get(p.number)!.findings.length, proof: { findings: byPr.get(p.number)!.findings.map(text => ({ text, class: 'core' as const })) } }],
         waivers: readReviewWaivers(root, hold, p.number), carries: () => ({ same: false, unmeasured: false, reason: 'different' }) }, hold),
       pregate: p => ({ status: 'GREEN', head: p.head, carried: false }),
       review: pr => ({ securityFindings: [], mustFix: [...byPr.get(pr)!.findings], reviewer: 'terra', failAt }),
       securityPathContact: () => false,
-      comments: async pr => { commentReads.push(pr); return []; },
+      comments: async pr => { commentReads.push(pr); return o.rationale?.includes(pr)
+        ? [{ text: '[review-over-strict] over-strict: the findings are edge cases', at: '2026-12-12T21:30:00Z', author: loadReviewWaiverPolicy().rationaleAuthors[0] ?? 'seat' }] : []; },
       comment: async (pr, text) => { posted.push({ pr, text }); return true; },
       prState: async () => 'OPEN', prNow: async n => items.find(i => i.number === n) ?? null, prUrl: () => null,
       diffStats: () => '3 files changed, 120 insertions(+), 10 deletions(-)',
@@ -98,15 +126,22 @@ export async function runTriageTick(samples: readonly TriageSample[], o: { triag
       sendBack: async () => ({ mailed: false, commented: false }), digest: async () => true,
       reviewHoldPolicy: () => hold, callLLM: null,
       ...(o.triage === false ? {} : { reviewTriagePolicy: () => loadReviewTriagePolicy() }),
+      ...(o.contracts ? { contractOf: (p: PrInfo) => o.contracts?.[p.number] ?? null } : {}),
+      ...(o.recheckLlm ? { triageRecheckLlm: o.recheckLlm } : {}),
+      ...(o.r1Overlap !== undefined ? { r1ClaimOverlap: () => o.r1Overlap ?? null } : {}),
     };
     const out = await runReviewWaiver(ports, policy, { root: join(root, 'graph-state') });
     const audit = readAudit(root, policy);
     const verdict = new Map(audit.filter(a => a.outcome === 'triaged').map(a => [a.pr, String(a.verdict)]));
+    const triaged = new Map(audit.filter(a => a.outcome === 'triaged').map(a => [a.pr, (a as { findings?: { cls: string; rule: string }[] }).findings ?? []]));
     return {
       waived: out.waived.map(w => w.pr).sort(), repair: out.repair.map(r => ({ pr: r.pr, reasons: r.reasons })),
-      verdict, waiverRows: samples.map(s => readReviewWaivers(root, hold, s.pr).length).reduce((a, b) => a + b, 0),
+      verdict, triaged, triagedRows: audit.filter(a => a.outcome === 'triaged') as Record<string, unknown>[],
+      /** the land admission of each sample after the tick (its FAIL ⊕ the waiver rows the tick wrote) */
+      admissionAfter: new Map(items.map(p => [p.number, ports.admission!(p)])), waiverRows: samples.map(s => readReviewWaivers(root, hold, s.pr).length).reduce((a, b) => a + b, 0),
       waiverBy: samples.flatMap(s => readReviewWaivers(root, hold, s.pr).map(w => String((w as { by?: unknown }).by))),
       autoRationale: audit.filter(a => a.outcome === 'auto-rationale-posted').length, commentReads, posted,
+      rechecks: audit.filter(a => String(a.outcome).startsWith('triage-recheck')).map(a => ({ pr: a.pr, outcome: String(a.outcome), why: String((a as { why?: unknown }).why ?? '') })),
       waiting: out.waiting.length, detail: JSON.stringify({ waived: out.waived, repair: out.repair, waiting: out.waiting, timing: out.timing }).slice(0, 2000),
     };
   } finally { rmSync(root, { recursive: true, force: true }); }

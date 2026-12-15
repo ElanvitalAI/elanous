@@ -493,12 +493,14 @@ test('concurrent service openers finish legacy backfill before exposing rotation
     console.log(highwater); db.close(); vault.close();`;
   const children = [0, 1].map(() => Bun.spawn([process.execPath, '-e', script], { stdout: 'pipe', stderr: 'pipe' }));
   await Bun.sleep(100);
+  const exitsWhileLocked = children.map(child => child.exitCode);
   db.exec('COMMIT');
   const results = await Promise.all(children.map(async child => ({
     exit: await child.exited,
     out: (await new Response(child.stdout).text()).trim(),
     err: await new Response(child.stderr).text(),
   })));
+  expect(exitsWhileLocked).toEqual([null, null]);
   expect(results.map(result => [result.exit, result.out, result.err])).toEqual([[0, '3', ''], [0, '3', '']]);
   expect((db.query("SELECT generation_highwater FROM vault_secrets WHERE id='legacy'").get() as {generation_highwater:number}).generation_highwater).toBe(3);
   const vault = createCloudSecretVault({ dbPath: path,

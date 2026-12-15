@@ -77,7 +77,9 @@ export function mergeWaits(land: readonly ReviewWait[], judge: readonly ReviewWa
     return {
       ...w,
       ...(j?.scope ? { scope: j.scope, ...(j.cell ? { cell: j.cell } : {}) } : {}),
-      ...(j?.trainAskedAt ? { trainAskedAt: j.trainAskedAt } : {}),
+      // REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD (#46492 r1 edge ①): a train ask answers only on ITS head (the head the train reads
+      // back) — merged into a land wait of an equal-identity OLDER head it keeps the train's head, never the land row's stale one.
+      ...(j?.trainAskedAt ? { trainAskedAt: j.trainAskedAt, ...(j.head !== w.head ? { head: j.head } : {}) } : {}),
       ...(j?.trainRepo ? { trainRepo: j.trainRepo } : {}),
     };
   });
@@ -481,14 +483,28 @@ export function planReviewTick(i: PlanInput): Plan {
   let free = i.free === null ? 0 : i.free + steps.length; let waiting = 0;
   const slotWaits: { pr: number; head: string; since: string }[] = [];
   const seen: ReviewWait[] = [];
+  // #46492 r1 edge ②: the head each PR's train ask names — an equal-identity wait on ANOTHER head (a land row the merge could not
+  // join · a cold identity memo) yields to it, and the ask itself is deduped only by a wait on its own head, whatever the order.
+  const trainHead = new Map(i.waits.filter(w => w.trainAskedAt).map(w => [w.pr, w.head] as const));
   for (const w of i.waits) {
     const k = key(w.pr, w.head, w.trainRepo);
     const same = (oldHead: string, verdict?: string) => oldHead === w.head || i.sameIdentity?.(w.pr, oldHead, w.head, verdict, w.trainRepo) === true;
-    if (seen.some(previous => previous.pr === w.pr && same(previous.head))) continue;
+    const asked = trainHead.get(w.pr);
+    // #46503 r1: a non-train wait on the asked head itself also yields — else it is skipped by an older head's equal-identity settle
+    // and `seen` then drops the ask on the same head (the asked head never reviewed).
+    if (!w.trainAskedAt && asked !== undefined && same(asked)) continue;
+    if (seen.some(previous => previous.pr === w.pr && (w.trainAskedAt ? previous.head === w.head : same(previous.head)))) continue;
     seen.push(w);
-    if (busy.has(k) || (i.state.settled[k] && same(i.state.settled[k]!.head, i.state.settled[k]!.verdict))
+    // REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD (12-15 02:20 KST: the train held 15 PRs «review pending before boarding · no clearing
+    // review on this PR-own diff» and re-asked every hold backoff while this loop listed 0 candidates and counted 3 waiting — 13 of the
+    // 15 had a settled FAIL on an equal-identity OLDER head, and this check skipped them silently). The train asks only when its own
+    // admission (land-graph/review-hold.ts reviewAdmission) finds nothing that counts on this exact head, and that admission never
+    // carries a classified (#43779 proof) review across heads. So for a train ask only a settle of THIS head answers it; any other
+    // wait keeps the identity carry (one review per PR-own diff).
+    const answers = (oldHead: string, verdict?: string) => w.trainAskedAt ? oldHead === w.head : same(oldHead, verdict);
+    if (busy.has(k) || (i.state.settled[k] && answers(i.state.settled[k]!.head, i.state.settled[k]!.verdict))
       || i.state.runs.some(r => r.pr === w.pr && same(r.head))
-      || Object.values(i.state.settled).some(r => r.pr === w.pr && same(r.head, r.verdict))) continue;
+      || Object.values(i.state.settled).some(r => r.pr === w.pr && answers(r.head, r.verdict))) continue;
     if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
     const count = i.state.retries[k] ?? 0;
     const { exhausted, resetReason } = classifyReviewRetry(count, i.state.retryFailedAt?.[k], w.trainAskedAt, i.now, i.policy);

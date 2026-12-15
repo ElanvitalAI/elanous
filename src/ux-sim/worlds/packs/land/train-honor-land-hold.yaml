@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-HONOR-LAND-HOLD
+    module: src/ux-sim/sim-world/land/train-honor-land-hold.ts

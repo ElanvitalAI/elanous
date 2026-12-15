@@ -135,7 +135,8 @@ async function prCardSettlement(card: TaskCard, reads: TasksCliDeps['cardSettlem
   if (unread.length) return { settled: 'unknown' as const, next: `PR state unreadable: ${unread.map(n => `#${n}`).join(', ')} — evidence not judged` };
   const { assessContractScenes, contractEvidence } = await import('../kit/requirement-judge/contract-evidence.js');
   const { contractReviewEvidence } = await import('../kit/requirement-judge/contract-review.js');
-  const { readSimSummaries, simSummariesInText } = await import('../kit/requirement-judge/sim-evidence.js');
+  const { gitSceneSourceAt, readSimSummaries, simSummariesInText } = await import('../kit/requirement-judge/sim-evidence.js');
+  const { HQ_REPO_DIR } = await import('../release-loop/green-triage.js');
   const heads = prs.map(n => ({ pr: n, head: statuses.get(n)!.head }));
   let reviewCoreClear = true, securityClear = true;
   const paths: string[] = [], focusedTests: string[] = [];
@@ -149,7 +150,9 @@ async function prCardSettlement(card: TaskCard, reads: TasksCliDeps['cardSettlem
     if (receipt?.focusedExit === 0 && !receipt.red) focusedTests.push(...receipt.focused);
   }
   const sim = assessContractScenes(contract.value, { cellId: card.checklistId ?? card.id, criterion: '', e4Line: null, prs: heads },
-    { summaries: [...readSimSummaries(), ...heads.flatMap(({ pr: n }) => simSummariesInText(statuses.get(n)!.body))] });
+    { summaries: [...readSimSummaries(), ...heads.flatMap(({ pr: n }) => simSummariesInText(statuses.get(n)!.body))],
+      // JUDGE-RULE-NO-INJECTED-RESULT: the scene source at each PR head (the HQ repo blob · the judge reads the same)
+      sourceAt: gitSceneSourceAt(HQ_REPO_DIR) });
   const { simEvidenceLine } = await import('../judge-butler/done-when.js');
   const eventReceipts = (board?.evidence && board ? board.evidence.split(/\r?\n/).flatMap(evidence => simEvidenceLine({ id: board.id, status: board.status, evidence }) ?? []) : []);
   return settledFromContract(contract.value, contractEvidence(contract.value, {

@@ -1,10 +1,11 @@
 // LAND-CELL-LINK-ALWAYS sims — seeds 1–5 replay the 11-27 morning merges (bodies as hands wrote them). Fake ports only.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import { cellRefs, matchCell, matchMerged } from './cell-link.js';
+import { runCellSweepProcess } from './cell-link-worker.js';
 import { readSweepRows, sweepMainCellLinks, type DoneWhen, type MergedPr, type SweepDeps } from './main-cell-link.js';
 
 const NOW = new Date('2026-11-27T02:30:00Z'); // 11:30 KST
@@ -168,6 +169,52 @@ describe('seed 6 — CELL-LINK-SWEEP-BUDGET (12-10 02:3x→07:1x: six 45-min lan
     expect(r2.deferred).toBeUndefined();
     expect(w.attached).toEqual(['A-ONE #45001', 'B-TWO #45002', 'C-THREE #45003']);
     expect(closed).toBe(2);
+  });
+  test('the next PR sees the previous PR cursor and done on disk', async () => {
+    const s = tmp('mcl-checkpoint-');
+    const merged = [
+      pr(45001, '2026-11-27T01:00:00Z', { title: 'fix: A-ONE' }),
+      pr(45002, '2026-11-27T01:10:00Z', { title: 'fix: B-TWO' }),
+    ];
+    const w: World = { items: [cell('A-ONE'), cell('B-TWO')], merged, posts: [], attached: [] };
+    let checkpoint: unknown;
+    const ports = deps(s, w);
+    await sweepMainCellLinks({
+      ...ports,
+      attach: (version, id, number) => {
+        if (id === 'B-TWO') checkpoint = JSON.parse(readFileSync(join(s, 'land-graph', 'cell-link-state.json'), 'utf8'));
+        ports.attach(version, id, number);
+      },
+    });
+    expect(checkpoint).toEqual({ cursor: merged[0]!.mergedAt, done: { 45001: merged[0]!.mergedAt } });
+  });
+  test('the worker deadline interrupts a stuck judge after the linked PR is checkpointed', async () => {
+    const s = tmp('mcl-hard-deadline-');
+    const worker = join(s, 'worker.ts');
+    const mergedAt = '2026-11-27T01:00:00Z';
+    const first = pr(45001, mergedAt, { title: 'fix: A-ONE' });
+    const second = pr(45002, '2026-11-27T01:10:00Z', { title: 'fix: B-TWO' });
+    const items = [cell('A-ONE'), cell('B-TWO')];
+    writeFileSync(worker, `
+      import { sweepMainCellLinks } from ${JSON.stringify(new URL('./main-cell-link.ts', import.meta.url).pathname)};
+      const report = await sweepMainCellLinks({
+        now: () => new Date(${JSON.stringify(NOW)}), stateRoot: ${JSON.stringify(s)}, lookbackMin: 180,
+        checklist: () => ({ version: '0.3.38', items: ${JSON.stringify(items)} }),
+        listMerged: () => ${JSON.stringify([first, second])},
+        attach() {},
+        doneWhen() { for (;;) {} },
+        post() {},
+      });
+      process.send(report, () => process.disconnect());
+    `);
+    const stopped = await runCellSweepProcess([worker], 1000);
+    expect(stopped.error).toMatch(/wall-clock budget exhausted/u);
+    expect(readSweepRows(s).map(row => row.pr)).toEqual([45001]);
+    const st = JSON.parse(readFileSync(join(s, 'land-graph', 'cell-link-state.json'), 'utf8'));
+    expect(st).toEqual({ cursor: mergedAt, done: { 45001: mergedAt } });
+    const w: World = { items, merged: [first, second], posts: [], attached: [] };
+    await sweepMainCellLinks(deps(s, w));
+    expect(w.attached).toEqual(['B-TWO #45002']);
   });
   test('a throwing listMerged still closes the ports', async () => {
     let closed = 0;

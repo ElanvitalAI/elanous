@@ -1,6 +1,6 @@
 import type { SimWorldScenario } from '../types.js';
 
-// BRILS-REHEARSAL-1208 — rehearsal 2 in the real desktop app on mbpo (13:12): when the Elan stage bloomed and the right panel
+// CUSTOMER-A-REHEARSAL-1208 — rehearsal 2 in the real desktop app on mbpo (13:12): when the Elan stage bloomed and the right panel
 // opened, the chat cell narrowed below the compact width and the PWA drew the PHONE bottom tab bar (Chat · Rooms · Runs ·
 // Build · More) inside the desktop window — on camera. The desktop has its own left rail; the phone tabs belong to phones.
 const DESKTOP_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Elanous/0.4.8-dev.0 Chrome/156.0.0.0 Electron/45.6.1 Safari/537.36';

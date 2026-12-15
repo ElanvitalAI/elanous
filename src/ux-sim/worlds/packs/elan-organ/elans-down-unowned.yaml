@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: ELANS-DOWN-UNOWNED
+    module: src/ux-sim/sim-world/elan-organ/elans-down-unowned.ts

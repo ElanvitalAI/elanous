@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WORLD-PHASE-PRODUCER-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WORLD-PHASE-PRODUCER-MISSING",
+      "reason": "The real world-host rail door refuses with the missing world.phase fact and the producer door named, installs once `eln fed phase set --default` writes dev-normal, and refuses a gate-window phase by name."
+    },
+    "ops/WORLD-PHASE-RELEASE-EVENTS": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WORLD-PHASE-PRODUCER-MISSING PR2",
+      "reason": "The real release traffic events write gate-window at the cut (the world-host rail refuses by phase name and writer), publish at npm publish, and default_phase after verify, after which the world host installs again. Replayed past events of the same run (resume / retry: traffic already-applied) never move the phase back, so rail stays open. With the traffic file gone the next release's cut still closes rail and its verify still reopens it. An interrupted release resumed with unreadable traffic still closes rail at its cut (unverified fails closed). An older run's late unverified failed cannot reopen a newer run's cut window. A stale run's unverified cut replay over the newer closed window does not re-own it. r8 (run order owns the window): a newer release's unverified cut over the older run's closed window takes the window, so the older run's late failed — unverified, or verified while traffic still names the older run — cannot reopen rail during the newer cut, and the newer run's own failed reopens it. r9 (an ended window is not an owner): once that newer window has ended, an older-version hotfix release's cut — ignored by traffic, which still names another run — takes the window and closes rail by phase name, and its own verify reopens it."
+    }
+  }
+}

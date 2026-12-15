@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-MISSION-NATIVE
+    module: src/ux-sim/sim-world/desktop/win-mission-native.ts
+  - id: WIN-MISSION-NATIVE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-mission-native.ts

@@ -8,6 +8,7 @@ export type HqFailoverTier = 'warm-standby' | 'cloud-vm';
 
 export interface HqStandbyPolicy {
   readonly version: 1;
+  readonly hostLocalKeys: readonly string[];
   readonly silenceThresholdSec: number;
   readonly rpoTargetSec: number;
   readonly rtoTargetSec: number;
@@ -127,8 +128,14 @@ export function parseHqStandbyPolicy(text: string): HqStandbyPolicy {
     throw new Error(`hq-standby policy: standby_order must list slots of ${HQ_STANDBY_SLOTS.join('|')}`);
   }
 
+  const hostLocalKeys = raw.host_local_keys === undefined ? [] : requireStringList(raw, 'host_local_keys', 'root');
+  if (hostLocalKeys.some(key => !/^(?:\/(?:[^/~]|~[01])*)+$/.test(key))) {
+    throw new Error('hq-standby policy: host_local_keys must contain JSON pointers');
+  }
+
   return {
     version: 1,
+    hostLocalKeys,
     standbyOrder: (rawOrder ?? []) as HqStandbySlot[],
     silenceThresholdSec: requirePositiveNumber(raw, 'silence_threshold_sec', 'root'),
     rpoTargetSec: requirePositiveNumber(raw, 'rpo_target_sec', 'root'),

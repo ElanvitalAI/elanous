@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-STICKY-REVIEWER-STRANDED
+    module: src/ux-sim/sim-world/supervisors/review-sticky-reviewer-stranded.ts
+  - id: REVIEW-STICKY-REVIEWER-STRANDED-EDGES
+    module: src/ux-sim/sim-world/supervisors/review-sticky-reviewer-stranded.ts
+  - id: REVIEW-STICKY-REVIEWER-STRANDED-EVENT
+    module: src/ux-sim/sim-world/supervisors/review-sticky-reviewer-stranded.ts

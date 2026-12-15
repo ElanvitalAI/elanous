@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CRED-TYPED-SLOT-MOVE-PATH
+    module: src/ux-sim/sim-world/supervisors/cred-typed-slot-move-path.ts

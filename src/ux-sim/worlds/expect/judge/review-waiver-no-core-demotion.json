@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAIVER-NO-CORE-DEMOTION": {
+      "expect": "green",
+      "greenSince": "2026-12-15 REVIEW-WAIVER-NO-CORE-DEMOTION",
+      "reason": "Core recheck remains blocked; edge delegation admits; security findings remain non-waivable; land-one rechecks before merge."
+    }
+  }
+}

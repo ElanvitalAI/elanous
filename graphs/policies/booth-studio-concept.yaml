@@ -1,0 +1,55 @@
+theme:
+  accent: '#F76707'
+  secondary: '#245CCC'
+art:
+  width: 960
+  height: 480
+  fasciaWidth: 960
+  fasciaHeight: 160
+prop:
+  bounds: { min: [-0.5, 0, -0.5], max: [0.5, 1, 0.5] }
+  faces: 12
+  positionLimit: 0.5
+axes:
+  - axis: wood
+    name: concept.wood.name
+    summary: concept.wood.summary
+    mood: concept.wood.mood
+    flow: concept.wood.flow
+    material: concept.wood.material
+    colors: ['#C78A5C', '#FFF4E4', '#627756']
+    prompts:
+      back: Warm oak panels, cream graphics, and a restrained green accent
+      fascia: Cream name board with warm oak trim
+    props:
+      - { name: concept.prop.table, x: -0.23, z: 0.20, heightM: 0.65 }
+      - { name: concept.prop.seat, x: 0.23, z: 0.18, heightM: 0.45 }
+  - axis: gallery
+    name: concept.gallery.name
+    summary: concept.gallery.summary
+    mood: concept.gallery.mood
+    flow: concept.gallery.flow
+    material: concept.gallery.material
+    colors: ['#F4F5F7', '#D0D6DF', '#283244']
+    prompts:
+      back: White exhibition wall with a clean composition and cool grey detailing
+      fascia: White name board with a charcoal stripe
+    props:
+      - { name: concept.prop.plinth, x: -0.24, z: -0.16, heightM: 0.9 }
+      - { name: concept.prop.plinth, x: 0.22, z: -0.16, heightM: 0.7 }
+      - { name: concept.prop.display, x: 0, z: 0.19, heightM: 0.5 }
+  - axis: blocks
+    name: concept.blocks.name
+    summary: concept.blocks.summary
+    mood: concept.blocks.mood
+    flow: concept.blocks.flow
+    material: concept.blocks.material
+    colors: ['#F76707', '#245CCC', '#FFC833']
+    prompts:
+      back: Bold orange and blue color blocks with a yellow focal point
+      fascia: Orange name board with a blue edge
+    props:
+      - { name: concept.prop.display, x: -0.26, z: -0.17, heightM: 0.9 }
+      - { name: concept.prop.table, x: 0.24, z: 0.12, heightM: 0.75 }
+      - { name: concept.prop.seat, x: -0.21, z: 0.21, heightM: 0.4 }
+      - { name: concept.prop.plinth, x: 0.24, z: -0.23, heightM: 0.65 }

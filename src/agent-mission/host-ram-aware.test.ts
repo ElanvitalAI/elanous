@@ -62,10 +62,10 @@ describe('CAPSULE-LADDER-HOST-RAM-AWARE — unit', () => {
     expect(chooseRungRamAware(base(4), deps(ram(16, 12)), { ...profile, os: 'darwin' }).desktopProfile).toBe(false);
   });
 
-  test('isDesktopProfile: note-based detection for the Kyungdong Education PC', () => {
+  test('isDesktopProfile: note-based detection for the Customer C Education PC', () => {
     const hosts: readonly HostFact[] = [{
       host: 'edu-pc', roles: ['hand'], paid: false, paidApproved: false, hq: false,
-      health: 'healthy', priority: 50, ncpu: null, note: '경동기획 교육 PC', source: 'ledger',
+      health: 'healthy', priority: 50, ncpu: null, note: '고객사 교육 PC', source: 'ledger',
     }];
     expect(isDesktopProfile(hosts, 'edu-pc', 'linux', 16)).toBe(true);
     expect(isDesktopProfile(hosts, 'other', 'linux', 16)).toBe(false);

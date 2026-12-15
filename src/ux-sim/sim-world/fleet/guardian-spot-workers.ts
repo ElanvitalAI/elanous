@@ -386,15 +386,18 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
       const gone = w.fleet().workers.filter(x => x.state === 'gone').map(x => x.host);
       w.tick(1); w.setPressure(true);
       await w.walk('guardian-spot-workers');  // the mass hold sends the launch to the on-demand fallback
+      const firstAttempt = w.now.toISOString();
       w.tick(21); w.setPressure(true);
       await w.walk('guardian-spot-workers');
       const last = w.fleet().workers.at(-1)!;
-      const held = w.events().filter(e => e.kind === 'offer-skip' && String(e.why).startsWith('mass preemption')).map(e => e.id);
+      const held = (ts: string) => w.events().filter(e => e.ts === ts && e.kind === 'offer-skip' && String(e.why).startsWith('mass preemption')).map(e => e.id);
+      const expectedHeld = ['aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b', 'gcp-spot-c2d-16-b', 'gcp-spot-c2d-16-c'];
       return verdict(
         eq('two ready before', first, ['spot-aws-sim-1', 'spot-aws-sim-2']),
         eq('facts written', facts, [true, true]),
         eq('gone', gone, ['spot-aws-sim-1', 'spot-aws-sim-2']),
-        eq('spot held', held, ['aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b', 'gcp-spot-c2d-16-b', 'gcp-spot-c2d-16-c']),
+        eq('spot held at first attempt', held(firstAttempt), expectedHeld),
+        eq('spot held at retry', held(w.now.toISOString()), expectedHeld),
         eq('next launch on-demand', [last.market, last.state], ['on-demand', 'ready']),
       );
     }),

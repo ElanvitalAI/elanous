@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-LOOP-START-STARVED
+    module: src/ux-sim/sim-world/supervisors/review-loop-start-starved.ts
+  - id: REVIEW-LOOP-START-STARVED-EDGES
+    module: src/ux-sim/sim-world/supervisors/review-loop-start-starved.ts
+  - id: REVIEW-LOOP-START-STARVED-EVENT
+    module: src/ux-sim/sim-world/supervisors/review-loop-start-starved.ts

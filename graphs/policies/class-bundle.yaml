@@ -1,0 +1,9 @@
+# Optional credit benefits of eln grant class. Each has its own budget and seats.
+# Secrets are the class keys on the relay host (eln secret ids, never values) — not the instructor's own provider keys.
+meshy:
+  secret: MESHY_CLASS_API_KEY
+  # image-to-3d-meshy = one photo → one GLB (the class's main 3D path · GRANT-MESHY-IN-CODEX) · text-to-3d = a prompt → GLB
+  jobs: [image-to-3d-meshy, text-to-3d]
+runpod:
+  secret: RUNPOD_CLASS_API_KEY
+  jobs: [image-to-3d]

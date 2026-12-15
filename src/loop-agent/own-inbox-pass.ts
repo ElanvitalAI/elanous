@@ -1,3 +1,4 @@
+import { tickHasTime, tickRead, tickTimeoutMs, withTickSlice, TickBudgetExpired, type PhaseClock } from '../kit/tick-clock/index.js';
 // LOOP-TAB-PARITY step 2 (대표 11-30 10:2x «탭과 루프의 갭도 계속 좁혀라») — the whole own-inbox pass a loop agent's tick runs, the
 // same for EVERY loop agent (v2 card · v3 kind runner · the guardian pulse): no agent-specific TS, the agent is named by its id and
 // its agent.yaml (address · voices · L0 · space).
@@ -29,8 +30,13 @@ import {
   answerOwnInbox,
   disposeInboxBacklog,
   isCrownProtectedInboxMail,
+  inboxIdPage,
+  inboxPageFrom,
+  type InboxIdPage,
   OWN_INBOX_LOOKBACK_MS,
   readInboxDispositionPolicy,
+  readInboxCursor,
+  writeInboxCursor,
   unackedInboxCount,
   type DisposeInboxReport,
   type OwnInboxDeps,
@@ -62,6 +68,7 @@ export interface OwnHandsDeps {
   readonly ladder: HandLadderDeps;
   voice(msg: VoiceMessage): Promise<OwnInboxVoice>;
   readonly max?: number;
+  readonly phases?: PhaseClock;
 }
 
 /** Each open ✋ whose receiver is `address` gets ONE outcome in this tick (≤ max). Never throws. */
@@ -74,9 +81,13 @@ export async function answerOwnHands(d: OwnHandsDeps): Promise<OwnHandsReport> {
     .filter(h => up(h.receiver) === up(d.address) && !(h.refs ?? []).some(r => r.startsWith('door-tier:'))); } catch { return out; }
   out.open = hands.length;
   for (const h of hands.slice(0, d.max ?? OWN_HANDS_MAX_PER_TICK)) {
+    if (!tickHasTime()) break;
     let v: OwnInboxVoice | null = null;
-    try { v = await d.voice({ id: h.id, from: h.blockedSeat, body: `[✋ ${h.reason}] ${h.body}`, at: new Date(h.createdAtMs).toISOString(), channel: 'hand', thread: `hand:${h.blockedSeat}` }); }
-    catch { v = null; }
+    try {
+      const turn = () => tickRead(Infinity, () => d.voice({ id: h.id, from: h.blockedSeat, body: `[✋ ${h.reason}] ${h.body}`, at: new Date(h.createdAtMs).toISOString(), channel: 'hand', thread: `hand:${h.blockedSeat}` }));
+      v = await (d.phases ? d.phases.time('inbox.voice', turn) : turn());
+    } catch (e) { if (e instanceof TickBudgetExpired || !tickHasTime()) break; }
+    if (!tickHasTime()) break;
     const judged = v ? oneLine(v.reply.replace(/\n— 근거: [^\n]*$/u, ''), 400) : '';
     const resolve = !!v && !v.folded && !v.escalated && !!judged;
     const head = `[${d.address} · 1차 응답]`;
@@ -100,7 +111,7 @@ export async function answerOwnHands(d: OwnHandsDeps): Promise<OwnHandsReport> {
 
 // ── ④ backlog fold ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface FoldReport { readonly run: string; scanned: number; info: number; answered: number; questions: number; notes: number[]; seen: number; /** ✋ rows already closed on the ladder (an open ✋ stays the ladder's) */ handsClosed: number }
+export interface FoldReport { readonly run: string; scanned: number; info: number; answered: number; questions: number; notes: number[]; seen: number; /** ✋ rows already closed on the ladder (an open ✋ stays the ladder's) */ handsClosed: number; deferred?: boolean; cursor?: number }
 export interface FoldDeps {
   readonly address: string;
   /** Old addresses of the same agent (agent.yaml identity.voices) — their unread rows are this agent's backlog too. */
@@ -109,26 +120,27 @@ export interface FoldDeps {
   readonly now: Date;
   /** The undo ledger (one JSON line per run) — absent = no undo line (tests). */
   readonly undoFile?: string;
+  readonly cursorFile?: string;
   /** The command that reverses a run (shown in the note · the bus status). */
   readonly undoCommand?: (run: string) => string;
   readonly max?: number;
 }
 
 /** What a tick would fold — pure read (`eln loop agent <id> inbox` shows it). */
-export function backlogRows(store: MsgStore, addresses: readonly string[], nowMs: number, max = OWN_FOLD_MAX_PER_TICK): Array<{ id: number; recipient: string; sender: string; question: boolean; answered: boolean; hand: boolean }> {
+export function backlogRows(store: MsgStore, addresses: readonly string[], nowMs: number, max = OWN_FOLD_MAX_PER_TICK, afterId = 0, page?: InboxIdPage): Array<{ id: number; recipient: string; sender: string; question: boolean; answered: boolean; hand: boolean }> {
   if (!addresses.length) return [];
   const marks = addresses.map(() => '?').join(',');
   return store.db.query(`SELECT m.id, m.recipient, m.sender,
       CASE WHEN (m.intent IN ('request','decision') OR m.kind IN ('request','question','decision')) THEN 1 ELSE 0 END AS question,
       CASE WHEN EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender IN (${marks})) THEN 1 ELSE 0 END AS answered,
       CASE WHEN m.refs_json LIKE '%"block:%' THEN 1 ELSE 0 END AS hand
-    FROM msg_messages m WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks})
+    FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks}) AND m.id > ?
       -- past the door's window, or already answered by the agent (its body replied — a tab that answered has read it)
       AND (m.created_at < ? OR EXISTS (SELECT 1 FROM msg_messages r2 WHERE r2.reply_to = m.id AND r2.sender IN (${marks})))
       AND (m.refs_json IS NULL OR m.refs_json NOT LIKE '%"door-tier:%')
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     ORDER BY m.id ASC LIMIT ?`)
-    .all(...addresses, ...addresses, ...addresses, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), ...addresses, max)
+    .all(...addresses, ...(page ? [JSON.stringify(page.ids)] : []), ...addresses, ...addresses, afterId, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), ...addresses, max)
     .map(r => { const x = r as { id: number; recipient: string; sender: string; question: number; answered: number; hand: number }; return { id: x.id, recipient: x.recipient, sender: x.sender, question: x.question === 1, answered: x.answered === 1, hand: x.hand === 1 }; });
 }
 
@@ -138,10 +150,26 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
   const run = `${d.now.toISOString().replace(/[-:]/gu, '').slice(0, 13)}-${up(d.address).toLowerCase()}`;
   const out: FoldReport = { run, scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 };
   const addresses = [...new Set([d.address, ...(d.aliases ?? [])].map(up))];
+  if (!tickHasTime()) return { ...out, deferred: true };
+  let cursor = readInboxCursor(d.cursorFile) ?? 0;
   let rows: ReturnType<typeof backlogRows> = [];
-  try { rows = backlogRows(d.store, addresses, d.now.getTime(), d.max ?? OWN_FOLD_MAX_PER_TICK); } catch { return out; }
+  const max = d.max ?? OWN_FOLD_MAX_PER_TICK;
+  let page: InboxIdPage | undefined;
+  try {
+    const scanRows = Number.isFinite(tickTimeoutMs(Infinity)) ? readInboxDispositionPolicy().tickScanRows : undefined;
+    const read = () => {
+      page = scanRows ? inboxIdPage(d.store, addresses, scanRows, 'newer', cursor) : undefined;
+      return tickHasTime() ? backlogRows(d.store, addresses, d.now.getTime(), max + 1, cursor, page) : [];
+    };
+    rows = read();
+    if (cursor && !rows.length && !page?.ids.length && tickHasTime()) {
+      cursor = 0;
+      rows = read();
+    }
+    if (!tickHasTime()) return { ...out, deferred: true };
+  } catch { return out; }
+  if (rows.length > max) { out.deferred = true; rows.pop(); }
   out.scanned = rows.length;
-  if (!rows.length) return out;
   const reason = `backlog-fold:${run}`;
   const seen = (id: number, recipient: string): boolean => {
     try {
@@ -152,7 +180,10 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
   const bySender = new Map<string, number[]>();
   const hr = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   for (const r of rows) {
+    if (!tickHasTime()) { out.deferred = true; break; }
     const rawMsg = d.store.getMessage(r.id);
+    if (!tickHasTime()) { out.deferred = true; break; }
+    cursor = r.id;
     if (rawMsg && isCrownProtectedInboxMail(rawMsg)) continue;
     if (r.hand) {
       // a ✋ is the ladder's until it is closed; a closed one (resolved · rejected · escalated · replied) is history — seen
@@ -168,16 +199,30 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
     else out.info += 1;
     if (seen(r.id, r.recipient)) out.seen += 1;
   }
+  if (!out.deferred && page?.more) {
+    cursor = page.ids.at(-1) ?? cursor;
+    out.deferred = true;
+  }
   const undo = d.undoCommand?.(run) ?? '';
   for (const [sender, ids] of bySender) {
+    if (!tickHasTime()) { out.deferred = true; break; }
     const hours = Math.round(OWN_INBOX_LOOKBACK_MS / 3_600_000);
     try {
       const note = d.store.post({ from: up(d.address), to: sender, kind: 'info', intent: 'info', refs: [...ids.slice(0, 10).map(id => `msg:${id}`), `own-inbox-fold:${run}`],
         body: loopVoiceLine(`[${up(d.address)} · 우편함 정리] 답하지 못한 질문 ${ids.length}통(${ids.slice(0, 8).map(id => `#${id}`).join(' ')}${ids.length > 8 ? ' …' : ''})은 ${hours}시간 창을 넘겨 닫습니다 — 아직 필요하면 새로 보내 주세요(다음 틱에 답합니다)${undo ? ` · 되돌리기 ${undo}` : ''}`) }, { dedupe: false }).id;
       out.notes.push(note);
       const rec = rows.find(r => r.id === ids[0])?.recipient ?? up(d.address);
-      for (const id of ids) if (seen(id, rows.find(r => r.id === id)?.recipient ?? rec)) out.seen += 1;
+      for (const id of ids) {
+        if (!tickHasTime()) { out.deferred = true; break; }
+        if (seen(id, rows.find(r => r.id === id)?.recipient ?? rec)) out.seen += 1;
+      }
     } catch { /* the question stays unread — the next tick tries again */ }
+  }
+  // Receipts are authoritative. A wrapped scan revisits any unread row that was
+  // protected, failed, or lost its time before its grouped note was committed.
+  if (d.cursorFile) {
+    out.cursor = out.deferred ? cursor : 0;
+    writeInboxCursor(d.cursorFile, out.cursor);
   }
   if (d.undoFile && out.seen) {
     try { mkdirSync(dirname(d.undoFile), { recursive: true }); appendFileSync(d.undoFile, `${JSON.stringify({ run, at: d.now.toISOString(), address: up(d.address), reason, seen: out.seen, info: out.info, answered: out.answered, questions: out.questions, notes: out.notes })}\n`); }
@@ -242,55 +287,67 @@ export interface OwnInboxPassDeps extends Omit<OwnInboxDeps, 'context'> {
   readonly disposeMode?: 'auto' | 'always' | 'off';
   /** off / shadow level: answer only (the voice folds) — no ✋ outcome (no ladder passed) and no fold. */
   readonly noFold?: boolean;
+  readonly foldMax?: number;
+  readonly foldCursorFile?: string;
+  readonly answerOnly?: boolean;
 }
 
 /** One pass of everything above, in order. Never throws (each step fail-soft). */
 export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPassReport> {
   const st = require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js');
+  const timed = <T>(name: string, fn: () => T): T => d.phases ? d.phases.time(name, fn) : fn();
   let bus: OwnBusRead = { text: null, blocks: [] };
-  try { bus = st.seatBusDigests(d.stateRoot, { seat: d.address, now: d.now.getTime(), spaces: ownBusSpaces(d.space ?? d.l0), maxChars: OWN_BUS_MAX_CHARS }); } catch { /* fail-open */ }
+  try { if (tickHasTime()) bus = timed('inbox.bus-read', () => st.seatBusDigests(d.stateRoot, { seat: d.address, now: d.now.getTime(), spaces: ownBusSpaces(d.space ?? d.l0), maxChars: OWN_BUS_MAX_CHARS })); } catch { /* fail-open */ }
   let disposition: DisposeInboxReport | undefined;
-  const disposeMode = d.noFold ? 'off' : (d.disposeMode ?? 'auto');
-  if (disposeMode !== 'off') {
+  const disposeMode = d.noFold || d.answerOnly ? 'off' : (d.disposeMode ?? 'auto');
+  if (disposeMode !== 'off' && tickHasTime()) {
     try {
       const addresses = [...new Set([d.address, ...(d.aliases ?? [])].map(up))];
-      const shouldDispose = disposeMode === 'always' || unackedInboxCount(d.store, addresses) > readInboxDispositionPolicy().unreadCap;
-      if (shouldDispose) {
-        disposition = disposeInboxBacklog({
-          address: d.address,
-          ...(d.aliases ? { aliases: d.aliases } : {}),
-          store: d.store,
-          now: d.now,
-          ...(d.disposeLedgerFile ? { ledgerFile: d.disposeLedgerFile } : {}),
-          ...(d.undoCommand ? { undoCommand: d.undoCommand } : {}),
-        });
+      const policy = readInboxDispositionPolicy();
+      const bounded = Number.isFinite(tickTimeoutMs(Infinity));
+      const cursorFile = d.disposeLedgerFile ? `${d.disposeLedgerFile}.cursor` : undefined;
+      disposition = timed('inbox.disposition', () => {
+        const run = () => {
+          const cursor = bounded ? readInboxCursor(cursorFile) : undefined;
+          const sample = bounded ? inboxIdPage(d.store, addresses, policy.tickScanRows, 'older') : undefined;
+          if (!tickHasTime()) return { ok: false, deferred: true, ledgerWritten: false };
+          const beforeUnread = unackedInboxCount(d.store, addresses, sample);
+          if (!tickHasTime()) return { ok: false, deferred: true, ledgerWritten: false };
+          if (disposeMode !== 'always' && beforeUnread <= policy.unreadCap && !(cursor && sample?.more)) return undefined;
+          let tickPage = cursor ? inboxIdPage(d.store, addresses, policy.tickScanRows, 'older', cursor) : sample;
+          if (cursor && !tickPage?.ids.length && tickHasTime()) tickPage = sample;
+          return disposeInboxBacklog({ ...d, policy, beforeUnread: tickPage === sample ? beforeUnread : undefined, tickPage, cursorFile, ledgerFile: d.disposeLedgerFile });
+        };
+        return bounded ? withTickSlice(policy.tickDisposeSec * 1000, run) : run();
+      });
+      if (disposition) {
         const ent = disposition.entry;
-        if (disposition.ok && ent && ent.disposed.total > 0 && d.bus) {
+        if (tickHasTime() && disposition.ok && ent && ent.disposed.total > 0 && d.bus) {
           try {
             d.bus({
               type: 'status',
               from: d.address,
               key: `own-inbox-dispose:${d.address}:${ent.run}`,
               refs: [`dispose:${ent.run}`],
-              body: `${d.address} 우편함 백로그 처분: 미읽음 ${ent.beforeUnread}→${ent.afterUnread}(상한 ${ent.unreadCap}) · 정보성 ${ent.disposed.infoAuto} · 목소리접힘 ${ent.disposed.voiceFolded} · 만료 ${ent.disposed.expired} · 같은꼴접기 ${ent.disposed.foldedDuplicates} · 상한초과 ${ent.disposed.capOverflow} · 남김 요청 ${ent.kept.requests}${ent.undoCommand ? ` · 되돌리기 ${ent.undoCommand}` : ''}`,
+              body: `${d.address} 우편함 백로그 처분: 미읽음 ${ent.sampledUnread ? '표본 ' : ''}${ent.beforeUnread}→${ent.afterUnread}(상한 ${ent.unreadCap}) · 정보성 ${ent.disposed.infoAuto} · 목소리접힘 ${ent.disposed.voiceFolded} · 만료 ${ent.disposed.expired} · 같은꼴접기 ${ent.disposed.foldedDuplicates} · 상한초과 ${ent.disposed.capOverflow} · 남김 요청 ${ent.kept.requests}${ent.undoCommand ? ` · 되돌리기 ${ent.undoCommand}` : ''}`,
             }, d.l0);
           } catch { /* context only */ }
         }
       }
     } catch { /* fail-soft */ }
   }
-  const inbox = await answerOwnInbox({ ...d, context: bus.text });
-  const hands = d.ladder ? await answerOwnHands({ address: d.address, store: d.store, now: d.now, ladder: d.ladder, voice: d.voice }) : { open: 0, resolved: [], escalated: [], failed: [] };
-  const fold = d.noFold ? { run: '', scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 } : foldOwnBacklog({ address: d.address, ...(d.aliases ? { aliases: d.aliases } : {}), store: d.store, now: d.now,
-    ...(d.undoFile ? { undoFile: d.undoFile } : {}), ...(d.undoCommand ? { undoCommand: d.undoCommand } : {}) });
-  if (fold.seen && d.bus) {
+  const inbox = await timed('inbox.answer', () => answerOwnInbox({ ...d, context: bus.text }));
+  const hands = !d.answerOnly && d.ladder && tickHasTime() ? await timed('inbox.hands', () => answerOwnHands({ address: d.address, store: d.store, now: d.now, ladder: d.ladder!, voice: d.voice, phases: d.phases })) : { open: 0, resolved: [], escalated: [], failed: [] };
+  const fold = d.noFold || d.answerOnly ? { run: '', scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 } : timed('inbox.fold', () => foldOwnBacklog({ max: d.foldMax, cursorFile: d.foldCursorFile, address: d.address, ...(d.aliases ? { aliases: d.aliases } : {}), store: d.store, now: d.now,
+    ...(d.undoFile ? { undoFile: d.undoFile } : {}), ...(d.undoCommand ? { undoCommand: d.undoCommand } : {}) }));
+  if (tickHasTime() && fold.seen && d.bus) {
     try {
       d.bus({ type: 'status', from: d.address, key: `own-inbox-fold:${d.address}:${fold.run}`, refs: fold.notes.slice(0, 6).map(id => `msg:${id}`),
         body: `${d.address} 우편함 정리: 오래된 정보성 ${fold.info}통 · 이미 답한 ${fold.answered}통 · 닫힌 ✋ ${fold.handsClosed}통 접음 · 창 밖 질문 ${fold.questions}통(보낸 이에게 한 통씩 ${fold.notes.length}통)${d.undoCommand ? ` · 되돌리기 ${d.undoCommand(fold.run)}` : ''}` }, d.l0);
     } catch { /* context only */ }
   }
   let busAcked: string[] = [];
-  try { busAcked = st.ackSeatDigests(d.stateRoot, d.address, bus); } catch { busAcked = []; }
+  try { if (tickHasTime()) busAcked = st.ackSeatDigests(d.stateRoot, d.address, bus); } catch { busAcked = []; }
   const busRead = bus.blocks.filter(b => b.ackTo).length;
   return { ...inbox, hands, fold, ...(disposition ? { disposition } : {}), busRead, busAcked };
 }
@@ -334,15 +391,20 @@ export function recipeVoiceMessage(m: VoiceMessage, dir?: string): VoiceMessage 
   } catch { return m; }
 }
 
-export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; acts?: boolean; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string }): Promise<OwnInboxPassReport | null> {
+export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; foldMax?: number; dbBusyMs?: number; phases?: PhaseClock; answerAfterId?: boolean; answerOnly?: boolean; acts?: boolean; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string; openStore?: () => { store: MsgStore; close(): void } }): Promise<OwnInboxPassReport | null> {
   try {
+    if (!tickHasTime()) return null;
     const a = ownInboxAgent(id, o.fallback);
     const { join } = require('node:path') as typeof import('node:path');
     const { agentHome } = require('./memory.js') as typeof import('./memory.js');
     const { openLiveStore } = require('./live.js') as typeof import('./live.js');
     const { busPost } = require('../op-context-bus/bus.js') as typeof import('../op-context-bus/bus.js');
     const hr = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
-    const store = openLiveStore();
+    const opened = o.openStore?.();
+    const store = opened?.store ?? (o.dbBusyMs === undefined ? openLiveStore() : (() => {
+      const { MsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+      return new MsgStore(undefined, { busyTimeoutMs: tickTimeoutMs(o.dbBusyMs) });
+    })());
     try {
       let ladder: HandLadderDeps | undefined;
       try { ladder = { ladder: hr.loadFederationLadder(), now: () => o.now.getTime(), raiseDecision: hr.spawnHandDecision }; } catch { ladder = undefined; }
@@ -371,12 +433,15 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         return argvDoor ? await argvDoor(m) : null;
       } : undefined;
       return await runOwnInboxPass({ address: a.address, aliases: a.aliases, l0: o.l0 ?? a.l0, space: a.space, store, stateRoot: o.stateRoot, now: o.now, voice: (m) => o.voice(recipeVoiceMessage(m)), ...(door ? { door } : {}),
-        ...(o.max ? { max: o.max } : {}), ...(ladder && o.acts !== false ? { ladder } : {}), ...(o.acts === false ? { noFold: true } : {}),
+        max: o.max, foldMax: o.foldMax, phases: o.phases, answerOnly: o.answerOnly,
+        ...(o.answerAfterId ? { answerAfterId: true, answerCursorFile: join(agentHome(o.stateRoot, id), 'inbox-answer-after.cursor') }
+          : o.answerOnly ? {} : { answerCursorFile: join(agentHome(o.stateRoot, id), 'inbox-answer.cursor') }),
+        ...(o.foldMax === undefined ? {} : { foldCursorFile: join(agentHome(o.stateRoot, id), 'inbox-fold.cursor') }), ...(ladder && o.acts !== false ? { ladder } : {}), ...(o.acts === false ? { noFold: true } : {}),
         bus: (item, space) => { const r = busPost(o.stateRoot, item, { space }); return r.kind === 'posted' ? r.entry.id : r.id; },
         undoFile: join(agentHome(o.stateRoot, id), 'inbox-fold.jsonl'),
         disposeLedgerFile: join(agentHome(o.stateRoot, id), 'backlog-disposition.jsonl'),
         undoCommand: (run) => `eln loop agent ${id} inbox undo ${run}` });
-    } finally { store.close(); }
+    } finally { if (opened) opened.close(); else store.close(); }
   } catch { return null; }
 }
 

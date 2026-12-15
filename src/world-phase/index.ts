@@ -42,7 +42,11 @@ export interface WorldPhaseSnapshot {
   readonly rules: WorldPhaseRules;
   readonly ts?: string;
   readonly writer?: string;
+  /** The fact's `ref` (the release graph writes `<version>@<runId>`). */
+  readonly ref?: string;
   readonly warning?: string;
+  /** The ledger could not be read (an error, not an absent fact) — the refusal says so instead of «fact missing». */
+  readonly unreadable?: true;
 }
 
 export interface PhaseGuardDecision {
@@ -131,6 +135,18 @@ export function recordWorldPhaseFact(input: {
   return { ok, path: targetPath, phase: input.phase };
 }
 
+/** WORLD-PHASE-PRODUCER-MISSING PR2 r8: every `world.phase` row in ledger order — the release graph finds its window owner (the
+ *  newest release run that closed rail) from the whole history, not only the last row. Throws when the ledger cannot be read
+ *  (the caller fails open: no write). */
+export function readWorldPhaseRows(opts: { readonly root?: string; readonly path?: string } = {}):
+  Array<{ readonly phase: WorldPhase; readonly writer?: string; readonly ref?: string; readonly ts: string }> {
+  const ledgerPath = opts.path ?? (opts.root ? fedStatePath(opts.root) : fedStatePath());
+  return readFacts({ path: ledgerPath }).facts
+    .filter(f => f.type === 'phase' && f.kind === 'world.phase' && isWorldPhase(f.state))
+    .map(f => ({ phase: f.state as WorldPhase, ts: f.ts, ...(f.source ? { writer: f.source } : {}),
+      ...(typeof f.ref === 'string' && f.ref ? { ref: f.ref } : {}) }));
+}
+
 /** Read latest `world.phase` fact from the federation ledger. Missing or unreadable source -> `unknown`. */
 export function readWorldPhase(opts: {
   readonly root?: string;
@@ -150,6 +166,7 @@ export function readWorldPhase(opts: {
           rules: policy.phases[f.state],
           ts: f.ts,
           writer: f.source,
+          ...(typeof f.ref === 'string' && f.ref ? { ref: f.ref } : {}),
         };
       }
     }
@@ -165,6 +182,7 @@ export function readWorldPhase(opts: {
       source: 'unknown',
       rules: policy.phases.unknown,
       warning: `world.phase source unreadable: ${err instanceof Error ? err.message : String(err)}`,
+      unreadable: true,
     };
   }
 }
@@ -283,6 +301,44 @@ export function evaluatePhaseGuard(input: {
     source: snap.source,
     rules: snap.rules,
   };
+}
+
+/** WORLD-PHASE-PRODUCER-MISSING: the producer door named in every «no fact» refusal (src/fed-state/fed-ledger-commands.ts). */
+export const WORLD_PHASE_PRODUCER = 'eln fed phase set <phase>';
+
+/** WORLD-PHASE-PRODUCER-MISSING (12-15: graph:rail refused 59 of 60 runs since 12-02 with «current world phase does not allow
+ *  rail installation» while no `world.phase` fact had ever been written): why a world-host rail install is refused under `snap`
+ *  — the missing fact and its producer, or the phase that forbids it · null = allowed. */
+export function worldPhaseRailRefusal(snap: WorldPhaseSnapshot): string | null {
+  if (snap.unreadable) return `world.phase ledger unreadable (${snap.warning ?? 'read error'}) — a read error, not a missing fact: rail stays closed until the ledger reads again`;
+  if (snap.source !== 'ledger') return `world.phase fact missing (${snap.warning ?? 'phase unknown'}) — rail stays closed until a producer writes one: ${WORLD_PHASE_PRODUCER}`;
+  if (snap.rules.rail) return null;
+  return `world phase ${snap.phase} does not allow rail installation (graphs/policies/world-phase.yaml${snap.writer ? ` · written by ${snap.writer}` : ''}${snap.ts ? ` at ${snap.ts}` : ''})`;
+}
+
+/** The everyday phase the release graph returns to after its windows (world-phase.yaml `default_phase`) · null = not declared. */
+export function defaultWorldPhase(policyPath = defaultWorldPhasePolicyPath()): WorldPhase | null {
+  const raw = (parseYaml(readFileSync(policyPath, 'utf8')) as Record<string, unknown> | null)?.default_phase;
+  return isWorldPhase(raw) ? raw : null;
+}
+
+/** WORLD-PHASE-PRODUCER-MISSING PR2 r1: how far into one release a phase is — the index of the first `release_events` entry that
+ *  opens it (table order = release order: gate-window < publish < default) · -1 = not a release phase. A replayed event of the same
+ *  run must not move the phase back (verify done → a replayed cut-start must not close rail again). */
+export function releasePhaseRank(phase: string, policyPath = defaultWorldPhasePolicyPath()): number {
+  const table = (parseYaml(readFileSync(policyPath, 'utf8')) as Record<string, unknown> | null)?.release_events;
+  if (!table || typeof table !== 'object' || Array.isArray(table)) return -1;
+  return Object.keys(table).findIndex(event => releaseEventWorldPhase(event, policyPath) === phase);
+}
+
+/** WORLD-PHASE-PRODUCER-MISSING PR2: the phase a release traffic event opens (world-phase.yaml `release_events` · `default` =
+ *  default_phase) · null = the event keeps the phase (not in the table) or the table names no valid phase. */
+export function releaseEventWorldPhase(event: string, policyPath = defaultWorldPhasePolicyPath()): WorldPhase | null {
+  const table = (parseYaml(readFileSync(policyPath, 'utf8')) as Record<string, unknown> | null)?.release_events;
+  if (!table || typeof table !== 'object' || Array.isArray(table)) return null;
+  const raw = (table as Record<string, unknown>)[event];
+  if (raw === 'default') return defaultWorldPhase(policyPath);
+  return isWorldPhase(raw) ? raw : null;
 }
 
 /** Rail check backed by `world.phase` ledger fact (returns null if no ledger fact exists yet). */

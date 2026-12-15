@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-V4-E1": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "card write throws mid-act → restarted body: 30 mails closed · cards 1 · doubles 0 (5 seeds)"},
+    "supervisors/COS-V4-E2": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "steward tick ⊕ Jev never answer → t0 steward 1 · Jev 0 · deferred 12 · t5 Jev 1 · deferred 11 · each tick ≤ 90 s (5 seeds)"},
+    "supervisors/COS-V4-E3": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "two instances, same minute → cards 1 · doubles 0 · unhandled 0 (5 seeds)"},
+    "supervisors/COS-V4-E4": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "50 info → deferred 10 · 5 of them acked meanwhile → never carded · the other 5 carded on the hourly news card (t60 · COS-LOOP-V4) (5 seeds)"},
+    "supervisors/COS-V4-E5": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "flood 200 → deferred 160·120·80·40·0 · wait age climbs to ≥ 15 min then 0 · doubles 0 (5 seeds)"},
+    "supervisors/COS-V4-E6": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "store unreadable → depth null · cards 0 · failed 0 · ≤ 90 s (5 seeds)"},
+    "supervisors/COS-V4-E7": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "news card write down at t0 → decision card 1 · news card 0 · t5 news card 1 with all 6 (no news card yet → the first is not held by the hour) · doubles 0 (5 seeds)"},
+    "supervisors/COS-V4-E8": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "Jev 20 s · 10 ticks → Jev per tick 4×10 · distinct 40 (5 seeds)"},
+    "supervisors/COS-V4-E9": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "13 ticks over an hour (old info consumed 8) → tmp 0 · held ⊆ queue · state < 200 kB (5 seeds)"},
+    "supervisors/COS-V4-E10": {"expect": "green", "greenSince": "2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)", "reason": "steward 30 s · Jev 20 s · model 30 s · 60 mails → ticks ≤ 90 s · deferred ≥ 1 (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S1": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4", "reason": "a day of 1000+ mails ⊕ hourly calibration → every owner exception handed to its owner (none on OP's card) · classify/delegate lag ≤ 15 · calibrate lag ≤ 70 · OP box = P0 ⊕ COS cards · ticks ≤ 90 s (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S2": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4", "reason": "COS stops 40 min → 3 P0 ⊕ 4 decisions straight to OP · 20 status held in COS · run doctor stall steward-mail:40 · restart handles all · stall clears (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S3": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4", "reason": "owner mail fails (parked after 3) ⊕ dry-run hangs → delegate over target 3 ticks at 70 min · calibrate at 130 min → one incident each to RUN-DOCTOR · nothing falls to OP's card (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S8": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 S8 protect", "reason": "crown-relayed · active in 24 h · open-PR commitments survive 3 hygiene sweeps · closed-PR · plain · ownerless rows close · incidents per owner (GUARDIAN · TC) · unknown open list keeps PR rows (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S4": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "1100+ flood · 5 crown originals reach OP at once · COS passes within 1 tick · on no COS card (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S5": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "real op-phase cosTick (dry-run jobs 10–55 min) ⊕ flood with a surge · calibrate lag ≤ 70 · mail lag ≤ 15 (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S6": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "dead owners: no nudge to a retired hand · AGY-n → HAND-AGY-n · RES → GUARDIAN · gone hand → DSP incident · gone seat → 1 incident (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S7": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "delegation bounced back to OP → caught at the first bounce · 1 first-class card · never re-delegated (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S9": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "LAND-GRAPH 10× → every status through the guard to COS · P0 ⊕ decision cards never held (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S10": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "HQ move mid-tick under a write freeze → no double · nothing lost · the copy goes on (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S11": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "crash after the owner mail · corrupted state · backlog → every original delegated exactly once (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S12": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "rolling 24 h across KST/UTC midnight · guard off after 12-09 23:59:59 KST · legacy cut at 12-03 00:00 KST (5 seeds)"},
+    "supervisors/COS-LOOP-V4-S13": {"expect": "green", "greenSince": "2026-12-02 COS-LOOP-V4 scenes", "reason": "12-02-shaped day (≈3100 mails) through the three PRs → OP box ≤ 100/day without the CEO-proxy seat (CLAUDE-OP counted apart) · first-class p95 ≤ 30 min (5 seeds)"}
+  }
+}

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { posixShellHint, requirePosixShell, requirePosixShellCommand, resolvePosixShell } from './default-shell.js';
+import { spawnSync } from 'node:child_process';
+
+import { posixShellHint, requirePosixShell, requirePosixShellCommand, resolvePosixShell, quoteFor, scriptShell, shellArgsFor, userShell } from './default-shell.js';
 
 describe('resolvePosixShell', () => {
   test('chooses Git for Windows instead of the System32 WSL launcher', () => {
@@ -55,9 +57,91 @@ describe('resolvePosixShell', () => {
     expect(resolvePosixShell({ platform: 'linux', env: {} })).toEqual({ found: true, path: '/bin/sh' });
     expect(posixShellHint('/bin/bash', { SHELL: '/bin/zsh' })).toBe('/bin/zsh');
     expect(posixShellHint('/bin/bash', {})).toBe('/bin/bash');
-    expect(requirePosixShellCommand('sh', { platform: 'darwin' })).toBe('sh');
-    expect(requirePosixShellCommand('bash', { platform: 'linux' })).toBe('bash');
-    expect(requirePosixShellCommand('/bin/sh', { platform: 'linux' })).toBe('/bin/sh');
-    if (process.platform !== 'win32') expect(requirePosixShell('/bin/bash')).toBe(process.env.SHELL ?? '/bin/bash');
+    expect(requirePosixShellCommand('sh', { platform: 'darwin', env: {} })).toBe('sh');
+    expect(requirePosixShellCommand('bash', { platform: 'linux', env: {} })).toBe('bash');
+    expect(requirePosixShellCommand('/bin/sh', { platform: 'linux', env: {} })).toBe('/bin/sh');
+    expect(requirePosixShell('/bin/bash', { platform: 'linux', env: {} })).toBe('/bin/bash');
+  });
+});
+
+test('native Windows uses PowerShell for interaction and reports missing sh', () => {
+  const path = 'C:\\Tools\\pwsh.exe';
+  const deps = {
+    platform: 'win32' as const, env: { PATH: 'C:\\Tools' },
+    existsSync: (candidate: string) => candidate === path, gitExecPath: () => undefined,
+  };
+  expect(userShell(deps)).toEqual({ path, kind: 'pwsh', args: ['-NoLogo'] });
+  expect(scriptShell(deps)).toEqual({ found: false, reason: 'needs-sh' });
+});
+
+test('preserves POSIX argument boundaries in a real sh process', () => {
+  if (process.platform === 'win32') return;
+  const shell = scriptShell({ env: {} });
+  expect(shell.found).toBe(true);
+  if (!shell.found) throw new Error(shell.reason);
+  const arg = "공백 '작은따옴표' $HOME `echo nope`";
+  const result = spawnSync(shell.path, shellArgsFor('sh', `printf '<%s>' ${quoteFor('sh', arg)}`), { encoding: 'utf8', env: {} });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe("<공백 '작은따옴표' $HOME `echo nope`>");
+});
+
+test('PowerShell arguments preserve literal text and double single quotes', () => {
+  const quoted = quoteFor('pwsh', "공백 '작은따옴표' $HOME `echo nope`");
+  expect(quoted).toBe("'공백 ''작은따옴표'' $HOME `echo nope`'");
+  expect(quoteFor('powershell', '')).toBe("''");
+  expect(quoteFor('pwsh', 'it’s')).toBe("'it’’s'");
+  expect(shellArgsFor('powershell', `Write-Output ${quoted}`)).toEqual([
+    '-NoLogo', '-Command', "Write-Output '공백 ''작은따옴표'' $HOME `echo nope`'",
+  ]);
+});
+
+test('does not use an unselected Git Bash or the System32 WSL launcher for interaction', () => {
+  const git = 'C:\\Program Files\\Git\\bin\\bash.exe';
+  const wsl = 'C:\\Windows\\System32\\bash.exe';
+  const deps = {
+    platform: 'win32' as const,
+    env: { PATH: '', ProgramFiles: 'C:\\Program Files' },
+    existsSync: (path: string) => path === git || path === wsl,
+    gitExecPath: () => undefined,
+  };
+  expect(() => userShell({ ...deps, shellPath: wsl })).toThrow('needs-user-shell');
+  expect(scriptShell(deps)).toEqual({ found: true, path: git, args: ['-c'] });
+});
+
+test('honors an executable SHELL outside the known POSIX profiles', () => {
+  expect(userShell({
+    platform: 'linux',
+    env: { SHELL: '/usr/bin/fish', PATH: '/bin' },
+    existsSync: (path) => ['/usr/bin/fish', '/bin/bash'].includes(path),
+  })).toEqual({ path: '/usr/bin/fish', kind: 'other', args: [] });
+});
+
+describe('Store AppExecLink discovery', () => {
+  const alias = 'C:\\Local\\Microsoft\\WindowsApps\\pwsh.exe';
+  const fallback = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  const deps = {
+    platform: 'win32' as const,
+    env: { NODE_ENV: 'test', SystemRoot: 'C:\\Windows', LOCALAPPDATA: 'C:\\Local' },
+    statSync(path: string) {
+      if (path === fallback) return { isFile: () => true };
+      if (path === alias) throw Object.assign(new Error(), { code: 'EACCES' });
+    },
+    lstatSync: (path: string) => ({ isSymbolicLink: () => path === alias }),
+  };
+
+  test('selects Store pwsh even without WindowsApps on PATH', () => {
+    expect(userShell(deps)).toMatchObject({ kind: 'pwsh', path: alias });
+    expect(userShell({ ...deps, statSync: () => ({ isFile: () => false }) }).path).toBe(alias);
+  });
+
+  test('rejects missing, non-link and unreadable entries', () => {
+    expect(userShell({ ...deps, lstatSync: () => ({ isSymbolicLink: () => false }) }).path).toBe(fallback);
+    expect(userShell({ ...deps, lstatSync: () => { throw new Error(); } }).path).toBe(fallback);
+    for (const code of ['ENOENT', 'ELOOP']) {
+      expect(userShell({ ...deps, statSync(path) {
+        if (path === alias) throw Object.assign(new Error(), { code });
+        return deps.statSync(path);
+      } }).path).toBe(fallback);
+    }
   });
 });

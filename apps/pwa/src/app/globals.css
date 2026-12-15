@@ -517,7 +517,7 @@ html, body {
   border-radius: calc(var(--radius) * 0.8);
   padding: 0.75rem 0.875rem;
 }
-/* Tables in answers (BRILS-REHEARSAL-1208) — no typography plugin here, so cells need their own padding and rules. */
+/* Tables in answers (CUSTOMER-A-REHEARSAL-1208) — no typography plugin here, so cells need their own padding and rules. */
 .elanous-md-table {
   margin: 0.5rem 0;
   max-width: 100%;

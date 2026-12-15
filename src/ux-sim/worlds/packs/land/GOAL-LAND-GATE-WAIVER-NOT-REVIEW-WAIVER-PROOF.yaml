@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-LAND-GATE-WAIVER-NOT-REVIEW-WAIVER-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-LAND-GATE-WAIVER-NOT-REVIEW-WAIVER-PROOF.ts

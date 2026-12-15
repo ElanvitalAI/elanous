@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BOOTH-GEN3D-TEXT
+    module: src/ux-sim/sim-world/desktop/booth-gen3d-text.ts
+  - id: BOOTH-GEN3D-TEXT-EDGES
+    module: src/ux-sim/sim-world/desktop/booth-gen3d-text.ts
+  - id: BOOTH-GEN3D-TEXT-EVENT
+    module: src/ux-sim/sim-world/desktop/booth-gen3d-text.ts

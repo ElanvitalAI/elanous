@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/HETERO-BODY-REVIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-12 HETERO-M2-BODY-ADAPTER-4-2",
+      "reason": "Dispatches a configured body, verifies its published handoff, and preserves fail, pass, and needs-human review verdicts."
+    }
+  }
+}

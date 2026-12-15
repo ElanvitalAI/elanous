@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-POPUP-TERM-FOCUS": {
+      "expect": "green",
+      "greenSince": "ELS-POPUP-TERM-FOCUS r2",
+      "reason": "A prepared send refreshes focus on the same layer and the desktop delivers Enter to its PTY."
+    },
+    "els/ELS-POPUP-TERM-FOCUS-EDGES": {
+      "expect": "green",
+      "greenSince": "ELS-POPUP-TERM-FOCUS r2",
+      "reason": "Opening or preparing another terminal while a person types leaves their keys with the current popup. SEND-FAILURE reports the layer refusal and retries focus without writing to the PTY again."
+    },
+    "els/ELS-POPUP-TERM-FOCUS-EVENT": {
+      "expect": "green",
+      "greenSince": "ELS-POPUP-TERM-FOCUS r2",
+      "reason": "The CLI prepares a real Bash read and an authenticated desktop sends the human keys in a test universe."
+    }
+  }
+}

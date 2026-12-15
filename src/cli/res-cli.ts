@@ -487,6 +487,30 @@ export function registerResCommands(program: Command): void {
         process.exitCode = 1;
       }
     });
+  // WORKER-HOST-SSH-MESH-5-3: the door a policy YAML row names to run the shared worker mesh check (guardian host-baseline)
+  const mesh = res.command('mesh-check').description('Shared worker mesh check (res-ops host-maint mesh-check) — run on the source worker to probe its peer · receipt in the res-ops ledger')
+    .allowExcessArguments(false);
+  const meshValueOnce = (flag: string) => (value: string, previous: string | undefined) => {
+    if (previous !== undefined) mesh.error(`Duplicate worker mesh check argument: ${flag}`, { exitCode: 2 });
+    return value;
+  };
+  mesh.requiredOption('--actor <actor>', 'Receipt actor', meshValueOnce('--actor'))
+    .requiredOption('--host <worker>', 'Source worker', meshValueOnce('--host'))
+    .requiredOption('--peer <worker>', 'Peer worker', meshValueOnce('--peer'))
+    .option('--state-dir <dir>', 'Receipt state directory', meshValueOnce('--state-dir'))
+    .action(async (opts: { actor: string; host: string; peer: string; stateDir?: string }) => {
+      const { runSharedMeshCheck } = await import('../kit/res-ops/worker-ssh-mesh.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const args = ['--actor', opts.actor, '--host', opts.host, '--peer', opts.peer, ...(opts.stateDir ? ['--state-dir', opts.stateDir] : [])];
+      try {
+        const result = runSharedMeshCheck(args, { stateRoot: elanousStateRoot() });
+        await writeStdoutJson(JSON.stringify(result) + '\n');
+        if (!result.ok) process.exitCode = 1;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 2;
+      }
+    });
   res.command('catalog').description('host catalog: ram/cpu/kind/cost/ready/lease (defaults ⊕ discovered cache ⊕ config)')
     .option('--discover', 'refresh by ssh sysctl/proc and cloud-vm.sh map').option('--json').option('--root <dir>')
     .action(async (opts: { discover?: boolean; json?: boolean; root?: string }) => {

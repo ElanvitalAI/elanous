@@ -1,3 +1,4 @@
+import { simWorldScenarios as toolbarScenarios } from '../ux-sim/sim-world/desktop/desktop-browser-suggest.js';
 import { setDefaultTimeout, afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -174,4 +175,26 @@ describe('harness browser-type — --max-chars 를 «수»로 못 읽으면 거�
     expect(r.stdout).toContain('"allowed":true');
     expect(r.status).toBe(0);
   }, 60_000);
+});
+
+test('desktop-browser-suggest exercises the toolbar DOM', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'desktop-browser-suggest-contract-'));
+  const checks: string[] = [];
+  try {
+    const result = await toolbarScenarios[0]!.run({
+      universeRoot,
+      recorder: { event: (name: string, data: { name: string }) => {
+        if (name === 'desktop.toolbar.check') checks.push(data.name);
+      } },
+    } as never);
+    expect(result).toEqual({ ok: true });
+    expect(checks).toEqual(expect.arrayContaining([
+      'ArrowDown selects the first rendered suggestion',
+      'ArrowUp wraps to the last rendered suggestion',
+      'Enter opens the selected suggestion',
+      'Escape clears the rendered suggestions',
+    ]));
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
 });

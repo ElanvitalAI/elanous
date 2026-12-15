@@ -62,7 +62,7 @@ describe('pty new CLI registration', () => {
       await program.parseAsync(['node', 'elanous', 'pty', 'new', '--name', 't1', '--purpose', 'review', '--cwd', '/tmp', '--', 'bun', 'run', 'dev']);
       expect(received).toEqual({ cmd: 'bun', args: ['run', 'dev'], kind: 'shell', nickname: 't1', purpose: 'review', workdir: '/tmp' });
       expect(stdout.join('')).toContain('shell_deadbeef\tt1\treview');
-      expect(process.exitCode).toBe(0);
+      expect<NodeJS.Process['exitCode']>(process.exitCode).toBe(0);
     } finally {
       process.stdout.write = originalOut;
       process.stderr.write = originalErr;
@@ -86,14 +86,14 @@ describe('pty new CLI registration', () => {
       process.exitCode = undefined;
       await program.parseAsync(['node', 'elanous', 'pty', 'new', '--name', 't1']);
       expect(starts).toBe(0);
-      expect(process.exitCode).toBe(2);
+      expect<NodeJS.Process['exitCode']>(process.exitCode).toBe(2);
       expect(stderr.join('')).toContain('requires a command after --');
 
       stderr.length = 0;
       process.exitCode = undefined;
       await program.parseAsync(['node', 'elanous', 'pty', 'new', '--name', 't1', '--', 'sh']);
       expect(starts).toBe(1);
-      expect(process.exitCode).toBe(1);
+      expect<NodeJS.Process['exitCode']>(process.exitCode).toBe(1);
       expect(stderr.join('')).toContain('failed to spawn PTY: isolated spawn failure');
     } finally {
       process.stderr.write = originalErr;

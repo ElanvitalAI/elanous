@@ -10,8 +10,14 @@ relay:
   # The address people's links point at (https://<public_base>/g/<code>). null = http://<bind>:<port>.
   public_base: null
   max_body_bytes: 65536
-  # Wrong-code guessing guard: redeem/preview tries per caller address per minute.
-  redeem_per_peer_per_min: 10
+  # Wrong-code guessing guard — two layers so a 40-seat classroom behind one NAT does not lock out neighbours on typos:
+  #   1. per device (body.install; falls back to peer when absent): 10 failed tries/min.
+  #   2. per peer address total: 120 failed tries/min (40 seats × 3 typos/min — above 10 so classmates' typos
+  #      never block valid redeems, below 40 × 10 = 400 so rotating install ids still hits an address ceiling).
+  #      Guessing resistance (policy.ts normalizeShareCode): 8 chars from 31-char alphabet [2-9A-HJKMNP-Z] → 31^8 = 852,891,037,441 codes → at 120 fails/min per peer, expected time to guess 1 code is (31^8/2)/120 ≈ 6,757 years.
+  #      Only failed redeem/preview tries count; successes are never counted.
+  redeem_fail_per_device_per_min: 10
+  redeem_fail_per_peer_per_min: 120
   # Socket addresses of a local TLS proxy allowed to name the caller via X-Forwarded-For (a public relay behind Caddy: the
   # proxy's loopback). Empty = the socket address is the caller. Per-host values (public_base · this list · a classroom NAT's
   # higher limit) go in the host overlay named by ELANOUS_GRANT_RELAY_LOCAL (`relay:` keys only), not here.
@@ -24,6 +30,12 @@ relay:
 redeem:
   default_relay: https://grant.elanous.ai # the hosted class relay (live 12-10 · /v1/grant/preview answers unknown-code with 404)
 
+# ATELIER-VIDEO-RECOVER — paid video recovery window, attempt cap, and stale polling lease.
+recover:
+  window_ms: 86400000 # one day from settlement
+  max_attempts: 12
+  poll_lease_ms: 900000 # one recover call: provider poll (≤ job max_seconds) + file copy (files.timeout_sec) fit inside · a crashed relay frees the row after this
+
 # Defaults a grant takes unless `eln grant create` says otherwise.
 defaults:
   runs_per_seat_per_hour: 20
@@ -35,6 +47,9 @@ defaults:
 files:
   keep:
     text-to-3d: modelUrl
+    image-to-3d: modelUrl
+    image-to-3d-meshy: modelUrl
+    image-to-video-higgsfield: videoUrl
   max_mb: 64 # streamed cap (a Meshy preview GLB is about 20 MB) · clamp 1–1024
   timeout_sec: 120 # one download · clamp 5–900
   retain_days: 30 # `eln grant serve` removes older files at start and daily · clamp 1–365
@@ -52,13 +67,25 @@ jobs:
     max_usd_per_hour: 0.6
     output_fields: [gpu, startedInSeconds]
   image-to-3d:
-    provider: runpod
+    provider: runpod-serverless
+    accepts_grant_providers: [runpod]
     description: One photo to one 3D model (Booth Studio).
-    image: booth-trellis2:v1-eval # BOOTH-STUDIO-GPU-SOURCE — the baked TRELLIS.2 worker (내부 문서 `BOOTH-STUDIO` §4c)
-    gpu_types: [NVIDIA RTX A5000, NVIDIA GeForce RTX 4090, NVIDIA RTX A6000]
     max_seconds: 600
-    max_usd_per_hour: 0.6 # hold = 600 s × $0.6/h = $0.10 — the per-conversion ceiling (BOOTH-STUDIO-GPU-SOURCE)
+    max_usd_per_hour: 1 # budget ceiling (packaged default); actual hourly rate comes from the relay host overlay — a host whose GPU pool costs more sets its own ceiling there: relay.runpod_serverless.max_usd_per_hour (operating value)
+    host_max_usd_per_hour: 5 # the most that overlay ceiling may be (a typo never opens an unbounded hold: 600 s × 5 = $0.83)
+    max_body_bytes: 5596504
     output_fields: [modelUrl, format]
+    serverless:
+      input_fields: [image_b64, model]
+      max_photo_bytes: 4194304
+      models: { preview: triposr, quality: trellis2 }
+      default_model: quality
+      texture_size: 1024
+      decimation: 100000
+      max_result_base64_bytes: 14000000
+      response_metadata_bytes: 65536
+      poll_ms: 2000
+      request_ms: 30000
   # GRANT-PROVIDER-MESHY (COMPUTE-GRANT §9e) — the first media provider: the instructor's Meshy key stays on the relay; a seat sends
   # only a prompt. `image` = Meshy's ai_model. Meshy prices per task → usd_per_run is the hold and the settle (one preview task =
   # 20 credits · live 12-10 through a loopback relay: meshy-7.5, 33 s, 20 credits, a 19.7 MB GLB) — at about $0.02 a credit. Grant: `eln grant create --provider meshy
@@ -69,7 +96,31 @@ jobs:
     image: meshy-7.5 # = latest · meshy-7 retires 12-31 · v2 API (v1 ends 2027-03-15)
     max_seconds: 600
     usd_per_run: 0.4
-    output_fields: [taskId, modelUrl, thumbnailUrl, format]
+    output_fields: [taskId, requestId, modelUrl, thumbnailUrl, format]
+  # GRANT-MESHY-IN-CODEX (COMPUTE-GRANT §9j) — one photo → one 3D model on Meshy, the same upload form as image-to-3d (input.image_b64:
+  # JPG · PNG · WebP). Meshy v1 image-to-3d · textured · GLB only. 30 credits a task (OP 12-15) ≈ $0.60 = the hold and the settle.
+  image-to-3d-meshy:
+    provider: meshy
+    meshy_task: image-to-3d
+    description: One photo to one 3D model (Meshy · GLB).
+    image: meshy-7.5 # Meshy ai_model (= latest)
+    max_seconds: 600
+    usd_per_run: 0.6
+    max_image_bytes: 4194304 # one photo ≤ 4 MiB (decoded) — refused before Meshy is asked, so nothing is created or charged
+    max_body_bytes: 5596504 # same photo cap as image-to-3d (4 MB photo as base64 ⊕ JSON)
+    output_fields: [taskId, requestId, modelUrl, thumbnailUrl, format]
+
+  image-to-video-higgsfield:
+    provider: higgsfield
+    image: video # runnable operation, model comes from higgsfield.yaml
+    max_seconds: 660
+    usd_per_run: 0.40 # 480P × 10 s × $0.04/s · https://open.higgsfield.ai/models/minimax/h3-highspeed/image-to-video/api-reference
+    usd_per_second: 0.04 # 480P · 같은 출처
+    max_runs_per_seat: 1
+    durations: [4, 5, 10] # 480P × $0.04/초 ≤ usd_per_run 인 길이만 · 15초 제외
+    max_image_bytes: 4194304
+    max_body_bytes: 5596504
+    output_fields: [requestId, videoUrl, format]
 
 # Class code v1 (대표 12-08 17:3x «그날만 쓸 수 있는 한도로 OpenRouter 키 공급 — 오피셜로 키 공급에 문제 없게») — a grant whose provider
 # is listed here mints one official key per seat through the provider's provisioning API: hard credit limit = the seat's share,
@@ -89,7 +140,10 @@ llm_keys:
       provider_id: elanous-openrouter
       profile: elanous-class
       env_key: ELANOUS_OPENROUTER_KEY # our own name — never fights a key the person keeps for other tools (Terra #44400 ⓖ)
-      model_route: class-light-openrouter # a route of llm/catalog.yaml — light model for class · confirmed by the rehearsal's per-seat cost
+      # a route of llm/catalog.yaml (the one home of model ids) — CLASS-MODEL-LUNA-TERRA (대표 12-14 «luna, terra 위주로»): luna is the
+      # default, the instructor may pick another listed choice per class (`eln grant class --model terra`) · nothing else is offered
+      model_route: luna-openrouter
+      model_choices: { luna: luna-openrouter, terra: terra-openrouter }
       wire_api: responses
   # GRANT-CLASS-LLM-ALL-TOOLS (대표 12-10) — the same official seat keys, but delivered through the relay: the student PC holds only its
   # seat token; the relay keeps the seat key in memory and speaks each tool's protocol. Preferred when the relay is reachable for the
@@ -108,6 +162,15 @@ llm_keys:
       openai: # Codex — Responses API only (wire_api = responses)
         upstream: https://openrouter.ai/api
         paths: ['v1/responses', 'v1/models']
+        # Codex desktop (Windows ChatGPT app) ignores config.toml `model` / `model_max_output_tokens` and sends its own picker model
+        # (default Astra · $8/$40 per M) with max_output_tokens 65536 — the provider then refuses a small seat key up front (402,
+        # live 12-14). So the relay sends every Responses call with the grant's class model and caps max_output_tokens: the seat
+        # key's limit then holds only cap × output price back (terra 16384 × $5/M ≈ $0.08) instead of 65536 × the app's model.
+        pin_model: true
+        max_output_tokens: 16384 # clamp 256–131072
+        # CLASS-IMAGE-RELAY — the seat's «image» command (elanous-studio) posts here: OpenRouter Images API · one image · base64.
+        # The call goes out with this route's model whatever the tool asked (another model id is refused before the provider).
+        image: { path: v1/images, model_route: class-image-openrouter }
       anthropic: # Claude Code (ANTHROPIC_BASE_URL) · Claude Desktop third-party gateway (picker = ids naming claude/anthropic)
         upstream: https://openrouter.ai/api
         paths: ['v1/messages', 'v1/messages/count_tokens', 'v1/models']
@@ -117,7 +180,8 @@ llm_keys:
       provider_id: elanous-class-relay
       profile: elanous-class
       env_key: ELANOUS_CLASS_TOKEN # the seat token (egs_…) — not a provider key
-      model_route: class-light-openrouter
+      model_route: luna-openrouter
+      model_choices: { luna: luna-openrouter, terra: terra-openrouter }
       wire_api: responses
 
 # GRANT-PROVIDER-ADAPTER-STANDARD — a provider is a YAML adapter: kind (llm | media | gpu | saas) ⊕ base ⊕ four verbs

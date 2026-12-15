@@ -1,22 +1,43 @@
+import { gunzipSync } from 'node:zlib';
+import { setTimeout as sleep } from 'node:timers/promises';
+import boothPolicy from '../../../graphs/policies/booth-studio-gen3d.yaml';
 import { McpClient } from '../../mcp/client.js';
 import type { GpuApproval, GpuDependencies, GpuEvent, GpuPolicy } from './contract.js';
 
 type Failure = Extract<GpuEvent, { kind: 'failed' }>['reason'];
-type JobResult = { ok: true; modelUrl: string } | { ok: false; reason: Failure };
+type Asset = { modelUrl: string; glb?: never } | { glb: Buffer; modelUrl?: never; cold: boolean };
+type JobResult = ({ ok: true } & Asset) | { ok: false; reason: Failure };
 type Fields = Record<string, unknown>;
 const fields = (value: unknown): Fields => (value && typeof value === 'object' ? value : {}) as Fields;
 const id = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 const positive = (value: number) => Number.isSafeInteger(value) && value > 0;
 const terminal = (status: unknown) => ['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(String(status));
 
-export async function runImageTo3d(policy: GpuPolicy, approval: GpuApproval, image: string, deps: GpuDependencies): Promise<JobResult> {
+export type WorkerInput = {
+  model: 'triposr' | 'trellis2';
+  texture_size: number;
+  decimation: number;
+  seed: number;
+};
+
+export function readInlineGlb(encoded: unknown, limit: number): Buffer | null {
+  if (typeof encoded !== 'string' || encoded.length > boothPolicy.gen3d.max_encoded_glb_mb * 1_000_000 // Source: SI decimal megabyte-to-byte conversion
+    || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.length % 4 !== 0) return null; // Source: RFC-4648 padded Base64 uses four-character blocks
+  try {
+    const bytes = gunzipSync(Buffer.from(encoded, 'base64'), { maxOutputLength: limit });
+    return bytes.length >= 20 && bytes.readUInt32LE(0) === 0x46546c67 // Source: glTF 2.0 GLB container layout
+      && bytes.readUInt32LE(4) === 2 && bytes.readUInt32LE(8) === bytes.length ? bytes : null; // Source: glTF 2.0 GLB container layout
+  } catch { return null; }
+}
+
+export async function runImageTo3d(policy: GpuPolicy, approval: GpuApproval, image: string, deps: GpuDependencies, worker?: WorkerInput): Promise<JobResult> {
   const { record, signal } = deps;
   const fail = (reason: Failure): JobResult => {
     record({ kind: 'failed', reason });
     return { ok: false, reason };
   };
   const now = deps.now ?? Date.now;
-  const wait = deps.wait ?? Bun.sleep;
+  const wait = deps.wait ?? sleep;
   const send = deps.fetch ?? fetch;
   const { line, endpoint, maxSeconds, startupSeconds, maxMicros, microsPerSecond } = approval;
   if (!id(line) || !id(endpoint) || !positive(maxSeconds) || !positive(maxMicros) || !positive(microsPerSecond)
@@ -112,7 +133,7 @@ export async function runImageTo3d(policy: GpuPolicy, approval: GpuApproval, ima
   let job: string | undefined;
   try {
     const submitted = await api('run', {
-      input: { image_base64: image }, policy: { executionTimeout: maxSeconds * 1000, ttl: maxSeconds * 1000 },
+      input: worker ? { image_b64: image, ...worker } : { image_base64: image }, policy: { executionTimeout: maxSeconds * 1000, ttl: maxSeconds * 1000 }, // Source: SI seconds-to-milliseconds conversion
     });
     if (!id(submitted.id) || submitted.id.includes(key)) return stop('failure');
     job = submitted.id;
@@ -122,14 +143,24 @@ export async function runImageTo3d(policy: GpuPolicy, approval: GpuApproval, ima
       const status = await api('status/' + job);
       if (status.status === 'COMPLETED') {
         if (signal.aborted) return stop('requested', job);
-        const { modelUrl } = fields(status.output);
+        const { modelUrl, glb_gz_b64, cold } = fields(status.output);
         const ms = status.executionTime;
         if (!await workersDrained()) return fail('unconfirmed');
-        if (typeof modelUrl !== 'string' || !URL.canParse(modelUrl) || new URL(modelUrl).protocol !== 'https:'
-          || modelUrl.includes(key) || typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return fail('provider');
+        if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return fail('provider'); // Source: Serverless executionTime must be positive to compute job cost
+        let asset: Asset;
+        if (glb_gz_b64 !== undefined) {
+          const glb = readInlineGlb(glb_gz_b64, boothPolicy.props.max_glb_mb * 1_000_000); // Source: SI decimal megabyte-to-byte conversion
+          if (!glb || glb.includes(key)) return fail('provider');
+          asset = { glb, cold: cold === true };
+        } else {
+          if (typeof modelUrl !== 'string' || !URL.canParse(modelUrl) || new URL(modelUrl).protocol !== 'https:'
+            || modelUrl.includes(key)) return fail('provider');
+          asset = { modelUrl };
+        }
         const executionSeconds = Math.ceil(ms / 1000);
-        record({ kind: 'receipt', job, model: policy.model, executionSeconds, estimatedMicros: executionSeconds * microsPerSecond });
-        return { ok: true, modelUrl };
+        const billedSeconds = worker ? executionSeconds + startupSeconds + policy.idleSeconds : executionSeconds;
+        record({ kind: 'receipt', job, model: worker?.model ?? policy.model, executionSeconds, estimatedMicros: billedSeconds * microsPerSecond });
+        return { ok: true, ...asset };
       }
       if (terminal(status.status)) return fail(await workersDrained() ? 'provider' : 'unconfirmed');
       await wait(policy.pollMs);

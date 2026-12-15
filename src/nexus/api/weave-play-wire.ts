@@ -72,7 +72,16 @@ export interface PlayRequest {
   readonly edges?: { readonly count: number; readonly seed: number };
 }
 
-/** What a Play produced at the boundary, shaped for the output widget's three surfaces (web · terminal · design) ⊕ messages. */
+/** Reference to the design artifact produced by a generation stub. */
+export interface PlayDesignRef {
+  readonly mediaRef?: string;
+  readonly boardId?: string;
+  readonly frameId?: string;
+  readonly projectId?: string;
+  readonly reason?: string;
+}
+
+/** What a Play produced at the boundary, shaped for the output widget. */
 export interface PlayOutput {
   readonly kind: 'message' | 'web' | 'terminal' | 'design' | 'json';
   readonly node: string;
@@ -80,6 +89,7 @@ export interface PlayOutput {
   readonly title: string;
   /** Plain text / HTML (web, sandboxed iframe srcdoc) / ANSI-stripped text (terminal) / JSON text. */
   readonly body: string;
+  readonly design?: PlayDesignRef;
 }
 
 /** A live edit recorded in the Play ledger («개입» row) — replay compares before/after. */

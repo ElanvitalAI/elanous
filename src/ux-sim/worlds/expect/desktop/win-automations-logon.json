@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-AUTOMATIONS-LOGON": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-AUTOMATIONS-LOGON",
+      "reason": "Windows logon resident install runs schtasks /Create /SC ONLOGON /RL LIMITED /F once with the shim-resolved bun+entry command, reports status=installed, refreshes idempotently with 0 duplicates, and writes the resident actor row to the test-universe ledger."
+    },
+    "desktop/WIN-AUTOMATIONS-LOGON-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-AUTOMATIONS-LOGON",
+      "reason": "Uninstall runs schtasks /Delete once, non-zero schtasks exit returns an honest one-line error, and darwin/linux platform seams keep launchd and systemd paths unchanged."
+    }
+  }
+}

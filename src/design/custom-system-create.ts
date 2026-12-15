@@ -201,8 +201,7 @@ export async function createCustomSystemFromPalette(
   input: CreateCustomSystemFromPaletteInput,
   deps: CustomSystemCreateDeps = {},
 ): Promise<CustomSystemCreateResult> {
-  const colors = input.colors.map((color) => color.trim()).filter(Boolean);
-  if (colors.length === 0) return { ok: false, reason: 'no-colors' };
+  if (input.colors.length === 0) return { ok: false, reason: 'no-colors', detail: 'Palette is empty.' };
 
   const systemsDir = (deps.systemsDirectory ?? defaultDesignSystemsDir)();
   const library = (deps.libraryDirectory ?? libraryDir)();
@@ -215,7 +214,7 @@ export async function createCustomSystemFromPalette(
   const name = input.name?.trim() || allocated.id;
   let system: PromotedSystem;
   try {
-    system = promote(colors, { id: allocated.id, name, base: input.base, systemsDir });
+    system = promote(input.colors, { id: allocated.id, name, base: input.base, systemsDir });
   } catch (error) {
     return { ok: false, reason: 'no-colors', detail: error instanceof Error ? error.message : String(error) };
   }

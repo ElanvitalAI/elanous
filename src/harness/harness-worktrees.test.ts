@@ -8,7 +8,7 @@ import {
   type WorktreeSessionLiveness,
 } from './harness-worktrees.js';
 import type { WorktreeSession } from '../git-fs/worktree.js';
-import type { RunningRunAssessment, RunningRunStatus, RunningRunsResult } from '../self-implement/running-runs.js';
+import type { RunningRunAssessment, RunningRunStatus, QueriedRunningRunsResult } from '../self-implement/running-runs.js';
 
 const measured = {
   path: '/repo.worktrees/example',
@@ -134,12 +134,15 @@ const ownerRunAssessment = (runId: string, status: RunningRunStatus): RunningRun
   ptyRefs: [],
 });
 
-const ownerRunQueryResult = (entries: readonly RunningRunAssessment[]): RunningRunsResult => {
+const ownerRunQueryResult = (entries: readonly RunningRunAssessment[]): QueriedRunningRunsResult => {
   const counts: Record<RunningRunStatus, number> = { running: 0, 'probable-running': 0, 'ended-unclosed': 0, unknown: 0 };
   for (const entry of entries) counts[entry.status] += 1;
   const observation = { runsNotYetInLedgerDuringAuthoringAreNotCounted: true as const, includesTest: false };
   const countedStatuses = ['running', 'probable-running'] as const;
   return {
+    completeness: 'complete',
+    unreadable: [],
+    count: counts.running + counts['probable-running'],
     entries,
     counts,
     total: entries.length,
@@ -421,8 +424,12 @@ describe('execHarnessWorktrees — owner run liveness from queryRunningRuns', ()
 
   it('treats an incomplete query with error observations as unavailable, never ended', () => {
     const complete = ownerRunQueryResult([ownerRunAssessment('run-B', 'ended-unclosed')]);
-    const incomplete: RunningRunsResult = {
+    const unreadable = [{ dir: 'prod', reason: 'unreadable-ledger' }] as const;
+    const incomplete: QueriedRunningRunsResult = {
       ...complete,
+      completeness: 'partial',
+      unreadable,
+      count: { count: null, lowerBound: complete.quantities.running.value, unreadable },
       ledger: { ...complete.ledger, unreadableLedgerCount: 1 },
       pty: { ...complete.pty, unreadable: ['prod'] },
     };

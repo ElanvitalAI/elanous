@@ -1,5 +1,5 @@
 // REMOTE-CRED-MIRROR-FRESH — the pure judge and the probe parser (independent literals · rule 11 · no ssh).
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
@@ -171,4 +171,83 @@ test('owner refreshes an expiring account once before delivery and only reports 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('unreadable owner account is skipped without blocking a fresh account', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mirror-read-fail-'));
+  const delivered: string[] = [];
+  try {
+    const receipt = await pushFreshCodexMirrors(['broken', 'team'], {
+      now: () => NOW, minLeftH: P.minLeftH,
+      read: account => {
+        if (account === 'broken') throw new Error('fixture read failed');
+        return { elanousAuth: JSON.stringify({ providers: { 'openai-codex': { tokens: { expiresAt: NOW + 200 * HOUR } } } }), codexAuth: 'fixture', ghToken: '' };
+      },
+      refresh: async () => { throw new Error('unexpected refresh'); },
+      isLeaseHolder: () => true, lockPath: account => join(root, account),
+      deliver: rows => { delivered.push(...rows.map(row => row.account)); },
+    });
+    expect(delivered).toEqual(['team']);
+    expect(receipt.skipped).toEqual([{ account: 'broken', reason: 'credential-unavailable' }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('delivery write failure propagates rather than returning a successful receipt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mirror-write-fail-'));
+  try {
+    await expect(pushFreshCodexMirrors(['team'], {
+      now: () => NOW, minLeftH: P.minLeftH,
+      read: () => ({ elanousAuth: JSON.stringify({ providers: { 'openai-codex': { tokens: { expiresAt: NOW + 200 * HOUR } } } }), codexAuth: 'fixture', ghToken: '' }),
+      refresh: async () => { throw new Error('unexpected refresh'); },
+      isLeaseHolder: () => true, lockPath: account => join(root, account),
+      deliver: () => { throw new Error('fixture hand write failed'); },
+    })).rejects.toThrow('fixture hand write failed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('delivery waits for an in-flight owner refresh', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mirror-refresh-order-'));
+  let release!: () => void;
+  let started!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const refreshing = new Promise<void>(resolve => { started = resolve; });
+  let expiresAt = NOW;
+  const events: string[] = [];
+  const mirror = join(root, 'mirror.json');
+  const writeMirror = (value: string) => writeFileSync(mirror, JSON.stringify({ providers: { 'openai-codex:team': { authMode: 'chatgpt', tokens: { accessToken: value, refreshToken: '', refresh_token: '', expiresAt: Date.now() + HOUR } } } }));
+  const child = () => Bun.spawnSync([process.execPath, '-e', `import { readCodexOwnerAccessMirror } from ${JSON.stringify(join(import.meta.dir, '../../oauth/codex-owner-mirror.ts'))}; console.log(readCodexOwnerAccessMirror('openai-codex:team', {path: process.env.FIXTURE_MIRROR}).tokens.accessToken)`], { env: { HOME: root, PATH: process.env.PATH, NODE_ENV: 'production', FIXTURE_MIRROR: mirror }, stdout: 'pipe', stderr: 'pipe' });
+  writeMirror('fixture-old');
+  try {
+    const pending = pushFreshCodexMirrors(['team'], {
+      now: () => NOW, minLeftH: P.minLeftH,
+      read: () => ({ elanousAuth: JSON.stringify({ providers: { 'openai-codex': { tokens: { expiresAt } } } }), codexAuth: 'fixture', ghToken: '' }),
+      refresh: async () => { events.push('refresh-start'); started(); await waiting; expiresAt = NOW + 200 * HOUR; events.push('refresh-done'); return { ok: true, beforeH: 0, afterH: 200 }; },
+      isLeaseHolder: () => true, lockPath: account => join(root, account),
+      deliver: () => { events.push('deliver'); writeMirror('fixture-new'); },
+    });
+    await refreshing;
+    expect(events).toEqual(['refresh-start']);
+    const during = child();
+    expect(during.exitCode, during.stderr.toString()).toBe(0);
+    expect(during.stdout.toString().trim()).toBe('fixture-old');
+    release();
+    await pending;
+    expect(events).toEqual(['refresh-start', 'refresh-done', 'deliver']);
+    const after = child();
+    expect(after.exitCode).toBe(0);
+    expect(after.stdout.toString().trim()).toBe('fixture-new');
+  } finally { release(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('real hand filesystem write error is propagated', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mirror-hand-write-'));
+  try {
+    await expect(pushFreshCodexMirrors(['team'], {
+      now: () => NOW, minLeftH: P.minLeftH,
+      read: () => ({ elanousAuth: JSON.stringify({ providers: { 'openai-codex': { tokens: { expiresAt: NOW + 200 * HOUR } } } }), codexAuth: 'fixture', ghToken: '' }),
+      refresh: async () => { throw new Error('unexpected refresh'); },
+      isLeaseHolder: () => true, lockPath: account => join(root, account),
+      deliver: () => { writeFileSync(root, 'fixture'); },
+    })).rejects.toThrow();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

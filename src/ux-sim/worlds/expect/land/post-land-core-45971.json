@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-45971": {
+      "expect": "green",
+      "reason": "The real canvas shows legacy layer names and preserves explicitly empty text after save and reopen.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

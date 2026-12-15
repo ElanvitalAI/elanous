@@ -5,18 +5,24 @@
 //   POST /v1/grant/preview {code}     what accepting would give (sharer label · job list · $ per seat · until) — no seat taken
 //   POST /v1/grant/redeem  {code, install, name} → {seat, token, badge}   one seat per install · the token is shown once
 //   GET  /v1/grant/me      (Bearer seat token) → badge {from, left, until, jobs}
-//   POST /v1/grant/run     (Bearer seat token) {job, input?} → {ok, output, cost, left} | {error:{code}}
+//   POST /v1/grant/run     (Bearer seat token) {job, input?} → {ok, output, cost, left} | {error:{code}, request_id?}
+//   POST /v1/grant/recover (Bearer seat token) {request_id} → kept output at zero cost or 202 pending
 // The key is read from `eln secret` on this machine per run (`keyFor`) and goes only to the provider adapter. No response,
 // audit row or error text carries it. Every redeem/run writes one audit row.
-import { holdMicros, normalizeShareCode, usd, type GrantPolicy } from './policy.js';
+import { holdMicros, normalizeShareCode, usd, type GrantJobSpec, type GrantPolicy } from './policy.js';
 import type { GrantFiles } from './files.js';
 import type { GrantProviderAdapter } from './providers.js';
 import { maskKey, sanitizeOutput } from './providers.js';
 import type { GrantRow, GrantStore, RefusalCode, SeatRow } from './store.js';
 import { issueSeatKey, llmSetup, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
+import { ClassBundles, type MissingBenefit } from './class-bundle.js';
 import { relayToolSetup, type makeLlmRelay } from './llm-relay.js';
 
-export interface GrantAuditRow { event: 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string }
+function acceptsGrantProvider(job: GrantJobSpec, provider: string): boolean {
+  return job.provider === provider || job.acceptsGrantProviders?.includes(provider) === true;
+}
+
+export interface GrantAuditRow { event: 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string }
 
 export interface GrantRelayDeps {
   store: GrantStore;
@@ -52,9 +58,25 @@ export const REFUSAL_TEXT: Record<RefusalCode, string> = {
   busy: 'One run at a time — wait for the current one to finish.',
   'not-yet-open': 'This credit opens later — try again when the class starts.',
 };
+export const RELAY_CODE_REFUSAL_CODES = Object.freeze([
+  'unknown-code', 'code-revoked', 'code-expired', 'seats-full', 'already-redeemed',
+  'unknown-seat', 'seat-revoked', 'grant-revoked', 'grant-expired', 'grant-paused',
+  'job-not-allowed', 'job-not-ready', 'budget-exhausted', 'seat-cap-reached', 'rate-limited', 'busy', 'not-yet-open',
+  'not-an-app', 'not-credit', 'bad-install', 'key-issue-failed', 'unavailable', 'nothing-wanted', 'not-found',
+] as const);
+export type RelayRefusalCode = (typeof RELAY_CODE_REFUSAL_CODES)[number];
+type RelayStoreRefusalCode = Extract<RelayRefusalCode, RefusalCode>;
+// recover-* answer the seat's recovery client (runner-video), not a person — no refusal text, so they stay out of RELAY_CODE_REFUSAL_CODES
+type RelayRuntimeErrorCode = 'release-incomplete' | 'run-unconfirmed' | 'run-failed' | 'recover-unsupported' | 'recover-expired' | 'recover-exhausted';
+type RelayErrorBody = { error: { code: RelayRefusalCode | RelayRuntimeErrorCode; message?: string }; [key: string]: unknown };
+const _assertStoreRefusalCodesCovered: Exclude<RefusalCode, RelayRefusalCode> extends never ? true : never = true;
+void _assertStoreRefusalCodesCovered;
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-const refuse = (code: RefusalCode) => json({ error: { code, message: REFUSAL_TEXT[code] } }, STATUS[code]);
+const json = (body: RelayErrorBody | ({ error?: undefined } & Record<string, unknown>), status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+const refuseError = (code: RelayRefusalCode, status: number, message?: string, extra?: Record<string, unknown>) =>
+  json({ error: message === undefined ? { code } : { code, message }, ...extra }, status);
+const refuse = (code: RelayStoreRefusalCode) => refuseError(code, STATUS[code], REFUSAL_TEXT[code]);
 
 function bearer(request: Request): string | null {
   const t = /^Bearer\s+(egs_[A-Za-z0-9_-]{20,80})$/.exec(request.headers.get('authorization') ?? '')?.[1];
@@ -62,7 +84,7 @@ function bearer(request: Request): string | null {
 }
 
 /** The body, read as a bounded stream: past `maxBytes` the read stops at once (no length header is trusted). */
-async function readJson(request: Request, maxBytes: number): Promise<Record<string, unknown> | null> {
+async function readJson(request: Request, maxBytes: number, limitFor?: (body: Record<string, unknown>) => number): Promise<Record<string, unknown> | null> {
   if (Number(request.headers.get('content-length') ?? 0) > maxBytes) return null;
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -78,39 +100,142 @@ async function readJson(request: Request, maxBytes: number): Promise<Record<stri
       }
     } catch { return null; } finally { try { reader.releaseLock(); } catch { /* cancelled */ } }
   }
-  try { const v = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as unknown; return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
+  try {
+    const value = JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as Record<string, unknown> | null;
+    if (!value || typeof value !== 'object' || Array.isArray(value) || (limitFor && bytes > limitFor(value))) return null;
+    return value;
+  } catch { return null; }
 }
 
 /** What a seat holder sees: who shared it, what is left for them, until when. */
-export function badge(store: GrantStore, grant: GrantRow, seat?: SeatRow) {
+/** GRANT-BADGE-JOB-LIMITS — per job this grant allows that the policy knows, can run (an image or a serverless endpoint) and the
+ *  grant's provider may use: the hold one run reserves (the same holdMicros the run is admitted with) and its time cap. Anything
+ *  else is left out — the badge never shows a made-up hold. */
+function jobLimitsFor(grant: GrantRow, jobs: Record<string, GrantJobSpec>) {
+  const holds: Record<string, number> = {};
+  const limits: Record<string, { maxSeconds: number }> = {};
+  for (const id of JSON.parse(grant.allow_json) as string[]) {
+    const job = Object.hasOwn(jobs, id) ? jobs[id] : undefined;
+    if (!job || !(job.image || job.serverless) || !acceptsGrantProvider(job, grant.provider)) continue;
+    holds[id] = holdMicros(job);
+    limits[id] = { maxSeconds: job.maxSeconds };
+  }
+  return { holds, limits };
+}
+
+export function badge(store: GrantStore, grant: GrantRow, seat?: SeatRow, jobs?: Record<string, GrantJobSpec>) {
   const leftGrant = Math.max(0, grant.budget_micros - store.committed(grant.id));
   const leftSeat = seat ? Math.max(0, grant.per_seat_micros - store.committed(grant.id, seat.id)) : grant.per_seat_micros;
   // a key-issuing grant: what is left is the seat's live key limit minus what the provider says it used
   const live = seat ? store.keys(grant.id, { seatId: seat.id, live: true }) : [];
   const left = live.length ? live.reduce((a, k) => a + Math.max(0, k.limit_micros - k.usage_micros), 0) : Math.min(leftGrant, leftSeat);
-  return { from: grant.label, provider: grant.provider, jobs: JSON.parse(grant.allow_json) as string[], perSeat: usd(grant.per_seat_micros), left: usd(left), leftMicros: left, until: grant.expires_at, status: grant.status, ...(seat ? { seat: seat.id, revoked: !!seat.revoked_at } : {}) };
+  // holds ⊕ jobLimits per job · a one-job grant also has max_seconds (the single number Atelier gen3d reads)
+  const lim = jobs ? jobLimitsFor(grant, jobs) : null;
+  const ids = lim ? Object.keys(lim.limits) : [];
+  const perJob = lim && ids.length ? { holds: lim.holds, jobLimits: lim.limits, ...(ids.length === 1 ? { max_seconds: lim.limits[ids[0]!]!.maxSeconds } : {}) } : {};
+  return { from: grant.label, provider: grant.provider, jobs: JSON.parse(grant.allow_json) as string[], perSeat: usd(grant.per_seat_micros), left: usd(left), leftMicros: left, until: grant.expires_at, status: grant.status, ...perJob, ...(seat ? { seat: seat.id, revoked: !!seat.revoked_at } : {}) };
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request): Promise<Response> } {
+export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request, onLongRun?: () => void): Promise<Response> } {
   const now = deps.now ?? Date.now;
-  const failures = new Map<string, number[]>();
-  const recentFailures = (key: string, time: number) =>
-    (failures.get(key) ?? []).filter((attempt) => time - attempt < 60_000);
+  const bundles = new ClassBundles(deps.store);
+  const deviceFailures = new Map<string, number[]>();
+  const peerFailures = new Map<string, number[]>();
+  const failureMapCap = 10_000;
+  let lastFailureTime = -Infinity;
+  let failureClockMonotonic = true;
+  const recentFailures = (map: Map<string, number[]>, key: string, time: number) =>
+    (map.get(key) ?? []).filter((attempt) => time - attempt < 60_000);
+  const countRecent = (attempts: readonly number[], time: number) => {
+    let active = 0;
+    for (const attempt of attempts) if (time - attempt < 60_000) active += 1;
+    return active;
+  };
+  const sweepExpiredBuckets = (map: Map<string, number[]>, time: number) => {
+    for (const [entryKey, list] of map) {
+      const newest = list[list.length - 1];
+      if (newest === undefined || time - newest >= 60_000) {
+        if (!list.some((attempt) => time - attempt < 60_000)) map.delete(entryKey);
+      } else if (failureClockMonotonic) {
+        break;
+      }
+    }
+  };
+  const isSaturatedWithCapped = (map: Map<string, number[]>, cap: number, time: number): boolean => {
+    if (map.size < failureMapCap) return false;
+    sweepExpiredBuckets(map, time);
+    if (map.size < failureMapCap) return false;
+    for (const [, list] of map) {
+      if (countRecent(list, time) < cap) return false;
+    }
+    return true;
+  };
+  const retryAfterMs = (attempts: readonly number[], cap: number, time: number) => {
+    const oldest = attempts[attempts.length - cap] ?? attempts[0] ?? time;
+    return Math.max(1, 60_000 - (time - oldest));
+  };
+  const redeemRateLimitRetryMs = (
+    peerKey: string,
+    deviceKey: string,
+    peerLimit: number,
+    deviceLimit: number,
+    time: number,
+  ): number | null => {
+    const peerRecent = recentFailures(peerFailures, peerKey, time);
+    const deviceRecent = deviceFailures.has(deviceKey)
+      ? recentFailures(deviceFailures, deviceKey, time)
+      : isSaturatedWithCapped(deviceFailures, deviceLimit, time)
+        ? peerRecent
+        : [];
+    const peerHit = peerRecent.length >= peerLimit;
+    const deviceHit = deviceRecent.length >= deviceLimit;
+    if (!deviceHit && !peerHit) return null;
+    return Math.max(
+      deviceHit ? retryAfterMs(deviceRecent, deviceLimit, time) : 0,
+      peerHit ? retryAfterMs(peerRecent, peerLimit, time) : 0,
+    );
+  };
+  const recordFailure = (map: Map<string, number[]>, key: string, cap: number, time: number): boolean => {
+    if (time < lastFailureTime) failureClockMonotonic = false;
+    else lastFailureTime = time;
+    const attempts = recentFailures(map, key, time);
+    if (attempts.length >= cap) return true;
+    attempts.push(time);
+    if (map.has(key)) {
+      map.delete(key);
+      map.set(key, attempts);
+      return true;
+    }
+    if (map.size >= failureMapCap) {
+      sweepExpiredBuckets(map, time);
+      if (map.size >= failureMapCap) {
+        for (const [entryKey, list] of map) {
+          if (countRecent(list, time) < cap) {
+            map.delete(entryKey);
+            if (map.size < failureMapCap) break;
+          }
+        }
+      }
+      if (map.size >= failureMapCap) return false;
+    }
+    map.set(key, attempts);
+    return true;
+  };
   const audit = (row: GrantAuditRow) => { try { deps.record(row); } catch { /* audit never blocks a run */ } };
 
   return {
-    async handle(request) {
+    async handle(request, onLongRun) {
       const url = new URL(request.url);
       const policy = deps.policy();
       const peer = deps.peer(request);
-      if (url.pathname.startsWith('/llm/')) return (deps.llm ? await deps.llm.handle(request) : null) ?? json({ error: { code: 'not-found' } }, 404);
+      if (url.pathname.startsWith('/llm/')) return (deps.llm ? await deps.llm.handle(request) : null) ?? refuseError('not-found', 404);
 
       const landing = /^\/g\/([A-Za-z0-9-]{8,20})\/?$/.exec(url.pathname);
       if (request.method === 'GET' && landing) {
         const code = normalizeShareCode(landing[1]!);
-        if (!code) return new Response('Not a code', { status: 404 });
+        if (!code || bundles.isPrivate(code)) return new Response('Not a code', { status: 404 });
         const deep = `elanous://grant/${code}?relay=${encodeURIComponent(deps.policy().relay.publicBase ?? url.origin)}`; // behind a TLS proxy url.origin is the loopback http one
         // kind: app — the same link, an app instead of credit (DESKTOP-APPS-FIND-RUN PR2).
         if (deps.store.appShare(code)) {
@@ -130,103 +255,182 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
       if (request.method === 'POST' && (url.pathname === '/v1/grant/preview' || url.pathname === '/v1/grant/redeem')) {
         const isRedeem = url.pathname.endsWith('/redeem');
         const event = isRedeem ? 'redeem' : 'preview';
-        const key = peer ?? 'unknown';
-        const limit = policy.relay.redeemPerPeerPerMin;
-        const limited = () => {
+        const peerKey = peer ?? 'unknown';
+        const deviceLimit = policy.relay.redeemFailPerDevicePerMin;
+        const peerLimit = policy.relay.redeemFailPerPeerPerMin;
+        const limited = (retryMs: number) => {
           audit({ event, outcome: 'refused', code: 'rate-limited', peer });
-          return refuse('rate-limited');
+          return json({ error: { code: 'rate-limited', message: REFUSAL_TEXT['rate-limited'] }, retryMs }, STATUS['rate-limited']);
         };
-        if (recentFailures(key, now()).length >= limit) return limited();
         const body = await readJson(request, policy.relay.maxBodyBytes);
-        // Another request may spend the failure budget while this request reads its body.
-        if (recentFailures(key, now()).length >= limit) return limited();
+        const installId = typeof body?.install === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(body.install) ? body.install : null;
+        const deviceKey = installId ? `install:${peerKey}\0${installId}` : `peer:${peerKey}`;
+        const retryMs = redeemRateLimitRetryMs(peerKey, deviceKey, peerLimit, deviceLimit, now());
+        if (retryMs !== null) return limited(retryMs);
         const failed = (response: Response) => {
           const time = now();
-          const attempts = recentFailures(key, time);
-          if (attempts.length < limit) {
-            attempts.push(time);
-            failures.set(key, attempts);
-            if (failures.size > 10_000) failures.clear();
-          }
+          recordFailure(deviceFailures, deviceKey, deviceLimit, time);
+          recordFailure(peerFailures, peerKey, peerLimit, time);
           return response;
         };
         const code = normalizeShareCode(String(body?.code ?? ''));
-        if (!body || !code) return failed(refuse('unknown-code'));
+        if (!body || !code || bundles.isPrivate(code)) return failed(refuse('unknown-code'));
         // A redeem that asks for an app never takes a seat on a credit code (the person pasted it in the wrong place).
         if (body.kind === 'app' && !deps.store.appShare(code)) {
           if (!deps.store.code(code)) { audit({ event, outcome: 'refused', code: 'unknown-code', peer, detail: 'app' }); return failed(refuse('unknown-code')); }
           audit({ event, outcome: 'refused', code: 'not-an-app', peer });
-          return failed(json({ error: { code: 'not-an-app', message: 'This code is for compute credit — redeem it in Settings › Connections & codes.' } }, 409));
+          return failed(refuseError('not-an-app', 409, 'This code is for compute credit — redeem it in Settings › Connections & codes.'));
         }
         // A credit redeem (or preview) that meets an app code takes nothing.
         if (body.kind === 'credit' && deps.store.appShare(code)) {
           audit({ event, outcome: 'refused', code: 'not-credit', peer });
-          return failed(json({ error: { code: 'not-credit', message: 'This code is for an app — add it in Apps.' } }, 409));
+          return failed(refuseError('not-credit', 409, 'This code is for an app — add it in Apps.'));
         }
         // kind: app — preview = the manifest · redeem = the manifest for this install (no token: an app is not money).
         if (deps.store.appShare(code)) {
           const install = String(body.install ?? '');
-          if (isRedeem && !/^[A-Za-z0-9-]{8,64}$/.test(install)) return failed(json({ error: { code: 'bad-install', message: 'Missing device id.' } }, 400));
+          if (isRedeem && !/^[A-Za-z0-9-]{8,64}$/.test(install)) return failed(refuseError('bad-install', 400, 'Missing device id.'));
           const name = String(body.name ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').slice(0, 60) || 'member';
           const r = isRedeem ? deps.store.redeemApp(code, install, name) : (() => { const refusal = deps.store.appShareRefusal(code); return refusal ? { ok: false as const, refusal } : { ok: true as const, share: deps.store.appShare(code)! }; })();
           if (!r.ok) { audit({ event, outcome: 'refused', code: r.refusal, peer, detail: 'app' }); return failed(refuse(r.refusal)); }
           audit({ event, outcome: 'ok', peer, detail: `app:${r.share.app_id}` });
           return json({ kind: 'app', from: r.share.label, app: JSON.parse(r.share.manifest_json) as unknown });
         }
+        const members = bundles.members(code);
         const refusal = deps.store.codeRefusal(code);
-        // a full code may still answer a redeem retry for a seat this device already holds — the store decides that case
-        if (refusal && !(isRedeem && refusal === 'seats-full')) { audit({ event, outcome: 'refused', code: refusal, peer }); return failed(refuse(refusal)); }
-        const grant = deps.store.grant(deps.store.code(code)!.grant_id)!;
-        if (!isRedeem) { audit({ event, grant: grant.id, outcome: 'ok', peer }); return json({ offer: badge(deps.store, grant) }); }
+        // Closing the public code always closes entry to the bundle. Capacity or expiry is per benefit.
+        if (refusal && (members.length === 0 ? !(isRedeem && refusal === 'seats-full')
+          : refusal === 'unknown-code' || refusal === 'code-revoked' || refusal === 'grant-revoked')) {
+          audit({ event, outcome: 'refused', code: refusal, peer });
+          return failed(refuse(refusal));
+        }
+        const primary = deps.store.grant(deps.store.code(code)!.grant_id)!;
+        if (!isRedeem) {
+          const offers = [primary, ...members.map((member) => deps.store.grant(member.grant_id)!)];
+          audit({ event, grant: primary.id, outcome: 'ok', peer });
+          return json({ offer: badge(deps.store, primary, undefined, policy.jobs), ...(members.length ? { offers: offers.map((grant) => badge(deps.store, grant, undefined, policy.jobs)) } : {}) });
+        }
         const install = String(body.install ?? '');
-        if (!/^[A-Za-z0-9-]{8,64}$/.test(install)) return failed(json({ error: { code: 'bad-install', message: 'Missing device id.' } }, 400));
+        if (!/^[A-Za-z0-9-]{8,64}$/.test(install)) return failed(refuseError('bad-install', 400, 'Missing device id.'));
         const name = String(body.name ?? '').replace(/[^\p{L}\p{N} ._'-]/gu, '').slice(0, 60) || 'member';
         const redeemKey = typeof body.redeemKey === 'string' && /^egr_[A-Za-z0-9_-]{32,64}$/.test(body.redeemKey) ? body.redeemKey : undefined;
-        const r = deps.store.redeem(code, install, name, redeemKey);
-        if (!r.ok) { audit({ event, grant: grant.id, outcome: 'refused', code: r.refusal, peer }); return failed(refuse(r.refusal)); }
-        const spec = policy.llmKeys[grant.provider];
-        if (spec?.delivery === 'relay') {
-          // relay delivery: the seat key is minted now (budget / share refusals show at once) and stays in the relay's memory; the
-          // device's tools are pointed at the relay surfaces with the seat token as their credential — no provider key leaves here
-          const prepared = deps.llm ? await deps.llm.prepare(grant, r.seat) : { ok: false as const, code: 'unavailable' };
-          if (!prepared.ok) {
-            if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
-            audit({ event, grant: grant.id, seat: r.seat.id, outcome: prepared.code === 'provider-error' || prepared.code === 'unavailable' ? 'error' : 'refused', code: prepared.code, peer });
-            if (prepared.code === 'provider-error') return json({ error: { code: 'key-issue-failed', message: 'Could not prepare your access right now — try again in a minute.' } }, 502);
-            if (prepared.code in STATUS) return failed(refuse(prepared.code as RefusalCode));
-            return json({ error: { code: 'unavailable', message: 'The person who shared this credit has to reconnect it.' } }, 503);
+        const redeemMember = async (memberCode: string, grant: GrantRow, reserved?: ReturnType<GrantStore['redeem']>): Promise<Response> => {
+          const r = reserved ?? deps.store.redeem(memberCode, install, name, redeemKey);
+          if (!r.ok) { audit({ event, grant: grant.id, outcome: 'refused', code: r.refusal, peer }); return refuse(r.refusal); }
+          const spec = policy.llmKeys[grant.provider];
+          if (spec?.delivery === 'relay') {
+            // relay delivery: the seat key is minted now (budget / share refusals show at once) and stays in the relay's memory; the
+            // device's tools are pointed at the relay surfaces with the seat token as their credential — no provider key leaves here
+            let prepared: { ok: true } | { ok: false; code: string };
+            try {
+              prepared = deps.llm ? await deps.llm.prepare(grant, r.seat) : { ok: false as const, code: 'unavailable' };
+            } catch (err) {
+              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              throw err;
+            }
+            if (!prepared.ok) {
+              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              audit({ event, grant: grant.id, seat: r.seat.id, outcome: prepared.code === 'provider-error' || prepared.code === 'unavailable' ? 'error' : 'refused', code: prepared.code, peer });
+              if (prepared.code === 'provider-error') return refuseError('key-issue-failed', 502, 'Could not prepare your access right now — try again in a minute.');
+              if (prepared.code in STATUS) return refuse(prepared.code as RelayStoreRefusalCode);
+              return refuseError('unavailable', 503, 'The person who shared this credit has to reconnect it.');
+            }
+            const tools = relayToolSetup(policy.relay.publicBase ?? url.origin, spec);
+            audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: 'relay' });
+            return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat, policy.jobs),
+              benefit: { kind: 'provider-credential', name: grant.label, until: grant.expires_at },
+              // `key` is the seat token: Codex reads it from its .env as before, and the base URL is the relay's Responses surface
+              llm: { ...llmSetup(spec, grant), apiBase: tools.openai ?? spec.apiBase, key: r.token, limit: usd(grant.per_seat_micros), expiresAt: grant.expires_at, via: 'relay', tools } });
           }
-          const tools = relayToolSetup(policy.relay.publicBase ?? url.origin, spec);
-          audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: 'relay' });
-          return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat),
-            benefit: { kind: 'provider-credential', name: grant.label, until: grant.expires_at },
-            // `key` is the seat token: Codex reads it from its .env as before, and the base URL is the relay's Responses surface
-            llm: { ...llmSetup(spec), apiBase: tools.openai ?? spec.apiBase, key: r.token, limit: usd(grant.per_seat_micros), expiresAt: grant.expires_at, via: 'relay', tools } });
+          if (spec) {
+            // class code v1: one official key for this seat, limited to its share and ending with the class day. Shown once.
+            let client: LlmKeysClient | null = null;
+            try { client = (await deps.llmKeysFor?.(grant)) ?? null; } catch { client = null; }
+            if (!client) {
+              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'error', code: 'key-missing', peer });
+              return refuseError('unavailable', 503, 'The person who shared this credit has to reconnect it.');
+            }
+            let issued: Awaited<ReturnType<typeof issueSeatKey>>;
+            try {
+              issued = await issueSeatKey(deps.store, client, spec, grant, r.seat);
+            } catch (err) {
+              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              throw err;
+            }
+            if (!issued.ok) {
+              if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
+              audit({ event, grant: grant.id, seat: r.seat.id, outcome: issued.refusal === 'provider-error' ? 'error' : 'refused', code: issued.refusal, peer, ...(issued.detail ? { detail: issued.detail } : {}) });
+              if (issued.refusal === 'provider-error') return refuseError('key-issue-failed', 502, 'Could not make your key right now — try again in a minute.');
+              return refuse(issued.refusal);
+            }
+            audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: `key:${issued.issued.keyId}` });
+            return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat, policy.jobs),
+              // what the code gives, named by the server — the device picks the handler by `kind` (code-benefits.ts)
+              benefit: { kind: 'provider-credential', name: grant.label, until: issued.issued.expiresAt },
+              llm: { ...llmSetup(spec, grant), key: issued.issued.key, limit: usd(issued.issued.limitMicros), expiresAt: issued.issued.expiresAt } });
+          }
+          audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer });
+          return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat, policy.jobs), benefit: { kind: 'credits', name: grant.label, until: grant.expires_at } });
+        };
+        // `want` — what the asking app can put on the device (Atelier: credits only — it takes no class key seat). Absent = all.
+        // It holds for a one-benefit code too (review r1 · #46449): an app never takes a seat it did not ask for.
+        const want = Array.isArray(body.want) ? (body.want as unknown[]).filter((w): w is string => typeof w === 'string') : null;
+        const kindOf = (g: GrantRow) => { const s = policy.llmKeys[g.provider]; return s?.delivery === 'relay' ? 'llm-relay' : s ? 'llm-key' : 'credits'; };
+        const nothingWanted = (skippedProviders: string[]) => {
+          audit({ event, grant: primary.id, outcome: 'refused', code: 'nothing-wanted', peer });
+          return failed(refuseError('nothing-wanted', 409, 'This code gives nothing this app can use.', { skipped: skippedProviders }));
+        };
+        if (!members.length) {
+          if (want && !want.includes(kindOf(primary))) return nothingWanted([primary.provider]);
+          const result = await redeemMember(code, primary);
+          return result.status < 500 && !result.ok ? failed(result) : result;
         }
-        if (spec) {
-          // class code v1: one official key for this seat, limited to its share and ending with the class day. Shown once.
-          let client: LlmKeysClient | null = null;
-          try { client = (await deps.llmKeysFor?.(grant)) ?? null; } catch { client = null; }
-          if (!client) {
-            if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
-            audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'error', code: 'key-missing', peer });
-            return json({ error: { code: 'unavailable', message: 'The person who shared this credit has to reconnect it.' } }, 503);
+        const seats = [];
+        const missing: MissingBenefit[] = [];
+        let firstFailure: Response | undefined;
+        // `want` — what the asking app can put on the device (Atelier: credits only — it takes no class key seat). Absent = all.
+        const skipped: string[] = [];
+        // Reserve every wanted member seat synchronously before awaiting any async key mint, so a concurrent
+        // device past the seat limit cannot jump ahead of awaiting redeems and claim seats in sibling credit pools.
+        // If any reservation or key mint throws, drop every freshly reserved seat so no member seat leaks.
+        const planned: Array<{
+          member: { code: string; grant_id: string; provider: string };
+          grant: GrantRow;
+          unavailable: RefusalCode | null;
+          reserved: ReturnType<GrantStore['redeem']> | null;
+        }> = [];
+        try {
+          for (const member of [{ code, grant_id: primary.id, provider: primary.provider }, ...members]) {
+            const grant = deps.store.grant(member.grant_id)!;
+            if (want && !want.includes(kindOf(grant))) { skipped.push(member.provider); continue; }
+            const unavailable: RefusalCode | null = grant.status === 'paused' ? 'grant-paused'
+              : grant.valid_from && Date.parse(grant.valid_from) > now() ? 'not-yet-open' : null;
+            if (unavailable) { planned.push({ member, grant, unavailable, reserved: null }); continue; }
+            planned.push({ member, grant, unavailable: null, reserved: deps.store.redeem(member.code, install, name, redeemKey) });
           }
-          const issued = await issueSeatKey(deps.store, client, spec, grant, r.seat);
-          if (!issued.ok) {
-            if (!r.retried) deps.store.dropFreshSeat(r.seat.id);
-            audit({ event, grant: grant.id, seat: r.seat.id, outcome: issued.refusal === 'provider-error' ? 'error' : 'refused', code: issued.refusal, peer, ...(issued.detail ? { detail: issued.detail } : {}) });
-            if (issued.refusal === 'provider-error') return json({ error: { code: 'key-issue-failed', message: 'Could not make your key right now — try again in a minute.' } }, 502);
-            return failed(refuse(issued.refusal));
+          for (const item of planned) {
+            const response = item.unavailable ? refuse(item.unavailable) : await redeemMember(item.member.code, item.grant, item.reserved!);
+            if (response.ok) seats.push(await response.json());
+            else {
+              firstFailure ??= response.clone();
+              const { error } = await response.json() as { error: Omit<MissingBenefit, 'provider'> };
+              missing.push({ provider: item.member.provider, ...error });
+            }
           }
-          audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer, detail: `key:${issued.issued.keyId}` });
-          return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat),
-            // what the code gives, named by the server — the device picks the handler by `kind` (code-benefits.ts)
-            benefit: { kind: 'provider-credential', name: grant.label, until: issued.issued.expiresAt },
-            llm: { ...llmSetup(spec), key: issued.issued.key, limit: usd(issued.issued.limitMicros), expiresAt: issued.issued.expiresAt } });
+        } catch (err) {
+          for (const item of planned) {
+            if (item.reserved?.ok && !item.reserved.retried) deps.store.dropFreshSeat(item.reserved.seat.id);
+          }
+          throw err;
         }
-        audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer });
-        return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat), benefit: { kind: 'credits', name: grant.label, until: grant.expires_at } });
+        if (!seats.length && !firstFailure) return nothingWanted(skipped);
+        if (!seats.length) {
+          const response = firstFailure!;
+          const result = json({ ...(await response.json() as RelayErrorBody), missing }, response.status);
+          return response.status < 500 ? failed(result) : result;
+        }
+        return json({ ...seats[0], seats, missing, ...(skipped.length ? { skipped } : {}) });
       }
 
       if (url.pathname === '/v1/grant/me' && request.method === 'GET') {
@@ -242,7 +446,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
             for (const k of live) { const i = k.provider_hash && client ? await client.get(k.provider_hash) : null; if (i) deps.store.keyUsage(k.id, Math.round(i.usageUsd * 1e6)); }
           } catch { /* last known usage */ }
         }
-        return json({ badge: badge(deps.store, g, seat) });
+        return json({ badge: badge(deps.store, g, seat, policy.jobs) });
       }
 
       // the holder gives the seat back (e.g. «I have a paid ChatGPT account»): seat stops · its key is disabled · place freed
@@ -270,35 +474,122 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
         return json({ released: true });
       }
 
+      if (url.pathname === '/v1/grant/recover' && request.method === 'POST') {
+        const error = (status: number, code: RelayRefusalCode | RelayRuntimeErrorCode) => json({ error: { code } }, status);
+        const unavailable = () => error(503, 'unavailable');
+        try {
+          const token = bearer(request);
+          const body = await readJson(request, policy.relay.maxBodyBytes);
+          const seat = token ? deps.store.seatByToken(token) : null;
+          if (!seat) return refuse('unknown-seat');
+          if (seat.revoked_at || seat.released_at) return refuse('seat-revoked');
+          const grant = deps.store.grant(seat.grant_id);
+          if (!grant) return unavailable();
+          if (grant.status === 'revoked') return refuse('grant-revoked');
+          if (grant.status === 'paused') return refuse('grant-paused');
+          if (Date.parse(grant.expires_at) <= now()) return refuse('grant-expired');
+          const requestId = body?.request_id;
+          if (typeof requestId !== 'string') return error(404, 'not-found');
+          const row = deps.store.recovery(seat.id, requestId);
+          if (!row) return error(404, 'not-found');
+          const pending = () => json({ status: 'pending', request_id: requestId }, 202);
+          const success = (output: unknown) => json({ ok: true, output, cost: usd(0) });
+          if (row.recover_state === 'recovered') return row.recover_output ? success(JSON.parse(row.recover_output)) : unavailable();
+          if (row.recover_state === 'failed') return error(502, 'run-failed');
+          const limits = policy.recovery;
+          if (!limits) return unavailable();
+          const time = now();
+          const settledAt = Date.parse(row.created_at);
+          if (!Number.isFinite(settledAt) || !Number.isSafeInteger(row.recover_attempts)) return unavailable();
+          if (time - settledAt >= limits.windowMs) return error(410, 'recover-expired');
+          if (row.recover_state === 'polling' && row.recover_until !== null && row.recover_until > time) return pending();
+          if (row.recover_attempts >= limits.maxAttempts) return error(429, 'recover-exhausted');
+          const job = policy.jobs[row.job];
+          const adapter = job && deps.adapters[job.provider];
+          if (!job || !adapter?.resume || !acceptsGrantProvider(job, grant.provider)) return error(409, 'recover-unsupported');
+          if (!deps.files) return unavailable();
+          // The provider poll and the file copy both finish inside the polling lease, so a second caller cannot start a
+          // second poller while the first is still working (single flight); a crashed relay frees the row when the lease ends.
+          const pollBudgetMs = Math.min(job.maxSeconds * 1000, limits.pollLeaseMs - policy.files.timeoutMs);
+          if (pollBudgetMs <= 0) return unavailable();
+          const deadlineMs = time + pollBudgetMs;
+          if (!deps.store.claimRecovery(row, time, time + limits.pollLeaseMs)) return pending();
+          let finished = false;
+          const finish = (state: 'open' | 'failed' | 'recovered', output?: Record<string, unknown>, outcome?: GrantAuditRow['outcome']) => {
+            deps.store.finishRecovery(row, state, output);
+            finished = true;
+            audit({ event: 'recover', grant: grant.id, seat: seat.id, job: row.job, code: state,
+              outcome: outcome ?? (state === 'failed' ? 'error' : 'ok'), costMicros: 0, peer });
+          };
+          try {
+            onLongRun?.();
+            const key = await deps.keyFor(grant).catch(() => null);
+            if (!key) { finish('open', undefined, 'error'); return unavailable(); }
+            const result = await adapter.resume(job, { key, requestId, deadlineMs, signal: request.signal }).catch(() => null);
+            if (!result?.ok) {
+              if (result?.detail === 'job-failed') { finish('failed'); return error(502, 'run-failed'); }
+              const retry = result?.detail === 'poll-timeout' || result?.detail === 'stopped';
+              finish('open', undefined, retry ? 'ok' : 'error');
+              return retry ? pending() : unavailable();
+            }
+            const kept = await deps.files.keep({ grant: grant.id, seat: seat.id, run: row.job_ref, job: row.job,
+              output: result.output, base: policy.relay.publicBase ?? url.origin }, audit);
+            if (kept.fileStatus !== 'kept') { finish('open', undefined, 'error'); return unavailable(); }
+            const output = { ...sanitizeOutput(result.output, job.outputFields, key), ...kept, requestId };
+            finish('recovered', output);
+            return success(output);
+          } finally {
+            if (!finished) { try { finish('open', undefined, 'error'); } catch { /* ownership lost or store unavailable */ } }
+          }
+        } catch {
+          return unavailable();
+        }
+      }
+
       if (url.pathname === '/v1/grant/run' && request.method === 'POST') {
         const started = now();
         const token = bearer(request);
         if (!token) return refuse('unknown-seat');
-        const body = await readJson(request, policy.relay.maxBodyBytes);
-        const jobId = String(body?.job ?? '');
-        const job = policy.jobs[jobId];
+        const defaultLimit = policy.relay.maxBodyBytes;
+        const knownSeat = deps.store.seatByToken(token);
+        if (!knownSeat) return refuse('unknown-seat');
+        const knownGrant = deps.store.grant(knownSeat.grant_id);
+        const jobLimits = new Map<string, number>();
+        for (const id of JSON.parse(knownGrant?.allow_json ?? '[]') as string[]) {
+          const candidate = Object.hasOwn(policy.jobs, id) ? policy.jobs[id] : undefined;
+          if (candidate?.maxBodyBytes && knownGrant && acceptsGrantProvider(candidate, knownGrant.provider)) {
+            jobLimits.set(id, candidate.maxBodyBytes);
+          }
+        }
+        const body = await readJson(request, Math.max(defaultLimit, ...jobLimits.values()),
+          (value) => jobLimits.get(typeof value.job === 'string' ? value.job : '') ?? defaultLimit);
+        const jobId = typeof body?.job === 'string' ? body.job : '';
+        const job = Object.hasOwn(policy.jobs, jobId) ? policy.jobs[jobId] : undefined;
         const adapter = job ? deps.adapters[job.provider] : undefined;
-        const admit = deps.store.admitRun(token, { id: jobId, runnable: !!(job && job.image && adapter), holdMicros: job ? holdMicros(job) : 0 });
+        const runnable = !!(job && adapter && adapter.ready !== false &&
+          (job.serverless ? deps.files && adapter.canRun?.(job) : job.image));
+        const admit = deps.store.admitRun(token, { id: jobId, runnable, maxRunsPerSeat: job?.maxRunsPerSeat, holdMicros: job ? holdMicros(job) : 0 });
         if (!admit.ok) {
           audit({ event: 'run', grant: admit.grant?.id, seat: admit.seat?.id, job: jobId.slice(0, 48), outcome: 'refused', code: admit.refusal, peer });
           return refuse(admit.refusal);
         }
         const { grant, seat, jobRef } = admit;
-        if (job!.provider !== grant.provider) {
+        if (!acceptsGrantProvider(job!, grant.provider)) {
           deps.store.settle(grant.id, jobRef, 0, 0);
           audit({ event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: 'refused', code: 'job-not-allowed', peer });
           return refuse('job-not-allowed');
         }
+        if (job!.serverless) onLongRun?.();
         let key: string | null = null;
         try { key = await deps.keyFor(grant); } catch { key = null; }
         if (!key) {
           deps.store.settle(grant.id, jobRef, 0, 0);
           audit({ event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: 'error', code: 'key-missing', peer });
-          return json({ error: { code: 'unavailable', message: 'The person who shared this credit has to reconnect it.' } }, 503);
+          return refuseError('unavailable', 503, 'The person who shared this credit has to reconnect it.');
         }
         let result;
         try {
-          result = await adapter!.run(job!, { key, jobRef, deadlineMs: now() + job!.maxSeconds * 1000, input: (body?.input && typeof body.input === 'object' ? body.input : undefined) as Record<string, unknown> | undefined });
+          result = await adapter!.run(job!, { key, jobRef, deadlineMs: now() + job!.maxSeconds * 1000, signal: job!.serverless ? request.signal : undefined, input: (body?.input && typeof body.input === 'object' ? body.input : undefined) as Record<string, unknown> | undefined });
         } catch (e) {
           result = { ok: false, output: {}, seconds: (now() - started) / 1000, costMicros: holdMicros(job!), detail: maskKey((e as Error)?.message ?? String(e), key) };
         }
@@ -311,23 +602,50 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request)
           key = null;
           return json({ error: { code: 'run-unconfirmed', message: 'The run did not finish cleanly — the person who shared this credit has been told.' } }, 502);
         }
-        const s = deps.store.settle(grant.id, jobRef, result.costMicros, result.seconds);
+        // A Serverless run delivers an artifact. Close its hold only after the file is available to the seat.
+        let kept: Record<string, string | null> = {};
+        if (result.ok && job!.serverless) {
+          kept = await deps.files!.keep({ grant: grant.id, seat: seat.id, run: jobRef, job: jobId, output: result.output, base: policy.relay.publicBase ?? url.origin }, audit);
+          if (kept.fileStatus !== 'kept') result = { ...result, ok: false, costMicros: 0, detail: 'The relay could not keep the GLB' };
+        }
+        const cost = job!.serverless ? Math.min(result.costMicros, holdMicros(job!)) : result.costMicros;
         const detail = result.detail ? maskKey(result.detail, key) : undefined;
         // allow-list ⊕ mask: only the job's declared fields, primitives only, the key masked in every string
         const output = sanitizeOutput(result.output, job!.outputFields, key);
+        // Only persist an opaque, allow-listed id with the original paid settlement.
+        const requestId = !result.ok && detail === 'poll-timeout' && typeof output.requestId === 'string'
+          && output.requestId === result.output.requestId && /^[A-Za-z0-9._~-]+$/.test(output.requestId) ? output.requestId : undefined;
+        let s;
+        try { s = deps.store.settle(grant.id, jobRef, cost, result.seconds, requestId); }
+        catch { return json({ error: { code: 'unavailable' } }, 503); }
         // the provider's signed result link → a copy on this machine ⊕ a seat-scoped relay link (a failed copy never fails the run)
-        if (result.ok && deps.files) Object.assign(output, await deps.files.keep({ grant: grant.id, seat: seat.id, run: jobRef, job: jobId, output: result.output, base: policy.relay.publicBase ?? url.origin }, audit));
-        audit({ event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: result.ok ? 'ok' : 'error', costMicros: s.settled, seconds: Math.round(result.seconds), ms: now() - started, peer, ...(detail ? { detail } : {}), ...(s.overrun ? { code: `overrun:${s.overrun}` } : {}) });
+        if (job!.serverless) Object.assign(output, kept);
+        else if (result.ok && deps.files) Object.assign(output, await deps.files.keep({ grant: grant.id, seat: seat.id, run: jobRef, job: jobId, output: result.output, base: policy.relay.publicBase ?? url.origin }, audit));
+        const rateLimited = !result.ok && s.settled === 0 && detail === 'rate-limited';
+        const recovery = requestId && s.settled > 0 ? { request_id: requestId } : {};
+        audit({ ...recovery, event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: result.ok ? 'ok' : 'error', costMicros: s.settled, seconds: Math.round(result.seconds), ms: now() - started, peer, ...(detail ? { detail } : {}), ...(rateLimited ? { code: 'rate-limited' } : s.overrun ? { code: `overrun:${s.overrun}` } : {}) });
         key = null;
-        const b = badge(deps.store, grant, seat);
-        if (!result.ok) return json({ error: { code: 'run-failed', message: detail ?? 'The run did not finish.' }, cost: usd(s.settled), left: b.left }, 502);
-        return json({ ok: true, job: jobId, output, cost: usd(s.settled), seconds: Math.round(result.seconds), left: b.left, badge: b });
+        const b = badge(deps.store, grant, seat, policy.jobs);
+        if (!result.ok) {
+          return json(
+            {
+              ...recovery,
+              error: rateLimited
+                ? { code: 'rate-limited', message: REFUSAL_TEXT['rate-limited'] }
+                : { code: 'run-failed', message: detail ?? 'The run did not finish.' },
+              cost: usd(s.settled),
+              left: b.left,
+            },
+            rateLimited ? STATUS['rate-limited'] : 502,
+          );
+        }
+        return json({ ok: true, job: jobId, output, cost: usd(s.settled), seconds: Math.round(result.seconds), max_seconds: job!.maxSeconds, left: b.left, badge: b });
       }
 
       const file = /^\/v1\/grant\/files\/([A-Za-z0-9_]{1,64})$/.exec(url.pathname);
       if (file && request.method === 'GET' && deps.files) { const t = bearer(request); return deps.files.serve(file[1]!, t ? deps.store.seatByToken(t)?.id ?? null : null); }
 
-      return json({ error: { code: 'not-found' } }, 404);
+      return refuseError('not-found', 404);
     },
   };
 }

@@ -7,6 +7,8 @@ import { executeClick, performBrowserAction, type BrowserActionDeps, type Browse
 import type { CdpClient, CdpEventListener } from '../browser-cdp/client.js';
 import { simWorldScenarios } from '../ux-sim/sim-world/desktop/relay-drive.js';
 
+import { simWorldScenarios as toolbarEdgeScenarios } from '../ux-sim/sim-world/supervisors/BROWSER-TOOLBAR-DOM-HARNESS.js';
+
 type LifecycleListener = (event: { method: string; params: Record<string, unknown> }) => void;
 
 function fakeClient(options: {
@@ -1133,4 +1135,17 @@ describe('클릭이 «어디로» 갔나', () => {
     expect(result.ok && result.observed?.coordinates).toEqual({ x: 5, y: 6 });
     expect(result.ok && result.observed?.clickedHref).toBeNull();
   });
+});
+
+
+test('toolbar DOM preserves the pane for an ignored key and a self-drop', async () => {
+  const universeRoot = await mkdtemp(join(tmpdir(), 'toolbar-edge-'));
+  try {
+    const result = await toolbarEdgeScenarios[0]!.run({
+      universeRoot, recorder: { event() {} },
+    } as never);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    await rm(universeRoot, { recursive: true, force: true });
+  }
 });

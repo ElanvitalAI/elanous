@@ -62,7 +62,7 @@ test('the chat blooms into five Elan tiles, shows the ask and the send-back, the
   const chips = root.find((n) => n.props['data-elanous-stage-summary-chips'] !== undefined);
   expect(chips.children.length).toBe(5);
   expect(root.findAll((n) => n.props['data-chat'] !== undefined).length).toBe(1);
-  // BRILS 예행 4 — the owner closes the summary so it no longer covers the conversation; the chat stays
+  // CUSTOMER-A 예행 4 — the owner closes the summary so it no longer covers the conversation; the chat stays
   await act(async () => { root.find((n) => n.props['data-elanous-stage-summary-close'] !== undefined).props.onClick(); });
   expect(root.findAll((n) => n.props['data-elanous-stage-summary'] !== undefined).length).toBe(0);
   expect(root.findAll((n) => n.props['data-chat'] !== undefined).length).toBe(1);

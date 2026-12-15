@@ -45,7 +45,7 @@ export interface RamAwareChoice {
   readonly maxConcurrent: number;
   /** Why the RAM decision was what it is — one human line (the observability contract). */
   readonly reason: string;
-  /** A desktop (Windows 16GB · Kyungdong Education PC) baseline profile: feathers + subagents, no pods/harness. */
+  /** A desktop (Windows 16GB · Customer C Education PC) baseline profile: feathers + subagents, no pods/harness. */
   readonly desktopProfile: boolean;
   /** Big work does not run here — hand it to the guardian (another host). */
   readonly delegateToGuardian: boolean;
@@ -93,7 +93,7 @@ export function chooseRungRamAware(base: RungChoice, deps: RamAwareDeps = {}, pr
     return { rung: base.rung, maxConcurrent: 1, reason: `RAM 미실측 — 기본 런그 ${base.rung} 유지(동시 1)`, desktopProfile: desktop, delegateToGuardian: false };
   }
 
-  // Desktop baseline (Windows 16GB · 경동기획 교육 PC): feathers + subagents — pods/child harness never start here.
+  // Desktop baseline (Windows 16GB · 고객사 교육 PC): feathers + subagents — pods/child harness never start here.
   if (desktop && (base.rung === 4 || base.rung === 5)) {
     const usableGb = usable ?? 0; // free is non-null here — the null guard above returned already
     return {

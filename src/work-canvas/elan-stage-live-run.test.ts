@@ -8,7 +8,7 @@ import { EFFECT_KINDS, foldStage, type StageLine, type StagePolicy } from './ela
 import { elanEvents, organEvents } from '../kit/elan-organ/events';
 import { parseOrganSpec } from '../kit/elan-organ/spec.js';
 import { organTick, emptyBoard } from '../kit/elan-organ/tick.js';
-import { parseOrganRetryPolicy } from '../kit/elan-organ/retry.js';
+import { loadOrganRetryPolicy } from '../kit/elan-organ/retry.js';
 
 const POLICY: StagePolicy = {
   // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — the test's own literal policy (rule 11), not the YAML
@@ -70,9 +70,9 @@ test('② a person\'s steer is a line on the Elan it reached', () => {
     l(5, 'member.joined', { member: { id: 'slot-4', name: 'Notice Elan', role: 'dept', dept: 'notice' }, slot: 'slot-4' }),
     l(6, 'node.started', { node: 'notice', dept: 'notice', elan: 'elan-notice-writer-2', slot: 'slot-4' }),
     // 출처: the run-3 ledger line (12-06 17:32:09 · eln elan steer elan-notice-writer-2)
-    l(7, 'signal.sent', { from: 'person', who: 'OP (for the CEO)', to: 'slot-4', elan: 'elan-notice-writer-2', kind: 'steer', text: '메일 제목은 «[경동기획 AI 교육] 1월 4일 사전 준비 안내» 로 해 주세요.' }),
+    l(7, 'signal.sent', { from: 'person', who: 'OP (for the CEO)', to: 'slot-4', elan: 'elan-notice-writer-2', kind: 'steer', text: '메일 제목은 «[고객사 AI 교육] 1월 4일 사전 준비 안내» 로 해 주세요.' }),
   ], POLICY);
-  expect(s.tiles['slot-4']!.lastLine).toBe('Steer from OP (for the CEO): 메일 제목은 «[경동기획 AI 교육] 1월 4일 사전 준비 안내» 로 해 주세요.');
+  expect(s.tiles['slot-4']!.lastLine).toBe('Steer from OP (for the CEO): 메일 제목은 «[고객사 AI 교육] 1월 4일 사전 준비 안내» 로 해 주세요.');
   expect(s.effects.at(-1)).toMatchObject({ kind: 'pulse', to: 'slot-4' });
   // the CLI's own shape (eln elan steer → to = the Elan id · slot) reaches a tile kept under its slot id
   const cli = foldStage([...head,
@@ -132,13 +132,14 @@ test('real retry decisions reach the stage event stream without early reassignme
   const t = Date.parse(at); const clock = (seconds: number) => new Date(t + seconds * 1000);
   const facts = { pending: [{ id: 'outline', since: at }], members: { convener: 'up' as const }, hands: null };
   let starts = 0;
-  const deps = { retryPolicy: parseOrganRetryPolicy('version: 1\nretry: { backoff_s: 10, max_per_unit: 3 }\nstop: { grace_s: 60, kill_wait_ms: 2000 }\nlock: { wait_ms: 10000, retry_ms: 100 }'), assign: async () => `elan:${++starts}` };
+  const retryPolicy = loadOrganRetryPolicy();
+  const deps = { retryPolicy, assign: async () => `elan:${++starts}` };
   const initial = await organTick(spec, null, facts, emptyBoard(), clock(0), deps);
   const first = await organTick(spec, initial.state, { ...facts, stages: { 'slot-1': 'failed' }, failureReasons: { 'slot-1': 'world locations gate · train' } }, initial.board, clock(1), deps);
-  const early = await organTick(spec, first.state, facts, first.board, clock(10), deps);
+  const early = await organTick(spec, first.state, facts, first.board, clock(retryPolicy.backoffSeconds), deps);
   expect(starts).toBe(1);
-  const next = await organTick(spec, early.state, facts, early.board, clock(11), deps);
-  const blocked = await organTick(spec, next.state, { ...facts, stages: { 'slot-2': 'failed' }, failureReasons: { 'slot-2': 'world locations gate · train' } }, next.board, clock(12), deps);
+  const next = await organTick(spec, early.state, facts, early.board, clock(1 + retryPolicy.backoffSeconds), deps);
+  const blocked = await organTick(spec, next.state, { ...facts, stages: { 'slot-2': 'failed' }, failureReasons: { 'slot-2': 'world locations gate · train' } }, next.board, clock(2 + retryPolicy.backoffSeconds), deps);
   expect(starts).toBe(2);
   const lines = organEvents([...first.moves, ...blocked.moves], { spec, gen: 1, at, seq0: 0, slotRole: () => 'outline' });
   expect(lines.filter(l => l.type === 'unit.retry-deferred' || l.type === 'unit.blocked').map(({ type, unit, reason }) => ({ type, unit, reason }))).toEqual([

@@ -30,8 +30,9 @@ import { appendLedger, readLedger, type LedgerRow, type PrInfo } from './land-gr
 import { loadReviewHoldPolicy, readReviewWaivers, writeReviewWaiver, type ReviewAdmission, type ReviewHoldPolicy } from './review-hold.js';
 import { security4Hits } from '../judge-butler/done-when.js';
 import { dispositionKeyOf } from '../kit/receipt-identity/index.js';
-import { loadInterRoundPolicy, readSavedRounds, triageRound } from '../kit/review-loop/inter-round.js';
-import { parseShortstat, triageFindings, triageRationale, triageRepairReasons, TRIAGE_AUTHOR, type ReviewTriagePolicy, type Triage, type TriageContract } from './review-finding-triage.js';
+import { findingClaim, loadInterRoundPolicy, readSavedRounds, sameFinding, triageRound } from '../kit/review-loop/inter-round.js';
+import { repairOwnerHandlers, repairOwnerLine, type CoreRepair, type OwnerOutcome, type RepairOwnerPorts } from './review-reject-owner.js';
+import { contractTokens, hardBlocking, parseShortstat, recheckTargets, reviewerRowFor, triageFindings, triageRationale, triageRepairReasons, TRIAGE_AUTHOR, type ReviewerClassification, type ReviewTriagePolicy, type Triage, type TriageContract } from './review-finding-triage.js';
 
 export const REVIEW_WAIVER_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/review-waiver-delegation.yaml');
 export const REVIEW_WAIVER_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-waiver.yaml');
@@ -43,9 +44,22 @@ export const FAIL_HEAD_REF_PREFIX = 'review-fail-head:';
 export const FAIL_AT_REF_PREFIX = 'review-fail-at:';
 /** FAIL time of a card raised on an unreadable review: its answer counts only while the review is still unreadable. */
 export const FAIL_AT_UNKNOWN = 'unknown';
+/** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the FAIL keys the card showed (review-hold.ts reviewFailKey · comma-joined) — the YES answers
+ *  exactly these · a FAIL key on file at the YES that the card did not show voids it (judged again). */
+export const FAIL_KEYS_REF_PREFIX = 'review-fail-keys:';
 /** Card ref: the card's default reason is the template (the AI failed) — a one-tap answer with it records `template`, not `ai`. */
 export const REASON_TEMPLATE_REF = 'reason-source:template';
 export const reviewWaiverRef = (pr: number, head: string, gen = 0): string => `${REVIEW_WAIVER_REF_PREFIX}${pr}:${head}${gen ? `:${gen}` : ''}`;
+/** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2 (#46778 r3): the FAIL keys a signature for `pr` at its head adjudicates now — the FAILs of that
+ *  head ⊕ of the head its blocking FAIL was carried from (the admission's `carried.fromHead` · an equal-identity head), so a FAIL with an
+ *  unreadable time measured before a main merge is named too. The break-glass CLI signs with these · unreadable = none (time rule alone). */
+export function signedFailKeys(ports: Pick<ReviewWaiverPorts, 'failKeys' | 'admission'>, pr: PrInfo): string[] {
+  let a: ReviewAdmission | null = null;
+  try { a = ports.admission(pr); } catch { a = null; }
+  const heads = [pr.head, ...(a && !a.admit && a.carried ? [a.carried.fromHead] : [])];
+  try { return [...(ports.failKeys?.(pr.number, heads) ?? [])]; } catch { return []; }
+}
+
 export function parseReviewWaiverRef(refs: readonly string[] | undefined): { pr: number; head: string; gen: number } | null {
   for (const r of refs ?? []) {
     const m = /^review-waiver-v1:(\d+):([0-9a-f]{40})(?::(\d+))?$/.exec(r);
@@ -338,6 +352,28 @@ export type WaiverJudgement =
   /** DELEGATION-SEC4-EDGE: everything holds except the independent check, which has not run yet → run it, then judge again. */
   | { readonly kind: 'check' };
 
+/** R1-EDGE-JUDGEMENT-HONORED: the reviewer seat's r1 classification row saved beside the review
+ *  (`review-results/pr-<pr>-<head12>.json` field `reviewerClassification`). Only a row for this head written by the reviewer seat
+ *  is returned; a missing file, a row for an older head, or a row another writer left is no row (the engine core stands). */
+export function readReviewerClassification(stateRoot: string, pr: number, head: string): ReviewerClassification | null {
+  let row: Record<string, unknown> | null = null;
+  try {
+    const parsed = JSON.parse(readFileSync(join(stateRoot, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), 'utf8')) as unknown;
+    row = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch { return null; }
+  const raw = row?.reviewerClassification;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.head !== 'string' || typeof rec.by !== 'string' || !Array.isArray(rec.lines)) return null;
+  const lines = rec.lines.flatMap(line => {
+    if (!line || typeof line !== 'object' || Array.isArray(line)) return [];
+    const item = line as Record<string, unknown>;
+    if (typeof item.cls !== 'string' || !item.cls.trim()) return [];
+    return [{ cls: item.cls, ...(typeof item.reason === 'string' ? { reason: item.reason } : {}) }];
+  });
+  return reviewerRowFor({ head: rec.head, by: rec.by, lines }, head);
+}
+
 /** The rationale comment for a FAIL: the newest comment carrying a marker (written at/after the FAIL when the policy asks). */
 const CONTRADICTION_RATIONALE = '[review-waiver:contradiction]';
 
@@ -468,23 +504,12 @@ export async function runSec4Check(i: Sec4CheckInput, rule: Sec4Rule, llmFor: Se
   let llm: ReturnType<Sec4Llm> = null;
   try { llm = llmFor ? llmFor(route) : null; } catch { llm = null; }
   if (!llm) return doubt(`independent LLM unavailable (${route})`);
-  const ask = llm;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const run = o.runGraph ?? (await import('../graph-runner/runner.js')).runGraph;
-    const callLLM = async (prompt: string): Promise<string> => { const r = await ask(prompt); model = r.model; return r.text; };
     const input = { pr: i.pr, title: i.title, files: i.files.slice(0, 40), findings: i.mustFix, rationale: i.rationale };
-    const graph = run(o.graphPath ?? REVIEW_WAIVER_SEC4_CHECK_GRAPH, { quiet: true, input: JSON.stringify(input), deps: { root: o.root, callLLM } } as Parameters<typeof run>[1]);
-    const late = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${rule.check.timeoutMs}ms`)), rule.check.timeoutMs); });
-    const state = await Promise.race([graph, late]);
+    const { state, outputOf, model: answered } = await runCheckGraph(o.graphPath ?? REVIEW_WAIVER_SEC4_CHECK_GRAPH, input, llm, rule.check.timeoutMs, o);
+    model = answered;
     // The run must have ended in `done` (never `failed` or cut short) …
     if (state.status !== 'done') return doubt(`check graph ended ${String(state.status)}`);
-    // Each node's output by its node id (the last execution of that node): `classify` = the LLM's answer · `decide` = the rule decision.
-    const outputOf = (id: string) => {
-      const n = [...state.nodes].reverse().find(x => (x as { nodeId?: string }).nodeId === id && x.ok);
-      if (!n) return null;
-      try { return JSON.parse(typeof n.output === 'string' ? n.output : JSON.stringify(n.output ?? null)) as { verdicts?: unknown; reasons?: unknown; outcome?: unknown; choice?: unknown } | null; } catch { return null; }
-    };
     const parsed = outputOf('classify');
     if (!parsed || typeof parsed.verdicts !== 'string') return doubt('malformed answer (no verdicts)');
     // The graph must have ended at `done` through the rule decision `decide`, and that decision must be edge.
@@ -510,7 +535,99 @@ export async function runSec4Check(i: Sec4CheckInput, rule: Sec4Rule, llmFor: Se
     return { verdict: 'edge', why: `${findings.length} findings edge`, reviewerFamily, route, model, family: fam, findings, at };
   } catch (error) {
     return doubt(`check failed: ${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}`);
+  }
+}
+
+type CheckOutput = { verdicts?: unknown; reasons?: unknown; outcome?: unknown; choice?: unknown } | null;
+/** One run of an independent-check graph (the security-4 check · the triage recheck) inside the timeout: the run state, each node's
+ *  last ok output by node id (`classify` = the LLM's answer · `decide` = the rule decision) and the model that answered · throws on
+ *  a timeout or a runner error (the callers turn that into their fail-closed answer). */
+async function runCheckGraph(graphPath: string, input: unknown, ask: (prompt: string) => Promise<{ text: string; model: string }>, timeoutMs: number,
+  o: { root: string; runGraph?: RunReviewWaiverOptions['runGraph'] }) {
+  let model: string | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const run = o.runGraph ?? (await import('../graph-runner/runner.js')).runGraph;
+    const callLLM = async (prompt: string): Promise<string> => { const r = await ask(prompt); model = r.model; return r.text; };
+    const graph = run(graphPath, { quiet: true, input: JSON.stringify(input), deps: { root: o.root, callLLM } } as Parameters<typeof run>[1]);
+    const late = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${timeoutMs}ms`)), timeoutMs); });
+    const state = await Promise.race([graph, late]);
+    const outputOf = (id: string): CheckOutput => {
+      const n = [...state.nodes].reverse().find(x => (x as { nodeId?: string }).nodeId === id && x.ok);
+      if (!n) return null;
+      try { return JSON.parse(typeof n.output === 'string' ? n.output : JSON.stringify(n.output ?? null)) as CheckOutput; } catch { return null; }
+    };
+    return { state, outputOf, model: model as string | null };
   } finally { if (timer) clearTimeout(timer); }
+}
+
+export const REVIEW_TRIAGE_RECHECK_GRAPH = resolve(import.meta.dir, '../../graphs/land/review-triage-recheck.yaml');
+/** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ① — the second judgment of the findings no triage rule decided. */
+export interface TriageRecheck {
+  /** One per finding of the FAIL, in review order: `edge` · `core` · null (not asked · fail-closed). */
+  readonly verdicts: readonly ('edge' | 'core' | null)[];
+  readonly reasons: readonly string[];
+  /** Why the answer was refused (fail-closed) · null = accepted. */
+  readonly refused: string | null;
+  readonly route: string | null; readonly model: string | null; readonly at: string;
+}
+export interface TriageRecheckInput {
+  readonly pr: number; readonly title: string; readonly files: readonly string[]; readonly reviewer: string;
+  readonly findings: readonly string[];
+  /** The indexes of `findings` asked about (recheckTargets) — the others stay null. */
+  readonly targets: readonly number[];
+  /** The brain route per reviewer family (review-finding-triage.yaml recheck.brain_by_reviewer_family). */
+  readonly routes: Readonly<Record<string, string>>;
+}
+
+/** ① Ask an independent brain (the recheck route for the reviewer's family · the security-4 check's family rules: an answer of another,
+ *  allowed family only · its timeout) whether each target finding is `core` or `edge` (graphs/land/review-triage-recheck.yaml).
+ *  Anything short of «one `edge` / `core` verdict per target with a reason, by an allowed independent family, inside the timeout»
+ *  refuses the whole answer (every verdict null → the findings keep blocking). Never throws. */
+export async function runTriageRecheck(i: TriageRecheckInput, rule: Sec4Rule | null, llmFor: Sec4Llm | null,
+  o: { root: string; now: Date; graphPath?: string; runGraph?: RunReviewWaiverOptions['runGraph'] }): Promise<TriageRecheck> {
+  const at = o.now.toISOString();
+  const none = i.findings.map(() => null);
+  let route: string | null = null; let model: string | null = null;
+  const refuse = (why: string): TriageRecheck => ({ verdicts: none, reasons: [], refused: why, route, model, at });
+  if (!rule) return refuse('no independent brain policy (security4_rule)');
+  const reviewerFamily = modelFamily(i.reviewer, rule);
+  if (!reviewerFamily) return refuse(`reviewer family unknown (${i.reviewer || '?'})`);
+  route = i.routes[reviewerFamily] ?? null;
+  if (!route) return refuse(`no independent brain for reviewer family ${reviewerFamily}`);
+  const targets = [...new Set(i.targets)].filter(k => k >= 0 && k < i.findings.length).sort((a, b) => a - b);
+  if (!targets.length) return refuse('no finding to judge');
+  let llm: ReturnType<Sec4Llm> = null;
+  try { llm = llmFor ? llmFor(route) : null; } catch { llm = null; }
+  if (!llm) return refuse(`independent LLM unavailable (${route})`);
+  try {
+    const input = { pr: i.pr, title: i.title, files: i.files.slice(0, 40), findings: targets.map(k => i.findings[k]) };
+    const run = await runCheckGraph(o.graphPath ?? REVIEW_TRIAGE_RECHECK_GRAPH, input, llm, rule.check.timeoutMs, o);
+    model = run.model;
+    if (run.state.status !== 'done') return refuse(`recheck graph ended ${String(run.state.status)}`);
+    const path = Array.isArray(run.state.path) ? run.state.path : [];
+    if (!(path.at(-1) === 'done' && path.at(-2) === 'decide' && run.outputOf('decide')?.choice === 'ok')) return refuse('recheck graph did not record an answer');
+    const parsed = run.outputOf('classify');
+    if (!parsed || typeof parsed.verdicts !== 'string') return refuse('malformed answer (no verdicts)');
+    const fam = modelFamily(model, rule);
+    if (!model || !fam) return refuse(`answering model family unknown (${model ?? 'none'})`);
+    if (fam === reviewerFamily) return refuse(`answered by the reviewer's own family (${model})`);
+    if (rule.check.forbiddenFamilies.includes(fam)) return refuse(`answered by a forbidden family (${model})`);
+    // #46224 terra r2 #2: no empty item is dropped — «edge,,edge» for two findings is malformed, never two edges.
+    const words = parsed.verdicts.split(',').map(v => v.trim().toLowerCase());
+    const reasons = typeof parsed.reasons === 'string' ? parsed.reasons.split('||').map(r => cut(r, rule.check.reasonChars)) : [];
+    if (words.length !== targets.length) return refuse(`${words.length} verdicts for ${targets.length} findings`);
+    if (targets.some((_, n) => !reasons[n])) return refuse('a finding has no reason');
+    // #46224 terra r1 #2: one malformed verdict refuses the whole batch (never a partial answer).
+    const bad = words.findIndex(w => w !== 'edge' && w !== 'core');
+    if (bad >= 0) return refuse(`verdict ${bad + 1} is «${words[bad]}» (edge | core only)`);
+    const verdicts: ('edge' | 'core' | null)[] = [...none];
+    const why: string[] = i.findings.map(() => '');
+    targets.forEach((k, n) => { verdicts[k] = words[n] as 'edge' | 'core'; why[k] = reasons[n] ?? ''; });
+    return { verdicts, reasons: why, refused: null, route, model, at };
+  } catch (error) {
+    return refuse(`recheck failed: ${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}`);
+  }
 }
 
 /** The reason of an auto-waiver: the rationale comment (linked) ⊕ every finding with OP's class ⊕ the delegation id. */
@@ -609,6 +726,10 @@ export interface ReviewWaiverPorts {
   pregate(pr: PrInfo): PregateFact | null;
   /** The residual findings of the FAIL measured on `failHead` (existing classifier) · null = unreadable. */
   review(pr: number, failHead: string): ReviewFact | null;
+  /** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the keys of the FAILs on file for this PR measured on `heads` (review-hold.ts reviewFailKeys ·
+   *  PR · head · content) — recorded on the card when it is raised, and the YES signs exactly that set (`answers`) · absent / throws =
+   *  none recorded (the signature keeps the time rule alone). */
+  failKeys?(pr: number, heads: readonly string[]): readonly string[];
   securityPathContact(pr: PrInfo): boolean;
   /** SECURITY-PRE-LAND-GATE-REMOVE: is security post-land this run? (live = graphs/policies/security-review.yaml · absent = no) */
   securityPostLand?(): boolean;
@@ -653,10 +774,19 @@ export interface ReviewWaiverPorts {
   readonly callLLM?: CallLlm | null;
   /** DELEGATION-SEC4-EDGE: the independent check's LLM per brain (security4_rule.check) · null / absent = none (doubt → card). */
   readonly sec4Llm?: Sec4Llm | null;
+  /** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: the triage recheck's LLM per brain (the same security4_rule.check routes) · null / absent = none
+   *  (the unclassified findings keep blocking · fail-closed). */
+  readonly triageRecheckLlm?: Sec4Llm | null;
+  /** OP 12-14 20:5x: «the same claim as an r1 core» word overlap (graphs/policies/review-r1-eval.yaml regression_overlap · the hand
+   *  door's one value) · null / absent = no r1 comparison (a carried must stays core · the old rule). */
+  r1ClaimOverlap?(): number | null;
   /** DELEGATION-SEC4-EDGE: one notice line to a seat (security4_rule.notice_to) after a security-4 auto-waiver. */
   notice?(to: string, text: string, correlationId: string): void;
   /** Graph runner seam for the AI reason graph (tests). */
   readonly runGraph?: RunReviewWaiverOptions['runGraph'];
+  /** REVIEW-REJECT-AUTO-REPAIR-OWNER: the owner nodes' ports (cells · board · leases · PR card · fleet batch door · close) · absent = the
+   *  owner nodes decide nothing (old wiring · scenes of other goals). */
+  readonly repairOwner?: RepairOwnerPorts;
 }
 
 export interface ReviewWaiverResult {
@@ -664,6 +794,10 @@ export interface ReviewWaiverResult {
   waived: { pr: number; head: string; delegation: string; reason: string }[];
   escalated: { pr: number; head: string; decision: string; reasons: readonly string[]; batchYes: boolean }[];
   repair: { pr: number; head: string; reasons: readonly string[] }[];
+  /** REVIEW-REJECT-AUTO-REPAIR-OWNER: the core repairs the judge recorded or still holds this run (triage blocking findings only). */
+  coreRepair?: CoreRepair[];
+  /** REVIEW-REJECT-AUTO-REPAIR-OWNER: what the owner nodes decided / did per PR. */
+  owners?: OwnerOutcome[];
   waiting: { pr: number; head: string; why: string }[];
   signed: { pr: number; head: string; decision: string; message: string | null; reason: string }[];
   sentBack: { pr: number; head: string; decision: string; reason: string }[];
@@ -680,7 +814,7 @@ export interface ReviewWaiverResult {
   /** `locked`: who holds the review-waiver lock and for how long (a run stuck behind it is visible in the tick line, not silent). */
   lockHeld?: { pid: number | null; ageMin: number };
 }
-export const emptyReviewWaiverResult = (): ReviewWaiverResult => ({ status: 'unstarted', path: [], waived: [], escalated: [], repair: [], waiting: [], signed: [], sentBack: [], voided: [], refused: [], landed: [], digest: null });
+export const emptyReviewWaiverResult = (): ReviewWaiverResult => ({ status: 'unstarted', path: [], waived: [], escalated: [], repair: [], coreRepair: [], owners: [], waiting: [], signed: [], sentBack: [], voided: [], refused: [], landed: [], digest: null });
 
 /** `sending-back` = a valid NO whose mail or PR comment is still being retried — already an answer (never re-judged). */
 type Settled = 'signed' | 'sent-back' | 'sending-back' | 'refused' | 'void' | 'held';
@@ -699,6 +833,8 @@ interface RunState { triaged?: Record<string, string>; settled: Record<string, S
   lastSweepAt?: string;
   /** DELEGATION-SEC4-EDGE: the independent check per `pr:head:failAt` (reused for security4_rule.check.cache_min). */
   sec4Checks?: Record<string, Sec4Check>;
+  /** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: the triage recheck per `pr:head:failAt` (same cache window). */
+  triageRechecks?: Record<string, TriageRecheck>;
   /** DELEGATION-SEC4-EDGE: OP notices not delivered yet (correlation id → notice) — retried every run until delivered. */
   sec4Notices?: Record<string, { pr: number; head: string; to: string; text: string }> }
 function readState(p: string): RunState {
@@ -714,6 +850,7 @@ function readState(p: string): RunState {
       ...(typeof j.lastSweepAt === 'string' ? { lastSweepAt: j.lastSweepAt } : {}),
       ...(isObj(j.priorityAt) ? { priorityAt: j.priorityAt as Record<string, string> } : {}),
       ...(isObj(j.sec4Checks) ? { sec4Checks: j.sec4Checks as Record<string, Sec4Check> } : {}),
+      ...(isObj(j.triageRechecks) ? { triageRechecks: j.triageRechecks as Record<string, TriageRecheck> } : {}),
       ...(isObj(j.sec4Notices) ? { sec4Notices: j.sec4Notices as RunState['sec4Notices'] & object } : {}) };
   } catch { return { settled: {}, mailed: {}, finished: {} }; }
 }
@@ -794,7 +931,11 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
   };
   let repairHistory: Map<number, LedgerRow[]> | undefined;
   const lastRepairByPr = new Map<number, Map<string, { ctx: string; head: string }>>();
-  const recordRepair = async (c: Candidate, reasons: readonly string[], failAt: string | null, pregate: PregateFact | null): Promise<void> => {
+  /** REVIEW-REJECT-AUTO-REPAIR-OWNER: a triage core repair is handed to the owner nodes whenever it stands this run (written now or
+   *  already recorded for the same change ⊕ context) — never an edge-only or a non-triage repair. */
+  const holdCore = (c: Candidate, head: string, reasons: readonly string[], failAt: string | null) =>
+    (out.coreRepair ??= []).push({ pr: c.pr.number, head, failAt, reasons: [...reasons], info: { ...c.pr, head } });
+  const recordRepair = async (c: Candidate, reasons: readonly string[], failAt: string | null, pregate: PregateFact | null, core = false): Promise<void> => {
     if (!repairHistory) {
       repairHistory = new Map();
       for (const row of readLedger(ports.stateRoot)) {
@@ -825,6 +966,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: 'repair-carried', from_head: prior.head, to_head: c.pr.head, failAt });
         (state.repairCarried ??= {})[key] = c.pr.head; dirty = true;
       }
+      if (core) holdCore(c, c.pr.head, reasons, failAt);
       return;
     }
     // REVIEW-WAIVER-FRESH-HEAD (#45150 · 12-10: a repair row was written for the list snapshot's head e55cffea after the PR had moved to
@@ -843,7 +985,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
     const head = fresh.head;
     const id = ownDiff(c.pr.number, head);
     appendLedger(ports.stateRoot, {
-      at, pr: c.pr.number, head, mode: 'live', event: 'review-waiver-repair', ctx, ...(id ? { patch_id: id } : {}),
+      at, pr: c.pr.number, head, mode: 'live', event: 'review-waiver-repair', ctx, ...(id ? { patch_id: id } : {}), ...(core ? { core: true } : {}),
       why: reasons.join(' · '),
       next: receiptMissing
         ? { owner: 'land-graph', action: 'Run pregate for this head' }
@@ -851,6 +993,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
     });
     lastRepair.set(key, { ctx, head });
     out.repair.push({ pr: c.pr.number, head, reasons });
+    if (core) holdCore(c, head, reasons, failAt);
     audit({ pr: c.pr.number, head, actor: 'system', owner: policy.card.raisedBy, outcome: 'repair', reasons, failAt });
   };
   const holdPolicy = (): ReviewHoldPolicy => ports.reviewHoldPolicy?.() ?? loadReviewHoldPolicy();
@@ -953,6 +1096,22 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
     (state.sec4Checks ??= {})[key] = check; dirty = true;
     audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: `sec4-check-${check.verdict}`, why: check.why, route: check.route, model: check.model, findings: check.findings, failAt: review.failAt });
     return check;
+  };
+  /** REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: the triage recheck of one FAIL — reused while younger than security4_rule.check.cache_min (a
+   *  refused answer is asked again after it) · audited `triage-recheck` with every verdict ⊕ reason. */
+  const triageRecheck = async (c: Candidate, review: ReviewFact, targets: readonly number[], routes: Readonly<Record<string, string>>): Promise<TriageRecheck> => {
+    const rule = policy.security4Rule ?? null;
+    const key = `${dkey(c.pr.number, c.pr.head)}:${review.failAt ?? FAIL_AT_UNKNOWN}`;
+    const hit = keyed(state.triageRechecks, c.pr.number, c.pr.head, review.failAt ?? FAIL_AT_UNKNOWN);
+    if (hit && rule && now.getTime() - Date.parse(hit.at) < rule.check.cacheMin * 60_000) return hit;
+    const r = await runTriageRecheck({ pr: c.pr.number, title: c.pr.title, files: c.pr.files ?? [], reviewer: review.reviewer, findings: review.mustFix, targets, routes },
+      rule, ports.triageRecheckLlm ?? null,
+      { root: join(ports.stateRoot, dirname(policy.statePath), 'review-triage-recheck-runs'), now, ...(ports.runGraph ? { runGraph: ports.runGraph } : {}) });
+    (state.triageRechecks ??= {})[key] = r; dirty = true;
+    audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: r.refused ? 'triage-recheck-refused' : 'triage-recheck',
+      why: r.refused ?? `${r.verdicts.filter(v => v === 'edge').length} edge · ${r.verdicts.filter(v => v === 'core').length} core`, route: r.route, model: r.model,
+      findings: targets.map(k => ({ k, verdict: r.verdicts[k] ?? null, reason: r.reasons[k] ?? '' })), failAt: review.failAt });
+    return r;
   };
   /** DELEGATION-SEC4-EDGE: deliver the queued OP notices (this run's and any earlier failed ones) · each outcome is audited. */
   const flushNotices = (): void => {
@@ -1231,8 +1390,28 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
             // REVIEW-WAIVER-FRESH-HEAD: the signature is written for the head the PR carries now — the card's head, or a main-merge-only
             // head of the same PR-own diff (evidence names the signed head and the carry).
             const signedFor = fresh.head;
+            // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the YES answers exactly the FAILs the card showed (FAIL_KEYS_REF_PREFIX) — a FAIL on file
+            // now that the card did not show (stored after it · whatever its time) voids the YES and the PR is judged again · a card without
+            // the ref (raised before it · no port) signs with no `answers` (the time rule alone).
+            const cardKeysRef = e.refs?.find(r => r.startsWith(FAIL_KEYS_REF_PREFIX));
+            const cardKeys = cardKeysRef ? cardKeysRef.slice(FAIL_KEYS_REF_PREFIX.length).split(',').filter(Boolean) : [];
+            if (cardKeysRef) {
+              const failHead1 = e.refs?.find(r => r.startsWith(FAIL_HEAD_REF_PREFIX))?.slice(FAIL_HEAD_REF_PREFIX.length) ?? ref.head;
+              let nowKeys: readonly string[] | null;
+              try { nowKeys = ports.failKeys?.(ref.pr, [ref.head, failHead1, signedFor]) ?? null; } catch { nowKeys = null; }
+              const unseen = nowKeys === null ? null : nowKeys.filter(k => !cardKeys.includes(k));
+              if (unseen === null || unseen.length) {
+                const why = unseen === null ? 'FAIL 목록을 읽을 수 없음 · 무효' : `카드 이후 새 리뷰 FAIL ${unseen.length}건 · 무효`;
+                out.voided.push({ pr: ref.pr, head: ref.head, decision: e.id, why });
+                audit({ pr: ref.pr, head: ref.head, actor: 'CROWN', via, outcome: 'signature-void', decision: e.id, choice: e.choice ?? null, why, reason });
+                ports.cardStatus(e.id, `↩️ ${why}`);
+                state.settled[e.id] = 'void'; dirty = true;
+                continue;
+              }
+            }
+            const answers = cardKeys;
             writeReviewWaiver(ports.stateRoot, holdPolicy(), {
-              pr: ref.pr, head: signedFor, by: 'CROWN', via, ref: `${e.id}${message ? `:msg:${message}` : ''}`,
+              pr: ref.pr, head: signedFor, by: 'CROWN', via, ref: `${e.id}${message ? `:msg:${message}` : ''}`, ...(answers.length ? { answers } : {}),
               reason: `대표 ${via} 서명 · 사유: ${reason} · decision ${e.id}${message ? ` · message ${message}` : ''}`.slice(0, 300),
               reasonSource, ...(aiDraft ? { aiDraft } : {}),
               ...(signedFor !== ref.head ? { evidence: { signedHead: ref.head, carriedVia: 'own-diff', ownDiffId: ownDiff(ref.pr, ref.head) } } : {}),
@@ -1329,18 +1508,69 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         if (review && triagePolicy?.enabled && review.failAt) {
           const size = (() => { try { return parseShortstat(ports.diffStats(c.pr)); } catch { return null; } })();
           const contract = (() => { try { return ports.contractOf?.(c.pr) ?? null; } catch { return null; } })();
-          triage = triageFindings({ findings: review.mustFix, size, contract }, triagePolicy);
-          // A core defect on a PR that already failed an earlier round is split (the round count is read only then).
+          // REVIEW-TRIAGE-DEFAULT-NOT-EDGE ②: the saved FAIL rounds of the PR (read once) — the must of the heads before the FAIL head
+          // carry a re-raised claim (a full re-review repeats it without the «앞 지적» prefix) · unreadable = no earlier must.
+          // #46224 terra r1 #4: history that exists but cannot be read (or no sameFinding rule while earlier must exist) is unknown —
+          // every finding then counts as carried (fail-closed) · no history directory at all = nothing saved yet.
+          const history = (() => {
+            try { return statSync(join(ports.stateRoot, 'review-results')).isDirectory() ? 'ok' : 'unreadable'; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unreadable'; }
+          })();
+          const saved = history === 'ok' ? (() => { try { return readSavedRounds(c.pr.number, ports.stateRoot); } catch { return null; } })() : null;
+          const sameHead = (h: string) => !!h && (h.startsWith(c.failHead) || c.failHead.startsWith(h));
+          const fails = (saved?.rounds ?? []).filter(r => r.verdict.toLowerCase() === 'fail');
+          const idx = fails.findIndex(r => sameHead(r.head));
+          const priorMust = (idx >= 0 ? fails.slice(0, idx) : fails.filter(r => !sameHead(r.head))).flatMap(r => r.mustFix);
+          const interRound = priorMust.length ? (() => { try { return loadInterRoundPolicy(); } catch { return null; } })() : null;
+          const unknown = history === 'unreadable' || (history === 'ok' && !saved) || (saved?.unreadable ?? 0) > 0 || (priorMust.length > 0 && !interRound);
+          const prior = unknown ? { must: ['<earlier FAIL rounds unreadable>'], same: () => true }
+            : interRound ? { must: priorMust, same: (a: string, b: string) => sameFinding(a, b, interRound) } : null;
+          // OP 12-14 20:5x ⊕ 대표 19:0x: the PR's r1 evaluation (hand door #46362) — same claim = exact claim key or word overlap ≥ the
+          // door's regression_overlap over the larger word set (the triage tokenizer). Unknown history or no overlap value = old rule.
+          const overlapMin = (() => { try { return ports.r1ClaimOverlap?.() ?? null; } catch { return null; } })();
+          const r1 = !unknown && saved?.r1 && overlapMin !== null && overlapMin > 0 && overlapMin <= 1 ? (() => {
+            const tmin = triagePolicy.contract.tokenMin;
+            const same = (a: string, b: string): boolean => {
+              const x = findingClaim(a); const y = findingClaim(b);
+              if (x === y) return true;
+              const A = contractTokens(x, tmin); const B = contractTokens(y, tmin);
+              let n = 0; for (const w of A) if (B.has(w)) n += 1;
+              return n / Math.max(1, A.size, B.size) >= overlapMin;
+            };
+            const cores = [...saved.r1.core, ...(saved.r1.open ?? [])];
+            return { isCore: (t: string) => cores.some(c => same(c, t)), edgeCls: (t: string) => saved.r1!.edges.find(e => same(e.text, t))?.cls ?? null };
+          })() : null;
+          // R1-EDGE-JUDGEMENT-HONORED: the reviewer seat's row for this FAIL head, before the engine label.
+          const reviewer = (() => { try { return readReviewerClassification(ports.stateRoot, c.pr.number, c.failHead); } catch { return null; } })();
+          const reviewerHead = c.failHead;
+          triage = triageFindings({ findings: review.mustFix, size, contract, prior, r1, reviewer, reviewerHead }, triagePolicy);
+          // ① every blocking finding is one no rule decided → judged once more (cached per FAIL) · a refused answer keeps them blocking.
+          const targets = recheckTargets(triage.findings, triagePolicy);
+          let recheck: TriageRecheck | null = null;
+          if (targets.length) {
+            recheck = await triageRecheck(c, review, targets, triagePolicy.recheck.brainByReviewerFamily);
+            triage = triageFindings({ findings: review.mustFix, size, contract, prior, r1, recheck: recheck.verdicts, reviewer, reviewerHead }, triagePolicy);
+          }
+          // A core defect on a PR that already failed an earlier round is split.
           if (triage.verdict === 'repair') {
-            const failRounds = (() => { try { return readSavedRounds(c.pr.number, ports.stateRoot).rounds.filter(r => r.verdict.toLowerCase() === 'fail').length; } catch { return 1; } })();
-            triage = triageFindings({ findings: review.mustFix, size, failRounds, contract }, triagePolicy);
+            const failRounds = saved ? fails.length : 1;
+            triage = triageFindings({ findings: review.mustFix, size, failRounds, contract, prior, r1, recheck: recheck?.verdicts ?? null, reviewer, reviewerHead }, triagePolicy);
           }
           const key = `${dkey(c.pr.number, c.pr.head)}:${review.failAt}`;
           if (keyed((state.triaged ??= {}), c.pr.number, c.pr.head, review.failAt) !== triage.summary) {
             state.triaged[key] = triage.summary; dirty = true;
+            const reviewerRows = [...new Set(triage.findings.flatMap(f => f.reviewerRow ? [f.reviewerRow] : []))];
             audit({ pr: c.pr.number, head: c.pr.head, actor: 'system', owner: policy.card.raisedBy, outcome: 'triaged', failAt: review.failAt,
-              verdict: triage.verdict, counts: triage.counts, findings: triage.findings.map(f => ({ cls: f.cls, rule: f.rule })) });
+              verdict: triage.verdict, counts: triage.counts, findings: triage.findings.map(f => ({ cls: f.cls, rule: f.rule, ...(f.reviewerRow ? { reviewerRow: f.reviewerRow } : {}) })),
+              ...(reviewerRows.length ? { reviewerRow: reviewerRows[0] } : {}),
+              // REVIEW-WAIVER-NO-CORE-DEMOTION E1: a refusal names the reviewer and the core must that blocks (no waiver row is written)
+              ...(triage.verdict !== 'delegate' ? { reviewer: review.reviewer, blockingMust: triage.blocking.map(f => f.text.replace(/\s+/g, ' ').slice(0, 160)) } : {}) });
           }
+        }
+        // #46224 terra r1 #3: a blocking triage finding goes to repair whatever the comments say — only `person_may_answer` classes (none
+        // shipped) keep the seat's rationale path.
+        if (review && triage && triagePolicy && hardBlocking(triage, triagePolicy).length) {
+          await recordRepair(c, triageRepairReasons(triage), review.failAt, pregate, true);
+          continue;
         }
         // Comments are read for every readable FAIL the triage did not settle: they decide the auto-waiver and put OP's rationale and
         // classes on the card (a security finding still never auto-waives nor batch-signs).
@@ -1383,7 +1613,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         // blanket AI-drafted rationale below.
         // terra r1 #1: the rationale grace never delays a core repair (the triage already named the core findings).
         if (review && triage && triage.verdict !== 'delegate' && ((j.kind === 'repair' && j.reasons.length === 1 && j.reasons[0] === NO_RATIONALE) || (j.kind === 'wait' && !rationale))) {
-          await recordRepair(c, triageRepairReasons(triage), review.failAt, pregate);
+          await recordRepair(c, triageRepairReasons(triage), review.failAt, pregate, true);
           continue;
         }
         // REVIEW-WAIVER-OWN-TICK ③: the only thing missing is a rationale → an AI-drafted one (posted, then waited on).
@@ -1457,11 +1687,18 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
         save();
         // The security-4 evidence leads the row (the 300-character cap never cuts it away) and rides whole in `evidence`.
         const rowHead = sec4 ? `sec4 edge ${sec4.findings.length}/${sec4.findings.length} by ${sec4.model} · reviewer ${review.reviewer} · 0 security · ` : '';
+        // R1-EDGE-JUDGEMENT-HONORED: a waiver that lowered an engine core names the reviewer row it read.
+        const reviewerRow = (() => { try { return readReviewerClassification(ports.stateRoot, c.pr.number, c.failHead); } catch { return null; } })();
+        const evidence = {
+          ...(sec4 ? { sec4: { reviewer: review.reviewer, reviewerFamily: sec4.reviewerFamily, model: sec4.model, family: sec4.family, securityFindings: review.securityFindings.length, findings: sec4.findings } } : {}),
+          ...(reviewerRow ? { reviewerRow: reviewerRow.head.slice(0, 12) } : {}),
+        };
         writeReviewWaiver(ports.stateRoot, holdPolicy(), { pr: c.pr.number, head: c.pr.head, by: `DELEGATION:${j.delegation.id}`, reason: `${rowHead}${reason.replace(/\n/g, ' · ')}`.slice(0, 300), via: 'policy', ref: j.delegation.id,
           reasonSource, ...(ai.source === 'ai' ? { aiDraft: ai.reason } : {}),
-          ...(sec4 ? { evidence: { sec4: { reviewer: review.reviewer, reviewerFamily: sec4.reviewerFamily, model: sec4.model, family: sec4.family, securityFindings: review.securityFindings.length, findings: sec4.findings } } } : {}) }, now);
+          ...(Object.keys(evidence).length ? { evidence } : {}) }, now);
         out.waived.push({ pr: c.pr.number, head: c.pr.head, delegation: j.delegation.id, reason });
         audit({ pr: c.pr.number, head: c.pr.head, actor, outcome: 'auto-waived', title: c.pr.title.slice(0, 120), why: j.why, reason, reasonSource, aiDraft: ai.source === 'ai' ? ai.reason : null, ...(ai.error ? { aiError: ai.error } : {}), rationale: rationale.url ?? null, expiresAt: j.delegation.expiresAt,
+          ...(reviewerRow ? { reviewerRow: reviewerRow.head.slice(0, 12) } : {}),
           ...(sec4 ? { sec4: { reviewer: review.reviewer, reviewerFamily: sec4.reviewerFamily, model: sec4.model, family: sec4.family, findings: sec4.findings, securityFindings: review.securityFindings.length, pregate: c.pr.head } } : {}) });
         const posted = await ports.comment(c.pr.number, `Review waived under standing delegation for commit ${c.pr.head.slice(0, 12)}.\n${reason}\nDelegation: ${j.delegation.id} (expires ${j.delegation.expiresAt})`).catch(() => false);
         if (!posted) audit({ pr: c.pr.number, head: c.pr.head, actor, outcome: 'comment-failed' });
@@ -1528,6 +1765,7 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
             refs: [ref, 'class:security', `pr:${c.pr.number}`, `kind:${policy.card.kind}`, `tier:${policy.card.tier}`, CROWN_SIGN_PRIVATE_REF, CARD_V2_REF, `${CARD_BATCH_REF_PREFIX}${policy.card.batchGroup}`,
               ...(c.failHead !== c.pr.head ? [`${FAIL_HEAD_REF_PREFIX}${c.failHead}`] : []),
               `${FAIL_AT_REF_PREFIX}${review?.failAt ?? FAIL_AT_UNKNOWN}`,
+              ...(() => { try { const k = ports.failKeys?.(c.pr.number, [c.pr.head, c.failHead]); return k?.length ? [`${FAIL_KEYS_REF_PREFIX}${[...k].sort().join(',')}`] : []; } catch { return []; } })(),
               ...(ai.source === 'template' ? [REASON_TEMPLATE_REF] : [])],
             pendingQuestion: `${body}${CARD_DETAIL_MARKER}${detail}`,
           }, ref);
@@ -1563,6 +1801,9 @@ export function reviewWaiverHandlers(ports: ReviewWaiverPorts, policy: ReviewWai
       out.digest = { sent, count: rows.length };
       return ok({ digest: sent ? 'sent' : 'empty', count: rows.length });
     },
+    // REVIEW-REJECT-AUTO-REPAIR-OWNER: the judge's core repairs of this run → a repair owner (src/land-graph/review-reject-owner.ts).
+    ...repairOwnerHandlers({ ports: ports.repairOwner, stateRoot: ports.stateRoot, now: () => now, repairs: () => out.coreRepair ?? [],
+      owners: (out.owners ??= []), ...(ports.event ? { event: ports.event } : {}) }),
   };
 }
 
@@ -1615,6 +1856,7 @@ export function reviewWaiverLine(r: ReviewWaiverResult): string {
   const parts = [
     r.waived.length ? `auto-waived ${ids(r.waived)}` : '',
     r.repair.length ? `returned for repair ${ids(r.repair)}` : '',
+    repairOwnerLine(r.owners),
     r.escalated.length ? `cards ${ids(r.escalated)}` : '',
     r.signed.length ? `crown signed ${ids(r.signed)}` : '',
     r.sentBack.length ? `sent back ${ids(r.sentBack)}` : '',

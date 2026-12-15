@@ -30,9 +30,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const originalFetch = globalThis.fetch;
     process.env.ELANOUS_MEMBER_SESSION_FILE = sessionFile;
     try {
-      const org = store.createOrg({ slug: 'kyungdong', displayName: 'Kyungdong', createdBy: 'platform-owner' });
+      const org = store.createOrg({ slug: 'customer-c', displayName: 'Customer C', createdBy: 'platform-owner' });
       const other = store.createOrg({ slug: 'other-company', displayName: 'Other Company', createdBy: 'platform-owner' });
-      const code = 'JOIN-KYUNGDONG';
+      const code = 'JOIN-CUSTOMER-C';
       store.issueOrgSignupCode({ orgId: org.id, code });
       store.issueOrgSignupCode({ orgId: other.id, code: 'JOIN-OTHER-COMPANY' });
       const membersApi = createMembersApi({

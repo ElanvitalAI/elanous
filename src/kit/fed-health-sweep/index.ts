@@ -903,12 +903,17 @@ export function recoverFederationHealth(
 
     try {
       if (f.checkId === 'loop-agents-tick') {
-        const tickFile = join(stateRoot, 'loop-agents', f.subject, 'last-tick.json');
-        writeJsonAtomic(tickFile, { at, status: 're-ticked', triggeredBy: actor });
+        // TICK-RECORD-NO-CLOBBER (대표 12-14 «런닥터가 고장 난 채로»): the restart used to overwrite the stalled agent's last-tick.json
+        // with {at, status:'re-ticked'} — the report (KPI · budget) vanished and the stall read as a fresh tick, so nobody saw it.
+        // Now it WAKES the agent (wake.signal · the trigger's condition wake runs a real tick) and leaves last-tick.json as it is:
+        // the stall stays visible until the agent itself writes a new report.
+        const wakeFile = join(stateRoot, 'loop-agents', f.subject, 'wake.signal');
+        mkdirSync(dirname(wakeFile), { recursive: true });
+        writeFileSync(wakeFile, `${at} restart-tick by ${actor} · ${f.detail}\n`);
         appendJsonl(join(stateRoot, 'coord-homeostasis', 'prescriptions-consumed.jsonl'), {
-          at, actor, finding: `loop-stalled:${f.subject}`, action: 'restart-tick', outcome: 'executed',
+          at, actor, finding: `loop-stalled:${f.subject}`, action: 'restart-tick', outcome: 'executed', via: 'wake.signal',
         });
-        actions.push({ at, actor, checkId: f.checkId, action: 'restart-tick', target: f.subject, outcome: 'applied', detail: `re-ticked stalled loop ${f.subject}` });
+        actions.push({ at, actor, checkId: f.checkId, action: 'restart-tick', target: f.subject, outcome: 'applied', detail: `woke stalled loop ${f.subject} (wake.signal · last-tick untouched)` });
       } else if (f.checkId === 'usage-oauth-lease-mirror') {
         const leaseFile = join(stateRoot, 'oauth', 'secret-leases.json');
         const doc = readJsonSafe<{ leases?: OauthLeaseRow[]; mirrorStaleHosts?: string[] }>(leaseFile) ?? {};

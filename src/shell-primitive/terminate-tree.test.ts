@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { simWorldScenarios } from '../ux-sim/sim-world/worker/one-kill.js';
 import { readProcessTable } from '../platform/process-tree-probe.js';
-import { processParents, processTreeLeafFirst, sameProcess, terminateGraceMs, terminateTree } from './terminate-tree.js';
+import { parseProcessTerminatePolicy, processParents, processTerminatePolicyFile, processTreeLeafFirst, readProcessTerminatePolicy, sameProcess, terminateGraceMs, terminateTree } from './terminate-tree.js';
 
 const esrch = () => Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
 
@@ -157,5 +157,17 @@ describe('honest results', () => {
       expect(kills).toEqual([]);
       expect(r.errors).toEqual(['unsafe pid 1: refused']);
     }
+  });
+});
+
+describe('policy path (DESKTOP-MAIN-BOOT-NODE-SAFE)', () => {
+  test('under Bun the policy is the repo YAML, resolved on first use and read exactly as before', () => {
+    const file = processTerminatePolicyFile();
+    expect(file).toBe(join(import.meta.dir, '../../graphs/policies/process-terminate.yaml'));
+    expect(readProcessTerminatePolicy()).toEqual(parseProcessTerminatePolicy(readFileSync(file!, 'utf8')));
+  });
+  test('no reachable file (\'\' · missing) → the fallback grace, never a throw', () => {
+    expect(readProcessTerminatePolicy('')).toEqual({ graceMs: 2_000, killWaitMs: 1_000, sites: {} }); // 출처: src/shell-primitive/terminate-tree.ts FALLBACK_POLICY
+    expect(readProcessTerminatePolicy('/nonexistent/process-terminate.yaml').sites).toEqual({});
   });
 });

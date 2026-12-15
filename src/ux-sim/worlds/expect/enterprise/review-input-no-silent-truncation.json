@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/REVIEW-INPUT-NO-SILENT-TRUNCATION": {
+      "expect": "green",
+      "greenSince": "2026-12-15 0.4.17",
+      "reason": "C1, E1 and U1 preserve the full diff, drop the pack first and refuse or reroute oversized prompts."
+    }
+  }
+}

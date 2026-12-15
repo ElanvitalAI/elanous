@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WEAVE-PLAY-DESIGN-REF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 WEAVE-PLAY-DESIGN-REF",
+      "reason": "C1/U1: one classified design output shows one thumbnail and opens the exact saved frame."
+    },
+    "desktop/WEAVE-PLAY-DESIGN-REF-MISSING-MEDIA": {
+      "expect": "green",
+      "greenSince": "2026-12-13 WEAVE-PLAY-DESIGN-REF",
+      "reason": "E1: a design ref without media shows a reason chip."
+    }
+  }
+}

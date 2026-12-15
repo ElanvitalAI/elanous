@@ -10,7 +10,7 @@
 //   • Only contributions from builtin / user-global plugins should
 //     use shell hooks in this release — workspace plugins go through
 //     a tighter trust-check pipeline (deferred to PX-6).
-//   • Dispatcher runs the command via /bin/sh -c, passing stdin as
+//   • Dispatcher runs the command via the script shell, passing stdin as
 //     serialized JSON. The command author is responsible for quoting —
 //     we do NOT rebuild the command string from user-supplied values.
 //
@@ -23,7 +23,9 @@
 
 import { debug } from '../debug/log.js';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
-import { requirePosixShellCommand } from '../platform/default-shell.js';
+import { win32 } from 'node:path';
+import { loadShellProfilesPolicy, scriptShell, shellArgsFor, type ShellAdapterDeps } from '../platform/default-shell.js';
+import { detectLocale } from '../expression/locale.js';
 import { spawn } from 'node:child_process';
 import {
   DEFAULT_TIMEOUT_MS,
@@ -31,11 +33,37 @@ import {
 } from './types.js';
 import type { HookEvent, HookEventMap } from './events.js';
 
+const SHELL_MESSAGES = {
+  en: { 'needs-sh': 'Git for Windows or bundled sh is required.' },
+  ko: { 'needs-sh': 'Git for Windows 또는 내장 sh가 필요합니다.' },
+} as const;
+
+function needsShMessage(env: ShellAdapterDeps['env'] = process.env): string {
+  const messages = SHELL_MESSAGES[detectLocale({ ...env, NODE_ENV: process.env.NODE_ENV }) === 'ko' ? 'ko' : 'en'];
+  return `needs-sh: ${messages['needs-sh']}`;
+}
+
+// scriptShell returns argv but no kind. Match the policy executable (including Git Bash)
+// so legacy CLI callers retain their PATH command while plugins use the resolved path.
+export function scriptInvocation(command: string, deps: ShellAdapterDeps, legacy?: 'sh' | 'bash') {
+  const shell = scriptShell(deps);
+  if (!shell.found) return { ...shell, error: needsShMessage(deps.env) };
+  const { profiles, gitBash } = loadShellProfilesPolicy();
+  const name = win32.basename(shell.path).toLowerCase();
+  const kind = name === gitBash.executable || name === profiles.bash.executable ? 'bash' : 'sh';
+  const useLegacy = legacy && name === profiles.sh.executable;
+  return {
+    found: true as const,
+    path: useLegacy ? profiles[legacy].executable : shell.path,
+    args: shellArgsFor(useLegacy ? legacy : kind, command),
+  };
+}
+
 export interface ShellHookOpts {
   id: string;
   event: HookEvent;
   priority: number;
-  /** Shell command string — executed via `/bin/sh -c`. The author is
+  /** Shell command string — executed via the script shell. The author is
    *  responsible for any argument quoting. Parametrized inputs travel
    *  via stdin (JSON), not the command line, so injection surface is
    *  limited to the command itself as written in plugin.json. */
@@ -46,7 +74,7 @@ export interface ShellHookOpts {
   env?: NodeJS.ProcessEnv;
 }
 
-export function createShellHookHandler<E extends HookEvent>(opts: ShellHookOpts): HookHandler<E> {
+export function createShellHookHandler<E extends HookEvent>(opts: ShellHookOpts, deps: ShellAdapterDeps & { spawn?: typeof spawn } = {}): HookHandler<E> {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return {
     id: opts.id,
@@ -63,7 +91,7 @@ export function createShellHookHandler<E extends HookEvent>(opts: ShellHookOpts)
         abortSignal: ctx.abortSignal,
         stdin: JSON.stringify(input) + '\n',
         onStderr: (line) => ctx.logger.warn(`[shell-hook ${opts.id}] ${line}`),
-      });
+      }, deps);
       if (exitCode !== 0) {
         return { abort: { reason: error ?? `exit ${exitCode}` } } as HookEventMap[E]['output'];
       }
@@ -102,16 +130,16 @@ interface RunShellResult {
   error?: string;
 }
 
-function runShell(opts: RunShellOpts): Promise<RunShellResult> {
+function runShell(opts: RunShellOpts, deps: ShellAdapterDeps & { spawn?: typeof spawn } = {}): Promise<RunShellResult> {
   return new Promise((resolve) => {
-    let shell: string;
-    try { shell = requirePosixShellCommand('/bin/sh'); }
-    catch (error) {
-      opts.onStderr((error as Error).message);
-      resolve({ stdout: '', exitCode: 127, error: (error as Error).message });
+    const shell = scriptInvocation(opts.command, deps);
+    if (!shell.found) {
+      const { error } = shell;
+      opts.onStderr(error);
+      resolve({ stdout: '', exitCode: 127, error });
       return;
     }
-    const child = spawn(shell, ['-c', opts.command], {
+    const child = (deps.spawn ?? spawn)(shell.path, shell.args, {
       cwd: opts.cwd,
       env: opts.env,
       stdio: ['pipe', 'pipe', 'pipe'],

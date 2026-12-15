@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-46208-PROOF": {
+      "expect": "green",
+      "reason": "Exercises the existing isolated standby promotion scenarios for vault-backed Telegram bootstrap, target config preservation and missing-config refusal, and relocated paths.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

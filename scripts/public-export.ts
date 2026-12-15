@@ -516,7 +516,7 @@ function trackedFiles(root: string): string[] {
   return spawnSyncText('git', ['-C', root, 'ls-files', '-z']).split('\0').filter(Boolean);
 }
 
-function configuredSecretCanaries(raw = process.env.ELANOUS_SECRET_CANARIES): readonly SecretCanary[] {
+export function configuredSecretCanaries(raw = process.env.ELANOUS_SECRET_CANARIES): readonly SecretCanary[] {
   if (!raw) return [];
   let parsed: unknown;
   try { parsed = JSON.parse(raw); }

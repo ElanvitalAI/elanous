@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-VAULT-EXPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-VAULT-EXPORT",
+      "reason": "Three static secrets survive encrypted member backup and reopen under profile B only."
+    },
+    "desktop/WIN-NATIVE-VAULT-EXPORT-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-VAULT-EXPORT",
+      "reason": "Wrong key writes nothing, damaged entries are identified without values and doctor still warns when only two of three slots restore."
+    }
+  }
+}

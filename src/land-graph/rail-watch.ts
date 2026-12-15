@@ -25,6 +25,7 @@
  * (rail installs only) ⊕ the card's revert commands (a person runs them).
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tickIntakeCanary, type IntakeCanary } from './train/intake-canary.js';
 import { join } from 'node:path';
 
 export interface Smoke { id: string; argv: string[] }
@@ -78,6 +79,7 @@ export interface RailWatchDeps {
   landedBetween(from: string, to: string): Suspect[] | null;
   post(to: string, body: string): void;
   recipients: readonly string[];
+  intake?: IntakeCanary;
   /** RAIL-WATCH-ROLLBACK (absent = card only, the pre-12-09 behaviour). */
   rollbackPolicy?: RailWatchRollbackPolicy;
   /** install.json `source` of the installed build (null = unreadable). */
@@ -155,6 +157,7 @@ export function tickRailWatch(d: RailWatchDeps): RailWatchResult {
   const sha = d.installedSha();
   const st = readRailWatch(d.stateRoot);
   const at = d.now().toISOString();
+  if (d.intake) tickIntakeCanary(d.intake, d.stateRoot, Date.parse(at), sha, (to, body) => d.post(to, body));
   if (!sha) return { status: 'unknown-sha', sha: null, prev: st.sha };
   // RAIL-WATCH-ROLLBACK verify: an open Rx whose rollback target is the build installed now → re-run the smokes once.
   const open = (st.rx ?? []).find(r => r.status === 'open' && r.prev === sha);

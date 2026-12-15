@@ -271,7 +271,9 @@ export type TrainBoardingEnvelope = { readonly fingerprint: string } & (
       /** TRAIN-BOARD-REVIEW-GATE-FIRST: lane 'review' — the review admission's own why (reviewAdmission · land-review-hold.yaml). */
       readonly reviewWhy?: string }
   | { readonly lane: 'receipt' | 'repair' | 'unreadable' | 'conflict' | 'held'; readonly receipt: string | null;
-      readonly ownDiff: TrainOwnDiff | null; readonly why: string }
+      readonly ownDiff: TrainOwnDiff | null; readonly why: string;
+      /** LAND-REVIEW-FAIL-BLOCKS-AT-MERGE: lane 'held' because the review admission blocks this head on a review FAIL (cls review-fail). */
+      readonly reviewFail?: true }
 );
 
 export interface Car {

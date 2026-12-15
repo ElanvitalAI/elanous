@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46607-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "During the absence, only a matching green receipt with no blocking review reaches the landing adapter."
+    }
+  }
+}

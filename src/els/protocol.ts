@@ -43,6 +43,8 @@ export type ElsRequest =
   | { readonly op: 'baton'; readonly action: 'hand' | 'take' | 'return' | 'status' | 'auto-hand' | 'auto-return' | 'auto-skip'; readonly owner?: string; readonly acting?: string; readonly reason?: string; readonly ttlMs?: number; readonly handoff?: string; readonly exclude?: readonly number[] }
   | PopupTerminalRequest
   | { readonly op: 'ping' }
+  | { readonly op: 'lifecycle'; readonly action: 'refresh'; readonly sha: string }
+  | { readonly op: 'lifecycle'; readonly action: 'reap'; readonly pid: number }
   | { readonly op: 'event'; readonly pane?: string }
   | { readonly op: 'auth'; readonly token?: string; readonly runtimeToken?: string; readonly pid?: number }
   /** OP #128880: a holder verifies a credential-request nonce against this server process (kernel peer pid +
@@ -71,7 +73,8 @@ export type ElsRequest =
   /** ELS-SIDE-SHELL-PTY-LOOP PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): the els owner view answers an open side-shell
    *  approval card (surface tui · by tui:els-owner) — the same card the desktop/PWA row and Telegram answer; first answer wins. */
   | { readonly op: 'side-ask'; readonly id: string; readonly approve: boolean }
-  | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string; readonly showPopup?: boolean; readonly workdir?: import('../worker/workdir-contract.js').ElanWorkdirContract }
+  /** `cli` (CLI-WORKER-ADAPTER-5): open a structured codex app-server / claude stream-json worker tab instead of a PTY — `command` stays empty. */
+  | { readonly op: 'new'; readonly ws: string; readonly cwd: string; readonly command: readonly string[]; readonly title?: string; readonly uniqueSeat?: string; readonly showPopup?: boolean; readonly workdir?: import('../worker/workdir-contract.js').ElanWorkdirContract; readonly cli?: 'codex' | 'claude' }
   | { readonly op: 'read'; readonly pane: string; readonly at?: { readonly ws: string; readonly tab: string }; readonly ansi?: boolean }
   /** `line`: a whole line — Enter after the text, queued while the pane's turn runs (the local-operator `do` fallback, a
    *  fleet steer). Absent = text only, never Enter (`els send --no-enter` · `els pane send-text` · ELS-NO-ENTER-SENDS-ENTER). */
@@ -115,7 +118,9 @@ export type ElsRequest =
       readonly parent?: string; readonly immediateTab?: boolean; readonly line?: string; readonly state?: 'working' | 'blocked' | 'idle'; readonly ok?: boolean; readonly summary?: string;
       readonly scene?: ChildScene }
   | { readonly op: 'capsule'; readonly action: 'list' | 'open' | 'close' | 'steer' | 'promote' | 'read';
-      readonly workerId?: string; readonly pane?: string; readonly input?: string; readonly from?: string; readonly ws?: string };
+      readonly workerId?: string; readonly pane?: string; readonly input?: string; readonly from?: string; readonly ws?: string }
+  /** CLI-WORKER-SOCKET-COMMANDS: drive a CLI worker tab opened with `new {cli}` — send (new turn) · steer (mid-turn) · answer (the open approval). */
+  | { readonly op: 'cli-worker'; readonly action: 'send' | 'steer' | 'answer'; readonly pane: string; readonly text?: string; readonly allow?: boolean; readonly id?: string };
 
 /**
  * Is something listening on `socketPath`? Only a refused or missing socket counts as «nobody»: a connection that is

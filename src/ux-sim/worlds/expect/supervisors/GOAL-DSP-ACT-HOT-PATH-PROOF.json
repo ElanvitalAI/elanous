@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DSP-ACT-HOT-PATH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A DSP-card tick over an incident ledger with one 60,000-note flood case raises its observed incidents, fails an overdue readback, climbs its own clock and runs both planned assigns with linear incident reads; last-tick budget.actSteps names the act sections; the linear fold is byte-identical to the copy-per-row fold and two identical universes decide the same."
+    }
+  }
+}

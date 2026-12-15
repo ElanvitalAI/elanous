@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DECIDE-SLOW-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-DECIDE-SLOW-PR",
+      "reason": "Offline receipt hosts are remembered across land ticks."
+    }
+  }
+}

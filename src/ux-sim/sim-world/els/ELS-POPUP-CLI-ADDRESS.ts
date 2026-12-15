@@ -6,7 +6,9 @@ import { createFederation } from '../../../els/federation.js';
 import { createElsCore } from '../../../els/core.js';
 import { emptyJournal } from '../../../els/space.js';
 import { operatePopupTerminal, type PopupTerminalRequest } from '../../../els/popup-terminal.js';
-import { popupBrowserInput } from '../../../els/popup-owner-client.js';
+import { elsHostName, elsSocketPath } from '../../../els/protocol.js';
+import { handleElsPopupTerminal } from '../../../nexus/api/els-popup-terminal-route.js';
+import { ELS_POPUP_TERMINAL_PATH } from '../../../nexus/api/rest-route-paths.js';
 import { POPUP_WS } from '../../../els/popup-workspace.js';
 import { createPopupTerm } from '../../../els/popup-term-client.js';
 import { term } from '../../../els/elements/term.js';
@@ -14,10 +16,10 @@ import type { SimWorldScenario } from '../types.js';
 
 const pack = parse(readFileSync(new URL('../../worlds/packs/els/ELS-POPUP-CLI-ADDRESS.yaml', import.meta.url), 'utf8')) as {
   scenarios: { id: string }[];
-  fixture: { host: string; otherHost: string; principal: string; text: string; controller: string; shell: string; ordinaryWorkspace: string; overlayId: string; cols: number; rows: number };
+  fixture: { host: string; otherHost: string; principal: string; text: string; controller: string; shell: string; ordinaryWorkspace: string; overlayId: string; cols: number; rows: number; hitlTimeoutMs: number };
 };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+export const popupAddressScenario: SimWorldScenario = {
   id: pack.scenarios[0]!.id,
   title: 'Addressed popup preparation and mobile takeover',
   async run({ universeRoot, recorder }) {
@@ -42,33 +44,62 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       popup.sync({ id: f.overlayId, kind: 'term', key: 'default', band: 'popup', seq: 1,
         rect: term.rect({}, 0), focus: 'owns', pin: 'all', props: { pane: paneId } }, { w: f.cols, h: f.rows });
       popup.dispose();
-      const pane = `${f.host}:${address}`;
-      const context = { host: f.host, stateDir: universeRoot, principal: { id: f.principal, kind: 'eln' as const },
+      const host = elsHostName();
+      const pane = `${host}:${address}`;
+      const context = { host, stateDir: universeRoot, principal: { id: f.principal, kind: 'eln' as const },
         owner: false, rules: () => [], hide: () => {} };
-      const fed = createFederation({ localHost: f.host, registry: { hosts: [], rejected: [] },
+      const fed = createFederation({ localHost: host, registry: { hosts: [], rejected: [] },
         fetchJson: async () => { throw new Error('unexpected remote request'); },
         askLocal: request => operatePopupTerminal(core, request as PopupTerminalRequest, context),
       });
-      const cliResults: { exitCode: number; message: string }[] = [];
-      const cli = new Command('side');
-      registerPopupTerminalCommands(cli, { federation: () => fed, emit: result => cliResults.push(result), hitlTimeoutMs: 0 });
-      await cli.parseAsync(['term', 'read', pane], { from: 'user' });
-      const send: PopupTerminalRequest = { op: 'popup-terminal', action: 'send', pane, text: f.text, enter: false };
-      const denied = await operatePopupTerminal(core, { ...send, pane: `${f.otherHost}:${address}` }, context);
-      const prepared = await operatePopupTerminal(core, send, context);
-      const unauthorized = await operatePopupTerminal(core, { ...send, enter: true }, context);
-      const take = popupBrowserInput({ pane, controller: f.controller, action: 'take' });
-      const type = popupBrowserInput({ pane, controller: f.controller, action: 'type', text: '', enter: true });
-      if (!take || !type) return { ok: false, diff: 'Invalid mobile fixture' };
-      const refused = await operatePopupTerminal(core, take, context);
-      const taken = await operatePopupTerminal(core, take, { ...context, owner: true });
-      const submitted = await operatePopupTerminal(core, type, { ...context, owner: true });
-      const pass = attaches === 0 && cliResults.length === 1 && cliResults[0]?.exitCode === 0 && cliResults[0]?.message === f.text && denied.exitCode === 1 && prepared.exitCode === 0 && unauthorized.exitCode === 1 &&
-        refused.exitCode === 1 && taken.exitCode === 0 && submitted.exitCode === 0 &&
-        writes.length === 2 && writes[0] === `\x1b[200~${f.text}\x1b[201~` && writes[1] === '\r';
-      recorder.event('done-when', { pass, attaches, cliResults, denied: denied.exitCode, prepared: prepared.exitCode,
-        unauthorized: unauthorized.exitCode, refused: refused.exitCode, taken: taken.exitCode, submitted: submitted.exitCode, writes });
-      return pass ? { ok: true } : { ok: false, diff: JSON.stringify({ denied, prepared, unauthorized, refused, taken, submitted, writes }) };
+      const runCli = async (args: string[]) => {
+        const results: { exitCode: number; message: string }[] = [];
+        const cli = new Command('side');
+        registerPopupTerminalCommands(cli, { federation: () => fed, emit: result => results.push(result), hitlTimeoutMs: f.hitlTimeoutMs });
+        await cli.parseAsync(['term', ...args], { from: 'user' });
+        return results;
+      };
+      const read = await runCli(['read', pane]);
+      const denied = await runCli(['send', `${f.otherHost}:${address}`, f.text, '--no-enter']);
+      const prepared = await runCli(['send', pane, f.text, '--no-enter']);
+      const preparedBytes = [...writes];
+      const unauthorized = await operatePopupTerminal(core, { op: 'popup-terminal', action: 'send', pane, text: f.text, enter: true }, context);
+
+      const ownerRequests: PopupTerminalRequest[] = [];
+      const mobile = async (action: 'take' | 'type', owner = true) => {
+        const response = await handleElsPopupTerminal(new Request(new URL(ELS_POPUP_TERMINAL_PATH, `http://${f.host}`), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pane, controller: f.controller, action, ...(action === 'type' ? { text: '', enter: true } : {}) }),
+        }), universeRoot, async (socket, request) => {
+          if (socket !== elsSocketPath(universeRoot)) throw new Error('Wrong owner socket');
+          ownerRequests.push(request);
+          return operatePopupTerminal(core, request, { ...context, owner });
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      const beforeTake = await mobile('type');
+      const refused = await mobile('take', false);
+      const taken = await mobile('take');
+      const bytesAfterTake = [...writes];
+      const submitted = await mobile('type');
+      const paste = `\x1b[200~${f.text}\x1b[201~`;
+      const pass = attaches === 0 &&
+        read.length === 1 && read[0]?.exitCode === 0 && read[0]?.message === f.text &&
+        denied.length === 1 && denied[0]?.exitCode === 1 &&
+        prepared.length === 1 && prepared[0]?.exitCode === 0 && unauthorized.exitCode === 1 &&
+        beforeTake.status === 409 && refused.status === 409 && taken.status === 200 && submitted.status === 200 &&
+        ownerRequests.length === 4 && ownerRequests.every(request =>
+          (request.action === 'take' || request.action === 'type') && request.pane === address && request.controller === `Mobile:${f.controller}`) &&
+        preparedBytes.length === 1 && preparedBytes[0] === paste &&
+        bytesAfterTake.length === 1 && bytesAfterTake[0] === paste &&
+        writes.length === 2 && writes[0] === paste && writes[1] === '\r';
+      const evidence = { pass, attaches, read, denied, prepared, unauthorized, beforeTake, refused, taken,
+        submitted, ownerRequests, preparedBytes, bytesAfterTake, writes };
+      recorder.event('done-when', evidence);
+      return pass ? { ok: true } : { ok: false, diff: JSON.stringify(evidence) };
     } finally { core.stopAll(); }
   },
-}];
+};
+
+export const simWorldScenarios = [popupAddressScenario] as const;

@@ -14,7 +14,7 @@ const workers: SpotWorker[] = ['host-a', 'host-b'].map(host => ({
   launchedAt: '2026-12-13T07:00:00Z', stateAt: '2026-12-13T07:00:00Z',
 }));
 const facts: SpotFacts = {
-  at: now.toISOString(), autoscale: null, monthSpendUsd: 0, load: { 'host-a': 0.02, 'host-b': 0.02 },
+  at: now.toISOString(), autoscale: { at: now.toISOString(), pressureOn: true, sustained: true, why: 'test pressure', onDemandStartAllowed: false }, monthSpendUsd: 0, load: { 'host-a': 0.02, 'host-b': 0.02 },
   leases: [], desk: {}, demand: { extra: 3, why: 'waiting work' }, runRateUsd: 0, hoursLeft: 400,
 };
 const lease = {

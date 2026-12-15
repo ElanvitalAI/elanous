@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import { classifyEnvelope, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
+import { measureGoalTimeout } from './execution-yield.js';
 import { simWorldScenarios as reauthorScene } from '../../ux-sim/sim-world/supervisors/reauthor-inherits-goal-contract.js';
 import { contractFromDocument } from '../goal-contract/index.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
@@ -13,6 +14,35 @@ import { simWorldScenarios as skipContractlessCells } from '../../ux-sim/sim-wor
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { simWorldScenarios as mergedDoneScene } from '../../ux-sim/sim-world/fleet/fleet-pregate-merged-is-done.js';
 import { pregateVerdict } from './index.js';
+
+test('FLEET-GOAL-TIMEOUT-90-YIELD: the dominant phase of a 90-minute capsule is cut and boundary timings are not', () => {
+  const timedOut = measureGoalTimeout([
+    // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+    { phase: 'boot', minutes: 2 },
+    // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+    { phase: 'install', minutes: 4 },
+    // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+    { phase: 'agent', minutes: 82 },
+    // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+    { phase: 'tests', minutes: 3 },
+  ]);
+  // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+  expect(timedOut).toMatchObject({ totalMinutes: 91, cut: { phase: 'agent', minutes: 82 } });
+
+  const boundary = measureGoalTimeout([
+    // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+    { phase: 'boot', minutes: 45 },
+    // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+    { phase: 'agent', minutes: 45 },
+  ]);
+  // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+  expect(boundary).toMatchObject({ totalMinutes: 90, dominant: { phase: 'boot', minutes: 45 }, cut: null });
+
+  expect(measureGoalTimeout([])).toEqual({ error: 'no phase timings' });
+  // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
+  expect(measureGoalTimeout([{ phase: 'network', minutes: 91 }])).toEqual({ error: 'unknown phase: network' });
+  expect(measureGoalTimeout([{ phase: 'agent', minutes: Number.NaN }])).toEqual({ error: 'invalid duration for agent' });
+});
 
 test('manual ship batch is registered once and harvested through the HQ ship port', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-manual-'));

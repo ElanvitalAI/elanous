@@ -4,17 +4,21 @@
 // the next policy reviewer on the same PR. Placement polling is interruptible.
 // Observation: self-review.placement logs the reviewer, host and fallback. Saved results and stage rows return in the outbox.
 import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
 import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
-import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
-import { loadReviewMixPolicy, REVIEWERS, type Reviewer } from '../kit/review-mix/index.js';
+import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, explicitReviewerOf, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
+import { authorFamilies, decideReviewer, loadReviewMixPolicy, REVIEWERS, reviewerModel, weightOf, type ReviewMixPolicy, type Reviewer, type StickyReview } from '../kit/review-mix/index.js';
 import { OVERLOAD_RE } from '../kit/review-loop/index.js';
-import { grokPlacementBlock, livePrHeadRetrySpent, liveReviewFailureBlocks, type GrokQuotaIo } from '../kit/review-mix/live.js';
+import { grokPlacementBlock, livePrHeadRetrySpent, liveReviewFailureBlocks, liveStickyReview, reconcileStickyReassignment, recordStickyReassignment, type GrokQuotaIo, type ReassignmentRemote, type ReassignmentState } from '../kit/review-mix/live.js';
+import { projectLegacyReviewResult, projectReviewLedger } from '../kit/stage-ledger/review.js';
+import type { StageRow } from '../kit/stage-ledger/index.js';
 import { redactSecretText } from '../debug/log.js';
 import type { BrainChoice } from '../kit/brain-door/door.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../kit/resource-facts/defaults.js';
 
 export const REVIEW_PLACED_ENV = 'ELANOUS_REVIEW_PLACED';
+export const REVIEW_LOOP_MIX_ENV = 'ELANOUS_REVIEW_LOOP_MIX';
 const LOCAL_SLOT_REVIEWERS: readonly Reviewer[] = REVIEWERS;
 export const EX_TEMPFAIL = 75;
 
@@ -182,17 +186,28 @@ export const REVIEW_AUTH_FAILURE_RE = /authentication required|session (?:has )?
 /** ssh exit codes that mean «this host could not take it» (not a review result): no connection · no install / not runnable. */
 export const hostRefused = (rc: number | null): boolean => rc === null || rc === 255 || rc === 126 || rc === 127;
 
+interface OutboxReviewRun { readonly pr: number; readonly reviewer: Reviewer; readonly runId: string }
+
 type SshResult = { rc: number | null; stdout?: Buffer };
 
 export interface PlacementRunDeps {
   // An in-process transport can complete the remote command asynchronously.
-  readonly ssh: (host: string, command: string, opts: { input?: Buffer; capture?: boolean; reviewOutput?: boolean }) => SshResult | Promise<SshResult>;
+  readonly ssh: (host: string, command: string, opts: { input?: Buffer; capture?: boolean; reviewOutput?: boolean; timeoutMs?: number }) => SshResult | Promise<SshResult>;
   /** REVIEW-ON-SPOT-VIA-RELAY: where a captured relayed body's answer goes when the caller took no stdout (absent = dropped). */
   readonly out?: (stdout: Buffer) => void;
   /** `runId` = this review run's identity (the loop's slot token or this call ⊕ the reviewer) — the PR-head bound counts runs. */
   readonly recordRetryFailure?: (pr: number, head: string, reviewer: Reviewer, reason: string, runId?: string) => void;
   /** Why this reviewer is out now (its failure-streak line) · true = out with no line · false/null = in. */
   readonly reviewerBlocked?: (reviewer: Reviewer) => boolean | string | null;
+  readonly sticky?: {
+    policy: () => ReviewMixPolicy;
+    read: (pr: number, policy: ReviewMixPolicy, now: number) => StickyReview | undefined;
+    authors: (pr: number, policy: ReviewMixPolicy) => readonly string[] | null;
+    attemptState: (pr: number, attemptId: string, policy: ReviewMixPolicy, now: Date,
+      recover: Parameters<typeof reconcileStickyReassignment>[5]) => ReturnType<typeof reconcileStickyReassignment>;
+    record: (pr: number, policy: ReviewMixPolicy, from: Reviewer, to: Reviewer, why: string, now: Date,
+      attemptId: string, state: ReassignmentState, remote?: ReassignmentRemote) => boolean;
+  };
   /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: this PR head spent its PR-side failures → the reason (no next reviewer) · null = not. */
   readonly prHeadSpent?: (pr: number, head: string) => string | null;
   /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: a review run's outcome on `host` with the brain the door chose → the brain door's receptor
@@ -212,7 +227,7 @@ export interface PlacementRunDeps {
   /** REVIEW-REMOTE-OUTBOX: tar of the caller's ledger rows for these PRs (what the body reads before it writes) · null = none. */
   readonly seedOutbox: (prs: readonly number[]) => Buffer | null;
   /** Append the returned rows to the caller's ledgers (exact-row dedupe · retry-safe) and sign/save the JUD rows here. */
-  readonly mergeOutbox: (tar: Buffer) => Promise<{ appended: Record<string, number>; jud: Array<{ pr: string; ok: boolean; error?: string }> }>;
+  readonly mergeOutbox: (tar: Buffer, run?: OutboxReviewRun) => Promise<{ appended: Record<string, number>; jud: Array<{ pr: string; ok: boolean; error?: string }> }>;
   readonly callId: () => string;
   /** False means SIGTERM interrupted the poll. */
   readonly sleep: (ms: number) => void | Promise<boolean>;
@@ -271,6 +286,28 @@ interface LocalReviewOutcome {
   readonly final?: boolean;
 }
 
+function explicitlyNamedReviewer(argv: readonly string[], policy: ReviewMixPolicy): Reviewer | null {
+  const { values } = parseArgs({
+    args: [...argv],
+    strict: false,
+    options: {
+      acp: { type: 'boolean' },
+      'acp-backend': { type: 'string' },
+      'acp-model': { type: 'string' },
+      model: { type: 'string' },
+    },
+  });
+  const valueOf = (name: string) => {
+    const value = values[name];
+    return typeof value === 'string' ? value : undefined;
+  };
+  return explicitReviewerOf({
+    acp: values.acp === true, acpBackend: valueOf('acp-backend'), acpModel: valueOf('acp-model'), model: valueOf('model'),
+  }, policy, reviewer => {
+    try { return reviewerModel(reviewer, policy); } catch { return null; }
+  });
+}
+
 /** Run the review where the switch says. Returns null = run it here (local) · a number = the exit code of the placed run. */
 export async function placeSelfReview(i: { localHost: string; reviewArgv: readonly string[]; prArgs: readonly string[]; env: NodeJS.ProcessEnv; policy: ReviewPlacementPolicy;
   brain?: ReviewBrainRequest; runLocal?: (brain: PlacedReviewBrain) => Promise<number | LocalReviewOutcome>;
@@ -289,7 +326,100 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
   let fallback: string | undefined;
   let expectedHead: string | undefined;
   const tried = new Set<Reviewer>();
-  const decision = i.brain?.decision;
+  let decision = i.brain?.decision;
+  const pr = prs.length === 1 ? prs[0] : undefined;
+  const placementMix = decision?.mix;
+  const sticky = placementMix && pr !== undefined ? d.sticky : undefined;
+  const policyMix = sticky?.policy();
+  // The loop's reviewer flags carry a mix pick to the child. Only manual reviewer flags opt out of the PR pin.
+  const loopMix = i.env[REVIEW_LOOP_MIX_ENV] === '1' && Boolean(i.env.ELANOUS_REVIEW_SLOT_TOKEN?.trim());
+  const stickyPolicy = policyMix && decision && placementMix
+    && (loopMix || explicitlyNamedReviewer(i.reviewArgv, policyMix) === null) ? { ...policyMix, mix: placementMix,
+    whenBlocked: [...decision.order, ...decision.fallback].filter(r => weightOf(placementMix, r) === 0) } : undefined;
+  const outboxPath = (id: string) => `${i.policy.remoteConfigDir}/review-outbox/${id}`;
+  const outboxBackCommand = (outbox: string) => `cd ${rpath(outbox)} 2>/dev/null && tar -cf - . 2>/dev/null; true`;
+  if (sticky && stickyPolicy?.stickyReassign && pr !== undefined) {
+    const state = await sticky.attemptState(pr, callRun, stickyPolicy, new Date(t0), async ({ host, outboxId }, { attemptId, reviewer }) => {
+      // These fields come from the ledger. Accept only host names and a single outbox directory name.
+      if (!/^[a-z0-9][a-z0-9.-]*$/iu.test(host) || !/^[a-z0-9][a-z0-9-]*$/iu.test(outboxId)) return;
+      const outbox = outboxPath(outboxId);
+      const timeoutMs = i.policy.sshConnectTimeoutSec * 1000;
+      try {
+        const rows = await d.ssh(host, outboxBackCommand(outbox), { capture: true, timeoutMs });
+        if (rows.rc !== 0 || !rows.stdout?.length) {
+          d.log('reassignment-outbox-unavailable', { pr, host, outboxId, rc: rows.rc });
+          return;
+        }
+        const merged = await d.mergeOutbox(rows.stdout, { pr, reviewer, runId: `${attemptId}#${reviewer}` });
+        d.log('reassignment-outbox-recovered', { pr, host, outboxId, appended: merged.appended, jud: merged.jud });
+        const files = await d.ssh(host, back, { capture: true, timeoutMs });
+        if (files.stdout?.length) d.takeFiles(files.stdout);
+      } catch (error) {
+        d.log('reassignment-outbox-recovery-failed', { pr, host, outboxId, error: String(error).slice(0, 160) });
+      }
+    });
+    if (state) {
+      if (typeof state !== 'string') {
+        const entry = projectReviewLedger([state]).entries.get(state.subject);
+        if (entry) {
+          const result = {
+            ...projectLegacyReviewResult(entry),
+            ...(entry.failureReason ? { failureReason: entry.failureReason } : {}),
+            ...(state.meta?.refused ? { refusal: state.meta.refused } : {}),
+          };
+          const rc = entry.reviewed && !entry.failed ? 0 : 1;
+          d.log('reassignment-replay', { pr, attemptId: callRun, runId: state.meta?.runId, rc, verdict: entry.verdict });
+          if (i.takeResults) i.takeResults([result]);
+          else (i.takeStdout ?? d.out)?.(Buffer.from(JSON.stringify(result) + '\n'));
+          return rc;
+        }
+      }
+      const status = state === 'started' || state === 'pending' ? 'in progress' : typeof state === 'string' ? state : 'unreadable';
+      d.log('reassignment-replay', { pr, attemptId: callRun, state: status });
+      d.fail?.(`#${pr}: reviewer reassignment attempt ${callRun} is ${status} · no redispatch`);
+      return EX_TEMPFAIL;
+    }
+  }
+  const pin = sticky && stickyPolicy && pr !== undefined ? sticky.read(pr, stickyPolicy, d.now()) : undefined;
+  let reassignmentWhy: string | undefined;
+  let recordedReviewer = pin?.reviewer;
+  const fallbackReasons: string[] = [];
+  let dispatchRefused = false;
+  if (pin && sticky && stickyPolicy && pr !== undefined && decision) {
+    const families = decision.authorFamilies ?? sticky.authors(pr, stickyPolicy);
+    if (families === null) {
+      d.fail?.(`#${pr}: author families unavailable for sticky review placement`);
+      return EX_TEMPFAIL;
+    }
+    // Preserve upstream blocks and intersect the independent, PR-specific choice with live host supply below.
+    const next = decideReviewer({ pr, policy: stickyPolicy, stickyReview: pin, authorFamilies: families, signals: null });
+    const upstreamBlocks = decision.blocked;
+    const allowed = (r: Reviewer) => !upstreamBlocks[r];
+    decision = { ...next, order: next.order.filter(allowed), fallback: next.fallback.filter(allowed),
+      blocked: { ...next.blocked, ...upstreamBlocks } };
+    reviewer = pin.reviewer;
+    reassignmentWhy = weightOf(stickyPolicy.mix, pin.reviewer) === 0 ? 'weight 0'
+      : decision.blocked[pin.reviewer] ?? pin.failing[pin.reviewer];
+  }
+  const reserveReassignment = (brain: PlacedReviewBrain, remote?: ReassignmentRemote) => {
+    if (!recordedReviewer || !sticky || !stickyPolicy || pr === undefined || brain.reviewer === recordedReviewer) return undefined;
+    if (!reassignmentWhy && !dispatchRefused) return undefined;
+    const from = recordedReviewer;
+    const why = [reassignmentWhy, ...fallbackReasons].filter(Boolean).join(' · ');
+    const write = (state: ReassignmentState) => {
+      const ok = sticky.record(pr, stickyPolicy, from, brain.reviewer, why, new Date(d.now()), callRun, state, state === 'pending' ? remote : undefined);
+      d.log(ok ? (state === 'started' ? 'reviewer-reassigned' : 'reviewer-reassignment-attempt') : 'reviewer-reassignment-write-failed',
+        { pr, from, reviewer: brain.reviewer, why, attemptId: callRun, state });
+      if (!ok) d.fail?.(`#${pr}: reviewer reassignment ${from}→${brain.reviewer} could not record ${state} for ${callRun}`);
+      return ok;
+    };
+    if (!write('pending')) return false;
+    return (state: 'started' | 'refused') => {
+      if (!write(state)) return false;
+      if (state === 'started') recordedReviewer = brain.reviewer;
+      return true;
+    };
+  };
   const order = decision ? [...decision.order, ...decision.fallback] : [];
   // REVIEW-BUSY-NOT-LIMITED (12-09 06:2x 실측): one review-loop tick dispatched 8 terra PRs; the HQ terra lane holds 2. The other six
   //   found «no local terra slot» → claude-acp (quota hold · «not signed-in on mshq») → grok (#44408 · #44478) while the codex accounts
@@ -319,14 +449,20 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     const b = d.reviewerBlocked?.(candidate);
     return typeof b === 'string' && b ? b : b ? 'recent review failures' : undefined;
   };
+  if (pin && reassignmentWhy === 'weight 0') {
+    reviewer = order.find(candidate => candidate !== pin.reviewer && !blocked(candidate)) ?? pin.reviewer;
+    fallback = reviewer !== pin.reviewer ? `${pin.reviewer} blocked: ${reassignmentWhy}` : undefined;
+  }
   const placementFailures: string[] = [];
   const nextReviewer = () => order.find(candidate =>
     candidate !== reviewer && !tried.has(candidate) && !blocked(candidate));
-  const advance = (next: Reviewer, reason: string) => {
-    if (reviewer) tried.add(reviewer);
+  const advance = (next: Reviewer, reason: string, refusedDispatch = false) => {
+    const from = reviewer;
+    if (from) tried.add(from);
+    if (pin && !refusedDispatch && (from !== pin.reviewer || !reassignmentWhy)) fallbackReasons.push(reason);
     fallback = reason;
     reviewer = next;
-    d.log('fallback', { prs, reviewer, fallback });
+    d.log('fallback', { prs, from, reviewer, fallback });
   };
   // A failed review result → its failure row (the reason the PR-head bound and the streak read) · null = not a recordable failure.
   const failureOf = (rc: number, results: readonly Record<string, unknown>[]): { pr: number; head: string; reason: string } | null => {
@@ -345,6 +481,9 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     const { pr, reason } = failure;
     // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: the row is written even when no reviewer is left — the PR-head bound counts every run.
     d.recordRetryFailure?.(pr, expectedHead, reviewer, reason, `${callRun}#${reviewer}`);
+    if (sticky && stickyPolicy && pin?.reviewer === reviewer) {
+      reassignmentWhy ??= sticky.read(pr, stickyPolicy, d.now())?.failing[reviewer];
+    }
     const next = nextReviewer();
     if (!next) return false;
     // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: a PR-side failure follows the PR to the next reviewer only while its head has retries
@@ -377,6 +516,8 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     if (failure && reviewer) d.recordRetryFailure?.(failure.pr, failure.head, reviewer, failure.reason, `${callRun}#${reviewer}`);
   };
   const runLocal = async (brain: PlacedReviewBrain) => {
+    const handoff = reserveReassignment(brain);
+    if (handoff === false || (handoff && !handoff('started'))) return EX_TEMPFAIL;
     const outcome = await i.runLocal!(brain);
     if (typeof outcome === 'number') return outcome;
     feedBrain(i.localHost, outcome.results);
@@ -389,6 +530,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
   review: for (let round = 0; ; round++) {
     const facts = d.hosts();
     const blockedWhy = reviewer && blocked(reviewer);
+    if (pin && reviewer === pin.reviewer && blockedWhy) reassignmentWhy ??= blockedWhy;
     const choices = reviewer && !blockedWhy ? d.brainChoices?.() : undefined;
     const verdicts = new Map<string, BrainChoice>();
     verdictsNow = verdicts;
@@ -456,14 +598,22 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     const refusals: string[] = [];
     if (placed.kind === 'remote') {
       for (const host of placed.hosts) {
+        const brain = brainOn(host);
+        const outboxId = d.callId();
+        const outbox = outboxPath(outboxId);
+        const handoff = brain && reserveReassignment(brain, { host, outboxId });
+        if (handoff === false) return EX_TEMPFAIL;
         const files = prs.length ? d.localFiles(prs) : null;
         if (files) await d.ssh(host, `mkdir -p ${rpath(remoteDir)} && tar -C ${rpath(remoteDir)} -xf - --keep-newer-files 2>/dev/null; true`, { input: files });
         const allow = (d.overCapAllow() ?? []).filter(n => prs.includes(n));
         // REVIEW-REMOTE-OUTBOX: a per-call outbox seeded with the caller's rows for these PRs
-        const outbox = `${i.policy.remoteConfigDir}/review-outbox/${d.callId()}`;
         const seed = d.seedOutbox(prs);
-        await d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}`, seed ? { input: seed } : {});
-        const brain = brainOn(host);
+        const stageRows = rpath(`${outbox}/${OUTBOX_LEDGERS[0]}`);
+        // Capture the seed boundary before the remote body can append any result rows.
+        const markSeed = handoff
+          ? ` && (if test -f ${stageRows}; then wc -l < ${stageRows}; else printf '0\n'; fi) > ${rpath(`${outbox}/${OUTBOX_SEED_LINES}`)}`
+          : '';
+        await d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}${markSeed}`, seed ? { input: seed } : {});
         if (brain) d.log('dispatch', { host, reviewer, account: brain.account, ...(brain.relay ? { relayed: true, relayBackend: brain.relay.backend } : {}), fallback, prs });
         const argv = brain && i.remoteArgv ? i.remoteArgv(brain) : i.reviewArgv;
         const structured = Boolean(i.brain?.decision && i.takeResults);
@@ -474,7 +624,26 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const wantJson = structured || relayJson;
         const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN);
         const r = await d.ssh(host, command, wantJson || i.takeStdout ? { capture: true, reviewOutput: true } : {});
-        if (hostRefused(r.rc)) { refusals.push(`${host}: ssh ${r.rc ?? 'unavailable'}`); d.log('host-refused', { host, rc: r.rc }); await d.ssh(host, `rm -rf ${rpath(outbox)}`, {}); continue; }
+        if (hostRefused(r.rc)) {
+          const why = `ssh ${r.rc ?? 'unavailable'}`;
+          refusals.push(`${host}: ${why}`);
+          if (pin && brain) {
+            dispatchRefused = true;
+            fallbackReasons.push(`${brain.reviewer} dispatch refused on ${host}: ${why}`);
+          }
+          d.log('host-refused', { host, rc: r.rc, reviewer, prs, why });
+          await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
+          if (handoff && !handoff('refused')) return EX_TEMPFAIL;
+          continue;
+        }
+        const results = wantJson && r.stdout ? reviewResultsFromStdout(r.stdout) : [];
+        const relayCode = brain?.relay && r.rc ? (results[0]?.refusal === RELAY_REVIEW_REFUSAL ? String(results[0]?.relayCode ?? 'refused')
+          : relayFailureCode(results[0]?.failureReason ?? results[0]?.error)) : null;
+        // Record the started reviewer before importing its result, which could otherwise change the ledger pin.
+        if (handoff && !handoff(relayCode ? 'refused' : 'started')) {
+          d.log('outbox-retained', { host, outbox, reviewer, prs, why: 'reassignment write failed' });
+          return EX_TEMPFAIL;
+        }
         if (prs.length) {
           const got = await d.ssh(host, back, { capture: true });
           if (got.stdout && got.stdout.length > 0) {
@@ -485,21 +654,19 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           } else d.fail?.(`no review file came back from ${host} (remote rc ${r.rc})`);
         }
         let rc = r.rc ?? 1;
-        const rows = await d.ssh(host, `cd ${rpath(outbox)} 2>/dev/null && tar -cf - . 2>/dev/null; true`, { capture: true });
+        const rows = await d.ssh(host, outboxBackCommand(outbox), { capture: true });
         if (rows.stdout && rows.stdout.length > 0) {
           try {
-            const m = await d.mergeOutbox(rows.stdout);
+            const run = handoff && brain?.runId && pr !== undefined ? { pr, reviewer: brain.reviewer, runId: brain.runId } : undefined;
+            const m = await d.mergeOutbox(rows.stdout, run);
             d.log('outbox-merged', { host, appended: m.appended, jud: m.jud });
             if (m.jud.some(j => !j.ok)) rc = rc || 1; // a JUD verdict not signed / saved here is a failed save
           } catch (e) { d.log('outbox-merge-failed', { host, error: String(e).slice(0, 160) }); rc = rc || 1; }
         }
         await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
-        const results = wantJson && r.stdout ? reviewResultsFromStdout(r.stdout) : [];
         d.log('done', { host, rc, ms: d.now() - t0 });
         // REVIEW-ON-SPOT-VIA-RELAY: the relay refused or dropped the turn — not this reviewer's failure (no failure row · no next
         //   reviewer): the call ends «retry wait» (EX_TEMPFAIL) and its caller places it again.
-        const relayCode = brain?.relay && rc ? (results[0]?.refusal === RELAY_REVIEW_REFUSAL ? String(results[0]?.relayCode ?? 'refused')
-          : relayFailureCode(results[0]?.failureReason ?? results[0]?.error)) : null;
         if (brain?.relay && relayCode) {
           const why = `${RELAY_REVIEW_REFUSAL}: hq:${brain.relay.backend} ${relayCode} on ${host} — retry wait`;
           d.log('relay-retry-wait', { host, reviewer, relayBackend: brain.relay.backend, relayCode, prs });
@@ -525,6 +692,9 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     if (acpException && localBrain) why += ` · ${i.localHost}: no local ${reviewer} slot`;
     // REVIEW-BUSY-NOT-LIMITED: this reviewer has an account on its HQ lane and every slot is held by its own other reviews — busy.
     if (acpException && localBrain && i.runLocal && reviewer) busyLane ??= reviewer;
+    if (pin && reviewer === pin.reviewer && !localBrain && !facts.hosts.some(h => accountOn(h.host))) {
+      reassignmentWhy ??= why;
+    }
     if (decision) placementFailures.push(`${reviewer}: ${why}`);
     if (reviewer === 'claude-acp') {
       const host = placed.kind === 'remote' ? placed.hosts[0] : i.localHost;
@@ -537,7 +707,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       if (next) {
         if (await waitBusy(next)) continue;
         if (busyWaitEnded) return EX_TEMPFAIL;
-        advance(next, fallback);
+        advance(next, fallback, refusals.length > 0);
         continue;
       }
     }
@@ -545,7 +715,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     if (next) {
       if (await waitBusy(next)) continue;
       if (busyWaitEnded) return EX_TEMPFAIL;
-      advance(next, `${reviewer} placement: ${placed.kind === 'wait' ? 'no eligible host' : why}`);
+      advance(next, `${reviewer} placement: ${placed.kind === 'wait' ? 'no eligible host' : why}`, refusals.length > 0);
       continue;
     }
     if (decision || d.now() - t0 >= i.policy.waitMaxMin * 60_000) {
@@ -680,6 +850,24 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
     // cap (review.yaml blocked.grok.weekly_cap_percent · 대표 11-11 70 %) is checked here, so a weighted grok slot never runs over it.
     reviewerBlocked: reviewer => liveReviewFailureBlocks(stateRoot)[reviewer]
       ?? (reviewer === 'grok' ? grokPlacementBlock(undefined, o.grokQuota) : null),
+    sticky: {
+      policy: () => loadReviewMixPolicy(),
+      read: (pr, mix, now) => liveStickyReview(stateRoot, pr, mix, now),
+      authors: (pr, mix) => {
+        if (!mix.independence) return [];
+        const { runGhCliWithResult } = require('../git-fs/gh-cli.js') as typeof import('../git-fs/gh-cli.js');
+        const result = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'headRefName,commits']);
+        if (!result.ok) return null;
+        try {
+          const value = JSON.parse(result.stdout.toString('utf8')) as { headRefName?: string; commits?: Array<{ messageHeadline?: string; messageBody?: string }> };
+          if (typeof value.headRefName !== 'string' || !Array.isArray(value.commits)) return null;
+          return authorFamilies({ branch: value.headRefName,
+            commits: value.commits.map(c => `${c.messageHeadline ?? ''}\n${c.messageBody ?? ''}`).join('\n') }, mix);
+        } catch { return null; }
+      },
+      attemptState: (...args) => reconcileStickyReassignment(stateRoot, ...args),
+      record: (...args) => recordStickyReassignment(stateRoot, ...args),
+    },
     prHeadSpent: (pr, head) => { try { return livePrHeadRetrySpent(stateRoot, pr, head); } catch { return null; } },
     reportBrain: (host, brain, result) => {
       try { liveBrainDoor().report({ host, candidate: { id: brain.id, provider: brain.provider, account: brain.account }, result, consumer: 'review-placement' }); }
@@ -697,7 +885,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(stateRoot, slots, reviewer),
     ssh: (host, command, o) => {
       const r = spawnSync('ssh', ['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${policy.sshConnectTimeoutSec}`, host, command],
-        { input: o.input, stdio: [o.input ? 'pipe' : 'ignore', o.capture || o.input ? 'pipe' : 'inherit', o.input || (o.capture && !o.reviewOutput) ? 'ignore' : 'inherit'], maxBuffer: 64 * 1024 * 1024 });
+        { input: o.input, timeout: o.timeoutMs, stdio: [o.input ? 'pipe' : 'ignore', o.capture || o.input ? 'pipe' : 'inherit', o.input || (o.capture && !o.reviewOutput) ? 'ignore' : 'inherit'], maxBuffer: 64 * 1024 * 1024 });
       return { rc: r.status, ...(o.capture && r.stdout ? { stdout: r.stdout as Buffer } : {}) };
     },
     out: (stdout) => { process.stdout.write(stdout); },
@@ -730,13 +918,13 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
     },
     overCapAllow: () => (require('./self-review-cli.js') as typeof import('./self-review-cli.js')).readOpReviewOverCapAllow(),
     seedOutbox: (prs) => seedOutboxTar(stateRoot, prs),
-    mergeOutbox: async (tar) => {
+    mergeOutbox: async (tar, run) => {
       const { mkdtempSync, rmSync } = require('node:fs') as typeof import('node:fs');
       const dir = mkdtempSync(join(require('node:os').tmpdir(), 'review-outbox-'));
       try {
         const x = spawnSync('tar', ['-C', dir, '-xf', '-'], { input: tar });
         if (x.status !== 0) throw new Error(`tar rc ${x.status}`);
-        const appended = mergeOutboxRows(dir, stateRoot);
+        const appended = mergeOutboxRows(dir, stateRoot, run);
         const cli = require('./self-review-cli.js') as typeof import('./self-review-cli.js');
         const judRows = readJsonl(join(dir, cli.JUD_SIGN_OUTBOX_FILE)) as unknown as import('./self-review-cli.js').JudSignOutboxRow[];
         const jud = judRows.length ? await cli.applyJudSignOutbox(judRows, { stateRoot, callerSeat: (process.env.ELANOUS_SEAT ?? process.env.ELANOUS_TRACK ?? '').trim() }) : [];
@@ -762,6 +950,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
 
 // ── REVIEW-REMOTE-OUTBOX: the caller's ledgers are the only ones written ─────────────────────────────────────────────────
 /** The ledgers a review body writes (relative to an instance root) — the rows that travel back to the caller. */
+export const OUTBOX_SEED_LINES = 'review-ledger-seed-lines';
 export const OUTBOX_LEDGERS = ['stage-ledger/review.jsonl', 'review-results/waiver-events.jsonl', 'feature-overlap/hot-records.jsonl'] as const;
 
 function readJsonl(path: string): Array<Record<string, unknown>> {
@@ -798,21 +987,42 @@ export function seedOutboxTar(stateRoot: string, prs: readonly number[]): Buffer
 
 /** Append each outbox ledger row the caller's ledger does not already hold (exact row · a seeded row is already there ·
  *  a retried merge appends nothing). Returns the rows appended per ledger. */
-export function mergeOutboxRows(outboxDir: string, stateRoot: string): Record<string, number> {
+export function mergeOutboxRows(outboxDir: string, stateRoot: string, run?: OutboxReviewRun): Record<string, number> {
   const { appendFileSync, mkdirSync } = require('node:fs') as typeof import('node:fs');
   const { join, dirname } = require('node:path') as typeof import('node:path');
   const out: Record<string, number> = {};
   for (const rel of OUTBOX_LEDGERS) {
     let text = ''; try { text = readFileSync(join(outboxDir, rel), 'utf8'); } catch { continue; }
-    const rows = text.split('\n').filter(l => l.trim());
-    if (!rows.length) continue;
-    const target = join(stateRoot, rel);
-    let have = new Set<string>(); try { have = new Set(readFileSync(target, 'utf8').split('\n').filter(l => l.trim())); } catch { /* new ledger */ }
-    const fresh = rows.filter(l => { if (have.has(l)) return false; have.add(l); return true; });
-    if (!fresh.length) { out[rel] = 0; continue; }
-    mkdirSync(dirname(target), { recursive: true });
-    appendFileSync(target, `${fresh.join('\n')}\n`);
-    out[rel] = fresh.length;
+    const merge = () => {
+      const target = join(stateRoot, rel);
+      let have = new Set<string>();
+      try { have = new Set(readFileSync(target, 'utf8').split('\n').filter(l => l.trim())); } catch { /* new ledger */ }
+      const rows = text.split('\n');
+      if (run && rel === OUTBOX_LEDGERS[0]) {
+        let boundary: string;
+        try { boundary = readFileSync(join(outboxDir, OUTBOX_SEED_LINES), 'utf8').trim(); } catch { boundary = ''; }
+        if (/^\d+$/u.test(boundary) && Number(boundary) < rows.length) {
+          for (let n = Number(boundary); n < rows.length; n++) {
+            if (!rows[n]?.trim()) continue;
+            let row: StageRow;
+            try { row = JSON.parse(rows[n]!) as StageRow; } catch { continue; }
+            if (row?.phase === 'result' && Number(row.meta?.pr) === run.pr &&
+                row.meta?.reviewer === run.reviewer && !row.meta.runId) {
+              rows[n] = JSON.stringify({ ...row, meta: { ...row.meta, runId: run.runId } });
+            }
+          }
+        }
+      }
+      const fresh = rows.filter(l => { if (!l.trim() || have.has(l)) return false; have.add(l); return true; });
+      if (!fresh.length) return 0;
+      mkdirSync(dirname(target), { recursive: true });
+      appendFileSync(target, `${fresh.join('\n')}\n`);
+      return fresh.length;
+    };
+    if (run && rel === OUTBOX_LEDGERS[0]) {
+      const { fileReviewLedgerStore } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
+      out[rel] = fileReviewLedgerStore(stateRoot).withLock(merge, () => { throw new Error('review ledger busy during outbox merge'); });
+    } else out[rel] = merge();
   }
   return out;
 }

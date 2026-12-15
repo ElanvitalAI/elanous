@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-AGENT-7AB6BC": {
+      "expect": "green",
+      "reason": "The phase and duty loaders read sibling YAML modules in an isolated universe and preserve inline configuration behavior.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

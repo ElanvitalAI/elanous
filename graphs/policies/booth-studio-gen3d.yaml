@@ -6,3 +6,44 @@ props:
   warn_faces: 100000
   max_count: 8
   rotation_step_deg: 90
+gen3d:
+  max_photo_mb: 7
+  max_encoded_glb_mb: 14
+  texture_size: 1024
+  decimation: 100000
+  seed: 42
+  max_conversion_micros: 100000
+  dpapi_timeout_ms: 10000
+  job_max_seconds: 600
+  timeout_margin_s: 60
+  preview:
+    model: triposr
+    cold_p50_s: 330
+    cold_p90_s: 360
+    warm_p50_s: 3.3
+    warm_p90_s: 5
+  quality:
+    model: trellis2
+    cold_p50_s: 470
+    cold_p90_s: 530
+    warm_p50_s: 140
+    warm_p90_s: 200
+  download_timeout_s: 30
+  text:
+    timeout_s: 90
+    max_image_mb: 7
+    max_description_chars: 500
+    prompt_template: >-
+      Use the built-in image generation tool to create exactly one PNG product photograph
+      of this booth prop: {{description}}. Show the full isolated object, centered on a
+      plain light background, in a three-quarter view with even lighting.
+      Do not add text, logos, people or other objects. Return after creating the image.
+engines: [runpod, meshy, higgsfield]
+runpod:
+  commercial_worker_tag: v3-commercial
+meshy:
+  seat_job: image-to-3d-meshy
+  own_secret_ref: MESHY_API_KEY
+  relay_files_prefix: /v1/grant/files/
+  timeout_s: 540
+  eta_s: 180

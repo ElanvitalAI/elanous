@@ -180,15 +180,24 @@ async function collectAcpRows(backend: 'agy' | 'claude', deps: UnifiedUsageDeps)
   const nowMs = (deps.now ?? Date.now)();
   let value: AcpUsagePools | null;
   const cached = deps.readAcpUsage ? undefined : acpUsageCache.get(backend);
-  if (cached && nowMs - cached.at < (cached.ok ? CLAUDE_USAGE_CACHE_MS : CLAUDE_USAGE_FAILURE_CACHE_MS)) value = cached.value;
-  else {
+  let observedAtMs = nowMs;
+  const failed = (detail: string): AccountUsageRow[] => [{
+    provider: backend, accountName: 'default', accountCount: 1, soleAccount: true,
+    credits: { status: 'error', detail },
+    quotaObservations: [{ account: 'default', pool: null, window: null, observedAtMs, status: 'error' }],
+    subscription: { status: 'unavailable', reason: 'query-does-not-supply' }, resetCredits: { status: 'not-applicable' },
+  }];
+  if (cached && nowMs - cached.at < (cached.ok ? CLAUDE_USAGE_CACHE_MS : CLAUDE_USAGE_FAILURE_CACHE_MS)) {
+    observedAtMs = cached.at;
+    if (!cached.ok) return failed('ACP quota query failed');
+    value = cached.value;
+  } else {
     try { value = await read(backend); acpUsageCache.set(backend, { at: nowMs, ok: true, value }); }
     catch (err) {
       acpUsageCache.set(backend, { at: nowMs, ok: false, value: null });
       const detail = err instanceof Error ? err.message : String(err);
       debug.log('usage', 'acp-usage-failed', { backend, detail });
-      return [{ provider: backend, accountName: 'default', accountCount: 1, soleAccount: true, credits: { status: 'error', detail },
-        subscription: { status: 'unavailable', reason: 'query-does-not-supply' }, resetCredits: { status: 'not-applicable' } }];
+      return failed(detail);
     }
   }
   if (!value) return [];
@@ -202,6 +211,14 @@ async function collectAcpRows(backend: 'agy' | 'claude', deps: UnifiedUsageDeps)
     return {
       provider: backend,
       accountName: pool,
+      quotaObservations: value!.pools.filter((w) => w.pool === pool).map((w) => {
+        const key = { account: 'default', pool, window: w.window, observedAtMs };
+        const resetsAtMs = resetMs(w);
+        return Number.isFinite(w.remainingPct)
+          ? { ...key, status: 'ok', remainingPercent: w.remainingPct,
+              ...(resetsAtMs !== null && Number.isFinite(resetsAtMs) ? { resetsAtMs } : {}) }
+          : { ...key, status: 'unknown' };
+      }),
       accountCount: names.length,
       soleAccount: names.length === 1,
       credits: {
@@ -281,13 +298,23 @@ async function collectClaudeRows(deps: UnifiedUsageDeps): Promise<AccountUsageRo
     const snap = await fetchClaude();
     const fiveHour = snap.windows.find((w) => w.model === undefined && w.kind === 'session');
     const weekly = snap.windows.find((w) => w.model === undefined && w.kind === 'weekly');
-    return [{ ...base, credits: claudeCreditsFromWindow(fiveHour), subscription: claudeSubscriptionFromWindow(weekly) }];
+    return [{
+      ...base,
+      credits: claudeCreditsFromWindow(fiveHour),
+      subscription: claudeSubscriptionFromWindow(weekly),
+      quotaObservations: snap.windows.filter((w) => Number.isFinite(w.used)).map((w) => ({
+        account: base.accountName, pool: w.model ?? null, window: w.kind, status: 'ok',
+        remainingPercent: Math.max(0, Math.min(100, 100 - w.used)),
+        ...(isValidEpochMs(w.resetsAt) ? { resetsAtMs: w.resetsAt } : {}),
+      })),
+    }];
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     debug.log('usage', 'claude-fetch-failed', { detail });
     return [{
       ...base,
       credits: { status: 'error', detail },
+      quotaObservations: [{ account: base.accountName, pool: null, window: null, status: 'error' }],
       subscription: { status: 'unavailable', reason: 'query-does-not-supply' },
     }];
   }

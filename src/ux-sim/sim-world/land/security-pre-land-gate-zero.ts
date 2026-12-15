@@ -4,8 +4,10 @@
 // («re-run pregate»), an unknown-count review FAIL, a receipt without its security block (`receipt-security-repair`), and the switch
 // itself (time-boxed · missing file = blocking). The scene drives the real tickLand ⊕ the real review admission ⊕ the SHIPPED
 // graphs/policies/security-review.yaml and land-review-hold.yaml (no literal policy):
+// REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ②): an UNKNOWN finding count is no longer a security wait to remove — it is a parse
+// failure, read again before anything lands (second scene). The first scene's FAIL counts its security finding (security stays post-land).
 //   ① #A touches a security-4 auth path and waits for its current-head receipt. The receipt has NO readable security block, its review
-//      is a FAIL with an unknown security count AND the land graph's security facts carry a real auth finding → it lands on the next tick: 0 pre-land security decisions
+//      is a FAIL with a counted security finding AND the land graph's security facts carry a real auth finding → it lands on the next tick: 0 pre-land security decisions
 //      (review-required · security-finding · receipt-security-repair), the landed row carries the post-land receipt line
 //   ② the twice-daily window opens: exactly ONE post-land security review row (queued · scope security-4) ⊕ ONE security FU row
 //      (owner fu_owner) ⊕ ONE board cell SECURITY-FU-<A> (owner fu_owner · contract security4 authz) · no revert
@@ -19,7 +21,7 @@ import type { ChecklistAddInput } from '../../../release-loop/checklist.js';
 import { readLedger, tickLand, UNKNOWN_REVIEW_FAIL_HIT, type LandDeps, type PrInfo, type TerraReview } from '../../../land-graph/land-graph.js';
 import { inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue } from '../../../land-graph/post-land-security-fu.js';
 import { loadRepairCellPolicy } from '../../../land-graph/repair-cell.js';
-import { loadReviewHoldPolicy, reviewAdmission } from '../../../land-graph/review-hold.js';
+import { loadReviewHoldPolicy, reviewAdmission, type ReviewRecord } from '../../../land-graph/review-hold.js';
 import { liveSecurityReviewState, loadSecurityReviewPolicy } from '../../../land-graph/security-review-policy.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -28,7 +30,7 @@ const PRE_LAND_SECURITY = new Set(['review-required', 'security-finding', 'recei
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SECURITY-PRE-LAND-GATE-ZERO',
-  title: 'A security-4 PR with an unreadable receipt security block, an unknown-count FAIL and a real finding lands first; the window opens one post-land review, one FU row and one FU cell',
+  title: 'A security-4 PR with an unreadable receipt security block, a counted security FAIL and a real finding lands first; the window opens one post-land review, one FU row and one FU cell',
   async run({ random }) {
     const root = mkdtempSync(join(tmpdir(), 'sim-sec-pre-land-zero-'));
     try {
@@ -53,7 +55,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const cells: Array<{ version: string; input: ChecklistAddInput }> = [];
       const ids = new Set<string>();
       let addFailures = 1;
-      const unknownCountFail = { head: a.head, verdict: 'fail', reviewer: 'terra', at: new Date(outside - 600_000).toISOString(), must: 1 };
+      const securityFail = { head: a.head, verdict: 'fail', reviewer: 'terra', at: new Date(outside - 600_000).toISOString(), must: 1, security: 1 };
       const d: LandDeps = {
         now: () => new Date(clock), stateRoot: root, mode: 'live', slots: 1,
         listPrs: async () => open,
@@ -69,13 +71,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         security: n => (n === a.number ? ['auth:refresh token accepted without scope check'] : []),
         terra: () => ({ verdict: 'fail', securityFindings: ['auth bypass: refresh token accepted without scope check'] }),
         postLandReadback: () => null,
-        // the real admission: receipt security block unreadable · an unknown-count FAIL · post-land from the shipped switch
+        // the real admission: receipt security block unreadable · a counted security FAIL · post-land from the shipped switch
         reviewHold: pr => {
           const adm = reviewAdmission({
             pr: pr.number, head: pr.head, title: pr.title, labels: [], files: pr.files, landHold: null,
             pregateSecurity: 'unreadable',
             postLand: liveSecurityReviewState(new Date(clock), sec).advisory,
-            reviews: [unknownCountFail], waivers: [], carries: () => ({ same: false, unmeasured: false, reason: 'n/a' }), now: clock,
+            reviews: [securityFail], waivers: [], carries: () => ({ same: false, unmeasured: false, reason: 'n/a' }), now: clock,
           }, hold);
           admissions.push(adm.admit ? `admit:${adm.via}` : `wait:${adm.cls}`);
           return adm;
@@ -135,17 +137,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } finally { rmSync(root, { recursive: true, force: true }); }
   },
 }, {
-  // SECURITY-PRE-LAND-GATE-REMOVE (terra r1 #6): an unknown-count FAIL on a NON-security-4 path lands, carries the receipt line ⊕ the
-  // unknown hit, and the window gives it ONE security-only review (not closed blind below the threshold) · its scored readback with a
+  // SECURITY-PRE-LAND-GATE-REMOVE (terra r1 #6): a post-land security FAIL on a NON-security-4 path lands, carries the receipt line ⊕ the
+  // check hit, and the window gives it ONE security-only review (not closed blind below the threshold) · its scored readback with a
   // secret finding then opens ONE FU row ⊕ ONE SECURITY-FU cell whose contract class is the score's basis (secret — not the path).
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ②): the FAIL first comes with an UNKNOWN finding count — the land waits a same-head
+  // re-read (review-required · nothing lands); the re-read counts one security finding and that reading lands (security post-land).
+  // Re-read allowance pinned to 1 (shipped 0 until REVIEW-UNKNOWN-REREAD-LOOP).
   id: 'SECURITY-UNKNOWN-FAIL-POST-LAND-REVIEW',
-  title: 'An unknown-count FAIL on a non-security path lands, gets one post-land security review in the window, and its scored readback opens one FU cell',
+  title: 'An unknown-count FAIL on a non-security path waits one re-read; the counted re-read lands, gets one post-land security review in the window, and its scored readback opens one FU cell',
   async run({ random }) {
     const root = mkdtempSync(join(tmpdir(), 'sim-sec-unknown-fail-'));
     try {
       const sec = loadSecurityReviewPolicy();
       const fu = loadSecurityFuPolicy();
-      const hold = loadReviewHoldPolicy();
+      // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the shipped re-read allowance is 0 (OP 안 A) until REVIEW-UNKNOWN-REREAD-LOOP lands — this scene
+      // proves the re-read branch, so the allowance is pinned to 1 (every other knob is the shipped file's).
+      const hold = { ...loadReviewHoldPolicy(), unknownCountReread: 1 };
       const day = Date.parse('2026-12-13T00:00:00+09:00');
       const [wh, wm] = fu.windowsKst[1]!.split(':').map(Number) as [number, number];
       const inside = day + (wh * 60 + wm + Math.floor(random() * Math.max(1, fu.windowMin - 10))) * 60_000;
@@ -157,6 +164,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const requests: number[] = [];
       let readback: TerraReview | null = null;
       const cells: string[] = []; const ids = new Set<string>(); const cellClasses: string[] = [];
+      const reviews: ReviewRecord[] = [{ head: b.head, verdict: 'fail', reviewer: 'terra', at: new Date(clock - 600_000).toISOString(), must: 1 }];
       const d: LandDeps = {
         now: () => new Date(clock), stateRoot: root, mode: 'live', slots: 1,
         listPrs: async () => open,
@@ -171,7 +179,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           pr: pr.number, head: pr.head, title: pr.title, labels: [], files: pr.files, landHold: null,
           pregateSecurity: { status: 'LIGHT_PASS_NOT_FULL_GATE', candidates: 0 },
           postLand: liveSecurityReviewState(new Date(clock), sec).advisory,
-          reviews: [{ head: pr.head, verdict: 'fail', reviewer: 'terra', at: new Date(clock - 600_000).toISOString(), must: 1 }],
+          reviews,
           waivers: [], carries: () => ({ same: false, unmeasured: false, reason: 'n/a' }), now: clock,
         }, hold),
         securityReview: now => liveSecurityReviewState(now, sec),
@@ -181,6 +189,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         land: async pr => { merged.add(pr.number); return { rc: 0, text: '' }; },
         post: () => {}, record: () => {},
       };
+      // the unknown-count FAIL: no landing · a same-head re-read asked (review-required)
+      const t0 = await tickLand(d);
+      const asked = t0.decisions.find(x => x.pr === b.number);
+      const reread = { landed: t0.landed.length, action: asked?.action ?? null, cls: asked?.cls ?? null, unknown: !!asked?.why?.includes('finding count unknown') };
+      // the re-read of the same head counts one security finding
+      clock += 60_000;
+      reviews.push({ head: b.head, verdict: 'fail', reviewer: 'terra', at: new Date(clock - 30_000).toISOString(), must: 1, security: 1 });
       const t1 = await tickLand(d);
       const landed = readLedger(root).find(r => r.pr === b.number && r.event === 'landed');
       open = []; clock = inside; liveSnapshot = true;
@@ -191,9 +206,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await tickLand(d);
       clock += 60_000;
       await tickLand(d);
-      const got = { landed: t1.landed, line: !!landed?.why?.includes(sec.receiptLine) && !!landed?.why?.includes(UNKNOWN_REVIEW_FAIL_HIT),
+      const got = { reread, landed: t1.landed, line: !!landed?.why?.includes(sec.receiptLine) && !!landed?.why?.includes(UNKNOWN_REVIEW_FAIL_HIT),
         afterWindow, requests: requests.length, fu: readSecurityFuQueue(root).map(r => `${r.pr}:${r.source ?? '-'}:${(r.classes ?? []).join('+')}`), cells, cellClasses };
-      const ok = got.landed.join(',') === String(b.number) && got.line
+      const ok = reread.landed === 0 && reread.action === 'wait' && reread.cls === 'review-required' && reread.unknown
+        && got.landed.join(',') === String(b.number) && got.line
         && afterWindow.requests === 1 && afterWindow.fu === 0 && afterWindow.cells === 0
         && got.requests === 1 && got.fu.join(',') === `${b.number}:review:secret` && got.cells.join(',') === `SECURITY-FU-${b.number}`
         && cellClasses.join(',') === 'secret';

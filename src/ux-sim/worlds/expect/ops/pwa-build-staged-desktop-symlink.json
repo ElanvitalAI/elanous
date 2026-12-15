@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PWA-BUILD-STAGED-DESKTOP-SYMLINK": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The installed PWA package builds a static export without a TypeScript module parse error."
+    }
+  }
+}

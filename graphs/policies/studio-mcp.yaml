@@ -1,0 +1,239 @@
+owners: [elanous-desktop, atelier]
+commands: [gen3d, open.in_atelier, booth.place, panel.generate, image, video, booth.render, export.psd]
+tool_timeout_sec: 600
+default_quality: preview
+qualities: [preview, high]
+title:
+  en: Generate a 3D model
+  ko: 3D 모델 생성
+inputs:
+  image_path:
+    en: Image for a new 3D model. Omit when recovering.
+    ko: 새 3D 모델에 쓸 이미지 경로입니다. 회수할 때는 생략하세요.
+  request_id:
+    en: Recover a billed 3D model without a new charge. Omit image_path and prompt.
+    ko: 이미 청구된 3D 모델을 추가 비용 없이 받는 요청 ID입니다. image_path와 prompt는 생략하세요.
+refusals:
+  no-credit:
+    en: Connect your own key or redeem a class code for 3D generation.
+    ko: 3D 생성에 사용할 개인 키를 연결하거나 실습 코드를 등록하세요.
+  seat-ended:
+    en: The class session has ended or has no 3D credit left.
+    ko: 실습이 끝났거나 3D 생성 크레딧을 모두 사용했습니다.
+  engine-unavailable:
+    en: The 3D engine is unavailable. Try again later.
+    ko: 3D 엔진을 사용할 수 없습니다. 나중에 다시 시도하세요.
+  bad-image:
+    en: Choose a valid image or enter a prompt.
+    ko: 유효한 이미지를 선택하거나 프롬프트를 입력하세요.
+  bad-arguments:
+    en: Supply either an image or prompt, or a valid request ID.
+    ko: 이미지·프롬프트와 유효한 요청 ID 중 하나만 입력하세요.
+  recover-pending:
+    en: The 3D model is still processing. Retry with the same request ID.
+    ko: 3D 모델을 만드는 중이에요. 잠시 후 같은 요청 ID로 다시 받으세요.
+  recover-expired:
+    en: The 3D model recovery window has closed.
+    ko: 3D 모델 회수 기한이 지났어요.
+  recover-exhausted:
+    en: The 3D model recovery attempt limit has been reached.
+    ko: 3D 모델 회수 시도 횟수를 모두 사용했어요.
+  recover-unsupported:
+    en: This provider does not support 3D model recovery.
+    ko: 이 공급자는 3D 모델 회수를 지원하지 않아요.
+  not-found:
+    en: No matching 3D model was found for this seat.
+    ko: 이 좌석에서 해당 3D 모델을 찾을 수 없어요.
+  run-failed:
+    en: The 3D model job failed.
+    ko: 3D 모델 작업이 실패했어요.
+connect_refusals:
+  server-key-taken:
+    en: 'Codex config.toml already has its own {key} server entry. Remove it first to connect.'
+    ko: 'Codex config.toml에 이미 직접 설정한 {key} 서버 항목이 있습니다. 먼저 제거한 뒤 연결하세요.'
+  config-error:
+    en: 'Could not update Codex config.toml. Check CODEX_HOME and permissions.'
+    ko: 'Codex config.toml을 수정할 수 없습니다. CODEX_HOME과 권한을 확인하세요.'
+seat_jobs:
+  - id: image-to-3d-meshy
+    engine: meshy
+  - id: image-to-3d
+    engine: runpod
+    stages:
+      preview: preview
+      high: quality
+app_bridge:
+  request_folder: .elanous/studio-commands
+  timeout_ms: 300000
+  poll_ms: 50
+  max_message_bytes: 65536
+  max_text_length: 2048
+  install:
+    win32:
+      - '{LOCALAPPDATA}/Programs/{base}/{base}.exe'
+    darwin:
+      - '/Applications/{base}.app/Contents/MacOS/{base}'
+  files:
+    prop: { extensions: [.glb], max_bytes: 52428800 }
+    picture: { extensions: [.png, .jpg], max_bytes: 20971520 }
+    brand: { extensions: [.json], max_bytes: 65536 }
+  walls: [back, left, right, center]
+  side_walls: [left, right]
+  panels: [back, left, right, fascia, counter]
+  psd:
+    command: export.psd
+    extension: .psd
+    max_name_length: 120
+    max_collision_attempts: 100
+  titles:
+    open: { en: Open a studio asset, ko: 스튜디오에서 파일 열기 }
+    place: { en: Place a booth prop, ko: 부스 소품 배치 }
+    panel: { en: Generate a brand panel, ko: 브랜드 패널 생성 }
+    render: { en: Render the booth as PNG, ko: 부스 PNG 렌더 }
+    psd: { en: Export a brand panel as PSD, ko: 브랜드 패널 PSD 내보내기 }
+  refusals:
+    atelier-not-installed:
+      en: 'Install {app} from the desktop downloads.'
+      ko: '데스크톱 다운로드에서 {app} 설치본을 받으세요.'
+    app-timeout:
+      en: The studio did not respond in time.
+      ko: 스튜디오가 제한 시간 안에 응답하지 않았습니다.
+    app-busy:
+      en: The studio is busy exporting a render. Try again in a moment.
+      ko: 스튜디오가 다른 렌더를 내보내는 중입니다. 잠시 후 다시 시도하세요.
+    unknown-command:
+      en: The studio command is unknown.
+      ko: 알 수 없는 스튜디오 명령입니다.
+    bad-path:
+      en: Choose an existing file with a supported extension and size.
+      ko: 지원하는 확장자와 크기의 파일을 선택하세요.
+    bad-arguments:
+      en: Check the studio command arguments.
+      ko: 스튜디오 명령의 인자를 확인하세요.
+    panel-not-placed:
+      en: Generate or place a brand panel on the booth before exporting PSD.
+      ko: PSD를 내보내기 전에 부스에 브랜드 패널을 먼저 배치하세요.
+    engine-missing:
+      en: PSD engine required. Download it or save a print PNG.
+      ko: PSD 엔진이 필요합니다. 엔진을 받거나 인쇄용 PNG로 저장하세요.
+    engine-integrity:
+      en: PSD engine verification failed. Download it again or save a print PNG.
+      ko: PSD 엔진 검증에 실패했습니다. 엔진을 다시 받거나 인쇄용 PNG로 저장하세요.
+    engine-unavailable:
+      en: The PSD engine for this device has not been verified. Save a print PNG.
+      ko: 이 기기의 PSD 엔진은 실기 검증 대기 중입니다. 인쇄용 PNG로 저장하세요.
+    input:
+      en: This panel exceeds the PSD export limits. You can still save a print PNG.
+      ko: 이 패널은 PSD 내보내기 한도를 초과합니다. 인쇄용 PNG로 저장할 수 있습니다.
+    cli:
+      en: The PSD engine could not export this panel.
+      ko: PSD 엔진이 패널을 내보내지 못했습니다.
+    verify:
+      en: The exported layers failed verification. No PSD was saved.
+      ko: 레이어를 다시 확인하지 못해 PSD를 저장하지 않았습니다.
+    save:
+      en: Could not save the PSD or prepare its engine.
+      ko: PSD를 저장하거나 엔진을 준비하지 못했습니다.
+image:
+  sizes: [1024x1024, 1536x1024, 1024x1536]
+  title: { en: Generate a PNG image, ko: PNG 이미지 생성 }
+  refusals:
+    bad-prompt:
+      en: Enter a prompt and use a supported width and height together.
+      ko: 프롬프트를 입력하고 지원하는 너비와 높이를 함께 지정하세요.
+    bad-path:
+      en: Choose an output folder inside the workspace.
+      ko: 작업 폴더 안에 저장할 폴더를 지정하세요.
+    no-credit:
+      en: Redeem a class code with image credit.
+      ko: 이미지 생성 크레딧이 있는 실습 코드를 등록하세요.
+    seat-ended:
+      en: The class session has ended.
+      ko: 실습이 종료되었습니다.
+    engine-unavailable:
+      en: Could not generate a PNG. Try again later.
+      ko: PNG 이미지를 생성하지 못했습니다. 나중에 다시 시도하세요.
+
+video:
+  inputs:
+    image_path: { en: Render for a new video. Omit when recovering., ko: 새 영상에 쓸 렌더 경로입니다. 회수할 때는 생략하세요. }
+    request_id: { en: Recover a billed video without a new charge. Omit image_path., ko: 이미 청구된 영상을 추가 비용 없이 받는 요청 ID입니다. image_path는 생략하세요. }
+  title: { en: Create a tour video from one render, ko: 렌더 한 장으로 투어 영상 만들기 }
+  refusals:
+    bad-path: { en: Supply either a render or a valid request ID. Keep paths inside the workspace., ko: 렌더와 유효한 요청 ID 중 하나만 입력하고 작업 공간 안의 경로를 선택하세요. }
+    recover-pending: { en: The video is still processing. Retry with the same request ID., ko: 영상을 만드는 중이에요. 잠시 후 같은 요청 ID로 다시 받으세요. }
+    recover-expired: { en: The video recovery window has closed., ko: 영상 회수 기한이 지났어요. }
+    recover-exhausted: { en: The video recovery attempt limit has been reached., ko: 영상 회수 시도 횟수를 모두 사용했어요. }
+    recover-unsupported: { en: This provider does not support video recovery., ko: 이 공급자는 영상 회수를 지원하지 않아요. }
+    not-found: { en: No matching video was found for this seat., ko: 이 좌석에서 해당 영상을 찾을 수 없어요. }
+    run-failed: { en: The video job failed., ko: 영상 작업이 실패했어요. }
+    bad-image: { en: Choose a readable render image., ko: 읽을 수 있는 렌더 이미지를 선택하세요. }
+    bad-prompt: { en: Enter a camera movement or omit the prompt., ko: 카메라 움직임을 입력하거나 설명을 비워 두세요. }
+    bad-duration: { en: Choose an allowed video length., ko: 허용된 영상 길이를 선택하세요. }
+    no-credit: { en: Redeem a class code with video credit., ko: 영상 실습이 포함된 코드를 등록하세요. }
+    seat-ended: { en: This class seat has expired., ko: 실습 좌석의 사용 기한이 지났어요. }
+    seat-cap-reached: { en: You have already used the one video for this seat., ko: 이 좌석의 영상 1건을 이미 썼어요. }
+    engine-unavailable: { en: Could not create or save the video., ko: 영상을 만들거나 저장하지 못했어요. }
+weave: { namespace: studio, contract_version: 1, provider_tier: free, run_folder: studio-weaves }
+claude_desktop:
+  config_filename: claude_desktop_config.json
+  state_file_prefix: .eln-claude-mcp-
+  download_url: https://claude.ai/download
+  write_retry_attempts: 20
+  write_retry_delay_ms: 50
+  concurrent_write_retries: 1
+  win32_resolution_order:
+    - msix-config-file
+    - standard-config-file
+    - msix-config-dir
+    - standard-config-dir
+  config_dirs:
+    darwin:
+      - '{HOME}/Library/Application Support/Claude'
+    win32:
+      - '{APPDATA}/Claude'
+  msix_packages_dir: '{LOCALAPPDATA}/Packages'
+  msix_package_prefix: 'Claude_'
+  msix_config_subpath: 'LocalCache/Roaming/Claude'
+  install_paths:
+    darwin:
+      - '/Applications/Claude.app'
+      - '{HOME}/Applications/Claude.app'
+    win32:
+      - '{LOCALAPPDATA}/AnthropicClaude/claude.exe'
+      - '{LOCALAPPDATA}/Programs/claude-desktop/Claude.exe'
+      - '{LOCALAPPDATA}/Microsoft/WindowsApps/Claude.exe'
+      - '{ProgramFiles}/Claude/Claude.exe'
+  refusals:
+    not-installed:
+      en: "Claude desktop isn't on this computer. Install it, then connect right here."
+      ko: "이 컴퓨터에 Claude 데스크톱이 없어요. 설치한 뒤 여기서 바로 연결할 수 있어요."
+    server-key-taken:
+      en: "Claude's settings already have another entry with the same name. Remove it first to connect."
+      ko: "Claude 설정에 같은 이름의 다른 항목이 있어요. 먼저 지운 뒤 연결하세요."
+    server-edited:
+      en: "The connected entry in Claude's settings was edited manually, so it was kept. Review or remove it manually, then try again."
+      ko: "Claude 설정의 연결 항목이 직접 수정되어 지우지 않았어요. 내용을 확인하고 직접 지우거나 되돌린 뒤 다시 시도하세요."
+    config-error:
+      en: "Couldn't write Claude's settings file — it may be open elsewhere or not writable"
+      ko: "Claude 설정 파일을 못 썼어요 — 파일이 다른 곳에서 열려 있거나 쓰기 권한이 없어요"
+
+elanous_connect_refusals:
+  mcp-disabled:
+    en: 'Enable both MCP and the {key} server in Elanous settings, then reconnect.'
+    ko: 'Elanous 설정에서 MCP와 {key} 서버를 모두 켠 뒤 다시 연결하세요.'
+  server-key-taken:
+    en: 'Elanous already has a {key} server entry. Check it before connecting.'
+    ko: 'Elanous에 이미 {key} 서버 항목이 있습니다. 연결 전에 확인하세요.'
+  config-error:
+    en: 'Check the Elanous configuration and directory permissions.'
+    ko: 'Elanous 설정과 폴더 권한을 확인하세요.'
+  server-missing:
+    en: 'The {key} server or its runtime could not be found. Check the installation.'
+    ko: '{key} 서버 또는 실행 파일을 찾을 수 없습니다. 설치 상태를 확인하세요.'
+  server-edited:
+    en: 'The {key} entry changed. Review it and restore the original entry before disconnecting, or remove it manually.'
+    ko: '{key} 서버 항목이 변경되었습니다. 내용을 확인하고 원래 항목으로 되돌린 뒤 분리하거나 직접 삭제하세요.'
+elanous_links:
+  settings: https://docs.elanous.ai/reference/configuration/
+  install: https://docs.elanous.ai/getting-started/install/

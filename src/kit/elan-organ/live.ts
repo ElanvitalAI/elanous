@@ -1,7 +1,7 @@
 // kit/elan-organ/live — a `level: live` organ really starts its task Elans (ELAN-ORGAN-LIVE-STARTELAN · 0.4.5 P0 · 대표 12-04 «부서
 //엘란은 하나의 러너 안의 역할이 아니라 진짜 엘란 — 자기 임대 · 몸 · 기억 · 두뇌»).
 //
-// S: the organ engine (#42288) decides formation · captain · split · reap · dissolve, and the 12-03 경동기획 demo showed it — but the
+// S: the organ engine (#42288) decides formation · captain · split · reap · dissolve, and the 12-03 고객사 demo showed it — but the
 //    department Elans were roles inside one runner: no startElan life (own lease · body · memory · brain), no door, no death.
 // C: a live organ had nothing that turns a `split` into a running Elan, watches it end or die, gives its lease back and starts the
 //    next one — so «one Elan dies → the organ heals» and «each department thinks with its own brain» could not happen.
@@ -396,7 +396,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     }
     // ── aggregate@1: every unit done and no Elan running → the captain merges · checks · decides (a reassign = one rework unit) ──
     if (!packaged && !running.size && units.every(u => done.has(u.id))) {
-      // BRILS 예행 3 D11 — the parts that just ended go on the board before the captain merges and asks the owner: the
+      // CUSTOMER-A 예행 3 D11 — the parts that just ended go on the board before the captain merges and asks the owner: the
       // sign-off can wait minutes, and the last writer stayed «Working» on the stage the whole time (its node.done and
       // artifacts arrived after the approval, stamped with the old time). Started/refused facts still follow this tick's moves.
       const finished = factsQueue.filter(f => f.kind !== 'started' && f.kind !== 'refused');

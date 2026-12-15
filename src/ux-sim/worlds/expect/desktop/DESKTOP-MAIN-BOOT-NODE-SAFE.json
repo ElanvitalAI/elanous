@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-MAIN-BOOT-NODE-SAFE": {
+      "expect": "green",
+      "greenSince": "DESKTOP-MAIN-BOOT-NODE-SAFE",
+      "reason": "The real desktop main build loads under Node with electron stubbed; a Bun-only top-level path turns the smoke RED (ERR_INVALID_ARG_TYPE); under Bun the terminate policy still comes from the repo YAML."
+    }
+  }
+}

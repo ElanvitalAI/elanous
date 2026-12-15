@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createHash, createHmac } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTuiMemberSession } from '../../tui/member-session-contract.js';
@@ -377,9 +377,59 @@ test('Nexus signing key persists privately and refuses a world-readable replacem
   expect(() => loadAppBuildRunAuthorityKey(path)).toThrow('BUILD_RUN_AUTHORITY_REFUSED');
 });
 
+test('Nexus signing key is created and reloaded through a symlink state root', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-authority-'))); roots.push(root);
+  const state = join(root, 'state');
+  const alias = join(root, 'state-link');
+  mkdirSync(state, { mode: 0o700 });
+  symlinkSync(state, alias, 'junction');
+  const path = join(alias, 'run-authority.key');
+  const key = loadAppBuildRunAuthorityKey(path);
+  expect(key).toMatch(/^[a-f0-9]{64}$/u);
+  expect(readFileSync(join(state, 'run-authority.key')).toString('hex')).toBe(key);
+  expect(loadAppBuildRunAuthorityKey(path)).toBe(key);
+  chmodSync(path, 0o644);
+  expect(() => loadAppBuildRunAuthorityKey(path)).toThrow('BUILD_RUN_AUTHORITY_REFUSED');
+});
+
+test('Nexus refuses a signing key file symlink even when its target is private', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-authority-'))); roots.push(root);
+  const target = join(root, 'target.key');
+  loadAppBuildRunAuthorityKey(target);
+  const path = join(root, 'run-authority.key');
+  symlinkSync(target, path, 'file');
+  expect(() => loadAppBuildRunAuthorityKey(path)).toThrow('BUILD_RUN_AUTHORITY_REFUSED');
+});
+
+test('run authority issues through a symlink state root and refuses a linked seal', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-authority-'))); roots.push(root);
+  const state = join(root, 'state');
+  const alias = join(root, 'state-link');
+  mkdirSync(state, { mode: 0o700 });
+  symlinkSync(state, alias, 'junction');
+  const session = { nexusUrl: 'https://api.elanous.ai', appSlug: 'synthetic-app', sessionToken: 'aps_synthetic' };
+  const authority = createAppBuildRunAuthority({ root: join(alias, 'authority'),
+    hostKey: loadAppBuildRunAuthorityKey(join(alias, 'issuer.key')),
+    retainedSession: () => session, relayKeyFingerprint: () => sha('emk-synthetic') });
+  const grant = { ownerId: 'synthetic-owner', userSlug: 'syntheticowner', runId: 'run-1',
+    appSlug: 'synthetic-app', sourceHead: 'f'.repeat(40), issuerExpiresAt: '2099-01-01T00:00:00Z' };
+  authority.issue(grant, session);
+  const resolveOwner = () => authority.resolve(grant.runId, grant.appSlug, grant.sourceHead);
+  expect(resolveOwner()).toEqual({ memberId: 'synthetic-owner', userSlug: 'syntheticowner' });
+  const seal = join(state, 'authority', 'run-1.json');
+  const target = join(state, 'saved-seal.json');
+  renameSync(seal, target);
+  symlinkSync(target, seal, 'file');
+  expect(resolveOwner()).toBeNull();
+});
+
 test('server deployment credential stays private; session refresh, revocation and offline failure are bounded', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-deployment-grant-'))); roots.push(root);
-  const path = join(root, 'grants');
+  const state = join(root, 'state');
+  const alias = join(root, 'state-link');
+  mkdirSync(state, { mode: 0o700 });
+  symlinkSync(state, alias, 'junction');
+  const path = join(state, 'grants');
   let sessionToken = 'aps_synthetic_first';
   let valid = true; let offline = false; let wrongOwner = false; let ambiguousAlias = false;
   let wrongApprovalId = false;
@@ -411,7 +461,7 @@ test('server deployment credential stays private; session refresh, revocation an
       ...(ambiguousAlias ? { ownerId: input.ownerId } : {}) },
       { status: 201 });
   }) as typeof fetch;
-  const provider = createAppDeploymentGrantProvider({ root: path, fetcher,
+  const provider = createAppDeploymentGrantProvider({ root: join(alias, 'grants'), fetcher,
     getSession: () => ({ nexusUrl: 'https://api.elanous.ai', sessionToken, appSlug: input.appSlug }) });
   await expect(provider.issue({ ...input, approvalId: undefined })).rejects.toThrow('DEPLOYMENT_GRANT_REFUSED');
   expect(requests).toHaveLength(0);
@@ -435,6 +485,15 @@ test('server deployment credential stays private; session refresh, revocation an
     authorization: 'Bearer aps_synthetic_first' });
   expect(await provider.introspect('grant-a')).toEqual(publicBinding);
   expect(requests.at(-1)?.authorization).toBe('Bearer ' + credential);
+  const stored = join(path, 'grant-a.json');
+  const target = join(state, 'saved-grant.json');
+  renameSync(stored, target);
+  symlinkSync(target, stored, 'file');
+  const requestCount = requests.length;
+  expect(await provider.introspect('grant-a')).toBeNull();
+  expect(requests).toHaveLength(requestCount);
+  rmSync(stored);
+  renameSync(target, stored);
   sessionToken = 'aps_synthetic_refreshed';
   expect(await provider.introspect('grant-a')).toEqual(publicBinding);
   wrongOwner = true;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-DECIDE-SLOW-PR-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-DECIDE-SLOW-PR-FU",
+      "reason": "Two processes recording different down hosts at once keep every row; one long-lived reader asks a remembered host and its own failed host again once the window passed; an unwritable memory falls back to one connect timeout per tick."
+    }
+  }
+}

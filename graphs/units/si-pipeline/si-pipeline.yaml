@@ -138,6 +138,8 @@ edges:
       regate: regate
       open-pr: open-pr
       merge-conflict: merge-conflict
+      # FLEET-BATCH-PR-REPAIR-NO-COMMIT: a worktree-only completion (`--no-open-pr` · a PR-repair capsule) ends here, as from open-pr
+      worktree-completed: worktree-completed
   - from: regate
     on: outcome
     map:

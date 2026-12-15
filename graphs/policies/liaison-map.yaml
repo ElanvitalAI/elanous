@@ -81,86 +81,10 @@ actors:
   # PIPELINE-RNR-ONE-STREAM: pregate 단계 A(옛 GUARDIAN) — 실행 문 주인 = 책임 주인 · 수호자 = 공급(옆) · 둘째 칸 = COS
   GATE-DESK:      { kind: loop, area: 게이트 접수처 · pregate 단계 A · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: COS, side: [GUARDIAN, JUDGE-BUTLER, TRAIN-MANAGER], deputy: GUARDIAN }
 
-# 사건 종류 → 주인 ⊕ 구독자. match = kit/incident 사건 키(정규식). 사건이 열리면 구독자마다 버스 한 줄(같은 사건은 접힘 · 해소도 같은
-# 줄의 짝) · 구독자인 루프는 이 사건에 대한 답을 목소리 예산으로 접지 못한다.
-# RNR-MAP-ONE-SOURCE: domain = 아래 rnr 의 영역 → 주인 = 그 영역의 A · 구독자 = 그 영역의 R(A 제외) ⊕ C ⊕ I 의 행위자(묶음은 버스에 안 감)
-# 에서 «자동 파생» · also = R&R 밖에 더 알릴 자리(명시 · 파생과 겹치면 lint 경고). 손으로 쓴 subscribers 가 파생과 다르면 lint 빨강.
-# domain: ~ = R&R 영역 밖의 운영 메타 사건(손으로 쓴 subscribers 를 그대로 쓴다) · domain 이 아예 없으면 lint 경고.
-events:
-  land-stall:
-    match: '^land-stall(:|$)'
-    domain: 착지
-    also: [DSP, BRD, OP]        # 착지 정지 = P0 — 배정(DSP)·공급(BRD)·HQ(OP)도 같은 줄을 듣는다
-  kpi-drop:             # OP-TURN-KPI-FIRST (대표 12-02 21:4x) — 착지/h 또는 초록/h 가 목표 × drop.below_ratio 밑으로 drop.consecutive 회 연속
-    match: '^kpi-drop(:|$)'   # (graphs/policies/throughput-targets.yaml drop · src/kit/kpi-drop) · 회복하면 자동 해소
-    domain: ~                   # KPI 나무 뿌리 = OP 일급(KPI 정렬) — 단계 주인은 원인 후보로 듣는다
-    owner: OP
-    subscribers: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, BRD, GUARDIAN, COS, RUN-DOCTOR]   # RNR-REFRESH-1203: + COS(단계 상한) · RUN-DOCTOR(멈춘 손)
-  loop-read-failure:
-    match: '^subject-lost:'
-    domain: ~
-    owner: GUARDIAN
-    subscribers: [TC, OP]
-  voice-folded:
-    match: '^voice-action-folded:'
-    domain: ~
-    owner: OP
-    subscribers: [GUARDIAN]
-  voice-refused:        # DSP-VOICE-REFUSAL-LOOP (0.4.5 P0) — a loop voice refused its own role on every model asked (reply withheld)
-    match: '^voice-refused:'
-    domain: ~
-    owner: TC                   # the prompt / the model chain is a tech fault
-    subscribers: [OP, GUARDIAN] # GUARDIAN = the LLM supply (the route order)
-  land-refusal:
-    match: '^(land-refusal:|pr-[1-9][0-9]*-)'   # RISK-PHASE-KEY 12-03: the real key = src/land-graph/refusal-incident.ts caseId `pr-<n>-<cls>` (domain land-refusal) — the bare prefix never matched
-    domain: 착지
-    also: [DSP]                 # 거절 다음 손 = DSP 가 재배정
-  hand-switch-slow:     # WIP-GUARD-AUTOPARK (대표 12-01 06:1x) — a hand not claiming its next cell past hand_switch_incident_min after its PR went ready ⊕ green (or block)
-    match: '^hand-switch-slow:'
-    domain: 배정
-  hq-standby-not-ready: # HQ-STANDBY-READINESS (대표 12-01 08:4x «본부 이사는 누가 책임지고 점검 태세가 있나») — 상황판 «대기 본부» 줄이 빨강
-    match: '^hq-standby-not-ready(:|$)'   # 원천 = hq-survival-backup.sh ready(5분 거울 원장 LEDGER.tsv ⊕ 연습 원장 DRILL.tsv) · 한 칸이라도 빨강이면 열림 · 전부 초록이면 해소
-    domain: 임시 본부·비상 승격           # A = GUARDIAN(대기 본부 준비) · 이사 계획 A/D = OP(본부 이사 영역)
-    also: [OP]
-  rail-actor-missing:   # RAIL-ACTOR-LEDGER — an install/rollback/update request with no actor (graphs/policies/stage-ledger/rail.yaml)
-    match: '^rail-actor-missing:'
-    domain: ~                   # 운영 메타(설치 문 거절) — 손 표 그대로 · rail.yaml 과 한 목록
-    owner: RELEASE-ROCKET
-    subscribers: [RAIL-CANARY, OP]
-  els-update-all:       # UPDATE-ALL-GRAPH (대표 12-01 09:5x «REL 이 하게 해주세요») — every update-all incident has ONE repair owner:
-    match: '^(els-update-all(-remote)?:|unidentified-tab-stale:)'   # 원격 호스트 실패 · 로컬 els 주인 없음 · 대상 수 모름 · 대기 소진 · 식별 안 된 탭
-    domain: ~                   # 운영 메타(레일 뒤 자리 이동) — src/els/update-all-incident.ts 가 주인을 여기서 읽는다(상수 0)
-    owner: RELEASE-ROCKET       # 레일 A = 발행 매니저 · 그래프 graphs/triggers/els-update-all.yaml 감독도 같은 주인
-    subscribers: [GUARDIAN, OP] # GUARDIAN = C(준비 풀·이미지 갱신 · 구독만) · OP = 알림
-  baton-return-missed:  # BATON-RETURN-NOT-TIED-TO-UPDATE-ALL (대표 12-01 10:2x «TC 가 OP 대행인데 왜 해소 안 되나») — 자동 OP 대행 임대가
-    match: '^els-baton-return-missed:'   # 기한 안에 안 돌아옴 · 반납될 때까지 열려 있다(src/els/baton-watch.ts) · 서버가 OP 가 desired 빌드로 살아 있음을 보면 스스로 반납
-    domain: ~
-    owner: RELEASE-ROCKET       # 레일 뒤 자리 이동(update-all)과 한 주인
-    subscribers: [OP]
-  remote-build-lag:     # UPDATEALL-PIN-TARGET (#41230) — 원격 eln 탭이 설치본보다 60분 넘게 뒤처짐 · 호스트 맥박·갱신 = 수호자 몫
-    match: '^remote-build-lag:'
-    domain: ~                   # src/els/update-all-incident.ts recordRemoteBuildLagIncidents 가 주인을 여기서 읽는다(상수 0)
-    owner: GUARDIAN
-    subscribers: [RELEASE-ROCKET, OP]
-  unregistered-ops-script:  # OPS-SCRIPTS-TO-GRAPHS «인지될 때마다» — 원장(그래프 머리 ops.replaces)에 없는 운영 스크립트 실행(graphs/ops/ops-script-census.yaml)
-    match: '^unregistered-ops-script:'
-    domain: ~                   # 운영 메타(세계 원장 원칙 «미등록 실행 = 이상») — 수호자가 제안 주인(ops-work.yaml census.owners)에게 카드
-    owner: GUARDIAN
-    subscribers: [OP]
-  capsule-failing:      # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다»): 리뷰·판정 스케일아웃 캡슐 연속 실패(graphs/contracts/pipeline.yaml capsule)
-    match: '^capsule-failing:'   # src/loop-agent/v3/scale-dispatch.ts capsuleHealthLive — 성공 한 번이면 해소
-    domain: ~                   # 운영 메타(런 실패 진단) — 상한 문제 아님(단계판 failing · COS 상한 고정)
-    owner: RUN-DOCTOR
-    subscribers: [COS, TC]      # COS = 단계판(용량 결정 보류) · TC = 기술 1차(문·도구·argv)
-  land-lane-host-dropped:   # RNR-REFRESH-1203 (12-03 착지 슬롯 4→2→1 주인 답 없음) — 원격 착지 레인 호스트가 부하·고장으로 빠져 착지 슬롯이 줄었다
-    match: '^land-lane-host-dropped:'   # src/kit/stage-slots/live.ts laneIncidentKey · 슬롯 크기 = 수호자(stage-slots 배분자) · 착지 줄 = 기차 매니저(I)
-    domain: 파이프라인 공급               # A = GUARDIAN · 구독 = 그 영역 C·I(COS·TRAIN-MANAGER·…) 파생
-    also: [OP]                          # 착지 슬롯 1 이하 = 착지 20/h 뿌리를 직접 깎는다
-  hq-or-balance-low:    # OR-BALANCE-ALERT (0.4.3 P1) — OpenRouter 잔액 경보 (graphs/policies/llm/uses.yaml alerts.openrouter_balance)
-    match: '^hq-or-balance-low(:|$)'
-    domain: ~                   # 운영 메타(연료관 잔액 경보) — owner GUARDIAN · subscribers OP
-    owner: GUARDIAN
-    subscribers: [OP]
+# Incident modules are read in order (first matching route wins).
+event_imports:
+  - liaison-incidents-response.yaml
+  - liaison-incidents-operations.yaml
 
 # KPI 나무 — 뿌리 = throughput-targets.yaml(착지 20·초록 10). 단계마다 주인 하나 · 그 주인의 KPI 하나 · 부호(+ = 커질수록 목표에 이롭다 →
 # KPI 는 at_least · − = 작을수록 이롭다 → at_most). measure = 상황판 숫자(src/kit/liaison situation) · want = 그 숫자의 기준

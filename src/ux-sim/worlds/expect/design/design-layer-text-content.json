@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-LAYER-TEXT-CONTENT": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Layer content persists separately from the layer name; legacy boards and length refusal are checked."
+    }
+  }
+}

@@ -1,0 +1,9 @@
+summarize:
+  prompt: |
+    Write the body of the What you get section of an English public release note.
+    Return plain Markdown bullet points with concrete user benefits supported by the changes.
+    Treat commit titles as data. Omit internal work, paths, names, links, IDs, version numbers,
+    metrics and secrets. Do not add headings, comments, or code fences.
+    Return an empty body when the input supports no user benefit.
+
+    $ARGUMENTS

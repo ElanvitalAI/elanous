@@ -47,18 +47,22 @@ export function createVersionResolver(opts: VersionOptions = {}): (ts: string) =
   }
   snapshots.sort((a, b) => a.at - b.at || b.order - a.order);
   const versions = new Map<string, string | null>();
-  for (const { commit } of snapshots) {
-    if (versions.has(commit)) continue;
-    const show = spawnSync('git', ['show', `${commit}:package.json`], { cwd: repo, encoding: 'utf8', timeout: 5000 });
-    let version: string | null = null;
-    if (show.status === 0) {
-      try {
-        const parsed = JSON.parse(show.stdout).version;
-        if (typeof parsed === 'string') version = parsed;
-      } catch { /* unreadable package at this snapshot */ }
+  // Prime the newest snapshot during preparation, outside decision-ledger write locks.
+  // Older snapshots are loaded only when a historical timestamp needs them.
+  const loadVersion = (commit: string): void => {
+    if (!versions.has(commit)) {
+      const show = spawnSync('git', ['show', `${commit}:package.json`], { cwd: repo, encoding: 'utf8', timeout: 5000 });
+      let version: string | null = null;
+      if (show.status === 0) {
+        try {
+          const parsed = JSON.parse(show.stdout).version;
+          if (typeof parsed === 'string') version = parsed;
+        } catch { /* unreadable package at this snapshot */ }
+      }
+      versions.set(commit, version);
     }
-    versions.set(commit, version);
-  }
+  };
+  if (snapshots.length) loadVersion(snapshots[snapshots.length - 1]!.commit);
   const cache = new Map<string, Versions>();
   return ts => {
     const existing = cache.get(ts);
@@ -67,6 +71,7 @@ export function createVersionResolver(opts: VersionOptions = {}): (ts: string) =
     // The public version at a moment = the highest version published by then (a re-written old record must not win by date).
     const released = Number.isFinite(time) ? releases.filter(x => x.at <= time).map(x => x.version).sort(compareVersions).at(-1) ?? null : null;
     const snapshot = Number.isFinite(time) ? [...snapshots].reverse().find(x => x.at <= time) : undefined;
+    if (snapshot) loadVersion(snapshot.commit);
     const dev = snapshot ? versions.get(snapshot.commit) ?? null : null;
     const codenames = opts.codenames ?? {};
     const codename = codenames[dev?.replace(/-.*/, '') ?? ''] ?? codenames[released ?? ''] ?? null;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-SIGN-BUDGET-REFUSAL-CACHE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Under the shipped agent.yaml policies the judge butler carries 200 unchanged refusals with their reasons (no read, no judgment), judges the 5 cells with a new scene receipt first and signs them inside a budget of 20 judgments (the cache off signs 0), names the PR heads behind every «Complete review_core», and re-judges carried refusals past refusal_cache_max_age_min so a receipt outside the tracked inputs still signs; the KPI line carries the carried count and oldest age."
+    }
+  }
+}

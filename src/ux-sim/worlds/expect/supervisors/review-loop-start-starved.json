@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-START-STARVED": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-LOOP-START-STARVED",
+      "reason": "A full-budget observation still permits protected starts with a cold author cache and checkpoints both settles for the next tick."
+    },
+    "supervisors/REVIEW-LOOP-START-STARVED-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-LOOP-START-STARVED",
+      "reason": "A fast tick starts eight reviews before maintenance and writes millisecond phase timings."
+    },
+    "supervisors/REVIEW-LOOP-START-STARVED-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-LOOP-START-STARVED",
+      "reason": "Eight ledger events reach review admission without an inline stale-slot sweep or budget deferral."
+    }
+  }
+}

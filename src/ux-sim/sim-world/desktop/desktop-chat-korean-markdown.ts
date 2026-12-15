@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type { SimWorldScenario } from '../types.js';
 
-// BRILS-REHEARSAL-1208 — a Korean answer as the model writes it: bold that closes on a bracket and runs straight into a
+// CUSTOMER-A-REHEARSAL-1208 — a Korean answer as the model writes it: bold that closes on a bracket and runs straight into a
 // particle (`**4개(RB-A·RB-D)**입니다`) and a GFM table of task dates. Rehearsal 1 (minih 12:10) showed both broken on
 // screen: literal asterisks, and table cells glued together («2026-12-152027-01-12»).
 const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));

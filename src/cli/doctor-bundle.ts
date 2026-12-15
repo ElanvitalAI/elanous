@@ -11,7 +11,11 @@ import { runDoctor, defaultReadInstallPrefix, type DoctorOptions, type DoctorRep
 const REDACTED = '<redacted>';
 
 /** Recursively redact named secrets and secret-shaped text before serialization. */
-export function redactForBundle(value: unknown, home: string = homedir(), redactNamedFields: boolean = true): unknown {
+export function redactForBundle(
+  value: unknown,
+  home: string = homedir(),
+  redactNamedFields: boolean = true,
+): unknown {
   if (typeof value === 'string') {
     let text = value;
     if (home && home !== sep) {

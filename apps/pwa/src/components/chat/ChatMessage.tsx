@@ -119,7 +119,7 @@ function RichParagraph({ node, children }: { node?: HastNode; children?: ReactNo
   }
   return <p>{children}</p>;
 }
-/** BRILS-REHEARSAL-1208 — a table scrolls sideways inside its own bordered box instead of gluing its cells together. */
+/** CUSTOMER-A-REHEARSAL-1208 — a table scrolls sideways inside its own bordered box instead of gluing its cells together. */
 function MarkdownTable({ children }: { children?: ReactNode }) {
   return <div data-elanous-table className="elanous-md-table"><table>{children}</table></div>;
 }
@@ -515,7 +515,7 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   // DESKTOP-SIMPLE-MODE — the agent's browser work as one card (null when the turn never used the browser).
   const browser = browserWidget(blocks, !!message.streaming, Date.now());
   const terminal = terminalWidget(blocks);
-  // BRILS-WORKED-FOR (예행 3 D13) — a live turn carries its start; `timestamp` is then its end.
+  // CUSTOMER-A-WORKED-FOR (예행 3 D13) — a live turn carries its start; `timestamp` is then its end.
   const workedMs = completed ? (message.turnStartedAt !== undefined
     ? workedForMs(blocks, message.turnStartedAt, message.timestamp) : workedForMs(blocks, message.timestamp)) : null;
   if (!finalText.trim() && visible.length === 0 && cards.length === 0 && !hasDetails && !terminal) return null;

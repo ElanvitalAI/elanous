@@ -9,7 +9,8 @@
 // The history ledger carries no execution meaning; runs keep reading the snapshot they pinned (E1 · §8 «판 고정»).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import {
@@ -381,8 +382,33 @@ function spaceLockIssues(nextYaml: string, graphId: string, opts: ApplyHistoryOp
  * A run in flight is untouched — it holds the snapshot it pinned (`pinActiveGraph`).
  */
 export function applyCanvasEdit(edit: CanvasEdit, opts: ApplyHistoryOptions & { readonly checks?: readonly ApplyCheck[] } = {}): CanvasApplyResult {
+  const graph = graphIdOf(edit.nextYaml);
+  let replay = false;
+  const result = commitCanvasEdit(edit, opts, graph, () => { replay = true; });
+  if (replay) return result;
+  if (result.ok) {
+    if (result.changed) {
+      debug.log('canvas.apply', 'applied', {
+        graph, from_hash: result.row.fromHash, to_hash: result.hash, by: edit.by,
+      }, { registeredSinks: true });
+    } else {
+      debug.log('canvas.apply', 'unchanged', { graph, from_hash: result.hash, to_hash: result.hash, by: edit.by }, { registeredSinks: true });
+    }
+  } else {
+    const checks = result.error === 'checks_failed' ? [...new Set(result.issues.map(issue => issue.check))].sort() : [];
+    const reason = checks.length ? `${result.error}: ${checks.join(', ')}` : result.error;
+    debug.log('canvas.apply', 'failed', { graph, by: edit.by, reason }, { registeredSinks: true });
+  }
+  return result;
+}
+
+function commitCanvasEdit(
+  edit: CanvasEdit,
+  opts: ApplyHistoryOptions & { readonly checks?: readonly ApplyCheck[] },
+  graphId: string | null,
+  markReplay: () => void,
+): CanvasApplyResult {
   const policy = opts.policy ?? loadGraphPublishPolicy();
-  const graphId = graphIdOf(edit.nextYaml);
   const baseId = graphIdOf(edit.baseYaml);
   if (!graphId || graphId !== baseId) {
     return { ok: false, error: 'graph_id_mismatch', detail: `base=${baseId ?? '?'} next=${graphId ?? '?'}` };
@@ -411,6 +437,13 @@ export function applyCanvasEdit(edit: CanvasEdit, opts: ApplyHistoryOptions & { 
       const activeText = readSnapshot(graphId, active.activeVersion, opts, policy);
       const activeHash = activeText === null ? null : graphV2VersionHash(activeText, graphId);
       if (!activeHash?.ok || activeHash.hash !== base.hash) {
+        // The last committed edit identifies a retransmission, even across processes.
+        // Preserve the stale response while keeping the original apply as the sole event.
+        if (activeHash?.ok && activeHash.hash === next.hash) {
+          const last = readCanvasApplyHistory(graphId, { ...opts, policy }).at(-1);
+          if (last?.action === 'apply' && last.fromHash === base.hash && last.toHash === next.hash
+            && last.by === edit.by && last.why === edit.why) markReplay();
+        }
         return { ok: false, error: 'stale_base', detail: `active ${active.activeVersion} ≠ base ${base.hash} — reload the canvas` };
       }
     }
@@ -572,4 +605,14 @@ export function pinActiveGraph(graphId: string, opts: ApplyHistoryOptions = {}):
   const active = getActiveGraphVersion(graphId, opts.root, policy);
   if (!active || !existsSync(active.snapshotPath)) return null;
   return { graphId, hash: active.activeVersion, snapshotPath: active.snapshotPath, yaml: readFileSync(active.snapshotPath, 'utf8') };
+}
+
+/** Check that the YAML document behind the canvas view survives loading and saving its data model. */
+export function observeCanvasRoundTrip(graph: string, yaml: string): void {
+  let lossless = false;
+  try {
+    const model = parseYaml(yaml);
+    lossless = sameJson(model, parseYaml(stringifyYaml(model)));
+  } catch { /* report the failed round trip without exposing YAML */ }
+  debug.log('canvas.roundtrip', 'result', { graph, lossless }, { registeredSinks: true });
 }

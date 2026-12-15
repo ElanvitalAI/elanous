@@ -81,6 +81,7 @@ export async function superviseTrainServe(o: {
   let warming: ChildProcess | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
+  let readyUpgrade: UpgradePending | undefined;
   let offered = false;
   let exitCode = 1;
   let done!: () => void;
@@ -133,14 +134,17 @@ export async function superviseTrainServe(o: {
       } else if (message.kind === 'scan-end' && child === active && !timedOut) {
         clearTimeout(scanTimer);
       } else if (message.kind === 'ready' && child === warming) {
+        if (readyUpgrade) return;
         if (message.identity !== identity) {
           fail('successor booted a different install');
           child.kill('SIGTERM');
           return;
         }
         o.ledger({ event: 'train.upgrade-worker-ready', identity, successor: Boolean(upgrade) });
-        if (upgrade) send(active, { kind: 'retire', upgrade });
-        else {
+        if (upgrade) {
+          readyUpgrade = upgrade;
+          send(active, { kind: 'retire', upgrade });
+        } else {
           clearTimeout(timer);
           active = child;
           warming = undefined;
@@ -150,10 +154,17 @@ export async function superviseTrainServe(o: {
         if (retiring || warming) send(child, { kind: 'retry' });
         else start(message.versionDir, message.upgrade.to, message.upgrade);
       } else if (message.kind === 'cancel' && child === active) {
+        readyUpgrade = undefined;
+        offered = false;
         warming?.kill('SIGTERM');
       } else if (message.kind === 'retiring' && child === active) {
         if (!warming?.connected || warming.exitCode !== null || warming.signalCode !== null) {
           send(child, { kind: 'retry' });
+          return;
+        }
+        // A connected successor is still warming until it identifies itself.
+        if (offered || !readyUpgrade || message.transfer.from !== readyUpgrade.from || message.transfer.to !== readyUpgrade.to) {
+          o.ledger({ event: 'train.upgrade-error', to: message.transfer.to, error: 'ignoring an offer outside the ready handoff' });
           return;
         }
         offered = true;
@@ -168,6 +179,7 @@ export async function superviseTrainServe(o: {
         retiring = active;
         active = child;
         warming = undefined;
+        readyUpgrade = undefined;
         offered = false;
         send(retiring, { kind: 'commit' });
       }
@@ -184,6 +196,7 @@ export async function superviseTrainServe(o: {
         if (!stopping) fail(`successor exited before activation (code ${code ?? 'signal'})`);
         clearTimeout(timer);
         warming = undefined;
+        readyUpgrade = undefined;
         offered = false;
         if (active) send(active, { kind: 'retry' });
       }

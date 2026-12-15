@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-BRAIN-SCENE
+    module: src/ux-sim/sim-world/desktop/win-native-brain-scene.ts
+  - id: WIN-NATIVE-BRAIN-SCENE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-brain-scene.ts

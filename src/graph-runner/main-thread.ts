@@ -17,7 +17,7 @@
 //   consumed-late · sub-timeout · sub-lost · mainMs) — the KPI source for main-tick p95 / timeouts per hour · `debug.log
 //   graph.main-thread` / 판단 근거 = the recipe's declared numbers only / 수복과 인계 = a lost sub-thread is re-run, a hung one is
 //   bounded by sub_timeout_ms; placement on another host is the GUARDIAN door's next step (doc §5), not this module.
-import { spawn } from 'node:child_process';
+import { killTree, needsShellMessage, runnerShell, spawnScript, treeOptions, type ProcessTreeDeps } from '../platform/process-tree.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +34,7 @@ export interface SubThreadMeta {
 }
 
 export interface MainThreadDeps {
+  readonly shellDeps?: ProcessTreeDeps;
   readonly now: () => number;
   readonly host: () => string;
   /** Process start time in ms, or null when the pid is not running (harness-stop psProcessStartMs). */
@@ -97,9 +98,9 @@ function offloadedResult(verdict: 'offloaded' | 'still-running', meta: SubThread
 // The sub-thread wrapper (the group leader): the real command's stdout/stderr go to files and its exit code is published by an
 // atomic rename — a half-written receipt is never read. The hard cap is enforced HERE, not by a later tick: a watchdog in the
 // same group writes the `timeout` marker and SIGKILLs the whole group at sub_timeout_ms, so no tick is needed for the bound.
-// $1 body · $2 out · $3 err · $4 exit · $5 cap seconds.
+// $1 body · $2 out · $3 err · $4 exit · $5 cap seconds · $6 onwards interpreter and command flags.
 const WRAP = [
-  '/bin/bash -c "$1" >"$2" 2>"$3" & p=$!',
+  '"${@:6}" "$1" >"$2" 2>"$3" & p=$!',
   // the watchdog's own sleep is killed with it (trap) — a finished command leaves no sleeper in the group
   '( sleep "$5" & s=$!; trap \'kill "$s" 2>/dev/null; exit 0\' TERM; wait "$s"; printf timeout >"$4.timeout"; kill -KILL -- -$$ ) & w=$!',
   'wait "$p"; c=$?; kill "$w" 2>/dev/null',
@@ -195,11 +196,15 @@ export function mainThreadRunBash(o: {
       rmSync(dir, { recursive: true, force: true });
       row('sub-lost', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
     }
+    // A detached POSIX watchdog must outlive this tick. Never start an unbounded substitute.
+    const shell = runnerShell('bash', deps.shellDeps);
+    if (!shell.found) throw new Error(`${shell.reason}: ${needsShellMessage()}`);
+    if (!treeOptions(deps.shellDeps).detached) throw new Error(`needs-sh: ${needsShellMessage('wrapper')}`);
     // 2. start it
     mkdirSync(dir, { recursive: true });
     const capSec = String(Math.max(1, Math.ceil(spec.subTimeoutMs / 1000)));
-    const child = spawn('/bin/bash', ['-c', WRAP, 'main-thread-sub', body, join(dir, 'out'), join(dir, 'err'), join(dir, 'exit'), capSec],
-      { cwd: opts.cwd, env: opts.env, detached: true, stdio: 'ignore' });
+    const child = spawnScript(shell, WRAP, { cwd: opts.cwd, env: opts.env, stdio: 'ignore' }, deps.shellDeps,
+      ['main-thread-sub', body, join(dir, 'out'), join(dir, 'err'), join(dir, 'exit'), capSec, shell.path, ...shell.args]);
     if (!child.pid) { rmSync(dir, { recursive: true, force: true }); throw new Error('main-thread: spawn failed'); }
     const pid = child.pid;
     const meta: SubThreadMeta = { v: 1, graphId, nodeId, runId, pid, pidStartedAtMs: deps.processStartMs(pid), startedAt: new Date(t0).toISOString(),
@@ -241,12 +246,13 @@ export function mainThreadRunBash(o: {
   }
 }
 
-export function liveMainThreadDeps(processStartMs: (pid: number) => number | null, startToleranceMs: number): MainThreadDeps {
+export function liveMainThreadDeps(processStartMs: (pid: number) => number | null, startToleranceMs: number, shellDeps?: ProcessTreeDeps): MainThreadDeps {
   return {
+    shellDeps,
     now: () => Date.now(),
     host: () => hostname(),
     processStartMs,
-    killGroup: (pid, signal) => { try { process.kill(-pid, signal); } catch { /* already gone */ } },
+    killGroup: (pid, signal) => { try { killTree(pid, signal, shellDeps); } catch { /* already gone */ } },
     pollMs: 100, // not-policy: receipt poll cadence of the main-thread wait, not a tunable knob
     startToleranceMs,
   };

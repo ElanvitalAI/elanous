@@ -14,10 +14,12 @@
 import type { GrantPolicy, LlmKeyProviderSpec, LlmSurfaceSpec } from './policy.js';
 import { maskKey } from './providers.js';
 import type { GrantRow, GrantStore, RefusalCode, SeatRow } from './store.js';
-import { issueSeatKey, type LlmKeysClient } from './llm-keys.js';
+import { classModelOf, issueSeatKey, type LlmKeysClient } from './llm-keys.js';
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-export interface LlmRelayAudit { event: 'llm'; grant?: string; seat?: string; surface?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; status?: number; ms?: number; detail?: string }
+export interface LlmRelayAudit { event: 'llm'; grant?: string; seat?: string; surface?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; status?: number; ms?: number; detail?: string;
+  /** the model the call went out with when the surface pins it (CLASS-MODEL-LUNA-TERRA) */
+  model?: string }
 export interface LlmRelayDeps {
   store: GrantStore;
   policy(): GrantPolicy;
@@ -127,18 +129,44 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       const spec = deps.policy().llmKeys[grant!.provider];
       const surface: LlmSurfaceSpec | undefined = spec?.delivery === 'relay' ? spec.surfaces[surfaceId] : undefined;
       if (!spec || !surface) return no('not-relayed');
-      if (!surface.paths.some((re) => new RegExp(`^(?:${re})$`).test(path))) return no('path-not-allowed');
+      const imagePath = !!surface.image && path === surface.image.path;
+      if (!imagePath && !surface.paths.some((re) => new RegExp(`^(?:${re})$`).test(path))) return no('path-not-allowed');
 
       let body: ArrayBuffer | undefined;
+      let pinned: string | undefined;
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         if (Number(request.headers.get('content-length') ?? 0) > maxBody) return no('too-large');
         const buf = await request.arrayBuffer();
         if (buf.byteLength > maxBody) return no('too-large');
         body = buf;
-        if (surface.models.length) {
-          let model: unknown;
-          try { model = (JSON.parse(new TextDecoder().decode(buf)) as { model?: unknown })?.model; } catch { model = undefined; }
-          if (typeof model !== 'string' || !surface.models.includes(model)) return no('model-not-allowed');
+        if (imagePath) {
+          // CLASS-IMAGE-RELAY: the image path goes out with the surface's image model only — no model or that model (full or bare id)
+          // is accepted, anything else is refused before the provider · one image, base64, no stream (the seat key pays per image)
+          let parsed: Record<string, unknown> | null = null;
+          try { const j = JSON.parse(new TextDecoder().decode(buf)) as unknown; parsed = j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { parsed = null; }
+          const want = surface.image!.model;
+          const asked = parsed?.model;
+          if (!parsed || request.method !== 'POST' || (asked !== undefined && asked !== '' && asked !== want && asked !== want.split('/').pop())) return no('model-not-allowed');
+          parsed.model = want; parsed.n = 1; parsed.response_format = 'b64_json'; delete parsed.stream;
+          pinned = want;
+          body = new TextEncoder().encode(JSON.stringify(parsed)).buffer as ArrayBuffer;
+        } else if (surface.pinModel || surface.maxOutputTokens || surface.models.length) {
+          let parsed: Record<string, unknown> | null = null;
+          try { const j = JSON.parse(new TextDecoder().decode(buf)) as unknown; parsed = j && typeof j === 'object' && !Array.isArray(j) ? j as Record<string, unknown> : null; } catch { parsed = null; }
+          if (surface.pinModel || surface.maxOutputTokens) {
+            // CLASS-MODEL-LUNA-TERRA: the call goes out with the grant's class model (the tool's own pick is replaced) and a capped
+            // max_output_tokens — a body we cannot read is not passed on, since its model could not be held to the class model
+            if (!parsed) return no('model-not-allowed');
+            // the surface allow-list still holds on the pinned path: the model asked for and the model sent must both be on it
+            // (a pinned grant model outside the list is never sent) — r1 core of the duplicate fleet PR #46376
+            const allowed = (m: unknown) => !surface.models.length || (typeof m === 'string' && surface.models.includes(m));
+            if (surface.pinModel && (!allowed(parsed.model) || !allowed(classModelOf(spec, grant)))) return no('model-not-allowed');
+            if (surface.pinModel) pinned = parsed.model = classModelOf(spec, grant);
+            const cap = surface.maxOutputTokens;
+            if (cap) { const m = parsed.max_output_tokens; if (typeof m !== 'number' || !Number.isFinite(m) || m <= 0 || m > cap) parsed.max_output_tokens = cap; }
+            body = new TextEncoder().encode(JSON.stringify(parsed)).buffer as ArrayBuffer;
+          }
+          if (!surface.pinModel && surface.models.length && (typeof parsed?.model !== 'string' || !surface.models.includes(parsed.model))) return no('model-not-allowed');
         }
       }
       const k = await seatKey(grant!, seat!, spec);
@@ -151,7 +179,7 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       let res: Response;
       try { res = await doFetch(target, { method: request.method, headers, ...(body ? { body } : {}), signal: request.signal }); }
       catch (e) {
-        audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', code: 'provider-error', ms: now() - started, detail: maskKey((e as Error)?.message ?? String(e), k.key) });
+        audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', code: 'provider-error', ms: now() - started, detail: maskKey((e as Error)?.message ?? String(e), k.key), ...(pinned ? { model: pinned } : {}) });
         return refuse(surfaceId, 'provider-error', 502);
       }
       // the provider refused the key (switched off by a sync / revoke): forget it — the next call re-checks the seat and mints anew
@@ -169,12 +197,12 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       if (!res.ok) {
         // an error text is read whole and masked (a provider may echo what it was given) — never streamed raw
         const text = maskKey(await res.text().catch(() => ''), k.key, 4000);
-        audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', status: res.status, ms: now() - started, detail: text.slice(0, 200) });
+        audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', status: res.status, ms: now() - started, detail: text.slice(0, 200), ...(pinned ? { model: pinned } : {}) });
         if ((res.status === 402 || res.status === 403) && /key limit exceeded/i.test(text)) return refuse(surfaceId, 'seat-cap-reached');
         if (res.status === 401 && /user not found/i.test(text)) return refuse(surfaceId, 'seat-revoked');
         return new Response(text, { status: res.status, headers: back });
       }
-      audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'ok', status: res.status, ms: now() - started });
+      audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'ok', status: res.status, ms: now() - started, ...(pinned ? { model: pinned } : {}) });
       return new Response(res.body, { status: res.status, headers: back });
     },
   };

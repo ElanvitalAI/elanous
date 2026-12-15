@@ -3,12 +3,12 @@
   "entries": {
     "land/SECURITY-PRE-LAND-GATE-ZERO": {
       "expect": "green",
-      "reason": "A security-4 PR with an unreadable receipt security block, an unknown-count review FAIL and a real auth finding lands in the first tick with zero pre-land security decisions; the twice-daily window then writes exactly one post-land security review row and one security FU row; a refused board write is retried from the FU ledger into exactly one SECURITY-FU cell (no revert); a further tick adds nothing.",
+      "reason": "A security-4 PR with an unreadable receipt security block, a counted security review FAIL and a real auth finding lands in the first tick with zero pre-land security decisions; the twice-daily window then writes exactly one post-land security review row and one security FU row; a refused board write is retried from the FU ledger into exactly one SECURITY-FU cell (no revert); a further tick adds nothing.",
       "greenSince": "0.4.13 SECURITY-PRE-LAND-GATE-REMOVE"
     },
     "land/SECURITY-UNKNOWN-FAIL-POST-LAND-REVIEW": {
       "expect": "green",
-      "reason": "An unknown-count review FAIL on a non-security-4 path lands with the receipt line and the unknown hit; the window queues exactly one security-only review (not closed below the threshold); its scored readback with a secret finding opens one FU row and one SECURITY-FU cell.",
+      "reason": "An unknown-count review FAIL on a non-security-4 path does not land: with the re-read allowance pinned to 1 (shipped 0 until REVIEW-UNKNOWN-REREAD-LOOP) the first tick waits a same-head re-read (review-required · REVIEW-UNKNOWN-COUNT-FAIL-CLOSED); the re-read counts one security finding and lands with the receipt line and the check hit; the window queues exactly one security-only review (not closed below the threshold); its scored readback with a secret finding opens one FU row and one SECURITY-FU cell.",
       "greenSince": "0.4.13 SECURITY-PRE-LAND-GATE-REMOVE"
     }
   }

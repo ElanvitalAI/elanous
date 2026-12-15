@@ -1,0 +1,13 @@
+# The Home screen (DESKTOP-HOME-FIRST-SCREEN · DESKTOP-EXPERIENCE §4). Numbers only — the panels and their sources are in
+# src/nexus/api/desktop-home-route.ts.
+home:
+  # Needs you shows at most this many closed-choice cards («+n more» after).
+  needs_you_max: 3
+  # Working now shows at most this many rows.
+  working_max: 6
+  # A subscription below this share left turns its health-strip item to «needs you».
+  low_subscription_percent: 15
+  # The composer sends to the project of the newest conversation from the last this many hours (else a plain chat).
+  route_recent_hours: 24
+  # A project row says «working» when one of its conversations moved in the last this many minutes.
+  project_active_minutes: 10

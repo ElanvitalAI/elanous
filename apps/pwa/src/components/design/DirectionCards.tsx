@@ -12,6 +12,7 @@
 import { CheckCircle2 } from 'lucide-react';
 import type { DesignDirectionView } from '@/nexus/client';
 import { groupDirections } from '@/nexus/hooks/use-design-check';
+import { designComparisonCard } from '../workflows/alternatives';
 
 export interface DirectionCardsProps {
   available: readonly DesignDirectionView[];
@@ -76,19 +77,26 @@ function CardGroup({
   previews?: ReadonlySet<string>;
   onPreview?: (id: string) => void;
 }) {
+  const comparison = designComparisonCard(items.map((design) => ({ label: design.id, design })), null);
+  const hasAlternatives = comparison.alternatives.length > 1;
   return (
-    <section className="space-y-2" aria-label={title}>
+    <section className="space-y-2" aria-label={title} data-el={hasAlternatives ? 'design.comparison' : undefined}>
       <h3 className="flex items-baseline gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         {title}
         <span className="normal-case tracking-normal">{items.length} · {hint}</span>
+        {hasAlternatives && (
+          <span data-el="design.comparison.verdict" className="rounded border px-1 normal-case tracking-normal">
+            {comparison.badge}
+          </span>
+        )}
       </h3>
       <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {items.map((d) => (
+        {comparison.alternatives.map(({ label, design: d }) => (
           <DirectionCard
             key={d.id}
             direction={d}
             chosen={d.id === declared}
-            onPick={onPick}
+            onPick={() => onPick(comparison.pick(label).id)}
             pending={pendingId === d.id}
             busy={pendingId !== null}
             hasPreview={previews?.has(d.id) === true && onPreview !== undefined}

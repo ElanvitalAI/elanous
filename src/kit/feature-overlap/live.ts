@@ -125,7 +125,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
     let files = predictedPaths(cell.text);
     if (handRelease && !ended && !o.gitFree) {
       try {
-        const hr = req<typeof import('../hand-release/live.js')>('../hand-release/live.js');
+        const hr = req<typeof import('../hand-release/worktrees.js')>('../hand-release/worktrees.js');
         const seatDir = join(handRelease.seatsRoot, c.seat);
         const names = req<typeof import('../hand-release/index.js')>('../hand-release/index.js').namesCell;
         // only the trees whose branch names the cell are read (branch from the HEAD file · head ⊕ branch · bounded git) —

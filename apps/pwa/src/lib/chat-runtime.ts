@@ -539,7 +539,7 @@ export interface ChatMessage {
   incomplete?: boolean;
   /** End of interim prose before the last tool call. */
   finalTextStart?: number;
-  /** BRILS-WORKED-FOR (예행 3 D13) — when the user's turn started (the final message's `timestamp` is its END, so a 39 s
+  /** CUSTOMER-A-WORKED-FOR (예행 3 D13) — when the user's turn started (the final message's `timestamp` is its END, so a 39 s
    *  turn whose one tool ran 1 s read «Worked for 1s»). «Worked for» counts from here. */
   turnStartedAt?: number;
   /** Multimodal block list (Phase B-2). Absent on legacy messages.

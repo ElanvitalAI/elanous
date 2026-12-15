@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MAIN-TEST-TSC-DEBT": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Repaired tests typecheck without baseline exemptions."
+    }
+  }
+}

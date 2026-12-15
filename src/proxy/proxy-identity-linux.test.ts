@@ -108,3 +108,12 @@ describe('linux grant preflight — a person at a terminal, fail closed otherwis
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+
+test('procfs refuses an empty parent pid rather than treating it as init', () => {
+  const base = fakeProc(WORLD);
+  const malformed: ProcFsRead = (path) => path === '/proc/3000/status'
+    ? base(path)?.replace('PPid:\t2999', 'PPid:\t') : base(path);
+  expect(linuxProcLookup(malformed)(3000)).toBeUndefined();
+  expect(linuxProcMeta(malformed)(3000)).toBeUndefined();
+});

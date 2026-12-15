@@ -8,8 +8,8 @@ inputs: { warn_h: 48 }
 entry_node: scan
 nodes:
   - { node_id: scan, op: creds.scan }
-  - { node_id: card, op: card, text: '두뇌·키 교체 필요 — eln loop guardian keys · 재로그인은 대표' }
+  - { node_id: card, op: card, text: '자격 만료 임박 — 대표 확인 필요' }
   - { node_id: done, kind: gate }
 edges:
-  - { from: scan, on: outcome, map: { '*': card } }
+  - { from: scan, on: outcome, map: { warn: card, ok: done } }
   - { from: card, on: outcome, map: { '*': done } }

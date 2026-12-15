@@ -349,3 +349,25 @@ test('(seat-update-hold) a held migrate step never moves — a direct step drive
     expect(wave.rc).toBe(1);
   } finally { rmSync(w.root, { recursive: true, force: true }); }
 });
+
+
+test('rail closes rc 0 with an OP triggers monitor beside a current OP TUI', async () => {
+  const w = world();
+  try {
+    const op = pane('OP', 10);
+    const monitor = { ...op, address: 'simhost:w8bfc943b/t/p7138a9cc', pid: 20,
+      title: '⏱ triggers (153)', command: ['eln', 'loop', 'trigger', 'triggers', 'OP'] };
+    await walk(w, 'triggers-monitor', { launch: 'cli', sender: 'OP', actor: 'OP' }, () => ({
+      ...deps(w, { panes: [op, monitor], seats: () => [row('OP', 10, DESIRED)] }),
+      seatRuntime: () => 'eln',
+    }));
+    expect(fileWaveIo(w.root).read()).toMatchObject({ targets: { local: 1, remote: 0 }, requested: 0, rows: [
+      { tab: op.address, result: 'updated', replaceMode: 'already-current' },
+      { tab: monitor.address, result: 'skipped', cause: 'triggers-monitor' },
+    ] });
+    expect(w.rail.closed).toEqual([{ id: 'rail-1', rc: 0, outcome: 'ok' }]);
+    expect(w.migrated).toEqual([]);
+  } finally {
+    rmSync(w.root, { recursive: true, force: true });
+  }
+});

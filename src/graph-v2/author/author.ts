@@ -128,6 +128,14 @@ export async function authorGraph(input: AuthorInput | (GraphWizardRequest & { l
     result = { ok: applicable, draftYaml: yaml, diff, checks, applicable, reasons };
     if (applicable) break;
   }
-  debug.log('canvas.author', 'result', { input, scopeNodes: input.scope?.nodeIds ?? [], applicable: result.applicable, failed: Object.entries(result.checks).filter(([, c]) => !c.pass).map(([name]) => name) });
+  const failed = Object.entries(result.checks).filter(([, check]) => !check.pass).map(([name]) => name);
+  const attachments = input.attachments ?? [];
+  debug.log('canvas.author', 'result', {
+    input: attachments.some(a => a.kind === 'n8n-json' || a.kind === 'url-summary') ? 'import'
+      : attachments.some(a => a.kind === 'image-summary') ? 'image' : 'text',
+    scope_nodes: input.scope?.nodeIds ?? [],
+    accepted: result.applicable,
+    rejected_reason: failed,
+  }, { registeredSinks: true });
   return result;
 }

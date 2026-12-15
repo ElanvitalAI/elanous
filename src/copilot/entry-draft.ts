@@ -16,7 +16,7 @@ export async function draftDoneWhen(
 ): Promise<DraftAnswer> {
   const text = goal.trim();
   if (!text) return { kind: 'chat', why: 'empty line' };
-  // BRILS-REHEARSAL-1208 D9: a question is a chat line — no brain call (≈15 s on mbpo) and no goal card for «…몇 개야?».
+  // CUSTOMER-A-REHEARSAL-1208 D9: a question is a chat line — no brain call (≈15 s on mbpo) and no goal card for «…몇 개야?».
   if (isQuestionLine(text)) return { kind: 'chat', why: 'a question' };
   const { system, user } = clarifyPrompt(text, deps.world, deps.policy, null);
   let answer: string;
@@ -33,7 +33,7 @@ const KO_QUESTION = /(몇\s*(?:개|명|건|번|시|일|원)?|무엇|뭐|누구|�
 const KO_REQUEST = /(줘|주세요|해라|하라|해|만들|작성|정리|보내|걸어)\S*\s*[.!]?\s*$/u;
 const EN_QUESTION = /^(what|how|why|who|when|where|which|is|are|was|were|do|does|did|can|could|should|will|would)\b/i;
 
-/** BRILS-REHEARSAL-1208 D9 — a line that asks rather than orders: ends with «?», or a short Korean/English question form. */
+/** CUSTOMER-A-REHEARSAL-1208 D9 — a line that asks rather than orders: ends with «?», or a short Korean/English question form. */
 export function isQuestionLine(line: string): boolean {
   const t = line.trim();
   if (!t) return false;

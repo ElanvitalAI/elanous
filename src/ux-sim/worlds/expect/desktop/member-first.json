@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MEMBER-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "MEMBER-FIRST first-run account prompt, sign-in pane, deferred setup, and restart behavior are covered by the registered desktop simulation scene."
+    }
+  }
+}

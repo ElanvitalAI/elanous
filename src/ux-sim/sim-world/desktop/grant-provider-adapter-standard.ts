@@ -1,10 +1,42 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
-import { COMPUTE_GRANT_POLICY_PATH, loadGrantPolicy, parseGrantPolicy } from '../../../kit/compute-grant/policy.js';
-import { PROVIDER_VERBS, adapterRequest, type ProviderKind } from '../../../kit/compute-grant/providers.js';
+import { COMPUTE_GRANT_POLICY_PATH, holdMicros, loadGrantPolicy, parseGrantPolicy } from '../../../kit/compute-grant/policy.js';
+import { PROVIDER_VERBS, adapterRequest, higgsfieldAdapter, meshyAdapter, type GrantProviderAdapter, type ProviderKind } from '../../../kit/compute-grant/providers.js';
+import { loadHiggsfieldPolicy } from '../../../kit/higgsfield/auth.js';
+import { makeGrantRelay, type GrantAuditRow } from '../../../kit/compute-grant/relay.js';
+import { GrantStore } from '../../../kit/compute-grant/store.js';
 import type { SimWorldScenario } from '../types.js';
 
 const KINDS: readonly ProviderKind[] = ['llm', 'media', 'gpu', 'saas'];
+
+export async function relayVideo(adapter: GrantProviderAdapter, key: string, input: Record<string, unknown>, retry: boolean) {
+  const policy = loadGrantPolicy();
+  const job = 'image-to-video-higgsfield';
+  const video = policy.jobs[job]!;
+  const budget = holdMicros(video) * 2; // room for a second run, so only the seat cap stops it
+  const store = new GrantStore(':memory:');
+  try {
+    const grant = store.createGrant({
+      label: 'NURION', provider: video.provider, secretRef: 'fixture', allow: [job],
+      budgetMicros: budget, perSeatMicros: budget, expiresAt: '2099-01-01T00:00:00Z',
+      runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: policy.defaults.concurrentPerSeat,
+    });
+    const seat = store.redeem(store.share(grant.id, 1, null).code, 'fixture-install-video', 'NURION');
+    if (!seat.ok) throw new Error(seat.refusal);
+    const audit: GrantAuditRow[] = [];
+    const relay = makeGrantRelay({
+      store, policy: () => policy, adapters: { [video.provider]: adapter }, peer: () => 'fixture',
+      keyFor: async () => key, record: row => audit.push(row),
+    });
+    const run = () => relay.handle(new Request(new URL('/v1/grant/run', loadHiggsfieldPolicy().apiBase), {
+      method: 'POST', headers: { authorization: 'Bearer ' + seat.token }, body: JSON.stringify({ job, input }),
+    }));
+    const response = await run();
+    const body = await response.json() as { error: { code: string; message: string }; request_id?: string; cost: string };
+    const second = retry ? await (await run()).json() as { error?: { code: string } } : undefined;
+    return { status: response.status, body, audit, committed: store.committed(grant.id), retryCode: second?.error?.code };
+  } finally { store.close(); }
+}
 
 export const simWorldScenarios = [{
   id: 'GRANT-PROVIDER-ADAPTER-STANDARD',
@@ -61,6 +93,50 @@ export const simWorldScenarios = [{
       try { parseGrantPolicy({ ...raw, provider_adapters: { broken } }); } catch (error) { refusal = (error as Error).message; }
       check(`an adapter missing ${verb} is refused at load naming ${verb}`, refusal === `provider adapter missing ${verb}`);
     }
+    const key = `synthetic-provider-key-${ctx.seed}`;
+    const jobRef = `job-${ctx.seed}`;
+    const limited = () => Response.json({ message: key }, { status: 429 });
+    const mesh = policy.jobs['text-to-3d']!;
+    const deadlineMs = mesh.maxSeconds * 1000;
+    let clock = 0;
+    let creates = 0;
+    const refused = await meshyAdapter({
+      now: () => clock, sleep: async () => { clock = deadlineMs; },
+      fetch: async () => { creates++; return limited(); },
+    }).run(mesh, { key, jobRef, deadlineMs, input: { prompt: 'chair' } });
+    check('Meshy create 429 expires without a task or charge', creates === 1 && !refused.ok
+      && refused.detail === 'rate-limited' && refused.costMicros === 0 && !JSON.stringify(refused).includes(key));
+
+    const api = loadHiggsfieldPolicy();
+    const video = policy.jobs['image-to-video-higgsfield']!;
+    const status = api.statusPrefix + jobRef + api.statusSuffix;
+    let submits = 0;
+    let polls = 0;
+    const adapter = higgsfieldAdapter({
+      now: () => 0, sleep: async () => {},
+      fetch: async (url, init) => {
+        const path = new URL(url).pathname;
+        if (path === api.uploadPath) return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/photo' });
+        if (init.method === 'PUT') return new Response(null);
+        if (path === api.video.path) {
+          submits++;
+          return Response.json({ request_id: jobRef, status_url: api.apiBase + status, status: 'queued' });
+        }
+        if (path !== status) throw new Error('unexpected provider request');
+        polls++;
+        return limited();
+      },
+    });
+    const input = { image_b64: 'iVBORw0KGgo=', prompt: 'pan', seconds: api.video.defaultSeconds };
+    const accepted = await adapter.run(video, { key, jobRef, deadlineMs: video.maxSeconds * 1000, input });
+    check('Higgsfield status 429 polls the same accepted job and settles once at timeout',
+      submits === 1 && polls === api.maxPolls && !accepted.ok && accepted.detail === 'poll-timeout'
+      && accepted.output.requestId === jobRef && accepted.costMicros === holdMicros(video) && !JSON.stringify(accepted).includes(key));
+    const relayed = await relayVideo(adapter, key, input, true);
+    check('relay keeps the timed-out request_id and settles the accepted video once',
+      relayed.status === 502 && relayed.body.error.message === 'poll-timeout' && relayed.body.request_id === jobRef
+      && relayed.audit[0]?.costMicros === holdMicros(video) && relayed.committed === holdMicros(video)
+      && relayed.retryCode === 'seat-cap-reached' && submits === 2);
     return failures.length ? { ok: false, diff: failures.join('\n'), reason: failures[0] } : { ok: true };
   },
 }] satisfies readonly SimWorldScenario[];

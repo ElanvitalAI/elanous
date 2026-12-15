@@ -1,0 +1,5 @@
+schema: 1
+world: machine-infra
+scenarios:
+  - id: RAIL-HOSTS-VERIFICATION-RECORD
+    module: src/ux-sim/sim-world/machine-infra/rail-hosts-verification-record.ts

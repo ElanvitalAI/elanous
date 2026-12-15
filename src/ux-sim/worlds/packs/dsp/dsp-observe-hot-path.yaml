@@ -1,0 +1,5 @@
+schema: 1
+world: dsp
+scenarios:
+  - id: DSP-OBSERVE-HOT-PATH
+    module: src/ux-sim/sim-world/dsp/dsp-observe-hot-path.ts

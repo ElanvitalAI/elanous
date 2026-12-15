@@ -351,18 +351,20 @@ export async function registerMcpClients(
   // boot. The trace category prefix `mcp.client.boot.*` keeps these
   // distinct from any per-call instrumentation a future PR adds.
   const injectedValuesByServer = new Map<string, string[]>();
-  const redactPluginValues = (text: string): string => {
+  const redactLogValues = (text: string, id: string): string => {
     try {
       const root = elanousStateRoot();
       const current = [...new Set(listInstalledPlugins(root).map(item => item.name))]
         .flatMap(name => Object.values(pluginEnv(name, root)));
-      return redactValues(text, [...current, ...injectedValuesByServer.values()].flat());
+      const server = opts.servers.find(spec => spec.id === id);
+      const envValues = server?.transport === 'stdio' ? Object.values(server.env ?? {}) : [];
+      return redactValues(text, [...current, ...injectedValuesByServer.values(), ...envValues].flat());
     } catch { return '[REDACTED]'; }
   };
   const bootLogger = (id: string) => (event: string, data?: Record<string, unknown>) => {
     try {
       const pluginSafe = data ? Object.fromEntries(Object.entries(data).map(([key, value]) =>
-        [key, typeof value === 'string' ? redactPluginValues(value) : value])) : {};
+        [key, typeof value === 'string' ? redactLogValues(value, id) : value])) : {};
       const safe = id.startsWith('aside-target-')
         ? sanitizeAsideObservabilityValue(pluginSafe) as Record<string, unknown>
         : pluginSafe;
@@ -409,8 +411,15 @@ export async function registerMcpClients(
         spawn: (cmd, args) => {
           const declaredEnv = [...new Set(listInstalledPlugins(root).map(item => item.name))]
             .flatMap(name => credentialStatus(name, root).fields.map(field => field.env));
-          const childEnv = { ...process.env };
-          for (const key of declaredEnv) delete childEnv[key];
+          // Windows resolves environment names case-insensitively, including inherited aliases.
+          const normalize = (key: string) => process.platform === 'win32' ? key.toUpperCase() : key;
+          const reserved = new Set(declaredEnv.map(normalize));
+          const overrides = Object.entries(spec.env ?? {}).filter(([key]) => !reserved.has(normalize(key)));
+          const replaced = new Set([...reserved, ...overrides.map(([key]) => normalize(key))]);
+          const childEnv = Object.fromEntries([
+            ...Object.entries(process.env).filter(([key]) => !replaced.has(normalize(key))),
+            ...overrides,
+          ]) as NodeJS.ProcessEnv; // root sources also typecheck under Next's required NODE_ENV (types/next-process-env-mirror.d.ts)
           injectedValuesByServer.delete(spec.id);
           if (selected) {
             const env = pluginEnv(selected, root);
@@ -682,7 +691,7 @@ export async function registerMcpClients(
       }
       const msg = err instanceof Error ? err.message : String(err);
       const reasonClass = classifyMcpConnectFailure(err);
-      const detail = redactPluginValues(redactSecretText(msg));
+      const detail = redactLogValues(redactSecretText(msg), spec.id);
       perServer[spec.id] = { status: 'failed', toolCount: 0, reason: detail, reasonClass };
       try {
         debug.log('mcp.client.boot', 'connect-failed', { id: spec.id, reason: reasonClass, detail });

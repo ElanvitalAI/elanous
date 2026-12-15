@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SELF-UPDATE-PS1": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SELF-UPDATE-PS1",
+      "reason": "Windows runs the pinned release installer once with PowerShell 7 and reads the app version back from the installed CLI."
+    },
+    "desktop/WIN-SELF-UPDATE-PS1-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SELF-UPDATE-PS1",
+      "reason": "PowerShell 5.1 fallback, failed downloads and integrity errors preserve the release contract. Linux and macOS keep bash stdin."
+    }
+  }
+}

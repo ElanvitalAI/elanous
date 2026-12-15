@@ -1,4 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { openToOthers } from '../platform/private-mode.js';
 
 /** Read the private file issued by elanous member key create; never log its value. */
 export function readRelayMemberKeyFile(path: string): string {
@@ -8,7 +9,7 @@ export function readRelayMemberKeyFile(path: string): string {
     let key: string;
     try {
       const stat = fstatSync(fd);
-      if (!stat.isFile() || (stat.mode & 0o077) !== 0
+      if (!stat.isFile() || openToOthers(stat.mode)
         || (process.getuid && stat.uid !== process.getuid())) throw new Error('unsafe');
       key = readFileSync(fd, 'utf8').trim();
     } finally { closeSync(fd); }

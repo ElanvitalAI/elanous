@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { healLoopFailureShape, runGraph } from './runner.js';
 
-// HEAL-LOOP-SKIP-ABORTED-RUNS — at most one OP mail per (host, failure shape) per sig/v1 fold window.
 const dirs: string[] = [];
 afterEach(() => { for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true }); });
 
@@ -17,10 +16,13 @@ function failingHealGraph(root: string): string {
   return graph;
 }
 
-test('the failure shape drops the per-run id', () => {
-  const a = healLoopFailureShape({ runId: 'heal-aaa', path: ['collect', 'triage', 'failed'] }, 'Graph heal-loop/heal-aaa failed at failed');
-  const b = healLoopFailureShape({ runId: 'heal-bbb', path: ['collect', 'triage', 'failed'] }, 'Graph heal-loop/heal-bbb failed at failed');
-  expect(a).toBe(b);
+test('the failure shape uses the recorded cause and removes the run ID', () => {
+  expect(healLoopFailureShape({
+    runId: 'heal-aaa', path: ['collect', 'failed'], reason: 'probe unavailable for heal-aaa',
+  }, 'Graph heal-loop/heal-aaa failed at failed')).toBe('probe unavailable for <run>');
+  expect(healLoopFailureShape({
+    runId: 'heal-bbb', path: ['triage', 'failed'], reason: 'no-reason:failed',
+  }, 'Graph heal-loop/heal-bbb failed at failed')).toBe('failed · Graph heal-loop/<run> failed at failed');
 });
 
 test('repeat heal-loop failures of one shape fold into one OP mail; a different shape still mails', async () => {

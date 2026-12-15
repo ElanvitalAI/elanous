@@ -40,7 +40,7 @@ import * as batch from '../worker/fleet-batch.js';
     expect(Object.getOwnPropertyDescriptor(input, 'startVersionRoot')?.value).toBe(versionA);
     expect(input).toHaveProperty('startVersionRoot', versionA);
     // The external execution boundary (fleet.spawn) receives version A after current moved to B.
-    const result = await run({ ...input, dryRun: false, hqHost: null, byHost: undefined, llmSlots: 1,
+    const result = await run({ ...input, dryRun: false, hqHost: null, hqIdentity: 'other', byHost: undefined, llmSlots: 1,
       host: { hostname: 'laptop', totalRamMb: 16384, freeRamMb: 16384, cpus: 16, load1: 0 }, sleep: async () => {},
       fleet: {
         spawn: async (request) => { spawned.push(request.params?.startVersionRoot); return { ok: false, refused: 'captured', selection: null }; },

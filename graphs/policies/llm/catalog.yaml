@@ -54,6 +54,8 @@ models:
       - { name: terra-default, provider: openai-codex, channel: cli, billing: subscription, account: default }
       - { name: terra-team, provider: openai-codex, channel: cli, billing: subscription, account: team }
       - { name: terra-third, provider: openai-codex, channel: cli, billing: subscription, account: third }
+      # class code keys (COMPUTE-GRANT §9c) — the instructor's terra choice (`eln grant class --model terra`)
+      - { name: terra-openrouter, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-6.1-terra }
     notes: 'apex 2순위 · high 1순위(LLM-BRAIN-TIERS §3)'
   gpt-6-luna:
     family: gpt
@@ -83,6 +85,16 @@ models:
     routes:
       # class code keys (COMPUTE-GRANT §9c) — what a student's Codex is pointed at through the class OpenRouter key
       - { name: class-light-openrouter, provider: openrouter, channel: api, billing: credit, model_id: openai/gpt-5-mini }
+  gemini-2.5-flash-image:
+    family: gemini
+    version: '2.5'
+    label: Gemini 2.5 Flash Image
+    aliases: []
+    status: reserve
+    brain_grade: none # an image model — never a brain slot · priced per image (OpenRouter Images API), so no token price here
+    routes:
+      # CLASS-IMAGE-RELAY — the one image model a class seat's «image» command goes out with (relay openai surface image path)
+      - { name: class-image-openrouter, provider: openrouter, channel: api, billing: credit, model_id: google/gemini-2.5-flash-image }
   gpt-6-astra:
     family: gpt
     version: '6'

@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRIG-ABSENT-LOOP-VOICE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "absent · ws:supervisors voice silent 60 min while the agent ticks → fires at [60,200] · other channels never count · agent stopped (guard false) holds it (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABSENT-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "absent · no landing 30 min while readyPrs ≥ 1 → fires at [30,120] · refusals never count · readyPrs 0 holds it (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-MISMATCH-SEAT-COUNT": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "mismatch · fed handsWithPane 0 vs els seats-with-pane 24 for 3 consecutive → fires at [32,74] · broken streak restarts · recurrence = new episode (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-MISMATCH-SUPPLY": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "mismatch · supply 141 vs 3 fresh non-draft PRs · tolerance 10 · bucket 50 · for 2 → fires at [12,42] · drift inside a bucket = one edge (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-NOFIRE-FLAP-COOLDOWN": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "flap with new values every other tick → one run at 2 · 7 cooldown-held (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-NOFIRE-EQUAL": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "equal values · steady beats inside the window · an unmeasured side · an unreadable probe (condition-error) → 0 runs (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-SHIPPED-OP-SILENCE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "graphs/triggers/op-silence-absent.yaml · declared cutover_after 0 · cutover marker on the first tick, before any fire · nothing waiting = no fire · live fires at [30,60] (5 seeds · legacy+graph · NO-BUILTIN-SHADOW 11-29)"
+    },
+    "supervisors/TRIG-SHIPPED-MIRROR-FRESH": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-PRED-ABSENCE-MISMATCH (this PR)",
+      "reason": "graphs/triggers/mirror-fresh-mismatch.yaml · no mirror = unmeasured · mirror stuck 8 evaluations → one live fire at [24] · caught up resets the streak (5 seeds · legacy+graph · NO-BUILTIN-SHADOW 11-29)"
+    },
+    "supervisors/TRIG-ABS-NEVER-GRACE": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "never-seen source fires after grace_min from its first watch: grace 45 → [46] · default = within 30 → [30] · registered at 50 → [80] · a restart mid-grace keeps the watch start (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "boundary crossed while the registry was down (gap ≤ within) → one fire at restart 36 · reopen → none · down 80→150 (> within) → window restarts at 150 → [36,180] (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-REARM": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "occurrences 0 · 40 · 75 → three silences, three keys → [30,70,106] · non-matching rows never re-arm (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "occurrence exactly on a tick fires at exactly within (inclusive) · off-tick occurrence fires with latency in [30, 32) min (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-UNKNOWN": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "unreadable ledger · unparsable JSON · zone-less newest row → 0 runs · unknown cards per graph [2,1,1] (one per 3-in-a-row episode) (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-TIME-MIX": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "mail ISO Z · file mtime · ledger +09:00 · ledger epoch seconds → all fire at 30 with one evidence line (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-GUARD-FLICKER": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "guard flicker inside the window does not reset it → 30 · boundary 70 crossed while the guard is false → first true tick 76, once (5 seeds · legacy+graph)"
+    },
+    "supervisors/TRIG-ABS-CLOCK-JUMP": {
+      "expect": "green",
+      "greenSince": "2026-11-29 TRIGGER-ABSENT-BOUNDARY (this PR)",
+      "reason": "sleep +3 h → no fire on wake, window restarts at 190 → 220 · NTP −40 min → the newer row counts as just seen → 260 · no false fire (5 seeds · legacy+graph)"
+    }
+  }
+}

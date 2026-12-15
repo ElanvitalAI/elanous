@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-DECIDE-SLOW-PR
+    module: src/ux-sim/sim-world/land/land-decide-slow-pr.ts

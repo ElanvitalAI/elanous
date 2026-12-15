@@ -277,6 +277,8 @@ function settleQueue(queue: QueueStore, prs: readonly number[], back: readonly Q
 export interface ServeDeps {
   queue: QueueStore;
   departureLease?(): DepartureLease;
+  /** Atomically exclude single-lane claims and publish the take. */
+  claimTake?(cars: Car[], take: (cars: Car[]) => void): Car[];
   resolve(prs: readonly number[]): Promise<{ cars: Car[]; skipped: { pr: number; why: string; /** GitHub / git unreadable now — stays queued */ transient?: boolean;
     /** TRAIN-INTAKE-REVIEW-PARK: a review hold of this head (review FAIL · hold mark) — stays queued, parked until the admission lifts */
     hold?: { head: string } }[] }>;
@@ -519,21 +521,25 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
       why: `${reordered ? 'settled-reorder push-back; ' : ''}train composition: ${reason}`,
       ...(withPrs ? { with: withPrs } : {}), ...(reordered ? { pushedBack: true } : {}) });
   }
-  const boarded = new Set(train.map((car) => car.pr));
-  const omitted = window.filter(({ pr }) => !boarded.has(pr)).map(({ pr }) =>
-    exclusions.get(pr) ?? { pr, kind: 'defer', reason: 'unresolved', why: 'queue resolution did not return a result' });
-  if (omitted.length) deps.ledger({ event: 'train.intake-skip', skipped: omitted });
-  if (train.length) {
-    // Resolve and review can span a lease transfer or the DR expiry.
-    if (!canTake()) return [];
-    // ELAN-IMMUNE-T0-WIRE: the take is on the ledger before the line leaves the queue — a reader that sees the car gone (the
-    // guardian queue patrol) always sees this row naming it, so a loaded car is never mistaken for a lost one.
-    const prs = train.map(c => c.pr);
+  let accepted: Car[] = [];
+  const logSkipped = (cars: Car[]) => {
+    const boarded = new Set(cars.map((car) => car.pr));
+    const omitted = window.filter(({ pr }) => !boarded.has(pr)).map(({ pr }) =>
+      exclusions.get(pr) ?? { pr, kind: 'defer', reason: 'unresolved', why: 'queue resolution did not return a result or claim was busy' });
+    if (omitted.length) deps.ledger({ event: 'train.intake-skip', skipped: omitted });
+  };
+  const take = (cars: Car[]) => {
+    if (!cars.length || !canTake()) return;
+    logSkipped(cars);
+    const prs = cars.map(c => c.pr);
     deps.ledger({ event: 'train.take', prs, ...(retainBoarded ? { retained: true } : {}) });
     if (!retainBoarded) deps.queue.take(prs);
-    onTake?.(window.filter(({ pr }) => boarded.has(pr)));
-  }
-  return train;
+    onTake?.(window.filter(({ pr }) => prs.includes(pr)));
+    accepted = cars;
+  };
+  if (train.length && deps.claimTake) deps.claimTake(train, take); else take(train);
+  if (!accepted.length) logSkipped([]);
+  return accepted;
 }
 
 const HOLD_PREFIX = 'review hold (queued): ';

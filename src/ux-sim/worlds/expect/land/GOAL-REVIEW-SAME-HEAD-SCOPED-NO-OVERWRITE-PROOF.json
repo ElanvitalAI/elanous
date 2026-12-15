@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE",
+      "reason": "A scoped review (or an undeclared same-head clear that would lower an open-must FAIL) is saved beside the head verdict and never releases it: the head file is unchanged, the admission stays review-fail naming the open core and its review, the single lane refuses; a scoped FAIL beside a clear head blocks it and a same-head delta assessment closing every must releases the head."
+    }
+  }
+}

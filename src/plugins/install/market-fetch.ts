@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { nativeFilePath, oneDriveConfigWarning } from '../../platform/win-path.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { loadPluginManifestFromDir } from '../core/manifest.js';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -26,6 +27,9 @@ export interface MarketFetchOptions {
   root?: string;
   marketDir?: string;
   configPath?: string;
+  platform?: NodeJS.Platform;
+  readConfig?: (path: string) => string;
+  warn?: (line: string) => void;
   fetcher?: typeof fetch;
   verifySignature?: typeof verifyIndex;
   trustedKeys?: ReadonlyArray<{ keyId: string; publicKey: string }>;
@@ -75,14 +79,21 @@ export class MarketFetchError extends Error {
   }
 }
 
-function configPath(opts: MarketFetchOptions): string { return opts.configPath ?? userConfigPath(); }
-function config(opts: MarketFetchOptions): Record<string, unknown> {
+function configPath(opts: MarketFetchOptions): string { return nativeFilePath(opts.configPath ?? userConfigPath(), opts.platform); }
+function config(opts: MarketFetchOptions, forWrite = false): Record<string, unknown> {
   const path = configPath(opts);
-  if (!existsSync(path)) return {};
   try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    const value: unknown = JSON.parse(opts.readConfig ? opts.readConfig(path) : readFileSync(path, 'utf8'));
     if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
-  } catch { /* reported below */ }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return {};
+    const warning = oneDriveConfigWarning(path, code, opts.platform, (error as NodeJS.ErrnoException)?.syscall);
+    if (warning && !forWrite) {
+      (opts.warn ?? console.warn)(warning);
+      return {};
+    }
+  }
   throw new MarketFetchError('io', 'invalid user market configuration');
 }
 function marketSettings(value: Record<string, unknown>): Record<string, unknown> {
@@ -152,7 +163,7 @@ export function listMarkets(opts: MarketFetchOptions = {}): MarketConfig[] {
 export function addMarket(name: string, url: string, opts: MarketFetchOptions = {}): MarketConfig {
   if (!NAME.test(name) || name === 'elanous') throw new MarketFetchError('io', `invalid market name: ${name}`);
   const market = { name, url: marketUrl(url) };
-  const value = config(opts);
+  const value = config(opts, true);
   const settings = marketSettings(value);
   if (configuredMarkets(settings).some(existing => existing.name === name)) throw new MarketFetchError('io', `market already exists: ${name}`);
   const path = configPath(opts);

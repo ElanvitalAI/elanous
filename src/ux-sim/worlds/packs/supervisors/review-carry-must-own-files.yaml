@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-CARRY-MUST-OWN-FILES, module: src/ux-sim/sim-world/supervisors/review-carry-must-own-files.ts }

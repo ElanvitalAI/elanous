@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CELL-GREEN-JUDGE-ONLY": {
+      "expect": "green",
+      "reason": "Manual green is refused; the judge signs after reading contract proofs.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-VAULT-DPAPI
+    module: src/ux-sim/sim-world/desktop/win-native-vault-dpapi.ts
+  - id: WIN-NATIVE-VAULT-DPAPI-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-vault-dpapi.ts

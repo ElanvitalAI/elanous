@@ -19,11 +19,17 @@ import { parseLandTrainPolicy } from './train/plan.js';
 
 // SEC4-REVIEW-PATH-ONLY (대표 12-07): the shipped policy no longer asks a review for a heuristic REVIEW_REQUIRED receipt — these scenes
 // are about receipt-security recovery, so they pin the receipt trigger back on through the policy override the loader reads.
+// CROWN-ABSENCE-DELEGATION-1215: they read the admission on the wall clock with the 11-03 absence row expired (every PR needs a clearing
+// review) — the pinned file pins that row too, so a live absence window on file (대표 12-15 renewal) never flips them.
 const priorReviewHoldPolicy = process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY;
 const pinnedPolicyDir = mkdtempSync(join(tmpdir(), 'rehome-hold-policy-'));
 {
   const pinned = join(pinnedPolicyDir, 'land-review-hold.yaml');
-  writeFileSync(pinned, readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8').replace(/^  pregate_status: \[\]$/m, '  pregate_status: [REVIEW_REQUIRED]'));
+  const absenceRow = /^  absence_delegation:\n    id: .*\n    granted_at: .*\n    expires_at: .*$/m;
+  const text = readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8');
+  if (!absenceRow.test(text)) throw new Error('land-review-hold.yaml: absence_delegation row not found (pin it here)');
+  writeFileSync(pinned, text.replace(/^  pregate_status: \[\]$/m, '  pregate_status: [REVIEW_REQUIRED]')
+    .replace(absenceRow, "  absence_delegation:\n    id: crown-1103-0200-absence\n    granted_at: '2026-11-03T02:00:00+09:00'\n    expires_at: '2026-12-12T06:20:00+09:00'"));
   process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY = pinned;
 }
 afterAll(() => {

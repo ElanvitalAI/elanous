@@ -22,6 +22,13 @@ kinds:
     host_registry: true        # dispatches via gate-remote to registered remote hosts
     install_pwa: true          # PREGATE-INSTALL-PWA (12-07 #43693): changed-tsc widens into apps/pwa — its deps on the remote checkout
     infra_requeue: true        # GATE-DESK-INFRA-REQUEUE: a measuring run — nothing measured (infra · dead runner) = run it again elsewhere
+    # LAND-REHOME-NO-REGATE-GREEN (OP 12-15 03:3x KST): the land tick's receipt supply (by land-graph-rehome · old ready PRs with no
+    # same-head receipt · «decide budget parked») held 8 of 12 running pregates while 16 author pregates waited — one FIFO, the oldest
+    # ask first. While another requester's pregate waits, the supply takes at most this share of the lane; alone it takes every slot.
+    requester_share_max: { land-graph-rehome: 0.5 }
+    # A pregate queued longer than this is expired by the desk (cancelled by gate-desk · the requester asks again if it still needs it) —
+    # 12-15 an author pregate (#46070) had waited 1468 min behind the supply. A phase-held job never expires.
+    queued_max_min: 360
   pr-facts:
     dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
     lane: test-run

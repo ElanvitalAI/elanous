@@ -70,8 +70,8 @@ export function linkedPair(board: DesignBoard, selection: BoardSelection): { ste
 }
 
 /** Where a frame click goes: the canvas editor (ED2) opened on that frame. Static export → query, not a segment. */
-export function canvasHref(boardId: string, frameId: string): string {
-  return withProject(`/design/canvas?board=${encodeURIComponent(boardId)}&frame=${encodeURIComponent(frameId)}`);
+export function canvasHref(boardId: string, frameId: string, projectId?: string): string {
+  return withProject(`/design/canvas?board=${encodeURIComponent(boardId)}&frame=${encodeURIComponent(frameId)}`, projectId);
 }
 
 /**

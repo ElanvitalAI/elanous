@@ -3,6 +3,7 @@
 // is accepted by `pregate.py --light --release-ref ...` and verified into a separate `PREGATE-RELEASE` receipt lane,
 // while invalid release-ref arguments, moved refs, rehearsal/release crossovers, and tampered digests fail closed.
 import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { rehearsalSteps, releaseSteps } from '../../../release-loop/release-graph-exec.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
@@ -20,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'RELEASE-PREGATE-CUT-HEAD: release graph pregate passes --release-ref for PR-less cut head (base..head), rehearsal isolates ref, invalid args fail closed, and release receipt sync/verify tests pass',
     async run(ctx) {
       const version = `0.4.${ctx.seed}`;
-      const cutSha = String(ctx.seed).padStart(1, '0').repeat(40);
+      const cutSha = `a${ctx.seed.toString(16).padStart(39, '0')}`;
       const baseSha = 'f'.repeat(40);
       const releaseRef = `refs/heads/release/${version}`;
       const clock = { rehearsalAt: clockIso(13), cutAt: clockIso(19), publishAt: clockIso(21) };
@@ -39,7 +40,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return fail('rehearsal-cmd', `seed ${ctx.seed}: rehearsal pregate cmd did not isolate rehearsal ref: ${rehPregate?.cmd}`);
       }
 
-      const pyEnv = { ...process.env, RES_HOST_LEDGER: join(ctx.universeRoot, 'isolated-host-ledger.json') };
+      const ledger = join(ctx.universeRoot, 'isolated-host-ledger.json');
+      writeFileSync(ledger, JSON.stringify({ hosts: [{ host: 'sim-release-worker' }] }));
+      const pyEnv = { ...process.env, RES_HOST_LEDGER: ledger };
       // 2. Real pregate.py --plan accepts PR-less cut head (base..head) with --release-ref (no pr-unresolved-from-head).
       const planRun = spawnSync('python3', [
         PREGATE_PY,

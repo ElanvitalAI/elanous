@@ -290,7 +290,7 @@ test('W7 the task Elan validates the contract at wake, hands it to every organ, 
   } finally { store.close(); }
 });
 
-test('W7c plain user folder (no repo anywhere): a document Elan with work organs wakes and grows its organ · a code Elan is still refused «missing-repo» (INQUIRY-PLAIN-FOLDER · 12-08 brils rehearsal)', async () => {
+test('W7c plain user folder (no repo anywhere): a document Elan with work organs wakes and grows its organ · a code Elan is still refused «missing-repo» (INQUIRY-PLAIN-FOLDER · 12-08 customer-a rehearsal)', async () => {
   // a document template with work organs and no repo need (the research-brief researcher minus its `needs: [repo]` line —
   // a user folder has no repo to observe)
   const src = join(TREE, 'plugins', 'research-brief', 'graphs', 'loop-agents', '_templates', 'desk-researcher');

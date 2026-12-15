@@ -186,7 +186,7 @@ function scene(edge: boolean, ko = false, g7 = false): SimWorldScenario {
           /전체\s*12개\s*과제/u, /지연\s*3건/u, /주의\s*3건/u,
           /대표\s*결정\s*3건/u, /총예산은\s*3900백만/u,
         ].map(pattern => pattern.test(text));
-        // BRILS 예행 3 D12 — no empty cover field: «기관 · · REPORT 01» (a byline with a missing date)
+        // CUSTOMER-A 예행 3 D12 — no empty cover field: «기관 · · REPORT 01» (a byline with a missing date)
         checks.push(!/·\s*·/u.test(text));
         const report = parts.find(item => item.id === 'rnd.report');
         const qcRuns = existsSync(join(engine, 'qc.log')) ? readFileSync(join(engine, 'qc.log'), 'utf8').trim().split('\n') : [];

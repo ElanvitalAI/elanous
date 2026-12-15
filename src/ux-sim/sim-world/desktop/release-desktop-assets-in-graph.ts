@@ -56,7 +56,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       })));
       const writes: string[] = [];
       const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
+      const built: string[] = [];
+      let smoked = 0;
       const run: CommandRunner = (program, args, cwd) => {
+        // DESKTOP-MAIN-BOOT-NODE-SAFE — the boot smoke runs on the built main bundle after both dist builds, before staging
+        if (program === 'bun' && args[0] === 'scripts/boot-smoke.ts') {
+          assert.deepEqual(args, ['scripts/boot-smoke.ts', 'dist/main.js']);
+          assert.deepEqual([...built].sort(), ['mac', 'win'], 'boot smoke runs after both dist builds');
+          smoked++;
+          return ok('[boot-smoke] ok');
+        }
         if (program === 'git') {
           if (args[0] === 'clone') mkdirSync(args.at(-1)!);
           else assert.deepEqual(args, ['checkout', '--detach', commit]);
@@ -67,6 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           if (args.includes('install')) return ok();
           assert.ok(args.includes('--publish') && args.includes('never'));
           assert.ok(args.includes('CSC_IDENTITY_AUTO_DISCOVERY=false'));
+          built.push(args.includes('dist:mac') ? 'mac' : 'win');
           const dir = join(cwd!, policy.builder_output);
           mkdirSync(dir, { recursive: true });
           for (const ext of args.includes('dist:mac') ? ['dmg', 'zip', 'zip.blockmap'] : ['exe']) {
@@ -110,6 +120,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       outputs.verify = { outcome: 'fail' };
       await assert.rejects(runDesktopBuild(context('desktop-build'), () => assert.fail('failed verify reached build command')), /verified release-loop/);
       outputs.verify = { outcome: 'ok' };
+      // a main bundle that throws while loading stops the release before any installer is staged
+      const refused = (program: string, args: string[], cwd?: string) => program === 'bun' && args[0] === 'scripts/boot-smoke.ts'
+        ? { status: 1, stdout: '', stderr: '[boot-smoke] FAIL · node · ERR_INVALID_ARG_TYPE' } : run(program, args, cwd);
+      await assert.rejects(runDesktopBuild(context('desktop-build'), refused), /bun exited 1: \[boot-smoke\] FAIL/);
+      built.length = 0;
       const handlers = {
         'desktop-build': () => runDesktopBuild(context('desktop-build'), run),
         'desktop-assets-upload': () => runDesktopAssetsUpload(context('desktop-assets-upload'), run),
@@ -124,6 +139,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(next(expected, 'error'), 'traffic-failed-restore');
       }
       assert.equal(node, 'traffic-verify-complete');
+      assert.equal(smoked, 1, 'the boot smoke ran on the staged build');
       assert.ok(assets.some(asset => asset.name === policy.notice_file));
       assert.equal(writes.at(-1), pointerObject);
       const pointer = JSON.parse(objects.get(pointerObject)!.toString());

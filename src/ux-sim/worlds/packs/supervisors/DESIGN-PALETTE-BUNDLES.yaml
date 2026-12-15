@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DESIGN-PALETTE-BUNDLES
+    module: src/ux-sim/sim-world/supervisors/DESIGN-PALETTE-BUNDLES.ts
+fixture:
+  manifestFile: plugin.json
+  expectedError: Missing license notice for palette bundle open-color
+  plugin:
+    extensions:
+      ai.elanous:
+        paletteBundles:
+          - id: open-color
+            name: Open Color
+            license: MIT
+            notice: notices/open-color.txt
+            colors: ['#f8f9fa', '#212529', '#228be6']

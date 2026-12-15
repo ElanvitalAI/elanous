@@ -28,6 +28,9 @@ export interface RepairTargetPolicy {
   readonly remote: string;
   /** Prepended to the goal — `{pr}` · `{branch}` · `{head}` are filled. */
   readonly note: string;
+  /** FLEET-BATCH-PR-REPAIR-NO-COMMIT C1: the message of the commit the capsule makes of a checkout's uncommitted repair (`{pr}` ·
+   *  `{branch}` · `{head}` filled). */
+  readonly commitMessage: string;
 }
 
 export function parseRepairTargetPolicy(raw: unknown): { policy: RepairTargetPolicy | null; errors: string[] } {
@@ -39,7 +42,7 @@ export function parseRepairTargetPolicy(raw: unknown): { policy: RepairTargetPol
     errors.push(`drivers.child-harness.repair_target.${k}: a non-empty string is required`);
     return '';
   };
-  const policy = { runtime: str('runtime'), remote: str('remote'), note: str('note') };
+  const policy = { runtime: str('runtime'), remote: str('remote'), note: str('note'), commitMessage: str('commit_message') };
   return errors.length > 0 ? { policy: null, errors } : { policy, errors };
 }
 
@@ -82,6 +85,14 @@ export function repairNote(policy: RepairTargetPolicy, t: RepairTarget): string 
   return policy.note.split('{pr}').join(String(t.pr)).split('{branch}').join(t.branch).split('{head}').join(t.head.slice(0, 12));
 }
 
+/** The commit message of a checkout's uncommitted repair (C1). */
+export function repairCommitMessage(policy: RepairTargetPolicy, t: RepairTarget): string {
+  return policy.commitMessage.split('{pr}').join(String(t.pr)).split('{branch}').join(t.branch).split('{head}').join(t.head.slice(0, 12));
+}
+
+/** The identity of a commit the parent makes in a capsule checkout (the same one the salvage push uses). */
+const CAPSULE_COMMIT_ID = ['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid'] as const;
+
 /** Fill a repair runtime argv: `{target_branch}` = the PR branch (the self-implement base). A runtime without the slot is refused. */
 export function fillRepairRuntimeArgv(argv: readonly string[], t: RepairTarget): string[] {
   if (!argv.some((a) => a.includes('{target_branch}'))) throw new Error('repair runtime: the argv has no {target_branch} slot');
@@ -91,6 +102,8 @@ export function fillRepairRuntimeArgv(argv: readonly string[], t: RepairTarget):
 export interface RepairPushOps {
   /** git in a checkout (throws on a non-zero exit). */
   git(cwd: string, args: readonly string[]): string;
+  /** E2: the PR's state right before the push (OPEN · MERGED · CLOSED) · null = unreadable · absent = not read (pushed as before). */
+  prState?(): string | null;
 }
 
 export interface RepairPushResult {
@@ -98,53 +111,121 @@ export interface RepairPushResult {
   readonly pushed: string | null;
   /** The PR branch head on the remote after the step (null = could not read). */
   readonly remoteHead: string | null;
+  /** #46595 r1 core ②: this run's repair is in the PR head — the sha this step pushed (or a capsule checkout's commit, or a commit made
+   *  in this repo during the run) is the remote head or an ancestor of it. Only this makes the end done; a head someone else moved is
+   *  not this repair. */
+  readonly reached: boolean;
+  /** C3: a checkout's commit on top of the PR head that did not reach the PR branch (its local branch keeps it) · null = none. */
+  readonly stranded?: { readonly branch: string; readonly head: string } | null;
+  /** #46595 r1 core ①: the repair could not be committed — it stays uncommitted in this checkout · nothing was pushed. */
+  readonly uncommitted?: { readonly branch: string; readonly error: string } | null;
   readonly line: string;
 }
 
 /** After the run: push the first checkout whose HEAD descends from the PR head (and moved) back to the PR branch — never forced
  *  (a branch someone else moved meanwhile refuses the push; the refusal is named) — then read the PR branch head from the remote.
- *  `push` = false reads only (a failed run is never pushed). */
+ *  `push` = false reads only (a failed run is never pushed).
+ *  FLEET-BATCH-PR-REPAIR-NO-COMMIT: C1 — a checkout on the PR head holding UNCOMMITTED work (a worktree-only completion keeps the
+ *  repair in its self-implement checkout) is committed there first (`commitMessage` · never pushed by itself) · C3 — a commit that
+ *  did not reach the PR branch is reported «stranded <branch> <sha>», not «no commit reached» (its local branch keeps it) · E1 — a
+ *  push refused because the PR head moved is named `head-moved` (no force) · E2 — a PR no longer open is never pushed. */
 export function repairPushBack(input: { readonly target: RepairTarget; readonly checkouts: readonly string[]; readonly remote: string;
   /** The checkout the remote head is read from (the source repo — it outlives the run's own checkouts). */
   readonly repo: string;
-  readonly push: boolean; readonly ops: RepairPushOps }): RepairPushResult {
+  readonly push: boolean; readonly ops: RepairPushOps;
+  /** C1: commit a checkout's uncommitted repair with this message · absent = commits only (the old rule). */
+  readonly commitMessage?: string }): RepairPushResult {
   const { target, ops, remote } = input;
   let pushed: string | null = null;
+  let candidate: { readonly checkout: string; readonly head: string } | null = null;
+  let uncommitted: { checkout: string; error: string } | null = null;
   const notes: string[] = [];
-  if (input.push) {
-    for (const c of input.checkouts) {
-      let head: string;
-      try { head = ops.git(c, ['rev-parse', 'HEAD']).trim().toLowerCase(); } catch { continue; }
-      if (!/^[0-9a-f]{40}$/.test(head) || head === target.head) continue;
-      try { ops.git(c, ['merge-base', '--is-ancestor', target.head, head]); } catch { notes.push(`${head.slice(0, 12)} does not descend from the PR head`); continue; }
-      try {
-        ops.git(c, ['push', '-q', remote, `${head}:refs/heads/${target.branch}`]);
-        pushed = head;
-      } catch (error) {
-        notes.push(`push refused: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 160)}`);
+  const readRemote = (): string | null => {
+    try {
+      const line = ops.git(input.repo, ['ls-remote', remote, `refs/heads/${target.branch}`]).trim().split('\n')[0] ?? '';
+      const sha = line.split(/\s+/)[0] ?? '';
+      return /^[0-9a-f]{40}$/i.test(sha) ? sha.toLowerCase() : null;
+    } catch { return null; }
+  };
+  const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 160);
+  const branchOf = (c: string): string => {
+    let b = '';
+    try { b = ops.git(c, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(); } catch { b = ''; }
+    return b && b !== 'HEAD' ? b : c.split('/').at(-1)!;
+  };
+  for (const c of input.checkouts) {
+    let head: string;
+    try { head = ops.git(c, ['rev-parse', 'HEAD']).trim().toLowerCase(); } catch { continue; }
+    if (!/^[0-9a-f]{40}$/.test(head)) continue;
+    const descends = (sha: string): boolean => { try { ops.git(c, ['merge-base', '--is-ancestor', target.head, sha]); return true; } catch { return false; } };
+    // C1: the repair a worktree-only completion left uncommitted on (or above) the PR head becomes a commit in its own checkout
+    if (input.commitMessage && (head === target.head || descends(head))) {
+      let dirty = '';
+      try { dirty = ops.git(c, ['status', '--porcelain']).trim(); } catch { dirty = ''; }
+      if (dirty) {
+        try {
+          ops.git(c, ['add', '-A']);
+          ops.git(c, [...CAPSULE_COMMIT_ID, 'commit', '-q', '--no-verify', '-m', input.commitMessage]);
+          head = ops.git(c, ['rev-parse', 'HEAD']).trim().toLowerCase();
+        } catch (error) {
+          // #46595 r1 core ①: the repair is this checkout's dirty work — an older HEAD is never pushed in its place
+          uncommitted = { checkout: c, error: firstLine(error) };
+          break;
+        }
       }
-      break;
     }
+    if (head === target.head) continue;
+    if (!descends(head)) { notes.push(`${head.slice(0, 12)} does not descend from the PR head`); continue; }
+    candidate = { checkout: c, head };
+    if (!input.push) { notes.push('the run did not end done — not pushed'); break; }
+    // E2: the PR landed / closed while the capsule ran → nothing is pushed
+    const state = ops.prState ? (() => { try { return ops.prState!(); } catch { return null; } })() : 'OPEN';
+    if (state !== 'OPEN') { notes.push(state ? `#${target.pr} is ${state} — not pushed` : `#${target.pr} could not be read — not pushed`); break; }
+    try {
+      ops.git(c, ['push', '-q', remote, `${head}:refs/heads/${target.branch}`]);
+      pushed = head;
+    } catch (error) {
+      // E1: a non-fast-forward because the owner (or another repair) moved the PR head — named, never forced
+      const now = readRemote();
+      notes.push(now && now !== target.head ? `head-moved ${target.head.slice(0, 12)} → ${now.slice(0, 12)} (no force)` : `push refused: ${firstLine(error)}`);
+    }
+    break;
   }
-  let remoteHead: string | null = null;
-  try {
-    const line = ops.git(input.repo, ['ls-remote', remote, `refs/heads/${target.branch}`]).trim().split('\n')[0] ?? '';
-    const sha = line.split(/\s+/)[0] ?? '';
-    remoteHead = /^[0-9a-f]{40}$/i.test(sha) ? sha.toLowerCase() : null;
-  } catch { remoteHead = null; }
+  const remoteHead = readRemote();
   const moved = remoteHead !== null && remoteHead !== target.head;
-  const line = moved
-    ? `repair pushed to ${target.branch}: ${target.head.slice(0, 12)} → ${remoteHead!.slice(0, 12)}${pushed ? '' : ' (pushed inside the run)'}`
-    : remoteHead === null ? `repair: the head of ${target.branch} could not be read${notes.length ? ` · ${notes.join(' · ')}` : ''}`
-      : `repair: no commit reached ${target.branch}${notes.length ? ` · ${notes.join(' · ')}` : ''}`;
-  return { pushed, remoteHead, line };
+  // #46595 r1/r2 core ②: done needs a sha THIS run made IN the PR head — the sha this step pushed, or the commit a capsule checkout
+  // holds (pushed from it inside the run). No such sha = never done: an object present in this repo and descending from the PR head
+  // proves nothing about who made it (a fetch brings an owner's commit in too).
+  const contains = (sha: string): boolean => {
+    if (!remoteHead) return false;
+    if (remoteHead === sha) return true;
+    try { ops.git(input.repo, ['merge-base', '--is-ancestor', sha, remoteHead]); return true; } catch { /* the remote head may not be fetched yet */ }
+    try { ops.git(input.repo, ['fetch', '-q', remote, `refs/heads/${target.branch}`]); ops.git(input.repo, ['merge-base', '--is-ancestor', sha, remoteHead]); return true; } catch { return false; }
+  };
+  const mine = pushed ?? candidate?.head ?? null;
+  const reached = !uncommitted && mine !== null && contains(mine);
+  const stranded = candidate && !reached ? { branch: branchOf(candidate.checkout), head: candidate.head } : null;
+  const kept = uncommitted ? { branch: branchOf(uncommitted.checkout), error: uncommitted.error } : null;
+  const tail = notes.length ? ` · ${notes.join(' · ')}` : '';
+  const line = kept
+    ? `repair: uncommitted repair kept in ${kept.branch} — commit failed: ${kept.error} · nothing pushed to ${target.branch}`
+    : stranded
+      ? `repair: stranded ${stranded.branch} ${stranded.head.slice(0, 12)} — not on ${target.branch}${tail}`
+      : reached
+        ? `repair pushed to ${target.branch}: ${target.head.slice(0, 12)} → ${remoteHead!.slice(0, 12)}${pushed ? '' : ' (pushed inside the run)'}`
+        : moved
+          ? `repair: ${target.branch} moved ${target.head.slice(0, 12)} → ${remoteHead!.slice(0, 12)} by a push this capsule did not make — not this repair${tail}`
+          : remoteHead === null ? `repair: the head of ${target.branch} could not be read${tail}`
+            : `repair: no commit reached ${target.branch}${tail}`;
+  return { pushed, remoteHead, reached, stranded, uncommitted: kept, line };
 }
 
-/** The capsule's end after the repair step. The PR branch moved = done, whatever the run's own terminal said (a clean worktree
- *  after a push is not «no change») · the reply ends with the CHILD_RESULT line the conductor reads. Not moved = never done. */
+/** The capsule's end after the repair step. This run's repair commit in the PR head = done, whatever the run's own terminal said (a
+ *  clean worktree after a push is not «no change») · the reply ends with the CHILD_RESULT line the conductor reads. Otherwise —
+ *  nothing reached, or the branch moved by a push this run did not make — never done. */
 export function endAfterRepair(end: ChildHarnessContinueResult, t: RepairTarget, r: RepairPushResult, goalId: string): ChildHarnessContinueResult {
-  const moved = r.remoteHead !== null && r.remoteHead !== t.head;
-  if (moved) {
+  // done only when this run's repair is in the PR head (#46595 r1 core ②) — a head someone else moved is not this repair (C3 · E1)
+  if (r.reached && r.remoteHead !== null) {
     const result = `CHILD_RESULT ${goalId} pr=${t.pr} head=${r.remoteHead!.slice(0, 12)} tests=gate ${r.line} (run: ${end.reason.slice(0, 120)})`;
     return { ...end, state: 'done', reason: `${r.line} (run: ${end.reason})`, reply: end.reply ? `${end.reply}\n${result}` : result };
   }

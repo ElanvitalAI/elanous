@@ -16,6 +16,8 @@
 schema: 1
 providers:
   - id: codex
+    install_url: https://learn.chatgpt.com/docs/codex/cli#install-codex
+    install_tool: codex-cli
     label: ChatGPT · Codex
     sign_in: chatgpt            # `eln ai login codex` → the existing `eln login chatgpt`
     login_files: ['~/.codex/auth.json']
@@ -77,9 +79,12 @@ providers:
     key_billing: billed per use from the credits on your OpenRouter account
 # The last row of the list (대표 12-10 20:3x): a special code — class · company · event. Entering it redeems the code on this device
 # (`eln ai code <CODE>` = the compute-grant redeem: Codex set up by the code, a relay code also sets up Claude Code) and the provider
-# rows the code gives turn ✓ «via code»; the other rows stay choosable. Which rows a code gives, by how its LLM arrives:
-#   relay — the seat token reaches the relay's Responses and Messages surfaces (COMPUTE-GRANT §9i) → Codex and Claude
-#   key   — a same-day provider key written into Codex only (§9b)
+# rows the code gives show a «via code» source. ✓ stays what the Elanous brain can use (DESKTOP-CODE-BRAIN-PROVIDER · #45172: one
+# judgment, one source — a relay seat is shown but never turns a row ✓, no false ✓); the other rows stay choosable. Which rows a code
+# gives, by how its LLM arrives:
+#   relay — the seat token reaches the relay's Responses and Messages surfaces (COMPUTE-GRANT §9i) → Codex and Claude (the person's
+#            AI tools — shown, not ✓: the brain has no relay route yet)
+#   key   — a same-day provider key written into Codex only (§9b) → Codex ✓
 special_code:
   label: Special code
   sub: Class · company · event — connects what the code gives

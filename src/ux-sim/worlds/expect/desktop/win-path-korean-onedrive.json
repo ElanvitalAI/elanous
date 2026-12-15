@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PATH-KOREAN-ONEDRIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PATH-KOREAN-ONEDRIVE",
+      "reason": "Three Windows profiles preserve state, secrets, signed plugin and project worktree paths."
+    },
+    "desktop/WIN-PATH-KOREAN-ONEDRIVE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PATH-KOREAN-ONEDRIVE",
+      "reason": "Denied OneDrive reads warn and use defaults, long paths use the Windows namespace and Korean bytes survive."
+    }
+  }
+}

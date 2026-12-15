@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DSP-TICK-BUDGET-RESUME
+    module: src/ux-sim/sim-world/supervisors/dsp-tick-budget-resume.ts
+  - id: DSP-TICK-BUDGET-RESUME-EDGES
+    module: src/ux-sim/sim-world/supervisors/dsp-tick-budget-resume.ts
+  - id: DSP-TICK-BUDGET-RESUME-EVENT
+    module: src/ux-sim/sim-world/supervisors/dsp-tick-budget-resume.ts

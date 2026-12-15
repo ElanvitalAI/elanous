@@ -1,0 +1,19 @@
+forbidden:
+  - nvdiffrast
+  - nvdiffrec
+  - rmbg
+  - diso
+  - moge
+  - hunyuan3d
+  - instantmesh
+  - zero123plus
+  - sf3d
+  - spar3d
+  - partfield
+publicBuild:
+  cudaImage: nvidia/cuda
+  binarySource: elanvital80/booth-worker:v3-commercial
+  dinoRepo: facebook/dinov3-vitl16-pretrain-lvd1689m
+  dinoSecret: HF_TOKEN_DINOV3
+  dinoLicense: /licenses/DINOv3-License.md
+  modelCache: /models/huggingface/hub

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-SIGNIN-WAIT-NO-CANCEL
+    module: src/ux-sim/sim-world/desktop/win-signin-wait-no-cancel.ts
+  - id: WIN-SIGNIN-WAIT-NO-CANCEL-EDGES
+    module: src/ux-sim/sim-world/desktop/win-signin-wait-no-cancel.ts

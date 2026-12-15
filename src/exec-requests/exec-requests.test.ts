@@ -504,7 +504,7 @@ test('A5b — a seat with «after» waits for the earlier seat and starts with i
   const store = new ExecRequestStore(root);
   const graphs: InstalledGraph[] = [{ id: 'geo', title: 'GEO', description: 'check', path: '/g/geo.yaml' }, { id: 'doc', title: 'Doc', description: 'draft', path: '/g/doc.yaml' }];
   const report = join(root, 'geo-report.md');
-  writeFileSync(report, '# GEO check\n브릴스: 1/4 answers mention the brand.');
+  writeFileSync(report, '# GEO check\n고객사: 1/4 answers mention the brand.');
   const events: string[] = [];
   const inputsSeen: Record<string, unknown>[] = [];
   let geoOk = true;
@@ -516,7 +516,7 @@ test('A5b — a seat with «after» waits for the earlier seat and starts with i
     events.push(`end:${graphId}`);
     const ok = graphId === 'doc' || geoOk;
     return { graphId, runId: opts.runId!, status: ok ? 'done' : 'failed', path: [], executed: 1, dryRun: false, statePath: join(root, `${graphId}.json`),
-      nodes: [{ nodeId: 'last', ok, exit: ok ? 0 : 1, executed: true, output: JSON.stringify(graphId === 'geo' ? { summary: '브릴스는 4개 중 1개 답에만 나옴', report } : { summary: '한 장 완료' }) }] } as GraphRunState;
+      nodes: [{ nodeId: 'last', ok, exit: ok ? 0 : 1, executed: true, output: JSON.stringify(graphId === 'geo' ? { summary: '고객사는 4개 중 1개 답에만 나옴', report } : { summary: '한 장 완료' }) }] } as GraphRunState;
   };
   const plan = async () => [
     { seat: 'CTO', title: 'GEO 점검', graphId: 'geo', inputs: {} },
@@ -531,7 +531,7 @@ test('A5b — a seat with «after» waits for the earlier seat and starts with i
   expect(String(docInput.context)).toContain('행사 직후');
   expect(String(docInput.context)).toContain('앞 자리 결과:');
   expect(String(docInput.context)).toContain('[CTO · GEO 점검]');
-  expect(String(docInput.context)).toContain('브릴스는 4개 중 1개 답에만 나옴');
+  expect(String(docInput.context)).toContain('고객사는 4개 중 1개 답에만 나옴');
   expect(String(docInput.context)).toContain('1/4 answers mention the brand');
   expect(store.get(first.id)!.seats.map((s) => s.after ?? null)).toEqual([null, [0]]);
 

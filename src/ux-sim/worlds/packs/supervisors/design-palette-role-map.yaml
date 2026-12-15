@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DESIGN-PALETTE-ROLE-MAP, module: src/ux-sim/sim-world/supervisors/design-palette-role-map.ts }

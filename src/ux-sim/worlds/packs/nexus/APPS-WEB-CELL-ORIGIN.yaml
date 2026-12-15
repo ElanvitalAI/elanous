@@ -1,0 +1,13 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+fixture:
+  external_origin: https://outside.example.invalid
+  loopback: 127.0.0.1
+  handle: alice
+  chat_path: /app/chat
+  relay_ready_timeout_ms: 5000
+  relay_poll_ms: 20
+scenarios:
+  - id: APPS-WEB-CELL-ORIGIN
+    module: src/ux-sim/sim-world/nexus/APPS-WEB-CELL-ORIGIN.ts

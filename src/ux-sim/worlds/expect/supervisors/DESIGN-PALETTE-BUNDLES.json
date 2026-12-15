@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESIGN-PALETTE-BUNDLES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 DESIGN-PALETTE-BUNDLES",
+      "reason": "The public palette loader refuses a bundle whose declared notice file is absent."
+    }
+  }
+}

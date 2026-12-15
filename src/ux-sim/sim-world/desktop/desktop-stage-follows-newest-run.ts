@@ -1,10 +1,10 @@
 import type { SimWorldScenario } from '../types.js';
 
-// BRILS-REHEARSAL-1208 D5 — the chat's Elan stage must show the run this chat just started. Rehearsal 1 on minih (12:15):
+// CUSTOMER-A-REHEARSAL-1208 D5 — the chat's Elan stage must show the run this chat just started. Rehearsal 1 on minih (12:15):
 // an earlier run of the same project kept «live» after its runner died (nexus restart · owner never answered). The stage had
 // picked it when the chat opened, kept tailing its events forever (it never dissolves), so the new run (g2 · 8 parts) was never
 // shown; and when the new run dissolved the stage fell back to the older live one again («missing parts» · 12:11 artifacts).
-const P = 'project-brils';
+const P = 'project-customer-a';
 const zombie = { organ: 'run-old', title: 'Weekly R&D rollup', project: P, gen: 1, lastSeq: 44, lastAt: '2026-12-08T03:11:56.527Z', dissolved: false };
 const fresh = { organ: 'run-new', title: 'Weekly R&D rollup', project: P, gen: 2, lastSeq: 12, lastAt: '2026-12-08T03:16:09.000Z', dissolved: false };
 const freshDone = { ...fresh, lastSeq: 86, lastAt: '2026-12-08T03:20:19.475Z', dissolved: true };

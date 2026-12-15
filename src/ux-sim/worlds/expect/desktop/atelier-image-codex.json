@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-IMAGE-CODEX": { "expect": "green", "reason": "Logged-in Codex CLI generates one graphic and the selected panel receives it.", "greenSince": "2026-12-14" },
+    "desktop/ATELIER-IMAGE-CODEX-EDGES": { "expect": "green", "reason": "Missing and signed-out Codex fall through, no source asks to connect, and failed generation preserves the panel.", "greenSince": "2026-12-14" }
+  }
+}

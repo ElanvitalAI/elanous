@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CRED-TYPED-SLOT-MOVE-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-14 CRED-TYPED-SLOT-MOVE-PATH",
+      "reason": "Sealed export still accepts a legacy static key and refuses unknown slots, rotating credentials, and duplicate aliases before reading their values."
+    }
+  }
+}

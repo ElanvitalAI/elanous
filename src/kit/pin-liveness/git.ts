@@ -82,7 +82,8 @@ export function refPort(git: GitRunner, main: string, prOf: (full: string) => Pr
     recheck: (r) => readRefFacts(git, r.full, main, prOf(r.full)),
     plan: (r, v: PinVerdict) => {
       const p = planRef(r, v);
-      const out = checkedOutBranches(git).has(r.full);
+      // WORKTREE-REF-DELETE-GUARD (12-15): case-folded — on APFS/NTFS `refs/heads/op/x` and a checked-out `OP/x` are one loose file.
+      const out = new Set([...checkedOutBranches(git)].map((b) => b.toLowerCase())).has(r.full.toLowerCase());
       if (out) return { ...p, action: 'keep', keep: true, destructive: false, why: 'checked out in a worktree' };
       return { ...p, keep: p.action === 'keep', destructive: p.action !== 'keep', archive: p.action === 'archive-ref' };
     },

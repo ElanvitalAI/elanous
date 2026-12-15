@@ -1,9 +1,13 @@
 // OB5d — 브라우저를 열 수 없는 세션이면 «왜 못 여는지 ⊕ 대안»을 한 줄로 말한다(대표 10-01 minih 실측: ssh 에서 아무 말 없이 기기 코드로 갔다).
 // null = 이 세션에서 브라우저 로그인을 먼저 시도해도 된다.
+export function isSshEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
+}
+
 export function browserUnavailableReason(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
   // DESKTOP-ZERO-SETUP-DAEMON — the desktop app's browser pane shows the page (`onboarding sign-in --events`, also inside WSL).
   if (env.ELANOUS_BROWSER_IN_APP === '1') return null;
-  const ssh = !!(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
+  const ssh = isSshEnvironment(env);
   if (platform === 'darwin' || platform === 'win32') {
     if (!ssh) return null;
     const where = platform === 'darwin' ? '이 Mac' : '이 PC';

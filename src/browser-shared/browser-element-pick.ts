@@ -205,3 +205,11 @@ export const PICK_PASSWORD_FUNCTION = `function () {
   const selector = 'input[type="password"]';
   return el.matches(selector) || !!el.querySelector(selector);
 }`;
+
+/** DESIGN-BROWSER-SPLIT-TOGGLE: the picked element's `data-el` id, or its nearest ancestor's (a click on a label inside a button is the button). */
+export const PICK_DATA_EL_FUNCTION = `function () {
+  const el = this.nodeType === 1 ? this : this.parentElement;
+  const hit = el ? el.closest('[data-el]') : null;
+  const id = hit ? hit.getAttribute('data-el') : null;
+  return typeof id === 'string' && id.length > 0 && id.length <= 200 ? id : null;
+}`;

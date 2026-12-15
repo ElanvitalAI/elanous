@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-BATCH-REMOTE-PLACEMENT-PROOF": {
+      "expect": "green",
+      "reason": "A CPU-full coordinator places and launches on a healthy ledger hand host and explains waiting when none has room.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

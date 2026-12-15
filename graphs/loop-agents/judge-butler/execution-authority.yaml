@@ -1,0 +1,6 @@
+# SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — signs and runs evidence itself; JUD keeps security-4 · its own verdicts · HOLD-named cells
+executes: [sign-green, yellow-green-sign, yellow-green-judge, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
+undo: { sign-green: veto, yellow-green-sign: veto, yellow-green-judge: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
+        hold-add: hold-lift, hold-lift: observe-only, request-review: observe-only, return-rework: observe-only, dispose: observe-only }
+limits: [e4_runs_per_tick, e4_retry_min, tick_budget_sec, self_run_floor_sec, desk_submit_per_tick, sign_every_min]
+respect_hold: true                # a registered HOLD naming the cell → not signed (JUD's)

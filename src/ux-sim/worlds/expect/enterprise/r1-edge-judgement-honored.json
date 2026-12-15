@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/R1-EDGE-JUDGEMENT-HONORED": {
+      "expect": "green",
+      "greenSince": "2026-12-14 R1-EDGE-JUDGEMENT-HONORED",
+      "reason": "A reviewer edge reason line delegates an engine core; no reason, no reviewer row, a stale head, a reviewer core, or an over-strict tag without a reason keeps the engine core. Security stays on its own path."
+    }
+  }
+}

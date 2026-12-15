@@ -151,7 +151,23 @@ export function createCloudSecretVault(options: CloudSecretVaultOptions) {
   mkdirSync(dirname(options.dbPath), { recursive: true, mode: 0o700 });
   const db = new Database(options.dbPath, { create: true });
   chmodSync(options.dbPath, 0o600);
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    // Switching journal modes can return SQLITE_BUSY immediately despite busy_timeout.
+    // Bound retries just like other SQLite writer contention; never mask other errors.
+    const deadline = performance.now() + 5000;
+    for (;;) {
+      try { db.exec('PRAGMA journal_mode=WAL'); break; }
+      catch (error) {
+        const remaining = deadline - performance.now();
+        if ((error as { code?: string }).code !== 'SQLITE_BUSY' || remaining <= 0) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(25, remaining));
+      }
+    }
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS vault_secrets (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, provider TEXT NOT NULL, purposes TEXT NOT NULL,
     generation INTEGER NOT NULL, pending_generation INTEGER, state TEXT NOT NULL,

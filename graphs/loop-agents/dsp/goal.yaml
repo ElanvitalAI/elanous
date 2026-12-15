@@ -103,6 +103,10 @@ policies:
   unhealthy_lease_stale_min: 20
   unhealthy_lease_release_min: 30
   assign_to_pr_45m_ratio_min: 0.7
+  tick_wall_budget_sec: 300
+  tick_act_reserve_sec: 45
+  tick_maintenance_reserve_sec: 15
+  tick_finish_reserve_sec: 15
   tick_budget_sec: 45
   thread_assign_budget_sec: 25
   thread_claim_budget_sec: 20

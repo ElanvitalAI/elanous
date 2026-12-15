@@ -1,12 +1,12 @@
 // CHILD-HARNESS-ELN-MODEL-ARGV across seeds 1..5: verifies happy-path env propagation and provider-rejection refusals
 // directly and through the sim-world kernel on both legacy and graph engines.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSimWorlds } from '../kernel.js';
 import type { SimWorldScenarioContext } from '../types.js';
-import { simWorldScenarios } from './child-harness-eln-model-argv.js';
+import { loadModelArgvSeeds, runModelArgvSeeds, simWorldScenarios } from './child-harness-eln-model-argv.js';
 
 const SEEDS = [1, 2, 3, 4, 5] as const;
 
@@ -83,4 +83,31 @@ describe('CHILD-HARNESS-ELN-MODEL-ARGV across seeds 1..5', () => {
       }
     }, 60_000);
   }
+});
+
+test('pack seeds drive executions and expected outcomes', async () => {
+  const pack = Bun.YAML.parse(readFileSync(new URL('../../worlds/packs/fleet/child-harness-eln-model-argv.yaml', import.meta.url), 'utf8')) as { seeds: number[]; modelArgvCases: unknown[] };
+  expect(pack.seeds).toEqual([1, 2, 3, 4, 5]);
+  expect(pack.modelArgvCases).toHaveLength(3);
+  const seeds = loadModelArgvSeeds();
+  expect(seeds.length).toBeGreaterThanOrEqual(3);
+  expect(new Set(seeds.map(seed => seed.id)).size).toBe(seeds.length);
+  const root = mkdtempSync(join(tmpdir(), 'model-argv-pack-'));
+  const events: { name: string; data: Record<string, unknown> }[] = [];
+  const ctx = { seed: 1, universeRoot: root, recorder: { step: () => {}, event: (name: string, data: Record<string, unknown>) => events.push({ name, data }) } } as unknown as SimWorldScenarioContext;
+  try {
+    const changed = seeds.map(seed => ({ ...seed }));
+    changed[0]!.model = 'custom-model';
+    changed[0]!.expectedEnv = 'custom-model';
+    changed[0]!.goal = 'a different goal';
+    expect(await runModelArgvSeeds(ctx, changed)).toEqual({ ok: true });
+    const starts = events.find(e => e.name === 'child-harness.starts')!.data.starts as { model: string; argv: string[] }[];
+    expect(starts[0]!.model).toBe('custom-model');
+    expect(starts[0]!.argv.at(-1)).toStartWith('a different goal');
+    changed[0]!.expectedEnv = 'wrong-model';
+    expect((await runModelArgvSeeds(ctx, changed)).ok).toBe(false);
+    changed[0]!.expectedEnv = 'custom-model';
+    changed[2]!.expectedEnv = 'wrong-model';
+    expect((await runModelArgvSeeds(ctx, changed)).ok).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

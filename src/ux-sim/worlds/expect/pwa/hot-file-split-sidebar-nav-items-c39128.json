@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HOT-FILE-SPLIT-SIDEBAR-NAV-ITEMS-C39128": {
+      "expect": "green",
+      "reason": "The navigation entry point preserves active view selection and role filtering.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

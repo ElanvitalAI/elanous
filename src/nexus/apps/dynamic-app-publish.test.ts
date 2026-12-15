@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, readdirSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, renameSync, rmSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadNexusAppHost } from './app-host.js';
@@ -36,6 +36,60 @@ test('owner endpoint memberId binds to the current member-store handle', () => {
   handle = 'test-slot'; active = false;
   expect(verifiedDynamicOwner({ memberId: 'member-a' }, store)).toBeNull();
 });
+test('pins publisher roots at startup and refuses a later symlink below the canonical source root', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-publish-roots-')));
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const physical = join(root, 'physical');
+  const alias = join(root, 'alias');
+  for (const name of ['apps', 'sources', 'seals', 'runtime']) {
+    mkdirSync(join(physical, name), { recursive: true, mode: 0o700 });
+  }
+  symlinkSync(physical, alias, 'junction');
+  const { appHost } = loadNexusAppHost(join(physical, 'apps'));
+  cleanup.push(() => appHost.close());
+  const owner = { memberId: 'member-a', userSlug: 'test-slot' };
+  const options = {
+    sourceRoot: join(alias, 'sources'), sealRoot: join(alias, 'seals'),
+    runtimeRoot: join(alias, 'runtime'), appHost, approveArtifact: () => false,
+    testMemberId: owner.memberId, testHandle: owner.userSlug,
+    testApprovalExpiresAt: '2030-01-01T00:00:00.000Z',
+    now: () => Date.parse('2026-12-15T00:00:00.000Z'),
+    issuerSourceHead: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  };
+  const publisher = createDynamicAppPublisher(options);
+  cleanup.push(() => publisher.close());
+
+  const sourceAlias = join(root, 'source-alias');
+  symlinkSync(join(physical, 'sources'), sourceAlias, 'junction');
+  const directAliasPublisher = createDynamicAppPublisher({ ...options, sourceRoot: sourceAlias });
+  cleanup.push(() => directAliasPublisher.close());
+  rmSync(alias);
+  rmSync(sourceAlias);
+
+  const runDir = join(physical, 'sources', sha(owner.memberId), 'run-a');
+  const reservation = directAliasPublisher.reserve(owner, 'run-a', 'demo-app');
+  expect(dirname(reservation.sourceRoot)).toBe(runDir);
+  const claim = JSON.parse(readFileSync(join(runDir, 'demo-app.claim.json'), 'utf8'));
+  expect(claim.root).toBe(reservation.sourceRoot);
+
+  const moved = join(root, 'moved');
+  renameSync(runDir, moved);
+  symlinkSync(moved, runDir, 'junction');
+  expect(() => publisher.reserve(owner, 'run-a', 'second-app')).toThrow('dynamic app publish refused');
+
+  rmSync(runDir);
+  renameSync(moved, runDir);
+  chmodSync(runDir, 0o777);
+  expect(() => publisher.reserve(owner, 'run-a', 'second-app')).toThrow('dynamic app publish refused');
+  expect(readdirSync(runDir)).toEqual(['demo-app.claim.json']);
+
+  chmodSync(join(physical, 'runtime'), 0o777);
+  expect(() => createDynamicAppPublisher({
+    ...options, sourceRoot: join(physical, 'sources'), sealRoot: join(physical, 'seals'),
+    runtimeRoot: join(physical, 'runtime'),
+  })).toThrow('dynamic app publish refused');
+});
+
 async function fixture(options: { wrongMarker?: boolean; expired?: boolean; expiresInMs?: number;
   authorizationPollMsForTesting?: number; denyArtifact?: boolean; missingSourceHead?: boolean;
   withoutGrantProvider?: boolean; wrongGrantOwner?: boolean; failIssueOnce?: boolean;

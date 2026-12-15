@@ -5,7 +5,7 @@
 //   C2  cell check → REFUSE «scene still red: <ref>» while the scaffold is red · REFUSE «not registered» on a head without it ·
 //       PASS once the expect row is green
 //   E1  new-scene of an existing scene / scene: of an unregistered one → refused, each pointing at the other
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { parse } from 'yaml';
@@ -68,6 +68,44 @@ async function runCellDoorSim(ctx: SimWorldScenarioContext): Promise<SimWorldSce
   if (!refusal(`new-scene:${scene}`).includes(`scene:${scene}`) || !refusal('scene:supervisors/NOT-THERE').includes('new-scene:supervisors/NOT-THERE')) {
     return { ok: false, reason: 'edge-kind-refusal', diff: JSON.stringify([refusal(`new-scene:${scene}`), refusal('scene:supervisors/NOT-THERE')]) };
   }
+  // Faults use actual filesystem boundaries, not permissions (which differ for privileged runners).
+  // Each checked refusal is recorded separately, so a green receipt cannot hide an unexercised fault.
+  const fault = async (name: string, args: string[], diagnostic: string): Promise<SimWorldScenarioOutcome | undefined> => {
+    const result = await runCli(args);
+    if (result.code !== 2 || !result.out.join('\n').includes(diagnostic) || result.out.join('\n').includes('PASS cell')) {
+      return { ok: false, reason: `fault-${name}`, diff: JSON.stringify(result) };
+    }
+    ctx.recorder.event('sup:cell-door-fault', { fault: name, exitCode: result.code, diagnostic });
+  };
+  const check = ['check', cell, '--repo', repo];
+  let failure = await fault('contract-read', [...check, '--contract', join(repo, 'absent.contract.yaml')], 'ENOENT');
+  if (failure) return failure;
+
+  // An expectation shard that is a directory is discovered but cannot be read as a file.
+  const badExpect = join(repo, 'src/ux-sim/worlds/expect/supervisors/broken.json');
+  mkdirSync(badExpect);
+  failure = await fault('scene-read', [...check, '--contract', contractFile], 'EISDIR');
+  if (failure) return failure;
+  // Isolated fixture: remove only the empty directory we just created.
+  rmdirSync(badExpect);
+
+  // --no-scaffold isolates the contract write itself from scaffold writes.
+  const missingOut = join(repo, 'absent-parent', 'contract.yaml');
+  const baseNew = ['new', 'FAULT-NEW', '--claim', 'fault', '--edge', 'fault', '--world', 'supervisors', '--repo', repo];
+  failure = await fault('contract-write', [...baseNew, '--no-scaffold', '--out', missingOut], 'ENOENT');
+  if (failure) return failure;
+  if (existsSync(missingOut)) return { ok: false, reason: 'fault-contract-write-created-file', diff: `unexpected contract file: ${missingOut}` };
+
+  // A file where the expect directory must be blocks the second scaffold write.
+  // Verify the contract is not written; earlier scaffold shards may remain (writes are not atomic).
+  const blockedRepo = mkdtempSync(join(ctx.universeRoot, `cell-door-fault-s${ctx.seed}-`));
+  const blockedExpect = join(blockedRepo, 'src/ux-sim/worlds/expect');
+  mkdirSync(join(blockedRepo, 'src/ux-sim/worlds'), { recursive: true });
+  writeFileSync(blockedExpect, 'not a directory');
+  const blockedContract = join(blockedRepo, 'contract.yaml');
+  failure = await fault('scaffold-write', ['new', 'FAULT-SCAFFOLD', '--claim', 'fault', '--edge', 'fault', '--world', 'supervisors', '--repo', blockedRepo, '--out', blockedContract], 'ENOTDIR');
+  if (failure) return failure;
+  if (existsSync(blockedContract)) return { ok: false, reason: 'fault-scaffold-write-created-contract', diff: `unexpected contract file: ${blockedContract}` };
   ctx.recorder.event('sup:cell-door', { seed: ctx.seed, cell, files: files.length });
   return { ok: true };
 }

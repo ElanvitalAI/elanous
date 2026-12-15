@@ -27,6 +27,7 @@ import { useIsDesktopEmbed } from '@/components/work/DesktopArtifactActions';
 import { useIsStageEmbed } from '@/components/chat/use-stage-link';
 import { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
+import { LimitedModeProvider } from './LimitedModeBanner';
 import { SidebarNav } from './SidebarNav';
 import { DesktopCommandPalette } from './DesktopCommandPalette';
 import { HitlNotifier } from '@/components/hitl/HitlNotifier';
@@ -45,7 +46,7 @@ import { isPwaRoute } from '@/lib/route-path';
 
 const SIDEBAR_KEY = 'elanous.pwa.sidebarOpen';
 
-export function AppShell({
+function AppShellContent({
   children,
   activity: activityOverride,
 }: {
@@ -148,4 +149,8 @@ export function AppShell({
         {showMobileBottomTabs({ compact, bareWebChat, userAgent: typeof navigator === 'undefined' ? '' : navigator.userAgent ?? '' }) && <MobileBottomTabs />}
       </div>
   );
+}
+
+export function AppShell(props: Parameters<typeof AppShellContent>[0]) {
+  return <LimitedModeProvider><AppShellContent {...props} /></LimitedModeProvider>;
 }

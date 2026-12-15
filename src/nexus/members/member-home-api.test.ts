@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createMemberWebChatRelay } from '../../ux-sim/member-webchat-relay.js';
 import { expect, test } from "bun:test";
 import { createMemberStore } from "./member-store.js";
 import { createMembersApi } from "./members-api.js";
@@ -310,10 +314,10 @@ test("MEMBER-HOME-AFTER-SIGNUP-DEADEND: home right after signup shows real devic
     expect(hrefs).toEqual([
       "https://app.example.test/",
       "#connect-guide",
-      "https://app.example.test/v1/members/handle",
+      "https://app.example.test/members/",
     ]);
     expect(fresh).toContain(
-      'data-member-handle-step href="https://app.example.test/v1/members/handle">핸들 정하기</a>',
+      'data-member-handle-step href="https://app.example.test/members/">핸들 정하기</a>',
     );
     expect(fresh).toContain(
       'class="primary" href="#connect-guide">기기 연결하는 법</a>',
@@ -331,13 +335,13 @@ test("MEMBER-HOME-AFTER-SIGNUP-DEADEND: home right after signup shows real devic
     expect(store.revokeMemberKey(member.id, revoked.id)).toBe(true);
     const afterRevoke = await read();
     expect(afterRevoke).not.toContain("old-laptop");
-    expect(afterRevoke).not.toContain("이 기기를 엘라누스에 연결했어요");
+    expect(afterRevoke).not.toContain("이 계정에 기기를 연결했어요");
     expect(afterRevoke).toContain("기기 연결하는 법</a>");
     store.createMemberKey(member.id, "my-laptop");
     const linked = await read();
     expect(linked).toContain("my-laptop");
     expect(linked).not.toContain("old-laptop");
-    expect(linked).toContain("이 기기를 엘라누스에 연결했어요");
+    expect(linked).toContain("이 계정에 기기를 연결했어요");
     expect(linked).not.toContain("연결 전");
     expect(linked).not.toContain("/app/chat");
     // Connected but the handle is still unset (MEMBER-HOME-WEBCHAT-LINK-WRONG, OP 88490 안 A): the public
@@ -347,13 +351,13 @@ test("MEMBER-HOME-AFTER-SIGNUP-DEADEND: home right after signup shows real devic
       [...linked.matchAll(/href="([^"]+)"/g)].map((match) => match[1]),
     ).toEqual([
       "https://app.example.test/",
-      "https://app.example.test/v1/members/handle",
-      "https://app.example.test/v1/members/handle",
+      "https://app.example.test/members/",
+      "https://app.example.test/members/",
     ]);
     expect(linked).not.toContain("data-member-webchat-entry");
     expect(linked).not.toContain("data-member-start-terminal");
     expect(linked).toContain(
-      '<a class="primary" data-member-handle-step href="https://app.example.test/v1/members/handle">핸들 정하기</a>',
+      '<a class="primary" data-member-handle-step href="https://app.example.test/members/">핸들 정하기</a>',
     );
     store.claimHandle(member.id, "deadend");
     store.ensureNativeAppSlotForMember(member.id);
@@ -368,7 +372,7 @@ test("MEMBER-HOME-AFTER-SIGNUP-DEADEND: home right after signup shows real devic
     expect(handled).not.toContain("/app/chat");
     expect(
       [...handled.matchAll(/href="([^"]+)"/g)].map((match) => match[1]),
-    ).toEqual(["https://app.example.test/"]);
+    ).toEqual(["https://app.example.test/", "https://api.example.test/v1/members/home"]);
     expect(handled).not.toContain("data-member-start-terminal");
     expect(handled).not.toContain("data-member-handle-step");
   } finally {
@@ -427,7 +431,7 @@ test("MEMBER-HOME-WEBCHAT-LINK-WRONG: a handle-less member is never linked to th
     // 핸들 없음 → «내 주소 … (곧 열림)» 줄도 0 (OP #92257 리터럴 1)
     expect(home).not.toContain("data-member-webchat-soon");
     expect(home).toContain(
-      '<a class="primary" data-member-handle-step href="https://app.example.test/v1/members/handle">핸들 정하기</a>',
+      '<a class="primary" data-member-handle-step href="https://app.example.test/members/">핸들 정하기</a>',
     );
     expect(home).not.toContain("data-member-start-terminal");
   } finally {
@@ -435,8 +439,10 @@ test("MEMBER-HOME-WEBCHAT-LINK-WRONG: a handle-less member is never linked to th
   }
 });
 
-test("MEMBER-HOME-WEBCHAT-SERVING-GATE: a serving signal opts the home back into the slot-host link", async () => {
+test("MEMBER-HOME-WEBCHAT-SERVING-GATE: a verified pin enables the handoff link", async () => {
   const store = createMemberStore({ path: ":memory:" });
+  const root = mkdtempSync(join(tmpdir(), 'member-home-relay-'));
+  const relay = createMemberWebChatRelay(root);
   try {
     const api = createMembersApi({
       store,
@@ -455,8 +461,7 @@ test("MEMBER-HOME-WEBCHAT-SERVING-GATE: a serving signal opts the home back into
       } as never,
       successRedirectUri: "https://app.example.test/member",
       webOrigin: "https://app.example.test",
-      // The relay pin ledger lands here later; until then only an explicit signal restores the link.
-      webChatServing: () => true,
+      ...relay.hooks,
     });
     const callback = await api.handle(
       new Request(
@@ -471,7 +476,10 @@ test("MEMBER-HOME-WEBCHAT-SERVING-GATE: a serving signal opts the home back into
     )?.[1];
     const member = store.memberForGoogleSub("serving-gate-member")!;
     store.createMemberKey(member.id, "gate-laptop");
+    relay.bind(store, member.id);
     store.claimHandle(member.id, "gate");
+    relay.hooks.pinPublicHandle("gate", member.id);
+    await Bun.sleep(0);
     store.ensureNativeAppSlotForMember(member.id);
     const home = await (await api.handle(
       new Request("https://api.example.test/v1/members/home", {
@@ -489,6 +497,7 @@ test("MEMBER-HOME-WEBCHAT-SERVING-GATE: a serving signal opts the home back into
     ).not.toContain("--gate.elanous.app");
     expect(home).not.toContain("data-member-webchat-soon");
   } finally {
+    rmSync(root, { recursive: true, force: true });
     store.close();
   }
 });

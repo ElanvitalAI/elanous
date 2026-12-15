@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPPLY-REFILL-HEAD-OF-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Live refill advances beyond 40 held cells and retries changed, released, and expired pins."
+    }
+  }
+}

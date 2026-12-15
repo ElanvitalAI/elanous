@@ -82,6 +82,8 @@ export interface UnifiedWorkerRegistry {
   updateState?(id: string, state: WorkerState): boolean;
   /** Nexus watch 원장 조회. */
   watchEvents?(sinceSeq?: number): readonly WorkerWatchEvent[];
+  /** CLI-WORKER-SOCKET-COMMANDS — one operator input to a worker (send · steer · answer) as a watch row; `detail` names the step, never its text. */
+  recordInput?(id: string, detail: string, eventId?: string): boolean;
   /** 하이브리드 자리 배지 투영. */
   badgeFor?(id: string): WorkerBadgeProjection | null;
 }
@@ -277,6 +279,13 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
 
     watchEvents(sinceSeq = 0) {
       return store.eventsSince(sinceSeq);
+    },
+
+    recordInput(id, detail, eventId) {
+      const row = store.getWorker(id);
+      if (!row) return false;
+      store.appendEvent({ workerId: id, type: 'steer', paneId: row.paneId, eventId: eventId ?? null, detail });
+      return true;
     },
 
     badgeFor(id) {

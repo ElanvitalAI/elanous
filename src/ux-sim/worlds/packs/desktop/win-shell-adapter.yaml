@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-SHELL-ADAPTER
+    module: src/ux-sim/sim-world/desktop/win-shell-adapter.ts
+  - id: WIN-SHELL-ADAPTER-EDGES
+    module: src/ux-sim/sim-world/desktop/win-shell-adapter.ts

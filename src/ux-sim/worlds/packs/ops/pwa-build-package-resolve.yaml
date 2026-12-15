@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PWA-BUILD-PACKAGE-RESOLVE
+    module: src/ux-sim/sim-world/ops/pwa-build-package-resolve.ts
+  - id: PWA-BUILD-PACKAGE-RESOLVE-EDGES
+    module: src/ux-sim/sim-world/ops/pwa-build-package-resolve.ts
+  - id: PWA-BUILD-PACKAGE-RESOLVE-EVENT
+    module: src/ux-sim/sim-world/ops/pwa-build-package-resolve.ts

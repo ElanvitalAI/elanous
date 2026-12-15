@@ -26,24 +26,28 @@ describe('SUPERVISOR-RESERVE-DERIVED', () => {
     // stage-slots moved to the reflex lane (TWO-TIER-CLOCK-REFLEX-THINK · trigger-two-tier-clock.sim.test.ts)
     for (const id of ['land-graph', 'judge-butler', 'train-manager-agent', 'steward-mail', 'tc-super-agent', 'ux-super-agent', 'mk-super-agent', 'dsp-agent', 'guardian'])
       expect(g.has(id)).toBe(true);
-    expect(g.has('brd-agent')).toBe(false);
-    expect(readFileSync(resolve(import.meta.dir, '../..', 'graphs/policies/trigger-registry.yaml'), 'utf8')).toContain('derive_authority: [super, supervisor]');
+    // TRIGGER-ORDINARY-SHARE-STARVATION (12-12 · C1): a coordinator (brd) is a supervisor of its board — derived too
+    expect(g.has('brd-agent')).toBe(true);
+    expect(readFileSync(resolve(import.meta.dir, '../..', 'graphs/policies/trigger-registry.yaml'), 'utf8')).toContain('derive_authority: [super, supervisor, coordinator]');
   });
 });
 
-test('RESERVE-SLOTS-10 (SUPERVISOR-RESERVE-RESHAPE · partition) · 10 supervisors ⊕ 8 ordinary = hq_max 18 · the 11th supervisor and 9th ordinary wait · neither borrows', () => {
+test('RESERVE-SLOTS-11 (SUPERVISOR-RESERVE-RESHAPE · partition · LAND-GRAPH-RESERVE-MEMBER 12-15) · 11 supervisors ⊕ 8 ordinary = hq_max 19 · the 12th supervisor and 9th ordinary wait · neither borrows', () => {
   const p = loadRunTimeoutPolicy();
-  expect(p.hqMax).toBe(18); expect(p.reserve!.slots).toBe(10); expect(p.reserve!.mode).toBe('partition');
+  expect(p.hqMax).toBe(19); expect(p.reserve!.slots).toBe(11); expect(p.reserve!.mode).toBe('partition');
   expect(p.reserve!.graphs).toContain('homeostasis-outer-op');
   // SPOT-ACTUATORS-RESERVE (12-10) → reshape: the spot window and the lease starter feed guardian's host_load_per_cpu (info) — inputs,
   // first in line in the ordinary share; res-burst-lease's 120-min run cap would be a batch anyway
   expect(p.reserve!.inputs).toEqual(expect.arrayContaining(['guardian-spot-workers', 'res-burst-lease']));
-  const sups = p.reserve!.graphs.slice(0, 11); expect(sups.length).toBe(11);
+  const sups = p.reserve!.graphs.slice(0, 12); expect(sups.length).toBe(12);
+  // the landing-critical share (GUARDIAN knob · default 1) is carved inside the ordinary 8: plain ordinary runs stop one short of it
+  const landing = Math.min(p.reserve!.landingCritical?.slots ?? 0, p.hqMax - p.reserve!.slots - 1);
   const holders: SlotHolder[] = []; const deferred: string[] = [];
   const offer = (g: string) => { if (admitLaunch(p, g, holders).ok) holders.push({ graphId: g, live: true }); else deferred.push(g); };
   for (let i = 0; i < 9; i++) offer(`cron-short-${i}`);
   for (const g of sups) offer(g);
-  expect(holders.filter(h => h.graphId.startsWith('cron-short-')).length).toBe(8);
-  expect(holders.filter(h => sups.includes(h.graphId)).length).toBe(10);
-  expect(deferred).toEqual(['cron-short-8', sups[10]]);
+  const ordinary = p.hqMax - p.reserve!.slots - landing;
+  expect(holders.filter(h => h.graphId.startsWith('cron-short-')).length).toBe(ordinary);
+  expect(holders.filter(h => sups.includes(h.graphId)).length).toBe(11);
+  expect(deferred).toEqual([...Array.from({ length: 9 - ordinary }, (_, i) => `cron-short-${ordinary + i}`), sups[11]]);
 });

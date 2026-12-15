@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 // JUDGE-BUTLER-PRESIGN-TIME (12-07 11:33Z · OP): the butler's tick clock — per-phase elapsed seconds ⊕ the sign deadline.
 //
 // S: last-tick.json showed queue 192 · body usedSec 559 · deferredSigns 95 — the sign deadline was process start + wall (1440 s)
@@ -17,13 +18,15 @@ export interface PhaseClock {
   phases(): Record<string, number>;
 }
 
-export function createPhaseClock(clock: () => number = Date.now): PhaseClock {
+export function createPhaseClock(clock: () => number = Date.now, onEnter?: (name: string, phases: Record<string, number>) => void): PhaseClock {
   const acc = new Map<string, number>();
   const add = (name: string, ms: number): void => { acc.set(name, (acc.get(name) ?? 0) + Math.max(0, ms)); };
+  const phases = () => Object.fromEntries([...acc].map(([k, ms]) => [k, Math.round(ms / 100) / 10]));
   return {
     add,
     time<T>(name: string, fn: () => T): T {
       const t0 = clock();
+      onEnter?.(name, phases());
       let out: T;
       try { out = fn(); } catch (e) { add(name, clock() - t0); throw e; }
       if (out && typeof (out as { then?: unknown }).then === 'function') {
@@ -36,7 +39,7 @@ export function createPhaseClock(clock: () => number = Date.now): PhaseClock {
       return out;
     },
     // seconds with one decimal (ms → s: /1000 · ×10 /10 = one decimal)
-    phases: () => Object.fromEntries([...acc].map(([k, ms]) => [k, Math.round(ms / 100) / 10])),
+    phases,
   };
 }
 
@@ -80,4 +83,71 @@ export function signDeadlineMs(w: TickWall, bodyStartMs: number): number | null 
   const wallEnd = w.processStartMs + w.wallSec * 1000;
   const old = wallEnd - w.tailSec * 1000;
   return Math.min(wallEnd, Math.max(old, bodyStartMs + w.signMinSec * 1000));
+}
+
+/** Cooperative deadline shared by a tick and its I/O. A slice can only shorten its parent. */
+export interface TickBudget<State = never> {
+  remainingMs(): number;
+  hasTime(reserveMs?: number): boolean;
+  timeoutMs(capMs?: number): number;
+  slice(limitMs: number, reserveMs?: number): TickBudget;
+  checkpoint(state: State): void;
+  resumeFrom(): State | undefined;
+}
+
+export function budget<State = never>(
+  policyKey: string,
+  policies: Readonly<Record<string, number>>,
+  opts: { clock?: () => number; startedMs?: number; load?: () => State | undefined; save?: (state: State) => void } = {},
+): TickBudget<State> {
+  const clock = opts.clock ?? Date.now;
+  const seconds = policies[policyKey];
+  if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0)) throw new Error(`Invalid tick budget: ${policyKey}`);
+  const end = (opts.startedMs ?? clock()) + (seconds ?? Infinity) * 1000; // not-policy: unit conversion
+  const make = <T>(deadline: number, load?: () => T | undefined, save?: (state: T) => void): TickBudget<T> => {
+    const remainingMs = () => Math.max(0, deadline - clock());
+    return {
+      remainingMs,
+      hasTime: (reserveMs = 0) => remainingMs() > reserveMs,
+      timeoutMs: (capMs = Infinity) => Math.max(0, Math.floor(Math.min(capMs, remainingMs()))),
+      slice: (limitMs, reserveMs = 0) => make<never>(Math.min(deadline - reserveMs, clock() + limitMs)),
+      checkpoint: state => save?.(state),
+      resumeFrom: () => load?.(),
+    };
+  };
+  return make(end, opts.load, opts.save);
+}
+
+/** Scope remaining time to transports without changing their callers outside a tick. */
+const active = new AsyncLocalStorage<readonly TickBudget<unknown>[]>();
+export const withTickBudget = <T>(clock: TickBudget<unknown>, run: () => T): T =>
+  active.run([...(active.getStore() ?? []), clock], run);
+/** Give one stage a shorter deadline while retaining all enclosing reserves. */
+export function withTickSlice<T>(limitMs: number, run: () => T): T {
+  const clock = active.getStore()?.at(-1);
+  return clock ? withTickBudget(clock.slice(limitMs), run) : run();
+}
+export const tickTimeoutMs = (capMs: number): number =>
+  (active.getStore() ?? []).reduce((remaining, clock) => clock.timeoutMs(remaining), capMs);
+export const tickHasTime = (): boolean => active.getStore()?.every(clock => clock.hasTime()) ?? true;
+
+export class TickBudgetExpired extends Error {
+  constructor() { super('tick budget exhausted'); }
+}
+
+/** Bound an external read or other cancellable call. Rejecting a read never commits its result. */
+export async function tickRead<T>(capMs: number, read: (signal?: AbortSignal) => Promise<T> | T): Promise<T> {
+  const ms = tickTimeoutMs(capMs);
+  if (ms <= 0) throw new TickBudgetExpired();
+  if (!Number.isFinite(ms)) return read();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { reject(new TickBudgetExpired()); controller.abort(); }, ms);
+      }),
+      read(controller.signal),
+    ]);
+  } finally { clearTimeout(timer); }
 }

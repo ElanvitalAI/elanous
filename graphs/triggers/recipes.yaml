@@ -43,6 +43,10 @@ hq-standby-drill:
 hq-golden-bake:
   command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/hq-golden-bake.sh" --apply --boot-test --refresh-warm'
   timeout_ms: 4200000 # builder boot 2 min + install/nexus build ≤ 15 min + image ≤ 20 min + boot test 5 min + margin
+# DR-CREDENTIAL-VAULT ⊕ POST-LAND-CORE-45959: 30-min DR credential bundle sync (graphs/triggers/cred-vault-sync.yaml).
+cred-vault-sync:
+  command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/cred-watch.sh"'
+  timeout_ms: 900000 # seal ≤ 2 min · two GCS uploads · mirror ≤ 2 tries · age metrics (gcloud list) — the old launchd bound was 900 s.
 # RES burst pool (src/res-graphs/res-nodes.ts · RES-READY-POOL-RESERVATION). Machines only via $ELANOUS_RES_ACTUATOR.
 res-ready-pick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/res-nodes.ts" ready-pick'
@@ -220,18 +224,18 @@ dev-review-post-impl-tick:
   timeout_ms: 900000 # ≤ 3 PRs a tick × (gh pr view ≤ 30 s + judge decomposition ⊕ judgment ≤ 3 × 90 s).
 # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): one desk pass — reap · launch detached runners · gc (never waits on a run)
 gate-desk-dispatch:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" job dispatch --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/graph-cmd-outcome.ts" -- bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" job dispatch --json'
   timeout_ms: 120000 # one pass: the ledger read · the guardian room read · N detached spawns (no run is awaited)
   main_thread: { budget_ms: 30000, sub_timeout_ms: 120000 } # keep the trigger slot free when a ledger or host read stalls
 gate-desk-agent-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent gate-desk tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/graph-cmd-outcome.ts" -- bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent gate-desk tick --json'
   timeout_ms: 120000 # GATE-DESK 2b v4 main tick: ledger ⊕ room reads → request rows (tick_budget_sec 30 · no run, no lease)
   main_thread: { budget_ms: 30000, sub_timeout_ms: 120000 } # enforce tick_budget_sec at the runner; adopt or time out slow work next tick
 land-graph-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land graph tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/graph-cmd-outcome.ts" -- bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land graph tick --json'
   timeout_ms: 2700000 # Live: up to 2 lands × op-direct-land-v2 preflight (~20 min each on minim5).
 land-steward-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land steward tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/graph-cmd-outcome.ts" -- bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land steward tick --json'
   timeout_ms: 2700000 # The land-graph tick (≤ 2 lands × ~20 min v2 preflight) + KPI from local files + ≤ 4 els channel lines (10 s each).
 # REVIEW-WAIVER-OWN-TICK (graphs/triggers/review-waiver.yaml · review-waiver-stale-absent.yaml): one JSON line {"outcome":"ok"|"fail",…}
 review-waiver-tick:

@@ -14,7 +14,7 @@
     "supervisors/BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EVENT": {
       "expect": "green",
       "greenSince": "2026-12-14",
-      "reason": "The doctor tick issues a review prescription with action, owner, deadline and evidence."
+      "reason": "The doctor tick issues a review prescription and retains the original delivery recipient when the same tick is retried."
     }
   }
 }

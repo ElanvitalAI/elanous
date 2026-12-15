@@ -72,20 +72,25 @@ async function organCaptainVoice(profileOpt: string | undefined, organ: string) 
   const profile = cd.pickProfile(profileOpt, configured, policy);
   const p = policy.profiles[profile]!;
   const deps = liveRoleLlmDeps();
+  const { catalogCandidate, liveBrainDoor } = await import('../../kit/brain-door/index.js');
+  const { captainBrainTurn } = await import('../../kit/elan-organ/captain-brain.js');
+  const door = liveBrainDoor();
   return { policy, profile, members: p.members, async complete(system: string, user: string) {
-    const tried: string[] = [];
-    for (const step of p.captain) {
-      try {
-        const route = catalogRoute(step.route);
-        const provider = deps.provider(route.provider, route.modelId);
-        if (!provider) { tried.push(`${step.route}: unavailable`); continue; }
-        const text = await deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
-          { provider, model: route.modelId, maxTokens: policy.maxTokens, timeoutMs: policy.timeoutMs, signal: AbortSignal.timeout(policy.timeoutMs), usageRole: 'coordinator', usageSite: `elan-captain:${organ}` });
-        if (text.trim()) return { text, model: `${step.route} (${route.provider}/${route.modelId})`, tried };
-        tried.push(`${step.route}: empty`);
-      } catch (e) { tried.push(`${step.route}: ${(e as Error).message.slice(0, 160)}`); }
-    }
-    throw new Error(`the captain could not think (${profile}): ${tried.join(' · ')}`);
+    const doorPolicy = door.policy();
+    if (!doorPolicy.policy) throw new Error(`captain brain policy invalid: ${doorPolicy.errors.join(' · ')}`);
+    const candidates = p.captain.map(step => {
+      const candidate = catalogCandidate(doorPolicy.policy!, step.route);
+      if (!candidate) throw new Error(`unknown captain route: ${step.route}`);
+      return candidate;
+    });
+    return captainBrainTurn(door, candidates, `elan-captain:${organ}`, async choice => {
+      const route = catalogRoute(choice.id);
+      const provider = deps.provider(route.provider, route.modelId);
+      if (!provider) throw new Error(`${choice.id}: provider unavailable`);
+      const text = await deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
+        { provider, model: route.modelId, maxTokens: policy.maxTokens, timeoutMs: policy.timeoutMs, signal: AbortSignal.timeout(policy.timeoutMs), usageRole: 'coordinator', usageSite: `elan-captain:${organ}` });
+      return { text, model: `${choice.id} (${route.provider}/${route.modelId})` };
+    });
   } };
 }
 

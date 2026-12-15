@@ -22,11 +22,26 @@
 //   - already dead (ESRCH) is success; EPERM is reported in `errors`, never thrown.
 import type { ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { readProcessTable, runTaskkill } from '../platform/process-tree-probe.js';
 
-export const PROCESS_TERMINATE_POLICY_FILE = join(import.meta.dir, '../../graphs/policies/process-terminate.yaml');
+/** Where the policy YAML sits — resolved on first use, never at module load (DESKTOP-MAIN-BOOT-NODE-SAFE). The desktop Electron
+ *  main bundle runs this module under Node, where Bun's import.meta.dir does not exist: 12-15 a main build died at start with
+ *  join(undefined) before any window. Bun → import.meta.dir (the CLI reads the YAML exactly as before) · Node → this module's
+ *  own URL (in a bundle the YAML is usually not next to it → the fallback grace below) · neither → null (fallback). */
+let policyFile: string | null | undefined;
+export function processTerminatePolicyFile(): string | null {
+  if (policyFile !== undefined) return policyFile;
+  let here: string | null = null;
+  try { here = typeof import.meta.dir === 'string' ? import.meta.dir : dirname(fileURLToPath(import.meta.url)); } catch { here = null; }
+  policyFile = here ? join(here, '../../graphs/policies/process-terminate.yaml') : null;
+  return policyFile;
+}
+/** Same export as before for existing callers — through the guarded resolver, so loading this module never throws; '' when no
+ *  path resolves (reading it fails → the fallback grace). */
+export const PROCESS_TERMINATE_POLICY_FILE: string = processTerminatePolicyFile() ?? '';
 
 export interface ProcessTerminatePolicy {
   readonly graceMs: number;

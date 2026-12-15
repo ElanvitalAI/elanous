@@ -1,0 +1,66 @@
+# REVIEW-REJECT-AUTO-REPAIR-OWNER (0.4.17 P1 · Claude OP 12-15 02:3x landing audit) — policy of the review-waiver graph's owner nodes
+# (graphs/land/review-waiver.yaml owner-plan → owner-route → owner-act · src/land-graph/review-reject-owner.ts).
+#
+# S: the waiver judge turns an r1 FAIL with core findings into a `review-waiver-repair` row whose next actor is the PR author's login.
+#    On fleet / capsule / OP branches nobody is behind that login any more — 12-15 02:2x: five returned PRs (45814 · 45857 · 45910 ·
+#    45959 · 45934) had no repair owner on their land card, and the day's core repairs were Claude OP hands by hand.
+# C: who repairs is a decision on facts the graph already reads (triage core findings · PR branch / title · lease ledger · board).
+# Q: who repairs a core-returned PR whose author is gone, and where can anyone see it?
+# A: the owner nodes assign a core-only r2 goal on that PR's own branch through the fleet batch door ({goal, pr, cell, files}) and
+#    write one `repair` row into the receipt ledger — the PR card shows {s, owner, batch}. Read by name; change a value here, not in TS.
+version: 1
+# Most decisions that act (assign · close · exhausted) in one review-waiver run.
+per_tick_max: 5
+# Author classes, first match wins (`branch` / `title` regex — either matching is enough). A PR that matches no class keeps its author's
+# hand: the system never assigns it (E1). grace_min = minutes after the FAIL the author may still answer before the system takes the
+# repair — 0 = at once (a capsule ends with its batch · a fleet branch has no author left).
+# alive_push_min (REVIEW-REJECT-OWNER-IDEMPOTENT C2 · 12-15: the worker-unify supervisor's own #46625 got 15 requests while it kept
+# pushing): the PR's head commit younger than this = its author is still at work — no system request, whatever the FAIL's age.
+classes:
+  - { name: fleet, branch: '^(fleet|capsule|self-impl)/', grace_min: 0 }
+  - { name: op, branch: '^(OP|op|claude-op)/', title: '^\[OP\]', grace_min: 60, alive_push_min: 90 }
+# Repair rounds the system takes on one PR (distinct heads with a requested / launched repair row) — past it: one notice, no runaway.
+max_rounds: 2
+launch:
+  # The fleet batch door (`eln <argv…> --goals-file <dir>/goals.json`) · run detached from the land repo checkout · log <dir>/batch.log.
+  argv: [fleet, batch, --json, --no-decompose]
+  # FLEET-BATCH-PR-REPAIR-NO-COMMIT (0.4.17 P0): today a PR-repair capsule implements on a self-impl/ side branch and an unobserved
+  # in-harness review strands the commit (12-15 02:42 batch-49319: 4 of 5 «no commit reached»). The launch waits until that cell is
+  # green on the board; until then the assignment is recorded `requested` (owner ⊕ batch id ⊕ goals file on the card) and the first
+  # run after the cell turns green launches it. Empty = no gate.
+  # REPAIR-GATE-OPEN (OP 12-15 22:5x): the fix this gate waited for (#46595 · repair commit pushed to the PR branch) landed 12:15 and
+  # is installed (13:20 rail) · its proof passed (same-head receipt focused 51/0 · E4 rc 0 · contract scene 5 seeds × 2 engines) ·
+  # the cell stays yellow only on a judge-policy form (fixed r1 core pinned by unit tests, not registered scenes) · 50 repair
+  # requests sat unlaunched for 2 h while ~60 review-held PRs blocked the lane → gate off · per-tick 5 · per-PR 2 rounds · one
+  # launch per PR head (REVIEW-REJECT-OWNER-IDEMPOTENT) stay.
+  gate_cell: ""
+  # The owner the card names (the fleet batch door's claim seat family · FLEET-BATCH@host#pid once it runs).
+  owner: FLEET-BATCH
+  # The goal's cell: the same LAND-REPAIR-<pr> id the land steward's repair-cell door and the repair lane read (one cell per PR).
+  cell_prefix: LAND-REPAIR-
+  # Under the land state root: <batch id>/goals.json ⊕ batch.log.
+  dir: land-graph/review-reject-owner
+# The r2 goal ({pr} · {branch} · {head12} · {title} · {findings} · {test} are filled). Core findings only — the triage already rejected
+# the edge ones (대표 12-07 core/edge split · no FU cell for edge).
+goal: |-
+  [r2 · core only] Repair PR #{pr} «{title}» on its own branch `{branch}` (head {head12}).
+  Its r1 review FAILED with the core findings below (the waiver triage's blocking findings; edge findings were already rejected).
+  Fix ONLY these core findings on this branch: no edge cases, no refactor, no new scope · keep the PR's goal and its contract.
+  Add or adjust the focused test that pins each fix (start with {test}) · run only the focused tests of the files you change.
+  No shadow mode.
+
+  Core findings:
+  {findings}
+# The goal's core claim ({pr} filled · repair-cell.ts repairCellContract builds the rest of the goal-contract@1).
+claim: 'a new head of #{pr} fixes every r1 core finding named in its repair goal and its review no longer fails on them'
+close:
+  # A PR whose every named cell is already green landed through another PR → closed with this comment instead of repaired (E1).
+  enabled: true
+  comment: >-
+    Closed by the review-reject repair owner (REVIEW-REJECT-AUTO-REPAIR-OWNER): every cell this PR names ({cells}) is already green on
+    the board — the work landed through another PR, so the r1 core findings on head {head12} are not repaired here.
+    Reopen it if this PR still carries work the board does not have.
+# Past max_rounds: one line to this seat per PR head.
+exhausted_notice:
+  to: OP
+  text: 'review-reject repair owner: #{pr}@{head12} took {rounds} system repair rounds and still fails r1 on core findings — a person decides (split · close · rework).'

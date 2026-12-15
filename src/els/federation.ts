@@ -338,16 +338,18 @@ export function createFederation(deps: FederationDeps) {
       return remote;
     },
 
-    async popup(request: Extract<PopupTerminalRequest, { action: 'send' | 'keys' | 'read' | 'close' }>, askLocal = deps.askLocal): Promise<ElsResult> {
+    async popup(request: Extract<PopupTerminalRequest, { action: 'send' | 'keys' | 'read' | 'close' | 'focus' }>, askLocal = deps.askLocal): Promise<ElsResult> {
       const remote = remoteRef(request.pane);
       if (!remote) return askLocal(request);
       if (!deps.postJson || hostRoute(remote.host) !== 'ssh')
         return { exitCode: 1, message: `Popup terminals are unavailable on ${remote.host.name}.` };
       try {
         const answer = await deps.postJson(remote.host, '/els/popup-terminal', { ...request, pane: remote.pane });
-        const body = answer.body as { exitCode?: unknown; message?: unknown; error?: unknown } | null;
+        const body = answer.body as Partial<ElsResult> & { error?: unknown } | null;
         if ((body?.exitCode === 0 || body?.exitCode === 1 || body?.exitCode === 2) && typeof body.message === 'string')
-          return { exitCode: body.exitCode, message: body.message };
+          return { exitCode: body.exitCode, message: body.message,
+            ...(body.sent === true && body.focus === 'failed' && typeof body.reason === 'string'
+              ? { sent: true, focus: 'failed', reason: body.reason } : {}) };
         return { exitCode: 1, message: typeof body?.error === 'string' ? body.error : `Popup terminal request failed on ${remote.host.name}.` };
       } catch (error) {
         return { exitCode: 1, message: `Popup terminal request failed on ${remote.host.name}: ${reason(error)}` };

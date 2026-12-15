@@ -69,7 +69,8 @@ export class FakeWebContents extends Emitter {
     this.emit('before-input-event', { preventDefault: () => { taken = true; } }, { type: 'keyDown', ...input });
     return taken;
   }
-  async loadFile() {}
+  loadedFile: string | null = null;
+  async loadFile(path: string) { this.loadedFile = path; }
   getURL() { return this.url; }
   getTitle() { return this.url.includes('mail') ? 'Inbox' : 'Page'; }
   isLoading() { return false; }
@@ -176,7 +177,11 @@ export class FakeSession extends Emitter {
   }
 }
 
-export function rig(home: string, opts: { baseWindow?: boolean; displays?: Rect[] } = {}): Rig {
+export function rig(home: string, opts: {
+  baseWindow?: boolean;
+  displays?: Rect[];
+  showMessageBox?: NonNullable<BrowserPaneElectron['dialog']>['showMessageBox'];
+} = {}): Rig {
   const views: FakeView[] = [];
   const windows: FakeBaseWindow[] = [];
   const clipboard: string[] = [];
@@ -194,7 +199,7 @@ export function rig(home: string, opts: { baseWindow?: boolean; displays?: Rect[
     clipboard: { writeText: (t: string) => { clipboard.push(t); } },
     shell: { showItemInFolder: (p: string) => { shown.push(p); } },
     Menu: { buildFromTemplate: (template: MenuItem[]) => ({ popup: () => { menus.push(template); } }) },
-    dialog: { showMessageBox: async () => ({ response: 2 }) },
+    dialog: { showMessageBox: opts.showMessageBox ?? (async () => ({ response: 2 })) },
   } as unknown as BrowserPaneElectron;
   const win = {
     webContents: { executeJavaScript: async () => true },
@@ -225,3 +230,32 @@ export const lastToolbarState = (r: Rig, key: string): unknown => {
   }
   return undefined;
 };
+
+
+/** Feed the real page's navigation to BrowserPane and apply its reply scripts to the DOM. */
+export async function mountToolbar(r: Rig) {
+  const { mountToolbarPage } = await import('../../../harness/browser-act.js');
+  const wc = toolbarOf(r).webContents;
+  if (!wc.loadedFile) throw new Error('BrowserPane did not load a toolbar page');
+  const page = await mountToolbarPage(wc.loadedFile, (target) => {
+    wc.emit('will-navigate', { preventDefault() {} }, target);
+  });
+  const execute = wc.executeJavaScript;
+  try {
+    for (const script of wc.scripts) page.evaluate(script);
+    wc.executeJavaScript = (script) => {
+      page.evaluate(script);
+      return execute.call(wc, script);
+    };
+  } catch (error) {
+    page.close();
+    throw error;
+  }
+  return {
+    ...page,
+    close() {
+      wc.executeJavaScript = execute;
+      page.close();
+    },
+  };
+}

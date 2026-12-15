@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOOTH-GEN3D-TEXT": { "expect": "green", "reason": "One approved picture starts both photo stages for the same prop.", "greenSince": "2026-12-14" },
+    "desktop/BOOTH-GEN3D-TEXT-EDGES": { "expect": "green", "reason": "Refusal, retry and cancel leave no picture to approve.", "greenSince": "2026-12-14" },
+    "desktop/BOOTH-GEN3D-TEXT-EVENT": { "expect": "green", "reason": "A synthetic request previews the same PNG passed to both photo stages after approval.", "greenSince": "2026-12-14" }
+  }
+}

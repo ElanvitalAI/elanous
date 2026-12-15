@@ -52,15 +52,15 @@ export function renderReleaseNotes(d: ReleaseNotesDraft): string {
   return lines.join('\n');
 }
 
-function git(args: string[]): string {
-  const r = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+function git(args: string[], cwd?: string): string {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${args.join(' ')} 실패 rc=${r.status}: ${(r.stderr ?? '').trim()}`);
   return r.stdout;
 }
 
 /** `from..to` 의 first-parent 착지와 각 착지가 바꾼 경로. */
-export function readLandedCommits(from: string, to: string): LandedCommit[] {
-  const out = git(['log', '--first-parent', '--reverse', '--format=%x1e%H%x1f%s', '--name-only', `${from}..${to}`]);
+export function readLandedCommits(from: string, to: string, cwd?: string): LandedCommit[] {
+  const out = git(['log', '--first-parent', '--reverse', '--format=%x1e%H%x1f%s', '--name-only', `${from}..${to}`], cwd);
   return out.split('\x1e').filter((b) => b.trim()).map((block) => {
     const [head, ...rest] = block.split('\n');
     const [sha, subject] = head!.split('\x1f');

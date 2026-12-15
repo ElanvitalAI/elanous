@@ -5,15 +5,15 @@
 //    봐서 진단이 엇갈림 · 착지 40분 정지가 주인 한 곳에만 · 원격 원장 번호(#3440)를 HQ 에서 못 풂 · «준비 칸 수» 단계에 주인 KPI 없음.
 // C: 관계 · 구독 · 숫자 · 번호 · KPI 줄기가 코드 여러 곳과 우편 습관에 흩어져 있었다.
 // Q: 누구에게 묻고(답할 수 있나 · 몇 분) · 사건을 누가 같이 듣고 · 어떤 숫자를 같이 보고 · 어느 단계가 목표를 깎는지 한 곳에서 답하려면?
-// A: graphs/policies/liaison-map.yaml 한 장 ⊕ 이 순수 kit — parse · 주소 풀기(별칭 = addresses.yaml ⊕ voices) · 대기 재라우팅(up) ·
-//    사건 구독자 · 팬아웃 줄 · 목소리 예산 면제 판정 · 상황 한 줄 ⊕ 가장 모자란 단계 · host:id · lint. 파일 I/O 는 캐시 로더 하나(fail-open).
+// A: graphs/policies/liaison-map.yaml ⊕ 사건 정책 파일 ⊕ 이 순수 kit — parse · 주소 풀기(별칭 = addresses.yaml ⊕ voices) · 대기 재라우팅(up) ·
+//    사건 구독자 · 팬아웃 줄 · 목소리 예산 면제 판정 · 상황 한 줄 ⊕ 가장 모자란 단계 · host:id · lint. 파일 I/O 는 정책 해석과 캐시 로더(fail-open).
 //
 // 세 얼굴: 관측 = 사건 팬아웃 버스 줄(refs incident:<key> ⊕ seat:<구독자> ⊕ liaison:<kind>) ⊕ `<snapshots>/situation.json` ⊕ WORLD·루프 턴의
 //          «상황» 줄 / 판단 근거 = liaison-map.yaml(answerable · sla_min · up · events · kpi_tree) ⊕ throughput-targets.yaml /
 //          수복과 인계 = answerable=false 상대의 대기는 up 으로(fed-state waiting-missing) · 구독 사건의 답은 예산 밖 · lint 빨강 = eln federation lint.
 import { lintFlowKpi, type FlowKpiContract } from '../../federation/flow-kpi.js';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { accountableOf, derivedSubscribers, parseRnr, type Rnr } from './rnr.js';
 import { aExecutionSituationLine, type AExecutionKpiSummary } from './a-execution-kpi.js';
@@ -58,11 +58,38 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(up).filter(Boolean) : []);
 const KINDS: readonly ActorKind[] = ['person', 'seat', 'coach', 'loop', 'service'];
 
+/** Resolve the ordered, flat incident policy modules. Inline maps remain valid for existing callers. */
+export function resolveLiaisonPolicy(text: string, path = LIAISON_MAP_PATH): Record<string, unknown> {
+  const policy = obj(parse(text));
+  if (!('event_imports' in policy)) return policy;
+  const imports = policy.event_imports;
+  if ('events' in policy || !Array.isArray(imports) || imports.length === 0) {
+    throw new Error('event_imports requires a nonempty list and no inline events');
+  }
+
+  const events: Record<string, unknown> = Object.create(null);
+  for (const file of imports) {
+    if (typeof file !== 'string' || !/^[\w-]+\.yaml$/u.test(file)) {
+      throw new Error('event_imports entries must be sibling YAML filenames');
+    }
+    const module = obj(parse(readFileSync(join(dirname(path), file), 'utf8')));
+    const entries = Object.entries(module);
+    if (!entries.length || 'event_imports' in module) throw new Error(`${file}: expected a flat incident mapping`);
+    for (const [kind, event] of entries) {
+      if (kind in events) throw new Error(`${file}: duplicate incident ${kind}`);
+      events[kind] = event;
+    }
+  }
+
+  const { event_imports: _imports, ...inline } = policy;
+  return { ...inline, events: { ...events } };
+}
+
 /** Parse the map. Structural errors are returned (fail-closed for lint) — readers use `loadLiaisonMap` (null on error). */
-export function parseLiaisonMap(text: string): { map: LiaisonMap | null; errors: string[] } {
+export function parseLiaisonMap(text: string, path = LIAISON_MAP_PATH): { map: LiaisonMap | null; errors: string[] } {
   const errors: string[] = [];
   let y: Record<string, unknown>;
-  try { y = obj(parse(text)); } catch (e) { return { map: null, errors: [`yaml: ${e instanceof Error ? e.message : String(e)}`] }; }
+  try { y = resolveLiaisonPolicy(text, path); } catch (e) { return { map: null, errors: [`yaml: ${e instanceof Error ? e.message : String(e)}`] }; }
   if (y.schema !== 'liaison-map/1') errors.push('schema must be liaison-map/1');
   const actors = new Map<string, Actor>();
   for (const [k, v] of Object.entries(obj(y.actors))) {
@@ -123,7 +150,7 @@ let cache: { map: LiaisonMap | null; at: number } | null = null;
 export function loadLiaisonMap(path: string = LIAISON_MAP_PATH, nowMs = Date.now()): LiaisonMap | null {
   if (path === LIAISON_MAP_PATH && cache && nowMs - cache.at < 60_000) return cache.map;
   let map: LiaisonMap | null = null;
-  try { map = parseLiaisonMap(readFileSync(path, 'utf8')).map; } catch { map = null; }
+  try { map = parseLiaisonMap(readFileSync(path, 'utf8'), path).map; } catch { map = null; }
   if (path === LIAISON_MAP_PATH) cache = { map, at: nowMs };
   return map;
 }

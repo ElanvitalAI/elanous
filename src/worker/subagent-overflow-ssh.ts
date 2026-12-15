@@ -9,13 +9,20 @@ export type SshRun = (
 ) => Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>;
 
 /** Collect one child's output. Past `capBytes` on either stream the child is stopped and the run REJECTS — a truncated
- *  output is never returned as the child's answer (the old execFile maxBuffer failed the same way). */
-export function collectChild(child: ChildProcess, stdin: string | null, opts: { readonly timeoutMs: number; readonly capBytes: number; readonly stop?: AbortSignal; readonly controlStdin?: boolean; readonly keepStdin?: boolean }):
+ *  output is never returned as the child's answer (the old execFile maxBuffer failed the same way).
+ *  `onStdout` takes the raw stdout bytes instead (the result's stdout is then '') and owns its own bound: a throw stops the
+ *  child and the run rejects with that error. */
+export function collectChild(child: ChildProcess, stdin: string | null, opts: { readonly timeoutMs: number; readonly capBytes: number; readonly stop?: AbortSignal; readonly controlStdin?: boolean; readonly keepStdin?: boolean; readonly onStdout?: (chunk: Buffer) => void }):
   Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
   return new Promise((resolve, reject) => {
     let out = '', err = '', overflow: string | null = null;
+    let sinkFailure: Error | null = null;
     const take = (which: 'stdout' | 'stderr', b: Buffer): void => {
-      if (overflow) return;
+      if (overflow || sinkFailure) return;
+      if (which === 'stdout' && opts.onStdout) {
+        try { opts.onStdout(b); } catch (error) { sinkFailure = error instanceof Error ? error : new Error(String(error)); child.kill('SIGTERM'); }
+        return;
+      }
       if (which === 'stdout') out += b.toString('utf8'); else err += b.toString('utf8');
       if ((which === 'stdout' ? out : err).length > opts.capBytes) { overflow = which; child.kill('SIGTERM'); }
     };
@@ -32,7 +39,8 @@ export function collectChild(child: ChildProcess, stdin: string | null, opts: { 
     child.on('error', (e) => { cleanup(); reject(e); });
     child.on('close', (code) => {
       cleanup();
-      if (overflow) reject(new Error(`child ${overflow} exceeded ${opts.capBytes} bytes — output truncated, run failed`));
+      if (sinkFailure) reject(sinkFailure);
+      else if (overflow) reject(new Error(`child ${overflow} exceeded ${opts.capBytes} bytes — output truncated, run failed`));
       else resolve({ code, stdout: out, stderr: err });
     });
     const streamError = (stream: string, error: Error): void => {

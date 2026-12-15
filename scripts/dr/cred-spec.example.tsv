@@ -1,0 +1,15 @@
+# cred-spec.example.tsv — DR-CREDENTIAL-VAULT 묶음 정의 꼴(값 0 · 경로·계정 라벨만)
+# 운영 정의는 저장소 밖 운영 자료($CRED_STATE_DIR/cred-spec.tsv 또는 $CRED_SPEC) — 호스트·계정 이름은 거기에만.
+# 열: id <TAB> account <TAB> class(cred|config) <TAB> restore <TAB> paths(HOME 기준 · '|' 구분 · glob) <TAB> note
+# restore: bundle · bundle-owner(OAuth refresh 주인 사본 — 원 주인이 죽었을 때만 펼침) · keychain · relogin(묶지 않음 → 재로그인 카드)
+# codex 계열은 id 를 codex-<이름> 으로, 첫 경로를 <CODEX_HOME>/auth.json 으로 적으면 스모크·나이 지표가 자동으로 잡는다.
+eln-vault	eln secret 금고(file 백엔드)	cred	bundle	.elanous/secrets.json
+codex-default	codex 기본	cred	bundle-owner	.codex/auth.json|.codex/config.toml
+claude-default	Claude Code(키체인 단계 파일 ⊕ .claude.json)	cred	keychain	.claude/.credentials.json|.claude.json
+gh	GitHub CLI	cred	bundle	.config/gh/hosts.yml
+gcloud	gcloud 사람 계정 ⊕ ADC	cred	bundle	.config/gcloud/credentials.db|.config/gcloud/access_tokens.db|.config/gcloud/configurations|.config/gcloud/application_default_credentials.json
+aws	AWS	cred	bundle	.aws
+ssh	SSH	cred	bundle	.ssh/config|.ssh/known_hosts|.ssh/id_ed25519|.ssh/id_ed25519.pub
+tailscale	tailscale 노드(신원 복제 안 함)	cred	relogin	.tailscale	금고 authkey 로 재합류
+claude-config	Claude Code 설정·skills·메모리	config	bundle	.claude/settings.json|.claude/skills|.claude/projects/*/memory
+shell	셸·git	config	bundle	.zshrc|.gitconfig

@@ -17,6 +17,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import type { GoalPhaseTiming, GoalTimeoutPhase } from '../kit/fleet-conductor/execution-yield.js';
+import type { GraphRunState } from '../graph-runner/runner-types.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 import { nodeFailureText, type FailureNodeRecord } from '../graph-runner/failure-reason.js';
 
@@ -324,6 +326,44 @@ export function latestGraphWalk(stateRoot: string, graphId: string, runId: strin
   let last = base;
   for (let n = 2; exists(`${base}-${n}`); n++) last = `${base}-${n}`;
   return last;
+}
+
+/** Read only measured spans in the capsule's active self-implement walk. */
+export function readCapsulePhaseTimings(stateRoot: string, graphId: string, runId: string, launchedAt: number, now: number): {
+  phases: GoalPhaseTiming[]; active: GoalPhaseTiming;
+} | undefined {
+  const walk = latestGraphWalk(stateRoot, graphId, runId);
+  if (!walk) return undefined;
+  const phaseOf = (node: string): GoalTimeoutPhase | undefined => {
+    switch (node) {
+      case 'install': return 'install';
+      case 'implement': case 'rework': return 'agent';
+      case 'gate': case 'regate': case 'verify': return 'tests';
+      default: return undefined;
+    }
+  };
+  const span = (phase: GoalTimeoutPhase, from: number, to: number): GoalPhaseTiming | undefined =>
+    from >= launchedAt && to >= from && to <= now ? { phase, minutes: (to - from) / 60_000 } : undefined;
+  try {
+    const run = JSON.parse(readFileSync(join(stateRoot, 'graph-runs', graphId, `${walk}.json`), 'utf8')) as GraphRunState;
+    if (run.status !== 'running' || !run.currentNode) return undefined;
+    const currentPhase = phaseOf(run.currentNode.nodeId);
+    const activeStart = Date.parse(run.currentNode.startedAt);
+    const active = currentPhase && span(currentPhase, activeStart, now);
+    if (!active) return undefined;
+
+    const phases = [active];
+    for (const node of run.nodes) {
+      const phase = phaseOf(node.nodeId);
+      const end = Date.parse(node.endedAt ?? '');
+      const timing = node.executed && phase && end <= activeStart && span(phase, Date.parse(node.startedAt ?? ''), end);
+      if (timing) phases.push(timing);
+    }
+    // A resumed walk's startup interval includes work from the earlier walk.
+    const boot = walk === `si-${runId}` && span('boot', launchedAt, Date.parse(run.startedAt ?? ''));
+    if (boot) phases.push(boot);
+    return { phases, active };
+  } catch { return undefined; }
 }
 
 /** Fill what the process did not print (stopped · timed out · crashed) from the ledgers: run id · latest walk · PR. */

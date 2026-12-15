@@ -138,7 +138,8 @@ export interface NexusClient {
   // ---- read ----
   getHealth(): Promise<NexusHealth>;
   getCredentialSlots(): Promise<{ credentials: CredentialSlotWire[] }>;
-  startOpenRouterOAuth(): Promise<{ authorizationUrl: string }>;
+  startOpenRouterOAuth(remote?: boolean): Promise<{ authorizationUrl: string; flowId?: string }>;
+  completeOpenRouterOAuth(flowId: string, code: string): Promise<{ connected: true }>;
   listOpenRouterImportCandidates(): Promise<{ candidates: Array<{ id: string; name: string; source: string; lastFour: string }> }>;
   importOpenRouterCandidate(id: string): Promise<{ saved: true; verification: 'verified'; lastFour: string }>;
   createCredentialRegistrationLink(slot: string): Promise<{ slot: string; url: string; expiresAt: number }>;
@@ -1455,12 +1456,14 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     // ---- read ----
     getHealth: () => request<NexusHealth>('GET', '/v1/health'),
     getCredentialSlots: () => request('GET', '/v1/credentials/slots'),
-    startOpenRouterOAuth: async () => {
-      const result = await request<{ authorizationUrl: string }>('POST', '/v1/credentials/openrouter/oauth/start', {});
+    startOpenRouterOAuth: async (remote) => {
+      const result = await request<{ authorizationUrl: string; flowId?: string }>('POST', `/v1/credentials/openrouter/oauth/start${remote ? '?remote=1' : ''}`, {});
       const authorizationUrl = new URL(result.authorizationUrl);
       if (authorizationUrl.origin !== 'https://openrouter.ai' || authorizationUrl.pathname !== '/auth') throw new Error('OpenRouter 연결 주소가 올바르지 않습니다.');
-      return { authorizationUrl: authorizationUrl.toString() };
+      if (remote && !result.flowId) throw new Error('OpenRouter 연결 시도를 확인할 수 없습니다.');
+      return { authorizationUrl: authorizationUrl.toString(), ...(result.flowId ? { flowId: result.flowId } : {}) };
     },
+    completeOpenRouterOAuth: (flowId, code) => request('POST', '/v1/credentials/openrouter/oauth/complete', { flowId, code }),
     listOpenRouterImportCandidates: () => request<{ candidates: Array<{ id: string; name: string; source: string; lastFour: string }> }>('GET', '/v1/credentials/openrouter/import'),
     importOpenRouterCandidate: async (id) => {
       if (!id) throw new Error('OpenRouter 키 후보를 확인할 수 없습니다.');

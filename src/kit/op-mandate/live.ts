@@ -79,7 +79,7 @@ export function liveFacts(root: string, m: Mandate, nowMs: number, ports: LiveFa
     const trigger = m.revival.triggers?.[e.address];
     return trigger && (e.tickAgeMin === null || e.tickAgeMin > e.freshMin) ? [trigger] : [];
   });
-  const errors = m.rnr_down?.flap_window_min && staleTriggers.length
+  const errors = m.rnr_down && staleTriggers.length
     ? latestTriggerErrors(root, staleTriggers, new Date(nowMs).toISOString()) : undefined;
   return {
     guardianDiagnosisAgeMin: ages.length ? Math.min(...ages) : null,

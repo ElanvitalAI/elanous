@@ -2,9 +2,14 @@
 // «보드를 찾을 수 없음» with a link to /design, a frame click reports (boardId, frameId), an edit is PUT back.
 
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { act } from 'react';
 import { parseHTML } from 'linkedom';
+import { handleDesignBoards } from '../../../../../src/nexus/api/design-boards';
 import { createDesignBoard, type DesignBoard } from '../../../../../src/design/design-model';
+import { testDesktopDeviceIds } from '../../../../../test/design-device-frames-regression';
 
 const saved = {
   window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
@@ -179,5 +184,105 @@ test('wireframe saves retain the loaded server revision', async () => {
   expect(current.frames.some((frame) => frame.id === 'b-frame')).toBe(true);
 });
 
-import { testDesktopDeviceIds } from '../../../../../test/design-device-frames-regression';
+const alternative = (label: string) => ({
+  label,
+  design: {
+    ...board,
+    title: `Draft ${label}`,
+    frames: board.frames.map((frame) => ({ ...frame, title: `Landing ${label}` })),
+  },
+});
+
+async function importComparison(payload: unknown) {
+  const input = host.querySelector('[data-el="design.compare.import"]') as HTMLInputElement;
+  expect(input).not.toBeNull();
+  Object.defineProperty(input, 'files', {
+    configurable: true,
+    value: [new File([JSON.stringify(payload)], 'comparison.json', { type: 'application/json' })],
+  });
+  await act(async () => { input.dispatchEvent(new window.Event('change', { bubbles: true })); });
+}
+
+test('the normal board screen imports two draft previews and PUTs only the chosen draft with the loaded revision', async () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'design-comparison-'));
+  try {
+    const deps = { resolveRepository: () => ({ repoRoot, repoSource: 'config' as const }) };
+    const call = (path: string, init?: RequestInit) =>
+      handleDesignBoards(new Request(`http://test${path}`, init), path, deps);
+    const collection = '/v1/design/boards';
+    const path = `${collection}/b1`;
+    const a = alternative('A');
+    const b = alternative('B');
+    const created = await call(collection, { method: 'POST', body: JSON.stringify(board) });
+    expect(created.status).toBe(201);
+    const { board: loaded } = await created.json();
+    const writes: { path: string; body: unknown }[] = [];
+    await mount('b1', {
+      fetchResponse(path, init) {
+        if (init?.method === 'PUT') writes.push({ path, body: JSON.parse(String(init.body)) });
+        return call(path, init);
+      },
+    });
+
+    await importComparison({ alternatives: [b, a], receipt: { verdict: 'b-better' } });
+    const card = host.querySelector('[data-el="design.compare.card"]')!;
+    expect(Array.from(card.querySelectorAll('article h3'), (title) => title.textContent)).toEqual(['A · Draft A', 'B · Draft B']);
+    expect(card.querySelectorAll('[data-el="design.board.thumb"]')).toHaveLength(2);
+    expect(card.querySelector('[data-el="design.compare.badge"]')?.textContent).toContain('b-better');
+    expect(writes).toEqual([]);
+    expect((await (await call(path)).json()).board).toEqual(loaded);
+
+    await click(card.querySelector('[data-el="design.compare.pick.A"]'));
+    expect(writes).toEqual([{
+      path,
+      body: { ...a.design, revision: loaded.revision, updatedAt: expect.any(String) },
+    }]);
+    expect((await (await call(path)).json()).board).toMatchObject({ title: 'Draft A', frames: a.design.frames });
+    const { boards } = await (await call(collection)).json();
+    expect(boards.map(({ title }: { title: string }) => title)).toEqual(['Draft A']);
+    expect(host.querySelector('h1')?.textContent).toBe('Draft A');
+    expect(host.querySelector('[data-el="design.compare.pick.B"]')).toBeNull();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain('A 시안을 저장했습니다.');
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test('an unmeasured comparison stays selectable and a failed PUT can be retried', async () => {
+  let finish!: (response: Response) => void;
+  const writes: DesignBoard[] = [];
+  await mount('b1', {
+    async fetchResponse(_path, init) {
+      if (init?.method !== 'PUT') return Response.json({ ok: true, board });
+      const incoming = JSON.parse(String(init.body));
+      writes.push(incoming);
+      if (writes.length === 1) return new Promise<Response>((resolve) => { finish = resolve; });
+      return Response.json({ ok: true, board: incoming });
+    },
+  });
+  const b = alternative('B');
+  await importComparison({ alternatives: [alternative('A'), b], receipt: { verdict: 'error' } });
+  expect(host.querySelector('[data-el="design.compare.badge"]')?.textContent).toContain('미측정');
+  await click(host.querySelector('[data-el="design.compare.pick.B"]'));
+  const other = host.querySelector<HTMLButtonElement>('[data-el="design.compare.pick.A"]')!;
+  expect(other.disabled).toBe(true);
+  await click(other);
+  expect(writes.map((draft) => draft.title)).toEqual(['Draft B']);
+  await act(async () => { finish(Response.json({ ok: false, reason: 'offline' }, { status: 503 })); });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('offline');
+  expect(host.querySelector('h1')?.textContent).toBe(board.title);
+  await click(host.querySelector('[data-el="design.compare.pick.B"]'));
+  expect(writes.map((draft) => draft.frames)).toEqual([b.design.frames, b.design.frames]);
+  expect(host.querySelector('h1')?.textContent).toBe('Draft B');
+});
+
+test('drafts for a different board cannot become save candidates', async () => {
+  const calls: { method: string; path: string }[] = [];
+  const a = alternative('A');
+  await mount('b1', fakeClient(new Map([['b1', board]]), calls));
+  await importComparison({ alternatives: [{ ...a, design: { ...a.design, id: 'other' } }, alternative('B')] });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('현재 보드와 프로젝트');
+  expect(host.querySelector('[data-el="design.compare.card"]')).toBeNull();
+  expect(calls.map((call) => call.method)).toEqual(['GET']);
+});
 testDesktopDeviceIds();

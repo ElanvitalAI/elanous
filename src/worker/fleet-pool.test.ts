@@ -283,3 +283,25 @@ describe('newWorkHold host exclusion', () => {
     await Promise.resolve();
   });
 });
+
+describe('enterprise server admission', () => {
+  test('only an admin can admit a server, after sanitization and a real work pass', async () => {
+    const { EnterprisePoolAdmission } = await import('./fleet-pool.js');
+    const calls: string[] = [];
+    const pool = new EnterprisePoolAdmission({
+      sanitize: async (host: string) => { calls.push(`sanitize:${host}`); },
+      probe: async (host: string) => { calls.push(`work:${host}`); return true; },
+    });
+    await expect(pool.register('employee', 'server')).rejects.toThrow();
+    expect(calls).toEqual([]);
+    await pool.register('admin', 'server');
+    expect(calls).toEqual(['sanitize:server', 'work:server']);
+    expect(pool.hosts()).toEqual(['server']);
+  });
+  test('a failed work pass never admits the server', async () => {
+    const { EnterprisePoolAdmission } = await import('./fleet-pool.js');
+    const pool = new EnterprisePoolAdmission({ sanitize: async () => {}, probe: async () => false });
+    await expect(pool.register('admin', 'server')).rejects.toThrow();
+    expect(pool.hosts()).toEqual([]);
+  });
+});

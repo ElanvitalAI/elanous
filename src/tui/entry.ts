@@ -567,6 +567,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (!next) { entryDoor?.endTurn(doorTurnKind); doorTurnKind = undefined; }
     // SEAT-GRACEFUL-QUIT-CONTROL: a quit/migrate that waited for this turn runs now (checkpoint → exit/restart).
     if (!next && seatStopRef.current) void seatStopRef.current.turnEnded().catch((error) => { debug.log('seat-stop', 'turn-end-failed', { error: String(error).slice(0, 200) }, { level: 'warn' }); });
+    // TUI-MODEL-SWITCH-EASY: a seat-ledger model that replaced the person's /model choice at this turn's start is said once.
+    if (!next && id) {
+      try {
+        const note = (require('../tui-client/seat-model-converge.js') as typeof import('../tui-client/seat-model-converge.js')).takeSeatModelNotice(id);
+        if (note) pushNotice(note);
+      } catch { /* notice is best-effort; the footer still shows the model */ }
+    }
     // SEAT-PROVIDER-EXTERNAL-CONTROL: a provider/model change queued while busy applies at this turn boundary (no restart).
     if (!next && seatModelRef.current) {
       void seatModelRef.current.turnEnded().then((outcome) => {
@@ -695,7 +702,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   let providerPicker: ReturnType<typeof import('./input/provider-picker.js').createProviderPickerPanel> | null = null;
   const isInternalWakeForeground = (): boolean => focus === 'input' && !sidetabFocused && !atFileInput.current?.isOpen
     && !sidetabAttachments?.hasModal() && !sidetabAttachments?.hasRemoteView();
-  let slashPicker: { query: string; candidates: SlashPickerCandidate[]; selected: number } | null = null;
+  // TUI-MODEL-SWITCH-EASY: kind 'model-arg' = the `/model <partial>` choices (Tab completes · Enter switches to the highlighted one).
+  let slashPicker: { query: string; candidates: SlashPickerCandidate[]; selected: number; kind?: 'model-arg' } | null = null;
   let slashPickerVisible = false;
   let stopConfirmationSelection: 0 | 1 | null = null;
   let stopConfirmationKind: 'turn' | 'long-shell' | null = null;
@@ -1641,11 +1649,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     dedupe: noticeDedupe,
     senderAbove: senderAboveOf,
     delegation,
-    heartbeat: { getSessionId: () => id, ...(remoteMail ? {
-      write: (beat: import('../kit/remote-hand/hq-mail-rest-contract.js').InboxBeat) => {
-        if (remoteMail.client.status().link === 'online') void remoteMail.rest({ op: 'inbox-beat', beat }).catch(hqRestError);
-      },
-    } : {}) },
+    ...(remoteMail ? {} : { heartbeat: { getSessionId: () => id } }),
     handRaise: { replied: handClosed, noteUnanswered: (q) => handRaiseGate.noteUnanswered(q) },
     leaderHandCard: (seat) => {
       if (remoteMail) return remoteMail.client.read(0).leaderHandCard ?? null;
@@ -2641,10 +2645,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       ? atFileInput.current.panel
       : slashPicker
         ? {
-            title: '/ Commands',
+            title: slashPicker.kind === 'model-arg' ? '/model' : '/ Commands',
             rows: slashPicker.candidates.map((candidate) => ({ label: candidate.value, description: candidate.description })),
             selected: slashPicker.selected,
-            hint: '↑↓ select · Tab complete · Enter run · Esc close',
+            hint: slashPicker.kind === 'model-arg' ? '↑↓ select · Tab complete · Enter switch · Esc close' : '↑↓ select · Tab complete · Enter run · Esc close',
           }
         : stopConfirmationSelection !== null
           ? {
@@ -2751,7 +2755,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       ? [...agentLines, ...steerJoinedFlowLines(visibleFlowTools, toolTextOffsets, previewText!, flowMarks, (partRows, partOffsets, partText) =>
         interleavedTurnLines(partRows, partOffsets, partText, performance.now(), (chunk) => streamReplyLines(chunk, chatColumns), { expanded: toolRunsExpanded }), joinedPersonRows)]
       : [...steerJoinedFlowLines(visibleFlowTools, toolTextOffsets, '', flowMarks, (partRows) =>
-        toolActivityLines(partRows, performance.now(), { expanded: toolRunsExpanded }), joinedPersonRows), ...agentLines, ...(capsuleCollapsed ? [] : activity)],
+        toolActivityLines(partRows, performance.now(), { expanded: toolRunsExpanded }), joinedPersonRows), ...agentLines,
+        // TUI-MODEL-SWITCH-EASY: the capsule folds a running turn's progress; an idle slash command's output (/model · /help ·
+        // /status · /provider list) is the answer to the person and stays visible (it vanished behind Ctrl+O since #41165).
+        ...(capsuleCollapsed && busy ? [] : activity)],
     TOOL_RUNNING_GLYPH, livenessView, Date.now());
     // GRAPH-VIEW-TRIGGER: the live block sits under the turn's flow and above the working row, updated in place.
     if (busy && id === telemetrySessionId && graphViewShowsBlock(graphViewMode) && graphView.events.length > 0) {
@@ -3341,6 +3348,18 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const refreshSlashPicker = async (): Promise<void> => {
     const draft = input.editor.text;
     if (draft !== dismissedSlashDraft) dismissedSlashDraft = '';
+    const modelArg = /^\/model ([^\n]*)$/u.exec(draft);
+    if (modelArg && input.editor.cursor === draft.length && draft !== dismissedSlashDraft) {
+      const { nextTuiModelArgCandidates } = await import('./slash/model.js');
+      // First use detects sign-ins in the background; the rows repaint with their state when it lands.
+      const candidates = nextTuiModelArgCandidates(modelArg[1]!, () => {
+        if (/^\/model /u.test(input.editor.text)) void refreshSlashPicker().then(render, () => {});
+      });
+      slashPicker = candidates.length ? { query: draft.slice(1), candidates, selected: 0, kind: 'model-arg' } : null;
+      slashNavigated = false;
+      if (candidates.length) status = '슬래시 명령 · ↑↓ 선택 · Tab 완성 · Esc 닫기';
+      return;
+    }
     if (input.editor.cursor !== draft.length || !/^\/[\w-]*$/.test(draft) || draft === dismissedSlashDraft) {
       slashPicker = null;
       if (status.startsWith('슬래시 명령')) status = 'Enter 전송 · Esc 취소 · Ctrl+Q 종료';
@@ -5786,11 +5805,11 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             const sessionId = id;
             if (!sessionId) status = '현재 대화를 찾을 수 없어 provider를 바꾸지 못했습니다';
             else {
-              // Same validated session-switch path as typing /provider use <provider>; its lines are not shown.
+              // Same door as typing /model <name>: tier cleared · seat recorded · one receipt line (TUI-MODEL-SWITCH-EASY).
               try {
-                const { runLocalProviderCommand } = await import('../tui-client/local-provider-command.js');
-                await runLocalProviderCommand(`use ${action.provider}`, new AbortController().signal, () => {}, sessionId);
-                status = `이 세션 provider: ${action.provider} · 다음 턴부터 적용`;
+                const { applyNextTuiModelSelection } = await import('./slash/model.js');
+                status = safeStatusText((await applyNextTuiModelSelection(sessionId, action.command ?? `use ${action.provider}`)).status);
+                refreshHandTitle('model');
               } catch (error) {
                 status = `provider 실패: ${safeStatusText(error instanceof Error ? error.message : String(error))}`;
               }
@@ -5805,7 +5824,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         render();
         continue;
       }
-      const activeSlashPicker = slashPicker as { query: string; candidates: SlashPickerCandidate[]; selected: number } | null;
+      const activeSlashPicker = slashPicker as { query: string; candidates: SlashPickerCandidate[]; selected: number; kind?: 'model-arg' } | null;
       let selectedSlashCommand: string | null = null;
       if (!busy && focus === 'input' && activeSlashPicker && slashPickerVisible) {
         if (key.name === 'escape') {
@@ -5824,14 +5843,22 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           continue;
         }
         if (key.name === 'tab' && !key.shift && activeSlashPicker.candidates[activeSlashPicker.selected]) {
-          input.setText(`${activeSlashPicker.candidates[activeSlashPicker.selected]!.value} `);
+          const modelArg = activeSlashPicker.kind === 'model-arg';
+          // A completed model name needs no trailing space (Enter switches); `/model` + Tab opens the model choices next.
+          input.setText(modelArg ? activeSlashPicker.candidates[activeSlashPicker.selected]!.value : `${activeSlashPicker.candidates[activeSlashPicker.selected]!.value} `);
           slashPicker = null;
           slashNavigated = false;
           status = '명령 완성 · Enter 전송';
+          if (!modelArg) await refreshSlashPicker();
           render();
           continue;
         }
-        if ((key.name === 'enter' || key.name === 'return') && !key.shift && !key.alt && !key.ctrl && slashNavigated && activeSlashPicker.candidates[activeSlashPicker.selected]) {
+        // `/model ag` + Enter switches to the highlighted name; a line that already means something (`/model deep` ·
+        // `/model agy:claude-opus-5-5`) is sent as typed unless the person moved the highlight.
+        if ((key.name === 'enter' || key.name === 'return') && !key.shift && !key.alt && !key.ctrl
+          && (slashNavigated || (activeSlashPicker.kind === 'model-arg'
+            && (await import('./slash/model.js')).parseNextTuiModelCommand(input.editor.text).kind === 'invalid'))
+          && activeSlashPicker.candidates[activeSlashPicker.selected]) {
           selectedSlashCommand = activeSlashPicker.candidates[activeSlashPicker.selected]!.value;
           slashPicker = null;
           slashNavigated = false;
@@ -6384,8 +6411,19 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             continue;
           }
           if (parsed.kind === 'invalid') {
-            activity.push(parsed.message);
-            status = 'Enter 전송';
+            // TUI-MODEL-SWITCH-EASY: the reason is the answer — on the status line, not only in a folded activity row.
+            activity = parsed.message.split('\n').map(safeStatusText);
+            status = safeStatusText(parsed.message.split('\n')[0] ?? 'Unknown model');
+            render();
+            continue;
+          }
+          if (parsed.kind === 'list') {
+            status = 'Loading models';
+            render();
+            const { nextTuiModelListLines } = await import('./slash/model.js');
+            activity = (await nextTuiModelListLines(id ?? undefined)).map(safeStatusText);
+            scroll = Math.max(0, activity.length - logWindow.rows);
+            status = 'Switch: /model <name> · Tab completes';
             render();
             continue;
           }
@@ -6393,19 +6431,25 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           if (!command.trim() || command.trim() === 'list') {
             status = 'provider 목록 확인 중';
             render();
-            const [{ getUserConfig, PROVIDER_DEFAULT_MODEL }, { configForSessionProviderTurn, getSessionProvider }, { detectProviders }, picker] = await Promise.all([
-              import('../user-config.js'), import('../tui-client/session-provider.js'),
-              import('../llm/provider-detect.js'), import('./input/provider-picker.js'),
-            ]);
-            const llm = (await configForSessionProviderTurn(getUserConfig(), id ? getSessionProvider(id) : undefined)).llm;
-            // Availability flags only; agent-cli logins (claude/agy) are not LLM providers here.
-            const detected = await detectProviders().catch(() => []);
-            const credentialed = new Set(detected.filter((entry) => entry.available && entry.auth !== 'agent-cli').map((entry) => entry.provider));
-            providerPicker = picker.createProviderPickerPanel(picker.providerPickerEntries({
-              current: llm.provider, currentModel: llm.model, defaults: PROVIDER_DEFAULT_MODEL, credentialed,
-              rotation: (llm.rotation ?? []).map((item) => item.provider),
-            }));
+            // TUI-MODEL-SWITCH-EASY: model-level rows (agy · claude subscriptions included), not one default model per provider.
+            const [{ nextTuiModelPickerEntries }, picker] = await Promise.all([import('./slash/model.js'), import('./input/provider-picker.js')]);
+            providerPicker = picker.createProviderPickerPanel(await nextTuiModelPickerEntries(id ?? undefined), 'Model');
             status = 'provider 선택 · ↑↓ · Enter 적용 · Esc 닫기';
+            render();
+            continue;
+          }
+          if (/^use\s/u.test(command.trim())) {
+            // TUI-MODEL-SWITCH-EASY: one door for every explicit choice (/model <name> · /provider use · the picker).
+            if (!id) { status = '현재 대화를 찾을 수 없어 provider를 바꾸지 못했습니다'; render(); continue; }
+            try {
+              const { applyNextTuiModelSelection } = await import('./slash/model.js');
+              const applied = await applyNextTuiModelSelection(id, command, parsed.model);
+              status = safeStatusText(applied.status);
+              debug.log('tui.next', 'model-selected', { command, status: applied.status });
+            } catch (error) {
+              status = `provider 실패: ${safeStatusText(error instanceof Error ? error.message : String(error))}`;
+            }
+            refreshHandTitle('model');
             render();
             continue;
           }
@@ -6422,13 +6466,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
               activity = activity.slice(-80);
               render();
             }, id ?? undefined))
-            .then(async () => {
-              // SEAT-MODEL-DESIRED: a person's model choice in a seat is written to the world ledger (single source of truth).
-              if (id && /^use\s/u.test(command.trim()) && !/\s--global(\s|$)/u.test(command)) {
-                const [{ getSessionProvider }, converge] = await Promise.all([import('../tui-client/session-provider.js'), import('../tui-client/seat-model-converge.js')]);
-                const selection = getSessionProvider(id);
-                if (selection) converge.recordHumanSeatModel(id, selection);
-              }
+            .then(() => {
+              // `use` never reaches here (applyNextTuiModelSelection above records a seat choice) — only models · refresh.
               refreshHandTitle('model'); status = 'provider 명령 완료 · Enter 전송';
             })
             .catch((error: unknown) => {

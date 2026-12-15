@@ -76,7 +76,7 @@ export function conversationTitle(s: SessionSummary, title?: string): string {
   return plainTitle(title) || plainTitle(s.lastMsgPreview?.trim().split(/\r?\n/)[0]) || 'Chat';
 }
 
-/** BRILS-REHEARSAL-1208 — a title is plain words: the answer's markdown markers (heading #, quote >, list -, bold/italic
+/** CUSTOMER-A-REHEARSAL-1208 — a title is plain words: the answer's markdown markers (heading #, quote >, list -, bold/italic
  *  stars and underscores, code ticks) never reach the chat list («이번 주 **R&D …», «# 이번 주 …» on camera). */
 export function plainTitle(raw: string | undefined): string {
   return (raw ?? '').trim()

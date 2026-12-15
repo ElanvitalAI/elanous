@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resourceFacts } from '../kit/resource-facts/facts';
-import { emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { deskAsk, withDeskAsk, emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 import { loadReady, markReady, registerBurstHost } from './burst';
@@ -169,6 +169,7 @@ test('mesh peers come from the world registry: healthy · not HQ · not a spot w
 
 // ── standing duty (대표 12-04 06:39 · 06:41 · 07:02) ──
 const NOW = new Date('2026-12-15T01:00:00Z');
+const sustainedPressure = { at: NOW.toISOString(), pressureOn: true, sustained: true, why: 'sustained wait', onDemandStartAllowed: false };
 const facts = (over: Record<string, unknown> = {}) => ({ at: NOW.toISOString(), autoscale: null, monthSpendUsd: 0, load: {}, leases: [], demand: null, runRateUsd: 0, hoursLeft: 400, spotMonthUsd: 0, ...over });
 const worker = (host: string, state: string, launchedAt: string, hourlyUsd = 0.213) => ({ host, offerId: 'aws-spot-r8g-2xl-c', provider: 'aws' as const, market: 'spot' as const,
   region: 'r', zone: 'z', type: 'r8g.2xlarge', instanceId: null, publicIp: null, tailnetIp: null, hourlyUsd, state: state as 'ready', launchedAt, stateAt: launchedAt });
@@ -201,7 +202,7 @@ test('budget pace: above the floor a launch is denied at month end over budget, 
   // (12 − 2) × 7 = 70 queued beyond target · × 3 min ÷ (3 slots × 30 min) = 2.33 → 3
   expect([d.extra, d.why]).toEqual([3, 'test 12/slot × cap 7 · gate 3분 → +3']);
   // pace = 0 + 0 + (4 + 0.426 + 0.35) × 400 = 1910.4 ≤ 2142.86 → allowed
-  expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, demand: d, runRateUsd: 4 }) as never, p, NOW).map(c => [c.action, c.allowed, c.deny ?? null])).toEqual([['launch', true, null]]);
+  expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, demand: d, autoscale: sustainedPressure, runRateUsd: 4 }) as never, p, NOW).map(c => [c.action, c.allowed, c.deny ?? null])).toEqual([['launch', true, null]]);
   // 5 $/h on-demand: (5 + 0.426) × 400 = 2170.4 > 2142.86 before any new launch.
   expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, demand: d, runRateUsd: 5 }) as never, p, NOW).map(c => c.deny)).toEqual(['runaway: budget pace $2170 > $2143']);
   const three = { ...emptyFleet(), workers: [...two.workers, worker('spot-c', 'ready', '2026-12-15T00:20:00Z')] };
@@ -287,7 +288,7 @@ test('spots are fleet pool workers (CEO 12-04): ready ones = preemptible child-h
 test('load alone does not deny expansion · jobs per spot = its pregate receipts since launch', () => {
   const p = loadSpotPolicy();
   const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z')] };
-  const want = { demand: { extra: 3, why: 'test wait 9 > 2' } };
+  const want = { demand: { extra: 3, why: 'test wait 9 > 2' }, autoscale: sustainedPressure };
   expect(guardSpot(two, facts({ ...want, load: { 'spot-a': 1, 'spot-b': 0.05 } }) as never, p, NOW).map(c => [c.action, c.allowed])).toEqual([['launch', true]]);
   expect(guardSpot(two, facts({ ...want, load: { 'spot-a': 1, 'spot-b': 1 } }) as never, p, NOW).map(c => [c.action, c.allowed])).toEqual([['launch', true]]);
   const at = Date.parse('2026-12-15T00:05:00Z');
@@ -1146,6 +1147,112 @@ test('retire vs onboarding: a PASS committed before the retire claim is retired 
   expect(loadReady(root)['spot-a']?.state).toBe('failed');
   expect(readFileSync(join(root, 'burst-hosts.json'), 'utf8')).not.toContain('spot-a');
   expect(retired).toEqual(['spot-a']);
+});
+
+test('RESOURCE-LADDER: the spot graph guard requires fresh, sustained local pressure for demand', async () => {
+  const root = tmp();
+  const dir = join(root, 'spot-workers');
+  mkdirSync(dir);
+  const deps = { root, now: NOW, policy: loadSpotPolicy() } as SpotDeps;
+  const demand = { extra: 3, why: 'host room', stageLocal: true, hold: false };
+  const evaluate = async (autoscale: typeof sustainedPressure | null) => {
+    writeFileSync(join(dir, 'facts.json'), JSON.stringify(facts({ demand, autoscale, phase: 'hq_local' })));
+    return runSpotNode('guard', deps);
+  };
+  for (const autoscale of [null, { ...sustainedPressure, sustained: false }, { ...sustainedPressure, pressureOn: false },
+    { ...sustainedPressure, at: '2020-01-01T00:00:00Z' }, { ...sustainedPressure, at: '2099-01-01T00:00:00Z' }]) {
+    expect(await evaluate(autoscale)).toEqual({ outcome: 'none', allowed: [] });
+    const { candidates } = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8'));
+    expect(candidates.map((candidate: { deny?: string }) => candidate.deny)).toEqual(['local pressure not observed sustained']);
+  }
+  expect(await evaluate(sustainedPressure)).toEqual({ outcome: 'candidates', allowed: ['launch:-'] });
+});
+
+test('RESOURCE-LADDER: the launch wave cannot exceed the pilot floor without sustained pressure', async () => {
+  for (const [autoscale, expected] of [[null, ['spot-test-1', 'spot-test-2']], [sustainedPressure, ['spot-test-1', 'spot-test-2', 'spot-test-3']]] as const) {
+    const root = tmp();
+    const dir = join(root, 'spot-workers');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'facts.json'), JSON.stringify(facts({
+      phase: 'hq_on_cloud', autoscale, demand: { extra: 3, why: 'queued work' },
+    })));
+    const policy = loadSpotPolicy();
+    let sequence = 0;
+    const deps: SpotDeps = {
+      ...liveDeps({ input: { vars: { seatState: root, stateRoot: root } } }),
+      root, now: NOW, policy: { ...policy, offers: policy.offers.filter(offer => offer.id === 'aws-spot-r8g-2xl-c') },
+      ratesTsv: () => '',
+      newHost: () => `spot-test-${++sequence}`,
+      newWorkHold: () => null,
+      meter: () => {},
+      meshPeers: () => [],
+      spotAsync: async (step, host) => {
+        const replies = {
+          price: { usd: 0.1 },
+          score: { score: 3 },
+          quota: { pool: 'spot', available: 100, units: 8 },
+          launch: { instanceId: host },
+        };
+        if (!(step in replies)) throw new Error(`Unexpected actuator step: ${step}`);
+        return { status: 0, stdout: JSON.stringify(replies[step as keyof typeof replies]), stderr: '' };
+      },
+    };
+    expect(await runSpotNode('launch', deps)).toMatchObject({ outcome: 'ok', hosts: [...expected] });
+  }
+});
+
+// GUARDIAN-SCALE-DESK-SUSTAINED (12-15 02:22–10:2x KST live): test-run 568 queued · oldest 174 min · the lease pool refused every desk ask
+// «빈 후보 호스트 없음 · 목적별 유료 호스트 1 · 카탈로그·보류 검사 통과 0» and the ladder guard denied every spot launch because the gate
+// hosts' CPU (26%) never showed pressure for a lane those hosts cannot run. A desk ask the lease pool left unfilled IS that pressure.
+const deskRows = (decision: 'refused' | 'partial' | 'approved' | null, at = '2026-12-15T00:52:00Z', expiresAt = '2026-12-15T01:02:00Z') => {
+  const req = { v: 1, id: 'request-test-run-up', type: 'request', at, by: 'GATE-DESK', why: '대기 목표 초과 120분 지속', kind: 'scale-up', lane: 'test-run', slots: 4, // 출처: 12-15 10:08 KST capacity.jsonl 요청 +4(리터럴)
+    reason: { queued: 568, oldestAgeMin: 174, estMin: 2.1, targetMin: 10, running: 4, room: 15, needSlots: 81 }, ttlMin: 10, expiresAt };
+  if (!decision) return [req] as never[];
+  return [req, { v: 1, id: 'response-test-run-up', type: 'response', at, by: 'GUARDIAN', why: '빈 후보 호스트 없음 · 목적별 유료 호스트 1 · 카탈로그·보류 검사 통과 0 · 활성 임대 0',
+    requestId: req.id, requestKind: 'scale-up', lane: 'test-run', decision, grantedSlots: decision === 'partial' ? 2 : decision === 'approved' ? 4 : 0, hosts: [], leaseIds: [], costEstKrw: 0 }] as never[];
+};
+test('GUARDIAN-SCALE-DESK-SUSTAINED: a desk ask the lease pool left unfilled is sustained local pressure · one still waiting for its answer is not', () => {
+  const p = loadSpotPolicy();
+  expect(deskAsk(deskRows('refused'), NOW, p)?.sustained).toBe(true);
+  expect(deskAsk(deskRows('partial'), NOW, p)?.sustained).toBe(true);
+  expect(deskAsk(deskRows('approved'), NOW, p)).toBeNull();
+  // unanswered inside its TTL: L1 (the lease pool) has not been tried yet — demand, but not the ladder's step to spot
+  expect(deskAsk(deskRows(null, '2026-12-15T00:58:00Z', '2026-12-15T01:08:00Z'), NOW, p)).toMatchObject({ workers: 2 });
+  expect(deskAsk(deskRows(null, '2026-12-15T00:58:00Z', '2026-12-15T01:08:00Z'), NOW, p)?.sustained).toBeUndefined();
+  // unanswered past its TTL: the lease pool did not fill it in time → sustained
+  expect(deskAsk(deskRows(null, '2026-12-15T00:45:00Z', '2026-12-15T00:55:00Z'), NOW, p)?.sustained).toBe(true);
+});
+
+test('GUARDIAN-SCALE-DESK-SUSTAINED: the 12-15 scene — stage demand 0 · CPU pressure off · refused desk ask → the guard allows the launch and the wave fills the desk ask', async () => {
+  const p = loadSpotPolicy();
+  const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z')] };
+  const cpuOff = { at: NOW.toISOString(), pressureOn: false, sustained: false, why: 'gate load/cpu 26%', onDemandStartAllowed: false }; // 출처: 12-15 status.json(리터럴)
+  const stage = { extra: 0, why: 'impl cap 24 · local room 24', stageLocal: true as const };
+  const busy = { load: { 'spot-a': 1, 'spot-b': 1 }, desk: { 'spot-a': 1, 'spot-b': 1 } };
+  const refused = withDeskAsk(stage, deskAsk(deskRows('refused'), NOW, p));
+  expect(guardSpot(two, facts({ ...busy, demand: refused, autoscale: cpuOff }) as never, p, NOW).map(c => [c.action, c.allowed, c.deny ?? null])).toEqual([['launch', true, null]]);
+  // the same ask still waiting for the lease pool: the ladder holds (L1 first)
+  const waiting = withDeskAsk(stage, deskAsk(deskRows(null, '2026-12-15T00:58:00Z', '2026-12-15T01:08:00Z'), NOW, p));
+  expect(guardSpot(two, facts({ ...busy, demand: waiting, autoscale: cpuOff }) as never, p, NOW).map(c => c.deny)).toEqual(['local pressure not observed sustained']);
+  // the launch wave: the desk's ⌈4 ÷ slots_per_worker⌉ workers, not the pilot floor (0 at the local HQ)
+  for (const [rows, expected] of [[deskRows('refused'), ['spot-test-1', 'spot-test-2']], [deskRows(null, '2026-12-15T00:58:00Z', '2026-12-15T01:08:00Z'), []]] as const) {
+    const root = tmp();
+    mkdirSync(join(root, 'spot-workers'));
+    writeFileSync(join(root, 'spot-workers', 'facts.json'), JSON.stringify(facts({ phase: 'hq_local', autoscale: cpuOff, demand: withDeskAsk(null, deskAsk(rows, NOW, p)) })));
+    let sequence = 0;
+    const deps: SpotDeps = {
+      ...liveDeps({ input: { vars: { seatState: root, stateRoot: root } } }),
+      root, now: NOW, policy: { ...p, offers: p.offers.filter(offer => offer.id === 'aws-spot-r8g-2xl-c') },
+      ratesTsv: () => '', newHost: () => `spot-test-${++sequence}`, newWorkHold: () => null, meter: () => {}, meshPeers: () => [],
+      spotAsync: async (step, host) => {
+        const replies = { price: { usd: 0.1 }, score: { score: 3 }, quota: { pool: 'spot', available: 100, units: 8 }, launch: { instanceId: host } };
+        if (!(step in replies)) throw new Error(`Unexpected actuator step: ${step}`);
+        return { status: 0, stdout: JSON.stringify(replies[step as keyof typeof replies]), stderr: '' };
+      },
+    };
+    const out = await runSpotNode('launch', deps) as { hosts?: string[] };
+    expect(out.hosts ?? []).toEqual([...expected]);
+  }
 });
 
 test('quarantine autostop retires an explicitly off running spot after the grace period', async () => {

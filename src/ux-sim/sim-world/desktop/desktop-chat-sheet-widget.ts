@@ -1,4 +1,4 @@
-// Done when: a KD (경동기획) booth quote the turn returns as a table shows as a sheet in the chat whose totals cross-check
+// Done when: a KD (고객사) booth quote the turn returns as a table shows as a sheet in the chat whose totals cross-check
 //            catches the vendor's wrong total; the person fixes it by editing the cell and the check turns green; the
 //            Amount column becomes a bar chart in one pick; a search narrows the rows; «Expand» opens the same sheet (same
 //            edits) in the side panel; and the event schedule shows as a plain table (no Sum row, no chart picker).

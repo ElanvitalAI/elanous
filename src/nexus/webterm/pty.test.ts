@@ -31,6 +31,7 @@ function stubRegistry() {
   };
   let lastStartOpts: Record<string, unknown> = {};
   const deps = {
+    shellDeps: { platform: 'linux', env: {} },
     startPty: (opts: unknown) => { lastStartOpts = opts as Record<string, unknown>; return handle; },
     onPtyEvent: (cb: (ev: unknown) => void) => { listeners.push(cb); return () => {}; },
   } as unknown as RegistryBackendDeps;
@@ -225,4 +226,29 @@ describe('resolveWebtermCwd — 격리 웹 터미널이 사람 트리에서 열�
   test('대조군: 운영 우주에서 아무것도 없으면 종전대로 process.cwd', () => {
     expect(resolveWebtermCwd({ instance: prod, processCwd: '/human' })).toEqual({ cwd: '/human', source: 'process-cwd' });
   });
+});
+
+test('Git-free Windows starts interactive PowerShell 7 in UTF-8', () => {
+  const s = stubRegistry();
+  createRegistryBackend({}, {
+    ...s.deps,
+    shellDeps: {
+      platform: 'win32', env: { PATH: 'C:\\Tools' },
+      existsSync: path => path === 'C:\\Tools\\pwsh.exe',
+      gitExecPath: () => undefined,
+    },
+  });
+  expect(s.getStartOpts().cmd).toBe('C:\\Tools\\pwsh.exe');
+  expect(s.getStartOpts().args).toEqual(['-NoLogo', '-NoExit', '-Command', '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)']);
+});
+
+test('explicit shell and argv independently override discovery and defaults', () => {
+  const s = stubRegistry();
+  const deps: RegistryBackendDeps = { ...s.deps, shellDeps: { platform: 'win32', env: {}, existsSync: () => false } };
+  createRegistryBackend({ shell: 'custom', shellArgs: ['--custom'] }, deps);
+  expect(s.getStartOpts()).toMatchObject({ cmd: 'custom', args: ['--custom'] });
+  createRegistryBackend({ shell: 'C:\\Git\\bin\\bash.exe' }, deps);
+  expect(s.getStartOpts()).toMatchObject({ cmd: 'C:\\Git\\bin\\bash.exe', args: ['-i'] });
+  createRegistryBackend({ shellArgs: [] }, { ...s.deps, shellDeps: { platform: 'linux', env: { SHELL: '/bin/fish' } } });
+  expect(s.getStartOpts()).toMatchObject({ cmd: '/bin/fish', args: [] });
 });

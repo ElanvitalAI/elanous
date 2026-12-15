@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215-UPDATE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-EDGES-1215-B",
+      "reason": "Windows installer receives one ordered PATH, handles --yes and reports missing PowerShell"
+    }
+  }
+}

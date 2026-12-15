@@ -1,3 +1,4 @@
+import { tickTimeoutMs } from '../tick-clock/index.js';
 // kit/elan-resident/decide — decision points ask Jev, rules are fences and the fallback (ELAN-INTELLIGENCE-CONTRACT (b)).
 //
 // S: 12-03 three dull calls sat on fixed rules at a decision point: DSP's WIP-1 refused a new cell while the lease holder hand was
@@ -70,7 +71,9 @@ export async function elanDecide(input: ElanDecisionInput, deps: ElanDecideDeps 
   const site = jevSite(input.site, table);
   const q = jevSiteQuestion(site, 'pick', open);
   if (!site.declared || !q) return ruleFallback(`jev site ${input.site} not declared in jev-sites.yaml`);
-  const r = await jevDecide({ site, state: input.state, questions: { pick: q } }, { ...deps.jev, table });
+  const timeoutMs = tickTimeoutMs(site.timeoutMs);
+  if (!timeoutMs) return ruleFallback('tick budget exhausted');
+  const r = await jevDecide({ site, state: input.state, questions: { pick: q }, timeoutMs }, { ...deps.jev, table });
   if (!r.ok) return ruleFallback(`jev unavailable: ${r.reason}`);
   const top = jevTopChoice(r.response.answers.pick);
   if (!top.word || !(top.word in open)) return ruleFallback(`jev answered outside the table (${top.word ?? 'none'})`);

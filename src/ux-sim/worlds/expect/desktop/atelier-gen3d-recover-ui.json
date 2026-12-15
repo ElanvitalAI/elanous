@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-GEN3D-RECOVER-UI": { "expect": "green", "reason": "A billed Meshy timeout recovers the same GLB and resumes placement without another charge.", "greenSince": "2026-12-16" }
+  }
+}

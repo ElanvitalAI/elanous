@@ -23,7 +23,7 @@ describe('MARKDOWN_REMARK_PLUGINS', () => {
   });
 });
 
-describe('remarkCjkStrong — Korean bold the parser left literal (BRILS-REHEARSAL-1208)', () => {
+describe('remarkCjkStrong — Korean bold the parser left literal (CUSTOMER-A-REHEARSAL-1208)', () => {
   const run = (children: unknown[]) => {
     const tree = { type: 'root', children: [{ type: 'paragraph', children }] } as never;
     (remarkCjkStrong() as (t: never) => void)(tree);

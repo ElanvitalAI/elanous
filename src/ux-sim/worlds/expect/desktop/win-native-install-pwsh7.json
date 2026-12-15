@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-INSTALL-PWSH7": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-INSTALL-PWSH7",
+      "reason": "The native host uses pwsh and advances on installer stage lines, 10,000 ordinary lines below the next stage boundary, and repeated markers, preserving split UTF-8 Korean output."
+    },
+    "desktop/WIN-NATIVE-INSTALL-PWSH7-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-INSTALL-PWSH7",
+      "reason": "The native host keeps the legacy clock estimate when pwsh is missing and logs one retry when pwsh exits at startup. After a startup diagnostic, all 12 fallback ticks strictly advance below the next stage."
+    }
+  }
+}

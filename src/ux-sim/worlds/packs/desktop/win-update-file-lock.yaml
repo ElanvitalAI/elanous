@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-UPDATE-FILE-LOCK
+    module: src/ux-sim/sim-world/desktop/win-update-file-lock.ts
+  - id: WIN-UPDATE-FILE-LOCK-EDGES
+    module: src/ux-sim/sim-world/desktop/win-update-file-lock.ts

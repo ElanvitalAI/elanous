@@ -42,6 +42,10 @@ export const STATIC_LEASE_MIN_TTL_MS = 60 * 1000;
 export const STATIC_LEASE_RECORD_FORMAT = 'elanous-secret-lease/v1';
 export const STATIC_LEASE_LEDGER_DIR = join('secret-lease-ledger', 'static');
 export const STATIC_LEASE_POLICY_FILE = 'secret-lease-policy.json';
+// Owner-only companion policy: wslHosts maps an allowlisted host to its WSL distribution, user and Bun executable.
+const STATIC_LEASE_WSL_POLICY_FILE = 'secret-lease-policy.yaml';
+
+interface WslGuest { distribution: string; user: string; bun: string }
 
 // ── 형 ──────────────────────────────────────────────────────────────────────
 
@@ -63,6 +67,8 @@ export interface StaticLeaseRecord {
   renewedAt?: string;
   revokedAt?: string;
   revokePending?: boolean;
+  /** Keep revocation aimed at the guest that received the copy even after a policy edit. */
+  wslGuest?: WslGuest;
   /** sha256(값) 앞 8자 — 회전 대조용(설계 §3.5). 값 자체는 없다. */
   fingerprint8: string;
   targetIdentity?: { tailnetName: string; nodeKeyFingerprint8?: string };
@@ -238,6 +244,34 @@ function defaultPolicy(configDir: string): (itemId: string) => StaticLeasePolicy
   };
 }
 
+function isWslGuest(value: unknown): value is WslGuest {
+  if (!value || typeof value !== 'object') return false;
+  const { distribution, user, bun } = value as Partial<WslGuest>;
+  const identifier = /^[A-Za-z0-9][A-Za-z0-9_.-]*(?![\s\S])/;
+  return typeof distribution === 'string' && identifier.test(distribution)
+    && typeof user === 'string' && identifier.test(user)
+    && typeof bun === 'string' && /^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+(?![\s\S])/.test(bun);
+}
+
+function readWslGuest(configDir: string, host: string): WslGuest | undefined {
+  const path = join(configDir, STATIC_LEASE_WSL_POLICY_FILE);
+  let st;
+  try { st = lstatSync(path); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  if (!st.isFile() || (process.getuid && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) {
+    throw new Error('WSL policy must be an owner-only regular file');
+  }
+  const policy = Bun.YAML.parse(readFileSync(path, 'utf8')) as { wslHosts?: Record<string, unknown> } | null;
+  const hosts = policy?.wslHosts;
+  if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) throw new Error('Invalid wslHosts');
+  if (!Object.hasOwn(hosts, host)) return undefined;
+  const guest = hosts[host];
+  if (!isWslGuest(guest)) throw new Error('Invalid WSL guest');
+  return { distribution: guest.distribution, user: guest.user, bun: guest.bun };
+}
+
 function defaultTailnetStatus(): unknown {
   const r = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 10_000 });
   return r.status === 0 ? r.stdout : null;
@@ -405,6 +439,13 @@ export const REMOTE_STATIC_LEASE_SCRIPT = [
 function shellQuote(value: string): string { return `'${value.replaceAll("'", "'\\''")}'`; }
 export const REMOTE_STATIC_LEASE_COMMAND = `umask 077; bun -e ${shellQuote(REMOTE_STATIC_LEASE_SCRIPT)}`;
 
+/** Keep POSIX quoting out of the Windows shell. Only the fixed program is encoded, and the key stays on stdin. */
+function remoteStaticLeaseCommand(guest?: WslGuest): string {
+  if (!guest) return REMOTE_STATIC_LEASE_COMMAND;
+  const program = Buffer.from(REMOTE_STATIC_LEASE_SCRIPT).toString('base64');
+  return `wsl.exe --distribution ${guest.distribution} --user ${guest.user} --exec ${guest.bun} -e "(require=>eval(atob(process.argv[1])))(require)" ${program}`;
+}
+
 // ── 사건 ────────────────────────────────────────────────────────────────────
 
 function refuse(r: Resolved, id: string, target: string, reason: StaticLeaseRefusalReason, detail: string): StaticLeaseResult {
@@ -424,7 +465,7 @@ function eventFields(record: StaticLeaseRecord): Record<string, unknown> {
 
 export interface StaticLeaseRequest { id: string; to: string; ttlMs?: number }
 
-interface CheckedTarget { type: StaticLeaseTargetType; target: string; root?: string; sshDest?: string; identity?: StaticLeaseRecord['targetIdentity'] }
+interface CheckedTarget { type: StaticLeaseTargetType; target: string; root?: string; sshDest?: string; identity?: StaticLeaseRecord['targetIdentity']; wslGuest?: WslGuest }
 
 /** 쓰기 전 확인 — 매 발급·갱신마다 다시 한다(그 사이 허용 목록·tailnet 이 바뀌었을 수 있다). */
 async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{ item: StaticLeaseItem; target: CheckedTarget; ttlMs: number } | StaticLeaseResult> {
@@ -450,10 +491,14 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
   if (!peer) return refuse(r, item.id, parsed.value, 'not-tailnet', `${parsed.value} 는 tailnet 피어가 아니다`);
   const sshDest = peer.dnsName || peer.ips[0];
   if (!sshDest) return refuse(r, item.id, parsed.value, 'not-tailnet', 'tailnet 피어의 MagicDNS 이름·주소가 비었다');
+  let wslGuest: WslGuest | undefined;
+  try { wslGuest = readWslGuest(r.configDir, parsed.value); } catch {
+    return refuse(r, item.id, parsed.value, 'invalid-target', 'invalid owner-only WSL target policy');
+  }
   return {
     item, ttlMs,
     target: {
-      type: 'host', target: parsed.value, sshDest,
+      type: 'host', target: parsed.value, sshDest, wslGuest,
       identity: { tailnetName: peer.dnsName || peer.hostName, ...(peer.nodeKey ? { nodeKeyFingerprint8: sha8(peer.nodeKey) } : {}) },
     },
   };
@@ -472,6 +517,7 @@ async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target:
     ...(prior ? { renewedAt: new Date(nowMs).toISOString() } : {}),
     fingerprint8: sha8(source),
     ...(target.identity ? { targetIdentity: target.identity } : {}),
+    ...(target.wslGuest ? { wslGuest: target.wslGuest } : {}),
   };
   if (target.type === 'config-dir') {
     try {
@@ -480,7 +526,7 @@ async function writeLease(r: Resolved, checked: { item: StaticLeaseItem; target:
     } catch { return refuse(r, item.id, target.target, 'write-failed', 'config-dir 임대 사본을 못 썼다'); }
   } else {
     const payload = JSON.stringify({ op: 'install', cacheName: record.cacheName, leaseId, value: source, meta: copyMeta(record, '') });
-    const res = r.ssh(target.sshDest!, REMOTE_STATIC_LEASE_COMMAND, payload, 20_000);
+    const res = r.ssh(target.sshDest!, remoteStaticLeaseCommand(target.wslGuest), payload, 20_000);
     if (res.status !== 0) return refuse(r, item.id, target.target, 'transport-failed', `원격 임대 쓰기 실패(ssh rc=${res.status ?? 'unknown'})`);
   }
   writeStaticLeaseRecord(r.configDir, record);
@@ -525,6 +571,11 @@ export async function renewStaticLease(req: StaticLeaseRequest & { leaseId?: str
   }
   if (status === 'expired') {
     return refuse(r, checked.item.id, target, 'expired', `임대 ${current.leaseId} 는 만료됐다 — 다시 주려면 명시 발급(eln secret lease <id> --to <대상>)`);
+  }
+  if ((current.wslGuest || checked.target.wslGuest) &&
+      (remoteStaticLeaseCommand(current.wslGuest) !== remoteStaticLeaseCommand(checked.target.wslGuest) ||
+       current.targetIdentity?.nodeKeyFingerprint8 !== checked.target.identity?.nodeKeyFingerprint8)) {
+    return refuse(r, checked.item.id, target, 'invalid-target', 'WSL lease destination changed; revoke and issue explicitly');
   }
   const ttlMs = req.ttlMs ?? current.ttlMs;
   const renewAt = Date.parse(current.expiresAt) - ttlMs * (1 - STATIC_LEASE_RENEW_FRACTION);
@@ -589,7 +640,10 @@ export async function revokeStaticLeases(sel: { leaseId?: string; to?: string; i
       const peers = parseTailnetIdentities(r.tailnetStatus());
       const peer = peers ? findTailnetPeer(record.target, peers) : undefined;
       const dest = peer ? (peer.dnsName || peer.ips[0]) : undefined;
-      const res = dest ? r.ssh(dest, REMOTE_STATIC_LEASE_COMMAND, JSON.stringify({ op: 'revoke', cacheName: record.cacheName, leaseId: record.leaseId, revokedAt }), 20_000) : { status: null };
+      const guest = record.wslGuest;
+      const issuedKey = record.targetIdentity?.nodeKeyFingerprint8;
+      const validGuest = !guest || (isWslGuest(guest) && (!issuedKey || (peer?.nodeKey && sha8(peer.nodeKey) === issuedKey)));
+      const res = dest && validGuest ? r.ssh(dest, remoteStaticLeaseCommand(guest), JSON.stringify({ op: 'revoke', cacheName: record.cacheName, leaseId: record.leaseId, revokedAt }), 20_000) : { status: null };
       result = res.status === 0 ? 'removed' : res.status === 4 ? 'stale' : 'pending';
     }
     const next: StaticLeaseRecord = { ...record };

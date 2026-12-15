@@ -106,3 +106,16 @@ describe('PROJECT-SPACE-ONBOARD: els project add <repo>', () => {
     expect(() => onboardProjectSpace({ repoPath: nonGit })).toThrow(/not a git repository/);
   });
 });
+
+test('win32 project plan derives the slug from the last component and honors a relocated worktree root', () => {
+  const plan = buildProjectSpacePlan({ repoPath: 'C:/Users/홍길동/OneDrive/문서/Demo.git', worktreeRoot: 'D:/작업' }, 'win32');
+  expect(plan.hands[0]!.worktreePath).toBe('D:\\작업\\demo-hand-1');
+  expect(plan.configPath).toBe('C:\\Users\\홍길동\\OneDrive\\문서\\Demo.git\\.elanous\\federation.yaml');
+});
+
+test('Git cwd limit applies to the repository, not a long worktree destination', () => {
+  const deep = 'C:\\Users\\홍길동' + '\\긴 프로젝트 폴더'.repeat(28);
+  expect(() => buildProjectSpacePlan({ repoPath: deep }, 'win32')).toThrow(/Git.*(shorter|짧은)/);
+  const plan = buildProjectSpacePlan({ repoPath: 'C:\\demo', worktreeRoot: deep }, 'win32');
+  expect(plan.hands[0]!.worktreePath).toBe('\\\\?\\' + deep + '\\demo-hand-1');
+});

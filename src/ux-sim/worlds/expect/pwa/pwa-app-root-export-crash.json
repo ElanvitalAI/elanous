@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/PWA-APP-ROOT-EXPORT-CRASH": {
+      "expect": "green",
+      "reason": "Root fallback HTML is rejected while the active export remains readable and clean HTML can still be published.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

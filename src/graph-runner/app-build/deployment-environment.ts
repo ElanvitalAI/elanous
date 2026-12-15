@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openToOthers } from '../../platform/private-mode.js';
 import ts from 'typescript';
 import { macAppSandboxProfile } from '../../nexus/apps/app-service-runtime.js';
 import { runShell } from '../../shell-primitive/index.js';
@@ -204,7 +205,7 @@ export function writeEnvironmentReceipt(root: string, runId: string, environment
 export function readEnvironmentReceipt(root: string, runId: string, receipt: { path: string; sha256: string }): DeploymentEnvironment {
   if (receipt.path !== join(realpathSync(root), `${runId}.json`) || !/^[0-9a-f]{64}$/u.test(receipt.sha256)) throw new Error('BUILD_ENVIRONMENT_RECEIPT_INVALID');
   const stat = lstatSync(receipt.path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || openToOthers(stat.mode)
     || stat.size > 65536 || process.getuid && stat.uid !== process.getuid() || realpathSync(receipt.path) !== receipt.path) {
     throw new Error('BUILD_ENVIRONMENT_RECEIPT_INVALID');
   }

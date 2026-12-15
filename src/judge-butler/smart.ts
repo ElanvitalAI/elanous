@@ -1,3 +1,4 @@
+import { tickHasTime, tickRead } from '../kit/tick-clock/index.js';
 // 판정 집사 — v3 smartness on its HOLD-narrowing mail (LOOP-AGENT-V3-SMART · 대표 11-27 12:5x).
 // S/C: the butler mails a HOLD owner «narrow this» and, 30 min later, the judge — every time, to the same owners, whether
 //      or not they ever act. Measured 11-27: receivers acted on 0 of the loop agents' mails.
@@ -53,8 +54,9 @@ export async function smartButlerPorts(view: ButlerView, ports: ButlerPorts, s: 
   } catch { return null; }
   const pre = new Map<string, Choice>();
   for (const l of session.lessons) {
+    if (!tickHasTime()) break;
     if (l.status !== 'active' || l.intent !== PROPOSE_INTENT || pre.has(l.to)) continue;
-    try { pre.set(l.to, await session.chooseJudged({ intent: PROPOSE_INTENT, to: l.to, kpis: ['frozen_hands'] }, s.router ?? null, `frozen hands ${frozenHands}`)); } catch { /* deterministic below */ }
+    try { pre.set(l.to, await tickRead(Infinity, () => session.chooseJudged({ intent: PROPOSE_INTENT, to: l.to, kpis: ['frozen_hands'] }, s.router ?? null, `frozen hands ${frozenHands}`))); } catch { /* deterministic below */ }
   }
   const report: ButlerSmartReport = { choices: [], lessons: session.lessons.filter(l => l.status === 'active').length, created: session.learned.created, promoted: session.learned.promoted, resolved: session.reflection.resolved };
   const post: ButlerPorts['post'] = (key, to, body, kind) => {

@@ -39,7 +39,7 @@ import { endAfterShip, isShipMode, loadShipToHqPolicy, shipLocal, type ShipToHqP
 import { liveCapsuleSnapshot, loadSpotCheckpointPolicy, pollInterruption, spotCheckpointPolicyPath, startCapsuleCheckpointer, type InterruptionNotice, type SpotCheckpointPolicy } from './spot-checkpoint.js';
 import { capsuleRulesGate, endAfterRulesGate, liveRulesGateOps, loadRulesGatePolicy, type RulesGateOps, type RulesGatePolicy } from './capsule-rules-gate.js';
 import {
-  endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, repairNote, repairPushBack, repairTargetOf,
+  endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, repairCommitMessage, repairNote, repairPushBack, repairTargetOf,
   type RepairPrHead, type RepairTarget, type RepairTargetPolicy,
 } from './capsule-repair-target.js';
 import {
@@ -53,7 +53,7 @@ import {
 } from './child-harness-continue.js';
 import {
   childHarnessEngineFor, fillGraphRuntimeArgv, graphNodeKinds, graphTerminalStatus, judgeGraphRunEnd, loadChildHarnessEngineSettings,
-  doneArtifactGap, nodeKindDistribution, nodeKindLine, parseGraphRunEnd, prRefInReply, readGraphRunFailure, readGraphRunPath, requireDoneArtifact,
+  doneArtifactGap, nodeKindDistribution, nodeKindLine, parseGraphRunEnd, prRefInReply, readCapsulePhaseTimings, readGraphRunFailure, readGraphRunPath, requireDoneArtifact,
   findCapsuleRun, latestGraphWalk, withLedgerFacts,
   type ChildHarnessEngine, type ChildHarnessEngineSettings,
 } from './child-harness-graph.js';
@@ -158,6 +158,7 @@ interface Capsule {
   readonly engine: ChildHarnessEngine;
   /** Set by stop — no further turn starts. */
   stopReason: string | null;
+  phaseClock: { graphId: string; launchedAt: number; measureAfterMs: number; runId?: string } | null;
   /** The loop's end — set once, after the last turn's process exited. */
   end: ChildHarnessContinueResult | null;
   outputPr: string | null;
@@ -228,6 +229,34 @@ function hasSingleVerifyHowBlock(goal: string): boolean {
 
   const block = /^<!-- verify_how -->[ \t]*\r?$([\s\S]*?)^<!-- \/verify_how -->[ \t]*\r?$/mu.exec(goal);
   return Boolean(block?.[1]?.trim());
+}
+
+/** CELL-SPLITTER-THROUGH-DOOR (r1 must 2): why a split child's «done» PR does not carry its proof shards · null = every shard is in
+ *  the PR head's tree. The head = the host's PR read (`prHead`). r2: without it, the reply's pushed `sha` counts only when the PR ref
+ *  itself (`git ls-remote origin refs/pull/<n>/head`) names that same commit — a sha the child merely says is never trusted. A head
+ *  object this checkout lacks is fetched once (`pull/<n>/head`) · a head that cannot be confirmed or read is a gap. */
+export function splitShardGap(shards: readonly string[], reply: string, outputPr: string | null, repo: string, host: Pick<ChildHarnessHost, 'git' | 'prHead'>): string | null {
+  const prNo = Number(outputPr?.split('#').at(-1) ?? prRefInReply(reply) ?? 0);
+  let head: string | null = null;
+  try { head = prNo > 0 && host.prHead ? host.prHead(prNo, repo)?.head ?? null : null; } catch { head = null; }
+  if (!head) {
+    const claimed = reply.match(/\bsha\s+([0-9a-f]{7,40})\b/i)?.[1]?.toLowerCase() ?? null;
+    if (!claimed || prNo <= 0) return `split child PR head unconfirmed (no PR read · no PR ref to check a reply sha against) — proof shards unverified: ${shards.join(', ')}`;
+    let ref = '';
+    try { ref = host.git(repo, ['ls-remote', 'origin', `refs/pull/${prNo}/head`]).trim().split(/\s+/)[0]?.toLowerCase() ?? ''; } catch { ref = ''; }
+    if (!/^[0-9a-f]{40}$/.test(ref)) return `split child PR #${prNo} head unconfirmed (no PR read · refs/pull/${prNo}/head unreadable) — proof shards unverified: ${shards.join(', ')}`;
+    if (!ref.startsWith(claimed)) return `split child reply sha ${claimed.slice(0, 12)} is not the PR #${prNo} head ${ref.slice(0, 12)} — proof shards unverified: ${shards.join(', ')}`;
+    head = ref;
+  }
+  const at = head;
+  const tree = (): string[] => host.git(repo, ['ls-tree', '-r', '--name-only', at, '--', ...shards]).split('\n').map((l) => l.trim()).filter(Boolean);
+  let present: string[];
+  try { present = tree(); } catch {
+    try { if (prNo > 0) host.git(repo, ['fetch', '-q', 'origin', `pull/${prNo}/head`]); present = tree(); }
+    catch { return `split child PR head ${at.slice(0, 12)} unreadable — proof shards unverified: ${shards.join(', ')}`; }
+  }
+  const missing = shards.filter((f) => !present.includes(f));
+  return missing.length ? `split child PR ${prNo > 0 ? `#${prNo} ` : ''}head ${at.slice(0, 12)} is missing its proof shards: ${missing.join(', ')}` : null;
 }
 
 export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChildHarnessHost, options: ChildHarnessDriverOptions = {}): ChildHarnessFleetDriver {
@@ -324,6 +353,8 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
           ? (hasSingleVerifyHowBlock(input.goal) ? input.goal! : `${input.goal}\n\n<!-- verify_how -->\n${resolveBriefPolicy(fleetPolicy, policyPath).brief!.verifyHow}\n<!-- /verify_how -->`)
           : buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy, policyPath));
       const goalText = repair && repairPolicy ? `${repairNote(repairPolicy, repair)}\n\n${brief}` : brief;
+      const phaseCutAfterMs = typeof params.phaseCutAfterMs === 'number' && Number.isFinite(params.phaseCutAfterMs)
+        && params.phaseCutAfterMs > 0 ? params.phaseCutAfterMs : null;
       const nowMs = (options.now ?? (() => new Date()))().getTime();
       if (!plain) try { sweepElanAutopsy(body.salvageRoot, nowMs, (r, w) => { host.git(r, ['worktree', 'remove', '--force', w]); }); } catch { /* a sweep never blocks a spawn */ }
       materializeElanWorkdir(body);
@@ -380,6 +411,22 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       // the base is the caller's (a cell's head) · a repair's is the PR head · git's own default is the repo's HEAD
       const baseSha = repo ? host.git(repo, ['rev-parse', '--verify', `${repair ? repair.head : baseRef}^{commit}`]).trim() : '';
       if (repo) host.git(repo, ['worktree', 'add', '--detach', '-q', worktree, baseSha]);
+      /** CELL-SPLITTER-THROUGH-DOOR: the proof shards the cell door scaffolded — the child's «done» PR head must carry every one */
+      let splitShards: readonly string[] = [];
+      if (params.splitChild) {
+        try {
+          if (!repo) throw new Error('split child requires a checkout');
+          const { parseGoalContract } = await import('../kit/goal-contract/index.js');
+          const { loadCellDoorPolicy, scaffoldSplitProofs } = await import('../kit/cell-door/index.js');
+          const child = params.splitChild as { contract?: unknown; files?: unknown };
+          const parsed = parseGoalContract(child.contract);
+          if (!('value' in parsed) || !Array.isArray(child.files) || child.files.some(file => typeof file !== 'string')) throw new Error('invalid split child proof contract or file list');
+          splitShards = scaffoldSplitProofs(parsed.value, worktree, loadCellDoorPolicy(), child.files);
+        } catch (error) {
+          if (repo) try { host.git(repo, ['worktree', 'remove', '--force', worktree]); } catch { /* preserve the original refusal */ }
+          throw error;
+        }
+      }
       // SPOT-WORK-CHECKPOINT-TO-HQ: a ship-mode capsule names its in-flight work as a local ref every capsule.every_min and at once on
       // the interruption notice — HQ pulls it (no push · no credential here). Off when the policy is missing (named on one line).
       let checkpointer: { stop(): void } | null = null;
@@ -405,7 +452,8 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const capsule = {
         id, repo, worktree, plain, salvageDir: plain ? join(dirname(worktree), 'salvage') : join(body.salvageRoot!, id), baseSha,
         workdir: { ...body, base: { ref: repair ? `${repairPolicy!.remote}/${repair.branch}` : baseRef, sha: baseSha || null } },
-        current: null, out: '', engine, stopReason: null, end: null, outputPr: null, timeoutSalvageFailure: null, handoff: null, peakRssBytes: null,
+        current: null, out: '', engine, stopReason: null,
+        phaseClock: engine === 'graph' && !workGraph && phaseCutAfterMs !== null ? { graphId, launchedAt: nowMs, measureAfterMs: phaseCutAfterMs } : null, end: null, outputPr: null, timeoutSalvageFailure: null, handoff: null, peakRssBytes: null,
       } as Omit<Capsule, 'ended'> as Capsule;
       const runTurn = async (turnArgv: readonly string[]): Promise<{ out: string; exitCode: number | null; exitSignal: NodeJS.Signals | null }> => {
         turnNo += 1;
@@ -521,12 +569,22 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       }))).catch((error: unknown): ChildHarnessContinueResult => ({
         state: 'blocked', turns: turnNo, sessionId: null, reply: '',
         reason: error instanceof Error ? error.message : String(error),
-      })).then((end) => {
+      })).then((end): ChildHarnessContinueResult => {
+        // CELL-SPLITTER-THROUGH-DOOR (r1 must 2): a split child's «done» is its PR head carrying every proof shard the door scaffolded —
+        // read from that head's tree (a shard the child deleted or never committed is missing there) · unreadable head = not done
+        if (!splitShards.length || end.state !== 'done' || !repo) return end;
+        const gap = splitShardGap(splitShards, end.reply, capsule.outputPr, repo, host);
+        return gap ? { ...end, state: 'blocked' as const, reason: `${gap} (${end.reason})` } : end;
+      }).then((end) => {
         // CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the child's commits go back to the PR branch (a done run only · never forced) and the
         // change is judged by that branch's head, not by this worktree — then the CHILD_RESULT line names the new head
         if (!repair || !repairPolicy || !repo || capsule.stopReason !== null) return end;
-        const r = repairPushBack({ target: repair, checkouts: [...capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), worktree], remote: repairPolicy.remote, repo,
-          push: end.state === 'done', ops: { git: (cwd, args) => host.git(cwd, args) } });
+        // FLEET-BATCH-PR-REPAIR-NO-COMMIT: the worktree-only completion's uncommitted repair is committed in its checkout first (C1) ·
+        // the PR is read once more right before the push (E2: landed / closed meanwhile = no push)
+        const target = repair;
+        const r = repairPushBack({ target, checkouts: [...capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), worktree], remote: repairPolicy.remote, repo,
+          push: end.state === 'done', commitMessage: repairCommitMessage(repairPolicy, target),
+          ops: { git: (cwd, args) => host.git(cwd, args), ...(host.prHead ? { prState: () => host.prHead!(target.pr, repo)?.state ?? null } : {}) } });
         emit({ kind: 'output', stream: 'stdout', text: `child harness ${r.line}\n` });
         const goalId = typeof params.goalId === 'string' && params.goalId.trim() ? params.goalId.trim() : `capsule-${id}`;
         return endAfterRepair(end, repair, r, goalId);
@@ -618,7 +676,14 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       const c = capsules.get(id);
       if (!c) throw new Error(`child harness ${id} is not in this process`);
       const tail = screenTail(c.out, policy.collectTailLines);
-      if (!c.end) return { tail };
+      if (!c.end) {
+        const now = (options.now ?? (() => new Date()))().getTime();
+        const clock = c.phaseClock;
+        if (!clock || !c.current || now - clock.launchedAt <= clock.measureAfterMs) return { tail };
+        clock.runId ??= findCapsuleRun(c.workdir.stateRoot, id, clock.launchedAt)?.runId;
+        const phaseTimings = clock.runId && readCapsulePhaseTimings(c.workdir.stateRoot, clock.graphId, clock.runId, clock.launchedAt, now);
+        return phaseTimings ? { tail, phaseTimings } : { tail };
+      }
       return { tail, result: { ok: c.end.state === 'done', summary: c.end.state === 'done' ? c.end.reply : childHarnessIncompleteSummary(c.end), ...(c.outputPr ? { outputPr: c.outputPr } : {}) } };
     },
 
@@ -664,7 +729,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
               const phase = [...rows].reverse().find((row) => row.event === 'node-enter' || row.event === 'pipeline-node-entry');
               const round = [...rows].reverse().find((row) => typeof row.data.round === 'number');
               appendRunLedgerEntry({ runId: facts.runId, event: 'terminal', data: {
-                terminal: 'failed', ok: false, reason: 'wallclock-cap',
+                terminal: 'failed', ok: false, reason: 'wallclock-cap', detail: reason,
                 phase: phase?.data.node ?? phase?.data.phase ?? null,
                 round: round?.data.round ?? null, diffStat,
                 reference: c.outputPr ?? null,

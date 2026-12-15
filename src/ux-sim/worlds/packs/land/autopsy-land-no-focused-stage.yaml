@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: AUTOPSY-LAND-NO-FOCUSED-STAGE
+    module: src/ux-sim/sim-world/land/autopsy-land-no-focused-stage.ts

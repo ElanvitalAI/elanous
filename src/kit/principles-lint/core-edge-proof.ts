@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, posix, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { contractFromCard, parseGoalContract, type GoalProof } from '../goal-contract/index.js';
 import { readMemory, suggestReResolveEdges } from '../immune/memory-ledger.js';
@@ -60,8 +60,7 @@ function rowProofExists(row: { id: string; claim?: string; proof: GoalProof }, r
   if (resolve(root) !== ROOT) {
     // a PR head checkout: the device world must be a loadable pack in THAT checkout (no pack there = not settled)
     const packRoot = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()));
-    try { (require('../../ux-sim/sim-world/pack-loader.js') as typeof import('../../ux-sim/sim-world/pack-loader.js')).loadSimWorldPack(device as never, packRoot); return true; }
-    catch { return false; }
+    return packRows(packRoot, device) !== undefined;
   }
   const { deviceWorldRegistered } = require('../requirement-judge/sim-evidence-scenes.js') as typeof import('../requirement-judge/sim-evidence-scenes.js');
   return deviceWorldRegistered(device);
@@ -90,14 +89,36 @@ function targetPaths(subject: PrincipleSubject): string[] {
   return [...(subject.targetPaths ?? []), ...declared].map(path => posix.normalize(path));
 }
 
-/** A scene row from the packs of the repo the goal targets (`--repo`), not only this checkout's. */
+type PackRows = ReadonlyMap<string, { module: string }>;
+const packMemo = new Map<string, { stamp: string; rows: PackRows }>();
+
+function packRows(packRoot: string, world: string): PackRows | undefined {
+  const worldId = SIM_WORLD_IDS.find(id => id === world);
+  if (!worldId) return undefined;
+  const key = join(packRoot, world);
+  const stamp = [packRoot, join(packRoot, `sim-world-${world}.yaml`),
+    join(packRoot, 'packs', world), join(packRoot, 'expect', world)].map(path => {
+    try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.ctimeMs}`; }
+    catch { return ''; }
+  }).join('|');
+  const previous = packMemo.get(key);
+  if (previous?.stamp === stamp) return previous.rows;
+  const { loadSimWorldPack } = require('../../ux-sim/sim-world/pack-loader.js') as typeof import('../../ux-sim/sim-world/pack-loader.js');
+  try {
+    const rows = new Map(loadSimWorldPack(worldId, packRoot).scenarios.map(row => [row.id, row]));
+    packMemo.set(key, { stamp, rows });
+    return rows;
+  } catch {
+    packMemo.delete(key);
+    return undefined;
+  }
+}
+
+/** A scene row from the packs of the repo the goal targets (`--repo`). */
 function sceneRow(world: string, scene: string, root: string): { module?: string } | undefined {
-  if (!SIM_WORLD_IDS.includes(world as (typeof SIM_WORLD_IDS)[number])) return undefined;
-  const { loadSimWorldPack, SIM_WORLD_PACK_ROOT } = require('../../ux-sim/sim-world/kernel.js') as typeof import('../../ux-sim/sim-world/kernel.js');
-  const packRoot = resolve(root, relative(ROOT, SIM_WORLD_PACK_ROOT));
-  // A root without a SimKit pack tree (a scratch dir, a non-repo cwd) is not another repo — judge with this checkout's packs.
+  const packRoot = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()));
   if (!isDir(packRoot)) return resolve(root) === ROOT ? undefined : sceneRow(world, scene, ROOT);
-  try { return loadSimWorldPack(world as (typeof SIM_WORLD_IDS)[number], packRoot).scenarios.find(row => row.id === scene); } catch { return undefined; }
+  return packRows(packRoot, world)?.get(scene);
 }
 
 const CODE = /\.[cm]?[jt]sx?$/;

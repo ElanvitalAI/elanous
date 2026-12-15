@@ -1,0 +1,16 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UX-MAIL-377446, module: src/ux-sim/sim-world/supervisors/UX-MAIL-377446.ts }
+fixture:
+  mail: 377446
+  pr: 45580
+  head: 6241491acfa2
+  mergedHead: e1331dda05a9
+  # Findings 2-4 are answered by running the shipped attach path. Finding 1 (the proof scene's import
+  # boundary) was already answered on main and is recorded, not re-checked, here.
+  findings:
+    - { n: 1, where: "GOAL-WIN-FIRSTRUN-KIT-FALSE-SUCCESS-PROOF.ts imports only the public first-run-setup surface (answered on main)" }
+    - { n: 2, where: "first-run-win.ts attach: a stopped resume with no own header is a failure, never the previous run's restart" }
+    - { n: 3, where: "first-run-win.ts attach: ready without the final check line is not success" }
+    - { n: 4, where: "first-run-win.ts attach: a failure line ends the follow loop at once while the task still reports Running" }

@@ -614,7 +614,8 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveRecord
 
     const derived: Array<{ name: string; body: string; type: string }> = [];
     if (tokens) {
-      writeFileSync(join(out, 'tokens.json'), `${JSON.stringify(tokens, null, 2)}\n`);
+      const tokenJson = `${JSON.stringify({ ...tokens, requestedUrl: url }, null, 2)}\n`;
+      writeFileSync(join(out, 'tokens.json'), tokenJson);
       // ⛔ `renderDesignMd` 는 «tokens 전체»를 읽는다(`input.tokens.customProperties` …).
       //    🩸 2026-09-10: 이 칸이 빠진 채 착지해 `design-extract`·`design-archive` 가 «런타임에 죽었다».
       //       타입 게이트는 그것을 봤지만 「변경 파일 밖 진단」이라며 «버렸다».
@@ -629,7 +630,7 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveRecord
       });
       writeFileSync(join(out, 'DESIGN.md'), md);
       derived.push({ name: 'DESIGN.md', body: md, type: 'text/markdown' });
-      derived.push({ name: 'tokens.json', body: `${JSON.stringify(tokens, null, 2)}\n`, type: 'application/json' });
+      derived.push({ name: 'tokens.json', body: tokenJson, type: 'application/json' });
     }
 
     const html = indexPath ? readFileSync(indexPath, 'utf8') : '';

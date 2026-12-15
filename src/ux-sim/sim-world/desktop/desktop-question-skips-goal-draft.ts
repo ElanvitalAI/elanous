@@ -1,6 +1,6 @@
 import type { SimWorldScenario } from '../types.js';
 
-// BRILS-REHEARSAL-1208 D9 — the first line of an empty desktop conversation goes to the conductor's goal draft (one brain call).
+// CUSTOMER-A-REHEARSAL-1208 D9 — the first line of an empty desktop conversation goes to the conductor's goal draft (one brain call).
 // Rehearsal 2 on mbpo (13:10): «로봇사업부 과제 몇 개야?» — a plain question — waited ~15 s for the draft and came back as a GOAL
 // card («Just chat instead» had to be clicked) before the chat answered. A question is a chat line: no brain call, no card.
 export const simWorldScenarios: readonly SimWorldScenario[] = [

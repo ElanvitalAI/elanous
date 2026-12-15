@@ -70,7 +70,7 @@ test('openKnowledgeDb on the production path merges docs and docs_fts from the s
   } finally { db.close(); }
 });
 
-// BRILS-REHEARSAL-1208 — an explicit --config-dir universe owns its memory DBs (minih: a rehearsal nexus wrote the operating knowledge.db).
+// CUSTOMER-A-REHEARSAL-1208 — an explicit --config-dir universe owns its memory DBs (minih: a rehearsal nexus wrote the operating knowledge.db).
 test('memoryStateDir: an isolated --config-dir wins · a programmatic prod override keeps the stamp · no override = the stamp', () => {
   const prod = join(homedir(), '.elanous');
   try {

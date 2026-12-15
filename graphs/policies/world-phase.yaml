@@ -4,6 +4,16 @@
 # Readers evaluate rules from this YAML; missing/unreadable source maps to `unknown` (fail-open for
 # scheduled graphs with an operator warning + logs.db row, fail-closed `rail: false` for host catch-up).
 version: 1
+# WORLD-PHASE-PRODUCER-MISSING (12-15): the everyday phase — `eln fed phase set --default` writes it, and the release graph
+# returns to it after its cut/publish windows. Absent fact = `unknown` (rail closed) stays as is.
+default_phase: dev-normal
+# WORLD-PHASE-PRODUCER-MISSING PR2: the release graph's traffic events write the window phase (scripts/release-loop/
+# traffic-transition.ts) — `default` = default_phase · an event not listed (gate-passed) keeps the phase it found.
+release_events:
+  cut-start: gate-window
+  npm-published: publish
+  verify-complete: default
+  failed: default
 
 phases:
   land-flood:

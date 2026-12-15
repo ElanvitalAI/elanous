@@ -1,0 +1,7 @@
+schema: 1
+world: design
+scenarios:
+  - id: DESIGN-LAYER-TEXT-OLD-BOARD
+    module: src/ux-sim/sim-world/design/design-layer-text-old-board.ts
+  - id: OLD-BOARD-CLEAR-TEXT
+    module: src/ux-sim/sim-world/design/design-layer-text-old-board.ts

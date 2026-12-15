@@ -1,0 +1,14 @@
+# CORE-ELAN-DUTY-SLA-RECOVERY — duties, not liveness (kit defaults graphs/policies/homeostasis.yaml). Minimal: the tick and the
+# lane order it keeps. No deputy (landing judgement is not a deterministic playbook) → self-heal, then one human card.
+tick: { kind: json, file: last-tick.json, path: at }
+duties:
+  - id: tick
+    observe: { kind: json, file: last-tick.json, path: at }
+    max_lag_min: 30                # condition wake · max_wait 15 min
+    recipe: K-TRAIN-MANAGER-DUTY-TICK
+  - id: lane-order
+    observe: { kind: mtime, file: lane-order.json }
+    max_lag_min: 120
+    progress: { kind: json, file: last-tick.json, path: at }
+    progress_window_min: 30
+    recipe: K-TRAIN-MANAGER-DUTY-TICK

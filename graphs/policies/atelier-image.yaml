@@ -1,0 +1,20 @@
+providers:
+  - codex
+  - higgsfield
+  - code
+panel_size:
+  width: 1536
+  height: 1024
+codex:
+  generate_prompt: >-
+    Use the built-in image generation tool to create exactly one PNG panel graphic,
+    targeting {{width}} by {{height}} pixels. Create the image described here and
+    return after creating it: {{instruction}}
+  edit_prompt: >-
+    The source image is at {{input}}. Open that file and use it as the reference
+    for the built-in image generation tool. Create exactly one edited PNG and
+    return after applying this instruction: {{instruction}}
+  edit_extensions:
+    image/png: png
+    image/jpeg: jpg
+    image/webp: webp

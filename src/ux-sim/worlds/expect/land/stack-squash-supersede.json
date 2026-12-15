@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/STACK-SQUASH-SUPERSEDE": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "A squash-contained stack child closes with a superseded note while a child with a unique change follows regular release."
+    }
+  }
+}

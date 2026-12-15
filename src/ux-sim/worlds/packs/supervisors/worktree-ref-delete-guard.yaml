@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WORKTREE-REF-DELETE-GUARD, module: src/ux-sim/sim-world/supervisors/worktree-ref-delete-guard.ts }

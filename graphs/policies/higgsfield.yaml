@@ -1,0 +1,53 @@
+apiBase: https://api.higgsfield.ai
+estimatePath: /estimate/higgsfield-ai/soul/v2/standard
+estimatePrompt: Editorial portrait in soft daylight
+statusPrefix: /requests/
+statusSuffix: /status
+uploadPath: /files/generate-upload-url
+requestTimeoutMs: 30000
+pollIntervalMs: 3000
+maxPolls: 200
+maxMetadataBytes: 1048576
+maxInputBytes: 20971520
+maxResultBytes: 67108864
+maxReferences: 10
+image:
+  path: /xai/grok-imagine-image-2.0
+  defaultSize: 1k
+  sizes: [1k, 2k]
+  quality: low
+video:
+  path: /minimax/h3-highspeed/image-to-video
+  resolution: 480P
+  defaultSeconds: 10
+  durations: [4, 5, 10, 15]
+glbPath: null
+extensions: [png, jpg, webp, mp4, glb]
+cli:
+  executable: higgsfield
+  windowsExecutable: higgsfield.exe
+  windowsShim: higgsfield.cmd
+  npmManifest: node_modules/@higgsfield/cli/package.json
+  nodeExecutable: node.exe
+  installCommand: npm install -g @higgsfield/cli
+  status: [account, status, --json]
+  login: [auth, login]
+  generate: [generate, create]
+  wait: [--json, --wait]
+  loginTimeoutMs: 300000
+  generationTimeoutMs: 660000
+  promptFlag: --prompt
+  inputExtensions:
+    image/png: png
+    image/jpeg: jpg
+    image/webp: webp
+  defaultInputExtension: png
+  image:
+    model: nano_banana_2
+    resolutionFlag: --resolution
+    referenceFlag: --image
+  video:
+    model: kling3_0
+    args: [--mode, std, --sound, 'off']
+    durationFlag: --duration
+    referenceFlag: --start-image

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215-RUNNERS": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-EDGES-1215-A",
+      "reason": "windowsCreationTime rejects exited processes via exitTime and runGraph/manageGraphRun forward shellDeps to treeProcessStartMs and shell resolution."
+    }
+  }
+}

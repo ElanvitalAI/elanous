@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WEBTERM-PWSH": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-WEBTERM-PWSH",
+      "reason": "A Git-free webterm tab starts pwsh with UTF-8 in the project folder and forwards resize, Korean input and Ctrl+C."
+    },
+    "desktop/WIN-WEBTERM-PWSH-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-WEBTERM-PWSH",
+      "reason": "PowerShell 5.1 fallback, configured Git Bash and POSIX login shells retain their interactive arguments."
+    }
+  }
+}

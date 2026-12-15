@@ -50,7 +50,7 @@ export interface PeerQuestionPolicy {
 
 export interface QuestionPolicy {
   readonly peerQuestions?: PeerQuestionPolicy;
-  readonly handCoordinatorQuestions?: PeerQuestionPolicy & { readonly recipients: readonly string[] };
+  readonly handCoordinatorQuestions?: { readonly roles: readonly string[]; readonly recipients: readonly string[]; readonly rules: readonly QuestionPolicyRule[] };
   readonly targets: ReadonlySet<string>;
   readonly passSenders: ReadonlySet<string>;
   /** Rule owners that mean «the asker runs the door itself» (YAML `asker_owners`). */
@@ -105,7 +105,7 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   if (!targets.length || !rules.length) return null;
   const peer = obj(o.peer_questions);
   const coordinator = obj(o.hand_coordinator_questions);
-  const coordinatorRole = up(coordinator.role);
+  const coordinatorRoles = [coordinator.role, ...list(coordinator.roles)].map(up).filter((role) => SEAT.test(role));
   const coordinatorRecipients = list(coordinator.recipients).map(up).filter((seat) => SEAT.test(seat));
   const coordinatorRules = list(coordinator.rules).map(ruleFrom).filter((r): r is QuestionPolicyRule => r !== null);
   const peerRole = up(peer.role);
@@ -122,7 +122,7 @@ export function questionPolicyFrom(raw: unknown): QuestionPolicy | null {
   return {
     targets: new Set(targets),
     ...(SEAT.test(peerRole) && peerRules.length ? { peerQuestions: { role: peerRole, recipientRoles: peerRecipientRoles.length ? peerRecipientRoles : [peerRole], rules: peerRules } } : {}),
-    ...(SEAT.test(coordinatorRole) && coordinatorRecipients.length && coordinatorRules.length ? { handCoordinatorQuestions: { role: coordinatorRole, recipients: coordinatorRecipients, rules: coordinatorRules } } : {}),
+    ...(coordinatorRoles.length && coordinatorRecipients.length && coordinatorRules.length ? { handCoordinatorQuestions: { roles: coordinatorRoles, recipients: coordinatorRecipients, rules: coordinatorRules } } : {}),
     passSenders: new Set(list(o.pass_senders).map(up).filter(Boolean)),
     askerOwners: new Set(list(o.asker_owners).map(up).filter(Boolean)),
     questionKinds: new Set(words(o.question_kinds)),
@@ -286,15 +286,18 @@ export function questionPolicyVerdict(p: QuestionPolicy, m: QuestionProbe): Ques
   const to = up(m.to);
   if (!p.targets.has(to)) {
     const coordinator = p.handCoordinatorQuestions;
-    const peer = coordinator && roleOf(m.from) === coordinator.role && isHandQuestionRecipient(to, coordinator.recipients)
-      ? coordinator : p.peerQuestions;
-    if (!peer || roleOf(m.from) !== peer.role || (peer !== coordinator && !(p.peerQuestions?.recipientRoles ?? [peer.role]).includes(roleOf(to)))) {
+    const senderRole = roleOf(m.from);
+    const peer = p.peerQuestions;
+    const rules = coordinator?.roles.includes(senderRole) && isHandQuestionRecipient(to, coordinator.recipients)
+      ? coordinator.rules
+      : peer?.role === senderRole && (peer.recipientRoles ?? [peer.role]).includes(roleOf(to)) ? peer.rules : null;
+    if (!rules) {
       return { action: 'pass', why: 'not a guarded target' };
     }
     const bypass = questionBypassReason(p, m);
     if (bypass !== null) return { action: 'pass', why: bypass };
     if (!isNewQuestion(p, m)) return { action: 'pass', why: 'not a question' };
-    const rule = peer.rules.find((candidate) => refHits(candidate, m.refs ?? []));
+    const rule = rules.find((candidate) => refHits(candidate, m.refs ?? []));
     // Unmatched peer questions need the addressed peer. Keep the HQ classifier off this path.
     return rule ? { action: 'enforce', rule, why: 'refs' } : { action: 'pass', why: 'no peer self-service rule' };
   }

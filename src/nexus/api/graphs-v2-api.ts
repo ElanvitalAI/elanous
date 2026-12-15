@@ -27,6 +27,7 @@ import {
   diffGraphV2,
   applyCanvasEdit,
   pinActiveGraph,
+  observeCanvasRoundTrip,
   readCanvasApplyHistory,
   rollbackCanvas,
   seedCanvasGraph,
@@ -129,6 +130,7 @@ export async function handleGraphsV2(method: string, pathname: string, req: Requ
     if (method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
     const pinned = pinActiveGraph(read[1]!, deps);
     if (!pinned) return jsonResponse({ error: 'not-found', id: read[1] }, 404);
+    observeCanvasRoundTrip(pinned.graphId, pinned.yaml);
     const layout = readLayout(pinned.graphId, deps);
     return jsonResponse({ id: pinned.graphId, hash: pinned.hash, yaml: pinned.yaml, ...(layout === undefined ? {} : { layout }) });
   }

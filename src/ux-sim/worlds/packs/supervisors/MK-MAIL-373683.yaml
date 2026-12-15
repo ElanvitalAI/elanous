@@ -1,0 +1,12 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MK-MAIL-373683, module: src/ux-sim/sim-world/supervisors/MK-MAIL-373683.ts }
+fixture:
+  mail: 373683
+  # Live home page https://elanous.ai/ observed 2026-12-14: the December hold is gone.
+  homeCta: "지금 무료로 시작"
+  heldPhrase: "Free membership opens in December 2026"
+  # Member page «회원가입» lands on the home sign-up form, not a dead end.
+  signupHref: "/?from=members#next"
+  signInUrl: https://elanous.ai/members/

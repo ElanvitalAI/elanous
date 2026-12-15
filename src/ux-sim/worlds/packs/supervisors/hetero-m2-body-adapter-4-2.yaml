@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HETERO-M2-BODY-ADAPTER-4-2
+    module: src/ux-sim/sim-world/supervisors/hetero-m2-body-adapter-4-2.ts

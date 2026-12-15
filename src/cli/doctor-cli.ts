@@ -34,6 +34,7 @@ import {
   type SubstrateSignals,
 } from './doctor-readiness.js';
 import { debug, redactSecretText } from '../debug/log.js';
+import { doctorWinNativeCaps } from './doctor-win-native-caps.js';
 import { writeStdoutJson } from './stdout-json.js';
 import { resolveDaemonEndpoint, type ResolveDaemonEndpointOpts } from '../nexus/daemon-endpoint.js';
 import { applyDoctorFixes, applyGitInstall, applyServiceRestart, applySetupBrewTools, applySudoFixes, planDoctorFixes, type DoctorFixDeps, type DoctorFixItem } from './doctor-fix.js';
@@ -1830,8 +1831,13 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       report.subscriptionBrains = await doctorSubscriptionBrains(deps);
       report.nodeLts = await doctorNodeLts(deps);
       if (!opts.fix && !opts.advise) {
-        await out.log(opts.json ? JSON.stringify(report, null, 2) : formatDoctorReport(report, { credentials: opts.credentials }));
-        if (report.requiredMissing?.length) setExitCode(1);
+        const nativeCaps = doctorWinNativeCaps(deps);
+        const output = nativeCaps?.error !== undefined
+          ? { ...report, ok: false, winNativeCapsError: nativeCaps.error }
+          : nativeCaps ? { ...report, winNativeCaps: nativeCaps.rows } : report;
+        const human = () => [formatDoctorReport(report, { credentials: opts.credentials }), nativeCaps?.line].filter(Boolean).join('\n');
+        await out.log(opts.json ? JSON.stringify(output, null, 2) : human());
+        if (nativeCaps?.error !== undefined || report.requiredMissing?.length) setExitCode(1);
         return;
       }
       const makeFixes = (source: DoctorReport): DoctorFixDeps => ({

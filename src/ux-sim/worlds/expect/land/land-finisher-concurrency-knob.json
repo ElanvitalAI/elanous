@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-FINISHER-CONCURRENCY-KNOB": {
+      "expect": "green",
+      "reason": "The GUARDIAN knob is listed at 3 and the audited write to 6 makes the next land tick submit six pregates and six refreshes.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

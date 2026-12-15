@@ -23,6 +23,10 @@ export const LOOP_TICK_BUDGET_POLICY_FILE = resolve(import.meta.dir, '../../../g
 
 export interface TickBudgetPolicy {
   readonly budgetMs: number;
+  readonly startReserveMs?: number;
+  readonly startMinPerTick?: number;
+  readonly settleMinPerTick?: number;
+  readonly settleMinRemainingMs?: number;
   readonly heartbeatStaleMs: number;
   readonly backPressureAfterTicks: number;
 }
@@ -39,8 +43,19 @@ export function parseTickBudgetPolicy(text: string, agent?: string): TickBudgetP
   if (!isObj(root) || !isObj(root.defaults)) throw new Error('loop tick budget policy: defaults missing');
   const own = agent && isObj(root.agents) && isObj(root.agents[agent]) ? root.agents[agent] as Record<string, unknown> : {};
   const pick = (k: string) => own[k] ?? (root.defaults as Record<string, unknown>)[k];
+  const budgetMs = posInt(pick('budget_sec'), 'budget_sec') * 1000;
+  const reserve = pick('start_reserve_ms');
+  const min = pick('start_min_per_tick');
+  const settleMin = pick('settle_min_per_tick');
+  const settleRoom = pick('settle_min_remaining_ms');
+  const startReserveMs = reserve === undefined ? undefined : posInt(reserve, 'start_reserve_ms');
+  if (startReserveMs !== undefined && startReserveMs >= budgetMs) throw new Error('loop tick budget policy: start_reserve_ms must be below budget');
   return {
-    budgetMs: posInt(pick('budget_sec'), 'budget_sec') * 1000,
+    budgetMs,
+    ...(startReserveMs === undefined ? {} : { startReserveMs }),
+    ...(min === undefined ? {} : { startMinPerTick: posInt(min, 'start_min_per_tick') }),
+    ...(settleMin === undefined ? {} : { settleMinPerTick: posInt(settleMin, 'settle_min_per_tick') }),
+    ...(settleRoom === undefined ? {} : { settleMinRemainingMs: posInt(settleRoom, 'settle_min_remaining_ms') }),
     heartbeatStaleMs: posInt(pick('heartbeat_stale_sec'), 'heartbeat_stale_sec') * 1000,
     backPressureAfterTicks: posInt(pick('back_pressure_after_ticks'), 'back_pressure_after_ticks'),
   };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-GUARDIAN-SPOT-WORKERS-007503": {
+      "expect": "green",
+      "greenSince": "HOT-FILE-SPLIT-GUARDIAN-SPOT-WORKERS-007503",
+      "reason": "Independent phase and fleet modules drive the HQ transition and preserve the legacy inline policy."
+    }
+  }
+}

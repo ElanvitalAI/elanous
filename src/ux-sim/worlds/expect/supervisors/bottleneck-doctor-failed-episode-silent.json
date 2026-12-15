@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BOTTLENECK-DOCTOR-FAILED-EPISODE-SILENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The doctor opens exactly one COS prescription on rung 2 for a persistent failed review hold."
+    }
+  }
+}

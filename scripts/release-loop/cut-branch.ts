@@ -5,6 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { debug } from '../../src/debug/log.js';
+import { gitPushTimeoutMs } from '../../src/git-fs/push-policy.js';
+import { runGitCommand } from '../../src/git-fs/runner.js';
 import { isReleaseVersion } from './release-version.js';
 
 export interface CutBranchOptions {
@@ -291,7 +293,7 @@ function ledgerCut(repo: string, recorded: { commit?: unknown; base?: unknown; b
   return undefined;
 }
 
-export function cutReleaseBranch(opts: CutBranchOptions): { branch: string; commit: string | null; dryRun: boolean; dependencyPicks?: CutBranchDependencyPick[] } {
+export function cutReleaseBranch(opts: CutBranchOptions, runPush = runGitCommand): { branch: string; commit: string | null; dryRun: boolean; dependencyPicks?: CutBranchDependencyPick[] } {
   const repo = resolve(opts.repoRoot ?? process.cwd());
   const branch = `release/${opts.version}`;
   const log = opts.log ?? console.log;
@@ -385,17 +387,17 @@ export function cutReleaseBranch(opts: CutBranchOptions): { branch: string; comm
     }
     if (!commit) throw new Error('cherry-pick produced no commit');
     const lease = opts.append ? remoteTip! : '';
-    let push: string;
-    try {
-      push = git(repo, ['push', '--porcelain', `--force-with-lease=refs/heads/${branch}:${lease}`, 'origin', `${commit}:refs/heads/${branch}`]);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (opts.append && /stale info|rejected|non-fast-forward|failed to push/i.test(message)) {
+    const push = runPush(repo, ['push', '--porcelain', `--force-with-lease=refs/heads/${branch}:${lease}`, 'origin', `${commit}:refs/heads/${branch}`], {
+      encoding: 'utf8', maxBuffer: SPAWN_SYNC_MAX_BUFFER, timeout: gitPushTimeoutMs(),
+    });
+    if (push.status !== 0 || push.errorCode) {
+      const message = push.stderr.trim() || push.stdout.trim();
+      if (opts.append && !push.errorCode && /stale info|rejected|non-fast-forward|failed to push/i.test(message)) {
         throw new Error(`${branch} remote tip moved — fast-forward refused (no force push)`);
       }
-      throw error;
+      throw new Error(`git push failed: ${push.errorCode ?? (message || push.signal || 'no output')}`);
     }
-    const landed = push.split('\n').some((line) => {
+    const landed = push.stdout.trimEnd().split('\n').some((line) => {
       const [flag, ref, summary] = line.split('\t');
       if (flag !== ' ' && flag !== '*') return false;
       if (!ref?.endsWith(`:refs/heads/${branch}`)) return false;

@@ -1,0 +1,29 @@
+# Panel graphics use metre-based geometry from the booth and a separate print sheet.
+print:
+  dpi: 100
+  bleedMm: 3
+  maxPixels: 120000000
+  maxEdgePx: 16384
+previewLongPx: 960
+safeRatio: 0.06
+safeDashPx: [6, 4]
+logoHeightRatio: 0.2
+textHeightWeights: { title: 4, subtitle: 3, body: 3 }
+veilOpacity: 0.52
+# Allowed panels come from studio-mcp.yaml app_bridge.panels.
+bannerSizeM: [0.6, 1.8]
+theme:
+  accent: '#F76707'
+  secondary: '#2F6FEB'
+brand:
+  highlight: '#FFFFFF'
+  logoMime: { png: image/png, svg: image/svg+xml }
+  maxLogoBytes: 4000000
+  projectFile: brand-kit.json
+backgroundPrompt: 'Create an abstract, full-bleed exhibition graphic background using {colors}. Use broad shapes and clear negative space. No lettering, words, typography, logos or symbols.'
+fontProbe:
+  sizePx: 32
+  widthPx: 96
+  heightPx: 64
+  sample: 'AaBbWw012'
+  fallbackFamilies: [monospace, serif]

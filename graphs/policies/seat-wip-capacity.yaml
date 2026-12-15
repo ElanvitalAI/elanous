@@ -1,0 +1,4 @@
+# Shared seat used by the OP coordinator and its Claude hands. Count work cells,
+# not the coordinator's queue. Other seats retain their existing WIP rules.
+capacities:
+  OP: 6

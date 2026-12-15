@@ -439,7 +439,7 @@ test('the «already gone» notice clears after 5 s, a failed next delete clears 
   }
 }));
 
-test('BRILS-REHEARSAL-1208: titles drop markdown markers', () => {
+test('CUSTOMER-A-REHEARSAL-1208: titles drop markdown markers', () => {
   const s = (lastMsgPreview: string) => ({ id: 'x', msgCount: 1, lastTurnAt: '', lastMsgPreview });
   expect(conversationTitle(s('이번 주 **R&D 취합**입니다'))).toBe('이번 주 R&D 취합입니다');
   expect(conversationTitle(s('# 보고 — 초안\n본문'))).toBe('보고 — 초안');

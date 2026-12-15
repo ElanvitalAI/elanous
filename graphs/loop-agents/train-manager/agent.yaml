@@ -151,21 +151,7 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   land_ready_but_zero_ticks_max: 3      # Source: 12-06 ready 9~12 · 착지 0 이 8시간 — 3틱 넘으면 모순(자기 검사)
   review_waiver_decision_age_max_min: 30   # Source: 12-06 리뷰 면제 90분 무판정 · = review-waiver-delegation.yaml run.stale_alarm_min (계약 시험)
 
-# OP-PHASE-LEDGER (대표 12-01 21:0x): the train follows the OP phase (graphs/policies/op-phase.yaml · `eln phase show`) — knobs = own
-# policy keys per phase (a phase not named = the policies: number) · the v3 tick runs with them (kit/op-phase overlay) and leaves one
-# observed ⊕ capacity row. FAST (lane room · queue jump) now opens with the phase (ACCEL · SURGE), not a separate window.
-phase:
-  knobs:
-    pins_active_max: { NORMAL: 4,   ACCEL: 6,  SURGE: 8,  MAINT: 2,   BUDGET-TIGHT: 4,   RECOVERY: 2 }    # RECOVERY: fewer lanes · the owner's fix first (desired.recovery)
-    pin_ttl_min:     { NORMAL: 120, ACCEL: 90, SURGE: 60, MAINT: 180, BUDGET-TIGHT: 120 }
-    cooldown_min:    { NORMAL: 30,  ACCEL: 15, SURGE: 10, MAINT: 60,  BUDGET-TIGHT: 30,  RECOVERY: 10 }
-  capacity:
-    rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', jsonl: true, path: [lands] }
-    room:       { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, cap] }
-    # LAND-CAPACITY-AUTOSCALE ① (PIPELINE-RNR §5 · the stage's demand is its A's own row — never the guardian's echo): the land
-    # graph's landable backlog (ready heads that took no slot and run no land job) and the oldest one's ready age (last-tick.json demand)
-    queue:         { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queue] }
-    queue_age_min: { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queueAgeMin] }
+phase: phase.yaml
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
@@ -285,21 +271,7 @@ space: SUP
 # — its KPI lands_per_hour stays on the land-graph supervision (liaison-map actors.TRAIN-MANAGER kpis) · the demand source = LAND-CAPACITY-AUTOSCALE.
 contract: { file: graphs/contracts/pipeline.yaml, stage: land }
 
-# CORE-ELAN-DUTY-SLA-RECOVERY — duties, not liveness (kit defaults graphs/policies/homeostasis.yaml). Minimal: the tick and the
-# lane order it keeps. No deputy (landing judgement is not a deterministic playbook) → self-heal, then one human card.
-homeostasis:
-  tick: { kind: json, file: last-tick.json, path: at }
-  duties:
-    - id: tick
-      observe: { kind: json, file: last-tick.json, path: at }
-      max_lag_min: 30                # condition wake · max_wait 15 min
-      recipe: K-TRAIN-MANAGER-DUTY-TICK
-    - id: lane-order
-      observe: { kind: mtime, file: lane-order.json }
-      max_lag_min: 120
-      progress: { kind: json, file: last-tick.json, path: at }
-      progress_window_min: 30
-      recipe: K-TRAIN-MANAGER-DUTY-TICK
+homeostasis: homeostasis.yaml
 # ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
 capabilities:
   - { verbs: [land, pin, serialize, park], domains: [land.train, pr.ready, hot-files], doors: [apply-pin, release-pin, serialize-pair, overlap-settle], kpis: [lands_per_hour, hot_file_churn_refusals, land_refusal_top1_cleared_1h, land_ready_but_zero_ticks] }

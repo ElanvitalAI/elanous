@@ -9,7 +9,8 @@
  *   3. Its base/draft/state/body/labels/files metadata changed (`meta-changed`),
  *   4. Its receipt or review/hold files changed (`receipt-changed` / `hold-changed`),
  *   5. `origin/main` moved AND touched at least one file of the PR (`main-touched-files`), or
- *   6. Its finisher job is active/just settled or re-evaluation was forced (`finisher-changed` / `forced`).
+ *   6. The repair lane has excluded the cached PR·head, or
+ *   7. Its finisher job is active/just settled or re-evaluation was forced (`finisher-changed` / `forced`).
  *
  * Unchanged PRs reuse their cached pure decision in O(1) (0 git/ssh/disk scans).
  * When smart-merge / repair / finisher pushes a new head, `redecideSinglePr` immediately re-evaluates
@@ -19,6 +20,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readExcludedRepairHeads } from '../kit/smart-merge/repair-lane.js';
 import { security4Hits } from '../judge-butler/done-when.js';
 import { landRefusalRecipient } from '../org/land-authority.js';
 import { finishKindFor } from './finisher.js';
@@ -32,6 +34,7 @@ import {
   readLedger,
   refusalContext,
   reviewHoldOf,
+  repairOffClassDecision,
   stickyRefusal,
   type Action,
   type BaselineDiff,
@@ -179,6 +182,17 @@ export function prHoldFingerprint(
   return `${hold ? `${hold.by}:${hold.reason}` : ''}|${externalFp}`;
 }
 
+function repairExclusions(stateRoot: string): ReturnType<typeof readExcludedRepairHeads> {
+  try { return readExcludedRepairHeads(stateRoot); }
+  catch { return new Map(); } // Same fallback as the tick when repair state cannot be read.
+}
+
+function eligibleCacheEntries(stateRoot: string, entries: DecideCacheFile['entries']): DecideCacheFile['entries'] {
+  const excluded = repairExclusions(stateRoot);
+  if (!excluded.size) return entries;
+  return Object.fromEntries(Object.entries(entries).filter(([, entry]) => !excluded.has(`${entry.pr}@${entry.head}`)));
+}
+
 export function readDecideCache(stateRoot: string): DecideCacheFile {
   const path = decideCachePath(stateRoot);
   if (!existsSync(path)) {
@@ -193,7 +207,7 @@ export function readDecideCache(stateRoot: string): DecideCacheFile {
       schema: DECIDE_CACHE_SCHEMA,
       mainSha: typeof raw.mainSha === 'string' ? raw.mainSha : null,
       updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
-      entries: { ...raw.entries },
+      entries: eligibleCacheEntries(stateRoot, raw.entries),
     };
   } catch {
     return { schema: DECIDE_CACHE_SCHEMA, mainSha: null, updatedAt: '', entries: {} };
@@ -204,7 +218,7 @@ export function writeDecideCache(stateRoot: string, cache: DecideCacheFile): voi
   mkdirSync(landHome(stateRoot), { recursive: true });
   const path = decideCachePath(stateRoot);
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(cache));
+  writeFileSync(tmp, JSON.stringify({ ...cache, entries: eligibleCacheEntries(stateRoot, cache.entries) }));
   renameSync(tmp, path);
 }
 
@@ -296,6 +310,15 @@ export function redecideSinglePr(
   const started = Date.now();
   const now = opts.now ?? new Date();
   const at = now.toISOString();
+  const off = !d.synthetic && pr.state === 'OPEN' ? repairExclusions(d.stateRoot).get(`${pr.number}@${pr.head}`) : undefined;
+  if (off) {
+    const classified = repairOffClassDecision(off);
+    return {
+      pr: pr.number, head: pr.head, action: 'skip', cls: classified?.cls ?? 'merge-conflict',
+      ...(classified ? { next: classified.next } : {}),
+      why: off.why, trigger: opts.trigger, elapsedMs: Date.now() - started,
+    };
+  }
   const rows = readLedger(d.stateRoot).filter((r) => !!r.synthetic === !!d.synthetic);
   const holds = readHolds(d.stateRoot);
   const landedBefore = d.mode === 'live' && rows.some((r) => r.event === 'landed' && r.pr === pr.number);
@@ -341,7 +364,7 @@ export function redecideSinglePr(
       why: dec.why,
       noBaselineInReceipt: !!receipt && !receipt.focusedBaseline,
       ...(pr.crossRepo || !pr.headRef ? { crossRepo: true } : {}),
-      ...(redSteps ? { redSteps, autofix: !!d.finisher.autofix } : {}),
+      ...(redSteps && !receipt?.reusedFrom ? { redSteps, autofix: !!d.finisher.autofix } : {}),
     })
     : null;
   const next: NextAction | undefined = dec.action === 'land'

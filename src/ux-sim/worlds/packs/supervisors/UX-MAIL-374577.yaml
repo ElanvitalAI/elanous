@@ -1,0 +1,24 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UX-MAIL-374577, module: src/ux-sim/sim-world/supervisors/UX-MAIL-374577.ts }
+fixture:
+  mail: 374577
+  regateRoute: brd-next-mission
+  supersededBy: { '45666': 45672 }
+  rows:
+    - { pr: 45031, cell: WIN-ONBOARD-CLAUDE-DESKTOP, triage: merge-conflict }
+    - { pr: 45514, cell: WIN-DESKTOP-UPDATE-FEED-NO-WIN, triage: no-rule }
+    - { pr: 45580, cell: WIN-FIRSTRUN-KIT-FALSE-SUCCESS, triage: no-rule }
+    - { pr: 45593, cell: TUI-IDLE-CPU, triage: red-at-head }
+    - { pr: 45666, cell: DESIGN-DEVICE-FRAMES-UI, triage: merge-conflict }
+    - { pr: 45672, cell: DESIGN-DEVICE-FRAMES-UI, triage: merge-conflict }
+    - { pr: 45711, cell: DESIGN-CHANGED-SCREEN-BADGE, triage: no-rule }
+  now:
+    - { pr: 45031, state: closed-unmerged, checks: 0, reviews: 0 }
+    - { pr: 45514, state: merged, checks: 0, reviews: 0 }
+    - { pr: 45580, state: merged, checks: 0, reviews: 0 }
+    - { pr: 45593, state: open, checks: 0, reviews: 0 }
+    - { pr: 45666, state: closed-unmerged, checks: 0, reviews: 0 }
+    - { pr: 45672, state: merged, checks: 0, reviews: 0 }
+    - { pr: 45711, state: merged, checks: 0, reviews: 0 }

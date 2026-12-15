@@ -293,7 +293,19 @@ function readRef(dir: string, ref: string, at: string, errors: string[]): string
   return readFileSync(p, 'utf8');
 }
 
-/** Parse + validate one agent.yaml text. `dir` resolves soul/knowhow refs. Never throws. */
+/** Resolve a single mapping from a sibling file. Module contents are never expanded recursively. */
+function readAgentMapping(dir: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (!/^[a-zA-Z0-9_-]+\.ya?ml$/u.test(value) || value === AGENT_FILE) {
+    throw new Error('expected a sibling YAML filename other than agent.yaml');
+  }
+  const file = join(realpathSync(dir), value);
+  if (realpathSync(file) !== file) throw new Error('module file must not be a symlink');
+  const mapping: unknown = parse(readFileSync(file, 'utf8'));
+  if (!isObj(mapping)) throw new Error('expected a YAML mapping');
+  return mapping;
+}
+
 /** Top-level agent.yaml keys something reads: this compiler, plus keys a node kind or the loop runtime reads from the raw file
  *  (absorbs · canary · doors · mail_queue · memory_steward · obligations · phase · rights_turn · threads). A new field joins here
  *  in the same PR as its reader. */
@@ -321,11 +333,17 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'ports', 'allow',
 ]);
 
+/** Parse + validate one agent.yaml text. `dir` resolves local refs. Never throws. */
 export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): LintResult {
   const errors: string[] = []; const warnings: string[] = [];
   const parseYaml = env.parseYaml ?? parse;
   let j: Record<string, unknown>;
   try { const v = parseYaml(text); j = isObj(v) ? v : {}; } catch (e) { return { ok: false, id: null, errors: [`bad yaml — ${e instanceof Error ? e.message : String(e)}`], warnings, compiled: null }; }
+  for (const field of ['scale', 'execution_authority'] as const) {
+    if (typeof j[field] !== 'string') continue;
+    try { j = { ...j, [field]: readAgentMapping(dir, j[field]) }; }
+    catch (e) { errors.push(`${field}: ${e instanceof Error ? e.message : String(e)}`); }
+  }
   if (j.apiVersion !== AGENT_API_VERSION) errors.push(`apiVersion must be ${AGENT_API_VERSION} (got ${String(j.apiVersion ?? '—')})`);
   // ELAN-V5 S8.e: a top-level key nobody reads (a typo · a field not built yet) used to pass silently — now one warning each.
   for (const k of Object.keys(j)) if (!AGENT_TOP_KEYS.has(k)) warnings.push(`${k}: unknown top-level key — nothing reads it (typo, or a field that is not built)`);

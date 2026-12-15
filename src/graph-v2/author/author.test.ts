@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { debug, type DebugEvent } from '../../debug/log.js';
+
 import { authorGraph } from './author.js';
 
 test('attachment summaries and retry reasons are separated by real newlines', async () => {
@@ -343,3 +345,15 @@ test('U1 runs: the authored «텔레그램 링크를 요약해서 슬랙에» dr
   expect(llmPrompts[0]).toContain('PAGE(https://example.test/post)');
   expect(slack).toEqual(['SUMMARY-1: three lines about the page']);
 }, 120_000);
+
+test('canvas author emits one outcome without logging the request body', async () => {
+  const rows: DebugEvent[] = [];
+  const off = debug.registerSink({ name: 'canvas-author-test', emit: row => rows.push(row) });
+  try {
+    await authorGraph({ request: 'private prompt' }, { ...deps, callLLM: async () => '[invalid' });
+    const events = rows.filter(row => row.category === 'canvas.author');
+    expect(events).toHaveLength(1);
+    expect(events[0]?.data).toMatchObject({ input: 'text', accepted: false });
+    expect(JSON.stringify(events)).not.toContain('private prompt');
+  } finally { off(); }
+});

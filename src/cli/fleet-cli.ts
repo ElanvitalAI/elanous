@@ -199,13 +199,13 @@ export function registerFleetCommands(program: Command): void {
       }
       const policy = batch.loadFleetBatchPolicy();
       const host = batch.liveBatchHost();
-      const { declaredHqHost } = await import('../hq/declaration.js');
-      let hqHost: string | null = null;
-      try { hqHost = declaredHqHost(); } catch { /* no declaration = no HQ rule */ }
-      let byHost: Record<string, { idle: number; working: number }> = {};
-      if (hqHost && host.hostname.toLowerCase().split('.')[0] === hqHost.toLowerCase().split('.')[0]) {
-        try { byHost = (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost; } catch { /* refused below with the reason */ }
-      }
+      const { liveFleetIdentity, batchCensus } = await import('../worker/fleet-hq.js');
+      // FLEET-BATCH-REMOTE-PLACEMENT r2: a batch HQ dispatched here (signal ⊕ HQ run id) runs local even when this worker cannot
+      // verify the HQ alias — a worker that is itself the HQ ignores the signal (refuse rule as before) · one debug line each.
+      const dispatch = (await import('../worker/fleet-batch-run-record.js')).acceptBatchDispatch(liveFleetIdentity(host.hostname),
+        { env: process.env, executionHost: host.hostname.split('.')[0]!, goalIds: batch.goalIds(goals) });
+      const { identity, honored: placedWorker } = dispatch;
+      const { hqHost, hqIdentity } = identity;
       const llmSlots = opts.llmSlots !== undefined && /^\d+$/.test(opts.llmSlots) ? Number(opts.llmSlots) : null;
       // ELAN-WORKDIR-CONTRACT: one run contract for the whole batch (universe · eln · env from this process, never PATH)
       const wd = await import('../worker/workdir-contract.js');
@@ -216,8 +216,16 @@ export function registerFleetCommands(program: Command): void {
         worktreeRoot: ch?.workspaceDir ?? null, salvageRoot: ch?.salvageDir ?? null }, wpolicy);
       // FLEET-BATCH-GOAL-DELIVERABLE: the kinds a goal may name (a goal naming none stays a code body)
       const bodyKinds = goals.some((g) => g.deliverable || g.completion) ? await batch.loadBatchBodyKinds() : null;
+      const onHq = hqIdentity === 'hq';
+      const measureRemote = !placedWorker && opts.kind === 'child-harness' && contract.universe === 'prod'
+        && ((onHq && policy.refuseLocalOnHq) || batch.batchSlots(host, policy).cpuSlots === 0);
+      const remoteRoom = measureRemote
+        ? (await import('../worker/fleet-batch-remote.js')).batchRemoteRoom(host.hostname, policy, { admit: identity.remote })
+        : undefined;
+      const byHost = remoteRoom || placedWorker ? {}
+        : await batchCensus(identity, async () => (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost);
       const eligibleRemoteHosts = contract.universe === 'prod' && opts.kind === 'child-harness' && Object.keys(byHost).length > 0
-        ? (await import('../kit/resource-facts/index.js')).hostsByTag('role:hand')
+        ? (await import('../kit/resource-facts/index.js')).hostsByTag('role:hand').filter(identity.remote)
         : undefined;
       // FLEET-BATCH-POOL-GATE: an agy:* brain burns the fleet-pool payer «agy» — its gate (concurrency × live pace) caps the capsules
       const payer = goals.map((g) => batch.batchBrainPayer(g.brain ?? opts.brain)).find((p) => p !== null) ?? null;
@@ -227,10 +235,12 @@ export function registerFleetCommands(program: Command): void {
         const { liveAccountGate } = await import('../worker/fleet-pool-live.js');
         accountGate = { payer, ...liveAccountGate(loadFleetPoolPolicy())(payer) };
       }
-      const common = { eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, byHost, accountGate,
+      const common = { remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
         ...(opts.kind === 'child-harness' ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
         params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
+      // CHILD-HARNESS-BATCH-REMOTE-SPAWN-8: the remote-batch-run rows this batch wrote (placed in prod only)
+      const remoteRuns: import('../worker/fleet-batch-run-record.js').FleetBatchRemoteRunRecord[] = [];
       let result;
       if (opts.dryRun) result = await batch.runFleetBatch({ ...common, dryRun: true, fleet: { spawn: async () => ({ ok: false, refused: 'dry run', selection: null }), collect: async () => ({ refused: 'dry run' }), stop: async () => ({ ok: false, refused: 'dry run' }) } });
       else {
@@ -274,7 +284,8 @@ export function registerFleetCommands(program: Command): void {
           // FLEET-INDIVISIBLE-SKIP-DECOMPOSE — `--no-decompose` or a goal's «indivisible: true» launches it as one capsule, no walk
           const asOne = goals.filter((g) => opts.decompose === false || g.indivisible === true);
           const toWalk = goals.filter((g) => !asOne.includes(g));
-          const split = toWalk.length > 0 && batch.planFleetBatch(common).placement.mode === 'local' && opts.kind === 'child-harness'
+          const placement = batch.planFleetBatch(common).placement;
+          const split = toWalk.length > 0 && placement.mode === 'local' && opts.kind === 'child-harness'
             ? await (async () => {
               const { decomposeBatchGoals } = await import('../worker/fleet-decompose-batch.js');
               const { runGoalDecompose } = await import('../worker/fleet-decompose-graph.js');
@@ -287,12 +298,14 @@ export function registerFleetCommands(program: Command): void {
             : null;
           const launchGoals = split ? [...asOne, ...await split.launch] : goals;
           let remote: import('../worker/fleet-batch.js').BatchRemoteDispatch | undefined;
-          const placedInProd = opts.kind === 'child-harness' && contract.universe === 'prod' && batch.planFleetBatch(common).placement.mode === 'placed';
+          const placedInProd = opts.kind === 'child-harness' && contract.universe === 'prod' && placement.mode === 'placed';
           if (placedInProd) {
             const { execFileSync } = await import('node:child_process');
             try {
               const origin = execFileSync('git', ['config', '--get', 'remote.origin.url'], { cwd: repo, encoding: 'utf8' }).trim();
-              remote = (await import('../worker/fleet-batch-remote.js')).liveBatchRemote(origin, policy.goalTimeoutMin * 60_000);
+              remote = (await import('../worker/fleet-batch-run-record.js')).withRemoteBatchRunRecord(
+                (await import('../worker/fleet-batch-remote.js')).liveBatchRemote(origin, policy.goalTimeoutMin * 60_000, {}, { runId: contract.run }),
+                { runId: contract.run, originHost: hostname().split('.')[0]!, onRecord: (r) => { remoteRuns.push(r); } });
             } catch { /* no verifiable repository or transport policy */ }
           }
           const [launched, handled] = await Promise.all([
@@ -317,15 +330,45 @@ export function registerFleetCommands(program: Command): void {
         } finally { process.off('SIGINT', onSig); store.close(); }
       }
       result = { ...result, envelopes: [...refused, ...result.envelopes], summary: refused.length ? `${result.summary} · launch refused ${refused.length}` : result.summary };
-      if (opts.json) { await writeStdoutJson(JSON.stringify(result, null, 2) + '\n'); }
+      if (opts.json) { await writeStdoutJson(JSON.stringify({ ...result, runId: contract.run }, null, 2) + '\n'); }
       else {
         const s = result.plan.slots;
         console.log(`slots ${s.slots} (limited by ${s.limitedBy}) · ram ${s.ramSlots} (${Math.round(s.usableRamMb)} MiB ÷ ${s.perCapsuleMb}) · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'}`);
         for (const l of result.plan.lanes) console.log(`  ${l.serial ? 'serial' : 'single'} ${l.lane}: ${l.goals.join(' → ')}`);
         for (const e of result.envelopes) console.log(`  [${e.state}] ${e.id} ${e.workerId ?? '-'} · ${e.summary.split('\n')[0]}${e.left.length ? ` · left ${e.left.join(' · ')}` : ''}`);
+        for (const r of remoteRuns) console.log(`[remote-batch-run] ${r.runId} ${r.originHost} → ${r.executionHost}`);
         console.log(result.summary);
       }
       if (result.envelopes.some((e) => e.state === 'failed' || e.state === 'refused' || e.state === 'timeout') || result.worktreesLeft > 0) process.exitCode = 1;
+    });
+
+  // MISSION-AUTO-HARVEST — the supervisor that launches an agent mission for a board cell registers it once; the fleet conductor's
+  // harvest node adopts it and, when the mission ends, pushes · opens the cell PR · light-pregates · queues it (no supervisor needed).
+  fleetCmd.command('mission-harvest').description('Supervisor missions the fleet conductor harvests (graphs/policies/mission-harvest.yaml)')
+    .command('register')
+    .description('Register a launched mission for its board cell (an inbox line — adopted on the next conductor tick) · again with --claim renews the claim')
+    .requiredOption('--host <host>', 'the hand host the mission runs on').requiredOption('--mission <id>', 'the mission id `eln mission run` printed')
+    .requiredOption('--cell <id>', 'the board cell it builds').requiredOption('--branch <ref>', 'the branch it commits on')
+    .requiredOption('--checkout <path>', 'its work tree on the host (~/… or absolute)')
+    .option('--board <version>', 'the board (default: the working board)').option('--base <ref>', 'the ref its work starts from (default: policy base · a parent branch = stacked)')
+    .option('--seat <seat>', 'the supervisor seat (default: ELANOUS_TRACK or OP)').option('--claim', 'the supervisor keeps the harvest for claim_min').option('--json')
+    .option('--goal <id>', 'the goal the mission builds when it is not the cell (named on its PR and on every harvest event)')
+    .action(async (opts: { host: string; mission: string; cell: string; branch: string; checkout: string; board?: string; base?: string; seat?: string; claim?: boolean; json?: boolean; goal?: string }) => {
+      const { loadMissionHarvestPolicy, registerSupervisorMission } = await import('../kit/fleet-conductor/mission-harvest.js');
+      const { listChecklist } = await import('../release-loop/checklist.js');
+      const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+      const board = opts.board ?? (await import('../release-loop/working-version.js')).liveWorkingVersion().version;
+      let cell: { id: string; title: string; priority?: string | null } | undefined;
+      try { cell = listChecklist(board).items.find(i => i.id === opts.cell); } catch { cell = undefined; }
+      if (!cell) { console.error(`mission-harvest register: ${opts.cell} is not a cell of board ${board}`); process.exitCode = 2; return; }
+      const policy = loadMissionHarvestPolicy();
+      const dir = join(process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot(), 'loop-agents', 'fleet-conductor');
+      const r = registerSupervisorMission(dir, policy, { missionId: opts.mission, host: opts.host, cell: cell.id, version: board, priority: cell.priority ?? '',
+        title: cell.title, branch: opts.branch, checkout: opts.checkout, base: opts.base ?? policy.base, seat: (opts.seat ?? process.env.ELANOUS_TRACK ?? 'OP').toUpperCase(), claim: opts.claim === true,
+        ...(opts.goal && opts.goal !== cell.id ? { goal: opts.goal } : {}) }, new Date());
+      if (!r.ok) { console.error(`mission-harvest register: ${r.why}`); process.exitCode = 2; return; }
+      if (opts.json) { await writeStdoutJson(JSON.stringify(r.line) + '\n'); return; }
+      console.log(`registered ${r.line.goal ? `${r.line.goal} (cell ${r.line.cell})` : r.line.cell} · mission ${r.line.missionId.slice(0, 8)} on ${r.line.host} · ${r.line.branch}${r.line.claim ? ` · claimed ${policy.claimMin} min` : ''} — the fleet conductor adopts it next tick`);
     });
 
   // UNIFIED-FLEET-POOL — one pool over every body (src/worker/fleet-pool.ts · live world src/worker/fleet-pool-live.ts).

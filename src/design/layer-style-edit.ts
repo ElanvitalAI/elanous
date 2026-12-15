@@ -5,12 +5,13 @@
 
 import {
   DESIGN_HEX_RE,
+  DESIGN_LAYER_TEXT_MAX,
   type DesignBoard,
   type DesignLayer,
   type DesignLayerStyle,
 } from './design-model';
 
-export type LayerStyleProp = 'fill' | 'radius' | 'padding' | 'font' | 'variant';
+export type LayerStyleProp = 'fill' | 'radius' | 'padding' | 'font' | 'variant' | 'text';
 
 export type LayerStyleEdit =
   | { readonly prop: 'fill'; readonly token: string }
@@ -18,7 +19,8 @@ export type LayerStyleEdit =
   | { readonly prop: 'radius'; readonly value: number }
   | { readonly prop: 'padding'; readonly value: readonly [number, number] }
   | { readonly prop: 'font'; readonly value: string }
-  | { readonly prop: 'variant'; readonly value: string };
+  | { readonly prop: 'variant'; readonly value: string }
+  | { readonly prop: 'text'; readonly value: string };
 
 export type LayerStyleRefusalCode =
   | 'not-hex'
@@ -82,6 +84,8 @@ export function parseLayerStyleInput(
       if (!h.ok) return h;
       return { ok: true, value: { prop: 'padding', value: [v.value, h.value] } };
     }
+    case 'text':
+      return text.length <= DESIGN_LAYER_TEXT_MAX ? { ok: true, value: { prop: 'text', value: text } } : refuse('bad-text', `Text must be at most ${DESIGN_LAYER_TEXT_MAX} characters`);
     case 'font':
     case 'variant': {
       const label = prop === 'font' ? '글꼴' : '변형';
@@ -107,6 +111,8 @@ function validateEdit(board: DesignBoard, edit: LayerStyleEdit): LayerStyleResul
       }
       return { ok: true, value: edit };
     }
+    case 'text':
+      return typeof edit.value === 'string' && edit.value.length <= DESIGN_LAYER_TEXT_MAX ? { ok: true, value: edit } : refuse('bad-text', `Text must be at most ${DESIGN_LAYER_TEXT_MAX} characters`);
     case 'font':
     case 'variant':
       return typeof edit.value === 'string' && edit.value.trim().length > 0 && edit.value.length <= TEXT_MAX && !/[{};<>\\]/u.test(edit.value)
@@ -116,6 +122,7 @@ function validateEdit(board: DesignBoard, edit: LayerStyleEdit): LayerStyleResul
 }
 
 function patchLayer(layer: DesignLayer, edit: LayerStyleEdit): DesignLayer {
+  if (edit.prop === 'text') return { ...layer, text: edit.value };
   const style: { -readonly [K in keyof DesignLayerStyle]: DesignLayerStyle[K] } = { ...(layer.style ?? {}) };
   let tokenRefs = layer.tokenRefs;
   switch (edit.prop) {
@@ -226,6 +233,12 @@ export function resolveLayerVisual(board: DesignBoard, layer: DesignLayer): Laye
   };
 }
 
+/** POST-LAND-CORE-45971: what a text · button · component layer shows on the canvas — its `text`, or its name when the board was
+ *  saved before `text` existed (none on file). An explicit empty text stays empty. */
+export function layerDisplayText(layer: Pick<DesignLayer, 'name' | 'text'>): string { return layer.text ?? layer.name; }
+/** The layer kinds whose canvas body is their text (PreviewLayer). */
+const SHOWS_TEXT: ReadonlySet<DesignLayer['kind']> = new Set(['text', 'button', 'component']);
+
 /** The text a property-panel field shows for a layer (inverse of parseLayerStyleInput). */
 export function layerStyleFieldText(board: DesignBoard, layer: DesignLayer, prop: LayerStyleProp): string {
   switch (prop) {
@@ -234,6 +247,9 @@ export function layerStyleFieldText(board: DesignBoard, layer: DesignLayer, prop
     case 'padding': return layer.style?.padding ? `${layer.style.padding[0]} · ${layer.style.padding[1]}` : '';
     case 'font': return layer.style?.font ?? '';
     case 'variant': return layer.style?.variant ?? '';
+    // POST-LAND-CORE-45971 r2: the field shows what the canvas shows — the name of an old layer (no text on file) — so clearing it to ''
+    // is a change (explicit empty text · saved · reopened as '') and leaving it untouched keeps «none on file»
+    case 'text': return layer.text ?? (SHOWS_TEXT.has(layer.kind) ? layer.name : '');
   }
 }
 

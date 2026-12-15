@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SIGNIN-WAIT-NO-CANCEL": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SIGNIN-WAIT-NO-CANCEL",
+      "reason": "Cancel stops the Windows sign-in once and returns to the subscription choices with brain pending."
+    },
+    "desktop/WIN-SIGNIN-WAIT-NO-CANCEL-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SIGNIN-WAIT-NO-CANCEL",
+      "reason": "A second choice and direct browser completion both open the app. Timeout shows the existing failure message."
+    }
+  }
+}

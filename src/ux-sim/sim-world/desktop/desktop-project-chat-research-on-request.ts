@@ -1,6 +1,6 @@
 import type { SimWorldScenario } from '../types.js';
 
-// BRILS-REHEARSAL-1208 — a question inside a desktop project chat («로봇사업부 과제 몇 개야?») is answered from the project
+// CUSTOMER-A-REHEARSAL-1208 — a question inside a desktop project chat («로봇사업부 과제 몇 개야?») is answered from the project
 // first. Rehearsal 1 on minih (12:09): the turn entered the default web-research route — a 15 s question-plan call, then a
 // research fan-out (primary-data · counterevidence · news-filings agents running OmniSearch/Grep over docs/) — and the easy
 // answer took 55 s (target 20 s) although the project's own passages were already in the prompt. The member web chat already

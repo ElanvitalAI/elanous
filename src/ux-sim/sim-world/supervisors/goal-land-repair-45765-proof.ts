@@ -17,9 +17,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       carries: () => ({ same: false, unmeasured: false, reason: 'different patch' }),
     };
     const stale = reviewAdmission(facts, policy);
+    // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the blocking FAIL carries its finding (an open core) — a FAIL with no countable finding is read
+    // again (review-required) instead, which is not what this scene is about.
     const blocked = reviewAdmission({
       ...facts,
-      reviews: [...facts.reviews, { head, verdict: 'fail', reviewer: 'sim-reviewer', at: '2026-12-13T01:00:00Z' }],
+      reviews: [...facts.reviews, { head, verdict: 'fail', reviewer: 'sim-reviewer', at: '2026-12-13T01:00:00Z', must: 1,
+        proof: { findings: [{ text: 'the repaired supervisor still drops its tick', class: 'core' }] } }],
     }, policy);
     const cleared = reviewAdmission({
       ...facts,

@@ -1,14 +1,23 @@
 // DESKTOP-BROWSER-AGENT-TOOLS — daemon tools against the desktop bridge (fake fetch + a temp home). Literals (rule 11).
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { startBrowserBridge, type StartedBridge } from '../../apps/desktop/src/browser-bridge.js';
 import { findNativeTool } from '../native-tool-catalog.js';
-import { DESKTOP_BROWSER_RUNTIMES, setDesktopBrowserDeps } from './desktop-browser-runtimes.js';
+import {
+  DESKTOP_BROWSER_RUNTIMES,
+  desktopBrowserDiscoveryDir,
+  isDesktopBridgePidAlive,
+  resolveDesktopBrowserHome,
+  setDesktopBrowserDeps,
+} from './desktop-browser-runtimes.js';
 
 const homes: string[] = [];
+const bridges: StartedBridge[] = [];
 afterEach(() => {
   setDesktopBrowserDeps(null);
+  for (const b of bridges.splice(0)) b.stop();
   for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true });
 });
 
@@ -17,7 +26,7 @@ function home(withBridge: boolean): string {
   homes.push(dir);
   if (withBridge) {
     mkdirSync(join(dir, '.elanous', 'desktop'), { recursive: true });
-    writeFileSync(join(dir, '.elanous', 'desktop', 'browser-bridge.json'), JSON.stringify({ port: 45123, token: 'tok-xyz', pid: 1 }));
+    writeFileSync(join(dir, '.elanous', 'desktop', 'browser-bridge.json'), JSON.stringify({ port: 45123, token: 'tok-xyz', pid: process.pid }));
   }
   return dir;
 }
@@ -69,9 +78,9 @@ describe('desktop_browser_* tools', () => {
     ]);
   });
 
-  test('fourteen tools, each with an MCP catalog row', () => {
+  test('twenty tools, each with an MCP catalog row', () => {
     expect(DESKTOP_BROWSER_RUNTIMES.map((r) => r.id)).toEqual([
-      'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot',
+      'desktop_browser_open', 'desktop_browser_state', 'desktop_browser_snapshot', 'desktop_browser_screenshot', 'desktop_browser_print_pdf',
       'desktop_browser_click', 'desktop_browser_press_key', 'desktop_browser_hover', 'desktop_browser_select_option', 'desktop_browser_wait', 'desktop_browser_type', 'desktop_browser_scroll', 'desktop_browser_evaluate', 'desktop_browser_pick',
       'desktop_browser_handoff', 'desktop_browser_takeover', 'desktop_browser_fill_credential',
       'desktop_browser_import_session', 'desktop_browser_fill_otp', 'desktop_browser_oauth',
@@ -266,5 +275,130 @@ describe('desktop_browser_fill_otp', () => {
     } finally {
       setDesktopBrowserDeps(null);
     }
+  });
+});
+
+describe('WIN-NATIVE-BROWSER · win32 bridge discovery seam', () => {
+  test('resolves Windows USERPROFILE ahead of Git Bash HOME and builds backslash discovery paths', () => {
+    expect(resolveDesktopBrowserHome('win32', {
+      NODE_ENV: 'test',
+      USERPROFILE: 'C:\\Users\\홍길동',
+      HOME: '/c/Users/홍길동',
+    }, () => '/fallback')).toBe('C:\\Users\\홍길동');
+    expect(resolveDesktopBrowserHome('win32', {
+      NODE_ENV: 'test',
+      HOMEDRIVE: 'D:',
+      HOMEPATH: '\\Users\\김영희',
+    }, () => '/fallback')).toBe('D:\\Users\\김영희');
+    expect(resolveDesktopBrowserHome('win32', {
+      NODE_ENV: 'test',
+      HOME: 'C:\\Temp\\probe-home',
+    }, () => '/fallback')).toBe('C:\\Temp\\probe-home');
+    expect(resolveDesktopBrowserHome('darwin', {
+      NODE_ENV: 'test',
+      USERPROFILE: 'C:\\Users\\홍길동',
+    }, () => '/Users/local')).toBe('/Users/local');
+    expect(desktopBrowserDiscoveryDir('C:\\Users\\홍길동', 'win32')).toBe('C:\\Users\\홍길동\\.elanous\\desktop');
+  });
+
+  test('treats only ESRCH and EINVAL as dead and keeps candidate on EPERM, EACCES, EIO, unknown, or missing code', () => {
+    expect(isDesktopBridgePidAlive(0)).toBe(false);
+    expect(isDesktopBridgePidAlive(-5)).toBe(false);
+    expect(isDesktopBridgePidAlive(12.5)).toBe(false);
+    expect(isDesktopBridgePidAlive(4242, () => undefined)).toBe(true);
+
+    const cases: Array<{ label: string; err: unknown; alive: boolean }> = [
+      { label: 'ESRCH', err: Object.assign(new Error('ESRCH'), { code: 'ESRCH' }), alive: false },
+      { label: 'EINVAL', err: Object.assign(new Error('EINVAL'), { code: 'EINVAL' }), alive: false },
+      { label: 'EPERM', err: Object.assign(new Error('EPERM'), { code: 'EPERM' }), alive: true },
+      { label: 'EACCES', err: Object.assign(new Error('EACCES'), { code: 'EACCES' }), alive: true },
+      { label: 'EIO', err: Object.assign(new Error('EIO'), { code: 'EIO' }), alive: true },
+      { label: 'EUNKNOWN', err: Object.assign(new Error('EUNKNOWN'), { code: 'EUNKNOWN' }), alive: true },
+      { label: 'missing-code', err: new Error('no errno code'), alive: true },
+    ];
+    for (const c of cases) {
+      expect(
+        isDesktopBridgePidAlive(4242, () => { throw c.err; }),
+        `code=${c.label}`,
+      ).toBe(c.alive);
+    }
+  });
+
+  test('pairs real startBrowserBridge with daemon runtime over 127.0.0.1 through a Korean win32 seam', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eln-win-bridge-'));
+    homes.push(dir);
+    const localHome = join(dir, 'Users', '홍길동');
+    const winHome = 'C:\\Users\\홍길동';
+    const bridge = await startBrowserBridge({
+      home: localHome,
+      file: 'browser-bridge.json',
+      maxBodyBytes: 65536,
+      handler: async (action) => {
+        if (action === 'state') {
+          return { open: true, agentTab: true, url: 'https://example.test/win', title: 'Windows Native' };
+        }
+        if (action === 'snapshot') {
+          return { snapshot: 'heading "Windows Native"\n  button "Continue"', truncated: false, url: 'https://example.test/win', title: 'Windows Native' };
+        }
+        throw new Error(`unexpected action ${action}`);
+      },
+    });
+    bridges.push(bridge);
+
+    const localDesktopDir = join(localHome, '.elanous', 'desktop');
+    const deadPid = 444444;
+    writeFileSync(join(localDesktopDir, 'browser-bridge-444444-dead.json'), JSON.stringify({ port: 45199, token: 'dead-token', pid: deadPid }));
+
+    const observedDirs: string[] = [];
+    const observedFiles: string[] = [];
+    const mountWinPath = (winPath: string) => {
+      const prefix = `${winHome}\\`;
+      if (!winPath.startsWith(prefix)) throw new Error(`unexpected win32 path: ${winPath}`);
+      return join(localHome, ...winPath.slice(prefix.length).split('\\'));
+    };
+    setDesktopBrowserDeps({
+      platform: 'win32',
+      env: { NODE_ENV: 'test', USERPROFILE: winHome, HOME: '/c/Users/ignored' },
+      isPidAlive: (pid) => isDesktopBridgePidAlive(pid, (target) => {
+        if (target === deadPid) throw Object.assign(new Error('kill EINVAL'), { code: 'EINVAL' });
+        process.kill(target, 0);
+      }),
+      readDir: (d) => {
+        observedDirs.push(d);
+        return readdirSync(mountWinPath(d));
+      },
+      readText: (p) => {
+        observedFiles.push(p);
+        return readFileSync(mountWinPath(p), 'utf8');
+      },
+    });
+
+    const state = await rt('desktop_browser_state').run({}, { surface: 'mcp' }) as Record<string, unknown>;
+    expect(state.ok).toBe(true);
+    expect(state.output).toBe('browser pane open · https://example.test/win «Windows Native»');
+    expect(observedDirs[0]).toBe('C:\\Users\\홍길동\\.elanous\\desktop');
+    expect(observedFiles.some((p) => p.startsWith('C:\\Users\\홍길동\\.elanous\\desktop\\browser-bridge-'))).toBe(true);
+    expect(JSON.stringify(state)).not.toContain(bridge.discovery.token);
+
+    const snap = await rt('desktop_browser_snapshot').run({}, { surface: 'mcp' }) as Record<string, unknown>;
+    expect(snap.ok).toBe(true);
+    expect(snap.output).toBe('heading "Windows Native"\n  button "Continue"\n(page · https://example.test/win «Windows Native»)');
+
+    bridge.stop();
+    bridges.splice(0);
+    expect(readdirSync(localDesktopDir)).toEqual(['browser-bridge-444444-dead.json']);
+    const afterStop = await rt('desktop_browser_state').run({}, { surface: 'mcp' }) as Record<string, unknown>;
+    expect(afterStop.ok).toBe(false);
+    expect(afterStop.code).toBe('desktop-not-running');
+    expect(afterStop.output).toBe('The Elanous desktop app is not running (or its browser bridge is not up). Ask the person to open the Elanous desktop app, then retry.');
+  });
+
+  test('live discovery-file fixtures do not use literal POSIX init pid', () => {
+    const source = readFileSync(join(import.meta.dir, 'desktop-browser-runtimes.test.ts'), 'utf8');
+    const liveFixtureLines = source
+      .split(/\r?\n/)
+      .filter((line) => line.trimStart().startsWith('writeFileSync(') && line.includes('browser-bridge') && !line.includes('dead'));
+    expect(liveFixtureLines.length).toBeGreaterThan(0);
+    expect(liveFixtureLines.filter((line) => /["']?pid["']?\s*:\s*1\b/.test(line))).toEqual([]);
   });
 });

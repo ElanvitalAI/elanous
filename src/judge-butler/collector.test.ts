@@ -1,10 +1,11 @@
 // JUDGE-GREEN-ZERO-1209 (collector · contract settlement inputs) — a PR-own scene set cached against an older scene registry is read again (#44562 · #44585 sat
 // 14h at «PR diff 에 등록 장면 없음» with `diffScenes: []` cached while their pack rows were registered). Literals (rule 11).
 import { describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simSceneIndex } from '../kit/requirement-judge/sim-evidence.js';
+import { tickTimeoutMs } from '../kit/tick-clock/index.js';
 import { collectPrFacts } from './collector.js';
 import { contractSecurityClear, contractUnregisteredScenes } from '../kit/requirement-judge/contract-evidence.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
@@ -63,4 +64,27 @@ describe('contract settlement inputs (JUDGE-GREEN-ZERO-1209)', () => {
     const contract = { contract: 'goal-contract@1', core: [row('chaos/UNREGISTERED-CONTRACT-SCENE-FIXTURE'), row(`supervisors/${SCENE}`)], edges: [], universe: [] } as unknown as GoalContract;
     expect(contractUnregisteredScenes(contract)).toEqual(['chaos/UNREGISTERED-CONTRACT-SCENE-FIXTURE']);
   });
+});
+
+test('a PR’s reads share the hard deadline and expiry stops later reads in that same PR', () => {
+  const s = setup({});
+  const seen: string[] = [];
+  let now = 0;
+  let timeout: number | undefined;
+  try {
+    const facts = collectPrFacts([44562], {
+      ...s.deps,
+      budget: { budgetMs: 10, hardBudgetMs: 25, carryMaxMs: 100, clock: () => now },
+      receipt: () => {
+        seen.push('receipt');
+        timeout = tickTimeoutMs(60_000);
+        now += 25;
+        return null;
+      },
+      security: () => { seen.push('security'); return []; },
+    });
+    expect(timeout).toBe(25);
+    expect(seen).toEqual(['receipt']);
+    expect(facts.has(44562)).toBe(false);
+  } finally { rmSync(s.cacheDir, { recursive: true, force: true }); }
 });

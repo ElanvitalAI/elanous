@@ -5,7 +5,7 @@
 //   1. Internal calls use absolute paths (`elanousCliArgv`, `installedBin`).
 //   2. On startup (`bin/elanous.mjs`), `prependElanousBinToPath` prepends this process's own bin dir
 //      (`$ELANOUS_HOME/bin` / runtime bin) to `PATH` so any child spawned by `eln` finds `eln` and `els`.
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { prodInstanceRoot } from './resolve.js';
@@ -44,6 +44,182 @@ export function elanousCliArgv(env: NodeJS.ProcessEnv = process.env, home: strin
   return [installedBin('eln', env, home)];
 }
 
+export interface WindowsOldCleanupResult {
+  readonly removed: readonly string[];
+  readonly skipped: readonly string[];
+}
+
+export interface WindowsOldCleanupOpts {
+  readonly home?: string;
+  readonly scriptPath?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly execPath?: string;
+  readonly cleanupDirs?: readonly string[];
+  readonly manifestPaths?: readonly string[];
+  readonly asidePrefix?: string;
+  readonly readdir?: (dir: string) => string[];
+  readonly unlink?: (file: string) => void;
+}
+
+const INSTALLER_ASIDE_BASENAMES = new Set(['bun.exe', 'elanous.cmd', 'eln.cmd']);
+const ASIDE_CLEANUP_MANIFEST = 'update-aside-cleanup.json';
+
+function leafName(filePath: string): string {
+  const parts = filePath.split(/[\\/]/);
+  return parts[parts.length - 1] ?? '';
+}
+
+function parentDirNormalized(filePath: string): string {
+  const normalized = filePath.replaceAll('\\', '/').replace(/\/+$/, '');
+  const idx = normalized.lastIndexOf('/');
+  return (idx > 0 ? normalized.slice(0, idx) : normalized).toLowerCase();
+}
+
+function normalizeDirForMatch(dir: string): string {
+  return dir.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function isOwnedAsideUpdateFile(name: string, asidePrefix: string): boolean {
+  const idx = name.lastIndexOf(asidePrefix);
+  if (idx <= 0) return false;
+  const base = name.slice(0, idx).toLowerCase();
+  if (!INSTALLER_ASIDE_BASENAMES.has(base)) return false;
+  const suffix = name.slice(idx + asidePrefix.length);
+  return /^\d+$/.test(suffix);
+}
+
+/**
+ * WIN-UPDATE-FILE-LOCK: removes only installer-owned `.old-<pid>` backups (`bun.exe`, `elanous.cmd`, `eln.cmd`)
+ * parked aside during a Windows self-update once the new version starts, preferring the installer's manifest file.
+ * Unrelated `*.old-*` files are never deleted; locked backups are skipped silently with 0 error lines.
+ */
+export function cleanupWindowsOldUpdateFiles(
+  env: NodeJS.ProcessEnv = process.env,
+  opts: WindowsOldCleanupOpts = {},
+): WindowsOldCleanupResult {
+  const os = opts.platform ?? process.platform;
+  if (os !== 'win32') return { removed: [], skipped: [] };
+  const asidePrefix = opts.asidePrefix ?? '.old-';
+  const readDir = opts.readdir ?? ((dir: string) => readdirSync(dir));
+  const unlinkFile = opts.unlink ?? ((file: string) => unlinkSync(file));
+  const dirs: string[] = [];
+  const manifests: string[] = [];
+  const addDir = (dir: string | null | undefined) => {
+    if (!dir || dirs.includes(dir)) return;
+    dirs.push(dir);
+  };
+  const addManifest = (prefixDir: string | null | undefined) => {
+    if (!prefixDir) return;
+    const candidate = join(prefixDir, ASIDE_CLEANUP_MANIFEST);
+    if (!manifests.includes(candidate)) manifests.push(candidate);
+  };
+  if (opts.manifestPaths) {
+    for (const p of opts.manifestPaths) {
+      if (p && !manifests.includes(p)) manifests.push(p);
+    }
+  }
+  if (opts.cleanupDirs) {
+    for (const dir of opts.cleanupDirs) addDir(dir);
+  } else {
+    const home = opts.home ?? env.HOME ?? homedir();
+    const explicitPrefix = env.ELANOUS_INSTALL_PREFIX?.trim();
+    if (explicitPrefix) {
+      addDir(join(explicitPrefix, 'bin'));
+      addManifest(explicitPrefix);
+    }
+    const homePrefix = elanousHomeDir(env, home);
+    addDir(join(homePrefix, 'bin'));
+    addManifest(homePrefix);
+    const localAppData = env.LOCALAPPDATA?.trim();
+    if (localAppData) {
+      const localPrefix = join(localAppData, 'elanous');
+      addDir(join(localPrefix, 'bin'));
+      addManifest(localPrefix);
+      const bunRuntimeRoot = join(localAppData, 'Elanous', 'runtime', 'bun');
+      try {
+        for (const versionDir of readDir(bunRuntimeRoot)) addDir(join(bunRuntimeRoot, versionDir));
+      } catch { /* runtime bun dir absent or unreadable — skip silently */ }
+    }
+    const script = opts.scriptPath ?? process.argv[1];
+    if (script) {
+      const installedMatch = /^(.*)[\\/](?:current|versions[\\/][^\\/]+)[\\/]node_modules[\\/]elanous[\\/]bin[\\/][^\\/]+$/u.exec(script);
+      if (installedMatch?.[1]) {
+        addDir(join(installedMatch[1], 'bin'));
+        addManifest(installedMatch[1]);
+      }
+    }
+    const execPath = opts.execPath ?? (env.NODE_ENV === 'test' ? undefined : process.execPath);
+    if (execPath && leafName(execPath).toLowerCase() === 'bun.exe') addDir(dirname(execPath));
+  }
+  const allowedDirs = new Set(dirs.map(normalizeDirForMatch));
+  const removed: string[] = [];
+  const skipped: string[] = [];
+  const seenTargets = new Set<string>();
+  const manifestHandledDirs = new Set<string>();
+
+  for (const manifestPath of manifests) {
+    let raw: string;
+    try { raw = readFileSync(manifestPath, 'utf8'); } catch { continue; }
+    const manifestPrefixDir = dirname(manifestPath);
+    manifestHandledDirs.add(normalizeDirForMatch(join(manifestPrefixDir, 'bin')));
+    manifestHandledDirs.add(normalizeDirForMatch(manifestPrefixDir));
+    let listed: string[] = [];
+    try {
+      const parsed = JSON.parse(raw) as { files?: unknown } | unknown;
+      if (parsed && typeof parsed === 'object' && 'files' in parsed) {
+        const files = (parsed as { files?: unknown }).files;
+        if (Array.isArray(files)) listed = files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0);
+        else if (typeof files === 'string' && files.trim()) listed = [files];
+      }
+    } catch {
+      continue;
+    }
+    const remaining: string[] = [];
+    for (const target of listed) {
+      const name = leafName(target);
+      if (!isOwnedAsideUpdateFile(name, asidePrefix)) continue;
+      const targetParent = parentDirNormalized(target);
+      if (allowedDirs.size > 0 && !allowedDirs.has(targetParent)) continue;
+      manifestHandledDirs.add(targetParent);
+      const key = target.toLowerCase();
+      if (seenTargets.has(key)) continue;
+      seenTargets.add(key);
+      if (!existsSync(target)) continue;
+      try {
+        unlinkFile(target);
+        removed.push(target);
+      } catch {
+        skipped.push(target);
+        remaining.push(target);
+      }
+    }
+    try {
+      if (remaining.length === 0) unlinkSync(manifestPath);
+      else writeFileSync(manifestPath, JSON.stringify({ version: 1, files: remaining }));
+    } catch { /* never fail startup on manifest maintenance */ }
+  }
+
+  for (const dir of dirs) {
+    if (manifestHandledDirs.has(normalizeDirForMatch(dir))) continue;
+    let entries: string[];
+    try { entries = readDir(dir); } catch { continue; }
+    for (const name of entries) {
+      if (!isOwnedAsideUpdateFile(name, asidePrefix)) continue;
+      const target = join(dir, name);
+      const key = target.toLowerCase();
+      if (seenTargets.has(key)) continue;
+      seenTargets.add(key);
+      try {
+        unlinkFile(target);
+        removed.push(target);
+      } catch {
+        skipped.push(target);
+      }
+    }
+  }
+  return { removed, skipped };
+}
+
 /**
  * Prepend the running eln's own bin directory (`$ELANOUS_HOME/bin`, plus the running executable's sibling bin when it
  * holds `eln`/`els`) to `env.PATH` so child processes spawned under `PATH=/usr/bin:/bin` find `eln` and `els`.
@@ -51,8 +227,9 @@ export function elanousCliArgv(env: NodeJS.ProcessEnv = process.env, home: strin
  */
 export function prependElanousBinToPath(
   env: NodeJS.ProcessEnv = process.env,
-  opts: { home?: string; scriptPath?: string; exists?: (p: string) => boolean } = {},
+  opts: { home?: string; scriptPath?: string; exists?: (p: string) => boolean } & WindowsOldCleanupOpts = {},
 ): string {
+  try { cleanupWindowsOldUpdateFiles(env, opts); } catch { /* never fail CLI startup on cleanup */ }
   const home = opts.home ?? env.HOME ?? homedir();
   const exists = opts.exists ?? existsSync;
   const candidates: string[] = [];

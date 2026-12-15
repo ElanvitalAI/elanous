@@ -49,6 +49,14 @@ describe('a newer readable RED of the same head beats a GREEN stranded on a down
     expect(preferReadableRed(green, [redFocused], { readable: readableOn(['cloud-c']), at }).host).toBe('cloud-c');
     expect(preferReadableRed(green, [redFocused], { readable: readableOn([]), at }).host).toBe('office-a');
   });
+  test('AUTOPSY-LAND-NO-FOCUSED-STAGE: a newer no-focused-stage RED wins over a GREEN stranded on a down host', () => {
+    const redStage = { ...redTsc, dir: '/r/42086-5d2c850c3ebc-cloud-e', host: 'cloud-e', red: { failed: [{ name: 'no-focused-stage', exit: 1 }], failure: 'no-focused-stage' } } as Receipt;
+    const won = preferReadableRed(green, [redStage], { readable: () => false, at: (r) => (r.host === 'cloud-e' ? 4000 : at(r)) });
+    expect(won.host).toBe('cloud-e');
+    const pr = { number: 42086, head: HEAD, base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/a.ts'] };
+    const d = decide({ pr, receipt: won, olderReceiptHead: null, focused: 'unreadable', hold: null, security: [], landedBefore: false });
+    expect([d.action, d.cls]).toEqual(['refuse', 'no-focused-stage']);
+  });
   test('a readable GREEN keeps its place · an OLDER RED never wins · a launcher-infra RED never wins', () => {
     expect(preferReadableRed(green, [redTsc], { readable: readableOn(['office-a']), at }).host).toBe('office-a');
     expect(preferReadableRed(green, [redTsc], { readable: readableOn([]), at: r => (r.host === 'office-a' ? 5000 : 2000) }).host).toBe('office-a');

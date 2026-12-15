@@ -7,6 +7,7 @@
 import type { SshRunner } from './lease.js';
 import type { HqManagedServiceLabel, HqServiceController } from './transfer.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
+import { hostPath, hostPathAbsolute } from '../worker/host-layout.js';
 import { loadNexusPortPolicy } from '../nexus/universe-ports.js';
 
 export const defaultHqNexusPort = 31416; // the promote run's temporary nexus (handed off to the service below)
@@ -73,7 +74,7 @@ function shellQuote(text: string): string {
  */
 export function standbyHqServiceSpecs(opts: StandbyPlistOptions): StandbyHqServiceSpec[] {
   const home = opts.home.replace(/\/+$/u, '');
-  const stateDir = opts.stateDir ?? `${home}/.elanous-hqstate`;
+  const stateDir = opts.stateDir ?? hostPathAbsolute(hostPath('hq', { id: 'state' }), home);
   const cliPath = opts.cliPath ?? `${home}/.local/share/elanous/current/node_modules/elanous/bin/elanous.mjs`;
   const execPath = opts.execPath ?? 'bun';
   const port = opts.nexusPort ?? productionNexusPort();
@@ -87,6 +88,7 @@ export function standbyHqServiceSpecs(opts: StandbyPlistOptions): StandbyHqServi
     PATH: pathEnv,
     ELANOUS_STATE_DIR: stateDir,
     ELANOUS_STATE_DIR_SOURCE: 'explicit',
+    ELANOUS_HQ_UNIVERSE: 'hqstate',
     ELANOUS_CONFIG_DIR: stateDir,
     // An isolated instance refuses to start without an explicit tool cwd (DR-1213 live run · G6: nexus crash-looped on the Linux standby).
     ELANOUS_TOOL_CWD: stateDir,
@@ -241,7 +243,7 @@ export interface StandbyPlistInstallResult {
 }
 
 /**
- * Install any missing standby HQ service plists (inactive: written to `~/Library/LaunchAgents` without
+ * Install missing or outdated standby HQ service files (inactive: written to `~/Library/LaunchAgents` without
  * calling `launchctl bootstrap`) so lease transfer never encounters a missing plist.
  */
 export function ensureStandbyServicePlists(input: {
@@ -272,8 +274,8 @@ export function ensureStandbyServicePlists(input: {
       failed.push(spec.label);
       continue;
     }
-    // A file that runs code from seat-state/ (hand-written before this writer existed) is rewritten, not kept.
-    const existsRes = input.run(input.host, `test -f ${shellQuote(spec.plistPath)} && grep -q ${shellQuote(spec.stateDir)} ${shellQuote(spec.plistPath)} && ! grep -Eq '(^|[ /="])seat-state/[^ ]*\\.(py|sh|mjs|js|ts)' ${shellQuote(spec.plistPath)}`);
+    // Regenerate pre-marker units and handwritten units that execute seat-state code.
+    const existsRes = input.run(input.host, `test -f ${shellQuote(spec.plistPath)} && grep -q ${shellQuote(spec.stateDir)} ${shellQuote(spec.plistPath)} && grep -Fq ELANOUS_HQ_UNIVERSE ${shellQuote(spec.plistPath)} && ! grep -Eq '(^|[ /="])seat-state/[^ ]*\\.(py|sh|mjs|js|ts)' ${shellQuote(spec.plistPath)}`);
     if (existsRes.status === 0) {
       alreadyPresent.push(spec.label);
       continue;

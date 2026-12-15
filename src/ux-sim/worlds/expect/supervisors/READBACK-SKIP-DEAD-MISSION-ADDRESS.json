@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/READBACK-SKIP-DEAD-MISSION-ADDRESS": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The isolated silence-watch CLI routes an overdue dead-mission request to its originating seat once and ignores a historical bounce readback."
+    }
+  }
+}

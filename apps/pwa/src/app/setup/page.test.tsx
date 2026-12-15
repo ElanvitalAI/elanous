@@ -15,6 +15,7 @@ const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorag
 const initialLoginGet = async (): Promise<CodexLoginStatus> => ({ state: 'idle' });
 const originalLoginGet = DaemonClient.prototype.getCodexLogin;
 const originalLoginStart = DaemonClient.prototype.startCodexLogin;
+const originalLoginComplete = DaemonClient.prototype.completeCodexLogin;
 let tree: ReactTestRenderer | undefined;
 
 beforeEach(() => {
@@ -34,6 +35,7 @@ afterEach(async () => {
   else delete (globalThis as { navigator?: Navigator }).navigator;
   DaemonClient.prototype.getCodexLogin = originalLoginGet;
   DaemonClient.prototype.startCodexLogin = originalLoginStart;
+  DaemonClient.prototype.completeCodexLogin = originalLoginComplete;
   if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
   else delete (globalThis as { localStorage?: Storage }).localStorage;
 });
@@ -260,4 +262,30 @@ test('subscription shortcut selects the catalog codex flow and child preferences
   const advanced = tree!.root.findAllByType('details').find((node) => node.findAllByType('summary').some((summary) => summary.props.children === '고급 · 자식 LLM 선호'))!;
   expect(advanced.props.open).toBeUndefined();
   expect(advanced.findAllByProps({ 'data-testid': 'child-llm-preference-card' })).toHaveLength(1);
+});
+
+test('SSH setup offers masked browser paste-back and advances after Nexus saves the credential', async () => {
+  const { intervals, tabs } = setupBrowser('localhost', false, '?remote=1');
+  const authorizeUrl = 'https://auth.openai.com/oauth/authorize?state=fixture';
+  let state: CodexLoginStatus = { state: 'idle' };
+  DaemonClient.prototype.getCodexLogin = async () => state;
+  DaemonClient.prototype.startCodexLogin = async mode => {
+    expect(mode).toBe('paste');
+    return state = { state: 'pending', mode, authorizeUrl };
+  };
+  const callbackUrl = 'http://localhost:1455/auth/callback?code=fixture&state=fixture';
+  DaemonClient.prototype.completeCodexLogin = async value => {
+    expect(value).toBe(callbackUrl);
+    return state = { state: 'ok', mode: 'paste' };
+  };
+  await selectCodex();
+  const alternate = tree!.root.findAllByType('button').find(node => node.props.children === '브라우저 로그인 후 주소 붙여넣기')!;
+  await act(async () => { await alternate.props.onClick(); });
+  expect(tabs[0]?.location.href).toBe(authorizeUrl);
+  const input = tree!.root.findAllByType('input').find(node => node.props.type === 'password')!;
+  await act(async () => { input.props.onChange({ target: { value: callbackUrl } }); });
+  await act(async () => { await tree!.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
+  expect(input.props.value).toBe('');
+  await act(async () => { await intervals.get(1)!(); });
+  expect(navigated).toContain('/setup/done');
 });

@@ -4,21 +4,18 @@
 // No price numbers or quota defaults are hardcoded here; plan rows carry entitlements in `member_plan_catalog`.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Database } from 'bun:sqlite';
-import { ensureOrgsSchema } from './org-schema';
+import { migrateOrgLedger } from './org-ledger.js';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { nexusRootDir } from '../paths.js';
+import type { OrgAdapterColumns } from './org-adapter-columns.js';
 
 export type OrgStatus = 'active' | 'grace' | 'suspended';
 export type OrgMemberRole = 'member' | 'org-admin';
 export type OrgSignupRequestStatus = 'pending' | 'created' | 'declined';
 
-export interface OrgRecord {
-  readonly id: string;
-  readonly slug: string;
+export interface OrgRecord extends OrgAdapterColumns {
   readonly displayName: string;
-  readonly plan: string;
-  readonly trialEndsAt: string | null;
   readonly status: OrgStatus;
   readonly settings: Readonly<Record<string, unknown>>;
   readonly createdBy: string;
@@ -230,7 +227,7 @@ function rowToOrg(row: {
     settings: parseSettings(row.settings_json),
     createdBy: row.created_by,
     createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    updatedAt: row.updated_at || row.created_at,
   };
 }
 
@@ -254,40 +251,8 @@ export function createOrgAdminStore(options: {
 
   const nowIso = () => new Date((options.now ?? Date.now)()).toISOString();
 
-  ensureOrgsSchema(db);
+  migrateOrgLedger(db);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS org_memberships (
-      org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-      member_id TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('member', 'org-admin')),
-      via_code TEXT,
-      joined_at TEXT NOT NULL,
-      left_at TEXT,
-      PRIMARY KEY (org_id, member_id)
-    );
-    CREATE INDEX IF NOT EXISTS org_memberships_member ON org_memberships(member_id, left_at);
-    CREATE TABLE IF NOT EXISTS org_signup_codes (
-      code TEXT PRIMARY KEY COLLATE BINARY,
-      org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-      starts_at TEXT,
-      ends_at TEXT,
-      max_uses INTEGER CHECK(max_uses IS NULL OR max_uses > 0),
-      uses_count INTEGER NOT NULL DEFAULT 0 CHECK(uses_count >= 0),
-      revoked_at TEXT,
-      created_at TEXT NOT NULL,
-      created_by TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS org_signup_codes_org ON org_signup_codes(org_id, revoked_at);
-    CREATE TABLE IF NOT EXISTS org_signup_requests (
-      id TEXT PRIMARY KEY,
-      member_id TEXT NOT NULL,
-      company_name TEXT NOT NULL,
-      contact_note TEXT,
-      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'created', 'declined')),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS org_signup_requests_status ON org_signup_requests(status, created_at);
     CREATE TABLE IF NOT EXISTS org_events (
       id TEXT PRIMARY KEY,
       org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
@@ -414,14 +379,14 @@ export function createOrgAdminStore(options: {
       if (!CODE_RE.test(code)) {
         throw new Error(`invalid signup code '${code}' (4..64 alphanumeric/hyphen/underscore chars)`);
       }
-      const existing = db.query('SELECT code FROM org_signup_codes WHERE code = ?').get(code) as { code: string } | null;
+      const existing = db.query('SELECT code FROM org_signup_codes WHERE code = ? COLLATE NOCASE').get(code) as { code: string } | null;
       if (existing) throw new Error(`signup code '${code}' already exists`);
 
       const at = nowIso();
       db.query(
         `INSERT INTO org_signup_codes (code, org_id, starts_at, ends_at, max_uses, uses_count, revoked_at, created_at, created_by)
          VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
-      ).run(code, org.id, startsAt, endsAt, maxUses, at, input.actorEmailSha256);
+      ).run(code, org.id, startsAt ?? '', endsAt, maxUses, at, input.actorEmailSha256);
       appendEvent(org.id, 'org.code.issued', { code, maxUses, startsAt, endsAt }, input.actorEmailSha256, at);
       return {
         org,
@@ -444,7 +409,7 @@ export function createOrgAdminStore(options: {
       if (!org) throw new Error(`org not found: ${orgRef}`);
       const rows = db
         .query(
-          `SELECT code, org_id, starts_at, ends_at, max_uses, uses_count, revoked_at, created_at, created_by
+          `SELECT code, org_id, starts_at, ends_at, max_uses, uses_count + (SELECT COUNT(*) FROM org_memberships m WHERE m.via_code = org_signup_codes.code COLLATE NOCASE) AS uses_count, revoked_at, created_at, created_by
            FROM org_signup_codes WHERE org_id = ? ORDER BY created_at ASC, code ASC`,
         )
         .all(org.id) as Array<{
@@ -461,7 +426,7 @@ export function createOrgAdminStore(options: {
       return rows.map(r => ({
         code: r.code,
         orgId: r.org_id,
-        startsAt: r.starts_at,
+        startsAt: r.starts_at || null,
         endsAt: r.ends_at,
         maxUses: r.max_uses,
         usesCount: Number(r.uses_count ?? 0),

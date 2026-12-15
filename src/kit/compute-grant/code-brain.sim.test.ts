@@ -11,7 +11,7 @@ import { Command } from 'commander';
 import { registerAiConnectCommand } from '../../cli/ai-connect-cli.js';
 import { _resetKeyCacheForTests, getOpenRouterApiKey } from '../../config.js';
 import { checkSetupStatus, readNexusSetupMode } from '../../nexus/setup-status.js';
-import { hydrateEnvFromVault, liveVaultKeyDeps } from '../../nexus/boot-vault-keys.js';
+import { hydrateEnvFromVault, liveVaultKeyDeps, nexusBrainBoot } from '../../nexus/boot-vault-keys.js';
 import { buildUserConfig } from '../../user-config.js';
 import type { UserConfig } from '../../user-config/types.js';
 import { decideProviderForConfig, getProviderForConfig } from '../../llm.js';
@@ -351,7 +351,7 @@ describe('DESKTOP-HUB-KEY-NOT-BRAIN — a key from «Connect your AI» is the br
       wireTool: async () => { wired = true; return null; },
       print: (s) => lines.push(s),
     }) });
-    await expect(cli.parseAsync(['node', 'eln', 'ai', 'key'])).rejects.toThrow('vault unavailable');
+    await expect(cli.parseAsync(['node', 'eln', 'ai', 'key'])).rejects.toThrow('could not save the key in the vault');
     expect(writes).toBe(1);
     expect(wired).toBe(false);
     expect(vault.size).toBe(0);
@@ -521,9 +521,9 @@ describe('DESKTOP-CODE-BRAIN-PROVIDER — the configured provider with no route 
   test('empty vault on restart preserves the provider and stays in setup', async () => {
     const w = configWorld({ provider: 'openai-codex', apiKey: '' });
     const original = structuredClone(w.cfg());
-    const filled = await hydrateEnvFromVault({ names: () => [OR_ENV], vaultGet: async () => undefined }, process.env);
-    expect(filled).toEqual([]);
-    expect(healBrainRoute(loadAiConnectPolicy().providers, process.env, w.deps)).toBeNull();
+    const boot = await nexusBrainBoot(process.env, { vault: { names: () => [OR_ENV], vaultGet: async () => undefined }, route: w.deps });
+    expect(boot.vault).toEqual([]);
+    expect(boot.healed).toBeNull();
     expect(w.cfg()).toEqual(original);
     expect(w.saves).toHaveLength(0);
     const setup = readNexusSetupMode({ ELANOUS_NEXUS_SETUP_MODE: '1' }, () => checkSetupStatus({ cfg: w.cfg(), pwaBuilt: true, codexOAuthAvailable: () => false, exists: () => false }));
@@ -533,9 +533,9 @@ describe('DESKTOP-CODE-BRAIN-PROVIDER — the configured provider with no route 
   test('vault read failure on restart preserves config and stays in setup', async () => {
     const w = configWorld({ provider: 'openai-codex', model: 'gpt-5.5-codex', apiKey: '' });
     const original = structuredClone(w.cfg());
-    const filled = await hydrateEnvFromVault({ names: () => [OR_ENV], vaultGet: async () => { throw new Error('vault read failed'); } }, process.env);
-    expect(filled).toEqual([]);
-    expect(healBrainRoute(loadAiConnectPolicy().providers, process.env, w.deps)).toBeNull();
+    const boot = await nexusBrainBoot(process.env, { vault: { names: () => [OR_ENV], vaultGet: async () => { throw new Error('vault read failed'); } }, route: w.deps });
+    expect(boot.vault).toEqual([]);
+    expect(boot.healed).toBeNull();
     expect(w.cfg()).toEqual(original);
     expect(w.saves).toHaveLength(0);
     const setup = readNexusSetupMode({ ELANOUS_NEXUS_SETUP_MODE: '1' }, () => checkSetupStatus({ cfg: w.cfg(), pwaBuilt: true, codexOAuthAvailable: () => false, exists: () => false }));
@@ -545,15 +545,12 @@ describe('DESKTOP-CODE-BRAIN-PROVIDER — the configured provider with no route 
   test('config write failure during restart preserves the old config and setup state', async () => {
     const w = configWorld({ provider: 'openai-codex', model: 'gpt-5.5-codex', apiKey: '' });
     const original = structuredClone(w.cfg());
-    await hydrateEnvFromVault({ names: () => [OR_ENV], vaultGet: async () => 'sk-or-v1-synthetic-restart' }, process.env);
-    _resetKeyCacheForTests();
     let attempts = 0;
     w.deps.save = () => { attempts++; throw new Error('config write failed'); };
-    // loadBrainKeys catches the heal error so the daemon proceeds to its setup check.
-    let healed = null;
-    try { healed = healBrainRoute(loadAiConnectPolicy().providers, process.env, w.deps); } catch { /* boot continues */ }
+    const boot = await nexusBrainBoot(process.env, { vault: { names: () => [OR_ENV], vaultGet: async () => 'sk-or-v1-synthetic-restart' }, route: w.deps });
+    expect(boot.vault).toContain(OR_ENV);
     expect(attempts).toBe(1);
-    expect(healed).toBeNull();
+    expect(boot.healed).toBeNull();
     expect(w.cfg()).toEqual(original);
     const setup = readNexusSetupMode({ ELANOUS_NEXUS_SETUP_MODE: '1' }, () => checkSetupStatus({ cfg: w.cfg(), pwaBuilt: true, codexOAuthAvailable: () => false, exists: () => false }));
     expect(setup.setupMode).toBe(true);

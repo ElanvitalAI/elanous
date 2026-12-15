@@ -83,6 +83,7 @@ export interface HandPoolInput {
    * the ledgers alone decide, as before).
    */
   readonly panes?: ReadonlyMap<string, PoolPane>;
+  readonly streamHeartbeats?: ReadonlyMap<string, number>;
   readonly idleCloseHours?: number;
   /** BLOCK-CHURN-AT-DOOR ⑤ — registry aliases (old name → current). An old name is the renamed hand's: its pane is folded into
    *  the current name (paneStatesOf), so the old row is a tab that is gone — not a pool row. Absent = no aliases. */
@@ -181,13 +182,17 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
     const open = owned.filter((c) => (c.status === 'yellow' || c.status === 'red') && !cellLanded(c.evidence, input.landedPrs))
       .sort((a, b) => (ms(b.updatedAt) ?? 0) - (ms(a.updatedAt) ?? 0));
     const pane = input.panes?.get(seat);
+    const streamAt = input.streamHeartbeats?.get(seat);
+    const facts = paneFacts(pane);
+    const heartbeatAt = streamAt === undefined ? facts.heartbeatAt : Math.max(streamAt, facts.heartbeatAt ?? streamAt);
+    const activity = { ...facts, ...(heartbeatAt !== undefined ? { heartbeatAt } : {}) };
     const writerCell = writerCells.get(seat);
     const cell = writerCell ?? open[0];
     // OWNER-IDLE-WAKE: the pane list was read and this hand has no live pane → a registry row, never counted as idle.
     if (input.panes && (!pane || pane.state === 'EXITED')) {
       const since = lastSeen(seat, owned, pane);
       out.push({ seat, home, state: 'no-pane', ...(cell ? { cell: cell.id } : {}), ...(since !== undefined ? { since } : {}), lent: false,
-        closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}), ...paneFacts(pane) });
+        closeCandidate: streamAt === undefined && closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}), ...activity });
       continue;
     }
     if (cell) {
@@ -196,21 +201,21 @@ export function buildHandPool(input: HandPoolInput): HandPoolEntry[] {
       const since = ms(writerCell?.writer?.at) ?? ms(claim?.at) ?? ms(cell.updatedAt);
       const ownerIdle = !writerCell && pane?.state === 'IDLE' && input.now - pane.since >= OWNER_IDLE_WAKE_MS;
       out.push({ seat, home, state: 'working', scope, cell: cell.id, ...(since !== undefined ? { since } : {}), lent: scope !== home, closeCandidate: false,
-        ...(pane ? { pane: pane.state } : {}), ...(ownerIdle ? { ownerIdle: true } : {}), ...paneFacts(pane) });
+        ...(pane ? { pane: pane.state } : {}), ...(ownerIdle ? { ownerIdle: true } : {}), ...activity });
       continue;
     }
     // SEAT-POOL-IDLE-IGNORES-WIP: a live work (WIP) lease is work, whatever the pane says — never idle, never lent.
     if (input.wipLeaseSeats?.has(seat)) {
-      out.push({ seat, home, state: 'working', scope: home, ...(pane ? { since: pane.since, pane: pane.state } : {}), lent: false, closeCandidate: false, ...paneFacts(pane) });
+      out.push({ seat, home, state: 'working', scope: home, ...(pane ? { since: pane.since, pane: pane.state } : {}), lent: false, closeCandidate: false, ...activity });
       continue;
     }
     if (pane && BUSY_PANE.has(pane.state)) {
-      out.push({ seat, home, state: 'working', scope: home, since: pane.since, lent: false, closeCandidate: false, pane: pane.state, ...paneFacts(pane) });
+      out.push({ seat, home, state: 'working', scope: home, since: pane.since, lent: false, closeCandidate: false, pane: pane.state, ...activity });
       continue;
     }
     const since = lastSeen(seat, owned, pane);
     out.push({ seat, home, state: 'idle', ...(since !== undefined ? { since } : {}), lent: false,
-      closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}), ...paneFacts(pane) });
+      closeCandidate: closeCandidate(seat, since), ...(pane ? { pane: pane.state } : {}), ...activity });
   }
   return out;
 }

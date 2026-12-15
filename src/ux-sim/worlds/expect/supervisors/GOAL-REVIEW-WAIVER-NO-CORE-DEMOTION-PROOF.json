@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-WAIVER-NO-CORE-DEMOTION-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 REVIEW-WAIVER-NO-CORE-DEMOTION",
+      "reason": "The waiver tick writes no waiver for a reviewer core must a second model calls edge (second judgment off; switched on, the must still blocks) and the gate stays review-fail; an edge-only FAIL is still delegated and admitted; land-one refuses with review FAIL after decision when a FAIL is saved between the decision and the merge."
+    }
+  }
+}

@@ -434,3 +434,14 @@ describe('authorizeRequest — ELS-HERDR-CLI-PARITY ② : 무소유 탭 닫기 �
     expect(authorizeRequest(roles[0]!, { op: 'close-tab', tab: 't-op', confirmed: true }, 'w', undefined, opTab).allow).toBe(true);
   });
 });
+
+test('cli-worker reaches dispatch for every pane role (opener seat or OP is judged there, CLI-WORKER-SOCKET-COMMANDS)', () => {
+  const roles: ServerRole[] = [
+    { kind: 'op', pane: 'p-op' },
+    { kind: 'hand', seat: 'HAND-OPENER', pane: 'p-hand', workspaces: ['Workers'] },
+    { kind: 'peer', seat: 'OP', pane: 'p-peer', pid: 1, uid: 501 },
+  ];
+  for (const role of roles) for (const action of ['send', 'steer', 'answer'] as const) {
+    expect(authorizeRequest(role, { op: 'cli-worker', pane: 'p-cli', action }, 'Workers', [])).toEqual({ allow: true });
+  }
+});

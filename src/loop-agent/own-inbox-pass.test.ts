@@ -9,6 +9,7 @@ import { buildFederationLadder, handClosedOn, readHandMail } from '../msg/hand-r
 import { busPost, readAcks } from '../op-context-bus/bus.js';
 import { answerOwnHands, foldOwnBacklog, ownBusSpaces, runOwnInboxPass, undoBacklogFold } from './own-inbox-pass.js';
 import { loopVoiceLine } from './voice-line.js';
+import { budget, withTickBudget } from '../kit/tick-clock/index.js';
 
 const root = mkdtempSync(join(tmpdir(), 'own-inbox-pass-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -118,5 +119,62 @@ test('the pass reads the bus like a tab: an item addressed to the agent rides th
     expect(readAcks(dir, 'HQ').map(x => x.by)).toEqual(['TRAIN-MANAGER']);
     const again = await runOwnInboxPass({ address: 'TRAIN-MANAGER', l0: 'OP', space: 'OP', store, stateRoot: dir, now: new Date(), voice: async () => { throw new Error('not called'); } });
     expect(again).toMatchObject({ read: 0, busRead: 0, busAcked: [] });
+  } finally { store.close(); }
+});
+
+test('a slow 500-mail fold leaves unread rows for the next tick', async () => {
+  const { store } = fresh();
+  try {
+    const ids = Array.from({ length: 500 }, (_, i) =>
+      store.post({ from: 'TC', to: 'GUARDIAN', kind: 'info', body: `old mail ${i}` }).id);
+    const now = new Date(Date.now() + 7 * HOUR);
+    let clock = 0;
+    const recordReceipt = store.recordReceipt.bind(store);
+    store.recordReceipt = input => {
+      if (input.state === 'seen') clock += 1000;
+      return recordReceipt(input);
+    };
+    const first = withTickBudget(budget('wall', { wall: 5 }, { clock: () => clock }),
+      () => foldOwnBacklog({ address: 'GUARDIAN', store, now }));
+    expect({ clock, seen: first.seen }).toEqual({ clock: 5000, seen: 5 });
+    expect(store.explicitAck('GUARDIAN', ids[5]!)).toBeNull();
+    const next = withTickBudget(budget('wall', { wall: 5 }, { clock: () => clock }),
+      () => foldOwnBacklog({ address: 'GUARDIAN', store, now }));
+    expect(next.seen).toBe(5);
+    expect(store.explicitAck('GUARDIAN', ids[5]!)).toBe('acked');
+  } finally { store.close(); }
+});
+
+test('slow classification commits a prefix and resumes older mail across ticks', async () => {
+  const { dir, store } = fresh();
+  try {
+    const now = new Date(Date.now() + 7 * HOUR);
+    const ids = Array.from({ length: 60 }, (_, i) => store.post({
+      from: 'TC', to: 'JUD-B', kind: 'info', body: `Fixture ${i}`, ...(i === 59 ? { refs: ['crown'] } : {}),
+    }).id);
+    let ms = 0;
+    const classified: number[] = [];
+    const getMessage = store.getMessage.bind(store);
+    store.getMessage = id => {
+      classified.push(id);
+      ms += 600;
+      return getMessage(id);
+    };
+    const tick = () => {
+      ms = 0;
+      classified.length = 0;
+      return withTickBudget(budget('mail', { mail: 5 }, { clock: () => ms }), () =>
+        runOwnInboxPass({ store, stateRoot: dir, now, address: 'JUD-B', l0: 'OP',
+          max: 0, disposeLedgerFile: join(dir, 'disposition.jsonl'), voice: async () => ({ reply: 'fixture', refs: [], folded: false }) }));
+    };
+    const first = await tick();
+    const firstClassified = classified.slice();
+    const second = await tick();
+    expect(first.disposition?.entry?.disposed.infoAuto).toBeGreaterThan(0);
+    expect(second.disposition?.entry?.disposed.infoAuto).toBeGreaterThan(0);
+    expect(classified[0]).toBeLessThan(firstClassified[0]!);
+    expect(first.disposition?.cursor).toBeLessThan(ids.at(-1)!);
+    expect(store.explicitAck('JUD-B', ids.at(-2)!)).toBe('acked');
+    expect(store.explicitAck('JUD-B', ids.at(-1)!)).toBeNull();
   } finally { store.close(); }
 });

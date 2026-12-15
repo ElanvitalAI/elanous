@@ -18,7 +18,37 @@
       "listingStatus": "draft",
       "design": "docs/conductor/ELANOUS-DESIGN.md",
       "desktopModule": "apps/desktop/src/design/",
-      "thirdPartyNotices": "THIRD_PARTY_NOTICES.md"
+      "thirdPartyNotices": "THIRD_PARTY_NOTICES.md",
+      "paletteBundles": [
+        {
+          "id": "open-color",
+          "name": "Open Color",
+          "license": "MIT",
+          "notice": "notices/open-color.txt",
+          "colors": ["#f8f9fa", "#212529", "#228be6", "#12b886", "#fd7e14"]
+        },
+        {
+          "id": "radix",
+          "name": "Radix Colors",
+          "license": "MIT",
+          "notice": "notices/radix.txt",
+          "colors": ["#fcfcfd", "#1c2024", "#8ec8f6", "#0090ff", "#0d74ce"]
+        },
+        {
+          "id": "tailwind",
+          "name": "Tailwind CSS",
+          "license": "MIT",
+          "notice": "notices/tailwind.txt",
+          "colors": ["#f8fafc", "#020617", "#4f46e5", "#059669", "#f59e0b"]
+        },
+        {
+          "id": "material-3",
+          "name": "Material 3",
+          "license": "Apache-2.0",
+          "notice": "notices/material-3.txt",
+          "colors": ["#fffbff", "#1d1b20", "#6750a4", "#625b71", "#7d5260"]
+        }
+      ]
     }
   }
 }

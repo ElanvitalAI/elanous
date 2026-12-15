@@ -1,0 +1,14 @@
+# OP-PHASE-LEDGER (대표 12-01 21:0x): the train follows the OP phase (graphs/policies/op-phase.yaml · `eln phase show`) — knobs = own
+# policy keys per phase (a phase not named = the policies: number) · the v3 tick runs with them (kit/op-phase overlay) and leaves one
+# observed ⊕ capacity row. FAST (lane room · queue jump) now opens with the phase (ACCEL · SURGE), not a separate window.
+knobs:
+  pins_active_max: { NORMAL: 4,   ACCEL: 6,  SURGE: 8,  MAINT: 2,   BUDGET-TIGHT: 4,   RECOVERY: 2 }    # RECOVERY: fewer lanes · the owner's fix first (desired.recovery)
+  pin_ttl_min:     { NORMAL: 120, ACCEL: 90, SURGE: 60, MAINT: 180, BUDGET-TIGHT: 120 }
+  cooldown_min:    { NORMAL: 30,  ACCEL: 15, SURGE: 10, MAINT: 60,  BUDGET-TIGHT: 30,  RECOVERY: 10 }
+capacity:
+  rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', jsonl: true, path: [lands] }
+  room:       { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, cap] }
+  # LAND-CAPACITY-AUTOSCALE ① (PIPELINE-RNR §5 · the stage's demand is its A's own row — never the guardian's echo): the land
+  # graph's landable backlog (ready heads that took no slot and run no land job) and the oldest one's ready age (last-tick.json demand)
+  queue:         { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queue] }
+  queue_age_min: { file: '{stateRoot}/land-graph/last-tick.json', path: [demand, queueAgeMin] }

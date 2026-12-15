@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/QA-UP-MAIL-QUESTION-HAND-T1-TC-581016": {
+      "expect": "green",
+      "greenSince": "2026-12-14 QA-UP-MAIL-QUESTION-HAND-T1-TC-581016",
+      "reason": "In a synthetic four-hour window the existing prerequisite door answers four tagged HAND-T1 questions, leaving 2 of 5 TC questions unanswered. Unmatched and bypassed posts retain their original delivery."
+    }
+  }
+}

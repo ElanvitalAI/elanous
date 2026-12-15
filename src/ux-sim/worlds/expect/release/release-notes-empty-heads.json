@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-NOTES-EMPTY-HEADS": {
+      "expect": "green",
+      "reason": "A version draft receives a cut-based summary, and an empty summary stops the release with one card.",
+      "greenSince": "2026-12-14 RELEASE-NOTES-EMPTY-HEADS"
+    },
+    "release/RELEASE-NOTES-EMPTY-HEADS-EDGES": {
+      "expect": "green",
+      "reason": "Customer names, internal paths and secret-like content stop publication. An unchanged cut uses its committed draft.",
+      "greenSince": "2026-12-14 RELEASE-NOTES-EMPTY-HEADS"
+    },
+    "release/RELEASE-NOTES-EMPTY-HEADS-EVENT": {
+      "expect": "green",
+      "reason": "The three landed commits reach the summary graph, and its What you get section reaches the public notes artifact.",
+      "greenSince": "2026-12-14 RELEASE-NOTES-EMPTY-HEADS"
+    }
+  }
+}

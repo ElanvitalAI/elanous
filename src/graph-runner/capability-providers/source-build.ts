@@ -253,7 +253,7 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
             && generated.resume?.planDigest && generated.resume.planDigest !== resume.planDigest) generated = await generate();
           if (!generated.ok) {
             const checkpoint = generated.code !== 'INVALID_RESUME' && generated.resume
-              ? await host.save(grant, generated.resume.planDigest, generated.files, context.signal) : undefined;
+              ? await host.save(grant, generated.resume.planDigest, generated.resume.files, context.signal) : undefined;
             return { ok: false, outcome: 'failed', error: generated.code, evidence: { ...evidence(), checkpoint } };
           }
           if (!environment) throw new Error('BUILD_ENVIRONMENT_UNAVAILABLE');
@@ -270,14 +270,14 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
                 previousContent: previous.get(String(row(request.file).path)) }), options.signal, initialFilesBudget)).text;
             } });
             if (!generated.ok) {
-              const checkpoint = generated.resume ? await host.save(grant, generated.resume.planDigest, generated.files, context.signal) : undefined;
+              const checkpoint = generated.resume ? await host.save(grant, generated.resume.planDigest, generated.resume.files, context.signal) : undefined;
               return { ok: false, outcome: 'failed', error: generated.code, evidence: { ...evidence(), checkpoint } };
             }
             imports = unavailableImports(generated.files, environment);
           }
           if (imports.length) return { ok: false, outcome: 'failed', error: 'BUILD_IMPORTS_UNAVAILABLE',
             evidence: { ...evidence(), unavailableImports: imports, environmentReceiptSha256: environmentReceipt?.sha256 } };
-          const checkpoint = generated.resume ? await host.save(grant, generated.resume.planDigest, generated.files, context.signal) : undefined;
+          const checkpoint = generated.resume ? await host.save(grant, generated.resume.planDigest, generated.resume.files, context.signal) : undefined;
           return done({ checkpoint, files: generated.files.length, receipts: generated.receipts, buildComplete: false });
         }
         if (stage === 'verify') {
@@ -317,7 +317,7 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
                   previousContent: previous.get(target) }), options.signal, repairBudgets[repair]!)).text;
               } finally { await report({ round, phase: 'repair', target, llmCallAt, note: 'repair call ended' }); }
             } });
-            if (generated.resume) await host.save(grant, generated.resume.planDigest, generated.files, context.signal);
+            if (generated.resume) await host.save(grant, generated.resume.planDigest, generated.resume.files, context.signal);
             if (!generated.ok) return { ok: false, outcome: 'failed', error: generated.code, evidence: evidence() };
           }
           throw new Error('BUILD_TESTS_EXHAUSTED');

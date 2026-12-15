@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { appendRepairRow, boardOf, classifyTarget, excludedHeads, globRe, hostOrderFor, inParallel, keyCovered, landExcluded, loadRepairPolicy, noteRepairWake, parseRepairPolicy, readRepairRows, readRepairWake, remoteFocused, repairConversion, repairedWaiting, repairLaneLine, selectTargets, smartMergeEngineHash, type RepairPolicy, type RepairRow } from './repair-lane.js';
+import { appendRepairRow, boardOf, classifyTarget, excludedHeads, globRe, hostOrderFor, inParallel, keyCovered, landExcluded, loadRepairPolicy, noteRepairWake, parseRepairPolicy, readExcludedRepairHeads, readRepairRows, readRepairWake, remoteFocused, repairConversion, repairedWaiting, repairLaneLine, selectTargets, smartMergeEngineHash, type RepairPolicy, type RepairRow } from './repair-lane.js';
 import { readCases } from '../case-ledger/index.js';
 import { runRepairLaneStallPatrol } from '../immune/repair-stall.js';
 import { GitWorld } from './fixture.js';
@@ -75,6 +75,21 @@ describe('targets · unrepairable · board', () => {
       landRows: [refused(201, 1), refused(201, 2), refused(202, 1), refused(202, 2)], triage: [], repairRows: [], behind: () => 999 });
     expect(r.targets.map(t => t.pr)).toEqual([202]);
   });
+  test('live exclusions are keyed by the exact PR and head and ignore synthetic decisions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repair-heads-'));
+    try {
+      expect(readExcludedRepairHeads(root, P).size).toBe(0);
+      const row = { at: at(0), pr: 101, head: 'old-head', result: 'needs-rebuild', why: 'spent' } as const;
+      appendRepairRow(root, row);
+      appendRepairRow(root, { ...row, head: 'new-head', synthetic: true });
+      const exclusions = readExcludedRepairHeads(root, P);
+      expect([...exclusions.keys()]).toEqual(['101@old-head']);
+      expect(exclusions.get('101@old-head')?.state).toBe('needs-rebuild');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('3 failed repairs on a head → unrepairable · a rework → off the line · a new head comes back', () => {
     const rows: RepairRow[] = [
       { at: at(90), pr: 101, head: 'h101', result: 'red', why: 'focused RED' }, { at: at(60), pr: 101, head: 'h101', result: 'failed', why: 'guard' },

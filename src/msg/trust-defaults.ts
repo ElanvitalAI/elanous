@@ -13,6 +13,7 @@ export interface TrustDefaults {
   readonly federationRelays: ReadonlySet<string>;
   readonly scheduledPromptPrefixes: readonly string[];
   readonly claudeOpSession: { readonly principal: string; readonly runtimeNames: readonly string[]; readonly seatDir: string };
+  readonly claudeOpSshProofMs?: number;
   readonly neverAuto: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -22,6 +23,7 @@ const FALLBACK: TrustDefaults = {
   federationRelays: new Set(['CLAUDE-OP', 'TG-OP']),
   scheduledPromptPrefixes: ['[예약', '[scheduled'],
   claudeOpSession: { principal: 'CLAUDE-OP', runtimeNames: ['claude'], seatDir: 'OP' },
+  claudeOpSshProofMs: 0,
   neverAuto: {},
 };
 
@@ -48,6 +50,8 @@ export function trustDefaultsFrom(doc: unknown): TrustDefaults {
       runtimeNames: names.length ? names : FALLBACK.claudeOpSession.runtimeNames,
       seatDir: typeof session.seat_dir === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(session.seat_dir.trim()) ? session.seat_dir.trim() : FALLBACK.claudeOpSession.seatDir,
     },
+    claudeOpSshProofMs: typeof d.claude_op_ssh_proof_ms === 'number' && Number.isSafeInteger(d.claude_op_ssh_proof_ms) && d.claude_op_ssh_proof_ms > 0
+      ? d.claude_op_ssh_proof_ms : FALLBACK.claudeOpSshProofMs,
     neverAuto,
   };
 }

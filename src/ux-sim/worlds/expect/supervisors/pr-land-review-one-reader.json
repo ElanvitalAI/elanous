@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-LAND-REVIEW-ONE-READER": {
+      "expect": "green",
+      "reason": "REVIEW-ONE-READER-PR-LAND: pr land's review evidence step follows the train review reader (review-gate-live over land-review-hold.yaml reviewAdmission) — admit passes with the reader's via/why, refuse keeps review-verdict-fail, a moved head is unmeasured and fails closed.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

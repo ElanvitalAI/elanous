@@ -1,10 +1,13 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, statSync, rmSync, symlinkSync, renameSync, writeFileSync, lstatSync } from 'node:fs';
+import { mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, statSync, rmSync, symlinkSync, renameSync, writeFileSync, lstatSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep } from 'node:path';
-import { homedir, platform, userInfo } from 'node:os';
+import { homedir, platform, tmpdir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { parse as parseYaml } from 'yaml';
 import { decideRestartNeeded, type RestartNeededResult } from './nexus-restart-needed.js';
 import { debug } from '../debug/log.js';
 import { readPwaBuildMarkerCommit, staticExportProblem } from './pwa-build.js';
+import { userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
+import { loadOnboardingPolicy } from './doctor-onboarding.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -147,6 +150,8 @@ export interface SelfUpdateResult {
   missingFixes?: string;
   /** 실패율 측정 원천이 없으면 자동 되돌림이 판단되지 않는다 — 측정 원천은 다음 조각(EDGE-RAIL2 범위 밖). */
   autoRollback?: 'active' | 'inactive-no-failure-rate';
+  /** WIN-UPDATE-FILE-LOCK: ordered Windows stop-verify and file replacement trace rows. */
+  winFileLockSteps?: WindowsFileLockStepRow[];
 }
 
 export interface RelayUpdateOutcome {
@@ -897,6 +902,359 @@ const execute = (command: string, args: string[], cwd: string, options?: { timeo
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.error?.message ?? result.stderr ?? '' };
 };
 
+export interface WinUpdateFileLockPolicy {
+  readonly stopVerifyTimeoutMs: number;
+  readonly stopVerifyPollMs: number;
+  readonly stopVerifyMinMs: number;
+  readonly stopVerifyMaxMs: number;
+  readonly asidePrefix: string;
+}
+
+export interface WindowsProcessIdentity {
+  /** Absolute path to the live process executable image (e.g. C:\...\bun.exe). */
+  readonly executablePath: string;
+  /** Process creation timestamp in UTC epoch milliseconds. */
+  readonly startedAtMs: number;
+}
+
+export type WindowsDaemonProbeState =
+  | { readonly kind: 'stopped' }
+  | { readonly kind: 'owned'; readonly pid: number }
+  | { readonly kind: 'uncertain'; readonly pid: number; readonly reason: string };
+
+export interface WindowsStopProbe {
+  /** Returns verified daemon state (stopped · owned · uncertain); takes precedence over runningPid. */
+  readonly probeState?: () => WindowsDaemonProbeState;
+  /** Returns the owned daemon pid if running, or null once stopped. */
+  readonly runningPid?: () => number | null;
+  /** Sends a graceful stop request only to a verified owned daemon pid. */
+  readonly requestStop?: (pid: number) => void;
+  /** Clock in milliseconds (injectable for deterministic tests). */
+  readonly now?: () => number;
+  /** Policy YAML path override (defaults to graphs/policies/update-all.yaml). */
+  readonly policyPath?: string;
+}
+
+export interface CreateWindowsStopProbeOpts {
+  readonly prefix: string;
+  readonly policy: WinUpdateFileLockPolicy;
+  readonly runtimePaths?: readonly string[];
+  readonly expectedBunPaths?: readonly string[];
+  readonly isPidAlive?: (pid: number) => boolean;
+  readonly inspectProcess?: (pid: number) => WindowsProcessIdentity | null;
+  readonly killPid?: (pid: number) => void;
+  readonly now?: () => number;
+  readonly policyPath?: string;
+  readonly shell?: Pick<ShellAdapterDeps, 'env' | 'existsSync'>;
+}
+
+export interface WindowsFileLockStepRow {
+  readonly step: 'stop-verify' | 'bun-rename-aside' | 'bun-copy' | 'shim-stage' | 'shim-swap' | 'junction-switch' | 'rollback' | 'failed';
+  readonly status: 'ok' | 'timed-out' | 'rolled-back' | 'partial' | 'failed';
+  readonly target?: string;
+  readonly detail?: string;
+}
+
+function defaultUpdateAllPolicyPath(): string {
+  return join(import.meta.dir, '../../graphs/policies/update-all.yaml');
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+/** Reads and clamps WIN-UPDATE-FILE-LOCK timing bounds from graphs/policies/update-all.yaml (throws if malformed). */
+export function loadWinUpdateFileLockPolicy(policyPath: string = defaultUpdateAllPolicyPath()): WinUpdateFileLockPolicy {
+  const raw = parseYaml(readFileSync(policyPath, 'utf8')) as {
+    win_update_file_lock?: {
+      stop_verify_timeout_ms?: unknown;
+      stop_verify_poll_ms?: unknown;
+      stop_verify_min_ms?: unknown;
+      stop_verify_max_ms?: unknown;
+      aside_prefix?: unknown;
+    };
+  } | null;
+  const section = raw?.win_update_file_lock;
+  if (!section || typeof section !== 'object') {
+    throw new Error(`update-all policy missing win_update_file_lock section: ${policyPath}`);
+  }
+  const { stop_verify_min_ms, stop_verify_max_ms, stop_verify_timeout_ms, stop_verify_poll_ms, aside_prefix } = section;
+  if (!isPositiveSafeInt(stop_verify_min_ms) || !isPositiveSafeInt(stop_verify_max_ms) || stop_verify_max_ms < stop_verify_min_ms) {
+    throw new Error(`update-all policy win_update_file_lock clamp bounds invalid: ${policyPath}`);
+  }
+  if (!isPositiveSafeInt(stop_verify_timeout_ms) || !isPositiveSafeInt(stop_verify_poll_ms)) {
+    throw new Error(`update-all policy win_update_file_lock wait values invalid: ${policyPath}`);
+  }
+  if (typeof aside_prefix !== 'string' || !aside_prefix.startsWith('.') || aside_prefix.trim() !== aside_prefix) {
+    throw new Error(`update-all policy win_update_file_lock aside_prefix invalid: ${policyPath}`);
+  }
+  const stopVerifyTimeoutMs = Math.min(stop_verify_max_ms, Math.max(stop_verify_min_ms, stop_verify_timeout_ms));
+  const stopVerifyPollMs = Math.min(stopVerifyTimeoutMs, stop_verify_poll_ms);
+  return {
+    stopVerifyTimeoutMs,
+    stopVerifyPollMs,
+    stopVerifyMinMs: stop_verify_min_ms,
+    stopVerifyMaxMs: stop_verify_max_ms,
+    asidePrefix: aside_prefix,
+  };
+}
+
+function isOwnedPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function normalizeWindowsIdentityPath(filePath: string): string {
+  return filePath.trim().replace(/^\\\\\?\\/, '').replaceAll('/', '\\').toLowerCase();
+}
+
+function discoverExpectedWindowsBunPaths(prefix: string, env: Readonly<Record<string, string | undefined>> = process.env): string[] {
+  const candidates: string[] = [];
+  const add = (candidate: string | null | undefined) => {
+    const trimmed = candidate?.trim();
+    if (!trimmed) return;
+    candidates.push(trimmed);
+  };
+  try {
+    const shimText = readFileSync(join(prefix, 'bin', 'elanous.cmd'), 'utf8');
+    const match = /"([^"\r\n]+bun\.exe)"/i.exec(shimText);
+    if (match?.[1]) add(match[1]);
+  } catch { /* shim absent or unreadable */ }
+  if (basename(process.execPath).toLowerCase() === 'bun.exe') add(process.execPath);
+  const localAppData = env.LOCALAPPDATA?.trim();
+  if (localAppData) {
+    const bunRoot = join(localAppData, 'Elanous', 'runtime', 'bun');
+    try {
+      for (const entry of readdirSync(bunRoot)) add(join(bunRoot, entry, 'bun.exe'));
+    } catch { /* runtime bun dir absent */ }
+  }
+  return candidates;
+}
+
+function defaultInspectWindowsProcess(
+  pid: number,
+  policy: WinUpdateFileLockPolicy,
+  shellDeps?: Pick<ShellAdapterDeps, 'env' | 'existsSync'>,
+): WindowsProcessIdentity | null {
+  if (!isPositiveSafeInt(pid)) return null;
+  const shell = userShell({
+    platform: 'win32',
+    existsSync: shellDeps?.existsSync,
+    env: { ...(shellDeps?.env ?? process.env), SHELL: undefined, ELANOUS_GIT_BASH_PATH: undefined },
+  });
+  if (shell.kind !== 'pwsh' && shell.kind !== 'powershell') return null;
+  const command = `$p = Get-Process -Id ${pid} -ErrorAction Stop; [pscustomobject]@{ executablePath = $p.Path; startedAtUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress`;
+  const result = spawnSync(shell.path, [...shell.args, '-NoProfile', '-NonInteractive', '-Command', command], {
+    encoding: 'utf8',
+    timeout: policy.stopVerifyTimeoutMs,
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0 || !result.stdout?.trim()) return null;
+  try {
+    const parsed = JSON.parse(result.stdout.trim()) as { executablePath?: unknown; startedAtUtc?: unknown };
+    if (typeof parsed.executablePath !== 'string' || !parsed.executablePath.trim()) return null;
+    const startedAtMs = typeof parsed.startedAtUtc === 'string' ? Date.parse(parsed.startedAtUtc) : Number.NaN;
+    if (!Number.isFinite(startedAtMs)) return null;
+    return { executablePath: parsed.executablePath.trim(), startedAtMs };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * WIN-UPDATE-FILE-LOCK: builds a Windows daemon stop probe that verifies BOTH live executable image path
+ * (this installation's bun.exe) and process start time against runtime.json before allowing termination.
+ * If process identity cannot be verified (PID reuse, wrong image, start-time skew, or unreadable process),
+ * reports `uncertain` so the updater aborts without killing the process.
+ */
+export function createWindowsStopProbe(opts: CreateWindowsStopProbeOpts): WindowsStopProbe {
+  const runtimePaths = opts.runtimePaths ?? [
+    join(elanousStateRoot(), 'nexus', 'runtime.json'),
+    join(elanousStateRoot(), 'runtime.json'),
+  ];
+  const checkAlive = opts.isPidAlive ?? isOwnedPidAlive;
+  const inspect = opts.inspectProcess ?? ((pid: number) => defaultInspectWindowsProcess(pid, opts.policy, opts.shell));
+  const kill = opts.killPid ?? ((pid: number) => { process.kill(pid); });
+  const expectedSet = new Set(
+    (opts.expectedBunPaths ?? discoverExpectedWindowsBunPaths(opts.prefix, opts.shell?.env ?? process.env))
+      .map(normalizeWindowsIdentityPath)
+      .filter(Boolean),
+  );
+
+  const probeState = (): WindowsDaemonProbeState => {
+    let parsed: { pid?: unknown; startedAt?: unknown } | null = null;
+    for (const candidate of runtimePaths) {
+      try {
+        parsed = JSON.parse(readFileSync(candidate, 'utf8')) as { pid?: unknown; startedAt?: unknown };
+        break;
+      } catch { /* try next candidate */ }
+    }
+    if (!parsed || !isPositiveSafeInt(parsed.pid)) return { kind: 'stopped' };
+    const pid = parsed.pid;
+    if (!checkAlive(pid)) return { kind: 'stopped' };
+    if (pid === process.pid) {
+      return { kind: 'uncertain', pid, reason: 'runtime.json pid matches current updater process' };
+    }
+    const runtimeStartedAtMs = typeof parsed.startedAt === 'string' ? Date.parse(parsed.startedAt) : Number.NaN;
+    if (!Number.isFinite(runtimeStartedAtMs)) {
+      return { kind: 'uncertain', pid, reason: 'runtime.json missing valid startedAt' };
+    }
+    if (expectedSet.size === 0) {
+      return { kind: 'uncertain', pid, reason: 'expected installation bun.exe path unavailable' };
+    }
+    const identity = inspect(pid);
+    if (!identity || !identity.executablePath.trim() || !Number.isFinite(identity.startedAtMs)) {
+      return { kind: 'uncertain', pid, reason: 'live process identity unreadable' };
+    }
+    if (!expectedSet.has(normalizeWindowsIdentityPath(identity.executablePath))) {
+      return { kind: 'uncertain', pid, reason: `image path mismatch (${identity.executablePath})` };
+    }
+    const skewMs = Math.abs(identity.startedAtMs - runtimeStartedAtMs);
+    if (skewMs > opts.policy.stopVerifyTimeoutMs) {
+      return { kind: 'uncertain', pid, reason: `start time mismatch (${skewMs}ms skew)` };
+    }
+    return { kind: 'owned', pid };
+  };
+
+  return {
+    probeState,
+    requestStop(pid: number): void {
+      // Defense in depth: re-verify process identity immediately before signalling termination.
+      const state = probeState();
+      if (state.kind !== 'owned' || state.pid !== pid) return;
+      try { kill(pid); } catch { /* already exited */ }
+    },
+    ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.policyPath ? { policyPath: opts.policyPath } : {}),
+  };
+}
+
+function defaultWindowsStopProbe(
+  prefix: string,
+  policy: WinUpdateFileLockPolicy,
+  shellDeps?: Pick<ShellAdapterDeps, 'env' | 'existsSync'>,
+): WindowsStopProbe {
+  // Never inspect a non-Windows host's operational runtime.json during win32 seam tests.
+  if (process.platform !== 'win32') return { probeState: () => ({ kind: 'stopped' }) };
+  return createWindowsStopProbe({ prefix, policy, shell: shellDeps });
+}
+
+function readWindowsDaemonProbeState(probe: WindowsStopProbe): WindowsDaemonProbeState {
+  if (probe.probeState) return probe.probeState();
+  const pid = probe.runningPid?.() ?? null;
+  return pid === null ? { kind: 'stopped' } : { kind: 'owned', pid };
+}
+
+export async function verifyWindowsDaemonStopped(
+  probe: WindowsStopProbe,
+  policy: WinUpdateFileLockPolicy,
+  wait: (milliseconds: number) => Promise<void>,
+): Promise<{ stopped: boolean; uncertain?: boolean; pid: number | null; waitedMs: number; reason?: string; step: WindowsFileLockStepRow }> {
+  const now = probe.now ?? Date.now;
+  const initial = readWindowsDaemonProbeState(probe);
+  if (initial.kind === 'stopped') {
+    return {
+      stopped: true,
+      pid: null,
+      waitedMs: 0,
+      step: { step: 'stop-verify', status: 'ok', detail: 'daemon already stopped' },
+    };
+  }
+  if (initial.kind === 'uncertain') {
+    return {
+      stopped: false,
+      uncertain: true,
+      pid: initial.pid,
+      waitedMs: 0,
+      reason: initial.reason,
+      step: {
+        step: 'stop-verify',
+        status: 'failed',
+        target: `pid:${initial.pid}`,
+        detail: `process identity uncertain (${initial.reason}); not terminated`,
+      },
+    };
+  }
+  try { probe.requestStop?.(initial.pid); } catch { /* re-check via polling below */ }
+  const started = now();
+  let simulatedElapsed = 0;
+  let lastPid: number = initial.pid;
+  while (true) {
+    const elapsed = Math.max(0, now() - started, simulatedElapsed);
+    if (elapsed >= policy.stopVerifyTimeoutMs) {
+      return {
+        stopped: false,
+        pid: lastPid,
+        waitedMs: elapsed,
+        step: {
+          step: 'stop-verify',
+          status: 'timed-out',
+          target: `pid:${lastPid}`,
+          detail: `daemon pid ${lastPid} still running after ${policy.stopVerifyTimeoutMs}ms`,
+        },
+      };
+    }
+    const sleepMs = Math.min(policy.stopVerifyPollMs, policy.stopVerifyTimeoutMs - elapsed);
+    await wait(sleepMs);
+    simulatedElapsed += sleepMs;
+    const current = readWindowsDaemonProbeState(probe);
+    if (current.kind === 'stopped') {
+      const waitedMs = Math.max(0, now() - started, simulatedElapsed);
+      return {
+        stopped: true,
+        pid: initial.pid,
+        waitedMs,
+        step: {
+          step: 'stop-verify',
+          status: 'ok',
+          target: `pid:${initial.pid}`,
+          detail: `daemon pid ${initial.pid} stopped in ${waitedMs}ms`,
+        },
+      };
+    }
+    if (current.kind === 'uncertain') {
+      const waitedMs = Math.max(0, now() - started, simulatedElapsed);
+      return {
+        stopped: false,
+        uncertain: true,
+        pid: current.pid,
+        waitedMs,
+        reason: current.reason,
+        step: {
+          step: 'stop-verify',
+          status: 'failed',
+          target: `pid:${current.pid}`,
+          detail: `process identity uncertain (${current.reason}); not terminated`,
+        },
+      };
+    }
+    lastPid = current.pid;
+  }
+}
+
+export function parseWindowsFileLockSteps(stdout: string | undefined): WindowsFileLockStepRow[] {
+  if (!stdout) return [];
+  const validSteps = new Set<WindowsFileLockStepRow['step']>([
+    'stop-verify', 'bun-rename-aside', 'bun-copy', 'shim-stage', 'shim-swap', 'junction-switch', 'rollback', 'failed',
+  ]);
+  const validStatuses = new Set<WindowsFileLockStepRow['status']>(['ok', 'timed-out', 'rolled-back', 'partial', 'failed']);
+  const rows: WindowsFileLockStepRow[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^WIN-LOCK-STEP:\s+(\S+)\s+(\S+)(?:\s+(.+))?$/.exec(line.trim());
+    if (!match) continue;
+    const step = match[1] as WindowsFileLockStepRow['step'];
+    const status = match[2] as WindowsFileLockStepRow['status'];
+    if (!validSteps.has(step) || !validStatuses.has(status)) continue;
+    const target = match[3]?.trim();
+    rows.push(target ? { step, status, target } : { step, status });
+  }
+  return rows;
+}
+
 export interface ReleaseUpdateOptions {
   version?: string;
   restart?: boolean;
@@ -912,10 +1270,13 @@ export interface ReleaseUpdateDeps {
   /** 설치 성공 직후 문서 색인 따라잡기 킥 — SelfUpdateDeps.kickDocsIndex 와 같다. */
   kickDocsIndex?: (prefix: string) => void | Promise<void>;
   exists?: (path: string) => boolean;
+  shell?: Pick<ShellAdapterDeps, 'env' | 'existsSync'>;
   fetchInstaller?: (url: string) => Promise<string>;
   /** Bounded latest-release retry delay; injectable so retry behavior stays deterministic in tests. */
   wait?: (milliseconds: number) => Promise<void>;
-  run?: (command: string, args: string[], cwd: string, input?: string, env?: NodeJS.ProcessEnv) => { status: number | null; stderr: string };
+  run?: (command: string, args: string[], cwd: string, input?: string, env?: NodeJS.ProcessEnv) => { status: number | null; stderr: string; stdout?: string };
+  /** WIN-UPDATE-FILE-LOCK: Windows daemon stop probe seam (injectable on non-Windows hosts). */
+  windowsStop?: WindowsStopProbe;
   os?: NodeJS.Platform;
   uid?: number;
   out?: { log: (text: string) => void; error: (text: string) => void };
@@ -982,8 +1343,9 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
   const out = deps.out ?? console;
   let selection: Pick<SelfUpdateResult, 'releaseBase' | 'releaseBaseSource'> = {};
   let installPrefix: string | null = null;
+  let winFileLockSteps: WindowsFileLockStepRow[] | undefined;
   const finish = (result: SelfUpdateResult): SelfUpdateResult => {
-    result = { ...result, ...selection };
+    result = { ...result, ...selection, ...(winFileLockSteps ? { winFileLockSteps } : {}) };
     if (options.alert && result.exitCode !== 0) (deps.alert ?? defaultAlert)(`⛔ elanous self-update 실패(exit ${result.exitCode}): ${result.reason}`);
     if (installPrefix) kicks.push(kickDocsIndexAfterInstall(result, installPrefix, deps.kickDocsIndex));
     if (options.json) out.log(JSON.stringify(result));
@@ -1014,7 +1376,8 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
     catch { return false; }
   };
   if (isTailnet(source) && !isTailnet(base)) return fail(2, '내부 설치본을 공개 기준으로 바꾸지 않는다');
-  const url = `${base}/${version ? `download/v${version}` : 'latest/download'}/install.sh`;
+  const windows = (deps.os ?? platform()) === 'win32';
+  const url = `${base}/${version ? `download/v${version}` : 'latest/download'}/${windows ? 'install.ps1' : 'install.sh'}`;
   let installer = '';
   try {
     const fetchInstaller = deps.fetchInstaller ?? (async (address) => {
@@ -1060,8 +1423,8 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
     }
   } catch { previous = ''; }
   const run = deps.run ?? ((command: string, args: string[], cwd: string, input?: string, env?: NodeJS.ProcessEnv) => {
-    const result = spawnSync(command, args, { cwd, encoding: 'utf8', input, maxBuffer: SPAWN_MAX_BUFFER, env: { ...process.env, ...env, PATH: childPath() } });
-    return { status: result.status, stderr: result.error?.message ?? result.stderr ?? '' };
+    const result = spawnSync(command, args, { cwd, encoding: 'utf8', input, maxBuffer: SPAWN_MAX_BUFFER, env: windows ? env : { ...process.env, ...env, PATH: childPath() } });
+    return { status: result.status, stderr: result.error?.message ?? result.stderr ?? '', stdout: result.stdout ?? '' };
   });
   let railSafeEntries: Array<{ name: string; mtimeMs: number }> = [];
   try {
@@ -1084,8 +1447,78 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
   } catch { /* shadow observation cannot change the install decision */ }
   try { debug.log('self-update.rail-safe', 'shadow', railSafe); } catch { /* shadow observation never changes update decisions */ }
   try {
-    const install = run('bash', ['-s', '--', '--yes', '--no-modify-path', '--prefix', prefix], prefix, installer, envLiteral({ ELANOUS_VERSION: version ?? '', ELANOUS_INSTALL_SOURCE: '', ELANOUS_RELEASE_BASE: base }));
-    if (install.status !== 0) return fail(1, `설치 실패: ${install.stderr.trim() || install.status}`);
+    const env = envLiteral({ ELANOUS_VERSION: version ?? '', ELANOUS_INSTALL_SOURCE: '', ELANOUS_RELEASE_BASE: base });
+    let install: ReturnType<typeof run>;
+    if (windows) {
+      // WIN-UPDATE-FILE-LOCK: verify the Windows daemon stopped within the policy budget before touching any file.
+      const lockPolicy = loadWinUpdateFileLockPolicy(deps.windowsStop?.policyPath);
+      const waitFn = deps.wait ?? ((milliseconds: number) => new Promise<void>((resolveWait) => setTimeout(resolveWait, milliseconds)));
+      const stopCheck = await verifyWindowsDaemonStopped(deps.windowsStop ?? defaultWindowsStopProbe(prefix, lockPolicy, deps.shell), lockPolicy, waitFn);
+      winFileLockSteps = [stopCheck.step];
+      if (!stopCheck.stopped) {
+        if (stopCheck.uncertain) {
+          try { debug.log('self-update', 'win-file-lock-pid-identity-uncertain', { pid: stopCheck.pid, reason: stopCheck.reason }); } catch { /* observe only */ }
+          return fail(1, `데몬 프로세스 신원 불확실(pid ${stopCheck.pid}, ${stopCheck.reason ?? 'unknown'}): 종료하지 않고 갱신 중단 — 옛 판 유지. 다음: 실행 중인 프로세스를 확인하고 eln nexus stop 후 다시 시도`);
+        }
+        try { debug.log('self-update', 'win-file-lock-stop-timeout', { pid: stopCheck.pid, waitedMs: stopCheck.waitedMs, budgetMs: lockPolicy.stopVerifyTimeoutMs }); } catch { /* observe only */ }
+        return fail(1, `정지 확인 시간 초과(daemon pid ${stopCheck.pid}, ${lockPolicy.stopVerifyTimeoutMs}ms): 변경 없음 — 옛 판 유지. 다음: eln nexus stop 실행 후 다시 시도`);
+      }
+      // A preferred interactive Git Bash cannot run the PowerShell installer.
+      const child = envLiteral({ ...(deps.shell?.env ?? process.env), ...env });
+      const paths = [dirname(process.execPath)];
+      for (const key of Object.keys(child)) {
+        if (key.toLowerCase() !== 'path') continue;
+        const value = child[key];
+        if (value) paths.push(value);
+        delete child[key];
+      }
+      child.PATH = paths.join(';');
+      const missingShell = () => {
+        const tool = loadOnboardingPolicy().tools.find(t => t.command === 'pwsh');
+        return fail(1, `needs-user-shell: ${tool?.label ?? 'PowerShell'} → ${tool?.install?.win32 ?? 'eln doctor --onboarding'}`);
+      };
+      let shell;
+      try {
+        shell = userShell({ platform: 'win32', existsSync: deps.shell?.existsSync,
+          env: { ...child, SHELL: undefined, ELANOUS_GIT_BASH_PATH: undefined } });
+      } catch (error) {
+        if (error instanceof Error && error.message === 'needs-user-shell') return missingShell();
+        throw error;
+      }
+      if (shell.kind !== 'pwsh' && shell.kind !== 'powershell') return missingShell();
+      // -File binds the param block and keeps the prefix out of PowerShell source. PS 5.1 needs a UTF-8 BOM.
+      const dir = mkdtempSync(join(tmpdir(), 'elanous-update-'));
+      try {
+        const file = join(dir, 'install.ps1');
+        writeFileSync(file, installer.startsWith('\uFEFF') ? installer : '\uFEFF' + installer);
+        install = run(shell.path, [...shell.args, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+          // Keep the native switch for pinned installers with older argument parsers.
+          '-File', file, version ? '-Yes' : '--yes', '-Prefix', prefix, '-NoModifyPath'], prefix, undefined, child);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      winFileLockSteps = [...winFileLockSteps, ...parseWindowsFileLockSteps(install.stdout)];
+    } else {
+      install = run('bash', ['-s', '--', '--yes', '--no-modify-path', '--prefix', prefix], prefix, installer, env);
+    }
+    const partialRollbacks = windows && winFileLockSteps
+      ? winFileLockSteps.filter((row) => row.step === 'rollback' && row.status === 'partial')
+      : [];
+    if (install.status !== 0 || partialRollbacks.length > 0) {
+      if (windows && winFileLockSteps) {
+        winFileLockSteps = [...winFileLockSteps, { step: 'failed', status: 'failed', detail: install.stderr.trim() || String(install.status) }];
+      }
+      if (partialRollbacks.length > 0) {
+        const failedTargets = partialRollbacks.map((row) => row.target).filter((target): target is string => Boolean(target));
+        const targetText = failedTargets.length > 0 ? failedTargets.join(', ') : 'install.json';
+        const isInstallJson = failedTargets.length === 0 || failedTargets.some((target) => /(?:^|[\\/])install\.json$/i.test(target));
+        const partialNote = isInstallJson
+          ? `부분 되돌림(install.json 복원 중 잠금: ${targetText}) — 실제 실행 판과 메타데이터가 어긋날 수 있음. 다음: 잠금을 풀고 eln self-update 를 다시 실행`
+          : `부분 되돌림(복원 중 잠금: ${targetText}) — 일부 파일이 옛 판으로 복원되지 않았을 수 있음. 다음: 잠금을 풀고 eln self-update 를 다시 실행`;
+        return fail(1, `설치 실패(${partialNote}): ${install.stderr.trim() || install.status}`);
+      }
+      return fail(1, `설치 실패: ${install.stderr.trim() || install.status}`);
+    }
     const metadata: unknown = JSON.parse(readFileSync(join(prefix, 'install.json'), 'utf8'));
     const installedVersion = typeof metadata === 'object' && metadata !== null && 'version' in metadata && typeof metadata.version === 'string'
       ? metadata.version : null;

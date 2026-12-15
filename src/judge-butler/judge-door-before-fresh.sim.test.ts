@@ -338,8 +338,15 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
     const failedCases = failMemory.cases().filter(c => c.kind === 'verify-failed');
     expect(calls).toEqual(['READY-CELL-1']);
     expect(failedCases.map(c => [c.kind, c.subject, c.why])).toEqual([['verify-failed', 'sign', 'injected freshFacts failure']]);
-    // Captured from runTick before 9c17fea3e9; elapsed seconds alone are nondeterministic.
-    const { usedSec: _elapsed, ...budget } = failed.budget!;
+    // Phase timings were added after the pre-door baseline (#46312). Verify their
+    // contract independently; wall-clock durations, like usedSec, are nondeterministic.
+    const { usedSec: _elapsed, phases, ...budget } = failed.budget!;
+    expect(Object.keys(phases ?? {}).sort()).toEqual(['actions', 'plan', 'report']);
+    for (const seconds of Object.values(phases ?? {})) {
+      expect(Number.isFinite(seconds)).toBe(true);
+      expect(seconds).toBeGreaterThanOrEqual(0);
+    }
+    // All non-timing fields remain compared against the pre-door baseline.
     expect({ ...failed, budget }).toEqual({
   "level": "live",
   "at": "2026-12-09T01:00:00.000Z",

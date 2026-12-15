@@ -1,11 +1,10 @@
-# BOOTH-STUDIO-M1 (대표 12-06 17:4x «Booth Studio 를 엘라누스 데스크톱으로 · 경동기획에 제공 · 제작 바로 시작»).
+# BOOTH-STUDIO-M1 (대표 12-06 17:4x «Booth Studio 를 엘라누스 데스크톱으로 · 고객사에 제공 · 제작 바로 시작»).
 # Design: 내부 문서 `BOOTH-STUDIO`. Every number the studio uses lives here — the window, the booth, the panels,
 # the image limits and the PNG export. Parsed and checked by apps/desktop/src/booth-studio/booth-model.ts (a malformed
 # pack throws at load). The renderer bundle (apps/desktop/src/booth-studio/renderer.ts) inlines this file at build time.
 version: 1
 
 window:
-  title: Booth Studio
   width_px: 1440
   height_px: 900
   min_width_px: 1024
@@ -62,6 +61,7 @@ camera:
   orbit_azimuth_deg: 60
   orbit_min_distance_factor: 0.8
   orbit_max_distance_factor: 2.5
+  orbit_pan_bounds_factor: 1
   top_shadows: false
   # Azimuth is measured from the open front (+z); elevation is measured above the floor.
   presets:
@@ -77,6 +77,37 @@ export:
   # «Export views» renders these camera presets one after another (same size) — {view} = the preset name.
   views: [corner, front, top]
   view_file_name: booth-{w}x{d}m-{stamp}-{view}.png
-  # Exports are saved straight into this folder under the person's Downloads (no save dialog per picture · a taken
-  # name gets « (2)», « (3)» …). Windows: %USERPROFILE%\Downloads\Booth Studio · macOS: ~/Downloads/Booth Studio.
-  save_folder: Booth Studio
+  # Exports are saved in the product policy’s folder under the person's Downloads (no save dialog per picture · a taken
+  # name gets « (2)», « (3)» …). See app.save_folder in atelier-product.yaml.
+
+photocraft:
+  version: '0.24.6'
+  fallback_face_platforms: [win32]
+  release_base: https://github.com/storytold/photocraft/releases/download
+  timeout_ms: 120000
+  download_timeout_ms: 600000
+  max_archive_bytes: 240000000
+  max_receipt_bytes: 4194304
+  max_image_bytes: 134217728
+  max_edge_px: 16384
+  max_pixels: 60000000
+  max_layers: 5
+  max_text_characters: 500
+  notices: [LICENSE-MIT, LICENSE-APACHE, NOTICE, ATTRIBUTION.md, OFL-nanum-gothic.txt]
+  assets:
+    darwin-arm64: &mac_photocraft
+      zip: photocraft-cli-0.24.6-macos-universal.zip
+      zip_sha256: '5550efeeae6c8998746de67816a5ad5d350a0ac9db20456f6da773810fbf530a'
+      executable: photocraft-cli
+      executable_sha256: '0d0ce615427bb916c95dd26474235b07641f8017f7436a0c9fcf53ece4420564'
+    darwin-x64: *mac_photocraft
+    win32-x64:
+      zip: photocraft-0.24.6-windows-x64-portable.zip
+      zip_sha256: '1ea07afe59fc0e750f3d6bc529fce1834fe36f7985e214e160e84cbe6300b5eb'
+      executable: photocraft-cli.exe
+      executable_sha256: 'd8f8418cd896618dda44d313d6ab6deaf95a17c90aaedcbfacebf10b586f5849'
+    win32-arm64:
+      zip: photocraft-0.24.6-windows-arm64-portable.zip
+      zip_sha256: '4097142edec8c9ac410a45528dcce4f19daaa99efde74b0f4d66ce4d2c6618cd'
+      executable: photocraft-cli.exe
+      executable_sha256: null

@@ -4,7 +4,12 @@
     "supervisors/GOAL-GUARDIAN-RX-RETIRED-HOST-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-11 GUARDIAN-RX-RETIRED-HOST",
-      "reason": "An explicit owner retirement closes the placement hold without a placement write or escalation. An omitted host and discovery-only retirement still follow normal escalation."
+      "reason": "An explicit owner retirement or an AWS spot termination closes the placement hold without a placement write or escalation. An omitted host and discovery-only retirement still follow normal escalation."
+    },
+    "supervisors/GOAL-LAND-REPAIR-46047-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-14 LAND-REPAIR-46047",
+      "reason": "The retired-host proof passes and the train accepts a green receipt for the repaired head while rejecting stale, red, and conflicting evidence."
     }
   }
 }

@@ -1,0 +1,7 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: ATELIER-GRANT-HIGGSFIELD-VIDEO
+    module: src/ux-sim/sim-world/simkit/atelier-grant-higgsfield-video.ts
+  - id: ATELIER-GRANT-HIGGSFIELD-VIDEO-EDGES
+    module: src/ux-sim/sim-world/simkit/atelier-grant-higgsfield-video.ts

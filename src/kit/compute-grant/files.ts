@@ -69,6 +69,7 @@ export class GrantFiles {
     const fmt = typeof a.output.format === 'string' && /^[a-z0-9]{2,5}$/.test(a.output.format) ? a.output.format : 'bin';
     let res: { ok: true; sha256: string; bytes: number } | { ok: false; reason: string };
     if (![a.grant, a.seat, a.run].every((x) => ID.test(x))) res = { ok: false, reason: 'bad-id' };
+    else if (source instanceof Uint8Array) res = await this.copy(source, this.pathOf({ grant_id: a.grant, seat_id: a.seat, run: a.run, ext: fmt }), fmt);
     else if (typeof source !== 'string' || !/^https:\/\//.test(source)) res = { ok: false, reason: 'no-link' };
     else res = await this.copy(source, this.pathOf({ grant_id: a.grant, seat_id: a.seat, run: a.run, ext: fmt }), fmt);
     const write = (r: typeof res) => this.db.query('INSERT OR REPLACE INTO compute_grant_files VALUES (?,?,?,?,?,?,?,?,?,?)').run(a.run, a.grant, a.seat, a.job,
@@ -88,7 +89,7 @@ export class GrantFiles {
   }
 
   /** One streamed download into `<dest>.part` (0600, dirs 0700) → rename. Size cap counted on the stream, not the header. */
-  private async copy(url: string, dest: string, fmt: string): Promise<{ ok: true; sha256: string; bytes: number } | { ok: false; reason: string }> {
+  private async copy(source: string | Uint8Array, dest: string, fmt: string): Promise<{ ok: true; sha256: string; bytes: number } | { ok: false; reason: string }> {
     const { maxBytes, timeoutMs } = this.policy();
     const part = `${dest}.part`;
     let fd: number | null = null;
@@ -99,7 +100,9 @@ export class GrantFiles {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       for (let d = dir; d.length > this.root.length; d = dirname(d)) { try { chmodSync(d, 0o700); } catch { /* best effort */ } }
       let r: Response;
-      try { r = await this.fetch(url, { signal: ac.signal, redirect: 'follow' }); } catch { return { ok: false, reason: ac.signal.aborted ? 'timeout' : 'unreachable' }; }
+      try { r = typeof source === 'string'
+        ? await this.fetch(source, { signal: ac.signal, redirect: 'follow' })
+        : new Response(new Blob([source as Uint8Array<ArrayBuffer>]).stream()); } catch { return { ok: false, reason: ac.signal.aborted ? 'timeout' : 'unreachable' }; }
       if (r.status !== 200 || !r.body) { await r.body?.cancel().catch(() => {}); return { ok: false, reason: `http-${r.status}` }; }
       if (Number(r.headers.get('content-length') ?? 0) > maxBytes) { await r.body.cancel().catch(() => {}); return { ok: false, reason: 'too-large' }; }
       fd = openSync(part, 'w', 0o600);

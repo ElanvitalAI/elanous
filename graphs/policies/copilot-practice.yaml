@@ -62,7 +62,7 @@ tracks:
       - { id: c4, kind: file, path: variants.md, contains: variant-c.svg }
       - { id: c5, kind: judge, question: "Do variant-a.svg, variant-b.svg and variant-c.svg keep the booth layout of booth.svg while each uses a different colour scheme and headline?", paths: [variant-a.svg, variant-b.svg, variant-c.svg, booth.svg] }
 
-  # Management & site support — three choices (대표 12-04 Kyungdong practice: notice · quote/PO sheet · F&B plan)
+  # Management & site support — three choices (대표 12-04 Customer C practice: notice · quote/PO sheet · F&B plan)
   - id: mgmt-notice
     track: Management & site support
     label: Move-in notice from the operating guideline

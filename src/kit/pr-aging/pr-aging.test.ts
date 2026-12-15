@@ -152,13 +152,18 @@ describe('PR triage policy (graphs/policies/pr-aging.yaml triage:)', () => {
       incidentSignals: { pregateRedStages: ['merge-main'], landRefusals: ['merge-conflict', 'stale-base-revert'] },
       perRun: { ready: 30, close: 10, pregate: 3 }, pregateJobMaxMin: 75, duplicate: { minFileOverlap: 0.8 },
       kpi: { greenDraftPrsMax: 0, inactivePrsMax: 0, openPrsMax: 150 },
+      readyHold: { bodyChars: 6000, markers: expect.any(Array) },
     });
+    // = the pregate door's AUTO_READY_HOLD (seat-state/RES/tools/pregate.py) · case-insensitive
+    expect(triage.readyHold.markers.map(m => `${m.source}/${m.flags}`)).toEqual(['ready\\s*금지/i', 'do[-\\s]?not[-\\s]?ready/i', '\\[hold\\]/i', '\\bWIP\\b/i', 'draft\\s*유지/i']);
   });
   test('invalid values are refused, never defaulted', () => {
     const text = readFileSync(prAgingPolicyPath(), 'utf8');
     expect(() => parsePrTriagePolicy(text.replace('inactive_days: 7', 'inactive_days: soon'))).toThrow('triage.inactive_days');
     expect(() => parsePrTriagePolicy(text.replace('open_prs_max: 150', 'open_prs_max: -1'))).toThrow('triage.kpi.open_prs_max');
     expect(() => parsePrTriagePolicy(text.replace('close_cell_statuses: [green, done]', 'close_cell_statuses: []'))).toThrow('triage.close_cell_statuses');
+    expect(() => parsePrTriagePolicy(text.replace('body_chars: 6000', 'body_chars: 0'))).toThrow('triage.ready_hold.body_chars');
+    expect(() => parsePrTriagePolicy(text.replace("'\\[hold\\]'", "'[hold'"))).toThrow('triage.ready_hold.markers');
   });
 });
 

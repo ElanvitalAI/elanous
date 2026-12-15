@@ -53,7 +53,7 @@ test('parseGoalsText reads deliverable and completion', () => {
   expect(() => parseGoalsText(JSON.stringify([{ goal: 'fix', deliverable: null }]))).toThrow('deliverable');
 });
 
-// 출처: 내부 문서 `WORKER-UNIFY` §19-1 (child harness 450MB measured 12-02) · same fixture as fleet-batch.test.ts
+// 출처: 내부 문서 `WORKER-UNIFY` §19-1 (child harness 450MB measured 12-02) · same capacity values as fixtures/fleet-batch-policy.ts
 const POLICY = { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true };
 const HOST = { hostname: 'laptop', totalRamMb: 32768, freeRamMb: 32768, cpus: 16, load1: 0 };
 

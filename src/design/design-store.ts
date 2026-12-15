@@ -35,6 +35,12 @@ const {
 
 const SAFE_BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 
+export interface DesignOutputReference {
+  readonly boardId: string;
+  readonly frameId: string;
+  readonly mediaRef?: string;
+}
+
 export interface DesignStoreOptions {
   readonly projectRoot: string;
   readonly now?: () => string;
@@ -131,6 +137,7 @@ export interface DesignStore {
   boardPath(boardId: string): string;
   saveBoard(board: DesignBoard, opts?: { readonly requireDefinedRefs?: boolean }): DesignBoard;
   loadBoard(boardId: string, opts?: { readonly requireDefinedRefs?: boolean }): DesignBoard | null;
+  outputReference(boardId: string, frameId: string, mediaRef?: string): DesignOutputReference | null;
   listBoards(): readonly DesignBoardSummary[];
   deleteBoard(boardId: string): boolean;
   applyFlowEvent(event: Omit<DesignBoardFlowRequestedEvent, 'projectRoot'> & { readonly projectRoot?: string }): DesignBoardFlowResult;
@@ -253,6 +260,12 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
 
   const loadBoard = (boardId: string, opts?: BoardValidationOptions): DesignBoard | null =>
     loadRecord(boardId, opts)?.board ?? null;
+
+  const outputReference = (boardId: string, frameId: string, mediaRef?: string): DesignOutputReference | null => {
+    if (!loadBoard(boardId)?.frames.some((frame) => frame.id === frameId)) return null;
+    const media = mediaRef?.trim();
+    return { boardId, frameId, ...(media ? { mediaRef: media } : {}) };
+  };
 
   const checkedBoard = (boardId: string, board: unknown, opts: BoardValidationOptions): DesignBoard => {
     const checked = validateDesignBoard(board, opts);
@@ -448,6 +461,7 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     boardPath,
     saveBoard,
     loadBoard,
+    outputReference,
     listBoards,
     deleteBoard,
     applyFlowEvent,

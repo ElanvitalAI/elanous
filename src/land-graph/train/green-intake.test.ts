@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pregateGreenDir } from '../../commitment/pregate-receipt-dir.js';
@@ -302,5 +302,189 @@ test('GREEN-INTAKE-STALE-SEEN: a receipt for a head the PR left is skipped once,
     const fresh = put(newHead, clock - 1000);
     await intake.sweep();
     expect(queue.snapshot()).toBe(`45066|p1 green-intake head=${newHead.slice(0, 12)} receipt=${fresh}\n`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// GREEN-INTAKE-NO-STALE-OVERWRITE fixture: a real git repo with three commits H1 < H2 < H3 and the PR ref under refs/land-train.
+function staleFixture(prefix: string) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const git = (args: string[], env?: Record<string, string>) => {
+    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')} — ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const repo = join(root, 'repo');
+  const dir = join(root, 'GREEN');
+  const queue = fileQueueStore(join(root, 'lane.queue'));
+  mkdirSync(repo, { recursive: true });
+  git(['init', '-q']);
+  const ident = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
+  const commit = (message: string, when: string) => {
+    git(['commit', '--allow-empty', '-q', '-m', message], { ...ident, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when });
+    return git(['rev-parse', 'HEAD']);
+  };
+  const h1 = commit('H1', '2026-12-01T00:00:00Z');
+  const h2 = commit('H2', '2026-12-02T00:00:00Z');
+  const h3 = commit('H3', '2026-12-03T00:00:00Z');
+  const at = Date.parse('2026-12-10T00:00:00Z');
+  const write = (pr: number, head: string, stamp: number, suffix = 'fixture') => {
+    const name = `${pr}-${head.slice(0, 12)}-${suffix}`;
+    writePregateReceipt(join(dir, name), { pr, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+    utimesSync(join(dir, name, 'receipt.json'), stamp / 1000, stamp / 1000);
+    return name;
+  };
+  return { root, repo, dir, queue, git, h1, h2, h3, at, write };
+}
+
+// r1 core 1 (Goodhart): the old proof kept the row only because facts said H2, so the stale-head skip did the work. Here GitHub facts
+// and the live recheck both lag at H1 (the receipt head) — decideGreenIntake admits — and only the git-ref recency compare keeps p0/H2.
+test('GREEN-INTAKE-NO-STALE-OVERWRITE: lagging facts admit an older-head receipt — the sweep keeps the newer p0 row (stale-overwrite)', async () => {
+  const f = staleFixture('green-intake-nostale-');
+  try {
+    const { greenIntakeCommitTimes } = await import('./live.js');
+    f.git(['update-ref', 'refs/land-train/pr-46426', f.h2]);
+    const kept = `46426|p0 green-intake head=${f.h2.slice(0, 12)} receipt=46426-${f.h2.slice(0, 12)}-op\n`;
+    f.queue.transact(() => kept);
+    const staleName = f.write(46426, f.h1, f.at - 60_000);
+    const rows: Record<string, unknown>[] = [];
+    const facts = new Map([[46426, { head: f.h1, state: 'OPEN', draft: false, roundCap: false }]]);
+    const intake = createGreenIntake({
+      dir: f.dir, queue: f.queue, ledger: row => rows.push(row), ledgerFile: join(f.root, 'train.jsonl'), now: () => f.at,
+      facts: async () => facts, readCurrent: () => facts.get(46426),
+      commitTimes: shas => greenIntakeCommitTimes(f.repo, shas, 30_000),
+    }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 });
+    await intake.sweep();
+    expect(f.queue.snapshot()).toBe(kept);
+    expect(rows).toContainEqual(expect.objectContaining({ event: 'train.green-intake-skip', pr: 46426, why: 'stale-overwrite' }));
+    expect(rows.some(row => row.event === 'train.green-intake' && row.receipt === staleName)).toBe(false);
+
+    // A fresh receipt for a newer head refreshes the row and keeps p0.
+    facts.set(46426, { head: f.h3, state: 'OPEN', draft: false, roundCap: false });
+    f.git(['update-ref', 'refs/land-train/pr-46426', f.h3]);
+    const fresh = f.write(46426, f.h3, f.at - 1000);
+    await intake.sweep();
+    expect(f.queue.snapshot()).toBe(`46426|p0 green-intake head=${f.h3.slice(0, 12)} receipt=${fresh}\n`);
+
+    // An absent PR is still added, and a p0 row is not downgraded when the same head is re-admitted as p1.
+    const absent = 'ab'.repeat(20);
+    f.write(2, absent, f.at - 500);
+    const open = new Map<number, { head: string; state: string; draft: boolean; roundCap: boolean }>([
+      [2, { head: absent, state: 'OPEN', draft: false, roundCap: false }],
+      [46426, { head: f.h3, state: 'OPEN', draft: false, roundCap: false }],
+    ]);
+    await createGreenIntake({
+      dir: f.dir, queue: f.queue, ledger: () => {}, ledgerFile: join(f.root, 'train.jsonl'), now: () => f.at,
+      facts: async () => open, readCurrent: pr => open.get(pr),
+      commitTimes: shas => greenIntakeCommitTimes(f.repo, shas, 30_000),
+    }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 }).sweep();
+    const afterAdd = f.queue.snapshot();
+    expect(afterAdd).toContain(`2|p1 green-intake head=${absent.slice(0, 12)} receipt=2-${absent.slice(0, 12)}-fixture`);
+    expect(afterAdd).toContain(`46426|p0 green-intake head=${f.h3.slice(0, 12)}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// r1 core 2: the PR ref moved H2 → H3 before this process started, so no ref names the 12-char queue token H2 any more. The token is
+// resolved against the local objects; the fresh H3 receipt refreshes the row (it used to be retired for good as stale-overwrite).
+test('GREEN-INTAKE-NO-STALE-OVERWRITE: a cold sweep resolves a short queue head the PR ref left — the newer receipt refreshes the row', async () => {
+  const f = staleFixture('green-intake-nostale-cold-');
+  try {
+    const { greenIntakeCommitTimes } = await import('./live.js');
+    f.git(['update-ref', 'refs/land-train/pr-46426', f.h3]);
+    f.queue.transact(() => `46426|p0 green-intake head=${f.h2.slice(0, 12)} receipt=46426-${f.h2.slice(0, 12)}-op\n`);
+    const fresh = f.write(46426, f.h3, f.at - 1000);
+    const facts = new Map([[46426, { head: f.h3, state: 'OPEN', draft: false, roundCap: false }]]);
+    const rows: Record<string, unknown>[] = [];
+    await createGreenIntake({
+      dir: f.dir, queue: f.queue, ledger: row => rows.push(row), ledgerFile: join(f.root, 'train.jsonl'), now: () => f.at,
+      facts: async () => facts, readCurrent: () => facts.get(46426),
+      commitTimes: shas => greenIntakeCommitTimes(f.repo, shas, 30_000),
+    }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 }).sweep();
+    expect(f.queue.snapshot()).toBe(`46426|p0 green-intake head=${f.h3.slice(0, 12)} receipt=${fresh}\n`);
+    expect(rows.some(row => String(row.why ?? '').startsWith('stale-overwrite'))).toBe(false);
+
+    // A queued token that no ref and no local object names is not overwritten — and not retired: the next sweep measures again.
+    const gone = `46426|p0 green-intake head=${'de'.repeat(6)} receipt=46426-${'de'.repeat(6)}-op\n`;
+    f.queue.transact(() => gone);
+    const again: Record<string, unknown>[] = [];
+    const intake = createGreenIntake({
+      dir: f.dir, queue: f.queue, ledger: row => again.push(row), ledgerFile: join(f.root, 'train2.jsonl'), now: () => f.at,
+      facts: async () => facts, readCurrent: () => facts.get(46426),
+      commitTimes: shas => greenIntakeCommitTimes(f.repo, shas, 30_000),
+    }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 });
+    await intake.sweep();
+    await intake.sweep();
+    expect(f.queue.snapshot()).toBe(gone);
+    expect(again.filter(row => row.event === 'train.green-intake-skip' && row.why === 'stale-overwrite-unmeasured')).toHaveLength(2);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// r1 core 3: a git read that throws, or a map that names neither head, used to return false and let an older receipt overwrite the row.
+// Unmeasured now keeps the row and is retried; when the read recovers, the proven-older receipt is skipped as stale-overwrite.
+test('GREEN-INTAKE-NO-STALE-OVERWRITE: a failed or empty head-time read keeps the queued row and retries the receipt', async () => {
+  const f = staleFixture('green-intake-nostale-fail-');
+  try {
+    const { greenIntakeCommitTimes } = await import('./live.js');
+    f.git(['update-ref', 'refs/land-train/pr-46426', f.h2]);
+    const kept = `46426|p0 green-intake head=${f.h2.slice(0, 12)} receipt=46426-${f.h2.slice(0, 12)}-op\n`;
+    f.queue.transact(() => kept);
+    f.write(46426, f.h1, f.at - 60_000);
+    const facts = new Map([[46426, { head: f.h1, state: 'OPEN', draft: false, roundCap: false }]]);
+    const rows: Record<string, unknown>[] = [];
+    let mode: 'throw' | 'empty' | 'git' = 'throw';
+    const intake = createGreenIntake({
+      dir: f.dir, queue: f.queue, ledger: row => rows.push(row), ledgerFile: join(f.root, 'train.jsonl'), now: () => f.at,
+      facts: async () => facts, readCurrent: () => facts.get(46426),
+      commitTimes: shas => {
+        if (mode === 'throw') throw new Error('git cat-file timed out');
+        if (mode === 'empty') return new Map();
+        return greenIntakeCommitTimes(f.repo, shas, 30_000);
+      },
+    }, { cap: 2, tickMs: 1000, windowMs: 86_400_000 });
+    await intake.sweep();
+    expect(f.queue.snapshot()).toBe(kept);
+    expect(rows).toContainEqual(expect.objectContaining({ event: 'train.green-intake-head-time-unreadable' }));
+    mode = 'empty';
+    await intake.sweep();
+    expect(f.queue.snapshot()).toBe(kept);
+    expect(rows.filter(row => row.event === 'train.green-intake-skip' && row.why === 'stale-overwrite-unmeasured')).toHaveLength(2);
+    mode = 'git';
+    await intake.sweep();
+    expect(f.queue.snapshot()).toBe(kept);
+    expect(rows).toContainEqual(expect.objectContaining({ event: 'train.green-intake-skip', pr: 46426, why: 'stale-overwrite' }));
+    expect(rows.some(row => row.event === 'train.green-intake')).toBe(false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2 (12-16 #46741 boarded 01:22:44 with 3 core musts open · #46773 r2 TOCTOU): the intake never
+// queues a head whose land admission is review-fail — from the facts, and again under the queue lock right before the row is written.
+test('GREEN intake skips an open-must review FAIL head (facts · and a FAIL saved after the facts, read again under the queue lock)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'green-intake-review-fail-'));
+  try {
+    const dir = join(root, 'GREEN');
+    const head = 'c'.repeat(40);
+    const at = Date.UTC(2026, 11, 15, 16, 22);
+    const why = 'review fail by sim-review-model on this head — blocks until a new PR-own diff clears (or a CROWN/OP waiver) · open core 3: «authz must»';
+    for (const pr of [1, 2]) {
+      const receipt = `${pr}-${head.slice(0, 12)}-fixture`;
+      writePregateReceipt(join(dir, receipt), { pr, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      utimesSync(join(dir, receipt, 'receipt.json'), at / 1000, at / 1000);
+    }
+    const run = async (o: { factsFail: boolean; lateFail: boolean }) => {
+      const queue = fileQueueStore(join(root, `lane-${o.factsFail}-${o.lateFail}.queue`));
+      const rows: Record<string, unknown>[] = [];
+      const facts = new Map([1, 2].map(pr => [pr, { head, state: 'OPEN', draft: false, roundCap: false, ...(o.factsFail && pr === 1 ? { reviewFail: why } : {}) }]));
+      await createGreenIntake({ dir, queue, ledger: (row: Record<string, unknown>) => { rows.push(row); }, ledgerFile: join(root, 'train.jsonl'), now: () => at,
+        facts: async () => facts, readCurrent: pr => facts.get(pr), reviewFailNow: (pr: number) => (o.lateFail && pr === 1 ? why : null) },
+      { cap: 2, tickMs: 1000, windowMs: 86_400_000 }).sweep();
+      return { queue: queue.snapshot(), skips: rows.filter(r => r.event === 'train.green-intake-skip' && r.why === 'review-fail') };
+    };
+    for (const o of [{ factsFail: true, lateFail: false }, { factsFail: false, lateFail: true }]) {
+      const out = await run(o);
+      expect(out.queue).not.toContain('1|');
+      expect(out.queue).toContain(`2|p1 green-intake head=${head.slice(0, 12)}`);
+      expect(out.skips).toHaveLength(1);
+      expect(out.skips[0]).toMatchObject({ pr: 1, head: head.slice(0, 12) });
+      expect(String(out.skips[0]!.review)).toContain('open core 3');
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

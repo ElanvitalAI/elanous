@@ -60,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       stateRoot,
       modes: () => Object.keys(policy.modes),
       newRunId: () => `copilot-practice-${++n}`,
-      // the class machine (대표 20:4x «경동기획은 Codex 계정만»): only the Codex subscription is configured and only the codex CLI is
+      // the class machine (대표 20:4x «고객사는 Codex 계정만»): only the Codex subscription is configured and only the codex CLI is
       // installed — the REAL profile (elan-captain.yaml) decides the conductor's brains and bodies; every provider call is counted
       start: (input, signal) => {
         const world = worlds.get(input.workdir);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45571-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-45571",
+      "reason": "Registered CLI preparation writes only the bracketed paste, and mobile POST take and type submit it without rewriting the prepared input."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-GIT-WORKTREE-SCENE
+    module: src/ux-sim/sim-world/desktop/win-git-worktree-scene.ts
+  - id: WIN-GIT-WORKTREE-SCENE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-git-worktree-scene.ts

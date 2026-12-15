@@ -1,0 +1,12 @@
+# 11-29 OCCAM §5. Observation only. Never use this historical roster to signal processes.
+pids: [63580, 63576, 94188, 12891, 6682]
+sweepPid: 41245
+# Relative to the target host's --config-dir. The operator's receipt is
+# {host, unit: "decision-watch", bootoutRc, archiveRc, sha256} for the archived plist.
+receipt: occam-stale-procs-retire/receipt.json
+plist: occam-stale-procs-retire/decision-watch.plist
+auditor: loop-agents/supervisor-auditor/last-tick.json
+bus: decision-bus/last-sync.json
+# One scheduled interval plus the trigger goal deadline (minutes).
+auditorMaxAgeMin: 25
+busMaxAgeMin: 18

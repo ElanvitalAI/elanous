@@ -1069,7 +1069,7 @@ export async function handlePromptStreamPost(
                 ...(pdfSurface ? { fastPathEnabled: false } : {}),
                 // WEBCHAT-ORDINARY-SKIP-GROUNDING (OP 11-26): a member web-chat turn (wcs_ / emt_ relay channel) does
                 // not enter research by default — ordinary lines answer at once, sourced facts keep the fact path + tools.
-                // BRILS-REHEARSAL-1208: a project-bound turn answers from its project first — research on request too.
+                // CUSTOMER-A-REHEARSAL-1208: a project-bound turn answers from its project first — research on request too.
                 ...((entry) => entry ? { researchEntry: entry } : {})(promptResearchEntry({ webChatMember: webChatMember !== undefined, projectBound: !!projectContext })),
                 ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}),
                 ...(projectContext?.instructions ? { projectInstructions: projectContext.instructions } : {}),

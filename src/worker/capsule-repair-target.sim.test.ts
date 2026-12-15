@@ -34,8 +34,9 @@ function fakeGit(s: { remote: string; heads: Record<string, string>; refusePush?
   const ops: RepairPushOps = {
     git(cwd, args) {
       calls.push(`${cwd}: ${args.join(' ')}`);
+      if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return 'self-impl/repair-1\n';
       if (args[0] === 'rev-parse') { const h = s.heads[cwd]; if (!h) throw new Error('not a checkout'); return `${h}\n`; }
-      if (args[0] === 'merge-base') { if (args[3] === HEAD0 || args[3] === HEAD1) return ''; throw new Error('exit 1'); }
+      if (args[0] === 'merge-base') { if (args[2] === args[3] || args[2] === HEAD0) return ''; throw new Error('exit 1'); }
       if (args[0] === 'push') {
         if (s.refusePush) throw new Error('! [rejected] HEAD -> test/guardian-fuel-phase-routing (fetch first)');
         s.remote = args[3]!.split(':')[0]!; return '';
@@ -62,7 +63,7 @@ test('R1 a repair target is an open same-repo PR with a plain branch and a full 
 test('R2 the child committed on the PR head → pushed to the PR branch (no force) → done with CHILD_RESULT naming the new head', () => {
   const g = fakeGit({ remote: HEAD0, heads: { '/wt.worktrees/self-1': HEAD1, '/wt': HEAD0 } });
   const r = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1', '/wt'], remote: 'origin', repo: '/repo', push: true, ops: g.ops });
-  expect(r).toEqual({ pushed: HEAD1, remoteHead: HEAD1, line: `repair pushed to ${T.branch}: aaaaaaaaaaaa → bbbbbbbbbbbb` });
+  expect(r).toEqual({ pushed: HEAD1, remoteHead: HEAD1, reached: true, stranded: null, uncommitted: null, line: `repair pushed to ${T.branch}: aaaaaaaaaaaa → bbbbbbbbbbbb` });
   expect(g.calls).toEqual([
     '/wt.worktrees/self-1: rev-parse HEAD',
     `/wt.worktrees/self-1: merge-base --is-ancestor ${HEAD0} ${HEAD1}`,
@@ -74,13 +75,18 @@ test('R2 the child committed on the PR head → pushed to the PR branch (no forc
   expect(e.reply.split('\n').at(-1)).toBe(`CHILD_RESULT LAND-REPAIR-40568 pr=40568 head=bbbbbbbbbbbb tests=gate repair pushed to ${T.branch}: aaaaaaaaaaaa → bbbbbbbbbbbb (run: terminal worktree-completed (done))`);
 });
 
-test('R3 pushed inside the run (smart-merge) · the worktree stayed clean · terminal no-changes → still done', () => {
+test('R3 the branch moved by a push no checkout of this capsule holds (smart-merge from elsewhere · an owner) → never done (#46595 r2 ②)', () => {
   const g = fakeGit({ remote: HEAD1, heads: { '/wt.worktrees/self-1': HEAD0, '/wt': HEAD0 } });
   const r = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1', '/wt'], remote: 'origin', repo: '/repo', push: true, ops: g.ops });
-  expect(r).toEqual({ pushed: null, remoteHead: HEAD1, line: `repair pushed to ${T.branch}: aaaaaaaaaaaa → bbbbbbbbbbbb (pushed inside the run)` });
+  expect(r).toEqual({ pushed: null, remoteHead: HEAD1, reached: false, stranded: null, uncommitted: null,
+    line: `repair: ${T.branch} moved aaaaaaaaaaaa → bbbbbbbbbbbb by a push this capsule did not make — not this repair` });
   expect(g.calls.some((c) => c.includes(' push '))).toBe(false);
   const e = endAfterRepair(end('done', 'terminal no-changes (done)'), T, r, 'LAND-REPAIR-40568');
-  expect([e.state, e.reply.split('\n').at(-1)!.startsWith('CHILD_RESULT LAND-REPAIR-40568 pr=40568 head=bbbbbbbbbbbb ')]).toEqual(['done', true]);
+  expect([e.state, e.reply.split('\n').at(-1)!.startsWith('CHILD_RESULT LAND-REPAIR-40568 pr=none ')]).toEqual(['blocked', true]);
+  // a capsule checkout holding the very commit the branch now points at (pushed from it inside the run) is this repair
+  const own = fakeGit({ remote: HEAD1, heads: { '/wt.worktrees/self-1': HEAD1, '/wt': HEAD0 }, refusePush: true });
+  const r2 = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1', '/wt'], remote: 'origin', repo: '/repo', push: true, ops: own.ops });
+  expect([r2.reached, r2.line]).toEqual([true, `repair pushed to ${T.branch}: aaaaaaaaaaaa → bbbbbbbbbbbb (pushed inside the run)`]);
 });
 
 test('R4 nothing reached the branch → never done · R5 a failed run is never pushed · a refused push is named', () => {
@@ -96,7 +102,8 @@ test('R4 nothing reached the branch → never done · R5 a failed run is never p
   expect(endAfterRepair(end('blocked', 'terminal gate-failed (failed)'), T, r5, 'X').state).toBe('blocked');
   const refused = fakeGit({ remote: HEAD0, heads: { '/wt.worktrees/self-1': HEAD1 }, refusePush: true });
   const r6 = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1'], remote: 'origin', repo: '/repo', push: true, ops: refused.ops });
-  expect(r6.line).toBe(`repair: no commit reached ${T.branch} · push refused: ! [rejected] HEAD -> test/guardian-fuel-phase-routing (fetch first)`);
+  // FLEET-BATCH-PR-REPAIR-NO-COMMIT C3: a commit that did not reach the branch is «stranded», not «no commit reached»
+  expect(r6.line).toBe(`repair: stranded self-impl/repair-1 bbbbbbbbbbbb — not on ${T.branch} · push refused: ! [rejected] HEAD -> test/guardian-fuel-phase-routing (fetch first)`);
 });
 
 test('R6 real driver (graph engine): starts on the PR head · --base <PR branch> --no-open-pr · note first · pushed back · CHILD_RESULT', async () => {
@@ -161,4 +168,96 @@ test('R7 repo policy literals · the conductor names the PR of a LAND-REPAIR- ce
   expect(repairNote(p, T).includes('commit your repair here and the')).toBe(true);
   const c = parseFleetConductorPolicyText(readFileSync(join(TREE, 'graphs', 'policies', 'fleet-conductor.yaml'), 'utf8'));
   expect([repairPrOf('LAND-REPAIR-40568', c), repairPrOf('LAND-REPAIR-x1', c), repairPrOf('MAIN-RED-42001', c), repairPrOf('DESKTOP-ELAN', c)]).toEqual([40568, null, null, null]);
+});
+
+// ── FLEET-BATCH-PR-REPAIR-NO-COMMIT (0.4.17 P0 · 12-15 02:42 batch-49319: the worktree-only completion left the repair uncommitted
+// in the self-impl checkout · the push-back only looked for commits → 4 of 5 «no commit reached») ──────────────────────────────
+const HEAD2 = 'c'.repeat(40);
+const MSG = 'repair #40568: capsule work on test/guardian-fuel-phase-routing (from aaaaaaaaaaaa)';
+/** A checkout on the PR head with uncommitted work: `status` answers dirty until `commit`, then HEAD is HEAD1. */
+function dirtyGit(s: { remote: string; refusePush?: 'moved' | 'other'; prState?: string; failCommit?: boolean; startAt?: string; clean?: boolean }) {
+  const calls: string[] = []; let committed = false;
+  const ops: RepairPushOps = {
+    git(cwd, args) {
+      calls.push(`${cwd}: ${args.join(' ')}`);
+      if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return 'self-impl/this-capsule-repairs-open-pr-40568-r1\n';
+      if (args[0] === 'rev-parse') return `${cwd === '/wt' ? HEAD0 : committed ? HEAD1 : s.startAt ?? HEAD0}\n`;
+      if (args[0] === 'status') return cwd !== '/wt' && !committed && !s.clean ? ' M src/a.ts\nA  src/a.test.ts\n' : '';
+      if (args.includes('commit')) { if (s.failCommit) throw new Error('fatal: Unable to create index.lock: File exists'); committed = true; return ''; }
+      if (args[0] === 'merge-base') { if (args[2] === args[3] || args[2] === HEAD0) return ''; throw new Error('exit 1'); }
+      if (args[0] === 'push') {
+        if (s.refusePush === 'moved') { s.remote = HEAD2; throw new Error('! [rejected] (non-fast-forward)'); }
+        if (s.refusePush === 'other') throw new Error('! [remote rejected] (pre-receive hook declined)');
+        s.remote = args[3]!.split(':')[0]!; return '';
+      }
+      if (args[0] === 'ls-remote') return `${s.remote}\trefs/heads/${T.branch}\n`;
+      return '';
+    },
+    ...(s.prState ? { prState: () => s.prState! } : {}),
+  };
+  return { ops, calls };
+}
+const CHECKOUTS = ['/wt.worktrees/self-impl-1', '/wt'];
+
+test('C1 a done run whose repair is uncommitted in its self-impl checkout → committed there (capsule identity · no hooks) → pushed plain → done', () => {
+  const g = dirtyGit({ remote: HEAD0, prState: 'OPEN' });
+  const r = repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: true, ops: g.ops, commitMessage: MSG });
+  expect(r).toEqual({ pushed: HEAD1, remoteHead: HEAD1, reached: true, stranded: null, uncommitted: null, line: `repair pushed to ${T.branch}: aaaaaaaaaaaa → bbbbbbbbbbbb` });
+  expect(g.calls.filter(c => / (add|commit|push) /.test(c) || c.endsWith(' -A'))).toEqual([
+    '/wt.worktrees/self-impl-1: add -A',
+    `/wt.worktrees/self-impl-1: -c user.name=elanous-capsule -c user.email=capsule@elanous.invalid commit -q --no-verify -m ${MSG}`,
+    `/wt.worktrees/self-impl-1: push -q origin ${HEAD1}:refs/heads/${T.branch}`,
+  ]);
+  expect(g.calls.some(c => c.includes('--force') || / push .*\+/.test(c))).toBe(false);
+  expect(endAfterRepair(end('done', 'terminal worktree-completed (done)'), T, r, 'LAND-REPAIR-40568').state).toBe('done');
+  // the old rule (no commit message) is the 12-15 failure: the dirty work is never seen
+  const old = dirtyGit({ remote: HEAD0 });
+  expect(repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: true, ops: old.ops }).line).toBe(`repair: no commit reached ${T.branch}`);
+});
+
+test('STRANDED C3: a failed run is committed on its local branch, never pushed, and named «stranded <branch> <sha>»', () => {
+  const g = dirtyGit({ remote: HEAD0 });
+  const r = repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: false, ops: g.ops, commitMessage: MSG });
+  expect(r).toEqual({ pushed: null, remoteHead: HEAD0, reached: false, uncommitted: null, stranded: { branch: 'self-impl/this-capsule-repairs-open-pr-40568-r1', head: HEAD1 },
+    line: `repair: stranded self-impl/this-capsule-repairs-open-pr-40568-r1 bbbbbbbbbbbb — not on ${T.branch} · the run did not end done — not pushed` });
+  expect(g.calls.some(c => c.includes(' push '))).toBe(false);
+  const e = endAfterRepair(end('blocked', 'terminal gate-failed (failed)'), T, r, 'LAND-REPAIR-40568');
+  expect([e.state, e.reply.split('\n').at(-1)!.startsWith('CHILD_RESULT LAND-REPAIR-40568 pr=none head=aaaaaaaaaaaa repair: stranded ')]).toEqual(['blocked', true]);
+});
+
+test('STRANDED E1: the PR head moved while the capsule ran → head-moved (no force) · stranded · never done although the branch moved', () => {
+  const g = dirtyGit({ remote: HEAD0, refusePush: 'moved', prState: 'OPEN' });
+  const r = repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: true, ops: g.ops, commitMessage: MSG });
+  expect(r.line).toBe(`repair: stranded self-impl/this-capsule-repairs-open-pr-40568-r1 bbbbbbbbbbbb — not on ${T.branch} · head-moved aaaaaaaaaaaa → cccccccccccc (no force)`);
+  expect([r.remoteHead, r.pushed]).toEqual([HEAD2, null]);
+  expect(endAfterRepair(end('done', 'terminal worktree-completed (done)'), T, r, 'LAND-REPAIR-40568').state).toBe('blocked');
+  const other = dirtyGit({ remote: HEAD0, refusePush: 'other', prState: 'OPEN' });
+  expect(repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: true, ops: other.ops, commitMessage: MSG }).line)
+    .toEndWith('· push refused: ! [remote rejected] (pre-receive hook declined)');
+});
+
+test('STRANDED E2: the PR merged / closed while the capsule ran → nothing pushed', () => {
+  for (const state of ['MERGED', 'CLOSED']) {
+    const g = dirtyGit({ remote: HEAD0, prState: state });
+    const r = repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: true, ops: g.ops, commitMessage: MSG });
+    expect([r.pushed, g.calls.some(c => c.includes(' push ')), r.line.endsWith(`· #40568 is ${state} — not pushed`)]).toEqual([null, false, true]);
+  }
+});
+
+test('#46595 r1 core ①: a checkout already above the PR head whose dirty repair cannot be committed → nothing pushed · kept · never done', () => {
+  const g = dirtyGit({ remote: HEAD0, prState: 'OPEN', failCommit: true, startAt: HEAD2 });
+  const r = repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: true, ops: g.ops, commitMessage: MSG });
+  expect(g.calls.some(c => c.includes(' push '))).toBe(false);
+  expect(r).toEqual({ pushed: null, remoteHead: HEAD0, reached: false, stranded: null,
+    uncommitted: { branch: 'self-impl/this-capsule-repairs-open-pr-40568-r1', error: 'fatal: Unable to create index.lock: File exists' },
+    line: `repair: uncommitted repair kept in self-impl/this-capsule-repairs-open-pr-40568-r1 — commit failed: fatal: Unable to create index.lock: File exists · nothing pushed to ${T.branch}` });
+  expect(endAfterRepair(end('done', 'terminal worktree-completed (done)'), T, r, 'LAND-REPAIR-40568').state).toBe('blocked');
+});
+
+test('#46595 r1 core ②: no repair of this run and the owner moved the PR head → not this repair · never done', () => {
+  const g = dirtyGit({ remote: HEAD2, prState: 'OPEN', clean: true });
+  const r = repairPushBack({ target: T, checkouts: CHECKOUTS, remote: 'origin', repo: '/repo', push: true, ops: g.ops, commitMessage: MSG });
+  expect([r.pushed, r.reached, r.line]).toEqual([null, false, `repair: ${T.branch} moved aaaaaaaaaaaa → cccccccccccc by a push this capsule did not make — not this repair`]);
+  const e = endAfterRepair(end('done', 'terminal worktree-completed (done)'), T, r, 'LAND-REPAIR-40568');
+  expect([e.state, e.reply.split('\n').at(-1)!.startsWith('CHILD_RESULT LAND-REPAIR-40568 pr=none ')]).toEqual(['blocked', true]);
 });

@@ -12,16 +12,22 @@ for (const entry of SERVICE_KEY_CATALOG.filter((row) => row.kind === 'api-key'))
       (_, index) => `${entry.id}:${index}`);
     staticSlotsById.set(entry.id, fieldSlots);
     entry.envNames.forEach((id, index) => staticSlotsById.set(id, [fieldSlots[index]!]));
-    storeIds.forEach((id, index) => { if (!id.startsWith('cred:')) staticSlotsById.set(id, [fieldSlots[index]!]); });
+    storeIds.forEach((id, index) => staticSlotsById.set(id, [fieldSlots[index]!]));
   } else {
     for (const id of [entry.id, ...entry.envNames, ...storeIds]) {
-      if (!id.startsWith('cred:')) staticSlotsById.set(id, [entry.id]);
+      staticSlotsById.set(id, [entry.id]);
     }
   }
 }
 
-export function migrationStaticSlots(id: string): readonly string[] | undefined { return staticSlotsById.get(id); }
-export function isExportableMigrationStaticId(id: string): boolean { return staticSlotsById.has(id); }
+export function migrationStaticSlots(id: string): readonly string[] | undefined {
+  return id.startsWith('cred:') ? undefined : staticSlotsById.get(id);
+}
+export function isExportableMigrationStaticId(id: string): boolean { return migrationStaticSlots(id) !== undefined; }
+
+export function migrationTypedSlotAliases(id: string): readonly string[] | undefined {
+  return staticSlotsById.get(id);
+}
 export function assertDistinctMigrationStaticIds(ids: readonly string[], resolveSlots = migrationStaticSlots): void {
   const slots = new Set<string>();
   for (const id of ids) {

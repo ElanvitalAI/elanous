@@ -1,10 +1,11 @@
 // RUN-FAILURE-REASON (LANDING-HEAL-LOOP-DEAD-SELF-ESCALATE · 12-04): a run that ends at its failure terminal always says why.
 // Expectations are literal strings (independent of the product's constants).
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { failedRunReason } from './failure-reason.js';
+import { parse as parseYaml } from 'yaml';
+import { childFailureLine, childFailureWhy, clipWhy, failedRunReason, failureWhyIdentity, parseFailureWhyMax, parseFailureWhyTailBytes } from './failure-reason.js';
 import { runGraph } from './runner.js';
 
 const dirs: string[] = [];
@@ -83,5 +84,53 @@ describe('runner: the run state carries the reason (the trigger registry error c
     expect(state.path.at(-1)).toBe('failed');
     expect(state.reason).toContain('collect: ');
     expect(state.reason).toContain('set GH_REPO');
+  });
+});
+
+// LAND-TICK-FAIL-REASON-VISIBLE (E1): one line why a child failed — exit code ⊕ stderr's last line · secrets masked · capped.
+describe('childFailureWhy (pure · table)', () => {
+  const width = 24;
+  const wide = 1000;
+  const token = 'ghp_' + 'SyntheticToken123456789012345';
+  test.each([
+    ['stderr of several lines → its last non-empty line', { rc: 3, stderr: 'loading queue\nboom: GH_REPO unset\n\n', stdout: 'progress\n' }, 'exit 3: boom: GH_REPO unset'],
+    ['empty stderr → stdout\'s last line that is not JSON', { rc: 1, stderr: '  \n', stdout: 'queue unavailable\n{"outcome":"fail","n":2}\n' }, 'exit 1: queue unavailable'],
+    ['both empty → the exit code alone', { rc: 4, stderr: '', stdout: '' }, 'exit 4'],
+    ['only a JSON summary on stdout → the exit code alone', { rc: 2, stdout: '{"outcome":"fail"}\n' }, 'exit 2'],
+    ['a secret in the line is masked', { rc: 1, stderr: `credential ${token}\n` }, 'exit 1: credential ghp_***'],
+    ['signal death says the signal', { rc: null, signal: 'SIGKILL', stderr: '' }, 'killed by SIGKILL'],
+    ['a deadline stop says so, then the child\'s line', { rc: null, signal: 'SIGTERM', timedOut: true, stderr: 'still waiting on gh\n' }, 'timed out · killed by SIGTERM: still waiting on gh'],
+  ] as const)('%s', (_name, input, expected) => {
+    expect(childFailureWhy({ ...input, max: wide })).toBe(expected);
+  });
+  test('a long line is cut to the cap with a trailing «…»', () => {
+    expect(childFailureWhy({ rc: 2, stderr: 'abcdefghijklmnopqrstuvwxyz0123456789\n', max: width })).toBe('exit 2: abcdefghijklmno…');
+    expect(clipWhy('short', width)).toBe('short');
+  });
+  test('the secret is masked before the cut (a cut token never leaks a longer prefix)', () => {
+    expect(childFailureWhy({ rc: 1, stderr: `${token} after\n`, max: width })).toBe('exit 1: ghp_*** after');
+  });
+  test('childFailureLine: what the ops step uses as why · \'\' when the child said nothing', () => {
+    expect(childFailureLine({ stderr: 'a\nfed snapshot: hard deadline 120s\n', stdout: 'x\n' })).toBe('fed snapshot: hard deadline 120s');
+    expect(childFailureLine({ stderr: '', stdout: '' })).toBe('');
+  });
+  test('the cap is the shipped policy value (graphs/policies/trigger-registry.yaml failure_why.max_chars) · a broken block is refused', () => {
+    const doc: unknown = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/policies/trigger-registry.yaml'), 'utf8'));
+    expect(parseFailureWhyMax(doc)).toBe(300);
+    expect(parseFailureWhyTailBytes(doc)).toBe(16384);
+    expect(() => parseFailureWhyMax({ failure_why: { max_chars: 0 } })).toThrow('failure_why.max_chars must be a positive integer');
+    expect(() => parseFailureWhyMax({})).toThrow('failure_why.max_chars must be a positive integer');
+  });
+});
+
+// review core#10.0: the repeat identity folds what changes between two runs of the same failure (pid · duration · ids · time).
+describe('failureWhyIdentity (pure · table)', () => {
+  test.each([
+    ['pid · duration · lease uuid', 'exit 3: ledger locked by pid 4242 after 913 ms (lease 1b4e28ba-2fa1-11d2-883f-0016d3cca427)', 'exit #: ledger locked by pid # after # ms (lease <id>)'],
+    ['another pid and duration → the same identity', 'exit 3: ledger locked by pid 81234 after 17 ms (lease 9f0c1d2e-3a4b-4c5d-8e6f-0123456789ab)', 'exit #: ledger locked by pid # after # ms (lease <id>)'],
+    ['a temp dir id and a timestamp', 'gate: /private/tmp/land-k2x9q8w7/run failed at 2026-12-07T20:15:03.120Z', 'gate: /private/tmp/<id>/run failed at <time>'],
+    ['plain words stay', 'land graph: ledger locked', 'land graph: ledger locked'],
+  ] as const)('%s', (_name, why, identity) => {
+    expect(failureWhyIdentity(why)).toBe(identity);
   });
 });

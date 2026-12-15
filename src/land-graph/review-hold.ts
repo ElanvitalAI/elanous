@@ -1,4 +1,6 @@
 import { coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
+import { isUnparsedFailPlaceholder } from '../kit/review-loop/unparsed-placeholder.js';
+import { landGateWaiverFile } from '../kit/review-loop/land-gate-waiver.js';
 // LAND-TRAIN-HOLD-REVIEW-REQUIRED (0.4.6 P0 · 12-05 incident) — the one review admission gate of the land graph and the land
 // train. Policy = graphs/policies/land-review-hold.yaml (this file holds no numbers or names of its own).
 //
@@ -64,15 +66,37 @@ export interface ReviewHoldPolicy {
   /** RECEIPT-REPAIR-PARK: identical receipt-security repairs of one (PR · head · why · receipt source) before the head is parked
    *  (no more verification · rehome · ledger rows until the head or the receipt source changes) · 0 / absent = never park. */
   readonly securityRepairParkAfter?: number;
-  /** OP-AUTO-WAIVER-EXPIRE (대표 12-12 06:2x «(가) 즉시 만료»): the 11-03 absence delegation (require_review.absence_delegation) under
-   *  which a PR no rule above asked a review for landed without one (the direct-land waiver node stamped «OP waiver · 대표 11-03 부재
-   *  위임» on it). Inside [granted_at, expires_at) that path stays · from expires_at on every PR needs a clearing review of its
-   *  PR-own diff (or a CROWN / OP / DELEGATION waiver row) · null / absent = no such delegation on file (the rules above alone). */
+  /** OP-AUTO-WAIVER-EXPIRE (대표 12-12 06:2x «(가) 즉시 만료») ⊕ CROWN-ABSENCE-DELEGATION-1215 (대표 12-15 11:5x «제 부재중 리뷰 면제»):
+   *  the 대표 absence delegation on file (require_review.absence_delegation · its id names the grant) under which a PR no rule above
+   *  asked a review for lands without one (the direct-land waiver node stamps «OP waiver · approvedBy OP(대표 <id> 부재 위임)» on it).
+   *  Inside [granted_at, expires_at) that path stays · outside it (before granted_at · from expires_at) every PR needs a clearing
+   *  review of its PR-own diff (or a CROWN / OP / DELEGATION waiver row) · null / absent = no such delegation on file (the rules above alone). */
   readonly absenceDelegation?: DelegationWindow | null;
   /** DOCS-ONLY-EXEMPT (대표 12-12 07:3x «문서만 바꾼 PR 은 리뷰 예외» · require_review.docs_only_exempt): after the absence delegation's
    *  expiry, a PR whose EVERY changed file sits under one of `prefixes` AND ends with one of `suffixes` still needs no review
    *  (a goal contract yaml under docs/goals/ is not a doc — it needs the review) · null / absent = no exemption. */
   readonly docsOnlyExempt?: { readonly prefixes: readonly string[]; readonly suffixes: readonly string[] } | null;
+  /** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ② · `unknown_count_reread`): same-head re-reads a FAIL whose finding count is
+   *  unknown gets before it goes to the delegation judgement list — unknown-count readings of one PR-own diff ≤ this = `review-required`
+   *  (the review loop reads the head again · no person) · more = `review-fail` · absent = 0 (no re-read: the first one is `review-fail`). */
+  readonly unknownCountReread?: number;
+  /** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE (`scoped_review.kinds`): the scopes `eln self review --scope <kind>` accepts — such a review is
+   *  saved beside the head's verdict (scopedReviewFile) and only its FAIL counts · null / absent = no scoped review accepted. */
+  readonly scopedReview?: { readonly kinds: readonly string[] } | null;
+}
+
+/** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: the file a scoped review of one head is saved in (beside `pr-<PR>-<head12>.json`, never at it). */
+export const SCOPED_REVIEW_PREFIX = 'scoped';
+/** The scope the save gives an undeclared same-head clear that would lower a known-count FAIL with open musts (kept beside, never counted). */
+export const SAME_HEAD_REREVIEW_SCOPE = 'same-head-rereview';
+export function scopedReviewFile(kind: string, pr: number | string, head: string): string {
+  if (!/^[a-z][a-z-]*$/.test(kind)) throw new Error(`scoped review: invalid scope «${kind}»`);
+  return `${SCOPED_REVIEW_PREFIX}-${kind}-${pr}-${head.slice(0, 12).toLowerCase()}.json`;
+}
+/** `scoped-<kind>-<PR>-<head12>.json` → its kind and PR · null = not a scoped review file. */
+export function parseScopedReviewFile(name: string): { kind: string; pr: number } | null {
+  const m = /^scoped-([a-z][a-z-]*?)-(\d+)-[0-9a-f]+\.json$/.exec(name);
+  return m ? { kind: m[1]!, pr: Number(m[2]) } : null;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -151,6 +175,22 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
       if (!prefixes.length || !suffixes.length) throw new Error('land-review-hold policy: require_review.docs_only_exempt needs prefixes and suffixes');
       return { prefixes, suffixes };
     })(),
+    scopedReview: (() => {
+      const s0 = p.scoped_review;
+      if (s0 === undefined || s0 === null) return null;
+      if (!isObj(s0)) throw new Error('land-review-hold policy: scoped_review must be a mapping {kinds}');
+      const kinds = strs(s0, 'kinds', 'scoped_review.');
+      if (!kinds.length || !kinds.every(k => /^[a-z][a-z-]*$/.test(k)) || kinds.includes(SAME_HEAD_REREVIEW_SCOPE)) {
+        throw new Error('land-review-hold policy: scoped_review.kinds must be lower-case kebab names (not same-head-rereview)');
+      }
+      return { kinds };
+    })(),
+    ...(() => {
+      const n = p.unknown_count_reread;
+      if (n === undefined) return {};
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) throw new Error('land-review-hold policy: unknown_count_reread must be an integer ≥ 0');
+      return { unknownCountReread: n };
+    })(),
     securityRepairParkAfter: (() => {
       const r = p.receipt_security_repair;
       if (r === undefined) return 0;
@@ -199,7 +239,43 @@ export interface ReviewRecord { readonly head: string; readonly verdict: string;
   readonly must?: number; readonly proof?: ReviewProof; readonly settled?: boolean;
   /** SECURITY-PRE-LAND-GATE-REMOVE: the proof with its security findings taken out (the writer stores them as `core`) — what a
    *  post-land settlement reads, so only the review's non-security core holds the head. */
-  readonly postLandProof?: ReviewProof }
+  readonly postLandProof?: ReviewProof;
+  /** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: this FAIL's finding count is unknown (findings unparsed · must = the parse placeholder only ·
+   *  must list unreadable · unclassified with no security-4 count) — set by the index (reviewCountUnknown) · a FAIL so marked never clears. */
+  readonly unknownCount?: true;
+  /** Unknown-count readings of this head the record stands for (the index keeps one classified review per head) · absent = 1. */
+  readonly unknownReads?: number;
+  /** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review's scope (merge-resolution · delta · excerpt …) — the index reads only its FAIL. */
+  readonly scope?: string }
+
+/** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the saved review's own finding list cannot be read — (b) the findings did not parse
+ *  (`findingsUnparsed` · every must row is the parse placeholder) or (c) the must list itself is unreadable. `saved` = a legacy
+ *  review-results file (`mustFix`) or a review ledger row's meta (`must`). Verdict-blind (reviewCountUnknown binds it to a FAIL). */
+export function findingsUnreadable(saved: Record<string, unknown>): boolean {
+  const must = saved.mustFix !== undefined ? saved.mustFix : saved.must;
+  if (saved.findingsUnparsed === true || !Array.isArray(must)) return true;
+  return must.length > 0 && must.every(m => typeof m === 'string' && isUnparsedFailPlaceholder(m));
+}
+
+/** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ② «지적 개수를 모르는 FAIL(파싱 실패·잘린 출력)은 admit 하지 말 것 — 코어 유무를 모르는
+ *  상태라 fail closed»): is this a FAIL whose finding count is unknown? = the index's mark (findingsUnreadable) · or (a) an UNCLASSIFIED
+ *  review with no security-4 count. A classified review is judged on its open core (① «열린 core 가 없으면 admit») — its security count
+ *  alone never makes it unknown. The one judgement: the admission · the review index · the review door's same-head reuse. */
+export function reviewCountUnknown(r: Pick<ReviewRecord, 'verdict' | 'security' | 'proof' | 'unknownCount'>, policy: Pick<ReviewHoldPolicy, 'failVerdicts'>): boolean {
+  return policy.failVerdicts.includes(r.verdict.toLowerCase()) && (r.unknownCount === true || (!r.proof && r.security === undefined));
+}
+
+/** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the same judgement on one saved review file (the review door must read such a head again, never
+ *  reuse or carry its verdict). An unreadable policy = false (the door keeps its reuse · the admission itself fails closed). */
+export function savedReviewCountUnknown(saved: Record<string, unknown>, policy?: Pick<ReviewHoldPolicy, 'failVerdicts'>): boolean {
+  let p = policy;
+  if (!p) { try { p = loadReviewHoldPolicy(); } catch { return false; } }
+  if (typeof saved.verdict !== 'string') return false;
+  const proof = readReviewProof(saved);
+  const security = legacyReviewSecurityCount(saved);
+  return reviewCountUnknown({ verdict: saved.verdict, ...(security !== undefined ? { security } : {}), ...(proof.findings ? { proof } : {}),
+    ...(findingsUnreadable(saved) ? { unknownCount: true as const } : {}) }, p);
+}
 /** One waiver row (CROWN / OP) for one head. */
 export interface ReviewWaiver {
   readonly pr: number; readonly head: string; readonly by: string; readonly reason: string; readonly at: string;
@@ -209,6 +285,28 @@ export interface ReviewWaiver {
   readonly reasonSource?: 'ai' | 'custom' | 'template'; readonly aiDraft?: string;
   /** DELEGATION-SEC4-EDGE: structured evidence of a delegated waiver (e.g. the independent security-4 check) — kept on the row whole. */
   readonly evidence?: Readonly<Record<string, unknown>>;
+  /** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the FAILs this signature adjudicated — `reviewFailKey` (PR · head · content) of each FAIL the
+   *  signer saw: the break-glass CLI = the FAILs on file for the signed head when it signs · the CROWN card = the FAILs on file when the
+   *  card was raised (a FAIL stored after that voids the YES instead). A FAIL so named stays answered whatever its time (unreadable · the
+   *  same review saved again · a scoped copy of it on that head); a FAIL on another head — a recurrence after a main merge — is not. */
+  readonly answers?: readonly string[];
+}
+
+/** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: a FAIL's identity for a signature's `answers` — bound to its PR and head (a head that changes
+ *  asks again). A classified FAIL = its content on that head: verdict ⊕ its findings (text ⊕ class · order- and spacing-free · the writer
+ *  stores security-4 findings among them) — neither time, counts nor the reviewer string (the ledger row and the legacy projection of one
+ *  review name the reviewer differently), so the same review saved again or carried as a scoped copy on that head is the same FAIL and a
+ *  review that found anything else is another. An unclassified FAIL (no findings) adds reviewer · counts · its time string. */
+export function reviewFailKey(pr: number, r: Pick<ReviewRecord, 'head' | 'reviewer' | 'verdict' | 'must' | 'security' | 'proof' | 'at'>): string {
+  const findings = (r.proof?.findings ?? []).map(x => `${x.class}:${x.text.replace(/\s+/g, ' ').trim()}`).sort();
+  const what = findings.length ? ['c', r.verdict.toLowerCase(), findings] : ['u', r.reviewer, r.verdict.toLowerCase(), r.must ?? null, r.security ?? null, r.at];
+  return `rf2:${createHash('sha256').update(JSON.stringify([pr, r.head.toLowerCase(), ...what])).digest('hex').slice(0, 20)}`;
+}
+
+/** The keys of the FAILs of one PR measured on `heads` — what a signer writes into `answers` (CROWN card at raise · break-glass CLI). */
+export function reviewFailKeys(pr: number, reviews: readonly ReviewRecord[], failVerdicts: readonly string[], heads: readonly string[]): string[] {
+  const on = new Set(heads.map(h => h.toLowerCase()));
+  return [...new Set(reviews.filter(r => on.has(r.head.toLowerCase()) && failVerdicts.includes(r.verdict.toLowerCase())).map(r => reviewFailKey(pr, r)))];
 }
 /** Is `by` a signer the policy admits (CROWN / OP · or a delegated waiver when the policy names the prefix)? */
 export function isWaiverActor(by: string, policy: ReviewHoldPolicy, at?: string): boolean {
@@ -243,6 +341,9 @@ export interface ReviewHoldFacts {
   readonly waivers: readonly ReviewWaiver[];
   /** The decision instant (ms) — absent = now (OP-AUTO-WAIVER-EXPIRE: is the absence delegation still in force?). */
   readonly now?: number;
+  /** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER E1: the landing door's gate stamp on this head (review-results/opwaiver-<PR>-<head12>.json) —
+   *  its file name · null / absent = none. Asked only for a refusal on an open must (it is named there · it never admits). */
+  readonly gateWaiver?: () => string | null;
   /** LAND-SMART-RECEIPT-PATCHID: does a receipt of `kind` measured on `oldHead` stand for the current head? (kit/receipt-identity:
    *  same PR-own diff identity ⊕ the policy's carry switch · unreadable = not the same). */
   carries(kind: ReceiptKind, oldHead: string): IdentityMatch;
@@ -253,7 +354,16 @@ export interface CarriedReceipt { readonly kind: ReceiptKind; readonly fromHead:
 
 export type ReviewAdmission =
   | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt; readonly nonBlockingFailure?: true }
-  | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt };
+  | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt;
+      /** LAND-SINGLE-RESPECTS-HOLDS: review-required because an earlier head's FAIL left core open and this head has no verdict yet. */
+      readonly openCore?: true };
+
+/** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the open review must an admission reports for the head — a blocking FAIL (review-fail) or an
+ *  open core awaiting its delta verdict — its why · null = none (admitted, held, or only waiting for a first review). The PR triage
+ *  reads this to never ready such a draft (graphs/policies/pr-aging.yaml triage.ready_hold). */
+export function openReviewMust(a: ReviewAdmission): string | null {
+  return !a.admit && (a.cls === 'review-fail' || a.openCore === true) ? a.why : null;
+}
 
 /** The explicit hold mark of a PR (label · title marker) — null = none. */
 export function heldMark(pr: { readonly title: string; readonly labels?: readonly string[] }, policy: ReviewHoldPolicy): string | null {
@@ -282,10 +392,14 @@ export function docsOnly(files: readonly string[], policy: Pick<ReviewHoldPolicy
   return !!d && files.length > 0 && files.every(f => d.prefixes.some(p => f.startsWith(p)) && d.suffixes.some(x => f.endsWith(x)));
 }
 
-/** OP-AUTO-WAIVER-EXPIRE: the need once the absence delegation has expired (null while it is in force or none is on file). */
+/** OP-AUTO-WAIVER-EXPIRE ⊕ CROWN-ABSENCE-DELEGATION-1215: the need outside the absence delegation's window [granted_at, expires_at)
+ *  — before granted_at (a renewed row does not reach back over the gap it left) or from expires_at on · null while it is in force or
+ *  none is on file. The one window edge: src/land-guard/absence-delegation.ts (the direct-land waiver node) asks this function too. */
 export function absenceExpiredNeed(nowMs: number, policy: Pick<ReviewHoldPolicy, 'absenceDelegation'>): string | null {
   const d = policy.absenceDelegation;
-  if (!d || nowMs < Date.parse(d.expiresAt)) return null;
+  if (!d) return null;
+  if (nowMs < Date.parse(d.grantedAt)) return `review (absence delegation ${d.id} not in force before ${d.grantedAt} — every PR needs a clearing review)`;
+  if (nowMs < Date.parse(d.expiresAt)) return null;
   return `review (absence delegation ${d.id} expired ${d.expiresAt} — every PR needs a clearing review)`;
 }
 
@@ -314,10 +428,38 @@ function proofAdvisory(r: ReviewRecord, policy: ReviewHoldPolicy): boolean {
     && r.proof?.invalidFindings !== true && r.proof?.findings?.every(f => f.class === 'edge') === true;
 }
 
+/** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: how many readings these unknown-count FAILs are — a record folds `unknownReads` same-head readings
+ *  (the index keeps one classified review per head) · one review read twice (its ledger row ⊕ its legacy projection: same head ·
+ *  reviewer · verdict · must count · within legacy_pair_min minutes) is ONE reading. */
+function unknownReadings(fails: readonly ReviewRecord[], pairMin: number | null): number {
+  const seen: ReviewRecord[] = [];
+  let n = 0;
+  for (const r of fails) {
+    const t = Date.parse(r.at);
+    const twin = pairMin !== null && Number.isFinite(t) && seen.some(s => s.head === r.head && s.reviewer === r.reviewer && s.must === r.must
+      && s.verdict.toLowerCase() === r.verdict.toLowerCase() && Math.abs(Date.parse(s.at) - t) <= pairMin * 60_000);
+    seen.push(r);
+    if (!twin) n += r.unknownReads ?? 1;
+  }
+  return n;
+}
+
+/** The admission decision (reviewAdmissionOf below) ⊕ LAND-GATE-WAIVER-NOT-REVIEW-WAIVER E1: when the head stays held on an open review
+ *  must and the landing door left its gate stamp on it (a land attempt that passed the bundled preflight, then did not merge), the
+ *  refusal names both — the gate waiver released only the preflight it names, never the review. */
+export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): ReviewAdmission {
+  const a = reviewAdmissionOf(f, policy);
+  if (a.admit || openReviewMust(a) === null || !f.gateWaiver) return a;
+  let gate: string | null = null;
+  try { gate = f.gateWaiver(); } catch { gate = null; } // an unreadable stamp names nothing — the refusal stands as it is
+  // the stamp's note always survives (the refusal itself is cut at 300 as before)
+  return gate ? { ...a, why: `${a.why.slice(0, 300)} · gate waiver ${gate} (bundled preflight only · not a review waiver)` } : a;
+}
+
 /** Pure admission decision (order: held → waiver → FAIL → not required → clear → wait). LAND-SMART-RECEIPT-PATCHID: «this head»
  *  means every head with the same PR-own diff identity (`carries`) — a waiver, a FAIL and a clear all carry across a main merge,
  *  symmetrically; only a real own-diff change starts the head over. */
-export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): ReviewAdmission {
+function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): ReviewAdmission {
   const mark = heldMark(f, policy);
   if (mark) return { admit: false, cls: 'held', why: `held (${mark}) — explicit hold, never auto-readied or landed; remove the mark to release` };
   if (f.landHold) return { admit: false, cls: 'held', why: `held (land hold: ${f.landHold})` };
@@ -349,26 +491,54 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   const noOpenCore = (p: ReviewProof | undefined, allowEmpty: boolean) => !!p && p.invalidFindings !== true
     && (allowEmpty ? Array.isArray(p.findings) : !!p.findings?.length) && (p.findings ?? []).every(x => x.class !== 'core' || x.fixed === true);
   const edgeOnly = (r: ReviewRecord) => noOpenCore(r.proof, false);
-  const nonSecurityFail = (r: ReviewRecord) => ((r.proof === undefined || edgeOnly(r)) && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r))
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ②): a FAIL whose finding count is unknown is never non-blocking — before this an
+  // unclassified FAIL with no security count passed post-land as a «security FU» (`r.security !== 0` above is true for undefined).
+  const unknown = (r: ReviewRecord) => reviewCountUnknown(r, policy);
+  const nonSecurityFail = (r: ReviewRecord) => !unknown(r) && ((r.proof === undefined || edgeOnly(r)) && policy.failBlocksSecurityOnly && policy.failVerdicts.includes(verdict(r))
     && (r.security === 0 || postLandSecurityFail(r)))
     // SECURITY-PRE-LAND-GATE-REMOVE: a classified review whose only open core is its security findings (the writer stores them as core ·
     // `postLandProof` takes them out) hands the security part to the post-land window — a non-security open core still blocks.
-    || (!!r.proof && postLandSecurityFail(r) && (r.settled === true || noOpenCore(r.postLandProof, true)));
+    || (!unknown(r) && !!r.proof && postLandSecurityFail(r) && (r.settled === true || noOpenCore(r.postLandProof, true)));
   // SEC4-REVIEW-PATH-ONLY: a classified PASS/WARN with 0 security-4 findings clears when the policy says so (core proof → FU) ·
   // post-land the security count never holds it (SECURITY-PRE-LAND-GATE-REMOVE).
   const proofClear = (r: ReviewRecord) => proofAdvisory(r, policy)
     || (!!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && (r.security === 0 || f.postLand === true));
-  const isFail = (r: ReviewRecord) => r.proof ? r.settled !== true && !proofClear(r) && !nonSecurityFail(r) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
-  const mine = f.reviews.filter(r => r.head === f.head || (!r.proof && ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same));
-  const fails = mine.filter(isFail);
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (#46381 r1 core): an unknown finding count beats a settled / clear proof — a coreClear proof with an
+  // empty or edge-only list on a FAIL whose findings never parsed (or whose must is missing) is not a cleared review.
+  const isFail = (r: ReviewRecord) => r.proof ? unknown(r) || (r.settled !== true && !proofClear(r) && !nonSecurityFail(r)) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
+  const mine = f.reviews.filter(r => r.head === f.head || ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same);
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: with a re-read allowed (unknown_count_reread ≥ 1), an unknown-count FAIL answered by a LATER reading
+  // of a known count on the same PR-own diff is superseded by it (that reading is the re-read · an unreadable time never supersedes).
+  const reread = policy.unknownCountReread ?? 0;
+  const atMs = (r: ReviewRecord) => Date.parse(r.at);
+  const superseded = (r: ReviewRecord) => reread > 0 && unknown(r) && Number.isFinite(atMs(r))
+    && mine.some(x => x !== r && !unknown(x) && Number.isFinite(atMs(x)) && atMs(x) > atMs(r));
+  // REVIEW-DELTA-PR-OWN-DIFF FU (OP 12-15 · #46280): the newest verdict of one PR-own diff identity stands across its heads — a FAIL
+  // measured on ANOTHER head is overruled by a later clear review of a head other than that FAIL's own (the train readback's rule ·
+  // reviewSettledOn). fail_blocks_head still binds a FAIL on its own head (no reviewer shopping on one head); a main merge alone makes
+  // no new verdict, so it never lifts a FAIL. An unreadable time never overrules.
+  const clearRow = (r: ReviewRecord) => r.proof ? !unknown(r) && (r.settled === true || proofClear(r) || nonSecurityFail(r))
+    : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r);
+  const overruled = (r: ReviewRecord) => r.head !== f.head && Number.isFinite(atMs(r))
+    && mine.some(x => x.head !== r.head && !isFail(x) && clearRow(x) && Number.isFinite(atMs(x)) && atMs(x) > atMs(r));
+  const fails = mine.filter(r => isFail(r) && !superseded(r) && !overruled(r));
   const newestFailMs = fails.length ? Math.max(...fails.map(r => Date.parse(r.at)).filter(Number.isFinite)) : -Infinity;
   // A delegated waiver answers only the FAILs strictly before it: a FAIL reviewed after it — or at the very same millisecond, where
   // the order is unknowable — blocks again (a new security finding is never covered by an older auto-waiver · ties void).
   const delegated = (w: ReviewWaiver) => !!policy.delegatedActorPrefix && w.by.toUpperCase().startsWith(policy.delegatedActorPrefix);
   const unreadableFailAt = fails.some(r => !Number.isFinite(Date.parse(r.at)));
+  // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2 (0.4.17 P0 · 12-16): a CROWN / OP signature answers the FAILs it adjudicated and no other —
+  // each blocking FAIL is answered when the row names it (`answers` · reviewFailKey = PR · head · content: the same review on that head,
+  // whatever its time — unreadable, re-saved after the signature, or a scoped copy) or when its time is readable and strictly before
+  // the signature. A FAIL that is
+  // neither (a different review after it · at the same millisecond · at an unreadable time the row does not name) holds the head until
+  // a new signature (which names it) or a clearing review. No blocking FAIL = the row admits as before (a wait for a first review).
+  // The landing door's gate stamp (review-results/opwaiver-*) is never a row here (kit/review-loop/land-gate-waiver.ts).
+  const answered = (w: ReviewWaiver, r: ReviewRecord) => (w.answers?.includes(reviewFailKey(f.pr, r)) ?? false)
+    || (Number.isFinite(atMs(r)) && Number.isFinite(Date.parse(w.at)) && atMs(r) < Date.parse(w.at));
   // Waiver: this head first, then the newest waiver of an equal-identity head.
   const waivers = f.waivers.filter(w => w.pr === f.pr && isWaiverActor(w.by, policy, w.at)
-    && (!delegated(w) || (!unreadableFailAt && Date.parse(w.at) > newestFailMs)));
+    && (delegated(w) ? (!unreadableFailAt && Date.parse(w.at) > newestFailMs) : fails.every(r => answered(w, r))));
   // REVIEW-WAIVER-FRESH-HEAD: a head-exact signature (Telegram YES) carries only to a head of the same PR-own diff, and only when the
   // policy says so (waiver.head_exact_same_diff) — never across an own-diff change.
   const waiver = waivers.find(w => w.head === f.head) ?? [...waivers].reverse().find(w => (!policy.headExactVia.includes(w.via ?? '') || policy.headExactSameDiff === true) && ident('waiver', w.head).same);
@@ -377,9 +547,40 @@ export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): R
   if (fails.length && (policy.failBlocksHead || (latest && isFail(latest)))) {
     const f0 = fails.at(-1)!; // the newest FAIL of this identity, whichever head it was measured on
     const c = carriedOf('review-fail', f0.head);
-    return { admit: false, cls: 'review-fail', why: `review ${f0.verdict} by ${f0.reviewer} on ${on(f0.head)} — blocks until a new PR-own diff clears (or a CROWN/OP waiver)${need ? ` · ${need}` : ''}`.slice(0, 240), ...(c ? { carried: c } : {}) };
+    // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ② «같은 head 재판독 1회(사람 허용 없이 자동) → 그래도 모르면 위임 판정 목록»): when
+    // every blocking FAIL is an unknown-count one, readings ≤ unknown_count_reread → review-required (the review loop reads the head
+    // again) · more → review-fail (the delegation tick judges it). A counted blocking FAIL beside them is the review-fail below.
+    if (fails.every(unknown)) {
+      const reads = unknownReadings(fails, policy.legacyPairMin);
+      const why = reads <= reread
+        ? `review ${f0.verdict} by ${f0.reviewer} on ${on(f0.head)} — finding count unknown (parse failure / truncated) — re-read this head once (no person) · unknown readings ${reads}/${reread}`
+        : `review ${f0.verdict} by ${f0.reviewer} on ${on(f0.head)} — finding count still unknown after ${reads} reading(s) (re-read ${reread}) — delegation judgement list (or a CROWN/OP waiver)`;
+      return { admit: false, cls: reads <= reread ? 'review-required' : 'review-fail', why: `${why}${need ? ` · ${need}` : ''}`.slice(0, 240), ...(c ? { carried: c } : {}) };
+    }
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2: the refusal names the open must and the review that raised it (the FAIL with an open core
+    // when there is one — a later scoped FAIL beside it does not hide the r1 core).
+    const coreOpen = (r: ReviewRecord) => (r.proof?.findings ?? []).filter(x => x.class === 'core' && x.fixed !== true).map(x => x.text);
+    const raiser = [...fails].reverse().find(r => coreOpen(r).length > 0) ?? f0;
+    const open = coreOpen(raiser);
+    const named = open.length ? ` · open core ${open.length}: «${open[0]!.replace(/\s+/g, ' ').slice(0, 56)}» (${raiser.reviewer} ${raiser.at.slice(0, 16)}${raiser.scope ? ` · ${raiser.scope}` : ''})`
+      : raiser.must ? ` · must ${raiser.must} (${raiser.reviewer} ${raiser.at.slice(0, 16)})` : '';
+    return { admit: false, cls: 'review-fail', why: `review ${raiser.verdict} by ${raiser.reviewer} on ${on(raiser.head)} — blocks until a new PR-own diff clears (or a CROWN/OP waiver)${named}${need ? ` · ${need}` : ''}`.slice(0, 300), ...(c ? { carried: c } : {}) };
   }
-  const clears = mine.filter(r => r.proof ? r.settled === true || proofClear(r) || nonSecurityFail(r) : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
+  // LAND-SINGLE-RESPECTS-HOLDS (OP 12-15 23:1x · #46701 22:25 KST): a head that claims to fix an open core finding enters only after a
+  // delta verdict — when this head (and every head of its PR-own diff) has no stored verdict yet while the PR's newest verdict on
+  // another head is a FAIL with an open core finding, the head waits for its delta review (review-required · the review loop reads it
+  // once), also while the absence delegation would admit an unreviewed PR. A later clear on any head closes that FAIL; a CROWN/OP
+  // waiver above still releases it.
+  if (!mine.length) {
+    const others = f.reviews.filter(r => Number.isFinite(atMs(r))).sort((a, b) => atMs(a) - atMs(b));
+    const last = others.at(-1);
+    // open core = a classified core finding not fixed · an unclassified / unreadable FAIL is unconfirmed → it needs the delta verdict too
+    const openCore = (r: ReviewRecord) => !r.proof || r.proof.invalidFindings === true || unknown(r) || !!r.proof.findings?.some(x => x.class === 'core' && x.fixed !== true);
+    if (last && isFail(last) && openCore(last)) {
+      return { admit: false, cls: 'review-required', openCore: true, why: `core fix awaiting delta verdict — review ${last.verdict} by ${last.reviewer} on ${last.head.slice(0, 12)} left core open · this head has no verdict yet (the absence delegation does not admit it)`.slice(0, 240) };
+    }
+  }
+  const clears = mine.filter(r => r.proof ? !unknown(r) && (r.settled === true || proofClear(r) || nonSecurityFail(r)) : policy.clearVerdicts.includes(verdict(r)) || nonSecurityFail(r));
   const clear = [...clears].reverse().find(r => r.head === f.head) ?? clears.at(-1);
   if (!need) {
     // When post-land advisory skips path contact (`!need`), a cleared non-security FAIL already on file still needs
@@ -452,7 +653,11 @@ export function ledgerPairOf(ledgerRows: readonly ReviewRecord[], head: string, 
 }
 
 export function createReviewIndex(configRoot: string, accept: Accept,
-  pairMin: () => number | null = () => { try { return loadReviewHoldPolicy().legacyPairMin; } catch { return null; } }): (pr: number) => ReviewRecord[] {
+  pairMin: () => number | null = () => { try { return loadReviewHoldPolicy().legacyPairMin; } catch { return null; } },
+  failVerdicts: () => readonly string[] = () => { try { return loadReviewHoldPolicy().failVerdicts; } catch { return []; } }): (pr: number) => ReviewRecord[] {
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: mark a FAIL whose finding count is unknown (reviewCountUnknown · the admission's one judgement).
+  const markUnknown = <R extends ReviewRecord>(r: R, unreadable: boolean, fv: readonly string[]): R =>
+    reviewCountUnknown({ ...r, ...(unreadable ? { unknownCount: true as const } : {}) }, { failVerdicts: fv }) ? { ...r, unknownCount: true as const } : r;
   const ledger = join(configRoot, 'stage-ledger', 'review.jsonl');
   const legacyDir = join(configRoot, 'review-results');
   let cache: { key: string; byPr: Map<number, ReviewRecord[]> } | null = null;
@@ -465,6 +670,7 @@ export function createReviewIndex(configRoot: string, accept: Accept,
     // between (`Date.parse(w.at) > newestFailMs` · 36 waivers in 24h · #45750 #46039 #44433). Pass 1 settles each review id: its newest
     // row's content at its FIRST result time, in first-seen order (a row without an id is its own review). Pass 2 reads those reviews in
     // that order exactly as before — so a newer classified review still supersedes an older one on the head, whatever re-records follow.
+    const fv = failVerdicts();
     const reviewsInOrder: Array<{ at: string; m: Record<string, unknown> }> = [];
     const firstOf = new Map<string, { at: string; m: Record<string, unknown> }>();
     if (existsSync(ledger)) {
@@ -492,14 +698,19 @@ export function createReviewIndex(configRoot: string, accept: Accept,
       const verdict = m.disposition === 'clear' && !must && !sec ? 'warn' : m.verdict as string;
       const proof = readReviewProof(m);
       const list = byPr.get(pr) ?? [];
+      let replaced: ReviewRecord | undefined;
       if (proof.findings) {
         const previous = list.findIndex(r => r.head === head && r.proof);
-        if (previous >= 0) list.splice(previous, 1);
+        if (previous >= 0) replaced = list.splice(previous, 1)[0];
       }
       const postLandProof = postLandProofOf(proof, m.securityFindings);
-      list.push({ head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at,
+      const rec = markUnknown({ head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at,
         ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), ...(!proof.findings || Array.isArray(m.must) ? { must } : {}), ...(proof.findings ? { proof } : {}),
-        ...(postLandProof ? { postLandProof } : {}) });
+        ...(postLandProof ? { postLandProof } : {}) } as ReviewRecord, findingsUnreadable(m), fv);
+      // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: a classified review replaces the older one of its head — an unknown-count reading replacing an
+      // unknown-count reading keeps the count of readings (the admission's «re-read once, then the delegation list»).
+      const reads = rec.unknownCount && replaced?.unknownCount ? (replaced.unknownReads ?? 1) + 1 : 1;
+      list.push(reads > 1 ? { ...rec, unknownReads: reads } : rec);
       byPr.set(pr, list);
     }
     cache = { key, byPr };
@@ -513,9 +724,11 @@ export function createReviewIndex(configRoot: string, accept: Accept,
       if (!legacy || legacy.mtimeMs !== m) {
         const byPr = new Map<number, string[]>();
         for (const name of readdirSync(legacyDir)) {
+          // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review file of the PR is read beside its head files (only its FAIL counts).
           const hit = /^pr-(\d+)-[0-9a-f]+\.json$/.exec(name);
-          if (!hit) continue;
-          const n = Number(hit[1]);
+          const scoped = hit ? null : parseScopedReviewFile(name);
+          if (!hit && !scoped) continue;
+          const n = hit ? Number(hit[1]) : scoped!.pr;
           const list = byPr.get(n);
           if (list) list.push(name);
           else byPr.set(n, [name]);
@@ -539,15 +752,19 @@ export function createReviewIndex(configRoot: string, accept: Accept,
       readonly securityFindingsUndefined: boolean;
       readonly proof: ReviewProof;
       readonly postLandProof?: ReviewProof;
+      readonly findingsUnreadable: boolean;
+      readonly scope?: string;
     } | null;
   };
   const legacyFileCache = new Map<string, CachedLegacyFile>();
   return (pr: number) => {
     const ledgerRows = build().get(pr) ?? [];
     const rows = [...ledgerRows];
+    const fv = failVerdicts();
     // Legacy projection files (one per head · may carry a review the ledger does not).
     try {
-      for (const name of legacyNames(pr)) {
+      // the head's own files first, scoped files beside them after (the order never changes which records stand)
+      for (const name of [...legacyNames(pr)].sort((a, b) => Number(a.startsWith('scoped-')) - Number(b.startsWith('scoped-')))) {
         try {
           const filePath = join(legacyDir, name);
           const st = statSync(filePath);
@@ -573,6 +790,8 @@ export function createReviewIndex(configRoot: string, accept: Accept,
                       securityFindingsUndefined: j.securityFindings === undefined,
                       proof: readReviewProof(j),
                       postLandProof: postLandProofOf(readReviewProof(j), j.securityFindings),
+                      findingsUnreadable: findingsUnreadable(j),
+                      ...(parseScopedReviewFile(name) ? { scope: typeof j.reviewScope === 'string' && j.reviewScope ? j.reviewScope : parseScopedReviewFile(name)!.kind } : {}),
                     },
                   };
               legacyFileCache.set(name, next);
@@ -582,16 +801,26 @@ export function createReviewIndex(configRoot: string, accept: Accept,
           const parsed = entry.parsed;
           if (!parsed) continue;
           if (!accept({ respondedModel: parsed.respondedModel, model: parsed.model })) continue;
-          // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews.
-          if (rows.some(r => r.head === parsed.headCommit && r.proof)) continue;
+          // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review never clears its head (a clear is skipped) · its FAIL is one more FAIL of the
+          // head (the strictest verdict holds), read on its own — never folded into the head's classified review.
+          if (parsed.scope !== undefined) {
+            if (!fv.includes(parsed.verdict.toLowerCase())) continue;
+            rows.unshift(markUnknown({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer,
+              at: parsed.at, scope: parsed.scope, ...(parsed.ownSecurity !== undefined ? { security: parsed.ownSecurity } : {}), ...(parsed.must !== undefined ? { must: parsed.must } : {}),
+              ...(parsed.postLandProof ? { postLandProof: parsed.postLandProof } : {}) } as ReviewRecord, parsed.findingsUnreadable, fv));
+            continue;
+          }
+          // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews. (A scoped record beside the
+          // head is never the head's classified review — the listing order must not let it hide the head's own file.)
+          if (rows.some(r => r.head === parsed.headCommit && r.proof && r.scope === undefined)) continue;
           // A standalone legacy file retains the writer's empty-list convention. With ledger evidence
           // for this head, an omitted count needs an unambiguous pair before it can clear a FAIL.
           const security = parsed.securityFindingsUndefined && parsed.ownSecurity === 0 && ledgerRows.some(r => r.head === parsed.headCommit)
             ? ledgerPairOf(ledgerRows, parsed.headCommit, parsed.verdict, parsed.at, pairMin(), parsed.reviewer, parsed.must)?.security
             : parsed.ownSecurity;
-          rows.unshift({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer, at: parsed.at,
+          rows.unshift(markUnknown({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer, at: parsed.at,
             ...(security !== undefined ? { security } : {}), ...(parsed.must !== undefined ? { must: parsed.must } : {}),
-            ...(parsed.postLandProof ? { postLandProof: parsed.postLandProof } : {}) });
+            ...(parsed.postLandProof ? { postLandProof: parsed.postLandProof } : {}) } as ReviewRecord, parsed.findingsUnreadable, fv));
         } catch { continue; }
       }
     } catch { /* no legacy dir */ }
@@ -638,7 +867,8 @@ export function readReviewWaivers(stateRoot: string, policy: ReviewHoldPolicy, p
       const w: ReviewWaiver = { pr: j.pr, head: j.head, by: j.by, reason: String(j.reason ?? ''), at: String(j.at ?? ''), ...(typeof j.via === 'string' ? { via: j.via } : {}), ...(typeof j.ref === 'string' ? { ref: j.ref } : {}),
         ...(j.reasonSource === 'ai' || j.reasonSource === 'custom' || j.reasonSource === 'template' ? { reasonSource: j.reasonSource } : {}),
         ...(typeof j.aiDraft === 'string' ? { aiDraft: j.aiDraft } : {}),
-        ...(isObj(j.evidence) ? { evidence: j.evidence } : {}) };
+        ...(isObj(j.evidence) ? { evidence: j.evidence } : {}),
+        ...(Array.isArray(j.answers) ? { answers: j.answers.filter((x): x is string => typeof x === 'string') } : {}) };
       const l2 = byPr.get(j.pr); if (l2) l2.push(w); else byPr.set(j.pr, [w]);
     } catch { /* a torn line is skipped, as before */ }
   }
@@ -823,11 +1053,12 @@ export function receiptSourceFp(dirs: readonly string[]): string {
 
 /** A short fingerprint of everything the admission reads besides the receipt (incremental decide cache key). */
 export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers' | 'now'>, policy: ReviewHoldPolicy): string {
-  // OP-AUTO-WAIVER-EXPIRE: a cached «review not required» decision must not outlive the absence delegation's expiry.
-  const absence = policy.absenceDelegation ? [absenceExpiredNeed(f.now ?? Date.now(), policy) !== null] : [];
+  // OP-AUTO-WAIVER-EXPIRE: a cached «review not required» decision must not outlive the absence delegation's expiry ·
+  // CROWN-ABSENCE-DELEGATION-1215: nor a cached «review-required» survive a renewed row (its id is part of the key).
+  const absence = policy.absenceDelegation ? [policy.absenceDelegation.id, absenceExpiredNeed(f.now ?? Date.now(), policy) !== null] : [];
   return `rh:${JSON.stringify([heldMark(f, policy), ...absence,
     f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null,
-      ...(r.proof ? [proofAdvisory(r, policy)] : [])]),
+      ...(r.proof ? [proofAdvisory(r, policy)] : []), ...(r.unknownCount ? [`unknown:${r.unknownReads ?? 1}`] : [])]),
     f.waivers.map(w => [w.head, w.by, w.via, w.at])])}`;
 }
 
@@ -921,6 +1152,7 @@ export function createLiveReviewHold(o: {
         pregateSecurity: security,
         postLand,
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+        gateWaiver: () => { const n = landGateWaiverFile(pr.number, pr.head); return existsSync(join(o.configRoot, 'review-results', n)) ? n : null; },
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
       }, policy);

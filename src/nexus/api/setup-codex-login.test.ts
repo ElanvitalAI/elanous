@@ -146,3 +146,20 @@ test('a different method while pending starts over — the older attempt can no 
   expect(await handlers.get().json()).toEqual({ state: 'ok', mode: 'device' });
   expect(saved).toEqual(['saved']);
 });
+
+test('OpenRouter paste-back route requires owner authorization and rejects setup-scoped bearers', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'openrouter-paste-auth-'));
+  setElanousConfigDir(dir);
+  const claim = claimSetupLinkToken(issueSetupLinkToken({ dir }).token, { dir });
+  if (!claim.ok) throw new Error('claim failed');
+  const state = createNexusState({ nexusVersion: 'test', phase: 'test' });
+  const opts = { metaApi: { bearerToken: 'owner' }, state, registry: new TabRegistry(state), eventBus: new NexusEventBus() } as NexusHttpServerOpts;
+  const complete = (token?: string) => routeRequest(new Request('http://example.test/v1/credentials/openrouter/oauth/complete', {
+    method: 'POST',
+    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' },
+    body: JSON.stringify({ callbackUrl: 'invalid' }),
+  }), opts, {} as never, null, { get: () => null } as never);
+  expect((await complete())?.status).toBe(401);
+  expect((await complete(claim.bearer))?.status).toBe(403);
+  expect((await complete('owner'))?.status).toBe(400);
+});

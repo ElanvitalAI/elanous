@@ -100,8 +100,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         w.advance();
         w.register(LAND_STAGE);
         const next = await w.tick(LAND_STAGE);
-        return check(ctx, { defaultSlots: POLICY.reserve?.landingCritical?.slots, ordinary, supervisors, waiver, next: next.started, full: next.deferred.includes('hq_max=18'), open: w.open() },
-          { defaultSlots: 1, ordinary: 7, supervisors: 10, waiver: 1, next: 0, full: true, open: 18 });
+        return check(ctx, { defaultSlots: POLICY.reserve?.landingCritical?.slots, ordinary, supervisors, waiver, next: next.started, full: next.deferred.includes(`hq_max=${POLICY.hqMax}`), open: w.open() },
+          { defaultSlots: 1, ordinary: ORDINARY.length - 1, supervisors: RESERVE.slots, waiver: 1, next: 0, full: true, open: POLICY.hqMax });
       } finally { w.db.close(); }
     },
   },

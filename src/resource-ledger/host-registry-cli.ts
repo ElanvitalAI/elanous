@@ -4,6 +4,8 @@
 //   add <host> --tag t… --reason r [--kind vm|host] create (idempotent upsert · writers only)
 //   tag <host> [--add t…] [--remove t…] --reason r  update tags
 //   set <host> [--health h] [--heartbeat-at …] …    update GUARDIAN-only fields (GUARDIAN / loop:guardian only)
+//   set <host> --cap <knob>=<v> --reason r          capacity knob (load_line · min_free_cores · mem_reserve_gb · eligible.<purpose>) —
+//                                                   range from host-registry.yaml capacity_knobs · out of range refused · `=-` unsets
 //   retire <host> --reason r                        retire (leaves every consumer · row kept)
 //   rm <host> --reason r                            remove (state removed · row kept · retire=never)
 //   restore <host> --reason r                       back to active
@@ -19,6 +21,11 @@ import type { HostOp, HostWrite, HostWritePlan } from './host-registry.js';
 import { registerHostChangeCommands } from './host-change-cli.js';
 
 const collect = (v: string, prev: string[] = []): string[] => [...prev, ...v.split(/[\s,]+/u).filter(Boolean)];
+// `--capacity k=v` (measured facts) and `--cap k=v` (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER knobs) feed one capacity map ·
+// `k=-` or `k=default` unsets a knob (the host goes back to the YAML default) · a non-number stays NaN → refused by the door.
+const capPairs = (o: Record<string, unknown>): [string, number | null][] => [...(Array.isArray(o.capacity) ? o.capacity : []), ...(Array.isArray(o.cap) ? o.cap : [])]
+  .map(kv => { const i = String(kv).indexOf('='); const k = i < 0 ? String(kv) : String(kv).slice(0, i); const v = i < 0 ? '' : String(kv).slice(i + 1).trim();
+    return [k, v === '-' || v === 'default' ? null : v === '' ? Number.NaN : Number(v)] as [string, number | null]; });
 const writer = (o: { by?: string }): string => o.by ?? process.env.ELANOUS_ACTOR ?? process.env.ELANOUS_TRACK ?? 'OP';
 
 function report(plan: HostWritePlan, json?: boolean): void {
@@ -53,6 +60,8 @@ export function registerHostSubcommands(world: Command): void {
       const props = hr.hostProposals(events, name).slice(0, 10);
       if (o.json) { console.log(JSON.stringify({ row, audit, proposals: props })); return; }
       console.log(`${row.host} · ${row.kind} · state ${row.state} · health ${row.health ?? '-'} · tags ${row.tags.join(' ') || '-'}`);
+      const cap = (row.guardian.capacity ?? {}) as Record<string, unknown>;
+      if (Object.keys(cap).length) console.log(`  capacity ${Object.entries(cap).map(([k, v]) => `${k}=${String(v)}`).join(' ')}`);
       for (const e of audit) if (e.event === 'world-actor') console.log(`  ${e.at} ${e.by} ${String(e.actor.meta?.registryOp ?? '-')} — ${String(e.actor.meta?.registryReason ?? e.actor.purpose ?? '')}`.slice(0, 220));
       for (const p of props) console.log(`  ${p.at} ${p.by} ${p.op} ${p.result} — ${p.why}`.slice(0, 220));
     });
@@ -71,7 +80,7 @@ export function registerHostSubcommands(world: Command): void {
       ...(typeof o.sanitizeAt === 'string' ? { lastSanitizeAt: o.sanitizeAt } : {}),
       ...(typeof o.sanitizeVerdict === 'string' ? { sanitizeVerdict: o.sanitizeVerdict } : {}),
       ...(typeof o.goldenImage === 'string' ? { goldenImage: o.goldenImage } : {}),
-      ...(Array.isArray(o.capacity) && o.capacity.length ? { capacity: Object.fromEntries((o.capacity as string[]).map(kv => { const [k, v] = kv.split('='); return [k!, Number(v)]; })) } : {}),
+      ...(capPairs(o).length ? { capacity: Object.fromEntries(capPairs(o)) } : {}),
     };
     report(hr.writeHost(w), o.json as boolean | undefined);
   };
@@ -83,7 +92,8 @@ export function registerHostSubcommands(world: Command): void {
     .action(async (name: string, o: Record<string, unknown>) => write('tag', name, o));
   common(host.command('set <host>').description('GUARDIAN-only fields: health · heartbeat · sanitize · golden image · capacity')
     .option('--health <h>', 'ready · degraded · down · sanitizing · onboarding · retired').option('--heartbeat-at <iso>').option('--heartbeat-source <s>')
-    .option('--sanitize-at <iso>').option('--sanitize-verdict <v>').option('--golden-image <id>').option('--capacity <k=v>', 'cores= memGb= memAvailGb= diskFreeGb= load1= (repeatable)', collect))
+    .option('--sanitize-at <iso>').option('--sanitize-verdict <v>').option('--golden-image <id>').option('--capacity <k=v>', 'cores= memGb= memAvailGb= diskFreeGb= load1= (repeatable)', collect)
+    .option('--cap <knob=v>', 'capacity knob (host-registry.yaml capacity_knobs · range-checked): load_line= min_free_cores= mem_reserve_gb= eligible.<purpose>=0|1 · <knob>=- back to the YAML default (repeatable)', collect))
     .action(async (name: string, o: Record<string, unknown>) => write('set', name, o));
   common(host.command('retire <host>').description('Retire: the host leaves every consumer at once (row kept)')).action(async (name: string, o: Record<string, unknown>) => write('retire', name, o));
   common(host.command('rm <host>').description('Remove: state removed (row kept · retire=never)')).action(async (name: string, o: Record<string, unknown>) => write('rm', name, o));

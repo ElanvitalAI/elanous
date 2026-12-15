@@ -10,6 +10,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { isLandGateWaiver } from './land-gate-waiver.js';
 
 export const REVIEW_INTER_ROUND_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/review-inter-round.yaml');
 
@@ -322,23 +323,50 @@ export function triageRound(i: InterRoundInput, p: InterRoundPolicy, now: Date):
 
 // ── reader: the saved rounds of a PR (the same review-results files the review door counts) ──────────────────────
 
-/** The PR's model rounds oldest first (one per head · the latest result of a head wins) ⊕ the review loop's triage rejections. */
-export function readSavedRounds(pr: number, root: string): Pick<InterRoundInput, 'rounds' | 'rejected'> {
+/** The PR's model rounds oldest first (one per head · the latest result of a head wins) ⊕ the review loop's triage rejections ⊕
+ *  `unreadable` = this PR's review rows that could not be parsed (REVIEW-TRIAGE-DEFAULT-NOT-EDGE: a caller that needs the full history
+ *  fails closed on it). */
+export interface SavedR1 {
+  /** The r1 evaluation's core claims (`r1Eval.core[].text` of the earliest row carrying it · REVIEW-TRIAGE-AT-HAND-DOOR #46362). */
+  readonly core: readonly string[];
+  /** Its edges with their r1 class (`r1Eval.edges[]` · disposition scene / reject / cell / post-land). */
+  readonly edges: readonly { readonly text: string; readonly cls: string }[];
+  /** The r1 cores still open after the latest gated round (`r1Gate.open`) · null = no gated round yet. */
+  readonly open: readonly string[] | null;
+}
+export function readSavedRounds(pr: number, root: string): Pick<InterRoundInput, 'rounds' | 'rejected'> & { unreadable: number; r1: SavedR1 | null } {
   const dir = join(root, 'review-results');
   let names: string[];
-  try { names = readdirSync(dir); } catch { return { rounds: [], rejected: [] }; }
+  // #46224 terra r4: no directory = nothing saved yet · a directory that cannot be listed is unreadable history (callers fail closed).
+  try { names = readdirSync(dir); } catch (e) { return { rounds: [], rejected: [], unreadable: (e as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : 1, r1: null }; }
+  let unreadable = 0;
+  // OP 12-14 20:5x: the r1 evaluation the hand door saved (earliest row carrying a valid one) and the latest gate's open cores.
+  let r1At = ''; let r1: Omit<SavedR1, 'open'> | null = null; let gateAt = ''; let open: string[] | null = null;
+  const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
   const byHead = new Map<string, ReviewRoundIn & { at: string }>();
   const rejected: string[] = [];
   for (const name of names) {
     if (!name.endsWith('.json') || !name.includes(`-${pr}-`)) continue;
     let row: Record<string, unknown>;
-    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
+    try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { if (name.startsWith(`pr-${pr}-`)) unreadable += 1; continue; }
     if (name.startsWith(`triage-${pr}-`)) {
       for (const r of Array.isArray(row.rejected) ? row.rejected : []) if (r && typeof (r as { text?: unknown }).text === 'string') rejected.push((r as { text: string }).text);
       continue;
     }
     if (String(row.pr) !== String(pr) || row.reviewed !== true || typeof row.headCommit !== 'string') continue;
+    // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C1: an OP waiver file (the landing door's gate stamp) is never a model round.
+    if (isLandGateWaiver(name, row)) continue;
     const at = typeof row.at === 'string' ? row.at : '';
+    const ev = row.r1Eval as { v?: unknown; core?: unknown; edges?: unknown } | undefined;
+    if (ev && ev.v === 1 && Array.isArray(ev.core) && Array.isArray(ev.edges) && (!r1 || at < r1At)
+      && (ev.core as unknown[]).every(c => !!c && typeof (c as { text?: unknown }).text === 'string')) {
+      r1At = at;
+      r1 = { core: (ev.core as { text: string }[]).map(c => c.text),
+        edges: (ev.edges as unknown[]).flatMap(e => (e && typeof (e as { text?: unknown }).text === 'string'
+          ? [{ text: (e as { text: string }).text, cls: String((e as { cls?: unknown }).cls ?? '') }] : [])) };
+    }
+    const gate = row.r1Gate as { open?: unknown } | undefined;
+    if (gate && Array.isArray(gate.open) && at >= gateAt) { gateAt = at; open = texts(gate.open); }
     const prev = byHead.get(row.headCommit);
     if (prev && prev.at >= at) continue;
     byHead.set(row.headCommit, {
@@ -351,5 +379,5 @@ export function readSavedRounds(pr: number, root: string): Pick<InterRoundInput,
     });
   }
   const rounds = [...byHead.values()].sort((a, b) => a.at.localeCompare(b.at)).map(({ at: _at, ...r }) => r);
-  return { rounds, rejected };
+  return { rounds, rejected, unreadable, r1: r1 ? { ...r1, open } : null };
 }

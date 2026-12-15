@@ -1,0 +1,16 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SUB-QUOTA-LEDGER
+    module: src/ux-sim/sim-world/ops/sub-quota-ledger.ts
+fixture:
+  observedAt: "2026-12-12T00:00:00Z"
+  account: default
+  pool: shared
+  windows:
+    - { pool: shared, window: five_hour, remainingPct: 65, resetAt: "2026-12-12T05:00:00Z" }
+    - { pool: shared, window: week, remainingPct: 0, resetAt: "2026-12-19T00:00:00Z" }
+  inputTokens: 27
+  outputTokens: 9
+  legacyCalls: 1
+  logs: logs.db

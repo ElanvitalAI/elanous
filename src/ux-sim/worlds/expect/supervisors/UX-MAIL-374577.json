@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UX-MAIL-374577": {
+      "expect": "green",
+      "greenSince": "2026-12-14 UX-MAIL-374577",
+      "reason": "Measured the triage-D replay in all five seeds on first registration: the verdict rows keep only PR 45593 refused, the 6 resolved PRs stay unfiled, and the stale open PR re-gates to the BRD loop."
+    }
+  }
+}

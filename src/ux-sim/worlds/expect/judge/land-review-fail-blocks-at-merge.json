@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LAND-REVIEW-FAIL-BLOCKS-AT-MERGE": {
+      "expect": "green",
+      "greenSince": "LAND-REVIEW-FAIL-BLOCKS-AT-MERGE",
+      "reason": "Late blocking reviews park and recorded same-head drops are honored."
+    }
+  }
+}

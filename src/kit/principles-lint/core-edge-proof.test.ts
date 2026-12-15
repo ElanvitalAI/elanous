@@ -1,9 +1,10 @@
-import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { checkCoreEdgeProof, inWorkingRepo, unsetDispatchKind } from './core-edge-proof.js';
+import { checkCoreEdgeProof, inWorkingRepo, sceneImportsTarget, unsetDispatchKind } from './core-edge-proof.js';
 import { simWorldScenarios as noKindScene } from '../../ux-sim/sim-world/supervisors/cell-door-no-kind-means-code.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 
@@ -48,4 +49,28 @@ describe('CELL-DOOR-NO-KIND-MEANS-CODE: a cell with no dispatchKind is a code ce
       expect(await noKindScene[0]!.run(ctx)).toEqual({ ok: true });
     } finally { rmSync(universeRoot, { recursive: true, force: true }); }
   });
+});
+
+test('repeated scene proof lookups read a pack once and reload when its shard directory changes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'scene-pack-cache-'));
+  const dir = join(root, 'src/ux-sim/worlds/packs/supervisors');
+  const module = 'src/ux-sim/sim-world/supervisors/cache-fixture.ts';
+  const proof = { kind: 'sim', ref: 'supervisors/CACHE-FIXTURE', status: 'exists' } as const;
+  const first = join(dir, 'first.yaml');
+  const second = join(dir, 'second.yaml');
+  const packReads = spyOn(fs, 'readFileSync');
+  try {
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(root, 'src/ux-sim/sim-world/supervisors'), { recursive: true });
+    writeFileSync(join(root, module), 'export {};');
+    writeFileSync(first, `schema: 1\nworld: supervisors\nscenarios:\n  - id: CACHE-FIXTURE\n    module: ${module}\n`);
+    for (const _ of [1, 2, 3]) expect(sceneImportsTarget(proof, [module], root)).toBe(true);
+    expect(packReads.mock.calls.filter(([file]) => file === first)).toHaveLength(1);
+    renameSync(first, second);
+    expect(sceneImportsTarget(proof, [module], root)).toBe(true);
+    expect(packReads.mock.calls.filter(([file]) => file === second)).toHaveLength(1);
+  } finally {
+    packReads.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

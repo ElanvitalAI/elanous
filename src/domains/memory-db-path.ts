@@ -23,7 +23,7 @@ export function memoryDbPath(name: string): string {
   return memoryDbPathIn(memoryStateDir(), name);
 }
 
-/** BRILS-REHEARSAL-1208 (P0 isolation) — the universe whose memory this process owns. An explicit `--config-dir` (or a
+/** CUSTOMER-A-REHEARSAL-1208 (P0 isolation) — the universe whose memory this process owns. An explicit `--config-dir` (or a
  *  programmatic override to an isolated root) IS the universe (instance/resolve effectiveInstanceRoot: the override wins
  *  over the stamp); before, only the raw `ELANOUS_STATE_DIR` env counted, so `nexus run --config-dir ~/.elanous-x`
  *  indexed its projects into the operating `~/.elanous/memory/knowledge.db` (minih 12-08 · 7 demo files).

@@ -1,0 +1,48 @@
+graph_id: cred-vault-sync
+version: 1
+# DR-CREDENTIAL-VAULT (0.4.14 · P0) ⊕ POST-LAND-CORE-45959 (r1 core: «30분 동기화가 스케줄에 연결되지 않음»).
+# The 30-minute DR credential bundle sync used to be a host-local launchd job pointing at a seat-state copy of the script;
+# the reviewed scripts in scripts/dr had no caller. This trigger is the one schedule door: the registry runs the reviewed
+# scripts/dr/cred-watch.sh from the installed tree. Retire the host launchd job once this trigger's first run is ok
+# (`eln loop trigger list` · the run ledger), so one writer remains.
+# KPI-OWNERS: graphs/loop-agents/guardian/agent.yaml supervises: names this graph back.
+# Node kinds: code (agent · cmd) = sync. Its last JSON line carries outcome ok | fail | none (none = skipped: paused ·
+# not-configured · host-changed), and the exit code is non-zero on fail.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: DR 자격 묶음 30분 동기 — age 봉인 → GCS dual-region ⊕ 대기 호스트 거울 · 실패 = 실패(rc≠0 · 원장 FAIL · 지문 미갱신)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 30 min on the HQ (scope hq): scripts/dr/cred-watch.sh → cred-snapshot.sh --class cred (fingerprint changed or
+    older than 24h → seal to the two age recipients → every GCS bucket ⊕ the standby mirror) and once a day --class config,
+    then the age metrics (cred-state/age.tsv · status.json) and the expiry alerts (12h dedupe). A GCS or mirror failure
+    is a failed run: the snapshot returns rc 6 (GCS) or 8 (mirror after retries), the ledger row keeps that rc, the
+    last-success fingerprint is not advanced (the next run re-ships), and this trigger run fails (owner card). The mirror
+    moves a bundle into place only after its byte count matches, so a cut transfer never becomes LATEST. A host that did not
+    make the last bundle (standby during the maintenance window, a cloud HQ after failover) skips with outcome none, so a
+    partial HOME never overwrites LATEST — set CRED_ALLOW_HOST_CHANGE=1 in cred.env to adopt a new source host. A host with no
+    (or an unreadable) local last-cred.manifest.json refuses outright (outcome fail · reason in status.json · alert · nothing
+    shipped): the first bundle on a new source host is a person's one-off `scripts/dr/cred-watch.sh --bootstrap`.
+    Bundle ids are KST seconds plus 6 random hex, and every copy goes bundle → MANIFEST → LATEST, so a rerun in the same
+    minute or a failed MANIFEST upload never touches the bundle LATEST names.
+    State dir = CRED_STATE_DIR or the seat-state DR folder (resource facts · no path literal). Values are never printed.
+  owner: GUARDIAN
+  trigger:
+    cron: '25,55 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{seatState}/OP/dr-1213/cred-state/status.json'
+  failure:
+    goal_deadline_min: 20
+    max_attempts: 1
+    backoff_sec: [120]
+entry_node: sync
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: sync, kind: agent, recipe: 'cmd:cred-vault-sync', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: sync, on: outcome, map: { ok: done, none: done, fail: failed, error: failed } }

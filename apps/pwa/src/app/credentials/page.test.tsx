@@ -28,7 +28,7 @@ test('fake Nexus slot inventory shows only shared names, presence and last check
       registrationPath: '/credentials/register' },
   ] });
   let tree!: ReturnType<typeof create>;
-  await act(async () => { tree = create(<CredentialVaultView load={load} startOpenRouter={async () => 'https://openrouter.ai/auth'} />); await Promise.resolve(); });
+  await act(async () => { tree = create(<CredentialVaultView load={load} startOpenRouter={async () => ({ authorizationUrl: 'https://openrouter.ai/auth' })} />); await Promise.resolve(); });
   const html = JSON.stringify(tree.toJSON());
   expect(html).toContain('cred:openai.api_key');
   expect(html).toContain('있음');
@@ -142,4 +142,56 @@ test('the page reads the owner inventory through Nexus context', async () => {
   await act(async () => { tree = create(<NexusProvider client={client}><CredentialsPage /></NexusProvider>); await Promise.resolve(); });
   expect(renderedRows(tree)[0]).toContain('cred:openai.api_key');
   await act(async () => tree.unmount());
+});
+
+test('OpenRouter paste-back sends the headless code in an owner-authenticated POST body', async () => {
+  const flowId = 'fixture-flow';
+  const code = 'fixture-code';
+  const requests: string[] = [];
+  const client = createNexusClient({ baseUrl: 'http://localhost:4321', token: 'owner-token', fetchImpl: (async (input, init) => {
+    const url = new URL(String(input));
+    requests.push(url.pathname + url.search);
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer owner-token');
+    if (url.pathname.endsWith('/start')) return Response.json({ authorizationUrl: 'https://openrouter.ai/auth', flowId });
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ flowId, code });
+    return Response.json({ connected: true });
+  }) as typeof fetch });
+  await client.startOpenRouterOAuth(true);
+  expect(await client.completeOpenRouterOAuth(flowId, code)).toEqual({ connected: true });
+  expect(requests).toEqual([
+    '/v1/credentials/openrouter/oauth/start?remote=1',
+    '/v1/credentials/openrouter/oauth/complete',
+  ]);
+});
+
+test('remote OpenRouter connection keeps the vault open and refreshes the saved slot after masked code entry', async () => {
+  let present = false;
+  let tree!: ReturnType<typeof create>;
+  await act(async () => {
+    tree = create(<CredentialVaultView load={async () => ({ credentials: [
+      { id: 'cred:openrouter.api_key', label: 'OpenRouter', present, lastCheckedAt: null },
+    ] })} startOpenRouter={async remote => {
+      expect(remote).toBe(true);
+      return { authorizationUrl: 'https://openrouter.ai/auth', flowId: 'fixture-flow' };
+    }} completeOpenRouter={async (flowId, code) => {
+      expect([flowId, code]).toEqual(['fixture-flow', 'fixture-code']);
+      present = true;
+      return { connected: true };
+    }} />);
+  });
+  try {
+    await act(async () => {
+      tree.root.findAllByType('button').find(button => button.props.children === '원격 연결 · 코드 붙여넣기')!.props.onClick();
+    });
+    const input = tree.root.findByType('input');
+    expect(input.props.type).toBe('password');
+    await act(async () => { input.props.onChange({ target: { value: 'fixture-code' } }); });
+    await act(async () => { await tree.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
+    const rendered = JSON.stringify(tree.toJSON());
+    expect(rendered).toContain('OpenRouter 연결을 마쳤고 Nexus 슬롯에서 키가 확인됩니다.');
+    expect(rendered).not.toContain('fixture-code');
+  } finally {
+    await act(async () => tree.unmount());
+  }
 });

@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { casePath } from '../case-ledger/index.js';
 import { loadIncidentPolicy } from '../incident/index.js';
-import { cycle, doctorHome } from './cycle.js';
+import { cycle, doctorHome, verify } from './cycle.js';
 import { diagnoseBottleneck } from '../../cli/op-elan-bottleneck-doctor.js';
-import { evalSignal, foldTable, frontRed } from '../pipeline-council/index.js';
+import { evalSignal, foldTable, frontRed, minutesLine } from '../pipeline-council/index.js';
 import { loadCouncil } from '../pipeline-council/node.js';
 import { MINUTE, type Facts } from './index.js';
 import { loadDoctor, observe, reviewHealth } from './live.js';
@@ -36,11 +36,12 @@ test('16:xxZ: aged test-run backlog outranks ready supply without idle hands', (
   expect(rx?.metric).toBe('test_run_oldest_wait');
 });
 
-test('review timing and hidden train backlog each establish a red reading', () => {
-  expect(reviewHealth(null, null, 600, config.policy, 4, 43, 43)).toBe(43);
-  expect(reviewHealth(0, 1, 0, config.policy, 4, 43, 43)).toBe(43);
-  expect(reviewHealth(0, 1, 0, config.policy, 4, 0, 4)).toBe(0);
-  expect(reviewHealth(0, 10, 0, config.policy)).toBe(1);
+test('review health measures tick age and backoff independently of the review load', () => {
+  expect(reviewHealth(null, null, 600, config.policy)).toBe(1);
+  const health = reviewHealth(0, 0.41, 0, config.policy);
+  expect(health).toBe(0);
+  expect(diagnose({ review_tick_health: health, review_held_prs: 22 })?.metric).toBe('review_held_prs');
+  expect(reviewHealth(0, 10, 0, config.policy)).toBe(0);
   expect(reviewHealth(0, null, null, config.policy)).toBeNull();
 });
 
@@ -92,6 +93,45 @@ test('council cannot prescribe from an expired capacity snapshot', () => {
   } } } }, at);
   expect(verdict.red).toBeNull();
   expect(verdict.values).toEqual([null, null]);
+});
+
+test('unmeasured queue postpones verification without succession', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-unmeasured-'));
+  try {
+    const events: string[] = [];
+    const ports = { prescribe() {}, settle() { events.push('settle'); }, notice() {}, succeed() { events.push('succeed'); } };
+    const initial: Facts = { at, throughputAt: null, overloadedHosts: [], risk: { at: new Date(at).toISOString(), schema: config.risk.schema, phase: 'doctor', sources: {} },
+      metrics: { test_run_queued: 148, test_run_running: 0, test_run_oldest_wait: 44, test_run_queued_not_running: 0 } };
+    const rx = diagnose(initial.metrics)!;
+    cycle(root, initial, rx, rx, config.policy, ports);
+    events.length = 0;
+    verify(root, { ...initial, at: at + (config.policy.due_min + config.policy.remeasure_min + 1) * MINUTE,
+      metrics: { ...initial.metrics, test_run_queued: null } }, config.policy, ports);
+    const state = JSON.parse(readFileSync(join(doctorHome(root), 'state.json'), 'utf8'));
+    expect(state.episodes[0].failures).toBe(0);
+    expect(events).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('other prescriptions disclose missing test-run conditions', () => {
+  for (const missing of ['test_run_oldest_wait', 'test_run_running'] as const) {
+    const rx = diagnose({ review_tick_health: 58, test_run_queued: 3, test_run_oldest_wait: 44, test_run_running: 0,
+      test_run_queued_not_running: 20, [missing]: null });
+    expect(rx?.cause_reason).toContain('미측정');
+  }
+});
+
+test('expired test-run capacity remains visible alongside a green signal', () => {
+  const { policy, owners } = loadCouncil();
+  const readings = { doctor: { ok: true, value: { metrics: { greens_per_hour: 12, 'target:greens_per_hour': 10 } } },
+    job_capacity: { ok: true, value: { last: { at: new Date(at - (config.policy.max_fact_age_min + 1) * MINUTE).toISOString(),
+      lanes: [{ lane: 'test-run', queued: 148, running: 0, oldestAgeMin: 44 }] } } } };
+  const verdicts = policy.signals.map(signal => evalSignal(signal, readings, at));
+  const signal = verdicts.find(v => v.id === 'test_run_oldest_wait')!;
+  const stage = foldTable(policy, verdicts, owners).find(row => row.id === signal.stage)!;
+  expect(stage.unmeasured).toContain(signal.id);
+  expect(stage.state).not.toBe('green');
+  expect(minutesLine([stage])).toContain(signal.id);
 });
 
 test('a steady pregate desk leaves the larger review hold as the front red', () => {
@@ -231,7 +271,7 @@ test('slow probes reuse successful results until TTL and retry expired entries i
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test.each([[100, 'pregate_waiting'], [40, 'review_tick_health']] as const)(
+test.each([[100, 'pregate_waiting'], [41, 'pregate_waiting'], [40, 'review_tick_health']] as const)(
   'doctor resolves direct review versus binding pregate with %i waiting',
   (pregate_waiting, expected) => {
     expect(diagnose({ review_tick_health: 1, review_held_prs: 20, pregate_waiting,
@@ -239,7 +279,7 @@ test.each([[100, 'pregate_waiting'], [40, 'review_tick_health']] as const)(
   },
 );
 
-test.each([[100, 'pregate_waiting'], [40, 'review_tick_health']] as const)(
+test.each([[100, 'pregate_waiting'], [41, 'pregate_waiting'], [40, 'review_tick_health']] as const)(
   'council resolves direct review versus binding pregate with %i waiting',
   (pregate_waiting, expected) => {
     const { policy, owners } = loadCouncil();

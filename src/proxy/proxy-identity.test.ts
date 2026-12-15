@@ -188,12 +188,13 @@ describe('els doors — unowned tab close and the tool door', () => {
   test('proxyPeerAuthority: the proxy peer gets one audited use; a reused pid or a non-descendant leaves no audit row', () => {
     const r = root();
     const { lookup, procs } = table();
-    writeProxyGrant(r, procs.get(100)!, T0);
+    const now = Date.now();
+    writeProxyGrant(r, procs.get(100)!, now);
     const notices: string[] = [];
-    const ok = proxyPeerAuthority({ pid: 102, expectStart: '1102:0', op: 'els-close-unowned', target: 't-plain', stateRoot: r, lookup, notify: (l) => notices.push(l), now: T0 });
+    const ok = proxyPeerAuthority({ pid: 102, expectStart: '1102:0', op: 'els-close-unowned', target: 't-plain', stateRoot: r, lookup, notify: (l) => notices.push(l), now });
     expect(ok !== undefined && ok.live()).toBe(true);
-    expect(proxyPeerAuthority({ pid: 102, expectStart: '7:0', op: 'els-act', stateRoot: r, lookup, notify: (l) => notices.push(l), now: T0 })).toBeUndefined();
-    expect(proxyPeerAuthority({ pid: 202, expectStart: '1202:0', op: 'els-act', stateRoot: r, lookup, notify: (l) => notices.push(l), now: T0 })).toBeUndefined();
+    expect(proxyPeerAuthority({ pid: 102, expectStart: '7:0', op: 'els-act', stateRoot: r, lookup, notify: (l) => notices.push(l), now })).toBeUndefined();
+    expect(proxyPeerAuthority({ pid: 202, expectStart: '1202:0', op: 'els-act', stateRoot: r, lookup, notify: (l) => notices.push(l), now })).toBeUndefined();
     expect(notices).toEqual(['[Claude OP 대행] els-close-unowned t-plain']);
     expect(readFileSync(join(r, 'proxy', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).event)).toEqual(['grant', 'action']);
   });
@@ -283,4 +284,12 @@ describe('grant on the installed build — an SSH terminal and Claude Code named
     writeProxyGrant(r, procs.get(100)!, T0);
     expect(verifyProxyCaller({ stateRoot: r, pid: 102, lookup, now: T0, selfUid: UID }).ok).toBe(true);
   });
+});
+
+test('SSH process without Claude ancestry remains refused (cross-host gap)', () => {
+  const r = root();
+  const { lookup } = table();
+  writeProxyGrant(r, lookup(100)!, T0);
+  const verdict = verifyProxyCaller({ stateRoot: r, pid: 302, lookup, now: T0, selfUid: UID });
+  expect(verdict.ok === false && verdict.reason).toBe('not-descendant');
 });

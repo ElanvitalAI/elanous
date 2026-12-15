@@ -386,7 +386,7 @@ export function legacyShimRows(stateRoot: string, graphId: string, since: Date):
   return n;
 }
 
-if (import.meta.main && (process.argv.includes('--tick') || process.argv.includes('--dry'))) {
+if (import.meta.main && (process.argv.includes('--tick') || process.argv.includes('--dry'))) void (async () => {
   const { homedir } = await import('node:os');
   const { execFileSync } = await import('node:child_process');
   const { listOpsWork, loadOpsWorkPolicy, OPS_WORK_REPO } = await import('./index.js');
@@ -445,4 +445,4 @@ if (import.meta.main && (process.argv.includes('--tick') || process.argv.include
     resolve: (key, why) => { if (io) kit.resolve(io, key, { by: 'graph:guardian/graph-adoption', why }, new Date()); },
   });
   console.log(JSON.stringify({ outcome: 'ok', ...tick }));
-}
+})();

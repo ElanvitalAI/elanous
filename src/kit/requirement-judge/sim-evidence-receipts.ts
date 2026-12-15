@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { receiptNameParts } from '../../land-graph/pr-binding.js';
@@ -117,20 +117,44 @@ const expand = (root: string): string => (root.startsWith('~/') ? join(homedir()
  *  reader below finds its summaries. */
 export const simEvidenceRunRoot = (policy: SimEvidencePolicy = loadSimEvidencePolicy()): string => expand(policy.roots[0] ?? DEFAULT_SIM_POLICY.roots[0]!);
 
+const summariesByRoot = new Map<string, Map<string, SimSummaryIn>>();
+
+/** Parsed JSON is shared across calls. Protect nested records as well as the summary itself. */
+function freezeSummary(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  for (const child of Object.values(value)) freezeSummary(child);
+  Object.freeze(value);
+}
+
 /** Live reader: <root>/sim-world/<runId>/summary.json for runIds shaped like a PR-head binding («<digits>-<hex12>…») or a main
  *  baseline (`main_red.baseline_run_id` · «main-<hex12>…»). */
 export function readSimSummaries(policy: SimEvidencePolicy = loadSimEvidencePolicy()): SimSummaryIn[] {
   const out: SimSummaryIn[] = [];
   for (const root of policy.roots) {
-    const dir = join(expand(root), 'sim-world');
-    if (!existsSync(dir)) continue;
-    let names: string[] = [];
-    try { names = readdirSync(dir); } catch { continue; }
+    const dir = resolve(expand(root), 'sim-world');
+    let names: string[];
+    try { names = readdirSync(dir); } catch (error) {
+      if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) summariesByRoot.delete(dir);
+      continue;
+    }
+    const memo = summariesByRoot.get(dir) ?? new Map<string, SimSummaryIn>();
+    summariesByRoot.set(dir, memo);
+    const present = new Set(names);
+    for (const runId of memo.keys()) if (!present.has(runId)) memo.delete(runId);
     for (const runId of names) {
       if (!/^\d+-[0-9a-f]{12}/iu.test(runId) && !mainBaselineHead(runId, policy)) continue;
+      const previous = memo.get(runId);
+      if (previous) {
+        out.push(previous);
+        continue;
+      }
       try {
         const summary = JSON.parse(readFileSync(join(dir, runId, 'summary.json'), 'utf8')) as SimSummaryIn['summary'];
-        if (Array.isArray(summary?.scenarios)) out.push({ runId, summary });
+        if (!Array.isArray(summary?.scenarios)) continue;
+        freezeSummary(summary);
+        const entry = Object.freeze({ runId, summary });
+        memo.set(runId, entry);
+        out.push(entry);
       } catch { /* unreadable summary = not evidence */ }
     }
   }

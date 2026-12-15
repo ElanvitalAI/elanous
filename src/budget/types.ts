@@ -159,11 +159,23 @@ export type ResetCreditExpiryAxis =
   | { readonly status: 'expiring-soon'; readonly expiresAt: string; readonly hasUnknownExpiry: boolean }
   | { readonly status: 'expired'; readonly expiresAt: string; readonly hasUnknownExpiry: boolean };
 
+/** ACP quota samples as reported by the login's status query. A null pool/window is a query-level failure. */
+export type AcpQuotaObservation = {
+  readonly account: string;
+  readonly pool: string | null;
+  readonly window: string | null;
+  readonly observedAtMs?: number;
+} & (
+  | { readonly status: 'ok'; readonly remainingPercent: number; readonly resetsAtMs?: number }
+  | { readonly status: 'error' | 'unknown' }
+);
+
 export interface AccountUsageRow {
   /** `zai` = GLM Coding Plan(ZAI-CODING-PLAN-PROVIDER) — `ZAI_API_KEY` 가 있을 때만 행이 생긴다.
    *  `claude` = Claude Code 구독(CLAUDE-USAGE-WINDOW) — OAuth 토큰이 있을 때만 행이 생긴다. */
   readonly provider: 'codex' | 'claude' | 'grok' | 'openrouter' | 'zai' | 'agy';
   readonly accountName: string;
+  readonly quotaObservations?: readonly AcpQuotaObservation[];
   readonly accountCount: number;
   readonly soleAccount: boolean;
   readonly credits: CreditAxis;

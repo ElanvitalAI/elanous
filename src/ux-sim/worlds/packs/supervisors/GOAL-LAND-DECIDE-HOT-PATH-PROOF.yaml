@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-DECIDE-HOT-PATH-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-DECIDE-HOT-PATH-PROOF.ts

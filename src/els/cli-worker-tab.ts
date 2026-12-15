@@ -1,4 +1,4 @@
-import type { CliWorkerSession } from '../agent-mission/cli-worker-session.js';
+import type { CliWorkerSession, CliWorkerSource } from '../agent-mission/cli-worker-session.js';
 import type { MessageEnvelope, WorkerState } from '../worker/contract.js';
 import type { ElsCore } from './core.js';
 import type { PaneState } from './space.js';
@@ -16,6 +16,10 @@ export interface CliWorkerTab {
   answer(allow: boolean): Promise<void>;
   stop(reason?: string): boolean;
 }
+/** The default ELS server's one door for a structured CLI worker (startElsServer → openCliWorker). */
+export type OpenCliWorker = (options: {
+  ws: string; cwd: string; title: string; owner: string; host?: string | null;
+} & CliWorkerSource) => Promise<CliWorkerTab>;
 export function workerStateToPane(state: WorkerState): PaneState {
   switch (state) {
     case 'needs-approval': return 'blocked';
@@ -108,9 +112,13 @@ async function createCliWorkerTab(opts: CliWorkerTabBinding): Promise<CliWorkerT
       accepted.add(key);
       try { await (op === 'send' ? opts.session.send(envelope.body) : opts.session.steer(envelope.body)); }
       catch { accepted.delete(key); return { ...base, ok: false, code: 'transport' }; }
+      opts.registry.recordInput?.(pane, op, envelope.id);
       return { ...base, ok: true, pane };
     },
-    answer: allow => opts.session.answer(allow),
+    async answer(allow) {
+      await opts.session.answer(allow);
+      opts.registry.recordInput?.(pane, allow ? 'answer:allow' : 'answer:deny');
+    },
     stop: reason => opts.registry.stop(pane, reason),
   };
 }

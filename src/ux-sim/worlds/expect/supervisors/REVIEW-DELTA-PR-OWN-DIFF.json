@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-DELTA-PR-OWN-DIFF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 REVIEW-DELTA-PR-OWN-DIFF (this PR)",
+      "reason": "A merge-only head past the r5 cap is reviewed by its PR-own diff, never by saved-head...new-head: --since-review carries the saved verdict (delta 0, no model call), merge+fix (fix inside the merge or committed after) shows only the fix, and --full shows merge-base(head, main)..head whose file set is the PR's"
+    }
+  }
+}

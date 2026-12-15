@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-MCP-SURFACE-MIN
+    module: src/ux-sim/sim-world/desktop/atelier-mcp-surface-min.ts
+  - id: ATELIER-MCP-SURFACE-MIN-EDGES
+    module: src/ux-sim/sim-world/desktop/atelier-mcp-surface-min.ts
+  - id: ATELIER-MCP-SURFACE-MIN-CONNECT
+    module: src/ux-sim/sim-world/desktop/atelier-mcp-surface-min.ts
+  - id: ATELIER-STUDIO-MCP-IMAGE
+    module: src/ux-sim/sim-world/desktop/atelier-mcp-surface-min.ts

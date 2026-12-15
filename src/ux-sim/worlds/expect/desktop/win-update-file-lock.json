@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-UPDATE-FILE-LOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-UPDATE-FILE-LOCK",
+      "reason": "Windows self-update verifies daemon PID identity and stop, constructs PowerShell command and Bun PATH, forwards WIN-LOCK-STEP rows, and cleans installer-owned .old-* files on next startup (install.ps1 replacement order is proven by C2)."
+    },
+    "desktop/WIN-UPDATE-FILE-LOCK-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-UPDATE-FILE-LOCK",
+      "reason": "Stop timeout and PID reuse abort with 0 changes, rollback and partial rollback traces surface honestly, and locked .old-* files on next startup produce zero error lines."
+    }
+  }
+}

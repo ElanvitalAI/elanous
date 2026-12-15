@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/ATELIER-RELAY-SOCKET-40": {
+      "expect": "green",
+      "reason": "40 concurrent seat clients hit the real serveGrantRelay loopback HTTP server for redeem, image/3D/video runs, and sha256-verified file downloads with 0 socket errors, 0 pending requests, and 41st device refused 409 seats-full.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

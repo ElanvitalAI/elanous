@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES
+    module: src/ux-sim/sim-world/ops/bottleneck-doctor-rx-row-and-probes.ts
+  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EDGES
+    module: src/ux-sim/sim-world/ops/bottleneck-doctor-rx-row-and-probes.ts
+  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EVENT
+    module: src/ux-sim/sim-world/ops/bottleneck-doctor-rx-row-and-probes.ts

@@ -41,6 +41,7 @@ export function latestTriggerErrors(stateRoot: string, graphIds: readonly string
     db = new Database(triggerRegistryPath(stateRoot), { readonly: true });
     const latest = db.query<{ error: string; at: string }, [string, string]>(`SELECT error, updated_at AS at FROM graph_trigger_fires
       WHERE graph_id = ? AND updated_at <= ? AND error IS NOT NULL AND error <> ''
+        AND (status = 'exception' OR (status = 'retry-wait' AND error NOT LIKE 'deferred:%'))
       ORDER BY updated_at DESC, window DESC LIMIT 1`);
     for (const graphId of graphIds) {
       const row = latest.get(graphId, through);

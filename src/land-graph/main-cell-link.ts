@@ -25,7 +25,7 @@ import type { ChecklistAddInput, ChecklistItem } from '../release-loop/checklist
 import { loadGeneratorCaps, type GeneratorCaps } from '../kit/generator-caps/index.js';
 import { planAutoCell, type AutoCellPolicy } from './auto-cell.js';
 import { matchMerged, type MergedLink } from './cell-link.js';
-import { landHome, type PrInfo } from './land-graph.js';
+import { acquireLock, landHome, type PrInfo } from './land-graph.js';
 
 export interface MergedPr extends PrInfo { mergedAt: string }
 export type DoneWhen = { kind: 'sign' } | { kind: 'security' } | { kind: 'missing'; missing: readonly string[] } | null;
@@ -84,12 +84,19 @@ function writeState(s: string, st: SweepState): void {
 }
 
 export async function sweepMainCellLinks(d: SweepDeps): Promise<SweepReport> {
-  try { return await sweepOnce(d); } finally { try { d.close?.(); } catch { /* fail-open */ } }
+  const release = d.dry ? undefined : acquireLock(d.stateRoot, undefined, undefined, 'cell-link.lock');
+  try {
+    if (!d.dry && !release) return { version: null, since: '', scanned: 0, rows: [], counts: {}, posted: [], error: 'cell-link sweep lock unavailable' };
+    return await sweepOnce(d);
+  } finally {
+    try { d.close?.(); } catch { /* fail-open */ }
+    release?.();
+  }
 }
 
 async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
   const now = d.now();
-  const startedMs = Date.now();
+  const startedMs = performance.now();
   const budgetMs = d.budgetMs ?? Number.POSITIVE_INFINITY;
   const st = readState(d.stateRoot);
   const since = d.since ?? (st.cursor ? new Date(Date.parse(st.cursor) - OVERLAP_MS).toISOString() : new Date(now.getTime() - (d.lookbackMin ?? 60) * 60_000).toISOString());
@@ -109,29 +116,31 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
   const caps = d.generatorCaps ? d.generatorCaps() : loadGeneratorCaps().caps.celllessAutoCell;
   const dayAgo = now.getTime() - 24 * 3_600_000;
   let autoNew = policy ? readSweepRows(d.stateRoot).filter(r => r.action === 'auto-cell' && !!r.basis && !r.basis.startsWith('same-shape') && Date.parse(r.at) >= dayAgo).length : 0;
-  let lastDone: string | undefined; let deferred = 0;
+  // Keep the original window if the process dies before its first checkpoint.
+  if (!d.dry) mkdirSync(landHome(d.stateRoot), { recursive: true });
+  if (!d.dry && !d.since && !st.cursor) {
+    st.cursor = since;
+    writeState(d.stateRoot, st);
+  }
+  let deferred = 0;
   for (const [idx, pr] of merged.entries()) {
-    if (Date.now() - startedMs > budgetMs) { deferred = merged.length - idx; break; }
+    if (performance.now() - startedMs >= budgetMs) { deferred = merged.length - idx; break; }
     const seen = !!st.done[String(pr.number)];
     if (!d.since && seen) continue; // the cursor overlap re-lists: one row per PR, ever
     const m = matchMerged(pr, items);
     const row: SweepRow = { pr: pr.number, mergedAt: pr.mergedAt, action: m.action, cells: [...m.attach.map(a => a.id), ...m.cited, ...m.green] };
     if (m.attach.length) row.basis = [...new Set(m.attach.map(a => a.basis))].join(',');
     if (m.unknown.length) row.unknown = m.unknown;
+    const linked: Array<{ id: string; owner: string }> = [];
     if (m.action === 'attach' && !d.dry) {
-      const failed: string[] = []; const notified: string[] = [];
+      const failed: string[] = [];
       for (const a of m.attach) {
         try { d.attach(cl.version, a.id, pr.number); } catch (e) { failed.push(`${a.id}: ${String(e).slice(0, 80)}`); continue; }
         const cell = items.find(i => i.id === a.id);
         items = items.map(i => (i.id === a.id ? { ...i, evidence: `${i.evidence ? `${i.evidence}\n` : ''}#${pr.number}` } : i));
-        const v = (() => { try { return d.doneWhen?.(cl.version, a.id) ?? null; } catch { return null; } })();
-        if (v?.kind === 'missing' && cell?.owner) {
-          const line = `[land-graph · cell] #${pr.number} merged → ${a.id} cites it · not green yet: ${v.missing.join(' · ').slice(0, 220)} — fill it and 판정 집사 signs on its next wake`;
-          d.post(cell.owner, line); posted.push(`${cell.owner} ${line}`); notified.push(cell.owner);
-        }
+        if (cell?.owner) linked.push({ id: a.id, owner: cell.owner });
       }
       if (failed.length) { row.action = 'attach-failed'; row.why = failed.join(' · '); }
-      if (notified.length) row.notified = notified;
     }
     if ((m.action === 'unmatched' || m.action === 'unregistered') && policy && d.register) {
       // CELLLESS-PR-AUTO-CELL — idempotent on the PR number: a cell this PR already auto-registered (source «PR #N») is reused.
@@ -166,10 +175,23 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
     } else if ((m.action === 'unmatched' || m.action === 'unregistered') && policyError) row.why = `auto-cell policy: ${policyError}`;
     if ((row.action === 'unmatched' || row.action === 'unregistered') && !seen) unmatched.push(row); // a backfill never re-posts
     rows.push(row);
-    if (!d.dry && row.action !== 'attach-failed') st.done[String(pr.number)] = pr.mergedAt;
-    lastDone = pr.mergedAt;
-    // per-PR persistence: a tick killed mid-sweep keeps every PR it already linked (no re-attach · no re-post next wake)
-    if (!d.dry) { try { writeState(d.stateRoot, st); } catch { /* the end-of-sweep write retries */ } }
+    if (!d.dry) {
+      appendFileSync(rowsPath(d.stateRoot), JSON.stringify({ at: now.toISOString(), version: cl.version, ...row }) + '\n');
+      if (row.action !== 'attach-failed') st.done[String(pr.number)] = pr.mergedAt;
+      if (!d.since && (!st.cursor || pr.mergedAt > st.cursor)) st.cursor = pr.mergedAt;
+      writeState(d.stateRoot, st);
+    }
+    // Judge and notify only after durable evidence and a checkpoint. A killed judge cannot replay the link.
+    for (const { id, owner } of linked) {
+      if (performance.now() - startedMs >= budgetMs) break;
+      const v = (() => { try { return d.doneWhen?.(cl.version, id) ?? null; } catch { return null; } })();
+      if (v?.kind === 'missing') {
+        const line = `[land-graph · cell] #${pr.number} merged → ${id} cites it · not green yet: ${v.missing.join(' · ').slice(0, 220)} — fill it and 판정 집사 signs on its next wake`;
+        d.post(owner, line);
+        posted.push(`${owner} ${line}`);
+        (row.notified ??= []).push(owner);
+      }
+    }
   }
   // One line per unmatched merge into the OP digest (land-graph is a machine sender → folded into the 30-min digest).
   for (const r of unmatched) {
@@ -183,15 +205,7 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
   if (!d.dry) {
     const cut = now.getTime() - KEEP_DONE_MS;
     for (const [k, at] of Object.entries(st.done)) if (Date.parse(at) < cut) delete st.done[k];
-    // a budget stop keeps the cursor at the last finished PR — the deferred tail is re-listed next wake
-    const last = deferred ? lastDone : merged.at(-1)?.mergedAt;
-    if (!d.since && last && (!st.cursor || last > st.cursor)) st.cursor = last;
-    else if (!d.since && !st.cursor) st.cursor = since;
     writeState(d.stateRoot, st);
-    if (rows.length) {
-      mkdirSync(landHome(d.stateRoot), { recursive: true });
-      appendFileSync(rowsPath(d.stateRoot), rows.map(r => JSON.stringify({ at: now.toISOString(), version: cl.version, ...r })).join('\n') + '\n');
-    }
   }
   const counts: Record<string, number> = {};
   for (const r of rows) counts[r.action] = (counts[r.action] ?? 0) + 1;

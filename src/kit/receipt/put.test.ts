@@ -14,7 +14,7 @@ const shape = loadReceiptLedgerShape();
 
 test('the policy declares the one ledger and the receipt kinds (no kind list in code)', () => {
   expect(shape.ledger).toBe('land-graph/receipts.jsonl');
-  expect(shape.kinds).toEqual(['contract', 'proof', 'pregate', 'review', 'train', 'land', 'hold', 'waiver']);
+  expect(shape.kinds).toEqual(['contract', 'proof', 'pregate', 'review', 'train', 'land', 'hold', 'waiver', 'repair']);
 });
 
 test('put names each receipt by its row id · a twin of the same PR folds · another PR on the same own diff is marked', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215-BUNDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-EDGES-1215-A",
+      "reason": "MinGit fetch extracts policy-matching fixture ZIP, skips download on cache hit, rejects incomplete archives and out-of-policy URLs, and bundled-licenses emits the GPL-2.0-only MinGit row with source URL."
+    }
+  }
+}

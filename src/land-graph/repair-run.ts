@@ -258,9 +258,9 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
       }
     }
   }
-  // ⑦ REPAIR-LANE-STOP-AFTER-N: one comment per PR·head the lane gave up on (the `needs-rebuild` row marks it · a new head resets)
+  // ⑦ REPAIR-LANE-STOP-AFTER-N: one comment per PR·head. Submission rows carry rebuildGoal; notice rows record a successful comment.
   if (d.comment) {
-    const noticed = new Set(rows.filter(r => r.result === 'needs-rebuild').map(r => `${r.pr}@${r.head}`));
+    const noticed = new Set(rows.filter(r => r.result === 'needs-rebuild' && !('rebuildGoal' in r)).map(r => `${r.pr}@${r.head}`));
     for (const p of open) {
       const k = `${p.number}@${p.head}`; const e = ex.get(k);
       if (e?.state !== 'needs-rebuild' || noticed.has(k) || handled.has(p.number)) continue;

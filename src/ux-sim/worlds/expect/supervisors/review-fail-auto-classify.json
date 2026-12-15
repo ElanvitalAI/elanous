@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-13 REVIEW-FAIL-AUTO-CLASSIFY-DELEGATE",
       "reason": "Ten real 12-12 terra FAIL rows replay through the real waiver graph with the shipped triage policy: no-core FAILs are waived at once under the standing delegation, core defects go to repair (a big core is split), and a security-4 text finding never blocks."
+    },
+    "supervisors/REVIEW-TRIAGE-DEFAULT-NOT-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-14 REVIEW-TRIAGE-DEFAULT-NOT-EDGE",
+      "reason": "The two real FAILs the 12-14 13:49 KST waiver tick delegated (#45735 five carried core findings · #46210 two races near E1) replay through the real waiver graph: carried must, core families and an unmatched finding go to repair, never the default edge; an edge-only FAIL is still waived at once."
     }
   }
 }

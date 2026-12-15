@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MISSION-AUTO-HARVEST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 MISSION-AUTO-HARVEST",
+      "reason": "The real register door and the real fleet conductor harvest / pregate / pass nodes: a finished supervisor mission with commits and no live supervisor becomes one PR titled with its cell id (shipped from the mission checkout), its light pregate runs on the gate host with room, and the GREEN head rides hq-lane by the cell priority with its receipt on the cell evidence; a stacked mission stays a draft off the lane; no commits, a live claim, a mission whose own commit is already in main and a cell the conductor builds open no PR."
+    }
+  }
+}

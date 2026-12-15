@@ -11,6 +11,7 @@ export {
   parseFontShorthand,
   resolveLayerVisual,
   layerStyleFieldText,
+  layerDisplayText,
   type LatestWinsSaver,
   createLatestWinsSaver,
 } from '../../../../src/design/layer-style-edit.js';

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-BATCH-REMOTE-SPAWN-8": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A placed fleet batch records one remote-batch-run row per remote attempt with its run id, the originating host and the distinct execution host; a same-host record is skipped without changing the batch result."
+    }
+  }
+}

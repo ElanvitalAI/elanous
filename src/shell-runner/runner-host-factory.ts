@@ -15,7 +15,7 @@
 // factory orthogonal so we can validate PTY lifetime + re-use
 // semantics without VW coupling first.
 
-import { requirePosixShell } from '../platform/default-shell.js';
+import { userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { PreviewTerminal } from '../preview/terminal.js';
 import { shellChildEnv } from './child-env.js';
 import type { ShellRequest } from './types.js';
@@ -29,6 +29,7 @@ export interface RunnerHostFactoryOpts {
   /** Default shell / shellArgs when the request doesn't override.
    *  Dashboard passes $SHELL (fallback /bin/bash). */
   defaultShell?: string;
+  shellDeps?: ShellAdapterDeps;
   defaultShellArgs?: readonly string[];
   /** Initial terminal size. Dashboard passes termSize() so panes
    *  inherit the current screen dims before VW placement kicks in. */
@@ -80,7 +81,7 @@ export function createRunnerHostFactory(opts: RunnerHostFactoryOpts): RunnerHost
     const cwd = req.cwd ?? opts.getSessionCwd();
     const size = opts.initialSize?.() ?? { cols: 100, rows: 30 };
     let shell: string;
-    try { shell = opts.defaultShell ?? requirePosixShell('/bin/bash'); }
+    try { shell = opts.defaultShell ?? userShell(opts.shellDeps).path; }
     catch (err) {
       try { opts.onSpawnError?.(label, err); } catch { /* isolate */ }
       return null;

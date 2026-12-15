@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CELL-GREEN-JUDGE-ONLY-PROOF": {
+      "expect": "green",
+      "reason": "Contract green is refused by the board unless the judge signs the measured proofs.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

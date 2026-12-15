@@ -12,6 +12,7 @@ import { gateRow } from './gate.js';
 import { judgePulse, pickProbeHost } from './probe.js';
 import { kitPorts } from './live.js';
 import { readFact, readQueue } from './ledger.js';
+import { readResourceLedger, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const MIN = 60_000; // 출처: 내부 문서 `HOMEOSTASIS-KIT`
@@ -182,4 +183,22 @@ test('fed-auditor shorthand (#42822 agent.yaml) parses under the same contract �
   expect(r.errors).toEqual([]);
   expect(r.spec?.deputy).toBe('run-doctor');
   expect(r.spec?.duties.map(d => [d.id, d.observe.kind, d.observe.file])).toEqual([['probe-30m', 'jsonl', '{state}/loop-agents/fed-auditor/homeostasis/facts.jsonl']]);
+});
+
+test('confirmed reach cannot clear a hold that changed after the probe', () => {
+  const root = mkdtempSync(join(tmpdir(), 'homeostasis-reach-'));
+  try {
+    const p = kitPorts(root);
+    const host = 'sim-reach-host';
+    const observed = 'homeostasis:hold-out-of-placement ?% (by GUARDIAN)';
+    const replacement = 'homeostasis:disk-pressure (by GUARDIAN)';
+    expect(p.setHealth(host, 'unhealthy', observed)).toBe(true);
+    expect(p.setHealth(host, 'unhealthy', replacement)).toBe(true);
+    const path = resourceLedgerPath(root);
+    const before = readResourceLedger(path);
+    expect(p.setHealth(host, 'healthy', 'recovered', observed)).toBe(false);
+    expect(readResourceLedger(path)).toEqual(before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

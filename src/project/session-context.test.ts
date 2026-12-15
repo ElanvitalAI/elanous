@@ -34,7 +34,7 @@ test('assigned conversation uses its project folder and optional AGENTS.md; unas
   }
 });
 
-// BRILS-REHEARSAL-1208 — a project-bound turn enters web research only on request (55 s → in-project answer).
+// CUSTOMER-A-REHEARSAL-1208 — a project-bound turn enters web research only on request (55 s → in-project answer).
 test('promptResearchEntry: project-bound or member web chat = on-request · a plain chat keeps the default', async () => {
   const { promptResearchEntry } = await import('./session-context.js');
   expect(promptResearchEntry({ webChatMember: false, projectBound: true })).toBe('on-request');

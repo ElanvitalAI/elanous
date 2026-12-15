@@ -706,7 +706,7 @@ describe('buildCodexAppServerArgs — code_mode_host follows adjacent binary det
     }
   });
 
-  test('reports a Windows .cmd shim that requires a shell wrapper and stops exact lookup', () => {
+  test('resolves Windows batch wrappers from absolute PATH entries or an explicit file path', () => {
     const root = mkdtempSync(join(tmpdir(), 'codex-win-cmd-diagnostic-'));
     const cwd = join(root, 'cwd');
     const pathDir = join(root, 'path');
@@ -714,16 +714,22 @@ describe('buildCodexAppServerArgs — code_mode_host follows adjacent binary det
     mkdirSync(pathDir);
     try {
       const shim = join(cwd, 'codex.cmd');
-      const laterExecutable = join(pathDir, 'codex.cmd.exe');
+      const pathWrapper = join(pathDir, 'codex.cmd');
+      const pathExecutable = join(pathDir, 'codex.cmd.exe');
       writeFileSync(shim, '@echo off');
-      writeFileSync(laterExecutable, 'later executable');
-      expect(resolveCodexCodeModeHostBinary('codex', cwd, {}, 'win32')).toMatchObject({
+      writeFileSync(pathWrapper, '@echo off');
+      writeFileSync(pathExecutable, 'path executable');
+
+      // A project can contain untrusted batch files, so implicit lookup skips cwd and relative PATH entries.
+      expect(resolveCodexCodeModeHostBinary('codex', cwd, { Path: '.' }, 'win32').shellWrapperCandidate)
+        .toBeUndefined();
+      expect(resolveCodexCodeModeHostBinary('codex', cwd, { Path: pathDir }, 'win32')).toMatchObject({
         available: false,
-        shellWrapperCandidate: realpathSync(shim),
+        shellWrapperCandidate: realpathSync(pathWrapper),
       });
       expect(resolveCodexCodeModeHostBinary('codex.cmd', cwd, { Path: pathDir }, 'win32')).toMatchObject({
         available: false,
-        shellWrapperCandidate: realpathSync(shim),
+        binaryPath: realpathSync(pathExecutable),
       });
       expect(resolveCodexCodeModeHostBinary(shim, cwd, {}, 'win32')).toMatchObject({
         available: false,
@@ -734,7 +740,7 @@ describe('buildCodexAppServerArgs — code_mode_host follows adjacent binary det
     }
   });
 
-  test('logs the Windows shim diagnostic from spawn and disables code mode', async () => {
+  test('skips a project-local Windows shim at spawn and disables code mode', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'codex-win-cmd-spawn-'));
     const shim = join(cwd, 'codex.cmd');
     const host = join(cwd, 'codex-code-mode-host.exe');
@@ -742,19 +748,21 @@ describe('buildCodexAppServerArgs — code_mode_host follows adjacent binary det
     writeFileSync(host, 'host');
     const child = mockChild();
     const log = spyOn(debug, 'log');
+    let command: string | undefined;
     let argv: string[] = [];
     const spawned = spawnCodexAppServer({
       codexBinary: 'codex', cwd, env: { PATH: '' }, platform: 'win32', requestTimeoutMs: null,
-      spawnImpl: ((_command: string, args: readonly string[]) => {
+      spawnImpl: ((file: string, args: readonly string[]) => {
+        command = file;
         argv = [...args];
         return child;
       }) as unknown as typeof import('node:child_process').spawn,
     });
     try {
-      expect(argv.slice(-2)).toEqual(['-c', 'features.code_mode_host=false']);
-      expect(log).toHaveBeenCalledWith('acp.codex.command-resolution', 'windows-shell-wrapper-required', {
-        binary: 'codex', candidate: realpathSync(shim), requiredInvocation: 'cmd.exe /d /s /c',
-      });
+      // Do not send a batch file from an untrusted project to cmd.exe.
+      expect(command).toBe('codex');
+      expect(argv).toEqual(['app-server', '-c', 'features.code_mode_host=false']);
+      expect(log.mock.calls.some(([category]) => category === 'acp.codex.command-resolution')).toBe(false);
     } finally {
       await spawned.client.close();
       spawned.child.kill();

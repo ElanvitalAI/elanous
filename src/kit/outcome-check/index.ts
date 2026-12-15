@@ -183,19 +183,16 @@ export async function outcomeProbe(rb: Readback, ports: OutcomePorts): Promise<b
 
 /** Answer every row first (the probe is async), then hand kit/incident a synchronous probe over the answers. */
 async function walk(io: IncidentIo, now: Date, ports: OutcomePorts, filter: (rb: Readback) => boolean, fallback?: (rb: Readback) => boolean | null): Promise<ReadbackCheck> {
-  const answers = new Map<string, boolean | null>();
-  const evidence = new Map<string, string>();
+  const answers = new Map<string, { row: string; ok: boolean | null; evidence?: string }>();
   for (const rb of readReadbacks(io.stateRoot)) {
     if ((rb.state !== 'pending' && rb.state !== 'retry') || !filter(rb)) continue;
-    let ok: boolean | null;
+    const row = JSON.stringify(rb);
     try {
       const result = await probeWithEvidence(rb, ports, now, fallback);
-      ok = result.ok;
-      if (result.evidence) evidence.set(rb.id, result.evidence);
-    } catch { ok = null; }
-    answers.set(rb.id, ok);
+      answers.set(rb.id, { row, ...result });
+    } catch { answers.set(rb.id, { row, ok: null }); }
   }
-  return checkReadbacks(io, now, rb => answers.get(rb.id) ?? null, { where: rb => answers.has(rb.id), evidence: rb => evidence.get(rb.id) });
+  return checkReadbacks(io, now, rb => answers.get(rb.id)?.ok ?? null, { where: rb => answers.get(rb.id)?.row === JSON.stringify(rb), evidence: rb => answers.get(rb.id)?.evidence });
 }
 
 /** The auditor's walk: every readback a door registered (checker = contracts.door_checker) ⊕ the ladder clocks of the

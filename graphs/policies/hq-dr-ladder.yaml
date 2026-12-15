@@ -1,0 +1,63 @@
+# DR-DETECT-DECIDE (0.4.14 P0 · GUARDIAN · 대표 12-13 11:2x) — the emergency detect → decide ladder that runs on the control host.
+# «비상 여부 감지는 관제 호스트가 본부가 헬시하지 않을 때 텔레그램으로 전달하고 바로 비상 전환 판단으로 1시간 이내에 돌아가야 함 ·
+#  본부 문제·대기 정상이면 대기로 · 둘 다 문제면 클라우드 본부 · 지금은 합성 이벤트로 트리거» — 대표 12-13
+# Reader: src/hq/dr-ladder.ts (one reader · loadDrLadderPolicy). Graph: graphs/hq/dr-detect-decide.yaml. Design: 내부 문서 `HQ-STANDBY-SWITCH` §4·§5 ⊕ §4a.
+# No host names here: the HQ is the lease holder, the standby is the arbiter config `hq.standby` (federation hq.standby on the control host).
+# No shadow mode: every tick runs the real ladder; only the promotion *execution* (another graph) is gated by `promotion.dry_run`.
+version: 1
+
+# One tick = one probe of the HQ and the standby from the control host (tailnet only · never through the HQ).
+tick_sec: 300
+
+hq:
+  # The HQ is healthy when its nexus health answers 200. It is DOWN when health fails and the holder stopped renewing its lease on
+  # the control host past renew_stale_sec (it renews every 10 min). Health fails but the lease is still renewed = DEGRADED: the HQ is
+  # alive and writing — alert, never promote. The tailnet ping is evidence in the card, not a vote.
+  renew_stale_sec: 1200
+  probe_timeout_sec: 5
+  health_port: 31415
+  health_path: /v1/health
+
+standby:
+  # The standby is UP when it pings and its own heartbeat view in the lease file is younger than view_fresh_sec.
+  view_fresh_sec: 1500
+
+ladder:
+  # Consecutive unhealthy ticks before the «본부 비상 의심» card (T+0 first bad · T+5 second bad → card).
+  confirm_checks: 2
+  # Minutes after the first bad tick before the decision card (scenario + target) is written, if the HQ is DOWN.
+  decide_after_min: 20
+  # The hard bound from 대표: promotion starts within this many minutes of the first bad tick, with or without an answer.
+  deadline_min: 60
+  # Consecutive healthy ticks that close an incident that never reached a decision («일시 장애 회복»).
+  recover_checks: 2
+  # After a promotion started, the old HQ must stay up this long before an R_RETURN proposal (OP approves · never auto).
+  return_stable_min: 30
+
+# Approval per scenario. auto_after_min counts from the first bad tick and must stay below ladder.deadline_min.
+# A hold file on the control host (paths.hold) keeps a pending decision pending (대표/OP veto · one card).
+approval:
+  A_MSB1: { by: OP, auto_after_min: 30 }
+  B_CLOUD: { by: CROWN, auto_after_min: 45 }
+  R_RETURN: { by: OP, auto_after_min: null }
+
+promotion:
+  # true until the DR lead's live start signal: decision files carry dry_run=true and the promote entry runs --dry-run.
+  dry_run: true
+  # The tailnet name the cloud HQ VM joins as (INTERFACES §1 · created only on promotion by the promotion graph).
+  cloud_target: hq-cloud
+
+telegram:
+  # live cards → this channel of the control host's config (telegram.channels[].name) · synthetic cards → test_channel with the [SIM] mark.
+  channel: dr
+  test_channel: test
+  sim_mark: '[SIM]'
+  # undelivered cards are kept in state.unsent and re-sent first on the next tick — at most this many (oldest dropped)
+  unsent_max: 20
+
+paths:
+  # Relative to the control host's HOME. The decision directory is the hand-off to the promotion graph (INTERFACES §3).
+  state_dir: .elanous-hq/dr
+  decisions_dir: .elanous-hq/dr/decisions
+  hold: .elanous-hq/dr/hold
+  lease: .elanous-hq/lease.json

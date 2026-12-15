@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RUN-DOCTOR-RED-STAGE-EXIT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "RUN-DOCTOR-RED-STAGE-EXIT: run-doctor reads the failed stage of a light pregate RED («name:exit» · receipt.json beside SUMMARY · stale cached facts re-read) — no passing stage named as the cause · stage timeouts reach the L5 retry."
+    }
+  }
+}

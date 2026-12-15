@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELAN-GAP-JUDGE-BUTLER-CB473C720E0B141D
+    module: src/ux-sim/sim-world/ops/elan-gap-judge-butler-cb473c720e0b141d.ts

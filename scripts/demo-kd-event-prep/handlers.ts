@@ -1,5 +1,5 @@
 // KD-ELAN-DEMO-SCENARIO — the department Elans' work for graphs/demo/kd-event-prep/kd-event-prep.yaml («Event prep in one go»).
-// S: 경동기획 (exhibition/event planning) asked for one class showing their own asks — 공통 (tool choice · prompts · tool chaining),
+// S: 고객사 (exhibition/event planning) asked for one class showing their own asks — 공통 (tool choice · prompts · tool chaining),
 //    마이스사업본부 (RFP analysis → proposal), 디자인사업본부 (booth image partial edit · image → 3D), 행정 (Excel formulas).
 // C: shown one by one these are five unrelated tricks; the point of Elanous is that they connect into one flow run by Elans.
 // Q: how does one RFP become a checked proposal package, with each department's need visibly answered by its own Elan?

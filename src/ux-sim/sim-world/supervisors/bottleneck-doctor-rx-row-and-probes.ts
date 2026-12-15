@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { doctorHome } from '../../../kit/bottleneck-doctor/cycle.js';
 import { MINUTE } from '../../../kit/bottleneck-doctor/index.js';
@@ -36,10 +36,12 @@ type Facts = Awaited<ReturnType<typeof observe>>;
 
 async function tick(root: string, facts: Facts) {
   const input = { vars: { stateRoot: root } };
-  const rank = await runDoctorKit('rank', { facts }, root);
-  const judged = await runDoctorNode({ nodeInput: { operation: 'judge' }, input, outputs: { observe: { facts }, rank: rank.result ? { result: rank.result } : undefined } });
+  const ranked = await runDoctorKit('rank', { facts }, root);
+  if (!ranked.result) throw new Error('Doctor ranking is missing');
+  const rank = { result: ranked.result };
+  const judged = await runDoctorNode({ nodeInput: { operation: 'judge' }, input, outputs: { observe: { facts }, rank } });
   await runDoctorNode({ nodeInput: { operation: 'act' }, input, outputs: {
-    observe: { facts }, judge: { candidate: judged.candidate, draft: judged.draft ?? null },
+    observe: { facts }, rank, judge: { candidate: judged.candidate, draft: judged.draft ?? null },
   } });
   return observation(root);
 }
@@ -121,13 +123,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       seed(root, 'steady', 20);
       const facts = await observe(root, at, config, { idle, env: { ...process.env, LAND_TRAIN_QUEUE: '' } });
       const row = await tick(root, facts);
+      // Replay a tick interrupted after mail was stored but before the cycle persisted.
+      rmSync(join(doctorHome(root), 'state.json'));
+      rmSync(join(doctorHome(root), 'observations.jsonl'));
+      const reviewTick = join(root, 'loop-agents', 'review-loop', 'last-tick.json');
+      mkdirSync(dirname(reviewTick), { recursive: true });
+      writeFileSync(reviewTick, '{}');
+      utimesSync(reviewTick, new Date(at), new Date(at));
+      const retried = await tick(root, facts);
       return check(ctx, { pregate: row.metrics.pregate_waiting, steady: row.metrics.pregate_desk_steady,
         room: row.metrics.pregate_desk_room, need: row.metrics.pregate_desk_need, held: row.metrics.review_held_prs,
         outcome: row.outcome, cause: row.cause, owner: row.rx?.owner, deadline: row.rx?.deadline_at,
+        deliveredTo: row.rx?.delivered_to, retriedDelivery: retried.rx?.delivered_to,
         action: typeof row.rx?.action === 'string' && row.rx.action.includes('Review holds the land door'),
         steadyReason: row.cause_reason?.includes('pregate 는 desk steady · 영향 작음') }, {
         pregate: 6, steady: 1, room: 1, need: -5, held: 20, outcome: 'prescribed', cause: 'review-hold',
-        owner: 'REVIEW-LOOP', deadline: '2026-12-14T04:50:00.000Z', action: true, steadyReason: true,
+        owner: 'REVIEW-LOOP', deadline: '2026-12-14T04:50:00.000Z',
+        deliveredTo: 'RUN-DOCTOR', retriedDelivery: 'RUN-DOCTOR', action: true, steadyReason: true,
       });
     },
   },

@@ -19,7 +19,7 @@ read -r selection
 [ -z "$selection" ] || exit 2
 printf '\\r%s' '${url.slice(0, -4)}'
 sleep 0.02
-printf '%s' '${url.slice(-4)}'
+printf '%s\\n' '${url.slice(-4)}'
 while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
 printf '\\r%s\\r%s\\rSigned in' '${url}' '${url}'
 sleep 0.02
@@ -184,7 +184,7 @@ IFS= read -r selection
 [ -z "$selection" ] || exit 2
 printf 'https://accounts.google.com/o/oauth2/'
 sleep 0.08
-printf 'v2/auth?state=slow-split'
+printf 'v2/auth?state=slow-split\\n'
 while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
 printf '\\nSigned in successfully\\n'
 IFS= read -r cmd
@@ -197,6 +197,43 @@ IFS= read -r cmd
     });
     expect(opened).toEqual([url]);
     expect(status).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('does not open a matching URL prefix when PTY output pauses over 250ms', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-browser-long-pause-'));
+  const command = join(dir, 'agy');
+  const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=complete&code_challenge=xyz';
+  const opened: string[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf '%s' 'https://accounts.google.com/o/oauth2/v2/auth?state=complete'
+sleep 0.45
+printf '%s\\n' '&code_challenge=xyz'
+sleep 0.1
+`, { mode: 0o700 });
+    const status = await agyBrowserSignIn(command, process.env, 2000, 25, (value) => opened.push(value));
+    expect(status).toBe(0);
+    expect(opened).toEqual([url]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('does not open an unterminated URL on timeout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-browser-unterminated-'));
+  const command = join(dir, 'agy');
+  const opened: string[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf '%s' 'https://accounts.google.com/o/oauth2/v2/auth?state=partial'
+sleep 2
+`, { mode: 0o700 });
+    const status = await agyBrowserSignIn(command, process.env, 650, 25, (value) => opened.push(value));
+    expect(status).toBeNull();
+    expect(opened).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

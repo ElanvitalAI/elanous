@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-GIT-WORKTREE-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-GIT-WORKTREE-SCENE",
+      "reason": "MinGit receives the literal 270-character Windows project path and creates one long worktree with longpaths enabled."
+    },
+    "desktop/WIN-GIT-WORKTREE-SCENE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-GIT-WORKTREE-SCENE",
+      "reason": "System Git wins, CRLF bytes survive checkout with zero diff, and missing Git produces needs-git."
+    }
+  }
+}

@@ -15,7 +15,7 @@ test('the shipped policy: hq thinks with opus first · codex-only with terra the
   expect(policy.profiles.hq!.captain.map(s => s.route)).toEqual(['claude-acp', 'terra-default']);
   expect(policy.profiles['codex-only']!.captain.map(s => s.route)).toEqual(['terra-default', 'sol-default']);
   expect(policy.profiles['codex-only']!.members).toMatchObject({ 'claude-acp': 'terra-default', 'gemini-acp': 'luna-default' });
-  // 출처: 내부 문서 `ELAN-STAGE-UX` §9 — auto = codex-only when the person configured only the Codex subscription (경동기획 직원)
+  // 출처: 내부 문서 `ELAN-STAGE-UX` §9 — auto = codex-only when the person configured only the Codex subscription (고객사 직원)
   expect(pickProfile('auto', ['openai-codex'], policy)).toBe('codex-only');
   expect(pickProfile('auto', ['openai-codex', 'claude'], policy)).toBe('hq');
   expect(pickProfile('hq', ['openai-codex'], policy)).toBe('hq');

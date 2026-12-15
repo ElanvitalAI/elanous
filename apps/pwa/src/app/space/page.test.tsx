@@ -407,7 +407,7 @@ test('desktop fallback displays the confirmed company and role and retries only 
       }
       if (calls.length === 2) return Response.json({ error: 'unavailable' }, { status: 503 });
       return Response.json({ memberId: 'company-user', memberships: [
-        { orgId: 'org-k', slug: 'kyungdong', displayName: 'Kyungdong', role: 'member' },
+        { orgId: 'org-k', slug: 'customer-c', displayName: 'Customer C', role: 'member' },
       ] });
     });
 
@@ -424,7 +424,7 @@ test('desktop fallback displays the confirmed company and role and retries only 
 
     await submit();
     expect(calls).toEqual(['POST', 'GET', 'GET']);
-    expect(host.querySelector('h1')?.textContent?.trim()).toBe('Kyungdong');
+    expect(host.querySelector('h1')?.textContent?.trim()).toBe('Customer C');
     expect(host.querySelector('[data-testid="space-role-badge"]')?.textContent).toBe('Member');
     expect(host.querySelector('[data-testid="space-tab-org-k"]')?.getAttribute('aria-selected')).toBe('true');
     expect(host.querySelector('[data-testid="space-storage-card"]')).toBeNull();

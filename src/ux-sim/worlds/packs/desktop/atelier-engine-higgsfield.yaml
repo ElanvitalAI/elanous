@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-ENGINE-HIGGSFIELD
+    module: src/ux-sim/sim-world/desktop/atelier-engine-higgsfield.ts
+  - id: ATELIER-ENGINE-HIGGSFIELD-EDGES
+    module: src/ux-sim/sim-world/desktop/atelier-engine-higgsfield.ts

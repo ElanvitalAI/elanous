@@ -1,14 +1,16 @@
 // REVIEW-REMOTE-PLACEMENT: `self review` picks where its body runs — mshq (review_cap 0) → remote · remote down → wait (run 0).
 import { describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exerciseClaudeReviewUpgrade } from '../ux-sim/sim-world/judge/review-acp-bin-missing.js';
 import { BrainDoor } from '../kit/brain-door/live.js';
 import { decideReviewer, loadReviewMixPolicy, reviewerModel } from '../kit/review-mix/index.js';
+import { liveStickyReassignmentState, liveStickyReview, reconcileStickyReassignment, recordStickyReassignment } from '../kit/review-mix/live.js';
+import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult } from '../kit/stage-ledger/review.js';
 import { explicitReviewerOf, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
 import { opAllowsReviewOverCap } from './self-review-cli.js';
-import { decideReviewPlacement, EX_TEMPFAIL, filesBackCommand, mergeOutboxRows, seedOutboxTar, loadReviewPlacementPolicy, placeSelfReview, prNumbersOf, remoteReviewCommand, selfReviewArgvOf, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
+import { decideReviewPlacement, EX_TEMPFAIL, OUTBOX_LEDGERS, OUTBOX_SEED_LINES, filesBackCommand, mergeOutboxRows, seedOutboxTar, loadReviewPlacementPolicy, placeSelfReview, prNumbersOf, remoteReviewCommand, selfReviewArgvOf, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
 
 const HOSTS: PlacementHost[] = [
   { host: 'msb1', cap: 16, load1: 20, ncpu: 24 },   // 출처: #43111 test fixture — 0.83 load per cpu (busier remote)
@@ -339,13 +341,15 @@ describe('REVIEW-CAP-ZERO-1209 explicit reviewer', () => {
     expect(explicitReviewerOf({ acp: true, acpBackend: 'nope' }, mix, modelOf)).toBeNull();
   });
   test('reviewBrainRequest keeps the caller-named gemini-acp even when the mix picks another reviewer', () => {
-    const defaultReviewers = [];
+    const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ELANOUS_PR_REVIEW_MODEL: undefined };
+    const defaultReviewers: Array<Parameters<typeof reviewerModel>[0]> = [];
     for (const pr of [44540, 44541]) {
-      const plain = reviewBrainRequest(pr, {}, {}).brain;
-      expect(plain?.reviewer).toBe(plain!.decision.primary);
-      defaultReviewers.push(plain!.reviewer);
-      const { brain } = reviewBrainRequest(pr, { acp: true, acpBackend: 'agy', acpModel: modelOf('gemini-acp') ?? undefined }, {});
-      expect(brain?.reviewer).toBe('gemini-acp');
+      const plain = reviewBrainRequest(pr, {}, env).brain;
+      if (!plain) throw new Error(`Missing default review brain for #${pr}`);
+      expect(plain.reviewer).toBe(plain.decision.primary);
+      defaultReviewers.push(plain.reviewer);
+      const { brain } = reviewBrainRequest(pr, { acp: true, acpBackend: 'agy', acpModel: modelOf('gemini-acp') ?? undefined }, env);
+      expect(brain).toMatchObject({ reviewer: 'gemini-acp', decision: { primary: plain.decision.primary } });
     }
     // At least one fixture must exercise an override, even if the mix also schedules Gemini.
     expect(defaultReviewers.some(reviewer => reviewer !== 'gemini-acp')).toBe(true);
@@ -360,4 +364,173 @@ test('Claude ACP review follows the stable launcher after the previous Claude ve
     expect(result.after).toBe('current adapter / 2.1.341');
     expect(result.missing).toStartWith('reviewer-bin-missing:');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+describe('sticky reassignment tracks remote starts', () => {
+  const pr = 45885;
+  const head = 'a'.repeat(40);
+  const now = new Date('2026-12-14T00:00:00Z');
+  const mix = loadReviewMixPolicy();
+
+  test.each(['remote outbox', 'local write failure', 'remote write failure', 'concurrent pin change', 'confirmation write failure', 'crash without result', 'crash with result', 'crash with outbox result', 'crash with failed outbox result', 'started without result', 'SSH fallback', 'SSH exhausted'] as const)('%s', async mode => {
+    const root = mkdtempSync(join(tmpdir(), 'review-sticky-placement-'));
+    try {
+      const store = fileReviewLedgerStore(root);
+      const io = { store, policy: loadReviewStagePolicy().policy! };
+      const recordResult = (reviewer: string, target = store, runId?: string, failureReason?: string) => recordReviewResult({ ...io, store: target }, {
+        pr, head, actor: 'SELF-REVIEW', via: 'self-review', reviewer, reviewed: !failureReason, verdict: failureReason ? null : 'pass', runId, failureReason,
+      }, now);
+      const failedOutbox = mode === 'crash with failed outbox result';
+      const hasOutboxResult = failedOutbox || mode === 'crash with outbox result';
+      const recoverOutbox = hasOutboxResult || mode === 'crash without result';
+      if (recoverOutbox) expect(recordResult('gemini-acp').ok).toBe(true);
+      expect(recordResult('claude-acp').ok).toBe(true);
+      const local = mode === 'local write failure';
+      const { d, rows } = sim({ localCap: local ? null : 0, hosts: [{ host: 'host-b', cap: 1, load1: 0, ncpu: 1 }] });
+      const sshFailure = mode === 'SSH fallback' || mode === 'SSH exhausted';
+      const runs: string[] = [];
+      const failures: string[] = [];
+      const brain = reviewBrainRequest(pr, {}, process.env).brain!;
+      let clock = now.getTime();
+      let crash = mode.startsWith('crash');
+      const recoveryReads: string[] = [];
+      const results: Record<string, unknown>[] = [];
+      const run = (attemptId = 'slot-fixture') => placeSelfReview({
+        localHost: 'host-a', reviewArgv: [String(pr)], prArgs: [String(pr)],
+        env: { ...process.env, ELANOUS_REVIEW_PLACED: undefined, ELANOUS_REVIEW_SLOT_TOKEN: attemptId }, policy, brain,
+        runLocal: async placed => { runs.push(placed.reviewer); return 0; },
+        takeResults: rows => results.push(...rows),
+      }, {
+        ...d, now: () => clock, fail: why => failures.push(why),
+        brainChoices: () => (host, reviewer) => ({
+          ok: true, host, role: 'review', account: 'default', id: mix.reviewers[reviewer].engine,
+          provider: 'openai-codex', model: '', billing: 'subscription', why: 'fixture', skipped: [], failoverLeft: 0,
+        }),
+        sticky: {
+          policy: () => mix, read: (id, p, at) => liveStickyReview(root, id, p, at), authors: () => [],
+          attemptState: (...args) => reconcileStickyReassignment(root, ...args),
+          record: (id, p, from, to, why, at, attemptId, state, remote) => {
+            if (mode === 'local write failure' || mode === 'remote write failure') return false;
+            if (mode === 'confirmation write failure' && state === 'started') return false;
+            if (mode === 'concurrent pin change') {
+              expect(recordStickyReassignment(root, pr, mix, 'claude-acp', 'terra', 'weight 0', now, 'competing-slot', 'pending')).toBe(true);
+              expect(recordStickyReassignment(root, pr, mix, 'claude-acp', 'terra', 'weight 0', now, 'competing-slot', 'started')).toBe(true);
+            }
+            return recordStickyReassignment(root, id, p, from, to, why, at, attemptId, state, remote);
+          },
+        },
+        reviewerBlocked: reviewer => sshFailure && reviewer === 'grok' ? 'fixture blocked' : null,
+        ssh: (host, command) => {
+          if (recoverOutbox && crash && command.includes('/review-outbox/') && command.includes('mkdir -p')) {
+            expect(command).toContain(OUTBOX_SEED_LINES);
+            const outbox = join(root, 'outbox');
+            const rows = store.read().rows;
+            mkdirSync(join(outbox, 'stage-ledger'), { recursive: true });
+            writeFileSync(join(outbox, OUTBOX_LEDGERS[0]), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+            writeFileSync(join(outbox, OUTBOX_SEED_LINES), String(rows.length));
+          }
+          if (command.includes(' self review ')) {
+            expect(liveStickyReassignmentState(root, pr, clock === now.getTime() ? 'slot-fixture' : 'retry-slot')).toBe('pending');
+            expect(liveStickyReview(root, pr, mix)?.reviewer).toBe('claude-acp');
+            if (sshFailure) {
+              const placed = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
+              if (!placed) throw new Error('missing placed reviewer');
+              const { reviewer } = JSON.parse(placed) as PlacedReviewBrain;
+              runs.push(reviewer);
+              if (reviewer === 'gemini-acp' || mode === 'SSH exhausted') return { rc: 255 };
+            } else {
+              runs.push('remote');
+              if (crash) {
+                if (hasOutboxResult) {
+                  expect(recordResult('gemini-acp', fileReviewLedgerStore(join(root, 'outbox')), undefined,
+                    failedOutbox ? 'reviewer failed remotely' : undefined).ok).toBe(true);
+                }
+                throw new Error('fixture process died');
+              }
+            }
+          }
+          if (clock > now.getTime() && command.includes('/review-outbox/') && command.includes('tar -cf -')) {
+            recoveryReads.push(host);
+            expect(command).toContain('/review-outbox/c1');
+          }
+          return { rc: 0, stdout: Buffer.from('fixture') };
+        },
+        mergeOutbox: async (_tar, context) => {
+          const outbox = join(root, 'outbox');
+          if (mode !== 'started without result' && (!recoverOutbox || runs.length > 1)) {
+            expect(recordResult(sshFailure ? 'terra' : 'gemini-acp', fileReviewLedgerStore(outbox), context?.runId).ok).toBe(true);
+          }
+          return { appended: mergeOutboxRows(outbox, root, context), jud: [] };
+        },
+      });
+      if (crash) {
+        await expect(run()).rejects.toThrow('fixture process died');
+        crash = false;
+        clock += mix.stickyReassign!.pendingExpiryMin * 60_000 - 1;
+        expect(await run('retry-slot')).toBe(EX_TEMPFAIL);
+        expect(recoveryReads).toEqual([]);
+        expect(runs).toEqual(['remote']);
+        if (mode === 'crash with result') {
+          expect(recordResult('gemini-acp', store, 'slot-fixture#gemini-acp').ok).toBe(true);
+        }
+        clock += 1;
+        if (mode !== 'crash without result') {
+          expect(await run(mode === 'crash with result' ? 'slot-fixture' : 'retry-slot')).toBe(failedOutbox ? 1 : 0);
+          expect(results).toEqual([expect.objectContaining({
+            pr, headCommit: head, reviewer: 'gemini-acp', reviewed: !failedOutbox, verdict: failedOutbox ? null : 'pass',
+            ...(failedOutbox ? { failureReason: 'reviewer failed remotely' } : {}),
+          })]);
+          expect(recoveryReads).toEqual(mode === 'crash with result' ? [] : ['host-b']);
+          expect(liveStickyReassignmentState(root, pr, 'slot-fixture')).toBe('started');
+          expect(runs).toEqual(['remote']);
+          expect(liveStickyReview(root, pr, mix)?.reviewer).toBe('gemini-acp');
+        } else {
+          expect(await run('retry-slot')).toBe(0);
+          expect(await run()).toBe(EX_TEMPFAIL);
+          expect(runs).toEqual(['remote', 'remote']);
+          expect(store.read().rows.some(row => row.meta?.attemptId === 'slot-fixture' && row.meta?.state === 'abandoned')).toBe(true);
+        }
+        return;
+      }
+      const rc = await run();
+      if (mode === 'remote outbox') expect(await run()).toBe(0);
+      if (mode === 'started without result') {
+        expect(rc).toBe(0);
+        expect(await run()).toBe(EX_TEMPFAIL);
+        expect(failures.at(-1)).toContain('in progress');
+        expect(runs).toEqual(['remote']);
+        expect(results).toEqual([]);
+        return;
+      }
+      if (mode === 'confirmation write failure') {
+        expect(await run()).toBe(EX_TEMPFAIL);
+        expect(await run('retry-slot')).toBe(EX_TEMPFAIL);
+      }
+      const events = store.read().rows.filter(row => row.meta?.kind === 'reviewer-reassigned').map(row => row.reason);
+      if (sshFailure) {
+        expect({ rc, runs, events, pin: liveStickyReview(root, pr, mix)?.reviewer }).toEqual({
+          rc: mode === 'SSH fallback' ? 0 : EX_TEMPFAIL,
+          runs: ['gemini-acp', 'terra'],
+          events: mode === 'SSH fallback'
+            ? ['reviewer-reassigned: claude-acp→terra · weight 0 · gemini-acp dispatch refused on host-b: ssh 255']
+            : [],
+          pin: mode === 'SSH fallback' ? 'terra' : 'claude-acp',
+        });
+        expect(rows.filter(row => row.event === 'host-refused').map(row => row.data.reviewer))
+          .toEqual(mode === 'SSH fallback' ? ['gemini-acp'] : ['gemini-acp', 'terra']);
+        expect(rows.find(row => row.event === 'fallback')?.data).toMatchObject({
+          from: 'gemini-acp', reviewer: 'terra', fallback: expect.stringContaining('ssh 255'),
+        });
+      } else if (mode === 'remote outbox') {
+        expect({ rc, runs, events }).toEqual({
+          rc: 0, runs: ['remote'], events: ['reviewer-reassigned: claude-acp→gemini-acp · weight 0'],
+        });
+      } else {
+        expect({ rc, runs, events }).toEqual({ rc: EX_TEMPFAIL, runs: mode === 'confirmation write failure' ? ['remote'] : [],
+          events: mode === 'concurrent pin change' ? ['reviewer-reassigned: claude-acp→terra · weight 0'] : [] });
+        expect(failures[0]).toContain('reassignment');
+        expect(liveStickyReview(root, pr, mix)?.reviewer).toBe(mode === 'concurrent pin change' ? 'terra' : 'claude-acp');
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });

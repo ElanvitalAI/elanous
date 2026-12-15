@@ -6,20 +6,49 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { loadHiggsfieldPolicy } from '../higgsfield/auth.js';
 import { catalogRouteModelId } from '../resource-facts/llm-catalog.js';
-import { parseTrustedProxies, readRelayOverlay, withRelayOverlay } from './relay-peer.js';
+import { normalizeRelayPeerFailLimit, parseRelayFailLimit, parseTrustedProxies, readRelayOverlay, withRelayOverlay } from './relay-peer.js';
+
+export interface ServerlessJobPolicy {
+  maxPhotoBytes: number;
+  models: Record<'preview' | 'quality', string>;
+  defaultModel: 'preview' | 'quality';
+  textureSize: number;
+  decimation: number;
+  maxResultBase64Bytes: number;
+  maxGlbBytes: number;
+  responseMetadataBytes: number;
+  pollMs: number;
+  requestMs: number;
+}
 
 export interface GrantJobSpec {
+  maxBodyBytes?: number;
+  serverless?: ServerlessJobPolicy;
+  /** a Meshy job: which Meshy task it creates (text-to-3d = input.prompt · image-to-3d = input.image_b64) · default text-to-3d */
+  meshyTask?: 'text-to-3d' | 'image-to-3d';
+  /** an image job: the most photo bytes (decoded) it sends to the provider — larger is refused before anything is created or charged */
+  maxImageBytes?: number;
   id: string;
   provider: string;
+  /** Additional grant providers that use the same credentials for this job. */
+  acceptsGrantProviders?: string[];
   description: string;
   image: string | null;
   gpuTypes: string[];
   maxSeconds: number;
   maxUsdPerHour: number;
+  /** the highest rate ceiling a relay host overlay may set for this job (`host_max_usd_per_hour` · relay.runpod_serverless.max_usd_per_hour)
+   *  · null = the overlay cannot raise it */
+  hostMaxUsdPerHour?: number | null;
   /** a provider that charges per task, not per second (Meshy · media): the fixed price of one run — the hold and the settle.
    *  null = time-priced (hold = max_seconds × max_usd_per_hour). */
   usdPerRun: number | null;
+  /** Duration guard only. The fixed price still determines the hold and settlement. */
+  usdPerSecond?: number;
+  maxRunsPerSeat?: number;
+  durations?: number[];
   /** the only output fields a seat holder gets back (allow-list · anything else the provider returns is dropped) */
   outputFields: string[];
 }
@@ -44,7 +73,10 @@ export interface LlmKeyProviderSpec {
   /** relay delivery: the protocol surfaces the relay speaks for this provider (`/llm/<id>/…`) */
   surfaces: Record<string, LlmSurfaceSpec>;
   /** what the student's tools are pointed at (Codex desktop · Elanous chat) */
-  codex: { providerId: string; profile: string; envKey: string; model: string; wireApi: string };
+  codex: { providerId: string; profile: string; envKey: string; model: string; wireApi: string;
+    /** CLASS-MODEL-LUNA-TERRA — the class models an instructor may pick (`eln grant class --model <name>`): name → model id ·
+     *  always holds the default `model` under its own route's choice name or `default` */
+    choices: Record<string, string> };
 }
 /** One protocol a student's tool speaks, relayed to the provider with the seat's key (llm-relay.ts). */
 export interface LlmSurfaceSpec {
@@ -55,15 +87,27 @@ export interface LlmSurfaceSpec {
   paths: string[];
   /** how the upstream is given the key */
   auth: 'bearer' | 'x-api-key';
+  /** CLASS-MODEL-LUNA-TERRA — every call goes out with the grant's class model, whatever the tool sent (Codex desktop ignores
+   *  config.toml `model` and sends its own picker model) · and `max_output_tokens` is capped at maxOutputTokens (null = as sent) */
+  pinModel: boolean;
+  maxOutputTokens: number | null;
   /** body `model` allow-list (empty = any the key may use) */
   models: string[];
   /** `GET v1/models` answered in this vendor's list shape, filtered to model ids matching `modelsMatch` (Claude Desktop shows only
    *  ids naming claude/anthropic) · null = passed through */
   modelsShape: 'anthropic' | null;
   modelsMatch: string | null;
+  /** CLASS-IMAGE-RELAY — one image path on this surface: every call on it goes out with this model (catalog route), n = 1, base64 ·
+   *  null = the surface has no image path */
+  image?: { path: string; model: string } | null;
 }
 export interface GrantPolicy {
-  relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number; redeemPerPeerPerMin: number;
+  runpodServerlessHost?: { endpoint: string; usdPerHour: number };
+  recovery?: { windowMs: number; maxAttempts: number; pollLeaseMs: number };
+  relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number;
+    redeemFailPerDevicePerMin: number; redeemFailPerPeerPerMin: number;
+    /** 1-release alias of redeemFailPerPeerPerMin (kept for existing callers and host overlays). */
+    redeemPerPeerPerMin: number;
     /** socket addresses (a local TLS proxy) allowed to name the caller via X-Forwarded-For (relay-peer.ts) · [] = none */
     trustedProxies: string[] };
   defaults: { runsPerSeatPerHour: number; concurrentPerSeat: number };
@@ -78,7 +122,7 @@ export interface GrantPolicy {
   redeem: { defaultRelay: string | null };
 }
 
-// BRILS-REHEARSAL-1208 P0: the desktop main bundles this module and runs on Electron's Node, where Bun's `import.meta.dir`
+// CUSTOMER-A-REHEARSAL-1208 P0: the desktop main bundles this module and runs on Electron's Node, where Bun's `import.meta.dir`
 // is undefined — `join(undefined, …)` threw at module load («A JavaScript error occurred in the main process», no window).
 const HERE = typeof import.meta.dir === 'string' ? import.meta.dir : dirname(fileURLToPath(import.meta.url));
 export const COMPUTE_GRANT_POLICY_PATH = join(HERE, '..', '..', '..', 'graphs', 'policies', 'compute-grant.yaml');
@@ -93,32 +137,138 @@ function classModel(id: string, c: Record<string, unknown>): string {
   throw new Error(`compute-grant policy: llm_keys.${id}.codex.model_route must name a route of graphs/policies/llm/catalog.yaml`);
 }
 
-export function parseGrantPolicy(raw: unknown): GrantPolicy {
+/** `codex.model_choices` ({name: catalog route}) → name → model id · the default model is always one of them. */
+function classChoices(id: string, c: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const raw = c.model_choices && typeof c.model_choices === 'object' ? c.model_choices as Record<string, unknown> : {};
+  for (const [name, route] of Object.entries(raw)) {
+    if (!/^[a-z][a-z0-9-]{0,23}$/.test(name) || typeof route !== 'string' || !route.trim()) continue;
+    out[name] = catalogRouteModelId(route.trim());
+  }
+  const model = classModel(id, c);
+  if (!Object.values(out).includes(model)) out.default = model;
+  return out;
+}
+
+/** `eln grant class --model <name>` → the model id of that policy choice · null = not offered (no grant is made). */
+export function pickClassModel(spec: Pick<LlmKeyProviderSpec, 'codex'>, name: string): string | null {
+  return Object.hasOwn(spec.codex.choices, name) ? spec.codex.choices[name]! : null;
+}
+
+function positiveInt(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`compute-grant policy: invalid ${field}`);
+  }
+  return value;
+}
+
+function parseServerlessJob(raw: unknown, maxGlbBytes: number): ServerlessJobPolicy {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const models = (r.models ?? {}) as Record<string, unknown>;
+  const { preview, quality } = models;
+  if (preview !== 'triposr' || quality !== 'trellis2' ||
+      (r.default_model !== 'preview' && r.default_model !== 'quality') ||
+      !Array.isArray(r.input_fields) || r.input_fields.length !== 2 ||
+      !r.input_fields.includes('image_b64') || !r.input_fields.includes('model')) {
+    throw new Error('compute-grant policy: invalid RunPod Serverless inputs or models');
+  }
+  return {
+    maxPhotoBytes: positiveInt(r.max_photo_bytes, 'max_photo_bytes'),
+    models: { preview, quality },
+    defaultModel: r.default_model,
+    textureSize: positiveInt(r.texture_size, 'texture_size'),
+    decimation: positiveInt(r.decimation, 'decimation'),
+    maxResultBase64Bytes: positiveInt(r.max_result_base64_bytes, 'max_result_base64_bytes'),
+    maxGlbBytes,
+    responseMetadataBytes: positiveInt(r.response_metadata_bytes, 'response_metadata_bytes'),
+    pollMs: positiveInt(r.poll_ms, 'poll_ms'),
+    requestMs: positiveInt(r.request_ms, 'request_ms'),
+  };
+}
+
+export function parseGrantPolicy(
+  raw: unknown,
+  loadVideo: () => { durations?: readonly number[] } | undefined = () => loadHiggsfieldPolicy().video,
+): GrantPolicy {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
   const relay = (r.relay ?? {}) as Record<string, unknown>;
   const defaults = (r.defaults ?? {}) as Record<string, unknown>;
   const jobs: Record<string, GrantJobSpec> = {};
+  const files = parseFilesPolicy(r.files);
   for (const [id, j] of Object.entries((r.jobs ?? {}) as Record<string, Record<string, unknown>>)) {
     if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(id) || !j || typeof j !== 'object') continue;
     jobs[id] = {
       id,
       provider: str(j.provider) ?? 'runpod',
+      acceptsGrantProviders: Array.isArray(j.accepts_grant_providers)
+        ? j.accepts_grant_providers.filter((id): id is string => typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(id))
+        : [],
       description: str(j.description) ?? id,
       image: str(j.image),
       gpuTypes: Array.isArray(j.gpu_types) ? j.gpu_types.filter((g): g is string => typeof g === 'string') : [],
       maxSeconds: Math.min(num(j.max_seconds, 300, 1), 3600),
       maxUsdPerHour: num(j.max_usd_per_hour, 0.5, 0),
+      hostMaxUsdPerHour: typeof j.host_max_usd_per_hour === 'number' && Number.isFinite(j.host_max_usd_per_hour) && j.host_max_usd_per_hour > 0 ? j.host_max_usd_per_hour : null,
       usdPerRun: typeof j.usd_per_run === 'number' && Number.isFinite(j.usd_per_run) && j.usd_per_run > 0 ? j.usd_per_run : null,
       outputFields: Array.isArray(j.output_fields) ? j.output_fields.filter((f): f is string => typeof f === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(f)) : [],
     };
+    const job = jobs[id]!;
+    if (j.usd_per_second !== undefined) {
+      if (typeof j.usd_per_second !== 'number' || !Number.isFinite(j.usd_per_second) || j.usd_per_second <= 0) {
+        throw new Error('compute-grant policy: invalid usd_per_second');
+      }
+      job.usdPerSecond = j.usd_per_second;
+    }
+    if (j.max_runs_per_seat !== undefined) job.maxRunsPerSeat = positiveInt(j.max_runs_per_seat, 'max_runs_per_seat');
+    if (j.durations !== undefined) {
+      const { usdPerRun, usdPerSecond } = job;
+      if (!Array.isArray(j.durations) || !j.durations.length || usdPerRun === null || usdPerSecond === undefined) {
+        throw new Error('compute-grant policy: durations require lengths and both prices');
+      }
+      const providerDurations = job.provider === 'higgsfield' ? loadVideo()?.durations ?? [] : null;
+      job.durations = j.durations.map(value => {
+        const seconds = positiveInt(value, 'durations');
+        if (seconds * usdPerSecond > usdPerRun) throw new Error('compute-grant policy: durations exceed usd_per_run');
+        if (providerDurations && !providerDurations.includes(seconds)) {
+          throw new Error(`compute-grant policy: job ${id} durations includes unsupported ${job.provider} length ${seconds}`);
+        }
+        return seconds;
+      });
+    }
+    if (j.max_body_bytes !== undefined) job.maxBodyBytes = positiveInt(j.max_body_bytes, 'max_body_bytes');
+    if (job.provider === 'meshy') job.meshyTask = j.meshy_task === 'image-to-3d' ? 'image-to-3d' : 'text-to-3d';
+    if (j.max_image_bytes !== undefined) job.maxImageBytes = positiveInt(j.max_image_bytes, 'max_image_bytes');
+    if (job.provider === 'runpod-serverless') {
+      job.serverless = parseServerlessJob(j.serverless, files.maxBytes);
+      if (!job.maxBodyBytes || job.maxBodyBytes <= Math.ceil(job.serverless.maxPhotoBytes / 3) * 4 ||
+          !files.keep[id] || job.usdPerRun !== null ||
+          job.maxSeconds !== positiveInt(j.max_seconds, 'max_seconds') ||
+          typeof j.max_usd_per_hour !== 'number' || !Number.isFinite(j.max_usd_per_hour) || j.max_usd_per_hour <= 0) {
+        throw new Error('compute-grant policy: invalid RunPod Serverless body, storage or billing policy');
+      }
+    }
   }
+  const normalizedRelay = normalizeRelayPeerFailLimit(relay);
+  const redeemFailPerDevicePerMin = parseRelayFailLimit(normalizedRelay.redeem_fail_per_device_per_min, 'redeem_fail_per_device_per_min') ?? 10;
+  const redeemFailPerPeerPerMin = parseRelayFailLimit(normalizedRelay.redeem_fail_per_peer_per_min, 'redeem_fail_per_peer_per_min') ?? redeemFailPerDevicePerMin;
   return {
+    recovery: r.recover === undefined ? undefined : (() => {
+      const rec = r.recover && typeof r.recover === 'object' && !Array.isArray(r.recover) ? r.recover as Record<string, unknown> : null;
+      if (!rec) throw new Error('compute-grant policy: invalid recover');
+      return {
+        windowMs: positiveInt(rec.window_ms, 'recover.window_ms'),
+        maxAttempts: positiveInt(rec.max_attempts, 'recover.max_attempts'),
+        pollLeaseMs: positiveInt(rec.poll_lease_ms, 'recover.poll_lease_ms'),
+      };
+    })(),
     relay: {
       bind: str(relay.bind) ?? '127.0.0.1',
       port: num(relay.port, 7461, 1),
       publicBase: str(relay.public_base),
       maxBodyBytes: num(relay.max_body_bytes, 65536, 1024),
-      redeemPerPeerPerMin: num(relay.redeem_per_peer_per_min, 10, 1),
+      redeemFailPerDevicePerMin,
+      redeemFailPerPeerPerMin,
+      redeemPerPeerPerMin: redeemFailPerPeerPerMin,
       trustedProxies: parseTrustedProxies(relay.trusted_proxies),
     },
     defaults: { runsPerSeatPerHour: num(defaults.runs_per_seat_per_hour, 20, 1), concurrentPerSeat: num(defaults.concurrent_per_seat, 1, 1) },
@@ -129,7 +279,7 @@ export function parseGrantPolicy(raw: unknown): GrantPolicy {
       krwPerUsd: num((r.display ?? {}).krw_per_usd, 1400, 1),
       expiryUtcOffsetMinutes: Math.max(-720, Math.min(840, Math.round(num((r.display ?? {}).expiry_utc_offset_minutes, 540, -720)))),
     },
-    files: parseFilesPolicy(r.files),
+    files,
     redeem: { defaultRelay: redeemDefaultRelay(r) },
   };
 }
@@ -183,10 +333,21 @@ function parseLlmKeys(raw: unknown): Record<string, LlmKeyProviderSpec> {
         // the class model is a route of the LLM catalog (graphs/policies/llm/catalog.yaml — the one home of model ids)
         model: classModel(id, c),
         wireApi: c.wire_api === 'chat' ? 'chat' : 'responses',
+        choices: classChoices(id, c),
       },
     };
   }
   return out;
+}
+
+function parseSurfaceImage(raw: unknown): LlmSurfaceSpec['image'] {
+  if (!raw || typeof raw !== 'object') return null;
+  const v = raw as Record<string, unknown>;
+  const path = str(v.path);
+  if (!path || !/^v1\/[a-z][a-z0-9/_-]{0,60}$/.test(path)) return null;
+  const route = str(v.model_route);
+  const model = route ? catalogRouteModelId(route) : str(v.model); // `model` (an id as is) is kept for fixtures
+  return model && /^[\w./:-]{1,120}$/.test(model) ? { path, model } : null;
 }
 
 function parseSurfaces(raw: unknown): Record<string, LlmSurfaceSpec> {
@@ -200,9 +361,12 @@ function parseSurfaces(raw: unknown): Record<string, LlmSurfaceSpec> {
     out[id] = {
       id, upstream: upstream.replace(/\/+$/, ''), paths,
       auth: v.auth === 'x-api-key' ? 'x-api-key' : 'bearer',
+      pinModel: v.pin_model === true,
+      maxOutputTokens: typeof v.max_output_tokens === 'number' && Number.isFinite(v.max_output_tokens) ? Math.max(256, Math.min(131072, Math.round(v.max_output_tokens))) : null,
       models: (Array.isArray(v.models) ? v.models : []).filter((m): m is string => typeof m === 'string' && /^[\w./:-]{1,120}$/.test(m)),
       modelsShape: v.models_shape === 'anthropic' ? 'anthropic' : null,
       modelsMatch: str(v.models_match),
+      image: parseSurfaceImage(v.image),
     };
   }
   return out;
@@ -233,8 +397,30 @@ export function parseMoney(v: string, krwPerUsd: number): number {
 export const usdKrw = (micros: number, krwPerUsd: number): string => `${usd(micros)} (≈ ₩${Math.round((micros / 1e6) * krwPerUsd).toLocaleString('en-US')})`;
 
 /** The packaged policy ⊕ this host's relay overlay (`ELANOUS_GRANT_RELAY_LOCAL` · relay-peer.ts · GRANT-RELAY-PROXY-PEER). */
-export const loadGrantPolicy = (path = COMPUTE_GRANT_POLICY_PATH): GrantPolicy =>
-  parseGrantPolicy(withRelayOverlay(parseYaml(readFileSync(path, 'utf8')), readRelayOverlay()));
+export function loadGrantPolicy(path = COMPUTE_GRANT_POLICY_PATH): GrantPolicy {
+  const raw = parseYaml(readFileSync(path, 'utf8'));
+  const overlay = readRelayOverlay() as { relay?: Record<string, unknown> } | null;
+  if (!overlay?.relay || !Object.hasOwn(overlay.relay, 'runpod_serverless')) {
+    return parseGrantPolicy(withRelayOverlay(raw, overlay));
+  }
+  // Host overlay only: relay.runpod_serverless: { endpoint: <id>, usd_per_hour: <rate>, max_usd_per_hour?: <ceiling> }
+  const { runpod_serverless: host, ...relay } = overlay.relay;
+  const policy = parseGrantPolicy(withRelayOverlay(raw, { ...overlay, relay }));
+  const { endpoint, usd_per_hour: rate, max_usd_per_hour: ceiling } = (host ?? {}) as Record<string, unknown>;
+  if (typeof endpoint === 'string' && /^[A-Za-z0-9_-]+$/.test(endpoint.trim()) &&
+      typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
+    policy.runpodServerlessHost = { endpoint: endpoint.trim(), usdPerHour: rate };
+  }
+  // The rate ceiling of the Serverless jobs is this relay's operating value (대표 12-13 «운영 값은 원장/오버레이 · 값 바꾸려 PR 금지»):
+  // the host that picked the GPU pool sets it next to that pool's rate. The packaged value stays the default; the job's own
+  // host_max_usd_per_hour (policy) clamps it, so a typo cannot open an unbounded hold. The hold (max_seconds × ceiling) follows it.
+  if (typeof ceiling === 'number' && Number.isFinite(ceiling) && ceiling > 0) {
+    for (const job of Object.values(policy.jobs)) {
+      if (job.provider === 'runpod-serverless' && job.hostMaxUsdPerHour) job.maxUsdPerHour = Math.min(ceiling, job.hostMaxUsdPerHour);
+    }
+  }
+  return policy;
+}
 
 /** The most one run of a job can cost (the hold), in micro-USD: a per-task price as is · else max_seconds × max_usd_per_hour. */
 export const holdMicros = (job: GrantJobSpec): number =>

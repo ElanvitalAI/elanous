@@ -1,6 +1,17 @@
 /** Seat inbox heartbeat classification; see SEAT-INBOX-PROTOCOL.md §2b. */
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { basename, join, dirname, resolve } from 'node:path';
+import { parse } from 'yaml';
+import inboxLivenessPolicy from './inbox-liveness.yaml' with { type: 'text' };
+
+function inboxHeartbeatIntervalMs(): number {
+  const policy = parse(inboxLivenessPolicy);
+  const value: unknown = policy?.intervalMs;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error('inbox-liveness.yaml: intervalMs must be a positive integer');
+  }
+  return value;
+}
 
 export type InboxLiveness =
   | { state: 'live' | 'stale' | 'down'; ageMs: number }
@@ -136,7 +147,7 @@ export function writeInboxBeatAtomic(path: string, beat: Record<string, unknown>
 
 export interface InboxHeartbeatHandle { stop(): void }
 
-/** §2b 박동 발사기 — 30초 간격. 스케줄러 주입으로 가짜 클럭 시험 가능. */
+/** §2b 박동 발사기 — inbox-liveness.yaml 간격. 스케줄러 주입으로 가짜 클럭 시험 가능. */
 export function startInboxHeartbeat(path: string, identity: { pid: number; host: string; sessionId: string }, opts: {
   intervalMs?: number; now?: () => number;
   schedule?: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
@@ -147,7 +158,7 @@ export function startInboxHeartbeat(path: string, identity: { pid: number; host:
   /** OP #93799 — 세션 id 부재로 박동을 건너뛸 때 이유 기록(빈 id 박동 = invalid-beat 판정의 원인이므로 쓰지 않는다). */
   log?: (event: string, data?: Record<string, unknown>) => void;
 } = {}): InboxHeartbeatHandle {
-  const intervalMs = opts.intervalMs ?? 30_000;
+  const intervalMs = opts.intervalMs ?? inboxHeartbeatIntervalMs();
   const now = opts.now ?? Date.now;
   const schedule = opts.schedule ?? ((fn, ms) => { const t = setInterval(fn, ms); (t as unknown as { unref(): void }).unref?.(); return t; });
   const cancel = opts.cancel ?? clearInterval;

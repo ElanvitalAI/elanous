@@ -520,7 +520,7 @@ export async function renderKoBook(parts: Part[], dir: string, render: RenderBoo
     });
     writeFileSync(join(book, 'book.json'), JSON.stringify({
       title: '주간 R&D 취합 보고', author: '엘라누스 주간 R&D 취합 기관',
-      // BRILS 예행 3 D12 — the business cover prints «author · date · series»; without a date it read «기관 · · REPORT 01».
+      // CUSTOMER-A 예행 3 D12 — the business cover prints «author · date · series»; without a date it read «기관 · · REPORT 01».
       date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date()),
       style: 'business', length: 'short', images: 'none',
     }));

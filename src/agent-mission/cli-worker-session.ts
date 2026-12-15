@@ -1,9 +1,11 @@
+import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { delimiter } from 'node:path';
 import { resolveElanWorkdirContract, type ElanWorkdirParentFacts, type ElanWorkdirPolicy } from '../worker/workdir-contract.js';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
-import type { CodexAppServerClient } from '../acp/codex-app-server-client.js';
+import { spawnCodexAppServer, type CodexAppServerClient } from '../acp/codex-app-server-client.js';
+import { buildClaudeHandArgs, buildClaudeHandEnv } from '../acp/claude-hand-runner.js';
 import { attachCodexHandEventAdapter, CODEX_1D_REQUEST_METHODS } from '../acp/codex-hand-event-adapter.js';
 import { buildCodexApprovalResponse } from '../acp/codex-app-server-agent.js';
 import type { WorkerOwnEvent } from '../worker/contract.js';
@@ -19,6 +21,23 @@ export interface CliWorkerSession {
   answer(allow: boolean): Promise<void>;
   interrupt(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** What one CLI worker tab speaks to: a codex app-server client or a claude stream-json stdio pair. */
+export type CliWorkerSource =
+  | { readonly engine: 'codex'; readonly client: CodexAppServerClient }
+  | { readonly engine: 'claude'; readonly io: { readonly stdin: Writable; readonly stdout: Readable } };
+
+/** The real child for one CLI worker tab — `codex app-server` (spawnCodexAppServer) or the official `claude` CLI in
+ *  stream-json mode with stdio permission prompts (buildClaudeHandArgs/Env: own login, paid API keys scrubbed). The child
+ *  lives as long as its stdin, which the session ends on done · stop · tab close · server shutdown. */
+export function spawnCliWorkerSource(engine: CliEngine, cwd: string): CliWorkerSource {
+  if (engine === 'codex') return { engine, client: spawnCodexAppServer({ cwd }).client };
+  const child = spawn('claude', buildClaudeHandArgs({ prompt: '', interactiveControl: true }), { cwd, env: buildClaudeHandEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
+  child.on('error', () => {}); // a missing binary closes stdout, and the session reports failed
+  child.stdin.on('error', () => {});
+  child.stderr.resume();
+  return { engine, io: { stdin: child.stdin, stdout: child.stdout } };
 }
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);

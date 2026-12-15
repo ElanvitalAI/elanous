@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-STREAM-AS-HEARTBEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "An open, readable HQ stream supplies hand liveness until disconnect or expiry. Missing and unauthorized seats and an unreadable ledger publish no presence."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-LAND-SINGLE-RESPECTS-HOLDS-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-LAND-SINGLE-RESPECTS-HOLDS-PROOF.ts

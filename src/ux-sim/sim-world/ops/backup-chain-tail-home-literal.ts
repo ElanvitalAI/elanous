@@ -117,10 +117,18 @@ function scenario(id: string, title: string, mode: Mode): SimWorldScenario {
       results.push(result);
     }
     ctx.recorder.event('backup-tail.trigger-load', { results, homeLiterals });
-    const ok = homeLiterals.length === 0 && results.every(result =>
-      result.storedFile === file && result.file === file && result.stage === 'live' &&
-      result.issues.length === 0 && result.launchedGraph === result.targetGraph &&
-      result.events.includes('fired') && result.wouldRun === result.expectedCommand && result.goal === result.expectedGoal);
+    const ok = homeLiterals.length === 0 && results.every((result, index) => {
+      const variant = modes[index]!;
+      const home = join(ctx.universeRoot, variant, variant === 'same-host' || variant === 'legacy-existing' ? 'Users/host-a' : 'home/host-b');
+      const root = join(home, 'install/current/node_modules/elanous');
+      const seat = join(home, 'seat-state');
+      return result.storedFile === 'graphs/triggers/hq-backup-chain-tail.yaml' &&
+        result.file === 'graphs/triggers/hq-backup-chain-tail.yaml' && result.stage === 'live' &&
+        result.issues.length === 0 && result.launchedGraph === join(root, 'graphs/triggers/hq-backup-chain-tail.yaml') &&
+        result.events.includes('launched') && result.events.includes('fired') &&
+        result.wouldRun === `[ -r ${seat}/OP/tools/gcp-auto-env.sh ] && . ${seat}/OP/tools/gcp-auto-env.sh; bun ${root}/scripts/hq-backup-chain.ts tail` &&
+        result.goal === `goal file missing: ${home}/state/loops/host-schedule/hq-backup-chain-tail.stamp`;
+    });
     return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ results, homeLiterals }) };
   } };
 }

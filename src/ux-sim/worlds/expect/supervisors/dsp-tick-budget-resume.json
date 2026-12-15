@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DSP-TICK-BUDGET-RESUME": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Three real tick entry points record bounded work and persistent progress."
+    },
+    "supervisors/DSP-TICK-BUDGET-RESUME-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Dispatch has reserved time after slow observation, and the first measured KPI breach speaks once."
+    },
+    "supervisors/DSP-TICK-BUDGET-RESUME-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Three judge wakes sign 500 distinct delayed cells and advance last-tick each time."
+    }
+  }
+}

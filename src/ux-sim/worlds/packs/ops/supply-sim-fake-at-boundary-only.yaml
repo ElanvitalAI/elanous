@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SIM-FAKE-AT-BOUNDARY-ONLY-CORE
+    module: src/ux-sim/sim-world/ops/sim-fake-at-boundary-only.ts
+  - id: SIM-FAKE-AT-BOUNDARY-ONLY-EDGE
+    module: src/ux-sim/sim-world/ops/sim-fake-at-boundary-only.ts

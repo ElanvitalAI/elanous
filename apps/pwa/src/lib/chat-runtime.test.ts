@@ -319,7 +319,7 @@ describe('runChatTurnStreaming — block accumulator (Phase B-2)', () => {
 
   it('B-3: flips matching tool_use block to done on tool-result event (same id)', async () => {
     dateNowSpy = spyOn(Date, 'now')
-      .mockReturnValueOnce(50) // the turn's start (BRILS-WORKED-FOR · turnStartedAt)
+      .mockReturnValueOnce(50) // the turn's start (CUSTOMER-A-WORKED-FOR · turnStartedAt)
       .mockReturnValueOnce(100)
       .mockReturnValueOnce(200);
     globalThis.fetch = mockSseResponseChunks([

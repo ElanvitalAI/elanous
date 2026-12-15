@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-BUTLER-TICK-OVER-WALL": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The live inbox pass bounds slow queries and resumes automatic disposition of 500 messages across real judge ticks."
+    },
+    "supervisors/JUDGE-BUTLER-TICK-OVER-WALL-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Small inboxes reply normally and the fold respects its policy cap."
+    },
+    "supervisors/JUDGE-BUTLER-TICK-OVER-WALL-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A slow LLM leaves mail pending and the judge still writes last-tick."
+    }
+  }
+}

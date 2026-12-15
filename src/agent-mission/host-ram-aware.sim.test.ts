@@ -57,7 +57,7 @@ describe('CAPSULE-LADDER-HOST-RAM-AWARE — sim: same bundle on 16/32/512GB host
     console.log(table.join('\n'));
   });
 
-  test('desktop 16GB (Kyungdong Education PC) profile: feathers + subagents only — never rung 4/5 locally', () => {
+  test('desktop 16GB (Customer C Education PC) profile: feathers + subagents only — never rung 4/5 locally', () => {
     const host = HOSTS[0]!;
     for (const m of MISSIONS) {
       const choice = chooseRungRamAware(base(m.rung), depsFor(host), osProfile(host));

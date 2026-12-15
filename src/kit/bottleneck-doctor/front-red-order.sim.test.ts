@@ -139,8 +139,8 @@ test('r4 MUST 1 · observe restores unresolved pre-boarding holds older than the
     writeFileSync(stageLedgerPath(root, 'review'), '');
     const observed = await observe(root, now, config, { idle: async () => null, env: {} });
     expect(observed.metrics).toMatchObject({ review_waiting: 0, review_tick_gap_min: 0, review_held_prs: 0,
-      review_train_waiting: 4 });
-    expect(pick(observed).candidates[0]?.metric).toBe('review_tick_health');
+      review_train_waiting: 4, review_tick_health: 0 });
+    expect(pick(observed).candidates[0]?.metric).toBe('lands_per_hour');
   }));
 
 test('r4 MUST 2 · idle and claim source outages retain the ready prescription and disclose missing demand', () =>

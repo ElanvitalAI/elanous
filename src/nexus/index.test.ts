@@ -3,9 +3,9 @@
 // when assembling wsBridgeOpts (same shape as src/boot/acp-server.ts).
 
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 
 import { buildNexusWsBridgeAuth, daemonThinStage1, DAEMON_THIN_STAY_ALLOWLIST, runNexus, type DaemonThinStayAllowlistClass } from './index.js';
@@ -26,12 +26,31 @@ import { APP_AUTH_SIGNING_KEY_ID } from './apps/app-auth-signing-key.js';
 import { deleteAppSecretValue, fileBackend, setAppSecretValue } from './config/secrets/file-backend.js';
 import { setCredentialSlotAsync } from './config/secrets/cred-slots.js';
 import type { StartOpts } from '../pty-shell/registry.js';
-import { setTestStateRoot } from './paths.js';
+import { nexusLockPath, setTestStateRoot } from './paths.js';
+import { codeRevision } from '../version/code-revision.js';
 import { WorkerRegistryStore } from './worker-registry/store.js';
 import { __resetIdentityForTests, __setIdentityFileForTests } from '../mss/identity-store.js';
 import type { NexusFunnelEvent } from './apps/funnel-observe.js';
 import type { PwaShareDeps, PwaShareResult } from '../cli/pwa-share.js';
 import type { ShareMountResult } from '../cli/share-auto-mount.js';
+import { writeRelayMemberKeyBinding } from '../relay/member-key-binding.js';
+import { registerAuthPeerAddress } from './api/meta-auth.js';
+import * as edgeCreatorNightly from '../ux-sim/edge-creator-nightly.js';
+
+// Boot wiring tests run with real clocks. The nightly scheduler serves its
+// own tests and must not run a HEAD-dependent simulation during these boots.
+const startNightlyScheduler = edgeCreatorNightly.startEdgeCreatorNightlyScheduler;
+let restoreNightlyScheduler: () => void;
+
+beforeEach(() => {
+  const scheduler = spyOn(edgeCreatorNightly, 'startEdgeCreatorNightlyScheduler')
+    .mockImplementation(deps => startNightlyScheduler({ ...deps, enabled: false }));
+  restoreNightlyScheduler = () => scheduler.mockRestore();
+});
+
+afterEach(() => {
+  restoreNightlyScheduler();
+});
 
 const CONFIGURED_TOKEN = 'configured-token-xxxxxxxxxxxxxxxxxxxx';
 
@@ -86,6 +105,182 @@ test('real Nexus boot binds its worker_hosts WAL to the owner-only ELS metadata 
     if (previousEdgeSecretFile === undefined) delete process.env.ELANOUS_NEXUS_TLS_EDGE_SECRET_FILE;
     else process.env.ELANOUS_NEXUS_TLS_EDGE_SECRET_FILE = previousEdgeSecretFile;
     rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test('real Nexus issues a run seal and publishes with a grant through a symlink state root', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'nexus-app-authority-boot-')));
+  const state = join(root, 'state');
+  const alias = join(root, 'state-link');
+  const sessionPath = join(state, 'member-session.json');
+  const owner = { memberId: 'synthetic-owner', userSlug: 'syntheticowner' };
+  const appSlug = 'synthetic-app';
+  const runId = 'symlink-run';
+  const relayKeyId = '14bcb6e5-1338-4253-a746-e520595d5604';
+  const approvalId = '8f195ad4-a4e2-4b31-a7bc-155602760279';
+  const grantId = 'synthetic-grant';
+  const memberOrigin = 'https://api.elanous.ai';
+  const approvalUrl = memberOrigin + '/v1/members/deployment-approvals/' + approvalId;
+  const approvalIntents = memberOrigin + '/v1/members/deployment-approvals/intents';
+  const grantsUrl = memberOrigin + '/v1/members/deployment-grants';
+  const publicUrl = 'https://synthetic-app--syntheticowner.elanous.app';
+  const localOrigin = 'http://127.0.0.1:31415';
+  const fixtureExpiresAt = () => new Date(Date.now() + 60_000).toISOString();
+  const envFixture = {
+    ELANOUS_MEMBER_SESSION_FILE: sessionPath,
+    ELANOUS_APPROVED_TEST_APP_MEMBER_ID: '',
+    ELANOUS_APPROVED_TEST_APP_HANDLE: '',
+    ELANOUS_APPROVED_TEST_APP_RELAY_TOKEN: 'emt_synthetic_relay_token',
+  };
+  const previousEnv = Object.fromEntries(Object.keys(envFixture).map(key => [key, process.env[key]]));
+  let nexus: Awaited<ReturnType<typeof runNexus>>;
+  let httpOpts: Parameters<typeof startNexusHttpServer>[0] | undefined;
+  let approval: Record<string, unknown> | undefined;
+  let grant: Record<string, unknown> | undefined;
+  let approvedExpiresAt: string | undefined;
+  const registrations: Array<{ app: string; deploymentId: string; grantId: string }> = [];
+  const issueRequests: Record<string, unknown>[] = [];
+  const originalFetch = globalThis.fetch;
+  const fetchBoundary: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = String(input);
+    if (url === memberOrigin + '/v1/members/owner?appSlug=synthetic-app') return Response.json(owner);
+    if (url === approvalIntents && init?.method === 'POST') {
+      approval = JSON.parse(String(init.body));
+      return Response.json({ approvalId, approvalUrl, pendingExpiresAt: fixtureExpiresAt() }, { status: 201 });
+    }
+    if (url === approvalIntents + '/' + approvalId + '/poll' && init?.method === 'POST') {
+      approvedExpiresAt = fixtureExpiresAt();
+      return Response.json({ ...approval, approvalId, memberId: owner.memberId, expiresAt: approvedExpiresAt });
+    }
+    if (url === grantsUrl && init?.method === 'POST') {
+      const binding = JSON.parse(String(init.body));
+      issueRequests.push(binding);
+      grant = { ...binding, memberId: owner.memberId, grantId, grantVersion: 1, expiresAt: approvedExpiresAt };
+      return Response.json({ ...grant, credential: 'dpg_' + 'a'.repeat(43) }, { status: 201 });
+    }
+    if (url === grantsUrl + '/introspect' && init?.method === 'POST') return Response.json(grant);
+    if (url === grantsUrl + '/' + grantId && init?.method === 'DELETE') return Response.json({ revoked: true });
+    if ((url === publicUrl || url === publicUrl + '/api/schema') && httpOpts?.appHost) {
+      const request = new Request(url, { headers: { host: new URL(url).host } });
+      return await httpOpts.appHost.handle(request) ?? new Response(null, { status: 404 });
+    }
+    if (new URL(url).hostname === '127.0.0.1') return originalFetch(input, init);
+    throw new Error('Unexpected outbound fetch in Nexus app authority fixture');
+  }, { preconnect: originalFetch.preconnect });
+  const outboundFetch = spyOn(globalThis, 'fetch').mockImplementation(fetchBoundary);
+  try {
+    mkdirSync(state, { mode: 0o700 });
+    symlinkSync(state, alias, 'junction');
+    setElanousConfigDir(alias);
+    setTestStateRoot(alias);
+    Object.assign(process.env, envFixture);
+    const relayKeyFile = join(state, 'relay-member.key');
+    const relayKey = 'emk_syntheticRelayKey';
+    writeFileSync(relayKeyFile, relayKey, { mode: 0o600 });
+    writeRelayMemberKeyBinding(relayKeyFile, relayKeyId, relayKey);
+    writeFileSync(join(state, 'config.json'), JSON.stringify({
+      nexus: { relay: { memberKeyFile: relayKeyFile, memberNexusUrl: memberOrigin } },
+    }), { mode: 0o600 });
+    writeFileSync(join(state, 'acp-token'), CONFIGURED_TOKEN + '\n', { mode: 0o600 });
+    writeFileSync(sessionPath, JSON.stringify({ nexusUrl: memberOrigin,
+      sessionToken: 'aps_synthetic', appSlug, expiresAt: '2099-01-01T00:00:00Z' }), { mode: 0o600 });
+    nexus = await runNexus({
+      detachForTesting: true, skipHttpServer: false, skipRuntimeApi: false,
+      skipSupervisor: true, mcpEnabled: false, skipEnvMigration: true,
+      skipRestoreFromPending: true, registerDaemonTab: false, registerSettingsTab: false,
+      skipPushcutChannel: true, skipPwaChannel: true, skipTelegramChannel: true,
+      skipDiscordChannel: true, skipTerminalChannel: true, skipIntentPrediction: true,
+      cleanGhostTailscaleServeFn: async () => {}, toolCwd: state,
+      startNexusHttpServerFn: opts => {
+        httpOpts = opts;
+        return {
+          port: 31415, hostname: '127.0.0.1', url: localOrigin, stop: () => {},
+          registerPublicApp: async input => { registrations.push(input); },
+          unregisterPublicApp: async () => {},
+        };
+      },
+    });
+    if (!nexus?.httpServer || !httpOpts?.appRoutes) throw new Error('Nexus did not wire app routes');
+    const routes = httpOpts.appRoutes;
+    const sourceHead = codeRevision();
+    if (!sourceHead) throw new Error('Nexus issuer requires a source revision');
+    const call = async (action: string, deploymentId?: string) => {
+      const request = new Request(localOrigin + '/v1/apps/' + appSlug + '/dynamic-deployment-local', {
+        method: 'POST', headers: {
+          authorization: `Bearer ${CONFIGURED_TOKEN}`, 'content-type': 'application/json',
+          'x-elanous-app-build-owner': owner.memberId, 'x-elanous-app-build-head': sourceHead,
+        }, body: JSON.stringify({ action, runId, deploymentId }),
+      });
+      registerAuthPeerAddress(request, '127.0.0.1');
+      for (const route of routes) {
+        const response = await route(request);
+        if (response) return { status: response.status, body: await response.json() as Record<string, unknown> };
+      }
+      throw new Error('Nexus local issuer route is missing');
+    };
+
+    const reservation = await call('reserve');
+    expect(reservation).toMatchObject({
+      status: 200, body: { ownerId: owner.memberId, runId, appSlug, sourceHead },
+    });
+    const seal = JSON.parse(readFileSync(join(state, 'app-build', 'authority', runId + '.json'), 'utf8'));
+    expect(seal).toMatchObject({ ownerId: owner.memberId, runId, appSlug, sourceHead,
+      signature: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+
+    // The relay key reader separately requires a canonical config path. The
+    // publisher and both authority stores are already wired from the alias.
+    setElanousConfigDir(state);
+    const sourceRoot = reservation.body.sourceRoot;
+    if (typeof sourceRoot !== 'string') throw new Error('Nexus did not reserve a source directory');
+    expect(sourceRoot.startsWith(join(state, 'nexus', 'dynamic-app-sources') + sep)).toBe(true);
+    const backend = 'export default { fetch() { return new Response("synthetic app"); } };\n';
+    const architecture = '# Synthetic app\n';
+    mkdirSync(join(sourceRoot, 'backend'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(sourceRoot, 'backend', 'server.ts'), backend, { mode: 0o600 });
+    writeFileSync(join(sourceRoot, 'ARCHITECTURE.md'), architecture, { mode: 0o600 });
+    writeFileSync(join(sourceRoot, 'source-artifact.json'), JSON.stringify({
+      schemaVersion: 'source-artifact@1', root: sourceRoot,
+      files: {
+        'ARCHITECTURE.md': createHash('sha256').update(architecture).digest('hex'),
+        'backend/server.ts': createHash('sha256').update(backend).digest('hex'),
+      },
+      metadata: { runtime: { startCommand: ['bun', 'backend/server.ts'], healthPath: '/health' } },
+      executed: false, published: false,
+    }), { mode: 0o600 });
+    expect(await call('approval-start')).toMatchObject({ status: 200, body: { status: 'approval-pending', approvalUrl } });
+    expect(await call('approval-poll')).toEqual({ status: 200, body: { status: 'approval-approved' } });
+    const published = await call('publish');
+    const deploymentId = approval?.deploymentId;
+    if (typeof deploymentId !== 'string') throw new Error('Nexus did not request a deployment approval');
+    expect(deploymentId).toEqual(expect.stringMatching(/^dyn-[a-f0-9-]+$/u));
+    expect(issueRequests).toEqual([expect.objectContaining({ appSlug, runId, sourceHead, relayKeyId, approvalId, deploymentId })]);
+    const grantPath = join(state, 'app-build', 'deployment-grants', grantId + '.json');
+    expect(existsSync(grantPath)).toBe(true);
+    if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
+      expect(published).toMatchObject({ status: 200, body: { status: 'published', publicUrl, deploymentId } });
+      expect(registrations).toEqual([expect.objectContaining({ app: appSlug, deploymentId, grantId })]);
+      expect(await call('undo', deploymentId)).toMatchObject({ status: 200, body: { status: 'undone', deploymentId } });
+    } else {
+      expect(published).toEqual({ status: 400, body: { error: 'dynamic-app-operation-refused' } });
+      expect(registrations).toEqual([]);
+    }
+    expect(existsSync(grantPath + '.revoked')).toBe(true);
+  } finally {
+    try {
+      if (nexus) {
+        await nexus.release();
+        expect(existsSync(nexusLockPath())).toBe(false);
+      }
+    } finally {
+      outboundFetch.mockRestore();
+      resetElanousConfigDir();
+      setTestStateRoot(null);
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 }, 20_000);
 

@@ -1,0 +1,5 @@
+version: 1
+client_idle_ms: 3000
+orphan_idle_minutes: 15
+operation_timeout_ms: 10000
+retry_ms: 250

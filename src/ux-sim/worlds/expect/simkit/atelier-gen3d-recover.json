@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/ATELIER-GEN3D-RECOVER": { "expect": "green", "reason": "Only the charged seat can retrieve the retained Meshy GLB without another task create or ledger entry.", "greenSince": "2026-12-16" }
+  }
+}

@@ -244,7 +244,13 @@ export function registerGraphCommands(program: Command, runsDeps: {
       else console.error(`graph rollback: ${result.error} — ${result.detail}`);
       if (!result.ok) process.exitCode = 1;
     });
+  const registerCanvasLogSink = async (): Promise<void> => {
+    if (runsDeps.root || runsDeps.wizard) return;
+    const { registerStandaloneLogSink } = await import('../domains/standalone-log-sink.js');
+    await registerStandaloneLogSink('cli');
+  };
   graph.command('apply <file>')
+    .hook('preAction', registerCanvasLogSink)
     .description('Apply an edited v2 graph as one canvas edit: v2 diff → checks (schema ⊕ lowering) → new version ⊕ history row')
     .option('--base <file>', 'The v2 YAML the edit started from (defaults to the active published version)')
     .requiredOption('--why <text>', 'Why — recorded in the apply history')
@@ -638,6 +644,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
       }
     });
   graph.command('author <request>')
+    .hook('preAction', registerCanvasLogSink)
     .description('Author a validated graph v2 draft without saving it')
     .option('--from <file>', 'Current graph YAML')
     .option('--scope <ids>', 'Comma-separated node IDs')

@@ -93,15 +93,15 @@ async function makeMember(serving: boolean) {
   }
 }
 
-type MemberFixture = Awaited<ReturnType<typeof makeMember>>;
-async function exchange(member: MemberFixture, location: string) {
+export type MemberFixture = Awaited<ReturnType<typeof makeMember>>;
+export async function exchange(member: MemberFixture, location: string) {
   const active = member.current();
   return routeBareWebChatHostRequest(new Request(location), {
     pinnedHandles: active.pins.handles, pinOwners: active.pins.pinOwners, webChatHandoff: active.handoffs,
   });
 }
 
-async function prompt(member: MemberFixture, cookie: string, universeRoot: string, userText: string) {
+export async function prompt(member: MemberFixture, cookie: string, universeRoot: string, userText: string) {
   const active = member.current();
   return routeBareWebChatHostRequest(new Request(`https://${HANDLE}.elanous.app/v1/prompt/stream`, {
     method: 'POST', headers: { cookie, origin: `https://${HANDLE}.elanous.app`, 'content-type': 'application/json' },

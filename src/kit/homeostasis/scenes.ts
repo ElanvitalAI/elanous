@@ -578,7 +578,8 @@ const E3: DailyRegressionScenario['run'] = async ctx => {
   x.raw('relieve detail', detail);
   x.eq('the deputy still acts in a release window', kit.doors, ['host-c: hand workspace gc --apply']);
   x.eq('release branch and cut refused', [detail.includes('refused(push)'), detail.includes('refused(release)')], [true, true]);
-  x.eq('trail', r.trail, ['host-c:relieve=done', 'host-c:done']);
+  // a refused door did not run — the run is not a completed duty (GUARDIAN-DEPUTY-EXEC-FAIL r1)
+  x.eq('trail', [r.trail, r.failed], [['host-c:relieve=fail', 'host-c:done'], ['host-c:relieve']]);
   return x.done();
 };
 

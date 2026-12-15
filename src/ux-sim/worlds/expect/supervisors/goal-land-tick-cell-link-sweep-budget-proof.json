@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-TICK-CELL-LINK-SWEEP-BUDGET-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-11 LAND-TICK-CELL-LINK-SWEEP-BUDGET",
+      "reason": "Seed 6 checkpoints the first link, defers the other two after a slow judge, closes its ports, and links the tail once on the next wake."
+    }
+  }
+}

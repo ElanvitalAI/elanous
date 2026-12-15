@@ -306,6 +306,26 @@ export function buildAgentMissionPtySpawnOptions(opts: {
   };
 }
 
+export interface MissionCommandDeps {
+  platform?: NodeJS.Platform;
+  which?: (tool: string) => string | null;
+}
+
+// Bun.which applies the host PATH/PATHEXT. npm can also leave an extensionless
+// POSIX shim alongside the Windows wrapper. Never pass that shim to ConPTY.
+function windowsMissionCommand(cmd: string, which: NonNullable<MissionCommandDeps['which']>) {
+  const found = which(cmd);
+  return found && /\.(?:exe|com|cmd|bat)$/i.test(found) ? found : which(cmd + '.cmd');
+}
+
+const commandAdapters: Partial<Record<NodeJS.Platform, typeof windowsMissionCommand>> = { win32: windowsMissionCommand };
+
+export function resolveMissionCommand(backend: AgentBackend, deps: MissionCommandDeps = {}): string | null {
+  const adapter = commandAdapters[deps.platform ?? process.platform];
+  if (!adapter || (backend.cmd !== codexBackend.cmd && backend.cmd !== claudeBackend.cmd && backend.cmd !== agyBackend.cmd)) return backend.cmd;
+  return adapter(backend.cmd, deps.which ?? (tool => Bun.which(tool)));
+}
+
 /** 등록된 agent backend 이름들(CLI 안내·에러 메시지·확장 검증용). */
 export function agentBackendNames(): string[] {
   return Object.keys(AGENT_BACKENDS);

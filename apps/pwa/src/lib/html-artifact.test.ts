@@ -25,7 +25,7 @@ describe('DESKTOP-HTML-ARTIFACT-WIDGET — pure rules', () => {
   test('htmlName: title first · last path part · report.html for an untitled artifact', () => {
     expect(htmlName('https://x.test/r/weekly%20report.html')).toBe('weekly report.html');
     expect(htmlName('/v1/artifacts/0123456789abcdef/file')).toBe('report.html');
-    expect(htmlName('https://x.test/r/a.html', ' Brils ')).toBe('Brils');
+    expect(htmlName('https://x.test/r/a.html', ' Customer ')).toBe('Customer');
   });
   test('besideTarget: own file → side panel · web page → desktop side browser / web new tab', () => {
     const origin = 'http://127.0.0.1:7777';

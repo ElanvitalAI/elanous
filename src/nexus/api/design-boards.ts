@@ -5,7 +5,8 @@
 //                                     components: { id, name, layerCount }[] } — the browser element menu's «Save Component»
 //                                     rows (`.elanous/design/components` · project-components.ts · DESIGN-ELEMENT-MENU-COMPONENT)
 //   GET  /v1/design/boards/<id>   → { ok, board } · 404 { ok:false, reason }
-//   POST /v1/design/boards        → create from CreateDesignBoardInput (id/projectId optional) · 201 { ok, board }
+//   POST /v1/design/boards        → { action: 'import-webclone', pack: { spec, tokens } } import analysis layers and tokens
+//                                 → create from CreateDesignBoardInput (id/projectId optional) · 201 { ok, board }
 //   POST /v1/design/boards/<id>   → { systemId } apply a bundled design system's tokens · 200 { ok, board }
 //                                → { action: 'simulate-personas' } replay the flow and save blockers · 200 { ok, board, outcomes }
 //   PUT  /v1/design/boards/<id>   → save a whole DesignBoard (validateDesignBoard must pass) · 400 { reason, errors }
@@ -40,10 +41,12 @@ import {
   projectComponentRows,
   type ProjectComponentRow,
 } from '../../../apps/desktop/src/design/project-components.js';
+import { importWebcloneBoard, WEBCLONE_IMPORT_ACTION } from '../../design/design-library.js';
 import { simulateDesignPersonas } from '../../persona/presets.js';
 import { getProject } from '../../project/project-store.js';
 import { debug } from '../../debug/log.js';
 import { designCheckLiveDeps, resolveDesignRepository, type DesignRepository } from './design-check.js';
+import { handleDesignApply } from './design-apply.js';
 import { jsonResponse } from './json-response.js';
 import { DESIGN_BOARD_PATH_PREFIX, DESIGN_BOARDS_PATH } from './rest-route-paths.js';
 
@@ -180,9 +183,17 @@ export async function handleDesignBoards(
     return jsonResponse({ ok: false, reason: 'method-not-allowed' }, 405);
   }
   if (!pathname.startsWith(DESIGN_BOARD_PATH_PREFIX)) return jsonResponse({ ok: false, reason: 'not-found' }, 404);
+  const tail = pathname.slice(DESIGN_BOARD_PATH_PREFIX.length);
+  const applyPath = tail.endsWith('/apply-to-code');
   let id: string;
-  try { id = decodeURIComponent(pathname.slice(DESIGN_BOARD_PATH_PREFIX.length)); } catch { id = ''; }
+  try { id = decodeURIComponent(applyPath ? tail.slice(0, -'/apply-to-code'.length) : tail); } catch { id = ''; }
   if (!SAFE_BOARD_ID.test(id)) return jsonResponse({ ok: false, reason: 'invalid-id' }, 400);
+  if (applyPath) {
+    if (method !== 'POST') return jsonResponse({ ok: false, reason: 'method-not-allowed' }, 405);
+    const p = project(deps);
+    if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+    return handleDesignApply(req, p.repoRoot!, id, () => deps.store(p.repoRoot!).loadBoard(id));
+  }
   if (method === 'GET') return getBoard(id, deps);
   if (method === 'POST') return runBoardAction(req, id, deps);
   if (method === 'PUT') return saveBoard(req, id, deps);
@@ -239,6 +250,21 @@ async function createBoard(req: Request, deps: DesignBoardsRouteDeps): Promise<R
   const projectId = typeof input.projectId === 'string' && input.projectId.trim()
     ? input.projectId.trim()
     : basename(p.repoRoot!) || 'project';
+  if (parsed.body.action === WEBCLONE_IMPORT_ACTION) {
+    try {
+      const result = importWebcloneBoard(deps.store(p.repoRoot!), { id, projectId, updatedAt: deps.now() }, parsed.body.pack);
+      if (result.status === 'rejected') {
+        debug.log('design.boards', 'webclone-rejected', { id, reason: result.reason, layerCount: result.layerCount });
+        return jsonResponse({ ok: false, reason: 'invalid-asset-pack', errors: [result.reason], layerCount: result.layerCount }, 400);
+      }
+      if (result.status === 'exists') return jsonResponse({ ok: false, reason: 'exists' }, 409);
+      const { board, guidance } = result;
+      debug.log('design.boards', 'webclone-imported', { id, frames: board.frames.length, tokens: Object.keys(board.themeTokens).length });
+      return jsonResponse({ ok: true, board: withRevision(board), guidance }, 201);
+    } catch (error) {
+      return jsonResponse({ ok: false, reason: 'import-save-failed', errors: [errorText(error)] }, 400);
+    }
+  }
   let board: DesignBoard;
   try {
     board = createDesignBoard({ ...input, id, projectId, title: String(input.title ?? ''), updatedAt: deps.now() } as CreateDesignBoardInput);

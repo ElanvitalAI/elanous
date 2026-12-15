@@ -6,6 +6,25 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { packPwaOutput } from './pack-pwa-output.js';
 
+test('rejects a cached root prerender error without replacing the release archive', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pack-pwa-error-'));
+  try {
+    const out = join(root, 'apps/pwa/out');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'index.html'), '<html id="__next_error__"></html>');
+    const archive = join(root, 'elanous.tgz');
+    mkdirSync(join(root, 'package'));
+    writeFileSync(join(root, 'package/package.json'), '{"name":"elanous"}');
+    expect(spawnSync('tar', ['-czf', archive, '-C', root, 'package']).status).toBe(0);
+    const original = readFileSync(archive);
+
+    expect(() => packPwaOutput(root, archive)).toThrow('__next_error__');
+    expect(readFileSync(archive)).toEqual(original);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 // bsdtar `-t` hides AppleDouble members (it folds them back into xattrs), so read the raw tar headers.
 function rawMemberNames(archive: string): string[] {
   const tar = gunzipSync(readFileSync(archive));

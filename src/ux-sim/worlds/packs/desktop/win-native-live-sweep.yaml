@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-LIVE-SWEEP
+    module: src/ux-sim/sim-world/desktop/win-native-live-sweep.ts
+  - id: WIN-NATIVE-LIVE-SWEEP-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-live-sweep.ts

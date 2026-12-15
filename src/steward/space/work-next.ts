@@ -46,6 +46,7 @@
 
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { sharedSeatWipCapacity } from '../../seat/wip-writer.js';
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
@@ -98,7 +99,7 @@ export interface WorkNextDeps {
   /** WIP-GUARD-AUTOPARK — the caller's own non-active cells on the OTHER walked boards (board-walk.ts) · excluded from the
    *  atomic WIP fence like this board's waiting cells. Absent = none. */
   readonly walkedExcludes?: () => readonly string[];
-  readonly swap: (id: string, input: { expectedOwner: string | null; to: string; actor: string; reason: string; wipGuard?: AtomicWipGuard }) => { outcome: 'swapped' | 'lost' | 'missing'; wipConflict?: string };
+  readonly swap: (id: string, input: { expectedOwner: string | null; to: string; actor: string; reason: string; wipGuard?: AtomicWipGuard; selfWriter?: boolean }) => { outcome: 'swapped' | 'lost' | 'missing'; wipConflict?: string };
   readonly record?: (row: Record<string, unknown>) => void;
   /** Coordinator seats (ladder depth 2). Absent = only the caller's own scope counts as a coordinator (pre-pool shape). */
   readonly isCoordinator?: (seat: string) => boolean;
@@ -241,6 +242,12 @@ export interface WorkNextOptions {
   readonly scope?: string;
   /** Unsolicited hand pulls leave coordinator-owned cells with their owner. */
   readonly handPull?: boolean;
+  readonly targetCell?: string;
+  /** DSP-OBSERVE-HOT-PATH — answer only «does the seat have its own active work» (code 4) and stop before the disk check and the
+   *  pool walk (code 3 «no own WIP» otherwise). Exit 4 is decided entirely above the walk, so the code-4 answer is the full
+   *  walk's. Peek-only (the board walk passes it on peek): DSP's dispatch door asks it for every idle hand and every
+   *  assignment — the full peek re-ran the pool walk (git per LAND-REPAIR cell · lanes · overlap) at 37–137 s a seat. */
+  readonly wipOnly?: boolean;
 }
 
 export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOptions = {}): WorkNextResult {
@@ -293,6 +300,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // cell for other hands, never hides it from its writer (12-01: HAND-AGY-2's lease-expired LOOP-TAB-PARITY was not «mine»,
   // so it was neither continued nor excluded — and the atomic fence, which reads the raw writer, refused every claim).
   const isCoordinator = deps.isCoordinator ?? ((s: string) => s === scope);
+  const sharedCapacity = sharedSeatWipCapacity(seat);
+  const wipCapacity = sharedCapacity ?? 1;
+  const wipLabel = `WIP ${wipCapacity}`;
   const handPull = opts.handPull === true && !isCoordinator(seat);
   const blockOf = (cell: BoardCell) => {
     if (cell.disposition === 'block') return 'blocked' as const;
@@ -343,18 +353,20 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // One park row per own parked cell (the ledger reader dedupes by cell ⊕ pr ⊕ head · peek writes none).
   for (const [cell, p] of autoParks) record({ outcome: 'auto-park', cell, pr: p.pr, head12: p.head12, wait: p.wait, owner: p.owner, ...(p.readyAtMs ? { readyAt: new Date(p.readyAtMs).toISOString() } : {}) });
   if (mergedPrSet.size) record({ outcome: 'merged-pr-release', cells: [...mergedPrSet] });
-  const held = mine.find((c) => !waits.get(c.id) && !mergedPrSet.has(c.id));
-  if (held) {
+  const active = mine.filter((c) => !waits.get(c.id) && !mergedPrSet.has(c.id));
+  const held = active[0];
+  if (held && active.length >= wipCapacity) {
     const restriction = checkRestriction(seat, held.id);
     if (restriction?.ids.length) {
       record({ outcome: 'policy-restricted', cell: held.id, restrictions: restriction.ids, policyVersion: restriction.version });
       return { code: 3, line: `${held.id} · policy restriction ${restriction.ids.join(', ')} (snapshot ${restriction.version})` };
     }
     record({ outcome: 'wip', cell: held.id, ...(mine.length > 1 ? { waiting: mine.filter((c) => waits.get(c.id)).map((c) => `${c.id}:${waits.get(c.id)}`) } : {}) });
-    return { code: 4, cell: held, line: `WIP 1 — continue your own cell ${cellLine(held)}` };
+    return { code: 4, cell: held, line: `${wipLabel} — continue your own cell ${cellLine(held)}` };
   }
   // PR-DONE: a waiting cell whose PR is not yet handed off (dirty tree · unpushed commits) is closed first.
   for (const c of mine) {
+    if (sharedCapacity !== undefined && !waits.get(c.id)) continue;
     if ((handPull && parkedOf(c)) || mergedPrSet.has(c.id)) continue;
     let todo: string | null = null;
     try { todo = deps.prDone?.(c) ?? null; } catch { todo = null; }
@@ -368,23 +380,29 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       return { code: 4, cell: c, line: `PR-DONE — finish your own cell ${cellLine(c)} first: ${todo}; then eln work next` };
     }
   }
-  const waiting = mine.map((c) => `${c.id}:${waits.get(c.id)}`);
+  const waiting = mine.filter(c => waits.get(c.id)).map((c) => `${c.id}:${waits.get(c.id)}`);
   // BLOCK-CHURN-AT-DOOR ① — the caller's own open PR is its WIP even with no cell held (11-29: the door handed PR authors new
   // cells and they blocked them at once). Active = yellow · not waiting on someone else (verdict · receipt · land · HOLD) ·
   // not parked on another seat's answer · not another hand's (live writer / hand owner).
   let ownPrs: readonly { readonly pr: number; readonly cell: string }[] = [];
   try { ownPrs = deps.ownPrCells?.() ?? []; } catch { ownPrs = []; }
   const byId = new Map(cells.map((c) => [c.id, c]));
-  const prWip = ownPrs.map((o) => ({ o, c: byId.get(o.cell) })).find(({ o, c }) => {
+  const activePrs = ownPrs.map((o) => ({ o, c: byId.get(o.cell) })).filter(({ o, c }) => {
     if (!c || c.status !== 'yellow' || isMergedPrCell(c) || isPrMerged(o.pr) || !predecessorsMet(c) || deps.waitOf?.(c)) return false;
     if (parkedOf(c)) return false;
     const h = writerOf(c) ?? (unowned(c.owner) ? undefined : ownerSeat(c.owner));
     return !h || h === seat || isCoordinator(h);
   });
-  if (prWip?.c) {
+  const prWip = activePrs[0];
+  const occupied = new Set([...active.map(c => c.id), ...activePrs.map(({ o }) => o.cell)]);
+  if (prWip?.c && occupied.size >= wipCapacity) {
     record({ outcome: 'wip-pr', cell: prWip.c.id, pr: prWip.o.pr });
-    return { code: 4, cell: prWip.c, line: `WIP 1 — your open PR #${prWip.o.pr} is your work: continue ${cellLine(prWip.c)} (push · pregate --light · gh pr ready) — no new cell while it is open` };
+    return { code: 4, cell: prWip.c, line: `${wipLabel} — your open PR #${prWip.o.pr} is your work: continue ${cellLine(prWip.c)} (push · pregate --light · gh pr ready) — no new cell ${sharedCapacity === undefined ? 'while it is open' : 'until a slot frees'}` };
   }
+  // DSP-OBSERVE-HOT-PATH: every peek exit 4 is above (the walk's other exit 4 — a lost race on the atomic WIP fence, «concurrent
+  // claim» / shared-seat «capacity reached» — cannot happen in a peek: peekDeps swaps always succeed) — a WIP-only probe stops
+  // here (no disk read · no pool walk). A shared seat below its WIP capacity answers 3 here as the full peek answers 0/3.
+  if (opts.wipOnly) return { code: 3, line: `${seat} · no own active cell (wip-only probe · ${deps.version})` };
   // Apply disk pressure only to new claims. Existing work, including PR handoff, can still continue.
   if (!isCoordinator(seat)) {
     let disk: WorkNextDiskSnapshot | undefined;
@@ -439,8 +457,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   let externalStatusById: ReadonlyMap<string, string> | undefined;
   try { externalStatusById = deps.crossVersionStatus?.(); } catch { externalStatusById = undefined; }
   const areaMatchByCell = new Map<string, boolean>();
-  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
+  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, allowOwnCoordinatorQueue: sharedCapacity !== undefined && isCoordinator(seat), ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
     isJudge: deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })), priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
+    .filter(({ cell }) => opts.targetCell === undefined || cell.id === opts.targetCell)
     .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
     .filter(({ cell }) => {
       if (!handPull || unowned(cell.owner) || !isCoordinator(ownerSeat(cell.owner))) return true;
@@ -578,6 +597,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // WIP-GUARD-AUTOPARK — the caller's own waiting / parked cells are never «next work» (a lease-expired own writer row made the
   // pool offer the hand its own parked cell back · sim SUP-WIP-AUTOPARK P1).
   const mineIds = new Set(mineAll.map((c) => c.id));
+  if (sharedCapacity !== undefined) for (const { o } of activePrs) mineIds.add(o.cell);
   // WORKER-UNIFY-ONE-DOOR — a cell another seat holds a live lease on is not offered (skipped, never a lost claim).
   const skippedLease: string[] = [];
   const leaseHeld = (cell: BoardCell): boolean => {
@@ -596,14 +616,17 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const ordered = [...new Set([...assigned, ...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))])]
     .filter(({ cell }) => !mineIds.has(cell.id) && !leaseHeld(cell) && !isMergedRepair(cell));
   const leaseSkip = skippedLease.length ? { leaseHeld: skippedLease.slice(0, 20), leaseHeldCount: skippedLease.length } : {};
-  const wipGuard: AtomicWipGuard | undefined = !isCoordinator(seat)
+  // Shared seats may have active writers on other walked boards even when each board is below capacity.
+  // Keep those rows in the atomic count; only the current board's waits were classified here.
+  const wipGuard: AtomicWipGuard | undefined = (!isCoordinator(seat) || sharedCapacity !== undefined)
     ? {
+      ...(sharedCapacity !== undefined ? { sharedCapacity, knownActiveCells: activePrs.map(({ o }) => o.cell), writerOnly: isCoordinator(seat) } : {}),
       versions: deps.walkedVersions ?? [deps.version],
       excludeCells: [
         ...mine.filter((c) => waits.get(c.id)).map((c) => c.id),
         ...unmetPredMine.map((c) => c.id),
         ...mergedPrSet,
-        ...(() => { try { return deps.walkedExcludes?.() ?? []; } catch { return []; } })(),
+        ...(sharedCapacity === undefined ? (() => { try { return deps.walkedExcludes?.() ?? []; } catch { return []; } })() : []),
         ...cells.filter((c) => c.status !== 'yellow').map((c) => c.id),
       ],
     }
@@ -642,12 +665,14 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     const reason = lent ? `${withWriter} · pool.lend ${scope}→${space} (${tier})` : withWriter;
     const result = asWriter
       ? deps.setWriter!(cell.id, { expectedOwner: cell.owner ?? null, expectedWriter: cell.writer?.seat ?? null, to: seat, actor: seat, reason, ...(wipGuard ? { wipGuard } : {}) })
-      : deps.swap(cell.id, { expectedOwner: cell.owner ?? null, to: seat, actor: seat, reason, ...(wipGuard ? { wipGuard } : {}) });
+      : deps.swap(cell.id, { expectedOwner: cell.owner ?? null, to: seat, actor: seat, reason, ...(sharedCapacity !== undefined && isCoordinator(seat) ? { selfWriter: true } : {}), ...(wipGuard ? { wipGuard } : {}) });
     if (result.outcome !== 'swapped') {
       if (result.wipConflict) {
         record({ outcome: 'lost', cell: cell.id, why: 'wip-conflict', conflict: result.wipConflict });
         const conflictCell = byId.get(result.wipConflict) ?? cell;
-        return { code: 4, cell: conflictCell, line: `WIP 1 — concurrent claim already holds ${result.wipConflict}` };
+        return { code: 4, cell: conflictCell, line: sharedCapacity === undefined
+          ? `WIP 1 — concurrent claim already holds ${result.wipConflict}`
+          : `${wipLabel} — claim capacity reached; already holds ${result.wipConflict}` };
       }
       record({ outcome: 'lost', cell: cell.id });
       continue;
@@ -657,7 +682,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     // coordinators with the one definition). Best effort — a refused writer row leaves the plain owner claim.
     // A lost writer race (a hand took it as the board's cell between the two writes) is a lost claim: the coordinator stays
     // owner, the hand writes it, and the coordinator moves on — never two seats told «yours» (Terra r1 #40809).
-    if (!asWriter && deps.setWriter && isCoordinator(seat)) {
+    if (sharedCapacity === undefined && !asWriter && deps.setWriter && isCoordinator(seat)) {
       let selfWriter: { outcome: string } | null = null;
       try { selfWriter = deps.setWriter(cell.id, { expectedOwner: seat, expectedWriter: null, to: seat, actor: seat, reason: 'work next · coordinator claim (writer = self)' }); } catch { selfWriter = null; }
       if (selfWriter && selfWriter.outcome !== 'swapped') { record({ outcome: 'lost', cell: cell.id, why: 'writer-raced' }); continue; }
@@ -736,6 +761,7 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
   externalStatusById?: ReadonlyMap<string, string>;
   /** WORK-NEXT-ALL-ACTIVE-VERSIONS ② — told of each coordinator-held cell left out inside its coordinator hold. */
   onCoordinatorHold?: (cell: BoardCell) => void;
+  allowOwnCoordinatorQueue?: boolean;
   /** WIP1-RELEASE-MERGED-LAND-REPAIR — true when `cell` is a `LAND-REPAIR-N` whose PR is already merged. */
   isMergedRepair?: (cell: BoardCell) => boolean;
   onMergedRepair?: (cell: BoardCell) => void }): PoolCandidate[] {
@@ -771,7 +797,7 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
     .filter((c) => {
       if (unowned(c.owner)) return true;
       const owner = ownerSeat(c.owner);
-      if (owner === input.seat) return false;
+      if (owner === input.seat && !input.allowOwnCoordinatorQueue) return false;
       // Any space's coordinator-held cell is that space's board — once the coordinator's own hold ran out
       // (WORK-NEXT-ALL-ACTIVE-VERSIONS ② · policy coordinator_hold_min). A hint does not cut the hold short
       // (WORK-NEXT-HINTED-COORD-CELL-PULL E3): the hold is the coordinator's window to shape the cell, hinted or not.

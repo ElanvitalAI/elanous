@@ -1,6 +1,6 @@
 'use client';
 
-// COPILOT-ABSORB ④ (대표 12-06 18:1x · KD-PRACTICE-SIMPLE-TRACKS · 경동기획 01-04 실습) — the Practice goals as one row on the first
+// COPILOT-ABSORB ④ (대표 12-06 18:1x · KD-PRACTICE-SIMPLE-TRACKS · 고객사 01-04 실습) — the Practice goals as one row on the first
 // screen (was: the Copilot page). A card = one 10-minute goal of a track (MICE · Design · Management & site support); pressing
 // it asks the one thing it needs — the project whose folder gets the practice files (files already there are kept) — then
 // the run starts there and its chat opens (the Elan stage blooms). Data = GET /v1/copilot/practice; no tracks = no row.

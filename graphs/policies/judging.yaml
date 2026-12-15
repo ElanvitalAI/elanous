@@ -90,6 +90,16 @@ sim_evidence:
     verdicts: [infra-error]
     retry_max: 2
     card_to: GUARDIAN
+  # JUDGE-RULE-NO-INJECTED-RESULT (OP 12-11 21:3x · HAND-30 #361470 · ELAN-GAP-JUDGE-BUTLER-34A0288CCDC72B03 / #44729): a proof
+  # scene that ASSIGNS the measured KPI / result value through a fake brain or port (e.g. `greens = 11` inside a door) proves
+  # nothing — the KPI must be computed from the scene's inputs. The butler reads each named scene's source (its pack `module`)
+  # and refuses the sim receipt when a line re-assigns one of `kpi_tokens` to a number literal (a `let/const/var` declaration is
+  # the scene's INPUT and is allowed). The refusal names the scene · file:line · the assignment.
+  #   kpi_tokens   identifiers (or the last segment of a member path) that hold a measured KPI / result
+  #   max_hits     how many hits the refusal line lists
+  injected_result:
+    kpi_tokens: [greens, greensLastHour, greensPerHour, greens_per_hour, greensPerH, kpiValue, measuredKpi]
+    max_hits: 3
 
 # JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK (12-12 · greens 1/10h): the options an evidence command may carry after its sim head —
 # `eln sim run <world/scene> [--<name> <value>]…` · `eln sim elan <agent> [--<name> <value>]…`. Read by

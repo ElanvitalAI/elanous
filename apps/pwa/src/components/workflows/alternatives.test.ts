@@ -15,6 +15,14 @@ import { authorAlternatives, estimateGraphCost, loadAlternativesPolicy, pickAlte
 import { graphV2VersionHash, readCanvasApplyHistory } from '../../../../../src/graph-v2/author/apply-history';
 import { getActiveGraphVersion, loadGraphPublishPolicy } from '../../../../../src/graph-runner/graph-publish';
 import { canvasGraph } from '../../../../../src/ux-sim/sim-world/graph/canvas-chat-author';
+import { DesignCheckPanel } from '../design/DesignCheckPanel';
+import { NexusProvider } from '../../nexus/hooks/use-nexus-context';
+import { nexusKeys } from '../../nexus/hooks/query-keys';
+import { createNexusClient } from '../../nexus/client';
+import { handleDesignDirectionPost } from '../../../../../src/nexus/api/design-check';
+import { DESIGN_DIRECTION_PATH, DESIGN_PREVIEWS_PATH } from '../../../../../src/nexus/api/rest-route-paths';
+import { applyDesignDirection } from '../../../../../src/design/apply-direction';
+import { listDesignDirections, parseDeclaredDirection } from '../../../../../src/design/design-directions';
 
 const policy = loadAlternativesPolicy();
 const publishPolicy = loadGraphPublishPolicy();
@@ -191,4 +199,90 @@ test('design comparison keeps two drafts together with the SimKit verdict and pi
   expect(pickDesignAlternative(drafts, 'B')).toEqual({ title: 'second' });
   expect(designComparisonCard(drafts, null).badge).toBe('미측정');
   expect(pickDesignAlternative(drafts, 'A')).toEqual({ title: 'first' });
+});
+
+test('design comparison shows both drafts and persists only B through Design Check', async () => {
+  const { createElement } = await import('react');
+  const { act, create } = await import('react-test-renderer');
+  const { QueryClient } = await import('@tanstack/react-query');
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const { parse } = await import('yaml');
+  const { proof } = parse(readFileSync(new URL(
+    '../../../../../src/ux-sim/worlds/packs/land/GOAL-POST-LAND-CORE-45707-PROOF.yaml',
+    import.meta.url,
+  ), 'utf8')) as { proof: { baseUrl: string; checkPath: string; documentName: string } };
+
+  const choices = listDesignDirections();
+  const offset = Number(process.env.DESIGN_COMPARISON_SEED ?? 0) % choices.length;
+  const drafts = [choices[offset]!, choices[(offset + 1) % choices.length]!].map((direction) => ({
+    ...direction, source: 'theme' as const, typography: null, category: null,
+  }));
+  const [a, b] = drafts;
+  const root = mkdtempSync(join(process.env.DESIGN_COMPARISON_UNIVERSE ?? tmpdir(), 'design-comparison-'));
+  const documentPath = join(root, proof.documentName);
+  const original = '# Project design\n\nKeep this project guidance.\n';
+  writeFileSync(documentPath, original);
+  const status = () => parseDeclaredDirection(readFileSync(documentPath, 'utf8')).declared;
+  const check = (available = drafts) => ({
+    ok: true as const, repoRoot: root, repoSource: 'config' as const, documentPath,
+    craftDirectory: root, availableRulebooks: [], declaredRulebooks: [], unavailableRulebooks: [], exitCode: 0,
+    directions: { declared: status(), unavailable: null, available },
+  });
+  const posts: unknown[] = [];
+  let waitForSave: Promise<Response> | undefined;
+  const client = createNexusClient({
+    baseUrl: proof.baseUrl,
+    fetchImpl: Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (path === DESIGN_PREVIEWS_PATH && request.method === 'GET') return Response.json({ previews: [] });
+      if (path === proof.checkPath && request.method === 'GET') return Response.json(check());
+      if (path !== DESIGN_DIRECTION_PATH || request.method !== 'POST') throw new Error(`Unexpected request: ${request.method} ${path}`);
+      waitForSave = (async () => {
+        posts.push(await request.clone().json());
+        return handleDesignDirectionPost(request, {
+          defaultRepo: () => root,
+          repoRoot: () => root,
+          applyDirection: (path, id) => applyDesignDirection(path, id, { systemsDir: root, librarySystemsDir: root }),
+          logSelection: () => {},
+        });
+      })();
+      return waitForSave;
+    }, { preconnect: () => {} }),
+  });
+  const queries = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  queries.setQueryData(nexusKeys.designCheck(), check([a!]));
+  const global = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const previousAct = global.IS_REACT_ACT_ENVIRONMENT;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  let screen: ReturnType<typeof create> | undefined;
+  const renderPanel = (key: string) => createElement(NexusProvider, {
+    key, client, queryClient: queries, children: createElement(DesignCheckPanel, { lang: 'en' }),
+  });
+  try {
+    await act(async () => { screen = create(renderPanel('single')); });
+    expect(screen!.root.findByProps({ 'data-direction': a!.id }).findByType('button').props.disabled).toBe(false);
+    expect(screen!.root.findAllByProps({ 'data-el': 'design.comparison' })).toEqual([]);
+    await act(async () => {
+      queries.setQueryData(nexusKeys.designCheck(), check());
+      screen!.update(renderPanel('comparison'));
+    });
+    const comparison = screen!.root.findByProps({ 'data-el': 'design.comparison' });
+    const cards = comparison.findAll((item) => item.type === 'li' && typeof item.props['data-direction'] === 'string');
+    expect(cards.map((card) => card.props['data-direction'])).toEqual([a!.id, b!.id]);
+    expect(comparison.findAllByProps({ 'data-el': 'design.comparison.verdict' }).map((badge) => badge.children)).toEqual([['미측정']]);
+    expect(posts).toEqual([]);
+    expect(readFileSync(documentPath, 'utf8')).toBe(original);
+    const pick = cards[1]!.findByType('button');
+    await act(async () => { pick.props.onClick(); });
+    expect((await waitForSave)?.status).toBe(200);
+    expect(posts).toEqual([{ id: b!.id }]);
+    expect(status()).toBe(b!.id);
+    expect(readFileSync(documentPath, 'utf8')).toContain(original.trim());
+  } finally {
+    if (screen) await act(async () => { screen!.unmount(); });
+    queries.clear();
+    global.IS_REACT_ACT_ENVIRONMENT = previousAct;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

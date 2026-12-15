@@ -13,6 +13,7 @@ owner: DSP
 require_idle_host: false
 max_goals_per_tick: 15           # at most this many goals injected in one DSP tick (fills N − queue, never more) · PIPELINE-SUPPLY-REFILL-15: ≥ N so an empty queue reaches the line in one tick (was 12 · revert with N)
 author_max_per_tick: 40          # cells whose pin is authored (git grep) in one tick — the time bound of the pin node
+cooldown_min: 30                 # retry unsuccessful authoring after this interval; released live files retry immediately
 budget_sec: 60                   # per priority tier: the pin node stops authoring that tier past this wall time (what it found so far is used)
 # board cells eligible (yellow · dispatchKind code) by priority TIER (SUPPLY-CANDIDATE-TIER-WIDEN · 0.4.12 P0): tier 0 first · the next
 # tier is authored in the same tick only while the goals so far stay under the line (N − queue) · each tier has its own author budget
@@ -25,7 +26,7 @@ exclude_id_patterns:             # cells another door owns (PR repair · superse
   - '^LAND-REPAIR-'
   - '^SUPERSEDE-'
   - '^CROWN-'
-  - 'PROD-DEPLOY|^ENT-.*PROD|CUSTOMER|KYUNGDONG|^KD-|BOOTH-|^DESKTOP-.*(WIN|MAC|SIGN)'
+  - 'PROD-DEPLOY|^ENT-.*PROD|CUSTOMER|^KD-|BOOTH-|^DESKTOP-.*(WIN|MAC|SIGN)'
 human_text_pattern: '사람\s*(결정|승인|판단)|결정 카드|decision card|고객|customer|notariz|서명 인증서|signing cert|로그인|login|credential|자격 증명|구매|결제|purchase|billing|실기 테스트|녹화|촬영|1Password'
 main_window_days: 14             # a cell id named in an origin/main subject this recent = already worked → skipped
 refire_after_h: 24               # a cell this node injected is not injected again inside this window (pin store `injectedAt`)

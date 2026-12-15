@@ -818,10 +818,36 @@ export function recordSlotCapacityPolicy(policy: SlotCapacityPolicyRow, now = ne
   withLedgerLock(path, () => appendEvent(event, path));
 }
 
+/**
+ * TEST-RUN-DESK-TICK-TIMEOUT (OP 12-15 05:2x): the latest RES-authored slot-capacity row per kind → host, one forward pass per
+ * events array. The old lookup copied ⊕ reversed the whole ledger per host (`[...events].reverse().find`) — on the 150 MB HQ
+ * ledger (~375k rows) a desk pass did it for every lane host of every lane (liveLaneHosts capOf ≈ 3 s of a 11 s pass under load)
+ * and the desk tick died at its 120 s cap every pass from 05:01. The index is memoized only for a frozen array (the shared
+ * reader's snapshot · a grown file = a new array); a mutable array is folded per lookup, so a stale cap is never read.
+ */
+type SlotCapacityIndex = Map<SlotLeaseKind, Map<string, SlotCapacityPolicyRow>>;
+// r2 (#46536): only a frozen array is memoized — the shared reader's snapshot (readResourceLedgerShared freezes it · a grown file
+// yields a new frozen array). A mutable array (readResourceLedger · a caller's own) can be pushed to or have a row replaced in place
+// at the same length, so it is folded again on every lookup — one pass, never a stale cap.
+const slotCapacityIndexes = new WeakMap<readonly ResourceLedgerEvent[], SlotCapacityIndex>();
+export function slotCapacityPolicyIndex(events: readonly ResourceLedgerEvent[]): SlotCapacityIndex {
+  const frozen = Object.isFrozen(events);
+  const cached = frozen ? slotCapacityIndexes.get(events) : undefined;
+  if (cached) return cached;
+  const index: SlotCapacityIndex = new Map();
+  for (const event of events) {
+    if (event.event !== 'slot-capacity-policy' || event.writer !== 'RES') continue;
+    let byHost = index.get(event.policy.kind);
+    if (!byHost) index.set(event.policy.kind, byHost = new Map());
+    byHost.set(event.policy.host, event.policy); // a later row replaces an earlier one = the latest wins
+  }
+  if (frozen) slotCapacityIndexes.set(events, index);
+  return index;
+}
+
 /** Latest RES-authored slot-capacity policy row for a kind+host; rows by any other writer are never trusted. */
 export function latestSlotCapacityPolicy(events: readonly ResourceLedgerEvent[], kind: SlotLeaseKind, host: string): SlotCapacityPolicyRow | undefined {
-  return [...events].reverse().find((event): event is Extract<ResourceLedgerEvent, { event: 'slot-capacity-policy' }> =>
-    event.event === 'slot-capacity-policy' && event.writer === 'RES' && event.policy.kind === kind && event.policy.host === host)?.policy;
+  return slotCapacityPolicyIndex(events).get(kind)?.get(host);
 }
 
 /**

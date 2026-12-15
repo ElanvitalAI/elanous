@@ -139,7 +139,9 @@ export interface MissionReplyMessageFields {
   who?: string;
   what?: string;
 }
-export interface MissionBodyTry { body: MissionAgent; class: string; why: string }
+/** `code` · `items` (provider work frames · null = not provable) · `output` (the result file was written) = the structural end of the try —
+ *  what the HQ harvester judges a «never worked» provider by (MISSION-AUTO-HARVEST C2 · never words in a log). */
+export interface MissionBodyTry { body: MissionAgent; class: string; why: string; code?: number | null; items?: number | null; output?: boolean }
 export interface MissionOutRecord {
   missionId: string;
   agent: MissionAgent;
@@ -528,7 +530,7 @@ async function recoverInterruptedShipment(store: ReturnType<typeof createMission
 }
 
 const missionSpawnFailures = new WeakMap<Error, number>();
-export type MissionAgentResult = { code: number | null; stderr?: string; failureClass?: string; turns?: number };
+export type MissionAgentResult = { code: number | null; stderr?: string; failureClass?: string; turns?: number; /** provider work frames · null = not provable */ items?: number | null };
 type MissionAttemptLine = { token: string; attemptId: string; finalLineId: string; agent: 'codex' | 'claude'; nexusUrl: string };
 export type MissionAgentRunner = (record: MissionOutRecord, prompt: string, line?: MissionAttemptLine) => Promise<MissionAgentResult>;
 
@@ -628,22 +630,34 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     const bodies = record.agent === 'acp-hq-relay' ? [record.agent] : deps.bodyOrder ? deps.bodyOrder(record.agent) : await policyBodyOrder(record.agent);
     let result: MissionAgentResult = { code: 1, stderr: 'no body available' };
     let bodiesExhausted = false;
+    // One run of a body → its result (a missing lease / a spawn failure is a start failure, anything else propagates).
+    const attemptBody = async (attemptRecord: MissionOutRecord, prompt: string): Promise<MissionAgentResult> => {
+      try { return await runAttempt(attemptRecord, prompt); }
+      catch (error) {
+        if (error instanceof MissionLeaseMissingError || error instanceof StaticLeaseExpiredError) {
+          return { code: 1, stderr: error.message, failureClass: 'auth', turns: 0 };
+        } else if (error instanceof Error && missionSpawnFailures.has(error)) {
+          return { code: 1, stderr: String(error), failureClass: 'unavailable', turns: missionSpawnFailures.get(error) };
+        }
+        throw error;
+      }
+    };
+    // MISSION-AUTO-HARVEST-FU2 (#46686 r2 edge 2): EVERY run — a body try and a headless-correction rerun alike — appends its structural
+    // end, so the last `tried` row is the last run (the harvester judges the mission from that row only).
+    const recordTry = async (body: MissionAgent, attempt: MissionAgentResult): Promise<string | undefined> => {
+      const failureClass = startupClass(attempt);
+      const why = redactSecretText(attempt.stderr?.trim() || (attempt.code === 0 ? 'completed' : `exit ${String(attempt.code)}`));
+      const output = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
+      await store.appendTry(missionId, { body, class: attempt.code === 0 ? 'completed' : failureClass ?? attempt.failureClass ?? 'failed', why,
+        code: attempt.code, items: attempt.items ?? null, output });
+      return failureClass;
+    };
     for (let i = 0; i < bodies.length; i++) {
       if (store.read(missionId)?.status !== 'running') return;
       currentRecord = { ...record, agent: bodies[i]! };
-      try { result = await runAttempt(currentRecord, currentPrompt); }
-      catch (error) {
-        if (error instanceof MissionLeaseMissingError || error instanceof StaticLeaseExpiredError) {
-          result = { code: 1, stderr: error.message, failureClass: 'auth', turns: 0 };
-        } else if (error instanceof Error && missionSpawnFailures.has(error)) {
-          result = { code: 1, stderr: String(error), failureClass: 'unavailable', turns: missionSpawnFailures.get(error) };
-        } else {
-          throw error;
-        }
-      }
-      const failureClass = startupClass(result);
+      result = await attemptBody(currentRecord, currentPrompt);
+      const failureClass = await recordTry(currentRecord.agent, result);
       const why = redactSecretText(result.stderr?.trim() || (result.code === 0 ? 'completed' : `exit ${String(result.code)}`));
-      await store.appendTry(missionId, { body: currentRecord.agent, class: result.code === 0 ? 'completed' : failureClass ?? result.failureClass ?? 'failed', why });
       if (failureClass && i + 1 >= bodies.length) bodiesExhausted = true;
       if (!failureClass || bodiesExhausted || store.read(missionId)?.status !== 'running') break;
       // A failed body may have written a partial answer; it cannot validate the next body.
@@ -668,7 +682,11 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       currentRecord = { ...liveRecord, agent: currentRecord.agent };
       currentPrompt = renderHeadlessCorrectionPrompt(basePrompt, pendingCorrections);
       reruns += 1;
-      result = await runAttempt(currentRecord, currentPrompt);
+      // Only the corrected attempt's answer can count as output or be delivered.
+      try { unlinkSync(record.outputPath); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      result = await attemptBody(currentRecord, currentPrompt);
+      await recordTry(currentRecord.agent, result);
     }
     if (result.code !== 0) throw new Error(`agent exited with code ${String(result.code)}${result.stderr?.trim() ? `: ${result.stderr.trim()}` : ''}${bodiesExhausted ? '\nAll mission bodies failed to start; human intervention required.' : ''}`);
     if (!relay && (!existsSync(record.outputPath) || statSync(record.outputPath).size === 0)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
@@ -735,6 +753,12 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
   }
 }
 
+// MISSION-AUTO-HARVEST-FU2 (#46686 r2 edge 1): a try's provider item count is provable only while every stdout frame is a kind we know
+// (claude stream-json · codex exec --json). A valid JSON frame of any other kind may be provider work in a new shape → the count is
+// unknown (items null · the harvester withholds judgment), never 0 (which reads as «the provider never worked» → relaunch/degrade).
+const PROVIDER_WORK_FRAMES: ReadonlySet<string> = new Set(['assistant', 'stream_event', 'item.started', 'item.completed']);
+const KNOWN_NON_WORK_FRAMES: ReadonlySet<string> = new Set(['system', 'user', 'result', 'thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'item.updated', 'error']);
+
 export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env, codexHomePorts?: LiveCodexHomePorts): MissionAgentRunner {
   return async (record, prompt, line) => {
     if (record.agent === 'acp-hq-relay') throw new Error('HQ relay requires the mission worker');
@@ -776,6 +800,10 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     }
     // 0 = proven not started (only pre-provider frames: system init · thread.started · error) · 1 = provider work seen · unknown frames = undefined (never swapped)
     let turns: 0 | 1 = 0;
+    // provider work frames (assistant text · item started/completed) — `turn.started` is not work: codex sends it before the provider
+    // answers (a 401 run is thread.started · turn.started · error · turn.failed) · a non-JSON line or a JSON frame of an unknown kind
+    // makes the count unprovable (null · judgment withheld)
+    let items = 0; let itemsKnown = true;
     let unknownFrame = false;
     let liveState: WorkerState = 'working';
     appendMissionWorkerEvent(root, record.missionId, { kind: 'state', state: 'working' });
@@ -794,9 +822,11 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
         reapAfterResult(line.trim());
         try {
           const event = JSON.parse(line) as { type?: string; subtype?: string };
+          if (typeof event.type === 'string' && PROVIDER_WORK_FRAMES.has(event.type)) items += 1;
+          else if (typeof event.type !== 'string' || !KNOWN_NON_WORK_FRAMES.has(event.type)) itemsKnown = false;
           if (event.type === 'assistant' || event.type === 'stream_event' || event.type === 'item.started' || event.type === 'item.completed' || event.type === 'turn.started') turns = 1;
           else if (!((event.type === 'system' && event.subtype === 'init') || event.type === 'thread.started' || event.type === 'error')) unknownFrame = true;
-        } catch { if (line.trim()) turns = 1; }
+        } catch { if (line.trim()) { turns = 1; itemsKnown = false; } }
       }
       if (stream === 'stderr') stderrTail = `${stderrTail}${line}\n`.slice(-4000);
       for (const event of parseMissionStreamWorkerEvents(line, stream, liveState)) {
@@ -847,7 +877,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     const outcome = await processOutcome;
     if (outcome.error) throw outcome.error;
     const code = outcome.code ?? null;
-    return { code, stderr: redactSecretText(stderrTail), ...(code !== 0 ? { turns: turns === 0 && unknownFrame ? undefined : turns } : {}) };
+    return { code, stderr: redactSecretText(stderrTail), ...(code !== 0 ? { turns: turns === 0 && unknownFrame ? undefined : turns, items: itemsKnown ? items : null } : {}) };
   };
 }
 
@@ -877,7 +907,7 @@ const missionUsage = {
     },
     status: {
       args: ['<id>'],
-      responseSchema: { type: 'object', required: ['id', 'missionId', 'status', 'artifacts', 'replies'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { enum: ['running', 'done', 'cancelled', 'failed', 'timeout'] }, workerState: { type: 'object', required: ['state'], properties: { state: { enum: ['working', 'idle', 'needs-approval', 'done', 'failed', 'stalled'] }, reason: { type: 'string' } } }, body: { type: 'string' }, artifacts: { type: 'array', items: { type: 'string' } }, replies: { type: 'array', items: { $ref: '#/events/mission.reply' } }, result: { type: 'string' }, lockStale: { type: 'boolean' }, error: { type: 'string' }, tried: { type: 'array', items: { type: 'object', required: ['body', 'class', 'why'], properties: { body: { type: 'string' }, class: { type: 'string' }, why: { type: 'string' } } } } } },
+      responseSchema: { type: 'object', required: ['id', 'missionId', 'status', 'artifacts', 'replies'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { enum: ['running', 'done', 'cancelled', 'failed', 'timeout'] }, workerState: { type: 'object', required: ['state'], properties: { state: { enum: ['working', 'idle', 'needs-approval', 'done', 'failed', 'stalled'] }, reason: { type: 'string' } } }, body: { type: 'string' }, artifacts: { type: 'array', items: { type: 'string' } }, replies: { type: 'array', items: { $ref: '#/events/mission.reply' } }, result: { type: 'string' }, lockStale: { type: 'boolean' }, error: { type: 'string' }, tried: { type: 'array', items: { type: 'object', required: ['body', 'class', 'why'], properties: { body: { type: 'string' }, class: { type: 'string' }, why: { type: 'string' }, code: { type: ['integer', 'null'] }, items: { type: ['integer', 'null'] }, output: { type: 'boolean' } } } } } },
     },
     handoff: {
       args: ['<destinationPane>', '<message>'],
@@ -890,6 +920,11 @@ const missionUsage = {
     correct: {
       args: ['[missionId]', '[text|stdin]'], flags: ['--mission <missionId>', '--scope <text>', '--[no-]stop', '--priority <value>', '--reply-to <sequence>', '--actor <agent|human>', '--run-id <runId>', '--pty-id <ptyId>'],
       responseSchema: { type: 'object', required: ['missionId', 'ok', 'recorded', 'delivered'], properties: { missionId: { type: 'string', format: 'uuid' }, ok: { type: 'boolean' }, recorded: { type: 'boolean' }, delivered: { type: 'boolean' }, delivery: { enum: ['headless-apply', 'pty-arbiter', 'record-only', 'ask-ledger'] }, lineId: { type: 'string' }, stopped: { type: 'boolean' }, state: { type: 'string' }, reason: { type: 'string' } } },
+    },
+    relaunch: {
+      args: ['<missionId>'], flags: [`--agent ${missionAgents.join('|')}`],
+      description: 'Start an ended mission again on another agent — the same prompt, folder and output (MISSION-AUTO-HARVEST C2).',
+      responseSchema: { type: 'object', required: ['id', 'missionId', 'status'], properties: { id: { type: 'string', format: 'uuid' }, missionId: { type: 'string', format: 'uuid' }, status: { const: 'running' }, artifacts: { type: 'array', items: { type: 'string' } } } },
     },
     cancel: {
       args: ['<missionId>'],
@@ -1306,6 +1341,26 @@ export function registerMissionOutCommand(program: Command, deps: {
         }
         out(opts, { id: missionId, missionId, status: missionOutPublicStatus(record.status), workerState: missionOutWorkerView(record.status), cancelled: record.status === 'cancelled' });
       } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
+    });
+
+  // MISSION-AUTO-HARVEST C2: the HQ harvester relaunches a mission that ended on a provider auth error or with zero turns once on
+  // the other provider — the same prompt · folder · output through the one `mission run` door (dispatched in this process).
+  cmd.command('relaunch <missionId>')
+    .description(missionUsage.commands.relaunch.description)
+    .option('--agent <name>', missionAgents.join(', ')).option('--json', 'Emit JSON').option('--output-format <format>', 'text or json', 'text')
+    .action(async (missionId: string, opts: { agent?: string; json?: boolean; outputFormat?: string; usage?: boolean }, command: Command) => {
+      if (opts.usage || command.optsWithGlobals().usage) { out({ json: true }, missionUsage.commands.relaunch); return; }
+      if (!missionAgents.some(agent => agent === opts.agent)) { error(`--agent: ${missionAgents.join(' · ')}\n`); process.exitCode = 2; return; }
+      const record = (await storeAt()).read(missionId);
+      if (!record) { error(`미션을 찾을 수 없습니다: ${missionId}\n`); process.exitCode = 1; return; }
+      if (record.status === 'running') { error(`미션이 아직 실행 중입니다: ${missionId}\n`); process.exitCode = 1; return; }
+      const promptFile = `${record.targetOutputPath}.relaunch-${missionId}.prompt.md`;
+      writeFileSync(promptFile, record.prompt);
+      const here = process.cwd();
+      process.chdir(record.cwd);   // `mission run` records its folder from the cwd
+      try {
+        await cmd.parseAsync(['run', '--agent', opts.agent!, '--prompt-file', promptFile, '--out', record.targetOutputPath, '--output-format', opts.json ? 'json' : (opts.outputFormat ?? 'text')], { from: 'user' });
+      } finally { process.chdir(here); }
     });
 
   cmd.command('__ship-relay', { hidden: true }).action(async () => {

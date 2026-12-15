@@ -1,7 +1,8 @@
 // JUD-SPLIT-FU-CONSUMERS (CEO 11-26) — landing and veto are two duties on the org map, read here and nowhere else.
 //   landing (executor ⊕ owner): owns land-graph cards, receives landing exceptions and refusal mail, may run land/train ops.
 //   veto (independent judiciary): may set or clear HOLD · NO-GO · security veto, receives disputes. A veto from the
-//   veto owner stops landing whoever owns landing; a HOLD from any other seat is ignored (recorded, never blocks).
+//   veto owner stops landing whoever owns landing; a HOLD from the HQ seat (escalation-parent) stops it too (TRAIN-HONOR-LAND-HOLD);
+//   a HOLD from any other seat is ignored (recorded, never blocks).
 // Fallback: an unreadable org map (load errors) keeps DEFAULT_ORG — landing = TRAIN-MANAGER (R&R A · 대표 11-30) · veto = JUD.
 import { DEFAULT_ORG, loadOrgMap, type OrgDeps } from './org-map.js';
 
@@ -37,10 +38,21 @@ export interface VetoMark { readonly seat: string; readonly kind: VetoKind; read
 /** Only the veto owner may set or clear a HOLD / NO-GO / security veto. */
 export function maySetVeto(seat: string, deps: OrgDeps = {}): boolean { return up(seat) === vetoOwner(deps); }
 
-/** Policy: veto-owner marks block landing; any other seat's mark is ignored (returned for the audit/refusal line). */
+/**
+ * TRAIN-HONOR-LAND-HOLD (12-15 04:20 KST · #45971): the HQ seat (escalation-parent) may also HOLD (pause) a PR — the reviewer's
+ * brake, the same manual override mayRunLandOps gives it. 17 of 17 holds on file were by OP and every one was «ignored (not veto
+ * owner)», so a held r1-core PR boarded a train and landed. NO-GO and security vetoes stay the judiciary's alone.
+ */
+export function mayHoldLanding(seat: string, deps: OrgDeps = {}): boolean {
+  const s = up(seat);
+  return s === vetoOwner(deps) || s === duty('escalation-parent', deps);
+}
+
+/** Policy: veto-owner marks block landing · the HQ seat's HOLD blocks · any other mark is ignored (returned for the audit/refusal line). */
 export function evaluateLandVetoes(marks: readonly VetoMark[], deps: OrgDeps = {}): { blocked: boolean; honored: VetoMark[]; ignored: VetoMark[] } {
   const owner = vetoOwner(deps);
-  const honored = marks.filter(m => up(m.seat) === owner);
-  const ignored = marks.filter(m => up(m.seat) !== owner);
+  const binds = (m: VetoMark) => up(m.seat) === owner || (m.kind === 'hold' && mayHoldLanding(m.seat, deps));
+  const honored = marks.filter(binds);
+  const ignored = marks.filter(m => !binds(m));
   return { blocked: honored.length > 0, honored, ignored };
 }

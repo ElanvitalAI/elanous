@@ -1,0 +1,43 @@
+# DR-DETECT-DECIDE (0.4.14 P0 · GUARDIAN · 대표 12-13 11:2x) — one tick of the emergency ladder on the control host.
+#
+#   probe (HQ nexus health ⊕ tailnet ping ⊕ lease renewal age · standby ping ⊕ heartbeat view age — or a synthetic snapshot)
+#     → judge (pure step over the incident state · numbers = graphs/policies/hq-dr-ladder.yaml)
+#     → route ─decide == true→ decide (DEC file ⊕ hq.dr.decision event — the promotion graph's input) → notify
+#         ├─notify == true→ notify (telegram card · [SIM] on synthetic) → record
+#         └─(else)→ record
+#     → record (decision-basis ledger row ⊕ incident state) → done
+#
+# Runs where the HQ is not: no HQ ledger, no HQ mail, no HQ nexus. Handlers = src/hq/dr-ladder.ts (drLadderHandlers).
+# No shadow mode: the ladder decides for real; only the promotion execution reads promotion.dry_run.
+graph_id: hq-dr-detect-decide
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+entry_node: probe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: probe, kind: observe, recipe: 'handler:dr-probe', max_visits: 1 }
+  - { node_id: judge, kind: judge, recipe: 'handler:dr-judge', max_visits: 1 }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [decide, notify, record]
+      rules:
+        - { when: 'decide == true', choice: decide, rationale: 'the ladder reached a decision (scenario · target · approval) — hand it to the promotion graph' }
+        - { when: 'notify == true', choice: notify, rationale: 'a card is due (suspect · recovered · fenced) without a new decision' }
+      default_choice: record
+  - { node_id: decide, kind: agent, recipe: 'handler:dr-decide', max_visits: 1 }
+  - { node_id: notify, kind: agent, recipe: 'handler:dr-notify', max_visits: 1 }
+  - { node_id: record, kind: agent, recipe: 'handler:dr-record', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: probe, on: outcome, map: { ok: judge, fail: failed } }
+  - { from: judge, on: outcome, map: { ok: route, fail: failed } }
+  - { from: route, on: outcome, map: { decide: decide, notify: notify, record: record, failed: failed, hitl: failed } }
+  - { from: decide, on: outcome, map: { ok: notify, fail: failed } }
+  - { from: notify, on: outcome, map: { ok: record, fail: record } }
+  - { from: record, on: outcome, map: { ok: done, fail: failed } }

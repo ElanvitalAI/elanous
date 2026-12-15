@@ -10,6 +10,7 @@ import { renderTerminalQr, runWebFirstSetup, type WebFirstSetupDeps } from './we
 import type { NexusShowResult } from '../cli/nexus-show.js';
 import { debug } from '../debug/log.js';
 import { withSimClock } from '../ux-sim/fake-clock.js';
+import { simCli } from '../ux-sim/in-process-cli.js';
 
 const cli = resolve(import.meta.dir, '../../bin/elanous.mjs');
 
@@ -78,22 +79,16 @@ test('stale ready marker without a provider still enters web-first', async () =>
       cwd: resolve(import.meta.dir, '../..'), daemonDir: dir, shareMounted: false,
       https: false, startedAt: new Date().toISOString(),
     }, { registryPath: join(dir, 'pwa-registry.json') });
-    const child = Bun.spawn([process.execPath, cli, '--test', '--config-dir', dir], {
-      cwd: resolve(import.meta.dir, '../..'), env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore',
+    const { stdout, stderr, exitCode } = await simCli([`--test=${dir}`], {
+      mode: 'spawn', stateRoot: dir, cwd: resolve(import.meta.dir, '../..'), env, timeoutMs: 30_000,
     });
-    const timer = setTimeout(() => child.kill(), 30_000);
-    try {
-      const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
-      ]);
-      const output = stdout + stderr;
-      expect(exitCode).toBe(0);
-      expect(events).toContain('/v1/health');
-      const link = output.match(new RegExp(`http://127\\.0\\.0\\.1:${server.port}/app/setup/(?:\\?remote=1)?#t=(els_[A-Za-z0-9_-]{43})`));
-      expect(link).not.toBeNull();
-      expect(claimSetupLinkToken(link![1]!, { dir }).ok).toBe(true);
-      expect(output).not.toContain('daemon: absent');
-    } finally { clearTimeout(timer); }
+    const output = stdout + stderr;
+    if (exitCode !== 0) throw new Error(output.replace(/#t=[^\s]+/g, '#t=••••'));
+    expect(events).toContain('/v1/health');
+    const link = output.match(new RegExp(`http://127\\.0\\.0\\.1:${server.port}/app/setup/(?:\\?remote=1)?#t=(els_[A-Za-z0-9_-]{43})`));
+    expect(link).not.toBeNull();
+    expect(claimSetupLinkToken(link![1]!, { dir }).ok).toBe(true);
+    expect(output).not.toContain('daemon: absent');
   } finally {
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
@@ -547,6 +542,7 @@ test('running daemon prints loopback setup link once, without QR when tailnet is
     '접속 경로: 이 기기 브라우저 사용 가능 · 같은 네트워크 주소 없음 · Tailscale 주소 없음 · 외부 공개 여부 미확인',
     '브라우저에서 셋업을 이어가세요',
     'http://127.0.0.1:4321/app/setup/#t=secret%2B%2F%3D',
+    '이 링크는 10분 안에 한 번만 열 수 있습니다',
     '링크가 열리지 않으면 터미널 설정에서 계속하세요: `elanous setup --terminal`',
   ]);
   expect(qrLinks).toEqual([]);
@@ -634,12 +630,12 @@ test('wildcard bind prints one LAN link using the same token, QR fallback and sa
     defaultRouteInterface: () => 'en0',
   });
   expect(await runWebFirstSetup(deps)).toBe('link-shown');
-  expect(lines.filter(line => line.includes('/app/setup/#t='))).toEqual([
+  expect(lines.filter(line => line.includes('/app/setup/'))).toEqual([
     'http://127.0.0.1:4321/app/setup/#t=secret%2B%2F%3D',
-    '같은 와이파이의 폰이면: http://192.168.0.12:4321/app/setup/#t=••••',
+    '같은 와이파이의 폰이면: http://192.168.0.12:4321/app/setup/?remote=1#t=••••',
   ]);
   expect(lines).toContain('이 링크는 10분 안에 한 번만 열 수 있습니다');
-  expect(qrLinks).toEqual(['http://192.168.0.12:4321/app/setup/#t=secret%2B%2F%3D']);
+  expect(qrLinks).toEqual(['http://192.168.0.12:4321/app/setup/?remote=1#t=secret%2B%2F%3D']);
   expect(lines).toContain('같은 와이파이의 폰 카메라로 스캔하세요');
   const event = debug.events(20).filter(e => e.category === 'onboarding.web-first').at(-1);
   expect(event?.data).toMatchObject({ lan: 'shown', ssh: false, qr: true });
@@ -671,11 +667,11 @@ test('specific private bind uses its listening address rather than the default-r
     defaultRouteInterface: () => 'en0',
   });
   expect(await runWebFirstSetup(deps)).toBe('link-shown');
-  expect(lines.filter(line => line.includes('/app/setup/#t='))).toEqual([
+  expect(lines.filter(line => line.includes('/app/setup/'))).toEqual([
     'http://127.0.0.1:4321/app/setup/#t=secret%2B%2F%3D',
-    '같은 와이파이의 폰이면: http://192.168.1.20:4321/app/setup/#t=••••',
+    '같은 와이파이의 폰이면: http://192.168.1.20:4321/app/setup/?remote=1#t=••••',
   ]);
-  expect(qrLinks).toEqual(['http://192.168.1.20:4321/app/setup/#t=secret%2B%2F%3D']);
+  expect(qrLinks).toEqual(['http://192.168.1.20:4321/app/setup/?remote=1#t=secret%2B%2F%3D']);
   expect(debug.events(20).filter(e => e.category === 'onboarding.web-first').at(-1)?.data).toMatchObject({ lan: 'shown' });
 });
 
@@ -700,8 +696,8 @@ test('confirmed empty bind is distinct from an unknown bind and can show the LAN
     interfaces: () => ({ en0: [{ address: '192.168.0.12', family: 'IPv4', internal: false } as never] }),
   });
   expect(await runWebFirstSetup(deps)).toBe('link-shown');
-  expect(lines).toContain('같은 와이파이의 폰이면: http://192.168.0.12:4321/app/setup/#t=••••');
-  expect(qrLinks).toEqual(['http://192.168.0.12:4321/app/setup/#t=secret%2B%2F%3D']);
+  expect(lines).toContain('같은 와이파이의 폰이면: http://192.168.0.12:4321/app/setup/?remote=1#t=••••');
+  expect(qrLinks).toEqual(['http://192.168.0.12:4321/app/setup/?remote=1#t=secret%2B%2F%3D']);
   expect(debug.events(20).filter(e => e.category === 'onboarding.web-first').at(-1)?.data).toMatchObject({ lan: 'shown' });
 });
 
@@ -711,7 +707,7 @@ test('LAN route lookup exception falls back to the first private interface witho
     defaultRouteInterface: () => { throw Error('route unavailable'); },
   });
   expect(await runWebFirstSetup(deps)).toBe('link-shown');
-  expect(lines).toContain('같은 와이파이의 폰이면: http://10.0.0.5:4321/app/setup/#t=••••');
+  expect(lines).toContain('같은 와이파이의 폰이면: http://10.0.0.5:4321/app/setup/?remote=1#t=••••');
   expect(debug.events(20).filter(e => e.category === 'onboarding.web-first').at(-1)?.data).toMatchObject({ lan: 'shown' });
 });
 
@@ -734,9 +730,9 @@ test('tailnet QR retains priority over LAN QR even when both links are available
     interfaces: () => ({ en0: [{ address: '192.168.0.12', family: 'IPv4', internal: false } as never] }),
   });
   expect(await runWebFirstSetup(deps)).toBe('link-shown');
-  expect(lines).toContain('같은 와이파이의 폰이면: http://192.168.0.12:4321/app/setup/#t=••••');
+  expect(lines).toContain('같은 와이파이의 폰이면: http://192.168.0.12:4321/app/setup/?remote=1#t=••••');
   expect(lines).toContain('tailnet에 연결된 기기의 카메라로 스캔하세요');
-  expect(qrLinks).toEqual(['https://machine.ts.net/app/setup/#t=secret%2B%2F%3D']);
+  expect(qrLinks).toEqual(['https://machine.ts.net/app/setup/?remote=1#t=secret%2B%2F%3D']);
 });
 
 test('SSH prints a local forwarding command after the existing reason without logging identity', async () => {
@@ -798,7 +794,7 @@ test('tailnet gets phone QR; browser opens loopback and failure does not cancel 
   });
   expect(await runWebFirstSetup(deps)).toBe('link-shown');
   expect(opened).toEqual(['http://127.0.0.1:4321/app/setup/#t=secret%2B%2F%3D']);
-  expect(qrLinks).toEqual(['https://machine.ts.net/app/setup/#t=secret%2B%2F%3D']);
+  expect(qrLinks).toEqual(['https://machine.ts.net/app/setup/?remote=1#t=secret%2B%2F%3D']);
   const event = debug.events(20).filter(e => e.category === 'onboarding.web-first').at(-1);
   expect(event?.event).toBe('link-shown');
   expect(event?.data).toMatchObject({ qr: true, browserOpened: false, remote: 'tailnet' });
@@ -857,3 +853,43 @@ test('FIRST-RUN-EN-LOCALE: LANG=ko_KR.UTF-8 control keeps Korean web-first offli
     expect(text).not.toContain('web setup daemon is not running yet; continuing in terminal setup');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 120_000);
+
+for (const key of ['1', '2']) {
+  test(`SSH PTY accepts ${key} without Enter and restores cooked input`, async () => {
+    if (process.platform === 'win32') return;
+    const modulePath = join(import.meta.dir, 'web-first.ts');
+    const source = `
+      import { runWebFirstSetup } from ${JSON.stringify(modulePath)};
+      const result = await runWebFirstSetup({
+        config: { onboarding: {} }, browserEnv: { SSH_TTY: '/dev/pts/1' },
+        browserPlatform: 'linux', locale: 'en', startIfMissing: false,
+        showNexus: async () => { console.log('daemon inspected'); return { status: 'absent' }; },
+      });
+      console.log('setup result ' + result + ' input raw ' + process.stdin.isRaw);
+    `;
+    const decoder = new TextDecoder();
+    let output = '';
+    let sent = false;
+    const child = Bun.spawn([process.execPath, '-e', source], {
+      terminal: {
+        data(terminal, bytes) {
+          output += decoder.decode(bytes, { stream: true });
+          if (!sent && output.includes('Choice [1]: ')) {
+            sent = true;
+            terminal.write(key);
+          }
+        },
+      },
+    });
+    const timeout = setTimeout(() => child.kill(), 4000);
+    try {
+      expect(await child.exited).toBe(0);
+      expect(output).toContain('1) Terminal (recommended)');
+      expect(output.includes('daemon inspected')).toBe(key === '2');
+      expect(output).toContain('setup result fallback input raw false');
+    } finally {
+      clearTimeout(timeout);
+      child.terminal?.close();
+    }
+  });
+}

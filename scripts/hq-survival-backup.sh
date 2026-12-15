@@ -81,6 +81,7 @@ for _seg in $GRAPH_PRUNE_SEGMENTS; do
   PRUNE_EX+=(--exclude="$_seg" --exclude="*/$_seg")
 done
 SECRET_EX=(
+  --exclude='/config.json*' --exclude='/config.redacted.json*'
   --exclude='auth.json*' --exclude='*token*' --exclude='*secret*' --exclude='*credential*' --exclude='*password*'
   --exclude='*.key' --exclude='*.pem' --exclude='*.p8' --exclude='*.env' --exclude='acp-token*'
   --exclude='*.sock' --exclude='*-wal' --exclude='*-shm' --exclude='*.lock' --exclude='*.db' --exclude='*.sqlite'
@@ -150,18 +151,45 @@ sqlite_snap() {
     rm -f "$out"
     return 1
   fi
-  { sqlite3 "$SRC/$rel" ".timeout 20000" ".backup '$out'" 2>/dev/null \
-    || { rm -f "$out"; sqlite3 "$SRC/$rel" ".timeout 20000" "VACUUM INTO '$out'" 2>/dev/null; }; } \
-    && sqlite3 "$out" "pragma journal_mode=DELETE;" >/dev/null 2>&1
+  { sqlite3 -batch -cmd ".timeout 20000" "$SRC/$rel" ".backup '$out'" \
+    || { rm -f "$out" && sqlite3 -batch -cmd ".timeout 20000" "$SRC/$rel" "VACUUM INTO '$out'"; }; } \
+    && sqlite3 -batch "$out" "pragma journal_mode=DELETE;" >/dev/null
 }
 
 stage_files() {
   local paths="$1" out_root="$2" out_abs
-  out_abs="$(cd "$out_root" && pwd)"
-  (cd "$SRC" && for p in $paths; do [ -e "$p" ] && echo "$p"; done) > "$out_abs/.paths"
+  out_abs="$(cd "$out_root" && pwd)" || return 1
+  (
+    cd "$SRC" || exit 1
+    for p in $paths; do
+      if [ -e "$p" ]; then printf '%s\n' "$p" || exit 1; fi
+    done
+  ) > "$out_abs/.paths" || return 1
   [ -s "$out_abs/.paths" ] || return 0
-  (cd "$SRC" && rsync -a --relative "${PRUNE_EX[@]}" "${SECRET_EX[@]}" $(cat "$out_abs/.paths") "$out_abs/elanous/") 2>>"$out_abs/.err"
+  (cd "$SRC" && rsync -a --relative ${PRUNE_EX[@]+"${PRUNE_EX[@]}"} "${SECRET_EX[@]}" $(cat "$out_abs/.paths") "$out_abs/elanous/") 2>>"$out_abs/.err"
 }
+
+stage_redacted_config() {
+  local source="$SRC/config.json"
+  [ -e "$source" ] || [ -L "$source" ] || return 0
+  # Only elanous/ enters the mirror. The encrypted restore set travels with the tier archive.
+  if [ "${2:-}" = "vault" ] && command -v age >/dev/null 2>&1; then
+    bun "$SCRIPT_DIR/hq-config-redacted.ts" "$source" --out "$1/elanous/config.redacted.json" \
+      --vault-out "$1/config-secrets.json.age" "$SRC/backup-key/hq-backup.age.pub"
+  else
+    bun "$SCRIPT_DIR/hq-config-redacted.ts" "$source" --out "$1/elanous/config.redacted.json"
+  fi
+}
+
+hash_stage() (
+  set -o pipefail
+  local checksum=shasum
+  if command -v sha1sum >/dev/null 2>&1; then checksum=sha1sum; fi
+  cd "$1" || return 1
+  { find elanous -type f -print0 || exit 1
+    if [ -f config-secrets.json.age ]; then printf '%s\0' config-secrets.json.age; fi
+  } | LC_ALL=C sort -z | xargs -0 -r "$checksum" | "$checksum" | cut -c1-16
+)
 
 stage_standby_tools() {
   local out_root="$1"
@@ -177,8 +205,8 @@ stage_standby_tools() {
 
 push_tier_local() {
   local tier="$1" stage="$2"
-  mkdir -p "$RROOT/$tier/$TS"
-  rsync -a --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/$TS/"
+  mkdir -p "$RROOT/$tier/$TS" || return 1
+  rsync -a --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/$TS/" || return 1
   (cd "$RROOT/$tier" && ln -sfn "$TS" latest && ln -sfn "$tier/$TS" "../latest-$tier")
 }
 
@@ -307,11 +335,26 @@ run_t2() {
 }
 
 run_t1() {
-  local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped"
+  local st="$WORK/t1-$TS" f fail=0 h lasth mir="mirror=skipped" vault_note=""
   mkdir -p "$st/elanous"
   for f in $T1_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
   stage_files "$T1_PATHS" "$st" || fail=$((fail + 1))
-  h=$(cd "$st" && find elanous -type f | sort | xargs shasum 2>/dev/null | shasum | cut -c1-16)
+  if { [ -e "$SRC/config.json" ] || [ -L "$SRC/config.json" ]; } && ! command -v age >/dev/null 2>&1; then
+    vault_note=" · vault bundle skipped: age missing"
+  fi
+  if ! stage_redacted_config "$st" vault; then
+    ledger t1 FAIL "-" "event=${EVENT:--} config-redaction-failed"
+    rm -rf "$st"
+    echo "t1 FAIL · config-redaction-failed"
+    return 1
+  fi
+  # Include the ciphertext so a secret-only change cannot be skipped.
+  if ! h=$(hash_stage "$st"); then
+    ledger t1 FAIL "-" "event=${EVENT:--} hash-failed$vault_note"
+    rm -rf "$st"
+    echo "t1 FAIL · hash-failed$vault_note"
+    return 1
+  fi
   lasth=$(getst t1.hash "")
   if [ "$h" = "$lasth" ] && [ "$fail" -eq 0 ]; then
     if [ "$FORCE_APPLY_MIRROR" = "1" ]; then
@@ -320,14 +363,14 @@ run_t1() {
         fail=1
         same_result=FAIL
       fi
-      ledger t1 "$same_result" "-" "event=${EVENT:--} hash=$h $mir"
+      ledger t1 "$same_result" "-" "event=${EVENT:--} hash=$h $mir$vault_note"
       rm -rf "$st"
-      echo "t1 $same_result · $mir"
+      echo "t1 $same_result · $mir$vault_note"
       return "$fail"
     fi
-    ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h"
+    ledger t1 SAME-CONTENT "-" "event=${EVENT:--} hash=$h$vault_note"
     rm -rf "$st"
-    echo "t1 SAME-CONTENT"
+    echo "t1 SAME-CONTENT$vault_note"
     return 0
   fi
   if [ "$fail" -eq 0 ]; then
@@ -340,9 +383,9 @@ run_t1() {
   local res="OK"
   [ "$fail" -eq 0 ] || res="FAIL"
   [ "$res" = "OK" ] && setst t1.hash "$h"
-  ledger t1 "$res" "-" "event=${EVENT:--} hash=$h $mir"
+  ledger t1 "$res" "-" "event=${EVENT:--} hash=$h $mir$vault_note"
   rm -rf "$st"
-  echo "t1 $res · $mir"
+  echo "t1 $res · $mir$vault_note"
   [ "$res" = "OK" ]
 }
 
@@ -356,11 +399,28 @@ print_targets() {
 
 run_fingerprint() {
   local st="$WORK/fp-$TS" f fail=0 h="" count=0 elapsed=0 res="OK"
-  mkdir -p "$st/elanous" "$(dirname "$TARGETS_FILE")"
-  for f in $T1_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
-  stage_files "$T1_PATHS" "$st" || fail=$((fail + 1))
-  (cd "$st" && find elanous -type f | sed 's|^elanous/||' | sort) > "$TARGETS_FILE"
-  h=$(cd "$st" && find elanous -type f | sort | xargs shasum 2>/dev/null | shasum | cut -c1-16)
+  mkdir -p "$st/elanous" "$(dirname "$TARGETS_FILE")" || return 1
+  for f in $T1_SQLITE; do
+    if ! sqlite_snap "$f" "$st"; then
+      echo "fingerprint: SQLite snapshot failed: $f" >&2
+      fail=$((fail + 1))
+    fi
+  done
+  if ! stage_files "$T1_PATHS" "$st"; then
+    echo "fingerprint: file staging failed" >&2
+    if [ -s "$st/.err" ]; then cat "$st/.err" >&2; fi
+    fail=$((fail + 1))
+  fi
+  stage_redacted_config "$st" || fail=$((fail + 1))
+  if ! (set -o pipefail; cd "$st" && find elanous -type f | sed 's|^elanous/||' | LC_ALL=C sort) > "$TARGETS_FILE"; then
+    echo "fingerprint: target listing failed" >&2
+    fail=$((fail + 1))
+  fi
+  if ! h=$(hash_stage "$st"); then
+    echo "fingerprint: checksum failed" >&2
+    h=""
+    fail=$((fail + 1))
+  fi
   count=$(wc -l < "$TARGETS_FILE" | tr -d ' ')
   elapsed=$(( $(date +%s) - T0 ))
   [ "$fail" -eq 0 ] || res="FAIL"

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "machine-infra/RAIL-HOSTS-VERIFICATION-RECORD": {
+      "expect": "green",
+      "greenSince": "2026-12-15 RAIL-HOSTS-FROM-WORLD-FACTS-4-2",
+      "reason": "The recorder publishes complete evidence and refuses PASS on a blocked write or a missing raw SimKit result."
+    }
+  }
+}

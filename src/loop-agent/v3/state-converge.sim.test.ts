@@ -41,6 +41,7 @@ case "$1 $2 $3 $4" in
   "brain relay resident --hq") echo resident=yes ;;
   "provider codex account list") cat "$HOME/.accounts" 2>/dev/null ;;
   "agent-mission mirror push "*) T="$SIMROOT/$4"; : > "$T/.accounts"; for a in $(grep -o 'name=[a-z]*' "$HOME/.accounts" | cut -d= -f2); do echo "  $a storeKey=openai-codex:$a  source=mirror" >> "$T/.accounts"; done ;;
+  "res mesh-check "*) echo "$@" >> "$SIMROOT/mesh-calls" ;;
   "side supervisor on ") mkdir -p "$HOME/Library/LaunchAgents"; printf '%s' '${PLIST(['/x/elanous', 'side', 'serve'], { PATH: '/usr/bin', COLORTERM: 'truecolor' }).replace(/'/g, '')}' > "$HOME/Library/LaunchAgents/dev.elanous.els.plist" ;;
 esac
 exit 0
@@ -77,11 +78,8 @@ test('guardian host-baseline (the shipped plugin YAML): synthetic drift on three
   // the 12-01 drift, synthesized: hostc pins the codex account (zshenv ⊕ launchctl) · its els plist has no COLORTERM · hostb has
   // no ACCESS_ONLY and no els server · hostc mirrors 2 of the owner's 3 accounts
   for (const h of ['hostd', 'hostc', 'hostb']) w.put(h, '.zshenv', 'export COLORTERM=truecolor\n');
-  // WORKER-HOST-SSH-MESH-5-1: the shipped baseline calls the shared mesh op. The sim stands in for it (records the argv, exits 0).
-  const mesh = join(w.root, 'fakebin', 'mesh-check');
-  writeFileSync(mesh, '#!/bin/sh\necho "$@" >> "$SIMROOT/mesh-calls"\nexit 0\n');
-  chmodSync(mesh, 0o755);
-  for (const h of ['hostd', 'hostc', 'hostb']) symlinkSync(mesh, join(w.root, h, 'mesh-check'));
+  // WORKER-HOST-SSH-MESH-5-1/5-3: the shipped baseline calls the shared mesh op through the installed `elanous res mesh-check`;
+  // the fake install records that argv (exits 0).
   w.put('hostd', '.accounts', 'default name=default storeKey=openai-codex\n  name=acct3 storeKey=openai-codex:acct3\n  name=acct2 storeKey=openai-codex:acct2\n');
   w.put('hostc', '.zshenv', 'export COLORTERM=truecolor\nexport ELANOUS_CODEX_ACCOUNT=acct3\nexport ELANOUS_REMOTE_CODEX_ACCESS_ONLY=1\n');
   w.put('hostc', '.launchctl-env', 'ELANOUS_CODEX_ACCOUNT=acct3\nELANOUS_REMOTE_CODEX_ACCESS_ONLY=1\n');
@@ -117,7 +115,7 @@ test('guardian host-baseline (the shipped plugin YAML): synthetic drift on three
   const meshFile = join(w.root, 'mesh-calls');
   if (!existsSync(meshFile)) throw new Error('mesh-check stand-in was never executed — baseline did not invoke it');
   const meshCalls = readFileSync(meshFile, 'utf8').trim().split('\n');
-  expect(meshCalls.filter(l => l.includes('--mode mesh-check') && l.includes('--host hostc') && l.includes('--peer hostd'))).toHaveLength(1);
+  expect(meshCalls.filter(l => l.startsWith('res mesh-check ') && l.includes('--host hostc') && l.includes('--peer hostd'))).toHaveLength(1);
   expect(meshCalls.filter(l => l.includes('--host hostb') && l.includes('--peer hostd'))).toHaveLength(1);
   expect(meshCalls.some(l => l.includes('--host hostd'))).toBe(false); // the baseline does not mesh-check itself
   // backup on the target ⊕ one ledger line per change

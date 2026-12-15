@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
 
-// BRILS-REHEARSAL-1208 · P0 — the desktop app's main process runs on Electron's Node, not Bun. mbpo (12-08 12:58 · signed
+// CUSTOMER-A-REHEARSAL-1208 · P0 — the desktop app's main process runs on Electron's Node, not Bun. mbpo (12-08 12:58 · signed
 // 0.4.8-dev.0 from main 1ef7e7de): «A JavaScript error occurred in the main process» at launch, no window — main.js:64669
 // `join(import.meta.dir, …)` in src/kit/compute-grant/policy.ts (Bun-only `import.meta.dir` is undefined on Node), pulled into
 // the desktop bundle by COMPUTE-GRANT-DESKTOP-REDEEM. The scene loads the shared modules the desktop main imports from src/ the

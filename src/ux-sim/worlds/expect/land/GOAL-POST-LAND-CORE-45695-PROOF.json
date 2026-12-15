@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45695-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 POST-LAND-CORE-45695",
+      "reason": "The repair CLI checks the replacement PR through gh and records one rebuild submission and one exhaustion notice in the isolated ledger before closing on verified landing."
+    }
+  }
+}

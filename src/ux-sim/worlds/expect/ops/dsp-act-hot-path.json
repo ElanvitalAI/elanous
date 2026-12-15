@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DSP-ACT-HOT-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "C1 and U1: DSP-card tick over a rotated 60k-note ledger exercises incident reads and last-tick act timings. E1: fold and tick decision parity, including an own __proto__ meta key."
+    }
+  }
+}

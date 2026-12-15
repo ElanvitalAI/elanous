@@ -1,4 +1,4 @@
-import { probeHost, type HostExecDeps, type HostExecReceipt } from '../host-exec/index.js';
+import { defaultSshTransport, probeHost, type HostExecDeps, type HostExecReceipt } from '../host-exec/index.js';
 import { resourceFacts } from '../resource-facts/index.js';
 import { workerHosts } from '../resource-facts/route.js';
 import { appendResOpsLedger, assertValidActor } from './actor-ledger.js';
@@ -8,6 +8,7 @@ export interface HostMaintMeshInput {
   readonly actor: string;
   readonly host: string;
   readonly peer: string;
+  readonly onSourceHost?: boolean;
 }
 
 export interface HostMaintMeshResult {
@@ -31,10 +32,13 @@ export function runHostMaintMeshCheck(input: HostMaintMeshInput, deps: HostExecD
   const refusal = !eligible(host) || !eligible(peer)
     ? 'Source and peer must be eligible registered workers'
     : host === peer ? 'Source and peer must be different workers' : undefined;
+  const peerArgs = ['-n', '-S', 'none', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
+    '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes', '--', peer, 'true'];
+  const transport = deps.transport ?? defaultSshTransport;
   const receipt = refusal ? undefined : probeHost({
     host,
-    command: `ssh -n -S none -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -- ${peer} true`,
-  }, deps);
+    command: ['ssh', ...peerArgs].join(' '),
+  }, input.onSourceHost ? { ...deps, transport: request => transport({ ...request, sshArgs: peerArgs }) } : deps);
   const status = receipt?.status ?? 'host-refused';
   const ok = status === 'ok';
   const reason = refusal ?? receipt?.reason ?? (ok ? 'Worker SSH connection succeeded' : status);

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-LIVE-SWEEP": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-LIVE-SWEEP",
+      "reason": "Run all seven Windows native capability probes through real product paths on win32 seams and verify literal verdict rows and SUMMARY receipt format."
+    },
+    "desktop/WIN-NATIVE-LIVE-SWEEP-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-LIVE-SWEEP",
+      "reason": "Skip missing tools, continue after row failure, leak zero secrets/tokens/usernames, register zero logon tasks, and remove the isolated temp folder."
+    }
+  }
+}

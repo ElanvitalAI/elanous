@@ -32,8 +32,8 @@ describe('PFC-S5 P2 — cost-meter', () => {
   test('logUsage appends a JSONL line', async () => {
     const home = scratchHome();
     const ev = await logUsage(
-      { modelId: 'gpt-4o', inputTokens: 500, outputTokens: 200, usd: 0.002 },
-      { home, skipAutoAttribution: true },
+      { modelId: 'gpt-4o', inputTokens: 500, outputTokens: 200, usd: 0.002, skipAutoAttribution: true },
+      { home },
     );
     expect(ev.modelId).toBe('gpt-4o');
     const path = getCostEventPath(home);
@@ -44,9 +44,9 @@ describe('PFC-S5 P2 — cost-meter', () => {
 
   test('snapshotCost aggregates total + perModel + perGoal', async () => {
     const home = scratchHome();
-    await logUsage({ modelId: 'm1', inputTokens: 100, outputTokens: 100, usd: 0.1 }, { home, skipAutoAttribution: true });
-    await logUsage({ modelId: 'm1', inputTokens: 100, outputTokens: 100, usd: 0.1, goalSlug: 'g1' }, { home, skipAutoAttribution: true });
-    await logUsage({ modelId: 'm2', inputTokens: 50, outputTokens: 50, usd: 0.05, goalSlug: 'g1' }, { home, skipAutoAttribution: true });
+    await logUsage({ modelId: 'm1', inputTokens: 100, outputTokens: 100, usd: 0.1, skipAutoAttribution: true }, { home });
+    await logUsage({ modelId: 'm1', inputTokens: 100, outputTokens: 100, usd: 0.1, goalSlug: 'g1', skipAutoAttribution: true }, { home });
+    await logUsage({ modelId: 'm2', inputTokens: 50, outputTokens: 50, usd: 0.05, goalSlug: 'g1', skipAutoAttribution: true }, { home });
     const snap = snapshotCost({ home });
     expect(snap.totalUsd).toBeCloseTo(0.25);
     expect(snap.eventsCount).toBe(3);
@@ -61,8 +61,8 @@ describe('PFC-S5 P2 — cost-meter', () => {
     const home = scratchHome();
     const now = 1_700_000_000_000;
     const eightDaysAgo = now - 8 * 24 * 60 * 60 * 1000;
-    await logUsage({ modelId: 'm', inputTokens: 10, outputTokens: 10, usd: 1 }, { home, now: eightDaysAgo, skipAutoAttribution: true });
-    await logUsage({ modelId: 'm', inputTokens: 10, outputTokens: 10, usd: 2 }, { home, now, skipAutoAttribution: true });
+    await logUsage({ modelId: 'm', inputTokens: 10, outputTokens: 10, usd: 1, skipAutoAttribution: true }, { home, now: eightDaysAgo });
+    await logUsage({ modelId: 'm', inputTokens: 10, outputTokens: 10, usd: 2, skipAutoAttribution: true }, { home, now });
     const snap = snapshotCost({ home, now });
     expect(snap.totalUsd).toBe(3);
     expect(snap.weeklyUsd).toBe(2);
@@ -73,8 +73,8 @@ describe('PFC-S5 P2 — cost-meter', () => {
     const home = scratchHome();
     const now = 1_700_000_000_000;
     const thirtyOneDaysAgo = now - 31 * 24 * 60 * 60 * 1000;
-    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 5 }, { home, now: thirtyOneDaysAgo, skipAutoAttribution: true });
-    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 1 }, { home, now, skipAutoAttribution: true });
+    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 5, skipAutoAttribution: true }, { home, now: thirtyOneDaysAgo });
+    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 1, skipAutoAttribution: true }, { home, now });
     const snap = snapshotCost({ home, now });
     expect(snap.monthlyUsd).toBe(1);
     expect(snap.totalUsd).toBe(6);
@@ -84,8 +84,8 @@ describe('PFC-S5 P2 — cost-meter', () => {
     const home = scratchHome();
     const custom = join(home, 'foo.jsonl');
     await logUsage(
-      { modelId: 'x', inputTokens: 1, outputTokens: 1, usd: 0.1 },
-      { env: { ELANOUS_COST_EVENTS: custom }, home, skipAutoAttribution: true },
+      { modelId: 'x', inputTokens: 1, outputTokens: 1, usd: 0.1, skipAutoAttribution: true },
+      { env: { ELANOUS_COST_EVENTS: custom }, home },
     );
     expect(existsSync(custom)).toBe(true);
   });
@@ -111,11 +111,11 @@ describe('PFC-S5 P2 — cost-meter', () => {
     let snap = snapshotCost({ home, now });
     expect(weeklyCapStatus(snap, config)).toBe('ok');
     // 90% = 9
-    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 9 }, { home, now, skipAutoAttribution: true });
+    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 9, skipAutoAttribution: true }, { home, now });
     snap = snapshotCost({ home, now });
     expect(weeklyCapStatus(snap, config)).toBe('warning');
     // 100% = 10
-    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 1.5 }, { home, now, skipAutoAttribution: true });
+    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 1.5, skipAutoAttribution: true }, { home, now });
     snap = snapshotCost({ home, now });
     expect(weeklyCapStatus(snap, config)).toBe('tripped');
   });
@@ -123,7 +123,7 @@ describe('PFC-S5 P2 — cost-meter', () => {
   test('monthlyCapStatus independent of weekly', async () => {
     const home = scratchHome();
     const now = 1_700_000_000_000;
-    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 95 }, { home, now, skipAutoAttribution: true });
+    await logUsage({ modelId: 'm', inputTokens: 0, outputTokens: 0, usd: 95, skipAutoAttribution: true }, { home, now });
     const snap = snapshotCost({ home, now });
     expect(monthlyCapStatus(snap, { monthlyCapUsd: 100 })).toBe('warning');
   });
@@ -163,7 +163,7 @@ describe('PFC-S5 P2 — cost-meter', () => {
   test('logUsage negative tokens throws', async () => {
     const home = scratchHome();
     await expect(
-      logUsage({ modelId: 'm', inputTokens: -1, outputTokens: 0, usd: 0 }, { home, skipAutoAttribution: true }),
+      logUsage({ modelId: 'm', inputTokens: -1, outputTokens: 0, usd: 0, skipAutoAttribution: true }, { home }),
     ).rejects.toThrow(/invalid inputTokens/);
   });
 

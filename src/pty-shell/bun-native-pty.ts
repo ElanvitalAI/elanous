@@ -55,7 +55,22 @@ export interface MinimalPty {
   onExit(cb: (e: { exitCode: number | null; signal?: number }) => void): { dispose(): void };
 }
 
+/** Per-session process boundary for ConPTY fixtures. Production uses Bun.spawn. */
+export type BunPtySpawn = (argv: string[], options: {
+  terminal: { cols: number; rows: number; name: string; data(t: unknown, chunk: Uint8Array): void };
+  cwd?: string;
+  env?: Record<string, string>;
+}) => {
+  pid: number;
+  terminal: { readonly closed: boolean; write(bytes: Uint8Array): number; resize(cols: number, rows: number): void };
+  kill(signal?: string): void;
+  exited: Promise<number>;
+  exitCode?: number | null;
+  signalCode?: string | null;
+};
+
 export interface BunSpawnPtyOpts {
+  bunSpawnForTesting?: BunPtySpawn;
   name?: string;
   cols?: number;
   rows?: number;
@@ -184,8 +199,7 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
   // chunks isn't mangled (node-pty already hands us decoded strings).
   const decoder = new TextDecoder();
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const spawn = B.spawn as (argv: string[], o: any) => any;
+  const spawn = opts.bunSpawnForTesting ?? (B.spawn as BunPtySpawn);
   const proc = spawn([file, ...args], {
     terminal: {
       cols: opts.cols ?? 80,

@@ -186,3 +186,134 @@ for (const fanout of [false, true]) {
     expect(warm.budget?.deferredDecides).toBeGreaterThan(0);
   }, 60_000);
 }
+
+test('P0 docs reach the normal gates after ordinary work spends the decision budget', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'land-docs-priority-')); dirs.push(stateRoot);
+  const docs = [2, 3, 4, 5].map(n => ({ ...pr(n, 'p0: docs'), files: [`docs/${n}.md`] }));
+  const prs = [pr(1, 'p0: regular code'), ...docs, pr(6, 'ordinary code')];
+  let ms = 0;
+  const measured: number[] = [];
+  const deps: LandDeps = {
+    now: () => new Date('2026-12-10T12:00:00.000Z'), stateRoot, mode: 'shadow', slots: 2,
+    listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
+    order: candidates => [...candidates],
+    receipt: (n, head) => {
+      measured.push(n);
+      ms += n === 1 ? 180_000 : 10_000;
+      return n === 1 || n === 3 ? null : { dir: '/receipt', rawDir: '/raw', head, host: 'test', focused: [] };
+    },
+    olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+    reviewHold: p => p.number === 4 ? { admit: false, cls: 'held', why: 'explicit hold' }
+      : p.number === 5 ? { admit: false, cls: 'review-fail', why: 'blocking review' } : null,
+    land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {},
+    clock: () => ms, decideBudgetSec: 180, orderPriority: /(?:^|\b)p0\b/iu,
+  };
+  const result = await tickLand(deps);
+  expect(measured).toEqual([1, 2, 3, 4, 5]);
+  expect(result.decisions.find(d => d.pr === 2)).toMatchObject({ action: 'land', why: 'same-head receipt receipt · doc-only L0' });
+  expect(result.decisions.find(d => d.pr === 3)).toMatchObject({ action: 'wait', cls: 'no-receipt' });
+  expect(result.decisions.find(d => d.pr === 4)).toMatchObject({ action: 'hold', cls: 'held' });
+  expect(result.decisions.find(d => d.pr === 5)).toMatchObject({ action: 'refuse', cls: 'review-must-fix' });
+  expect(result.decisions.find(d => d.pr === 6)?.why).toBe('decide budget 180 s spent · re-decide next tick');
+});
+
+test('same-verdict repeats yield at 60 seconds while changed heads still get measured', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'land-repeat-cap-')); dirs.push(stateRoot);
+  let prs = [pr(11), pr(12), pr(13), pr(14), pr(15)];
+  let main = sha('m', 1);
+  let ms = 0;
+  let measurementMs = 0;
+  let gateChanged = false;
+  const measured: number[] = [];
+  const deps: LandDeps = {
+    now: () => new Date('2026-12-10T12:00:00.000Z'), stateRoot, mode: 'shadow', slots: 2,
+    listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
+    order: candidates => [...candidates],
+    receipt: (n, head) => {
+      measured.push(n);
+      ms += measurementMs;
+      return (n === 14 && gateChanged) || (n === 15 && head.startsWith('b'))
+        ? { dir: '/receipt', rawDir: '/raw', head, host: 'test', focused: [] } : null;
+    },
+    olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+    land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {},
+    incremental: {
+      mainSha: () => main,
+      mainChangedFiles: () => new Set(prs.flatMap(p => p.files)),
+      receiptFingerprint: n => n === 14 && gateChanged ? 'receipt moved' : 'none',
+    },
+    clock: () => ms, decideBudgetSec: 180,
+  };
+  await tickLand(deps);
+  measured.length = 0;
+  measurementMs = 35_000;
+  gateChanged = true;
+  main = sha('m', 2);
+  prs = [...prs.slice(0, 4), { ...pr(15), head: sha('b', 15) }];
+  const warm = await tickLand(deps);
+  expect(measured).toEqual([11, 14, 15]);
+  expect(warm.remeasured?.sameVerdict).toBe(1);
+  expect(warm.budget?.deferredDecides).toBe(2);
+  expect(warm.decisions.find(d => d.pr === 13)?.why).toBe('decide budget repeat measurement cap spent · re-decide next tick');
+  expect(warm.decisions.find(d => d.pr === 14)).toMatchObject({ action: 'refuse', cls: 'no-focused-stage' });
+  expect(warm.decisions.find(d => d.pr === 15)).toMatchObject({
+    head: 'b000000000000000000000000000000000000015', action: 'refuse', cls: 'no-focused-stage',
+  });
+
+  measured.length = 0;
+  await tickLand(deps);
+  expect(measured).toEqual([12]);
+
+  const dispatched: number[] = [];
+  main = sha('m', 3);
+  const fanout = await tickLand({
+    ...deps,
+    factsDesk: {
+      collect: () => [], open: () => [],
+      submit: ({ pr: item }) => {
+        dispatched.push(item.number);
+        ms += 35_000;
+        return { key: String(item.number), reused: false, terminal: false, status: 'queued' };
+      },
+    },
+  });
+  expect(dispatched).toEqual([13]);
+  expect(fanout.budget?.deferredDecides).toBe(4);
+});
+
+test('300 PRs across ten ticks keep moving under docs and repeat allowances', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'land-budget-replay-')); dirs.push(stateRoot);
+  const prs = Array.from({ length: 300 }, (_, i) => i < 80
+    ? { ...pr(1000 + i, 'p0: docs'), files: [`docs/${i}.md`] } : pr(1000 + i));
+  let ms = 0;
+  let tick = 0;
+  let measured: number[] = [];
+  const deps: LandDeps = {
+    now: () => new Date(Date.UTC(2026, 11, 10, 12, tick * 2)), stateRoot, mode: 'shadow', slots: 2,
+    listPrs: async () => prs, prNow: async n => prs.find(p => p.number === n) ?? null,
+    receipt: n => { measured.push(n); ms += 1500; return null; },
+    olderReceiptHead: () => null, focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+    land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {},
+    incremental: {
+      mainSha: () => sha('m', Math.max(2, tick)),
+      mainChangedFiles: () => new Set(prs.slice(80, 140).flatMap(p => p.files)),
+      receiptFingerprint: () => 'none',
+    },
+    clock: () => ms, decideBudgetSec: 180, orderPriority: /(?:^|\b)p0\b/iu,
+  };
+  const seen = new Set<number>();
+  const streaks = new Map<number, number>();
+  for (; tick < 10; tick++) {
+    ms = 0;
+    measured = [];
+    const result = await tickLand(deps);
+    for (const n of measured) seen.add(n);
+    expect(result.remeasured?.sameVerdict ?? 0).toBeLessThanOrEqual(40);
+    for (const decision of result.decisions) {
+      const parked = decision.why.startsWith('decide budget ');
+      streaks.set(decision.pr, parked ? (streaks.get(decision.pr) ?? 0) + 1 : 0);
+    }
+    expect(Math.max(...streaks.values())).toBeLessThan(3);
+  }
+  expect(seen.size).toBe(300);
+});

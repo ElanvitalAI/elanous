@@ -37,7 +37,7 @@ function strongInText(node: MdNode): void {
   if (next) node.children = next;
 }
 
-/** BRILS-REHEARSAL-1208 — Korean bold the parser left literal becomes bold. Code (inline or block) is never touched: its
+/** CUSTOMER-A-REHEARSAL-1208 — Korean bold the parser left literal becomes bold. Code (inline or block) is never touched: its
  *  nodes carry `value`, not text children. */
 export function remarkCjkStrong() {
   return (tree: MdNode) => { strongInText(tree); };

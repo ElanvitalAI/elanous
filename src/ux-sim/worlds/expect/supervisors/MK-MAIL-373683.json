@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MK-MAIL-373683": {
+      "expect": "green",
+      "greenSince": "MK-MAIL-373683",
+      "reason": "The home page says 지금 무료로 시작 and posts a member signup, and the desktop first-run policy holds no dead-end signup page."
+    }
+  }
+}

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 
 import { debug } from '../debug/log.js';
+import { buildExtractionExpression } from './computed-tokens.js';
 import { visibleTextLength } from './clone-fidelity.js';
 import { archiveObtainedNothing, classifyDocumentLinks, classifyMirrorCollapse, createDisabledMirrorCopy, deriveSiblingHostAllowlist, diagnoseMirrorEntryLinks, disableMirrorDocumentScripts, exactHostAcceptRegex, formatArchiveRecord, measureRenderedMirror, REMOTE_DOMINANCE_LINK_RATIO, runArchive, waitForRenderSettling, type ArchiveOptions, type ArchiveRecord , mirrorEntryCandidates
 } from './archive-run.js';
@@ -125,6 +126,15 @@ describe('runArchive 관측', () => {
     const cdpClient = {
       navigate: async () => ({ errorText: undefined }),
       evaluate: async (expression: string) => {
+        if (expression === buildExtractionExpression()) {
+          return JSON.stringify({
+            url: 'https://final.invalid/rendered',
+            viewport: { w: 800, h: 600 },
+            roles: { h1: { __box: { x: 10, y: 10, w: 60, h: 20 }, 'font-size': '24px' } },
+            diagnostics: {},
+            transitions: { status: 'unreadable', limitation: 'Synthetic browser fixture' },
+          });
+        }
         if (expression === "document.documentElement?.outerHTML ?? ''") {
           timeline.push('measure');
           return bodies.shift() ?? '<main>fully rendered content</main>';
@@ -154,6 +164,11 @@ describe('runArchive 관측', () => {
       expect(result.visibleText.rendered).toBe(result.renderSettling!.finalLength);
       expect(timeline).toEqual(['measure', 'wait', 'measure', 'wait', 'measure', 'wait', 'measure', 'screenshot']);
       expect(readFileSync(join(result.out, 'origin', 'rendered.html'), 'utf8')).toContain('fully rendered content');
+      expect(JSON.parse(readFileSync(join(result.out, 'spec.json'), 'utf8')).url).toBe('https://example.test/rendered');
+      expect(JSON.parse(readFileSync(join(result.out, 'tokens.json'), 'utf8'))).toMatchObject({
+        requestedUrl: 'https://example.test/rendered',
+        url: 'https://final.invalid/rendered',
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

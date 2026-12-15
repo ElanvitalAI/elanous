@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/ATELIER-GRANT-HIGGSFIELD-VIDEO": { "expect": "green", "reason": "Fixed seat charge and one retained tour video.", "greenSince": "2026-12-15" },
+    "simkit/ATELIER-GRANT-HIGGSFIELD-VIDEO-EDGES": { "expect": "green", "reason": "Cap, revocation, zero settlement on refusal and no key echo.", "greenSince": "2026-12-15" }
+  }
+}

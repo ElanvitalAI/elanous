@@ -1,0 +1,13 @@
+schema: 1
+world: land
+scenarios:
+  - id: TICK-FAIL-REASON-VISIBLE
+    module: src/ux-sim/sim-world/land/TICK-FAIL-REASON-VISIBLE.ts
+  - id: REPEATED-FAILURE-VARYING-PID
+    module: src/ux-sim/sim-world/land/TICK-FAIL-REASON-VISIBLE.ts
+  - id: TICK-OUTPUT-BOUNDED
+    module: src/ux-sim/sim-world/land/TICK-FAIL-REASON-VISIBLE.ts
+fixture:
+  # TICK-OUTPUT-BOUNDED: the child writes loudLines × lineBytes to stdout and the same to stderr (≈ 20 MiB each)
+  loudLines: 20000
+  lineBytes: 1024

@@ -1,0 +1,17 @@
+durations: [10, 12, 15]
+defaultSeconds: 12
+startViews: [corner, front]
+path:
+  - entrance
+  - corner
+  - front
+prompt: >-
+  Slowly move from the entrance to the corner, then finish at the front.
+  Preserve the booth geometry, signs, materials and lighting throughout the shot.
+imageType: image/png
+videoType: video/mp4
+exportKinds: [renders, video, print, props, project]
+theme:
+  accent: '#F76707'
+seatJob: image-to-video-higgsfield
+bridgeUrl: booth-tour://project/video

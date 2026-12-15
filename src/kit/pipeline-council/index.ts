@@ -319,7 +319,7 @@ export function foldTable(p: CouncilPolicy, verdicts: readonly SignalVerdict[], 
     return { id: st.id, label: st.label, owner: domain ? owners[domain] ?? null : null, red, unmeasured,
       prescription: st.id === selectedStage && selected[0]
         ? { red: selected.map(v => v.id), owner: owners[selected[0].domain] ?? null } : null,
-      state: !vs.length ? 'none' : red.length ? 'red' : unmeasured.length === vs.length ? 'unmeasured' : 'green' };
+      state: !vs.length ? 'none' : red.length ? 'red' : unmeasured.length ? 'unmeasured' : 'green' };
   });
 }
 
@@ -403,5 +403,5 @@ export function prescribe(state: CouncilState, p: CouncilPolicy, stage: StageRow
 /** The minutes line (one per meeting) — the table in stage order. */
 export function minutesLine(table: readonly StageRow[]): string {
   const mark = { red: '🔴', green: '🟢', unmeasured: '⚪', none: '·' } as const;
-  return table.map(r => `${mark[r.state]}${r.label}${r.red.length ? `(${r.red.join(',')}→${r.owner ?? '?'})` : ''}`).join(' → ');
+  return table.map(r => `${mark[r.state]}${r.label}${r.red.length ? `(${r.red.join(',')}→${r.owner ?? '?'})` : ''}${r.unmeasured.length ? `(unmeasured: ${r.unmeasured.join(',')})` : ''}`).join(' → ');
 }

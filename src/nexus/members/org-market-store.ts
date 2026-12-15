@@ -6,10 +6,11 @@
  * Private signing keys remain strictly server-side and are never serialized to HTTP responses.
  */
 import { Database } from 'bun:sqlite';
-import { ensureOrgsSchema } from './org-schema';
+import { migrateOrgLedger } from './org-ledger.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { OrgAdapterColumns } from './org-adapter-columns.js';
 import {
   generateIndexKeyPair,
   signIndex,
@@ -23,11 +24,8 @@ const ORG_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const ITEM_NAME_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const SHA256_RE = /^[a-fA-F0-9]{64}$/;
 
-export interface OrgMarketOrgRecord {
-  readonly id: string;
-  readonly slug: string;
+export interface OrgMarketOrgRecord extends OrgAdapterColumns {
   readonly name: string;
-  readonly status: string;
 }
 
 export interface OrgMarketKeyPublic {
@@ -121,20 +119,8 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
   const db = new Database(options.dbPath, { create: true });
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
 
-  // Idempotent coexistence with ENT-ORG-LEDGER / ENT-ADMIN-CLI tables in members.sqlite.
-  ensureOrgsSchema(db);
+  migrateOrgLedger(db);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS org_memberships (
-      id TEXT PRIMARY KEY,
-      org_id TEXT NOT NULL,
-      member_id TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'member',
-      joined_at TEXT NOT NULL,
-      left_at TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_org_memberships_org_member ON org_memberships(org_id, member_id);
-    CREATE INDEX IF NOT EXISTS idx_org_memberships_member ON org_memberships(member_id);
-
     CREATE TABLE IF NOT EXISTS org_market_keys (
       org_id TEXT PRIMARY KEY,
       key_id TEXT NOT NULL,
@@ -205,33 +191,42 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
     return next;
   };
 
+  // ensureOrgsSchema (ENT-LEDGER-UNIFY-1) always leaves the canonical orgs columns.
+  const orgProjection = `o.id, o.slug, o.display_name AS name, o.status,
+                         o.plan AS plan, o.trial_ends_at AS trialEndsAt`;
+  const findBySlug = db.query<OrgMarketOrgRecord, [string]>(
+    `SELECT ${orgProjection} FROM orgs o WHERE o.slug = ?`,
+  );
+
   return {
-    ensureOrg(input) {
+    ensureOrg: db.transaction((input: Parameters<OrgMarketStore['ensureOrg']>[0]) => {
       const slug = input.slug.trim().toLowerCase();
       if (!ORG_SLUG_RE.test(slug)) throw new Error(`invalid org slug: ${input.slug}`);
-      const existing = db.query('SELECT id, slug, display_name AS name, status FROM orgs WHERE slug = ?').get(slug) as OrgMarketOrgRecord | null;
+      const existing = findBySlug.get(slug);
       if (existing) return existing;
       const id = input.id?.trim() || `org_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const name = input.name.trim();
       if (!name) throw new Error('org name must be non-empty');
       const status = input.status ?? 'active';
       const ts = now().toISOString();
-      db.query(
-        'INSERT INTO orgs (id, slug, display_name, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).run(id, slug, name, status, '', ts, ts);
+      db.query(`
+        INSERT INTO orgs (id, slug, display_name, status, plan, created_by, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, slug, name, status, 'enterprise-trial', 'org-market', ts, ts);
       ensureKeyRow(id);
       currentSequence(id);
-      return { id, slug, name, status };
-    },
+      return findBySlug.get(slug)!;
+    }).immediate,
 
     addMembership(orgId, memberId, role = 'member') {
-      const active = db
-        .query('SELECT id FROM org_memberships WHERE org_id = ? AND member_id = ? AND left_at IS NULL')
-        .get(orgId, memberId) as { id: string } | null;
-      if (active) return;
-      db.query(
-        'INSERT INTO org_memberships (id, org_id, member_id, role, joined_at, left_at) VALUES (?, ?, ?, ?, ?, NULL)',
-      ).run(randomUUID(), orgId, memberId, role, now().toISOString());
+      // The shared ledger knows two roles; market owners and admins are org admins there.
+      db.query(`
+        INSERT INTO org_memberships (org_id, member_id, role, joined_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(org_id, member_id) DO UPDATE SET
+          role = excluded.role, joined_at = excluded.joined_at, left_at = NULL, bucket_grace = 0
+        WHERE org_memberships.left_at IS NOT NULL
+      `).run(orgId, memberId, role === 'member' ? 'member' : 'org-admin', now().toISOString());
     },
 
     removeMembership(orgId, memberId) {
@@ -244,7 +239,7 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
       const cleaned = idOrSlug.trim();
       if (!cleaned) return null;
       const row = db
-        .query(`SELECT id, slug, display_name AS name, status FROM orgs WHERE id = ? OR slug = ? LIMIT 1`)
+        .query(`SELECT ${orgProjection} FROM orgs o WHERE o.id = ? OR o.slug = ? LIMIT 1`)
         .get(cleaned, cleaned.toLowerCase()) as OrgMarketOrgRecord | null;
       return row ?? null;
     },
@@ -252,7 +247,7 @@ export function createOrgMarketStore(options: { dbPath: string; now?: () => Date
     activeOrgsForMember(memberId) {
       return db
         .query(
-          `SELECT DISTINCT o.id, o.slug, o.display_name AS name, o.status
+          `SELECT DISTINCT ${orgProjection}
            FROM orgs o
            INNER JOIN org_memberships m ON m.org_id = o.id
            WHERE m.member_id = ? AND m.left_at IS NULL AND o.status NOT IN ('deleted', 'suspended')

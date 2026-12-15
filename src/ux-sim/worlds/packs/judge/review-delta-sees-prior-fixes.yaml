@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-DELTA-SEES-PRIOR-FIXES
+    module: src/ux-sim/sim-world/judge/review-delta-sees-prior-fixes.ts

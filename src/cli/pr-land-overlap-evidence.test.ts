@@ -216,7 +216,7 @@ describe('CLI overlap evidence path', () => {
       expect(messages.some((line) => line.includes('carry-unmeasured'))).toBe(true);
       expect(() => readFileSync(receiptPath, 'utf8')).toThrow();
     } finally { log.mockRestore(); rmSync(root, { recursive: true, force: true }); }
-  });
+  }, 180_000); // 출처: #46373 pregate light msb1 — 57.3 s (693bbeaf) · 84.8 s (84801986) under load (real git repo ⊕ bare remote ⊕ runPrLand · no train port in this test); local 52.7 s at load 44–59 — the 5 s default flaked
 
   test('re-proves a typefix-carry receipt before accepting it as the selected review', () => {
     const fromHead = '1'.repeat(40);

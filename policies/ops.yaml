@@ -1,0 +1,29 @@
+apiVersion: elanous.ai/ops-policy-v1
+mailRoute:
+  windowMinutes: 30
+  foldedWindowMinutes: 10
+  selfMailMailboxKinds: [report, status, receipt, decision, question, alert]
+# MSG-LEDGER-LOCK-CONTENTION (CEO 11-30) — seat-mail ledger lock discipline (src/msg/ledger-lock.ts).
+# walSwitchBusyMs: busy wait for the one-time rollback-journal → WAL switch (a busier ledger converts on a later open).
+# writeRetries · retryBaseMs: a BEGIN IMMEDIATE still locked after the 5 s busy wait retries this many times, backing off
+# retryBaseMs·2^n plus the same again in jitter — past that it is a stuck writer, not contention.
+msgLedgerLock:
+  walSwitchBusyMs: 2000
+  writeRetries: 2
+  retryBaseMs: 50
+allocationBudget:
+  version: default-1127
+  providers:
+    codex: {windowCapPct: 95, stepDownTo: openrouter}
+    claude: {windowCapPct: 95, stepDownTo: codex}
+    zai: {windowCapPct: 95, stepDownTo: openrouter}
+    grok: {windowCapPct: 70, stepDownTo: openrouter}
+    openrouter: {paid: true, dailyUsd: 50, estUsdPerGrant: 0.25}
+  paidDailyCapUsd: 50
+  alertAtPct: 80
+  scarceAtPct: 80
+  seatShareMaxPct: 40
+  purposeCeilingPct: {p0-cell: 100, cut: 100, review: 95, gate: 95, work: 90, compaction: 90, voice: 80, experiment: 70, unspecified: 85}
+  cutWindow: {start: '03:00', end: '06:30', reservePct: 20}
+  hostSlots: {}
+  hostOrder: []

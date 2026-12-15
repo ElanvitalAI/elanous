@@ -159,7 +159,11 @@ export function readNexusSetupMode(
   const missing = setupBootMode(check()).missing;
   // DESKTOP-HUB-KEY-NOT-BRAIN — a flag inherited from an earlier boot (a supervisor's environment) does not keep a daemon whose
   // setup is complete now in setup mode: nothing missing = normal mode
-  if (missing.length === 0) return { setupMode: false, setupMissing: [] };
+  if (missing.length === 0) {
+    // Do not pass a stale supervisor flag on to child processes after recovery.
+    delete env.ELANOUS_NEXUS_SETUP_MODE;
+    return { setupMode: false, setupMissing: [] };
+  }
   return { setupMode: true, setupMissing: missing };
 }
 

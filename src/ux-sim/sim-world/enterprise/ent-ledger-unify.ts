@@ -56,17 +56,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('enterprise.bucket', { content: 'hello' });
 
       stage = 'provision';
-      const receipt = provisionEnterpriseWorkshopSpace(db, { orgId: org.id, orgSlug: 'scene-org', orgDisplayName: 'Scene Org', planKey: 'enterprise-trial', trialEndsAtIso: '2027-01-01T00:00:00.000Z', quotaBytes: 100, signupCode: 'WORKSHOP-CODE', signupMaxUses: 5, seedPlugins: [], workspaceUrl: 'https://example.test', nowIso: '2026-12-01T00:00:00.000Z' });
+      const receipt = provisionEnterpriseWorkshopSpace(db, { orgId: org.id, orgSlug: 'scene-org', orgDisplayName: 'Scene Org', planKey: 'enterprise-trial', trialEndsAtIso: '2027-01-01T00:00:00.000Z', quotaBytes: 100, signupCode: 'WORKSHOP-CODE', signupMaxUses: 5, seedPlugins: ['sample-one', 'sample-two'].map(id => ({ id, title: id, version: '1.0.0', license: 'MIT', securityScan: 'safe', summary: 'Example' })), workspaceUrl: 'https://example.test', nowIso: '2026-12-01T00:00:00.000Z' });
       if (receipt.orgCreated !== false || receipt.signupCode !== 'WORKSHOP-CODE' || ledger.listOrgSignupCodes(org.id).some(c => c.code === 'WORKSHOP-CODE') !== true) throw new Error('provision did not reuse org and write a ledger-readable code');
       ctx.recorder.event('enterprise.provision', { orgCreated: receipt.orgCreated, code: receipt.signupCode });
       return { ok: true };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       ctx.recorder.event('enterprise.failure', { stage, detail });
-      const reason = stage === 'admin create' && detail.includes('updated_at')
-        ? 'admin cannot create an org after ledger migration: orgs.updated_at is missing'
-        : `${stage}: ${detail}`;
-      return { ok: false, reason, diff: `${stage}: ${detail}` };
+      return { ok: false, reason: `${stage}: ${detail}`, diff: `${stage}: ${detail}` };
     } finally {
       bucket?.close(); market?.close(); admin?.close(); db.close();
     }

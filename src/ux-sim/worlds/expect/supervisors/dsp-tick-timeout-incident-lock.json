@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DSP-TICK-TIMEOUT-INCIDENT-LOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The watchdog terminates a synchronously blocked lock owner and the next writer reclaims the dead PID lock."
+    },
+    "supervisors/DSP-TICK-TIMEOUT-INCIDENT-LOCK-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The next writer reclaims a dead PID lock and another producer writes during tick planning."
+    },
+    "supervisors/DSP-TICK-TIMEOUT-INCIDENT-LOCK-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A committed escalation retries the persisted notice with the same key after delivery fails."
+    }
+  }
+}

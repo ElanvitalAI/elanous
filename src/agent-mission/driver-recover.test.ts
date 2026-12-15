@@ -71,7 +71,7 @@ async function fakeMission(mode: 'unlock' | 'stuck' | 'prompt-after-interrupt' |
           if (mode === 'prompt-after-interrupt' && text === 'Run the command\r') { screen = 'MISSION-COMPLETE'; ready = true; }
         }, kill: () => { kills++; },
       } as unknown as PtyHandle)),
-      checkEvidence: () => ready && evidence.dirRel !== 'missing-docs' ? { ok: true, path: join(dir, 'docs', 'output.md') } : { ok: false, path: null, retry: 'output missing' },
+      checkEvidence: () => ready && (evidence.kind !== 'doc' || evidence.dirRel !== 'missing-docs') ? { ok: true, path: join(dir, 'docs', 'output.md') } : { ok: false, path: null, retry: 'output missing' },
       controlStream: async () => { calls++; return finished ? '{"action":"verify","reason":"completed"}' : '{"action":"wait"}'; },
       runControlLoop: (brain, deps, opts) => runPtyControlLoop(brain, {
         ...deps, settle: async () => {}, now: () => now,

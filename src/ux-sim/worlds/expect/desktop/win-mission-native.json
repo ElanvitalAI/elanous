@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-MISSION-NATIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-MISSION-NATIVE",
+      "reason": "The PTY driver preserves the Windows project path, reads a CRLF completion screen and emits one result for fresh hello.txt evidence."
+    },
+    "desktop/WIN-MISSION-NATIVE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-MISSION-NATIVE",
+      "reason": "Missing CLIs give setup guidance, cancellation requests a forced tree stop before PTY close, and Darwin keeps the original command."
+    }
+  }
+}

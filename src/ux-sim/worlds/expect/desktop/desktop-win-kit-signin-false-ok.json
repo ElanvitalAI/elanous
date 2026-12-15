@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-KIT-SIGNIN-FALSE-OK": {
+      "expect": "green",
+      "greenSince": "2026-12-15 DESKTOP-WIN-KIT-SIGNIN-FALSE-OK",
+      "reason": "All providers signed out leaves signedin empty and SignIn FAIL."
+    },
+    "desktop/DESKTOP-WIN-KIT-SIGNIN-FALSE-OK-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 DESKTOP-WIN-KIT-SIGNIN-FALSE-OK",
+      "reason": "Only confirmed subscriptions appear. Legacy and malformed responses are unknown."
+    }
+  }
+}

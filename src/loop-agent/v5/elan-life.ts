@@ -875,7 +875,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   };
 }
 
-/** INQUIRY-PLAIN-FOLDER (12-08 brils rehearsal: the inquiry-proposal research Elan was refused 14x «missing-repo» in a user
+/** INQUIRY-PLAIN-FOLDER (12-08 customer-a rehearsal: the inquiry-proposal research Elan was refused 14x «missing-repo» in a user
  *  project folder with no git): the run-level workdir scope. Only a code Elan needs the source repo at run level, because its
  *  work organs check out a worktree. A document · data · media Elan never does: its work organs (handler:elan-work) grow plain
  *  child-harness bodies (deliverable_runtime -> work-graph -> done = envelope · ELAN-BODY-NO-GIT-WORKDIR) and a graph body runs

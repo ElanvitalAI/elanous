@@ -3351,7 +3351,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     const runningRevision = codeRevision();
     const dynamicIssuerSourceHead = /^[0-9a-f]{40}$/.test(runningRevision ?? '') ? runningRevision : undefined;
     const dynamicIssuerHostKey = bearerToken && dynamicIssuerSourceHead
-      ? loadAppBuildRunAuthorityKey(joinPath(nexusRootDir(), 'app-build-authority.key')) : undefined;
+      ? loadAppBuildRunAuthorityKey(joinPath(nexusRootDir(), 'app-build-authority.key'), { root: nexusRootDir() }) : undefined;
     const verifiedMemberIssuer = useVerifiedMemberIssuer({
       testMemberId: process.env.ELANOUS_APPROVED_TEST_APP_MEMBER_ID,
       testHandle: process.env.ELANOUS_APPROVED_TEST_APP_HANDLE,

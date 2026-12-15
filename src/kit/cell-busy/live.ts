@@ -6,6 +6,8 @@ import { authorOfBranch } from '../../steward/space/model.js';
 import type { BoardCell } from '../../steward/space/work-next.js';
 import type { WorkNextContext } from '../work-pull/board-walk-live.js';
 import { cellBusyWhy, conductorGoalsInFlight, holdingPr, loadCellBusyPolicy, openPrCellMap, type CellBusyFacts, type CellBusyPolicy } from './index.js';
+import { liveCellLeases } from './leases-live.js';
+
 
 /**
  * FLEET-SKIP-CLAIMED-CELLS — `busyOf` for a hand's pull: another seat's live claim (the board's claim ledger rows) · an open PR of
@@ -22,6 +24,7 @@ export function liveBusyOf(seat: string, version: string, nowMs: number, ctx: Wo
     if (facts) return facts;
     let claims: CellBusyFacts['claims'];
     try { claims = ctx.claims?.(version); } catch { claims = undefined; }
+    const leases = liveCellLeases(stateRoot ?? effectiveInstanceRoot(), nowMs);
     let openByCell: Map<string, number[]> | undefined;
     let openNumbers: Set<number> | undefined;
     try {
@@ -30,7 +33,7 @@ export function liveBusyOf(seat: string, version: string, nowMs: number, ctx: Wo
       openByCell = openPrCellMap(others);
       openNumbers = new Set(others.map((pr) => pr.number));
     } catch { openByCell = undefined; openNumbers = undefined; }
-    facts = { nowMs, ...(claims ? { claims } : {}), ...(openByCell ? { openByCell } : {}), ...(openNumbers ? { openNumbers } : {}) };
+    facts = { nowMs, ...(claims ? { claims } : {}), ...(openByCell ? { openByCell } : {}), ...(openNumbers ? { openNumbers } : {}), leases };
     return facts;
   };
   const conductorRows = (): Map<string, string> => {
@@ -43,7 +46,7 @@ export function liveBusyOf(seat: string, version: string, nowMs: number, ctx: Wo
   };
   return (cell, caller) => {
     if (policy.exemptCells?.test(cell.id)) return null;
-    return cellBusyWhy({ id: cell.id, owner: cell.owner ?? null, evidence: cell.evidence ?? null }, factsOf(), policy, caller)
+    return cellBusyWhy({ id: cell.id, version, owner: cell.owner ?? null, evidence: cell.evidence ?? null }, factsOf(), policy, caller)
       ?? conductorRows().get(cell.id) ?? null;
   };
 }

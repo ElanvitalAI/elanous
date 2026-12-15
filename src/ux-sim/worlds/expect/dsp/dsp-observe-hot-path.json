@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "dsp/DSP-OBSERVE-HOT-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "DSP observe reads each large source once per tick: the work-next door's WIP-only peek answers exit 4 exactly as the full peek without the pool walk; a batch of pane screens builds one els federation; a second els host derivation over an unchanged world ledger parses no ledger row (a refused ledger still yields its URLs); branch cell ids build a RegExp only for ids the branch contains."
+    }
+  }
+}

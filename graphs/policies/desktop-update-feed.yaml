@@ -15,3 +15,6 @@ verify:
   request_timeout_ms: 10000
   timeout_ms: 90000
   retry_interval_ms: 2000
+atelier_paths:
+  win32: '{key}/stable/win-x64/'
+  darwin: '{key}/stable/mac-arm64/'

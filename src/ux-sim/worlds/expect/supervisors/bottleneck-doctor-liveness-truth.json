@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BOTTLENECK-DOCTOR-LIVENESS-TRUTH": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The fresh review tick stays healthy while the review hold receives its own prescription."
+    },
+    "supervisors/BOTTLENECK-DOCTOR-LIVENESS-TRUTH-STALLED": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The stopped judge tick wins ahead of review load and receives an owner and deadline."
+    }
+  }
+}

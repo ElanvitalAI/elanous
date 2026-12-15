@@ -8,7 +8,8 @@ import { isPrereleaseKind, type PrereleaseKind } from './release-version.js';
 import { restoreTrafficPrep, runTrafficPrep, runTrafficPrepForRun, trafficPrepQuickpassHint, TRAFFIC_NOT_PREPPED, TRAFFIC_PREP_HOLD_POLL_MS,
   TRAFFIC_PREP_NODE_ID, type TrafficPrepDeps, type TrafficPrepResult } from './traffic-prep.js';
 import { COUNTDOWN_LONG_HOLD_NOTICE_MS } from './release-readiness.js';
-import { applyReleaseTrafficEvent, trafficOptionsFromConfig, type ReleaseTrafficEvent, type TrafficTransitionOptions } from './traffic-transition.js';
+import { applyReleaseTrafficEvent, recordReleaseWorldPhaseUnverified, releaseWorldPhaseTarget, trafficOptionsFromConfig, type ReleaseTrafficEvent,
+  type TrafficTransitionOptions } from './traffic-transition.js';
 
 const EVENTS: Record<string, ReleaseTrafficEvent> = {
   'traffic-cut-start': 'cut-start',
@@ -38,9 +39,13 @@ export async function runTrafficNode(node = process.argv[2], env: NodeJS.Process
     runId = context.runId ?? '';
     const event = EVENTS[node ?? ''];
     if (!event || context.nodeId !== node) throw new Error(`traffic node context mismatch: ${node ?? 'missing'}`);
-    const options = deps.options ?? trafficOptionsFromConfig(env, releaseLoopConfig());
+    // WORLD-PHASE-PRODUCER-MISSING PR2: the live node also writes the release window into world.phase (graph:rail reads it).
+    const options = deps.options ?? ((configured, worldPhase) => (worldPhase ? { ...configured, worldPhase } : configured))(
+      trafficOptionsFromConfig(env, releaseLoopConfig()), releaseWorldPhaseTarget(env));
     if (!options.trafficFile) {
-      const summary = `traffic-file-unset: ${event} skipped because trafficFile is not configured`;
+      // r1 delta ③: no traffic file still moves the release window (a cut closes rail · a verify reopens it).
+      const phase = recordReleaseWorldPhaseUnverified(event, { version, runId, startedAt: context.startedAt }, options.worldPhase, 'traffic file is not configured');
+      const summary = `traffic-file-unset: ${event} skipped because trafficFile is not configured${phase ? ` · world.phase → ${phase}` : ''}`;
       debug.log('release-loop.traffic', 'traffic-file-unset', { runId, version, event, node, reason: summary });
       (deps.report ?? reportFailure)(`RELEASE-POSTPUB-TRAFFIC ${version} ${runId || 'unknown'} ${node} ${summary}. Release traffic was not changed.`);
       return finishNode(node!, version, { outcome: 'fail', verdict: 'fail', summary });

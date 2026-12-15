@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SUB-QUOTA-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-13 SUB-QUOTA-SENSE-1",
+      "reason": "The real collector, status cache, and log store preserve measured zero, query failure, and attributed tokens."
+    }
+  }
+}

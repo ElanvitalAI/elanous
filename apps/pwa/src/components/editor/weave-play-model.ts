@@ -15,6 +15,7 @@ import { runOverlay, type OverlayNodeState, type RunOverlay, type RunOverlayLedg
 import type { NodeRunStatus } from '../workflows/run-status-helpers';
 import type { EdgeReport, EdgeRow, PlayAssumptionSet, PlayAssumptionsDoc, PlayOutput, PlayRequest, PlayResponse, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import weavePlayPolicyPack from '../../../../../graphs/policies/weave-play.yaml';
+import { canvasHref } from '../../lib/design/board-flow-view';
 import type { CanvasGraph } from './graph-canvas-model';
 
 /** Default edge-scenario count of «엣지 N» — mirrors `graphs/policies/weave-play.yaml` (the door clamps the real bound). */
@@ -267,9 +268,39 @@ export function pickOutputTab(outputs: readonly PlayOutput[], preferred: OutputT
 /** Pure: a design output is an image when its body is an image URL / data URL; else a reference card. */
 export function designImageSrc(body: string): string | null {
   const text = body.trim();
-  if (/^data:image\//.test(text)) return text;
+  if (/^data:image\/(?:png|jpeg|gif|webp|svg\+xml)[;,]/i.test(text)) return text;
   if (/^https?:\/\/\S+\.(png|jpe?g|gif|webp|svg)(\?\S*)?$/i.test(text)) return text;
   return null;
+}
+
+/** Project the recorded reference onto the existing canvas route. Old Play receipts keep their image bodies. */
+export function designOutputView(output: PlayOutput) {
+  const ref = output.design;
+  const mediaRef = ref?.mediaRef?.trim();
+  const boardId = ref?.boardId?.trim();
+  const frameId = ref?.frameId?.trim();
+  const projectId = ref?.projectId?.trim() || undefined;
+  // Relative artifact keys select the saved frame. Never treat an unsafe URL as a key.
+  let src = ref ? null : designImageSrc(output.body);
+  if (mediaRef && /^(?:[a-z][a-z\d+.-]*:|[\\/]{2})/i.test(mediaRef)) {
+    if (/^data:/i.test(mediaRef)) src = designImageSrc(mediaRef);
+    else if (/^https?:\/\/[^\s/\\]/i.test(mediaRef)) {
+      try {
+        const url = new URL(mediaRef);
+        if (!url.username && !url.password) src = mediaRef;
+      } catch { /* malformed provider URL */ }
+    }
+    if (!src) return { src: null, target: null, href: null, reason: '시안 이미지 주소를 사용할 수 없음' };
+  }
+  const target = mediaRef && boardId && frameId ? { boardId, frameId, projectId } : null;
+  return {
+    src,
+    target,
+    href: target ? canvasHref(target.boardId, target.frameId, target.projectId) : null,
+    reason: !ref && src ? null
+      : !mediaRef ? ref?.reason?.trim() || 'mediaRef 없음'
+      : !target ? '디자인 보드 또는 프레임 참조 없음' : null,
+  };
 }
 
 // ── terminal output (WEAVE-PLAY-OUTPUT-TERMINAL · WEAVE-PLAY.md §7: ANSI 제거 · 고정폭 · 끝 N줄 · [전체]) ──────────────

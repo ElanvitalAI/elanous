@@ -87,3 +87,9 @@ scenarios:
     module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
   - id: DRF-U33
     module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U34
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U35
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts
+  - id: DRF-U36
+    module: src/ux-sim/sim-world/ops/dr-failover-arg.ts

@@ -135,10 +135,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
           const evidence: CliWorkerParityEvidence = { engine, tabs, registrations, approval, approvalBadge, cli, shell: shellEvidence };
           const output = JSON.stringify({ events, sessionEvents, rows: registry.list(), journal, evidence });
-          if (output.includes(secret)) throw new Error('credential value printed');
+          const credentialValuePrinted = output.split(secret).length - 1;
+          const credentialLine = `credential value printed ${credentialValuePrinted}`;
+          if (credentialValuePrinted) throw new Error(credentialLine);
           ctx.recorder.event('cli-worker:result', {
             ...evidence, badge: approvalBadge.label, send: 1, steer: 1, done: 1,
-            shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted: 0, terminalEvents,
+            shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted, credentialLine, terminalEvents,
           });
         } finally { await stopSession.close(); }
       } catch (error) {

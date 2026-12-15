@@ -7,7 +7,7 @@
  * A: the tick does it itself —
  *    LAND-OWNS-RECEIPT   eligible but no same-head receipt (none · stale head · old receipt without the A244 name diff)
  *                        → launch `pregate <PR> --light` (least-loaded host · pregate merges fresh main itself) ·
- *                        ≤ FINISH_CONCURRENCY running · one job per (PR, head) · PASS = landable next tick.
+ *                        ≤ the Guardian concurrency cap running · one job per (PR, head) · PASS = landable next tick.
  *    REFRESH             merge-conflict / stale-base-revert refusal on a same-repo branch → merge origin/main into the
  *                        branch (clean only, never force) → new head → the line above. Conflict → «needs-finisher» card.
  *    STACK-AUTO-RETARGET base-not-main whose base PR already merged → `gh pr edit --base main`, then REBUILD.
@@ -31,13 +31,16 @@
 import { existsSync, mkdirSync, renameSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cancelSpeculativePregateLive, prepareSpeculativePregateLive, settleSpeculativePregateLive } from '../kit/predictive-prefetch/live.js';
+import { finisherConcurrencyPolicy, readFinisherConcurrency, readFinisherResolve } from './finisher-knob.js';
 import type { PrInfo, RefusalClass } from './land-graph.js';
 import { launcherRefusal, loadRefusalHealPolicy, ownOnlyRevert } from './refusal-heal.js';
 
 /** Pregate steps whose red the autofix lane may read (src/land-graph/autofix.ts · anything else red = not mechanical). */
 export const AUTOFIX_STEPS: ReadonlySet<string> = new Set(['diff-check', 'rules-and-ratchets', 'public-leak-check']);
 
-export const FINISH_CONCURRENCY = 3;
+/** The default batch size for callers constructing fresh, unconfigured worlds. */
+export const FINISH_CONCURRENCY = finisherConcurrencyPolicy().fallback;
+
 /** A pregate light run is ≤ ~15 min; a job still «running» after this is dead/stuck and counts as failed. */
 export const FINISH_JOB_MAX_MS = 75 * 60_000;
 export const STALE_PR_MS = 24 * 3_600_000;
@@ -193,8 +196,15 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
  */
 export interface FinishCand { pr: PrInfo; kind: FinishKind; need?: 'receipt' | 'baseline'; rawMissing?: boolean; avoidHost?: string; parentHeads?: readonly string[]; speculative?: boolean; red?: { dir: string; failed: ReadonlyArray<{ name: string; exit: number }> } }
 export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps, apply: boolean): FinishOutcome[] {
+  if (!cands.length) return [];
+  const concurrency = readFinisherConcurrency(d.stateRoot);
+  // LAND-FINISHER-RESOLVE-SPLIT (OP 12-15 02:3x · batches 01:59 · 02:14 KST): detached pregates and LLM merge capsules used to share
+  // one count, so a batch that launched its pregates turned every LLM refresh away «busy finisher 3/3 running» — two counts now,
+  // the capsule count under its own GUARDIAN knob (land.finisher.resolve).
+  const resolveCap = readFinisherResolve(d.stateRoot);
   const out: FinishOutcome[] = [];
-  let running = Object.values(book.jobs).filter(j => j.state === 'running' || j.state === 'resolving').length;
+  let running = Object.values(book.jobs).filter(j => j.state === 'running').length;
+  let resolving = Object.values(book.jobs).filter(j => j.state === 'resolving').length;
   let refreshes = 0;
   let autofixes = 0;
   const at = d.now().toISOString();
@@ -213,7 +223,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
     if (prev) { out.push({ pr: pr.number, head: pr.head, kind: prev.kind, state: prev.state, why: prev.why ?? prev.state, cached: true }); continue; }
     if (kind === 'autofix') {
       if (!red || !d.autofix) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'autofix dep or RED receipt missing' }); continue; }
-      if (autofixes >= FINISH_CONCURRENCY) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'autofix cap this tick' }); continue; }
+      if (autofixes >= concurrency) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'autofix cap this tick' }); continue; }
       autofixes++;
       if (!apply) { out.push({ pr: pr.number, head: pr.head, kind, state: 'would-run', why: `would autofix ${red.failed.map(s => s.name).join(', ')}` }); continue; }
       const r = d.autofix(pr, red);
@@ -230,7 +240,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
     }
     if (kind === 'pregate' || kind === 'pregate-retry') {
       const what = kind === 'pregate-retry' ? `pregate --light retry (not ${avoidHost ?? '?'})` : 'pregate --light';
-      if (running >= FINISH_CONCURRENCY) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `finisher ${running}/${FINISH_CONCURRENCY} running` }); continue; }
+      if (running >= concurrency) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `finisher ${running}/${concurrency} running` }); continue; }
       if (!apply) { out.push({ pr: pr.number, head: pr.head, kind, state: 'would-run', why: `would launch ${what}` }); running++; continue; }
       let preparedSpec = false;
       if (d.stateRoot) {
@@ -257,7 +267,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
       running++;
       out.push({ pr: pr.number, head: pr.head, kind, state: 'queued', why: `${what} launched${r.pid ? ` pid ${r.pid}` : ''}` });
     } else if (kind === 'refresh' || kind === 'rebuild') {
-      if (refreshes >= FINISH_CONCURRENCY) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'refresh cap this tick' }); continue; }
+      if (refreshes >= concurrency) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: 'refresh cap this tick' }); continue; }
       refreshes++;
       if (!apply) { out.push({ pr: pr.number, head: pr.head, kind, state: 'would-run', why: kind === 'rebuild' ? 'would rebuild the stack child onto main' : 'would merge origin/main into the branch' }); continue; }
       const ctx = parentHeads?.length ? { parentHeads } : undefined;
@@ -265,17 +275,17 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
       // transient: retried next tick (a moved / closed head is a new decision next tick anyway)
       // hand-busy (a hand's uncommitted / unpushed work on the branch · kit/smart-merge handBusy) waits like author-active.
       if (r.result === 'error' || r.result === 'busy' || r.result === 'head-moved' || r.result === 'closed' || r.result === 'hand-busy') { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `smart-merge ${r.result}: ${r.why ?? '?'}` }); continue; }
-      if (r.result === 'needs-llm' && d.launchResolve && running < FINISH_CONCURRENCY) {
+      if (r.result === 'needs-llm' && d.launchResolve && resolving < resolveCap) {
         const l = d.launchResolve(pr, ctx);
         if (l.ok) {
-          running++;
+          resolving++;
           const why = `LLM capsule resolving ${r.why ?? 'conflict hunks'}${l.pid ? ` pid ${l.pid}` : ''}`;
           book.jobs[key] = { pr: pr.number, head: pr.head, kind, state: 'resolving', at, why, smart: true, ...(l.pid ? { pid: l.pid } : {}), ...(l.log ? { log: l.log } : {}) };
           out.push({ pr: pr.number, head: pr.head, kind, state: 'resolving', why });
           continue;
         }
       }
-      if (r.result === 'needs-llm' && d.launchResolve && running >= FINISH_CONCURRENCY) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `finisher ${running}/${FINISH_CONCURRENCY} running` }); continue; }
+      if (r.result === 'needs-llm' && d.launchResolve && resolving >= resolveCap) { out.push({ pr: pr.number, head: pr.head, kind, state: 'busy', why: `finisher ${resolving}/${resolveCap} resolving` }); continue; }
       const state: FinishState = r.result === 'conflict' || r.result === 'guard' || r.result === 'needs-llm' || r.result === 'needs-force' ? 'conflict'
         : r.result === 'merged' || r.result === 'rebuilt' ? 'refreshed' : kind === 'rebuild' ? 'pass' : 'failed';
       const why = r.result === 'merged' ? `merged origin/main → ${r.newHead?.slice(0, 12)}`

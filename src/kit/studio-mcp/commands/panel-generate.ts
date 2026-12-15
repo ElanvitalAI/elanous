@@ -1,0 +1,21 @@
+import { resolve } from 'node:path';
+import { appPolicy, defineAppCommand } from '../app-bridge.js';
+
+export const panelGenerate = defineAppCommand({
+  id: 'panel.generate',
+  title: appPolicy.titles.panel,
+  input: {
+    type: 'object', required: ['text'],
+    properties: {
+      panel: { type: 'string', enum: appPolicy.panels },
+      text: { type: 'string', maxLength: appPolicy.max_text_length },
+      brand_kit: { type: 'string' },
+    },
+  },
+  output: {
+    type: 'object', required: ['panel_id', 'png_path'],
+    properties: { panel_id: { type: 'string' }, png_path: { type: 'string' }, notes: { type: 'array', items: { type: 'string' } } },
+  },
+  resolvePaths: (cwd, args) => typeof args.brand_kit === 'string'
+    ? { ...args, brand_kit: resolve(cwd, args.brand_kit) } : args,
+});

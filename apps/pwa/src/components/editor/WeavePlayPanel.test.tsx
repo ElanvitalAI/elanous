@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { act, create } from 'react-test-renderer';
+import { DaemonContext, type DaemonContextValue } from '../providers/DaemonProvider';
+import { createDesignBoard } from '../../../../../src/design/design-model';
 import { WeavePlayOutputs } from './WeavePlayPanel';
 import { FAKE_GRAPH } from './weave-play-fake';
 import { fakePlayDoor } from './weave-play-fake';
@@ -81,6 +83,48 @@ describe('WEAVE-PLAY-CANVAS result panel', () => {
     let tree!: ReturnType<typeof create>;
     act(() => { tree = create(<WeavePlayOutputs graph={graph} outputs={[{ kind: 'message', node: 'crew', title: 't', body: 'b' }, { kind: 'message', node: 'draft', title: 't', body: 'b' }]} />); });
     expect(byEl(tree.root, 'weave.play.output.elan-sim-unlinked')).toHaveLength(1);
+    act(() => tree.unmount());
+  });
+
+  test('design output draws the thumbnail, keeps the exact canvas target, and explains missing media', () => {
+    let tree!: ReturnType<typeof create>;
+    const output = { kind: 'design', node: 'generate', title: 'Signup', body: '' } as const;
+    act(() => { tree = create(<WeavePlayOutputs outputs={[
+      { ...output, design: { mediaRef: 'https://example.test/signup.png', boardId: 'signup', frameId: 'variant & 2', projectId: 'shop' } },
+      { ...output, design: { boardId: 'signup', frameId: 'draft', reason: '시안 생성 중단' } },
+      { ...output, design: { mediaRef: ' ' } },
+    ]} />); });
+    expect(oneEl(tree.root, 'weave.play.output.design.thumbnail').props.src).toBe('https://example.test/signup.png');
+    expect(oneEl(tree.root, 'weave.play.output.design.open').props.href).toBe('/design/canvas?board=signup&frame=variant%20%26%202&project=shop');
+    expect(tree.root.findAllByProps({ 'data-el': 'weave.play.output.design.reason' }).map(text))
+      .toEqual(['시안 생성 중단', 'mediaRef 없음']);
+    act(() => tree.unmount());
+  });
+
+  test('an opaque media reference reuses the stored frame preview', async () => {
+    const board = createDesignBoard({
+      id: 'signup', projectId: 'shop', title: 'Signup', updatedAt: '2026-12-14T00:00:00Z',
+      frames: [
+        { id: 'original', title: 'Original', stepId: null, device: 'web', width: 800, height: 600, layers: [] },
+        { id: 'variant', title: 'Variant', stepId: null, device: 'web', width: 800, height: 600,
+          layers: [{ id: 'heading', kind: 'text', name: 'Generated heading', tokenRefs: {} }] },
+      ],
+    });
+    const requests: string[] = [];
+    const daemon = { client: { fetchResponse: async (path: string) => {
+      requests.push(path);
+      return Response.json({ ok: true, board });
+    } } } as unknown as DaemonContextValue;
+    let tree!: ReturnType<typeof create>;
+    await act(async () => {
+      tree = create(<DaemonContext.Provider value={daemon}>
+        <WeavePlayOutputs outputs={[{ kind: 'design', node: 'generate', title: 'Signup', body: '',
+          design: { mediaRef: 'design/signup/variant', boardId: 'signup', frameId: 'variant', projectId: 'shop' } }]} />
+      </DaemonContext.Provider>);
+    });
+    expect(requests).toEqual(['/v1/design/boards/signup?project=shop']);
+    expect(oneEl(tree.root, 'design.canvas.frame').props['data-frame-id']).toBe('variant');
+    expect(text(oneEl(tree.root, 'weave.play.output.design.thumbnail'))).toContain('Generated heading');
     act(() => tree.unmount());
   });
 

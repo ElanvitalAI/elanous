@@ -2,7 +2,7 @@
 // was still acting) read state before the first wrote it → false «acted-0» and «hand action lease is held» against itself.
 // The CLI tick door now runs every agent through runLockedTick: a busy home skips the second tick instead of doubling it.
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runLockedTick, type TickHolder } from './locked-tick.js';
@@ -23,9 +23,53 @@ describe('runLockedTick — one tick per agent home', () => {
     expect('skipped' in await runLockedTick(home, async () => ({ at: 'z' }))).toBe(false);
   });
 
+  // TICK-RECORD-NO-CLOBBER (12-14 · judge-butler last-tick.json = {"at"} only → greens_per_hour · judge_queue_median_wait ·
+  // frozen_hands · live_wait_cells «모름»): the judge-butler.tick runner saves its full report, the listed door returned {at}.
+  test('a report the body wrote during this tick survives the wrapper return; an earlier tick file does not leak keys', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'locked-tick-own-'));
+    const file = join(home, 'last-tick.json');
+    writeFileSync(file, JSON.stringify({ at: '2026-12-14T09:00:00.000Z', kpi: { greensLastHour: 99 }, oldOnly: true }));
+    utimesSync(file, new Date(Date.now() - 600_000), new Date(Date.now() - 600_000));
+    await runLockedTick(home, async () => {
+      writeFileSync(file, JSON.stringify({ at: 'body', kpi: { greensLastHour: 3, judgeQueueMedianWaitMin: 12, liveWaitCells: 2 }, frozenHands: 0, budget: { tickSec: 52 } }));
+      return { at: new Date().toISOString() };
+    }, () => new Date('2026-12-14T09:55:18.075Z'));
+    const kept = JSON.parse(readFileSync(file, 'utf8'));
+    expect(kept).toEqual({ at: '2026-12-14T09:55:18.075Z', kpi: { greensLastHour: 3, judgeQueueMedianWaitMin: 12, liveWaitCells: 2 }, frozenHands: 0, budget: { tickSec: 52 } });
+    // review r1 must-fix: a rewrite that keeps the SAME mtime (atomic tmp + rename, mtime pinned back) is still this tick's report
+    const pinned = new Date(Date.now() - 600_000);
+    utimesSync(file, pinned, pinned);
+    await runLockedTick(home, async () => {
+      const tmp = `${file}.body.tmp`;
+      writeFileSync(tmp, JSON.stringify({ at: 'body', kpi: { greensLastHour: 4 }, scaleQueue: [{ cell: 'CELL-A', reason: 'sign' }] }));
+      utimesSync(tmp, pinned, pinned);
+      renameSync(tmp, file);
+      return { at: 'x' };
+    }, () => new Date('2026-12-14T10:00:00.000Z'));
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ at: '2026-12-14T10:00:00.000Z', kpi: { greensLastHour: 4 }, scaleQueue: [{ cell: 'CELL-A', reason: 'sign' }] });
+    // review r2: an IN-PLACE rewrite keeping inode · size · mtime (same-length bytes, mtime pinned back) is still this tick's report
+    const same = JSON.stringify({ at: 'body', kpi: { greensLastHour: 5 } });
+    writeFileSync(file, JSON.stringify({ at: 'body', kpi: { greensLastHour: 6 } }));
+    utimesSync(file, pinned, pinned);
+    await runLockedTick(home, async () => { writeFileSync(file, same); utimesSync(file, pinned, pinned); return { at: 'x' }; }, () => new Date('2026-12-14T10:01:00.000Z'));
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ at: '2026-12-14T10:01:00.000Z', kpi: { greensLastHour: 5 } });
+    // review r4: an earlier file whose `at` lies in the FUTURE (clock skew) and a body that writes nothing → replaced, not merged
+    writeFileSync(file, JSON.stringify({ at: new Date(Date.now() + 3_600_000).toISOString(), kpi: { greensLastHour: 9 }, scaleQueue: [{ cell: 'OLD' }] }));
+    utimesSync(file, pinned, pinned);
+    await runLockedTick(home, async () => ({ at: 'x' }), () => new Date('2026-12-14T10:02:00.000Z'));
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ at: '2026-12-14T10:02:00.000Z' });
+    // a body that writes nothing this tick: the earlier report is replaced, not merged (no stale KPI carried forward)
+    utimesSync(file, new Date(Date.now() - 600_000), new Date(Date.now() - 600_000));
+    await runLockedTick(home, async () => ({ at: 'x', acted: [] as string[] }), () => new Date('2026-12-14T10:05:00.000Z'));
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ at: '2026-12-14T10:05:00.000Z', acted: [] });
+  });
+
   test('the loop-agent tick door locks every agent, not only train-manager', () => {
     const src = readFileSync(resolve(import.meta.dir, '../../loop-agent/cli.ts'), 'utf8');
-    expect(src).toContain("const tick = await (await import('../kit/tick-lock/locked-tick.js')).runLockedTick(agentHome(stateRoot, id), run, () => new Date(), {");
+    // RUN-DOCTOR-ACT-ZERO-1 (#45016) moved the lock in front of the timeout-policy walk: one runLockedTick over the agent home for
+    // the listed (v3) and the v2 door alike — the literal pinned the pre-#45016 one-liner and failed on main since
+    expect(src).toContain("const home = agentHome(stateRoot, id);");
+    expect(src).toContain('const tick = await tickLock.runLockedTick(home, async () => {');
     expect(src).toContain('if (tick.stale) process.exitCode = 1;');
     expect(src).not.toContain("id === 'train-manager'\n        ? await");
     expect(existsSync(resolve(import.meta.dir, 'locked-tick.ts'))).toBe(true);

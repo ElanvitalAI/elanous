@@ -66,6 +66,10 @@ signatures:
   - { id: train-split, class: data, recipe: train-follow-lease, match: 'train .*(while|not on) .*lease|ledger divergence|two trains' }
   - { id: retired-unit-lookup, class: service, recipe: retired-unit-mask, match: 'legacy unit .*not-found|retired' }
   - { id: review-zero, class: brain, recipe: brain-failover, match: '0 verdicts|codex auth missing|reviewer brain' }
+  # ── 12-14 07:00 조사 dry-run 사고(launchd 최소 환경 · 사람 로그인 만료) ──
+  - { id: tailnet-name-taken, class: network, recipe: retry, match: 'stale offline node' }   # 사람만 지움(관리 콘솔) — 재시도 2 → 카드
+  - { id: env-tool-missing, class: env, recipe: env-path, match: 'env: \S+ not found|command not found' }
+  - { id: gcloud-identity, class: credential, recipe: gcloud-automation-identity, match: 'automation identity unavailable|Reauthentication|gcloud auth login' }
   # ── 무인 비상 특유 ──
   - { id: incr-damaged, class: data, recipe: chain-skip-damaged-incr, match: 'incr .*(checksum|corrupt|damaged)' }
   - { id: gcs-auth, class: credential, recipe: gcs-sa-reauth, match: 'gcs .*(401|invalid_grant|expired)' }
@@ -122,4 +126,6 @@ recipes:
   backup-trigger-one-side: { action: ledger-fix, door: backup-trigger-one-side, then: retry, note: '제품 hq-backup-chain-* 만 live · 옛 cron-hq-backup-chain-* retire(정식 문)' }
   desk-follow-lease: { action: substitute, port: desk-follow-lease, then: retry, note: '옛 본부 접수처 queued 를 새 본부 접수처에 같은 kind·by·params 로 재접수 뒤 옛 쪽 취소(주인만 재접수 가능한 줄은 건너뜀 · 12-13 19:46 손 절차)' }
   cred-restore-again: { action: ledger-fix, door: cred-restore, then: retry, note: '금고 hq-core 묶음을 대상 HOME 에 다시 펼침(값 출력 0 · ssh 줄 덧붙여 합침)' }
+  env-path: { action: ledger-fix, door: env-path, then: retry, note: '어댑터 선언 PATH(설치본 eln · bun · gcloud)로 도구를 다시 찾음 · launchd/cron 최소 환경' }
+  gcloud-automation-identity: { action: ledger-fix, door: gcloud-automation-identity, then: retry, note: '자동화 SA 자격 활성(OPS-NO-HUMAN-REAUTH · GSM 키) — 사람 로그인 만료와 무관' }
   rewind-restore: { action: rewind, to: f2-restore, note: '복원된 상태가 손상 → 복원부터 다시' }

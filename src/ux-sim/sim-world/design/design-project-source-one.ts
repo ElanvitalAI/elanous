@@ -224,12 +224,12 @@ export async function runDesignProjectSourceOneScene(
     const checks: Record<string, boolean> = {
       'S0 home: no-repository': s0Home.reason === 'no-repository' && s0Home.boards.length === 0,
       'S0 Send to Canvas asks for a folder': /^Open a folder as a project first/u.test(s0Note) && s0Folder === null,
-      'E1 home board in defaultRepo': e1Made.ok && e1Home.repoRoot === cfgDir && e1Home.boards.length === 1,
+      'E1 home board in defaultRepo': e1Made.ok && e1Home.repoRoot === cfgDir && e1Home.boards.length === 1 && e1Home.boards[0]?.title === 'Configured',
       'E1 Send to Canvas saves into defaultRepo': !/Open a folder/u.test(e1Note) && e1Layers.length === 1 && e1Layers[0] === 1,
       'E2 folder opened + made the open project': opened?.ok === true,
       'E2 activation refused → not done, says so': refusedOpen?.ok === false && refusedOpen.message.includes("Open Folder") && refusedHome.repoRoot === openedDir,
       'E2 home = opened folder (empty)': e2HomeBefore.repoRoot === openedDir && e2HomeBefore.reason === null && e2HomeBefore.boards.length === 0,
-      'E2 board create lands in folder': e2Made.ok && e2Home.boards.length === 1 && e2Made.ok && e2Home.boards[0]?.id === e2Made.board.id,
+      'E2 board create lands in folder': e2Made.ok && e2Home.boards.length === 1 && e2Home.boards[0]?.title === 'Rooms' && e2Home.boards[0]?.id === e2Made.board.id,
       'E2 Send to Canvas + group in the same board': !/Open a folder/u.test(e2Note) && e2Group.sent === true && e2Layers.length === 1 && e2Layers[0] === 2,
       'E2 Save Component folder = home folder': e2Component === openedDir && e2Saved?.folder === openedDir,
       'E2 saved component is in the folder and on the home': listProjectComponents(openedDir).length === 1 && listProjectComponents(cfgDir).length === 0

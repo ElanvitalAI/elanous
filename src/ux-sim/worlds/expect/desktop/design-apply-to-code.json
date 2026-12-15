@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "desktop/DESIGN-APPLY-TO-CODE-UI": {
+      "expect": "green",
+      "reason": "Reviews the actual API diff and checks one approved goal or zero rejected goals.",
+      "greenSince": "2026-12-12"
+    },
     "desktop/DESIGN-APPLY-TO-CODE-RULE": {
       "expect": "green",
       "reason": "Checks the actual design CSS apply entry point and filesystem result.",

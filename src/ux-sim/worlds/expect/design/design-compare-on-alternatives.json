@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-COMPARE-ON-ALTERNATIVES": {
+      "expect": "green",
+      "greenSince": "2026-12-13 POST-LAND-CORE-45707",
+      "reason": "Two synthetic drafts of a board loaded through the nexus design route sit on one comparison card (A,B) with the SimKit b-better badge; picking B saves only B through saveDesignBoard, and a missing or failed measurement shows «미측정» while the pick still saves B."
+    }
+  }
+}

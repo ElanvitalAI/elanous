@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAPTAIN-PROFILE-BRAIN-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-14 CAPTAIN-PROFILE-BRAIN-DOOR",
+      "reason": "The captain's turn follows the brain door over the profile's fixed chain: the expired claude brain (12-08 minih login expiry) is reported to the door as a brain-observed fact, the door is re-asked, and the next provider answers; door refusal (all candidates tried) and an invalid door policy surface as errors without any fixed-chain bypass (contract C3)."
+    }
+  }
+}

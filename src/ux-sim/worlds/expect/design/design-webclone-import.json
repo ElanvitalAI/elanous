@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-WEBCLONE-IMPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "In the network-zero world the real board endpoint imports measured layers and tokens and reopens them from the project store. A damaged role box returns a reason and leaves no board."
+    }
+  }
+}

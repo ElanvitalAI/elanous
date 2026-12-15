@@ -362,3 +362,36 @@ export class AppWebDriveStore {
     return this.readFile(row.tenant_id, row.entry_id);
   }
 }
+
+// Browser app frames retain their own origin so permissions such as camera work.
+// Keep Nexus documents out of cross-origin frame navigations, including redirects.
+function shellFrameRequest(req: Request): boolean {
+  const destination = req.headers.get('sec-fetch-dest');
+  return destination === 'iframe' || destination === 'frame' || destination === 'object' || destination === 'embed';
+}
+
+export function refuseForeignAppFrame(req: Request): Response | undefined {
+  if (shellFrameRequest(req) && req.headers.get('sec-fetch-site') !== 'same-origin') {
+    return new Response(null, { status: 403, headers: { 'cache-control': 'no-store' } });
+  }
+}
+
+export function protectBrowserShellResponse(req: Request, response: Response): Response {
+  // Preserve the shell's existing same-origin embeddings. A cached top-level
+  // response must never be interchangeable with an explicitly framed response.
+  const sameOriginFrame = shellFrameRequest(req) && req.headers.get('sec-fetch-site') === 'same-origin';
+  const headers = new Headers(response.headers);
+  headers.append('vary', 'Sec-Fetch-Dest, Sec-Fetch-Site');
+  headers.append('content-security-policy', sameOriginFrame ? "frame-ancestors 'self'" : "frame-ancestors 'none'");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+export async function markBrowserAppShell(response: Response): Promise<Response> {
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) return response;
+  const html = await response.text();
+  const marked = html.replace(/<head(?:\s[^>]*)?>/i, '$&<meta name="elanous-app-frame-guard">');
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('etag');
+  return new Response(marked, { status: response.status, headers });
+}

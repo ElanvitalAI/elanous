@@ -1,8 +1,77 @@
-import { loadFleetBatchPolicy, runFleetBatch, type BatchFleet, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
-import { createRemoteBatchFleet, runRemoteFleetCapsule } from '../../../worker/fleet-batch-remote.js';
+import { loadFleetBatchPolicy, runFleetBatch, type BatchFleet, type BatchGoal, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
+import { createRemoteBatchFleet, liveBatchRemote, runRemoteFleetCapsule } from '../../../worker/fleet-batch-remote.js';
+import { childResultPr } from '../../../worker/fleet-decompose-outcomes.js';
+import { loadRemoteUniversePolicy } from '../../../worker/remote-universe.js';
 import type { FleetCollect, FleetSpawnRequest } from '../../../worker/fleet.js';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import type { SimWorldScenario } from '../types.js';
+import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
+
+// CHILD-HARNESS-BATCH-REMOTE-SPAWN-4 · -6 — the placed batch through the production SSH adapter (liveBatchRemote): only the ssh
+// binary is faked. A probe answers its exit code · a run reads its goal line from stdin and prints the worker's batch receipt.
+type SshReply = { readonly code: number; readonly stdout?: string };
+const remoteResult = 'CHILD_RESULT CELL-4 pr=41 head=abcdef012345';
+const workerReceipt = (goal: { readonly id?: string; readonly goal: string }, summary: string): string => JSON.stringify({
+  plan: { kind: 'child-harness' },
+  envelopes: [{ id: goal.id, goal: goal.goal, lane: `lane:${goal.id}`, workerId: 'remote-child', state: 'done', summary, outputPr: 'example/project#41', left: [] }],
+});
+
+function sshDevice(plan: (host: string, kind: 'probe' | 'run', goal: { readonly id?: string; readonly goal: string } | null) => SshReply, calls: string[]) {
+  return (argv: readonly string[]): ChildProcessWithoutNullStreams => {
+    const host = argv[argv.length - 2]!;
+    const kind = argv[argv.length - 1]!.includes('command -v') ? 'probe' : 'run';
+    calls.push(`${kind}:${host}`);
+    const out = new PassThrough();
+    const err = new PassThrough();
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: out, stderr: err, kill: () => true }) as
+      unknown as ChildProcessWithoutNullStreams;
+    const reply = (goal: { readonly id?: string; readonly goal: string } | null): void => {
+      const { code, stdout = '' } = plan(host, kind, goal);
+      let open = 2;
+      const ended = (): void => { if (--open === 0) child.emit('close', code, null); };
+      out.once('end', ended);
+      err.once('end', ended);
+      const bytes = Buffer.from(stdout);
+      // The first chunk ends inside a multi-byte character: the HQ artifact must still be byte-exact.
+      const split = bytes.indexOf(0xc3) + 1;
+      if (split > 0) out.write(bytes.subarray(0, split));
+      out.end(bytes.subarray(Math.max(split, 0)));
+      err.end();
+    };
+    if (kind === 'probe') setTimeout(() => reply(null), 0);
+    else child.stdin.once('data', (line: Buffer) => {
+      const [goal] = JSON.parse(line.toString().split('\n', 1)[0]!) as Array<{ readonly id?: string; readonly goal: string }>;
+      setTimeout(() => reply(goal!), 0);
+    });
+    return child;
+  };
+}
+
+/** One goal placed from the HQ through liveBatchRemote · the claim, the lease waits and the receipt are observed. */
+async function placedRun(ctx: SimWorldScenarioContext, eligible: readonly string[], plan: Parameters<typeof sshDevice>[0]) {
+  const calls: string[] = [];
+  const waits: number[] = [];
+  const goal: BatchGoal = { id: 'CELL-4', cellId: 'CELL-4', goal: 'Build feature' };
+  const result = await runFleetBatch({
+    goals: [goal], kind: 'child-harness', policy: loadFleetBatchPolicy(),
+    host: { hostname: 'hq', totalRamMb: 4096, freeRamMb: 0, cpus: 4, load1: 4 }, hqHost: 'hq', hqIdentity: 'hq',
+    byHost: { hq: { idle: 9, working: 0 }, 'worker-a': { idle: 3, working: 0 }, 'worker-b': { idle: 2, working: 0 } },
+    eligibleRemoteHosts: eligible,
+    sleep: async (ms) => { waits.push(ms); },
+    fleet: {
+      async spawn() { throw new Error('HQ must never spawn'); },
+      async collect() { throw new Error('HQ must never collect'); },
+      async stop() { throw new Error('HQ must never stop a local child'); },
+    },
+    cellDoor: { claim({ cellId }) { calls.push(`claim:${cellId}`); return { ok: true }; }, bind() {}, release({ cellId }) { calls.push(`release:${cellId}`); } },
+    remote: liveBatchRemote('https://example.invalid/fleet/repo.git', loadFleetBatchPolicy().goalTimeoutMin * 60_000,
+      { exec: sshDevice(plan, calls), artifactRoot: join(ctx.universeRoot, 'fleet-result-artifacts') }),
+  });
+  return { calls, waits, envelope: result.envelopes[0]! };
+}
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CHILD-HARNESS-BATCH-REMOTE-SPAWN',
@@ -54,7 +123,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           return { code: 0, stdout: JSON.stringify({ reply: JSON.stringify(completion) }), stderr: '' };
         },
       }),
-      host: { hostname: 'hq', totalRamMb: 32768, freeRamMb: 32768, cpus: 8 }, hqHost: 'hq',
+      host: { hostname: 'hq', totalRamMb: 32768, freeRamMb: 32768, cpus: 8 }, hqHost: 'hq', hqIdentity: 'hq',
       byHost: { 'worker-a': { idle: 1, working: 0 }, 'worker-b': { idle: 2, working: 0 } },
       llmSlots: 1,
       policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true },
@@ -78,7 +147,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let startFailures = 0;
       const batch = await runFleetBatch({
         goals: ['retry-1', 'retry-2', 'retry-3', 'retry-4'].map((goal) => ({ goal })), kind: 'child-harness', fleet: localFleet,
-        sleep: () => new Promise((r) => setTimeout(r, 0)), host: hqHost, hqHost: 'hq', byHost: { 'worker-c': { idle: 4, working: 0 } }, llmSlots: 4, policy,
+        sleep: () => new Promise((r) => setTimeout(r, 0)), host: hqHost, hqHost: 'hq', hqIdentity: 'hq', byHost: { 'worker-c': { idle: 4, working: 0 } }, llmSlots: 4, policy,
         remoteFleet: (host) => createRemoteBatchFleet(host, {
           timeoutMs: 1000, log: () => {},
           captureUniverse: async () => ({ patch: null, stamp: { kind: 'sim', headSha: sha, baseSha: sha, configDirId: 'scene', stateRootName: 'scene', patchHash: null, patchBytes: 0 } }),
@@ -133,7 +202,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const result = await runFleetBatch({
       goals: [{ goal: 'Build feature', cellId: 'CELL-1' }], kind: 'child-harness', fleet,
-      host: { hostname: 'hq', totalRamMb: 4096, freeRamMb: 0, cpus: 4, load1: 4 }, hqHost: 'hq',
+      host: { hostname: 'hq', totalRamMb: 4096, freeRamMb: 0, cpus: 4, load1: 4 }, hqHost: 'hq', hqIdentity: 'hq',
       byHost: {
         hq: { idle: 9, working: 0 }, 'untagged-worker': { idle: 8, working: 0 },
         'worker-a': { idle: 3, working: 0 }, 'worker-b': { idle: 2, working: 0 },
@@ -171,6 +240,80 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       'expire:worker-b@90', 'probe:worker-c@90', 'spawn:worker-c@90', 'collect:worker-c@90', 'release:CELL-1@90'];
     if (result.envelopes[0]?.state !== 'done' || JSON.stringify(actions) !== JSON.stringify(expected)) {
       return { ok: false, reason: 'Unexpected placed batch event sequence', diff: JSON.stringify({ expected, actions, envelopes: result.envelopes }) };
+    }
+    return { ok: true };
+  },
+}, {
+  id: 'CHILD-HARNESS-BATCH-REMOTE-SPAWN-4',
+  title: 'The production SSH adapter returns a remote CHILD_RESULT, skips an unreachable worker, redispatches after lease expiry and spills an oversized receipt',
+  async run(ctx) {
+    const inline = loadRemoteUniversePolicy().batchResult.inlineMaxMb * 1024 * 1024;
+    let oversized = '';
+    const cases = {
+      'child-result': await placedRun(ctx, ['worker-a', 'worker-b'], (_h, kind, goal) =>
+        kind === 'probe' ? { code: 0 } : { code: 0, stdout: workerReceipt(goal!, `built\n${remoteResult}`) }),
+      unreachable: await placedRun(ctx, ['worker-a', 'worker-b'], (host, kind, goal) =>
+        kind === 'probe' ? { code: host === 'worker-a' ? 255 : 0 } : { code: 0, stdout: workerReceipt(goal!, `built\n${remoteResult}`) }),
+      'lease-expiry': await placedRun(ctx, ['worker-a', 'worker-b'], (host, kind, goal) =>
+        kind === 'probe' ? { code: 0 } : host === 'worker-a' ? { code: 255 } : { code: 0, stdout: workerReceipt(goal!, `built\n${remoteResult}`) }),
+      artifact: await placedRun(ctx, ['worker-a', 'worker-b'], (_h, kind, goal) => {
+        if (kind === 'probe') return { code: 0 };
+        oversized = workerReceipt(goal!, `${'x'.repeat(inline)}é\n${remoteResult}`);
+        return { code: 0, stdout: oversized };
+      }),
+    };
+    const observed = Object.entries(cases).map(([name, c]) => ({
+      case: name, calls: c.calls, waits: c.waits, state: c.envelope.state, pr: childResultPr(c.envelope.summary, 'CELL-4'),
+      outputPr: c.envelope.outputPr ?? null, artifact: c.envelope.artifactPath !== undefined,
+    }));
+    ctx.recorder.event('fleet.remote-batch-cases', { observed });
+    const full = ['claim:CELL-4', 'probe:worker-a', 'run:worker-a', 'release:CELL-4'];
+    const expected = [
+      { case: 'child-result', calls: full, waits: [], state: 'done', pr: 41, outputPr: 'example/project#41', artifact: false },
+      { case: 'unreachable', calls: ['claim:CELL-4', 'probe:worker-a', 'probe:worker-b', 'run:worker-b', 'release:CELL-4'], waits: [], state: 'done', pr: 41, outputPr: 'example/project#41', artifact: false },
+      { case: 'lease-expiry', calls: ['claim:CELL-4', 'probe:worker-a', 'run:worker-a', 'probe:worker-b', 'run:worker-b', 'release:CELL-4'], waits: [90_000], state: 'done', pr: 41, outputPr: 'example/project#41', artifact: false },
+      { case: 'artifact', calls: full, waits: [], state: 'done', pr: 41, outputPr: 'example/project#41', artifact: true },
+    ];
+    if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+      return { ok: false, reason: 'Placed batch cases diverged from the SSH adapter contract', diff: JSON.stringify({ expected, observed }) };
+    }
+    const saved = cases.artifact.envelope.artifactPath!;
+    if (!readFileSync(saved).equals(Buffer.from(oversized)) || cases.artifact.envelope.summary.includes('xxxx')) {
+      return { ok: false, reason: 'The oversized receipt was not kept whole outside the envelope', diff: cases.artifact.envelope.summary.slice(0, 300) };
+    }
+    return { ok: true };
+  },
+}, {
+  id: 'CHILD-HARNESS-BATCH-REMOTE-SPAWN-6',
+  title: 'A remote child output over 16 MiB arrives through HQ as a readable artifact path',
+  async run(ctx) {
+    const inline = loadRemoteUniversePolicy().batchResult.inlineMaxMb * 1024 * 1024;
+    let stdout = '';
+    const { calls, envelope } = await placedRun(ctx, ['worker-a'], (_h, kind, goal) => {
+      if (kind === 'probe') return { code: 0 };
+      stdout = workerReceipt(goal!, `${'é'.repeat(inline / 2)}x\n${remoteResult}`);
+      return { code: 0, stdout };
+    });
+    const path = envelope.artifactPath ?? '';
+    const root = join(ctx.universeRoot, 'fleet-result-artifacts');
+    const receipt = path ? (JSON.parse(readFileSync(path, 'utf8')) as { envelopes: Array<{ summary: string }> }).envelopes[0]!.summary : '';
+    const lines = envelope.summary.split('\n');
+    const observed = {
+      inlineLimit: inline, receiptBytes: Buffer.byteLength(stdout), calls, state: envelope.state, outputPr: envelope.outputPr ?? null,
+      underRoot: path.startsWith(`${root}/result-`) && path.endsWith('/receipt.json'),
+      modes: path ? [statSync(path).mode & 0o777, statSync(join(path, '..')).mode & 0o777] : [],
+      byteExact: path !== '' && readFileSync(path).equals(Buffer.from(stdout)),
+      receiptTail: receipt.slice(-remoteResult.length - 2),
+      summary: [lines.length, lines[0] === `worker-a: remote receipt (${Buffer.byteLength(stdout)} bytes) exceeded the ${inline}-byte inline limit · artifact ${path}`, lines[1]],
+    };
+    ctx.recorder.event('fleet.remote-batch-artifact', observed);
+    const expected = {
+      inlineLimit: 16_777_216, receiptBytes: observed.receiptBytes, calls: ['claim:CELL-4', 'probe:worker-a', 'run:worker-a', 'release:CELL-4'],
+      state: 'done', outputPr: 'example/project#41', underRoot: true, modes: [0o600, 0o700], byteExact: true,
+      receiptTail: `x\n${remoteResult}`, summary: [2, true, remoteResult],
+    };
+    if (observed.receiptBytes <= 16_777_216 || JSON.stringify(observed) !== JSON.stringify(expected)) {
+      return { ok: false, reason: 'HQ did not return a readable artifact with the whole remote result', diff: JSON.stringify({ expected, observed }) };
     }
     return { ok: true };
   },

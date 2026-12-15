@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HOT-FILE-SPLIT-WORK-CANVAS-A8D826": {
+      "expect": "green",
+      "reason": "Work canvas preserves unrecognized keys, non-artifact events, and unresolved artifact references.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

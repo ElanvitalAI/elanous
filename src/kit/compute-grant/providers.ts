@@ -3,6 +3,9 @@
 // An adapter gets the key from the relay for one run and nothing else keeps it: it is not returned, not logged, and any text that
 // leaves the adapter (errors) is scrubbed of it. The adapter must end what it started (a pod is terminated in `finally`), and
 // must stop at the job's deadline.
+import { gunzipSync } from 'node:zlib';
+import { setTimeout as delay } from 'node:timers/promises';
+import { failureReason, HiggsfieldAuth, HiggsfieldFailure, limit, loadHiggsfieldPolicy } from '../higgsfield/auth.js';
 import type { GrantJobSpec } from './policy.js';
 
 export type ProviderKind = 'llm' | 'media' | 'gpu' | 'saas';
@@ -57,8 +60,12 @@ export interface ProviderRunResult {
   stillRunning?: boolean;
 }
 export interface ProviderRunCtx { key: string; jobRef: string; deadlineMs: number; signal?: AbortSignal; input?: Record<string, unknown> }
+type ResumeCtx = Pick<ProviderRunCtx, 'key' | 'signal' | 'deadlineMs'> & { requestId: string };
 export interface GrantProviderAdapter {
+  resume?(job: GrantJobSpec, ctx: ResumeCtx): Promise<ProviderRunResult>;
   id: string;
+  ready?: boolean;
+  canRun?(job: GrantJobSpec): boolean;
   run(job: GrantJobSpec, ctx: ProviderRunCtx): Promise<ProviderRunResult>;
 }
 
@@ -100,7 +107,7 @@ interface RunPodDeps { fetch?: Fetch; sleep?: (ms: number) => Promise<void>; now
 export class RunPodCallError extends Error { constructor(message: string, readonly definitive: boolean) { super(message); } }
 
 /** RunPod on-demand pod: pick the first allowed GPU type under the job's price cap → deploy → wait until the container runs →
- *  terminate. v1 output = the GPU that ran (gpu-probe); image-to-3d plugs its worker image and result fetch in here (M2). */
+ *  terminate. The output is the GPU that ran (gpu-probe). */
 export function runpodAdapter(deps: RunPodDeps = {}): GrantProviderAdapter {
   const doFetch: Fetch = deps.fetch ?? ((u, i) => fetch(u, i));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -256,15 +263,79 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
     return true;
   };
   const leave = () => { open--; waiters.shift()?.(); };
+  const pollPathOf = (job: GrantJobSpec, id: string) =>
+    job.meshyTask === 'image-to-3d' ? `/openapi/v1/image-to-3d/${encodeURIComponent(id)}` : `/openapi/v2/text-to-3d/${encodeURIComponent(id)}`;
+  const validTaskId = /^[A-Za-z0-9-]{8,80}$/;
   return {
     id: 'meshy',
+    async resume(job, ctx) {
+      const started = now();
+      const done = (ok: boolean, output: Record<string, unknown>, detail?: string): ProviderRunResult =>
+        ({ ok, output, seconds: (now() - started) / 1000, costMicros: 0, ...(detail ? { detail: maskKey(detail, ctx.key) } : {}) });
+      if (!validTaskId.test(ctx.requestId)) return done(false, {}, 'invalid-request-id');
+      if (ctx.signal?.aborted) return done(false, { taskId: ctx.requestId }, 'stopped');
+      if (now() >= ctx.deadlineMs) return done(false, { taskId: ctx.requestId, requestId: ctx.requestId }, 'poll-timeout');
+      let r: { status: number; body: any };
+      try {
+        const remainingMs = Math.max(1, ctx.deadlineMs - now());
+        const limit = AbortSignal.timeout(Math.min(callTimeoutMs, remainingMs));
+        const res = await doFetch(`${apiBase}${pollPathOf(job, ctx.requestId)}`, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${ctx.key}`, 'content-type': 'application/json' },
+          signal: ctx.signal ? AbortSignal.any([ctx.signal, limit]) : limit,
+        });
+        r = { status: res.status, body: await res.json().catch(() => null) };
+      } catch (e) {
+        if (ctx.signal?.aborted) return done(false, { taskId: ctx.requestId }, 'stopped');
+        if (now() >= ctx.deadlineMs) return done(false, { taskId: ctx.requestId, requestId: ctx.requestId }, 'poll-timeout');
+        return done(false, { taskId: ctx.requestId }, `meshy unreachable: ${(e as Error)?.message ?? e}`);
+      }
+      if (r.status === 429) return done(false, { taskId: ctx.requestId, requestId: ctx.requestId }, 'poll-timeout');
+      if (r.status !== 200 || !r.body || typeof r.body !== 'object') {
+        return done(false, { taskId: ctx.requestId }, `meshy answered ${r.status}`);
+      }
+      const t = r.body as MeshyTask;
+      if (t.status === 'SUCCEEDED') {
+        const glb = typeof t.model_urls?.glb === 'string' ? t.model_urls.glb : null;
+        return glb
+          ? done(true, { taskId: ctx.requestId, requestId: ctx.requestId, modelUrl: glb, thumbnailUrl: typeof t.thumbnail_url === 'string' ? t.thumbnail_url : null, format: 'glb' })
+          : done(false, { taskId: ctx.requestId }, 'meshy finished without a model link');
+      }
+      if (t.status === 'PENDING' || t.status === 'IN_PROGRESS') {
+        return done(false, { taskId: ctx.requestId, requestId: ctx.requestId }, 'poll-timeout');
+      }
+      if (t.status === 'FAILED' || t.status === 'CANCELED' || t.status === 'EXPIRED') {
+        return done(false, { taskId: ctx.requestId }, 'job-failed');
+      }
+      return done(false, { taskId: ctx.requestId }, 'invalid-response');
+    },
     async run(job, ctx) {
       const started = now();
       const price = job.usdPerRun != null ? Math.ceil(job.usdPerRun * 1e6) : 0;
       const done = (ok: boolean, output: Record<string, unknown>, charged: boolean, detail?: string): ProviderRunResult =>
         ({ ok, output, seconds: (now() - started) / 1000, costMicros: charged ? price : 0, ...(detail ? { detail: maskKey(detail, ctx.key) } : {}) });
-      const prompt = typeof ctx.input?.prompt === 'string' ? ctx.input.prompt.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
-      if (!prompt || prompt.length > 600) return done(false, {}, false, 'give a prompt of 1–600 characters (input.prompt)');
+      // the Meshy task this job creates: text → 3D (input.prompt) or image → 3D (input.image_b64 · same upload form as image-to-3d)
+      const image = job.meshyTask === 'image-to-3d';
+      let createPath: string; let createBody: string;
+      const pollPath = (id: string) => pollPathOf(job, id);
+      if (image) {
+        const b64 = typeof ctx.input?.image_b64 === 'string' ? ctx.input.image_b64.replace(/\s+/g, '') : '';
+        const head = /^[A-Za-z0-9+/]{16,}={0,2}$/.test(b64) ? Buffer.from(b64.slice(0, 24), 'base64') : Buffer.alloc(0);
+        const mime = head[0] === 0xff && head[1] === 0xd8 ? 'image/jpeg' : head.subarray(0, 4).toString('latin1') === '\x89PNG' ? 'image/png'
+          : head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp' : null;
+        if (!mime) return done(false, {}, false, 'give one JPG, PNG or WebP photo (input.image_b64)');
+        // the photo size is checked on its decoded bytes before Meshy is asked (review r1 · #46494): the relay body cap counts base64
+        // plus JSON, so a photo a little over the limit could slip past it and be created and charged
+        const bytes = Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);
+        if (job.maxImageBytes && bytes > job.maxImageBytes) return done(false, {}, false, `photo too large — at most ${Math.floor(job.maxImageBytes / 1048576)} MB (this one is ${(bytes / 1048576).toFixed(1)} MB)`);
+        createPath = '/openapi/v1/image-to-3d';
+        createBody = JSON.stringify({ image_url: `data:${mime};base64,${b64}`, ai_model: job.image, should_texture: true, target_formats: ['glb'] });
+      } else {
+        const prompt = typeof ctx.input?.prompt === 'string' ? ctx.input.prompt.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
+        if (!prompt || prompt.length > 600) return done(false, {}, false, 'give a prompt of 1–600 characters (input.prompt)');
+        createPath = '/openapi/v2/text-to-3d';
+        createBody = JSON.stringify({ mode: 'preview', prompt, ai_model: job.image });
+      }
       if (!job.image) return done(false, {}, false, 'job has no model yet');
       const call = async (path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> => {
         const limit = AbortSignal.timeout(callTimeoutMs);
@@ -276,12 +347,14 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
       async function task(): Promise<ProviderRunResult> {
       let taskId: string;
       try {
-        let r = await call('/openapi/v2/text-to-3d', { method: 'POST', body: JSON.stringify({ mode: 'preview', prompt, ai_model: job.image }) });
-        // 429 = Meshy's own rate / pending-task cap: nothing was created — wait (Retry-After or one poll) and ask again until the deadline
+        let r = await call(createPath, { method: 'POST', body: createBody });
+        // A create 429 leaves no task. Recheck the deadline after sleeping before posting again.
         while (r.status === 429 && now() < ctx.deadlineMs && !ctx.signal?.aborted) {
-          await sleep(pollMs);
-          r = await call('/openapi/v2/text-to-3d', { method: 'POST', body: JSON.stringify({ mode: 'preview', prompt, ai_model: job.image }) });
+          await sleep(Math.min(pollMs, ctx.deadlineMs - now()));
+          if (now() >= ctx.deadlineMs || ctx.signal?.aborted) break;
+          r = await call(createPath, { method: 'POST', body: createBody });
         }
+        if (r.status === 429) return done(false, {}, false, ctx.signal?.aborted ? 'stopped' : 'rate-limited');
         if (r.status >= 400 && r.status < 500) return done(false, {}, false, `meshy refused the task (${r.status}): ${String(r.body?.message ?? '')}`);
         if (r.status !== 200 && r.status !== 202 || typeof r.body?.result !== 'string') return done(false, {}, true, `meshy answered ${r.status} — the task may have started`);
         taskId = r.body.result;
@@ -289,10 +362,10 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
         // no answer: a task may exist and be charged — counted at its price (the budget is never over-promised)
         return done(false, {}, true, `meshy unreachable: ${(e as Error)?.message ?? e}`);
       }
-      if (!/^[A-Za-z0-9-]{8,80}$/.test(taskId)) return done(false, {}, true, 'meshy gave an unexpected task id');
+      if (!validTaskId.test(taskId)) return done(false, {}, true, 'meshy gave an unexpected task id');
       while (now() < ctx.deadlineMs && !ctx.signal?.aborted) {
         let t: MeshyTask | null = null;
-        try { const r = await call(`/openapi/v2/text-to-3d/${taskId}`); if (r.status === 200) t = r.body as MeshyTask; } catch { /* poll again */ }
+        try { const r = await call(pollPath(taskId)); if (r.status === 200) t = r.body as MeshyTask; } catch { /* poll again */ }
         if (t?.status === 'SUCCEEDED') {
           const glb = typeof t.model_urls?.glb === 'string' ? t.model_urls.glb : null;
           return glb ? done(true, { taskId, modelUrl: glb, thumbnailUrl: typeof t.thumbnail_url === 'string' ? t.thumbnail_url : null, format: 'glb' }, true)
@@ -301,8 +374,258 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
         if (t?.status === 'FAILED' || t?.status === 'CANCELED' || t?.status === 'EXPIRED') return done(false, { taskId }, true, `meshy task ${t.status.toLowerCase()}: ${String(t.task_error?.message ?? '')}`);
         await sleep(pollMs);
       }
-      return done(false, { taskId }, true, ctx.signal?.aborted ? 'stopped' : 'the model was not ready before the deadline');
+      return ctx.signal?.aborted
+        ? done(false, { taskId }, true, 'stopped')
+        : done(false, { taskId, requestId: taskId }, true, 'poll-timeout');
       }
     },
   };
+}
+
+interface RunPodServerlessDeps {
+  host?: { endpoint: string; usdPerHour: number };
+  fetch?: Fetch;
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+function waitForRunPod(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener('abort', finish, { once: true });
+    if (signal.aborted) finish();
+  });
+}
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}(?![\s\S])/;
+function base64Size(s: unknown, maxBytes: number): number {
+  if (typeof s !== 'string' || s.length > Math.ceil(maxBytes / 3) * 4 || s.length % 4 || !BASE64.test(s)) return 0;
+  const bytes = s.length / 4 * 3 - (s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0);
+  return bytes <= maxBytes ? bytes : 0;
+}
+
+type RunPodReply = { id?: unknown; status?: unknown; executionTime?: unknown; output?: { glb_gz_b64?: unknown } };
+
+/** Run → poll → retain GLB. Provider error bodies and identifiers stay off the seat wire and audit trail.
+ *  TTL bounds a run even when submission or cancellation cannot be confirmed. */
+export function runpodServerlessAdapter(deps: RunPodServerlessDeps = {}): GrantProviderAdapter {
+  const host = deps.host;
+  const ready = !!host && /^[A-Za-z0-9_-]+$/.test(host.endpoint) && Number.isFinite(host.usdPerHour) && host.usdPerHour > 0;
+  const canRun = (job: GrantJobSpec) => !!(ready && host && job.serverless && host.usdPerHour <= job.maxUsdPerHour);
+  const doFetch = deps.fetch ?? ((url, init) => fetch(url, init));
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? waitForRunPod;
+  return {
+    id: 'runpod-serverless',
+    ready,
+    canRun,
+    async run(job, ctx) {
+      const started = now();
+      const fail = (detail: string): ProviderRunResult =>
+        ({ ok: false, output: {}, seconds: (now() - started) / 1000, costMicros: 0, detail });
+      const config = job.serverless;
+      if (!host || !config || !canRun(job)) return fail('RunPod Serverless is unavailable');
+      const image = ctx.input?.image_b64;
+      const model = ctx.input?.model ?? config.defaultModel;
+      if (!base64Size(image, config.maxPhotoBytes) || (model !== 'preview' && model !== 'quality')) {
+        return fail('Give a photo as base64 and choose preview or quality');
+      }
+      const base = `https://api.runpod.ai/v2/${host.endpoint}`;
+      const remaining = () => ctx.deadlineMs - now();
+      const stopped = () => ctx.signal?.aborted || remaining() <= 0;
+      const call = async (path: string, kind: 'submit' | 'status' | 'cancel', body?: object): Promise<RunPodReply> => {
+        const limit = AbortSignal.timeout(Math.max(1, kind === 'cancel' ? config.requestMs : Math.min(config.requestMs, remaining())));
+        const signal = kind === 'status' && ctx.signal ? AbortSignal.any([limit, ctx.signal]) : limit;
+        const res = await doFetch(`${base}/${path}`, {
+          method: kind === 'status' ? 'GET' : 'POST',
+          redirect: 'error',
+          headers: { authorization: `Bearer ${ctx.key}`, 'content-type': 'application/json' },
+          signal, body: body && JSON.stringify(body),
+        });
+        if (!res.ok || !res.body) {
+          await res.body?.cancel();
+          throw new Error('RunPod request failed');
+        }
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > (kind === 'status' ? config.maxResultBase64Bytes : 0) + config.responseMetadataBytes) {
+              await reader.cancel();
+              throw new Error('RunPod response too large');
+            }
+            chunks.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        return JSON.parse(Buffer.concat(chunks).toString('utf8')) as RunPodReply;
+      };
+      let id: string | undefined;
+      let detail = 'RunPod did not return a valid GLB';
+      try {
+        if (stopped()) return fail('RunPod run stopped before submission');
+        // Read the bounded submission response even if the seat disconnects so we can cancel the job by id.
+        const budgetMs = Math.floor(remaining());
+        const submitted = await call('run', 'submit', {
+          input: { image_b64: image, model: config.models[model], texture_size: config.textureSize, decimation: config.decimation },
+          policy: { executionTimeout: budgetMs, ttl: budgetMs },
+        });
+        if (typeof submitted.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(submitted.id)) return fail('RunPod submission could not be confirmed');
+        id = submitted.id;
+        while (!stopped()) {
+          const result = await call(`status/${id}`, 'status');
+          if (stopped()) break;
+          if (result.status === 'COMPLETED') {
+            const encoded = result.output?.glb_gz_b64;
+            const ms = result.executionTime;
+            if (typeof encoded !== 'string' || encoded.length > config.maxResultBase64Bytes ||
+                !base64Size(encoded, config.maxResultBase64Bytes) ||
+                typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) break;
+            const glb = gunzipSync(Buffer.from(encoded, 'base64'), { maxOutputLength: config.maxGlbBytes });
+            if (glb.subarray(0, 4).toString('latin1') !== 'glTF' || glb.includes(ctx.key)) break;
+            const seconds = ms / 1000;
+            const costMicros = Math.ceil(Math.min(seconds, job.maxSeconds) * host.usdPerHour * 1e6 / 3600);
+            return { ok: true, output: { modelUrl: glb, format: 'glb' }, seconds, costMicros };
+          }
+          if (result.status !== 'IN_QUEUE' && result.status !== 'IN_PROGRESS') {
+            detail = 'RunPod job failed';
+            break;
+          }
+          await sleep(Math.min(config.pollMs, remaining()), ctx.signal ?? AbortSignal.timeout(Math.max(1, remaining())));
+        }
+      } catch {
+        if (!id) detail = 'RunPod submission could not be confirmed';
+      }
+      if (stopped()) detail = ctx.signal?.aborted ? 'RunPod job canceled by seat' : 'RunPod job exceeded its deadline';
+      if (id) {
+        try {
+          const canceled = await call(`cancel/${id}`, 'cancel');
+          if (canceled.status !== 'CANCELLED' && canceled.status !== 'COMPLETED' && canceled.status !== 'FAILED' &&
+              canceled.status !== 'TIMED_OUT') detail += ' (cancellation unconfirmed)';
+        } catch { detail += ' (cancellation unconfirmed)'; }
+      }
+      return fail(detail);
+    },
+  };
+}
+
+/** The kit owns signed uploads and authenticated requests. GrantFiles alone downloads the finished movie. */
+export function higgsfieldAdapter(deps: { fetch?: Fetch; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; apiBase?: string; now?: () => number } = {}): GrantProviderAdapter {
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }));
+  const policy = loadHiggsfieldPolicy();
+  if (deps.apiBase) policy.apiBase = deps.apiBase;
+  const { video } = policy;
+  return {
+    id: 'higgsfield',
+    resume: execute,
+    run: execute,
+  };
+
+  async function execute(job: GrantJobSpec, ctx: ProviderRunCtx | ResumeCtx): Promise<ProviderRunResult> {
+    const started = now();
+    const fail = (detail: string): ProviderRunResult => ({
+      ok: false, output: {}, seconds: (now() - started) / 1000, costMicros: 0, detail: maskKey(detail, ctx.key),
+    });
+    const resume = 'requestId' in ctx;
+    let runInput: { bytes: Buffer<ArrayBuffer>; type: string; prompt: string; seconds: number } | undefined;
+    if (!resume) {
+      const { image_b64: image, prompt, seconds } = ctx.input ?? {};
+      if (!job.usdPerRun || !job.maxImageBytes || typeof image !== 'string' ||
+          !base64Size(image, Math.min(job.maxImageBytes, limit(policy.maxInputBytes))) ||
+          typeof prompt !== 'string' || !prompt.trim() || typeof seconds !== 'number' || !video.durations.includes(seconds) || (job.durations !== undefined && !job.durations.includes(seconds)) ||
+          (job.durations === undefined && job.usdPerSecond !== undefined && seconds * job.usdPerSecond > job.usdPerRun)) {
+        return fail('unsupported-input');
+      }
+      const bytes = Buffer.from(image, 'base64');
+      const type = bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ? 'image/png'
+        : bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')) ? 'image/jpeg'
+        : bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP' ? 'image/webp' : null;
+      if (!type) return fail('unsupported-input');
+      runInput = { bytes, type, prompt: prompt.trim(), seconds };
+    }
+    const deadline = AbortSignal.timeout(limit(ctx.deadlineMs - started));
+    const signal = ctx.signal ? AbortSignal.any([deadline, ctx.signal]) : deadline;
+    const expired = () => deadline.aborted || now() >= ctx.deadlineMs;
+    const check = () => {
+      signal.throwIfAborted();
+      if (expired()) throw new HiggsfieldFailure('poll-timeout');
+    };
+    const price = resume ? 0 : Math.ceil((job.usdPerRun ?? 0) * 1e6);
+    let acceptedId: string | undefined;
+    const auth = new HiggsfieldAuth({
+      policy,
+      keyStore: { get: async () => ctx.key, set: async () => { throw new Error('read-only'); } },
+      fetch: (url, init) => {
+        check();
+        const request = { ...init, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal };
+        return deps.fetch ? deps.fetch(url.href, request) : fetch(url, request);
+      },
+    });
+    try {
+      const output = await auth.session(async session => {
+        const safeUrl = (value: unknown) => {
+          if (typeof value !== 'string' || session.containsSecret(value)) throw new HiggsfieldFailure('invalid-response');
+          const url = new URL(value);
+          if (url.protocol !== 'https:' || url.username || url.password) throw new HiggsfieldFailure('invalid-response');
+          return url.href;
+        };
+        let result: Record<string, unknown>;
+        if (resume) {
+          const path = policy.statusPrefix + encodeURIComponent(ctx.requestId) + policy.statusSuffix;
+          result = { request_id: ctx.requestId, status_url: new URL(path, policy.apiBase).href };
+        } else {
+          const imageUrl = safeUrl(await session.upload(new Blob([runInput!.bytes], { type: runInput!.type })));
+          result = await session.submit('video', video.path, {
+            image_url: imageUrl, prompt: runInput!.prompt, duration: runInput!.seconds, resolution: video.resolution,
+          }, []) as Record<string, unknown>;
+        }
+        const { request_id: requestId, status_url: statusUrl } = result;
+        if (typeof requestId !== 'string' || !requestId || session.containsSecret(requestId)) throw new HiggsfieldFailure('invalid-response');
+        acceptedId = requestId;
+        const maxPolls = limit(policy.maxPolls);
+        for (let poll = 0; poll <= maxPolls; poll++) {
+          check();
+          if (poll) {
+            if (poll > 1) await sleep(limit(policy.pollIntervalMs), signal);
+            check();
+            try {
+              result = await session.status(requestId, statusUrl) as Record<string, unknown>;
+            } catch (error) {
+              // Only status is safe to retry. A throttled lookup still consumes a poll.
+              if (failureReason(error) !== 'rate-limited') throw error;
+              continue;
+            }
+            check();
+          }
+          if (result.status === 'completed') {
+            const videoUrl = safeUrl((result.video as { url?: unknown } | undefined)?.url);
+            return sanitizeOutput({ requestId, videoUrl, format: 'mp4' }, job.outputFields, ctx.key);
+          }
+          if (resume && poll && (result.status === 'queued' || result.status === 'in_progress')) throw new HiggsfieldFailure('poll-timeout');
+          if (result.status !== 'queued' && result.status !== 'in_progress' && !(poll === 0 && result.status === undefined)) {
+            throw new HiggsfieldFailure(typeof result.status === 'string' ? 'job-failed' : 'invalid-response');
+          }
+        }
+        throw new HiggsfieldFailure('poll-timeout');
+      });
+      return { ok: true, output, seconds: (now() - started) / 1000, costMicros: price };
+    } catch (error) {
+      const failure = fail(ctx.signal?.aborted ? 'stopped' : expired() ? 'poll-timeout' : failureReason(error));
+      if (acceptedId && failure.detail === 'poll-timeout') {
+        return { ...failure, output: sanitizeOutput({ requestId: acceptedId }, job.outputFields, ctx.key), costMicros: price };
+      }
+      return failure;
+    }
+  }
 }

@@ -1,0 +1,8 @@
+schema: 1
+world: loop-agent
+scenarios:
+  - id: GOAL-OP-ORGAN-TAB-HQ-ONLY-PROOF
+    module: src/ux-sim/sim-world/loop-agent/goal-op-organ-tab-hq-only-proof.ts
+fixture:
+  initialHq: sim-initial-hq
+  peer: sim-standby

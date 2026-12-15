@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, readdirSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The Windows lab setup kit runs through `irm <url> | iex` on customer PCs (12-02 · DESKTOP-WIN-WSL-WIZARD).
@@ -69,7 +71,11 @@ test('Ubuntu is a work place too: official Codex CLI and agy installers, Windows
   expect(kit).toContain('sudo -n ln -sf "$HOME/.local/bin/agy" /usr/local/bin/agy');
   expect(kit).toContain('[ -n "$BROWSER" ] || export BROWSER=/usr/local/bin/elanous-open-url');
   expect(kit).toContain("signed in: $signed (one subscription is enough)");
-  expect(kit).toContain("printf '%s' \"$e\" | grep -q 'openai-codex'");
+  expect(kit).toContain("-c 'eln login status --json --refresh'");
+  expect(kit).toContain("if ($signed -and $linux.signinstatus -eq 'OK')");
+  expect(kit).toContain('Not signed in');
+  expect(kit).toContain('Sign-in unknown');
+  expect(kit).not.toContain('oauthAccount');
   expect(kit).toContain('echo "agy skipped on $(uname -m) (Windows on ARM)"');
 });
 
@@ -172,3 +178,38 @@ test('the restart question comes from the app (its language · reopens or «open
   expect(host).toContain("export const RESTART_PROMPT_FILE = 'restart-prompt.txt';");
   expect(host).toContain("export const REOPEN_RUNONCE_VALUE = 'ElanousSetupResume';");
 });
+
+test.skipIf(!powershell)('PowerShell SignIn requires both a provider and OK evidence', () => {
+  expect(signInRow({ signedin: 'Claude', signinstatus: 'OK', elnstatus: 'known' })).toBe('OK');
+  expect(signInRow({ signedin: 'Claude', signinstatus: 'FAIL', elnstatus: 'known' })).toBe('FAIL');
+  expect(signInRow({ signedin: '', signinstatus: 'OK', elnstatus: 'unknown' })).toBe('FAIL');
+}, 30000);
+
+function signInRow(linux: Record<string, string>) {
+  const branch = kit.match(/^    \$signed = if \(\$linux\)[^]*?(?=^    \$base \+=)/m)?.[0];
+  if (!branch) throw new Error('missing SignIn branch');
+  const script = `$ErrorActionPreference = 'Stop'
+$linux = ConvertFrom-Json $env:KIT_PROBE
+$rows = @{}
+${branch}
+$rows.SignIn[0]`;
+  return execFileSync(powershell!, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', env: { ...process.env, NODE_ENV: 'test', KIT_PROBE: JSON.stringify(linux) },
+  }).trim();
+}
+
+test.skipIf(!powershell)('install.ps1 --yes skips confirmation and reaches architecture validation offline', () => {
+  const prefix = mkdtempSync(join(tmpdir(), 'installer-confirm-'));
+  try {
+    for (const yes of [false, true]) {
+      const result = Bun.spawnSync([powershell!, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', join(import.meta.dir, 'install.ps1'), ...(yes ? ['--yes'] : []), '-Prefix', prefix, '-NoModifyPath'], {
+        env: { ...process.env, NODE_ENV: 'test', ELANOUS_INSTALL_TEST_FAIL_PROMPT: '1',
+          ELANOUS_INSTALL_LANG: 'en', PROCESSOR_ARCHITEW6432: 'ARM64', PROCESSOR_ARCHITECTURE: 'ARM64' },
+      });
+      expect(result.stderr.toString()).toContain(yes ? 'Windows on ARM (ARM64)' : 'unexpected confirmation prompt');
+      expect(result.exitCode).toBe(yes ? 78 : 1);
+      expect(readdirSync(prefix)).toEqual([]);
+    }
+  } finally { rmSync(prefix, { recursive: true, force: true }); }
+}, 30000);

@@ -1,0 +1,10 @@
+# HANDLE-JOOSUNG-PERSONAL-SPACE-1121 (0.4.16 P0) — a member handle's personal space.
+# Read by src/members/personal-space.ts (loadPersonalSpacePolicy) — a malformed file throws at load (fail closed).
+#   webchat  = https://<handle>.<public_domain>
+#   app      = https://<app><app_separator><handle>.<public_domain>/
+version: 1
+space:
+  public_domain: elanous.app
+  app_separator: "--"
+  handle_min: 3
+  handle_max: 20

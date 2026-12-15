@@ -174,7 +174,7 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
 }
 
 /** Optional dependency injection seam for fake-port live-slot verification tests. */
-export interface WithTscSlotDeps { policy?: TscRadiusPolicy; ports?: SlotPorts }
+export interface WithTscSlotDeps { policy?: TscRadiusPolicy; ports?: SlotPorts; reservationGb?: number }
 
 /**
  * Run `body` holding one `kind` slot of this host's ledger (waits up to wait_sec in the host queue · optional_wait_sec for `optional`,
@@ -190,7 +190,7 @@ export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log
     policy = deps.policy ?? loadTscRadiusPolicy();
     // Keep the historical diagnostic port behavior; admission must fail closed.
     ports = deps.ports ?? fileSlotPorts(policy.slots, log, true);
-    const gb = compiler === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind];
+    const gb = deps.reservationGb ?? (compiler === 'tsgo' ? policy.slots.gbTsgo[kind] : policy.slots.gb[kind]);
     // optional = the caller has a cheaper path when refused (.d.ts emit → in-place program) — wait only optional_wait_sec (or explicit seconds).
     const waitSec = typeof wait === 'number' ? wait : wait === 'optional' ? policy.slots.optionalWaitSec : policy.slots.waitSec;
     got = acquireSlot(kind, { pid: process.pid, owner, gb }, ports, policy.slots, waitSec);

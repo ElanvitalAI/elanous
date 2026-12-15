@@ -9,10 +9,11 @@ import { greenPregateSteps, loadReceiptDeltaPolicy, planPregateDelta, type Prega
 import type { Command } from 'commander';
 import { CliUserError } from './cli-user-error.js';
 import { writeStdoutJson } from './stdout-json.js';
+import type { PregateHqWriteOptions } from '../self-implement/run-checkpoint.js';
 
-export interface ReceiptPutOptions { kind: string; pr: string; odi: string; head: string; goal: string; status?: string; ref?: string; ledger?: string; json?: boolean }
+export interface ReceiptPutOptions { kind: string; pr: string; odi: string; head: string; goal: string; status?: string; ref?: string; ledger?: string; json?: boolean; hqForwarded?: boolean }
 
-export async function runReceiptPut(opts: ReceiptPutOptions, deps: { stateRoot?: () => string; print?: (line: string) => void } = {}): Promise<number> {
+export async function runReceiptPut(opts: ReceiptPutOptions, deps: { stateRoot?: () => string; print?: (line: string) => void; hqWrite?: PregateHqWriteOptions } = {}): Promise<number> {
   const { putReceiptRow } = await import('../kit/receipt/index.js');
   const { loadReceiptLedgerShape, receiptLedgerPath } = await import('../kit/receipt/ledger-policy.js');
   const shape = loadReceiptLedgerShape();
@@ -20,13 +21,22 @@ export async function runReceiptPut(opts: ReceiptPutOptions, deps: { stateRoot?:
   if (!Number.isSafeInteger(pr) || pr <= 0) throw new CliUserError('--pr must be a positive PR number');
   if (!opts.goal?.trim()) throw new CliUserError('--goal is required: the contract goal id, or «none» when the PR has no contract');
   const stateRoot = deps.stateRoot ?? (() => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot());
-  const ledger = opts.ledger ?? receiptLedgerPath(stateRoot(), shape);
+  const root = stateRoot();
+  const ledger = opts.ledger ?? receiptLedgerPath(root, shape);
   let out;
   try {
-    out = putReceiptRow(ledger, {
+    const row = {
       kind: opts.kind, goal: opts.goal.trim() === 'none' ? null : opts.goal.trim(), pr, odi: opts.odi.trim().toLowerCase(), head: opts.head.trim().toLowerCase(),
       ...(opts.status ? { status: opts.status } : {}), ...(opts.ref ? { ref: opts.ref } : {}),
-    }, shape);
+    };
+    if (opts.hqForwarded && (row.kind !== 'pregate' || opts.ledger)) throw new Error('Forwarded pregate receipts require the default ledger');
+    // An explicit --ledger names the file to write, as on main: only the default ledger follows the HQ lease.
+    if (row.kind === 'pregate' && !opts.ledger) {
+      const { writePregateReceiptAtHq } = await import('../self-implement/run-checkpoint.js');
+      out = writePregateReceiptAtHq(root, row, shape, { ...deps.hqWrite, forwarded: opts.hqForwarded }, ledger);
+    } else {
+      out = putReceiptRow(ledger, row, shape);
+    }
   } catch (error) { throw new CliUserError(error instanceof Error ? error.message : String(error)); }
   if (opts.json) await writeStdoutJson(`${JSON.stringify({ ledger, ...out })}\n`);
   else (deps.print ?? console.log)(`${out.id}${out.twin ? ' (twin · already held)' : ''}${out.duplicateOf.length ? ` · same own diff as #${out.duplicateOf.join(' #')}` : ''}`);
@@ -88,6 +98,7 @@ export function registerReceiptCommands(program: Command): void {
     .option('--status <s>', 'receipt status (e.g. GREEN · RED · pass)')
     .option('--ref <path>', 'raw receipt/review file this row points at (the file stays where it is)')
     .option('--ledger <path>', 'ledger file (default: <state>/land-graph/receipts.jsonl)')
+    .option('--hq-forwarded', 'Require the receiving host to hold the HQ lease')
     .option('--json', 'JSON outcome {ledger, id, written, twin, duplicateOf}')
     .action(async (opts: ReceiptPutOptions) => { process.exitCode = await runReceiptPut(opts); });
   receipt.command('put-pregate')

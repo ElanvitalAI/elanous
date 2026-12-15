@@ -125,7 +125,7 @@ function useStageFeed(project: string | null, organLink: ((link: StageLink) => v
           }
           // A dissolved organ answers at once (done): read the lines its runner still appends (memory.saved) until a page is empty.
           if (read.done && !read.events.length) break;
-          // BRILS-REHEARSAL-1208 D5 — an organ that never dissolves (its runner died) must not hold the stage: a newer run of
+          // CUSTOMER-A-REHEARSAL-1208 D5 — an organ that never dissolves (its runner died) must not hold the stage: a newer run of
           // this project takes it (the person's own pick stays). Checked on a quiet page (no new lines for one long-poll), so a
           // working organ costs no extra read.
           if (!selected && !read.done && !read.events.length) {
@@ -372,7 +372,7 @@ export function ElanStage({ project, children, replay }: {
 }) {
   const desktop = useIsDesktopApp();
   const [selection, setSelection] = useState<{ project: string | null; stageRef: string } | null>(null);
-  // BRILS 예행 4 — the «Organ dissolved» summary sat over the top of the conversation for every later answer; the owner closes
+  // CUSTOMER-A 예행 4 — the «Organ dissolved» summary sat over the top of the conversation for every later answer; the owner closes
   // it (the run card in the conversation and the Work shelf keep the artifacts). Closed per organ — a new run shows its own.
   const [closedSummary, setClosedSummary] = useState<string | null>(null);
   const feed = useStageFeed(project, desktop ? desktopOrganLink : null, selection?.project === project ? selection.stageRef : null, !replay);

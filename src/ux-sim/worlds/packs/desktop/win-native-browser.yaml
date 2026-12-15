@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-BROWSER
+    module: src/ux-sim/sim-world/desktop/win-native-browser.ts
+  - id: WIN-NATIVE-BROWSER-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-browser.ts

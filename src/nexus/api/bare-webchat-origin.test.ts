@@ -883,6 +883,32 @@ describe("HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 derived webchat session (출처: 
     expect(forwardedResponse?.headers.getSetCookie()).toContain("__Secure-elanous_webchat_session=; Path=/app/chat; Max-Age=0; Secure"); // 출처: #39056
   });
 
+  test("PWA background reads cannot clear the first prompt cookie or gain chat access", async () => {
+    const read = async (headers: Record<string, string>, path = '/v1/events') => {
+      const response = await routeBareWebChatHostRequest(new Request(
+        `https://${BARE_ORIGIN_HOST}${path}`,
+        { headers },
+      ), {
+        pinnedHandles: PINNED_HANDLES,
+        forwardApi: async () => new Response(null, { status: 401 }),
+      });
+      expect(response?.status).toBe(401);
+      const cookies = response!.headers.getSetCookie();
+      expect(cookies).toContain("__Host-elanous_member_session=; Path=/; Max-Age=0; Secure");
+      return cookies.some(cookie => cookie.includes("Path=/v1/prompt/stream; Max-Age=0"));
+    };
+    const background = { "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
+    const referer = `https://${BARE_ORIGIN_HOST}/app/chat/`;
+    expect(await read(background)).toBe(false);
+    expect(await read({ 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'image' }, '/favicon.ico')).toBe(false);
+    expect(await read({ 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'script' }, '/background.js')).toBe(false);
+    expect(await read({ referer })).toBe(false);
+    expect(await read({ referer: "https://other.elanous.app/app/chat/" })).toBe(true);
+    expect(await read({ ...background, referer, "sec-fetch-site": "cross-site" })).toBe(true);
+    expect(await read({ ...background, referer, "sec-fetch-dest": "document" })).toBe(true);
+    expect(await read({ ...background, cookie: "__Secure-elanous_webchat_session=unexpected" })).toBe(true);
+  });
+
   test("⑥ 파생 wcs_ 토큰은 member-store 세션이 아니다 — memberForSession = null", async () => {
     const ledger = handoffLedger();
     const token = ledger.issue(HANDOFF_MEMBER_ID, "joosung")!; // 출처: #39056

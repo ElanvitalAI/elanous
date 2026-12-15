@@ -81,7 +81,7 @@ export function registerSecretSupplyCommand(secret: Command, deps: SecretSupplyC
           (r.ok ? out.log : out.error)(`supply revoke · ${o.revoke} · ${r.ok ? 'revoked' : 'not-found'}`);
           exit(r.ok ? 0 : 1); return;
         }
-        if (!item || !o.to) { out.error('usage: eln secret supply <item> --to <pod:Job|ta:card|host:name|config-dir> [--ttl 12h] | --list | --revoke <leaseId>'); exit(2); return; }
+        if (item === undefined || !o.to) { out.error('usage: eln secret supply <item> --to <pod:Job|ta:card|host:name|config-dir> [--ttl 12h] | --list | --revoke <leaseId>'); exit(2); return; }
         const ttlMs = o.ttl === undefined ? undefined : parseLeaseDuration(o.ttl);
         if (o.ttl !== undefined && ttlMs === undefined) { out.error('invalid --ttl (e.g. 30m, 12h, 1d)'); exit(2); return; }
         const r = await supply({ item, to: o.to, ...(ttlMs !== undefined ? { ttlMs } : {}) }, d);

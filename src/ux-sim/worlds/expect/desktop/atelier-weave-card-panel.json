@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-WEAVE-CARD-PANEL": {
+      "expect": "green",
+      "reason": "Atelier Canvas runs seven cards from prompt through placement, brand panel (panel.generate before render), render and video, saves a weave that lowers cleanly and plays through the panel node, reopens identically in a fresh canvas, and refuses an empty headline while keeping render waiting.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

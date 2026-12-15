@@ -7,6 +7,7 @@ import {
   assertExportedLibghosttyWasm,
   hasWasmMagicHeader,
   isLibghosttyWasmRequired,
+  isNextPrerenderFallback,
   LIBGHOSTTY_WASM_FILES,
   publishStaticGeneration,
   validateStaticGeneration,
@@ -71,14 +72,14 @@ export function validateStaticExport(candidate: string): void {
   }
   // Next.js writes this fallback shell when prerendering the root page throws;
   // it is a build failure, not a publishable export (PWA-APP-ROOT-EXPORT-CRASH).
-  if (readFileSync(index, 'utf8').includes('__next_error__')) {
+  if (isNextPrerenderFallback(readFileSync(index, 'utf8'))) {
     throw new Error(`invalid static export: index.html is the Next.js prerender fallback shell (__next_error__) in ${candidate}`);
   }
   const termIndex = join(candidate, 'term', 'index.html');
   if (!existsSync(termIndex) || !lstatSync(termIndex).isFile()) {
     throw new Error(`invalid static export: missing regular term/index.html in ${candidate}`);
   }
-  if (readFileSync(termIndex, 'utf8').includes('__next_error__')) {
+  if (isNextPrerenderFallback(readFileSync(termIndex, 'utf8'))) {
     throw new Error(`invalid static export: term/index.html is the Next.js prerender fallback shell (__next_error__) in ${candidate}`);
   }
   if (isLibghosttyWasmRequired(process.env)) {
@@ -218,6 +219,17 @@ export function linkStagedRepoDirectory(repoRoot: string, stagedRepo: string, na
   return destination;
 }
 
+function stagePolicyDirectory(source: string, destination: string): void {
+  mkdirSync(destination, { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const input = join(source, entry.name);
+    const output = join(destination, entry.name);
+    if (entry.isDirectory()) stagePolicyDirectory(input, output);
+    else if (/\.tsx?$/.test(entry.name)) cpSync(input, output, { dereference: true });
+    else symlinkSync(input, output, 'file');
+  }
+}
+
 export function migrateStoppedOut(outDir: string, afterLegacyMoved?: () => void): string {
   const out = resolve(outDir);
   if (!existsSync(out)) {
@@ -301,38 +313,41 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     cpSync(join(repoRoot, 'src'), join(stagedRepo, 'src'), { recursive: true });
     cpSync(join(repoRoot, 'scripts'), join(stagedRepo, 'scripts'), { recursive: true });
     cpSync(join(repoRoot, 'skills', 'omni-crawl'), join(stagedRepo, 'skills', 'omni-crawl'), { recursive: true });
-    // Source modules imported by Next can resolve scenario fixtures during type checking.
-    linkStagedRepoDirectory(repoRoot, stagedRepo, 'scenarios');
+    // Next resolves symlinks to real paths and skips TypeScript transforms under
+    // node_modules. Copy repository sources so installed builds compile value
+    // imports such as apps/desktop/src/design/live-preview.ts.
+    for (const directory of ['scenarios', 'plugins', 'apps/desktop/src/design']) {
+      cpSync(join(repoRoot, directory), join(stagedRepo, directory), { recursive: true, dereference: true });
+    }
     // First-run provider selection imports its curated model list from catalog/.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'catalog');
     // The OpenRouter model picker also imports its Solar profile from docs/.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'docs/profiles');
-    // Source type-checking follows imports into bundled plugin TypeScript too.
-    // Stage the shipped plugin tree, not only the graph UI plugin.
-    linkStagedRepoDirectory(repoRoot, stagedRepo, 'plugins');
-    // Pages import policy packs (graphs/policies/*.yaml — next.config.ts asset/source) for their numbers:
-    // the terminal split (els-pane-split.yaml) and anything after it. Without this the staged build fails to resolve them.
-    linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/policies');
+    // Policy packs are asset/source inputs; the same tree also contains TypeScript.
+    stagePolicyDirectory(join(repoRoot, 'graphs/policies'), join(stagedRepo, 'graphs/policies'));
     // Hand declarations import their tracked JSON schema during type checking.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'graphs/hands');
-    // DESIGN-RAIL-HOME — the Design screens type-import the ONE design board model (apps/desktop/src/design/design-model.ts ·
-    // shipped in the package with the store) instead of a copy.
-    linkStagedRepoDirectory(repoRoot, stagedRepo, 'apps/desktop/src/design');
     const appNodeModules = join(appDir, 'node_modules');
     linkRepositoryNodeModules(repoRoot, stagedRepo, appNodeModules);
     if (existsSync(appNodeModules)) symlinkSync(appNodeModules, join(stagedApp, 'node_modules'), 'dir');
+    const installed = !existsSync(join(repoRoot, '.git'));
     const buildCommit = resolvePwaBuildCommit(appDir);
     // Keep git's own short form (pwa-formal-update matches it); an installed
     // package without git uses the packed revision instead of «unknown».
-    const buildSha = existsSync(join(repoRoot, '.git'))
-      ? spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: appDir, encoding: 'utf8' }).stdout?.trim() || buildCommit.slice(0, 10)
-      : buildCommit.slice(0, 10);
+    const buildSha = installed
+      ? buildCommit.slice(0, 10)
+      : spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: appDir, encoding: 'utf8' }).stdout?.trim() || buildCommit.slice(0, 10);
     const status = hooks.runBuild
       ? hooks.runBuild(appDir, stagedRepo, stagedApp)
       : spawnSync(process.execPath, [resolveNextBuildBin(appDir), 'build'], {
         cwd: stagedApp,
         stdio: 'inherit',
-        env: { ...process.env, ...(buildSha ? { ELANOUS_PWA_BUILD_SHA: buildSha } : {}) },
+        env: {
+          ...process.env,
+          ...(buildSha ? { ELANOUS_PWA_BUILD_SHA: buildSha } : {}),
+          // Installed packages omit the repository's development declarations.
+          ELANOUS_PWA_SKIP_TYPECHECK: installed ? '1' : '0',
+        },
       }).status ?? 1;
     if (status !== 0) throw new Error(`next build failed (${status})`);
     if (buildCommit && existsSync(join(stagedApp, 'out'))) writePwaBuildMarker(join(stagedApp, 'out'), buildCommit);
@@ -344,7 +359,7 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
         },
       })
       : publishStaticGeneration(join(stagedApp, 'out'), appDir);
-    if (!existsSync(join(repoRoot, '.git'))) {
+    if (installed) {
       await replaceInstalledRealDirOut(appDir, publish);
     } else {
       await publish();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLASS-SEAT-ONE-PER-DEVICE": {
+      "expect": "green",
+      "greenSince": "CLASS-SEAT-ONE-PER-DEVICE",
+      "reason": "One PC redeeming a class bundle in the real Atelier session then through the desktop's real accept IPC holds one seat per part with one install id and one device seat file; a second PC adds a second seat; an old per-app seat file moves into the device file with nothing lost; the old separate identities take two credit seats (contrast)."
+    }
+  }
+}

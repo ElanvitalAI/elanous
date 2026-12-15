@@ -7,6 +7,8 @@ import { readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
 
 type Row = Record<string, unknown>;
 type Stage = { s: string; row?: string };
+/** REVIEW-REJECT-AUTO-REPAIR-OWNER: who repairs the head (a `repair` row · graphs/policies/review-reject-repair-owner.yaml). */
+type RepairStage = Stage & { owner?: string; batch?: string };
 export interface ReceiptPrCard {
   card: 'pr-card@1';
   pr: number;
@@ -16,6 +18,7 @@ export interface ReceiptPrCard {
   receipt?: Stage;
   review?: Stage;
   train?: Stage;
+  repair?: RepairStage;
   updated?: string;
 }
 
@@ -43,10 +46,12 @@ function fold(row: Row, pr: number, previous?: ReceiptPrCard): ReceiptPrCard {
   if (h) card.h = h;
   if (odi) card.odi = odi;
   if (typeof row.at === 'string') card.updated = row.at;
-  const stage = row.kind === 'pregate' ? 'receipt' : row.kind === 'review' ? 'review' : row.kind === 'train' ? 'train' : null;
+  const stage = row.kind === 'pregate' ? 'receipt' : row.kind === 'review' ? 'review' : row.kind === 'train' ? 'train' : row.kind === 'repair' ? 'repair' : null;
   const status = row.status ?? (stage === 'review' ? row.verdict : stage === 'train' ? row.state : undefined);
   if (stage && typeof status === 'string') {
-    card[stage] = { s: status, ...(typeof row.id === 'string' ? { row: row.id } : {}) };
+    card[stage] = { s: status, ...(typeof row.id === 'string' ? { row: row.id } : {}),
+      ...(stage === 'repair' && typeof row.owner === 'string' ? { owner: row.owner } : {}),
+      ...(stage === 'repair' && typeof row.batch === 'string' ? { batch: row.batch } : {}) };
   }
   return card;
 }
@@ -54,7 +59,7 @@ function fold(row: Row, pr: number, previous?: ReceiptPrCard): ReceiptPrCard {
 function summary(card: ReceiptPrCard) {
   return {
     odi: card.odi, h: card.h, s_receipt: card.receipt?.s,
-    s_review: card.review?.s, s_train: card.train?.s, updated: card.updated,
+    s_review: card.review?.s, s_train: card.train?.s, ...(card.repair ? { s_repair: card.repair.s } : {}), updated: card.updated,
   };
 }
 type CardIndex = Record<string, ReturnType<typeof summary>>;

@@ -3,20 +3,14 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { bundledPwaSrcImports, pwaValueSpecifiers } from '../src/self-implement/pwa-import-graph.js';
 
-/** ⛔⭐⭐⭐ 2026-08-21 실측(`[F]` 15차): ***`main` 의 PWA 빌드가 깨져 있었다.***
- *
- *  ```
- *  Module not found: Can't resolve '../../../../src/tool-runtime/mcp-route-path.js'
- *  ```
- *  `bun test` 는 전부 초록이었다 — bun 이 `.js` → `.ts` 를 풀어 주기 때문이다.
- *  ⛔ webpack(Next) 은 «안 푼다». ⇒ 시험이 원리상 못 잡는 자리였고, 데몬은 옛 번들을 계속 서빙했다.
- *
- *  📏 그리고 내가 근거로 삼은 「선례」는 ***죽은 코드***였다 —
- *  빌드 그래프에 없는 죽은 코드는 빌드의 선례가 아니다. ⭐ 실제로 도는 선례는 확장자가 «없다».
- *
- *  ⇒ 그래서 이 시험이 그 규칙을 문다. ⛔ 빌드를 돌리지 않고도(수십 초) 같은 답을 낸다. */
-
+// Keep direct imports into repo src extensionless per R-PWA3. The webpack
+// callback also supports .js specifiers in transitive TypeScript dependencies.
 const PWA_SRC = resolve(import.meta.dir, '../apps/pwa/src');
+// ⛔ next.config 는 정적 import 하지 않는다 — 그 파일의 `import type { NextConfig } from 'next'` 가 Next 전역
+//   `ProcessEnv { readonly NODE_ENV }` 를 루트 게이트 프로그램(tsconfig.gate.json)에 끌어와, PWA 의존성이 깔린 트리에서
+//   저장소 전체의 env 리터럴 ~1.5k 곳이 RED 가 된다(#46406 뒤 12-14 22:11~ 전체 승격 pregate RED · MAIN-TSC-BASELINE-INTELLIGENCE-MAP).
+//   경로를 문자열 변수로 넘기면 tsc 는 그 모듈을 따라가지 않고, bun 은 실행 때 같은 파일을 그대로 읽는다.
+const NEXT_CONFIG_MODULE: string = resolve(import.meta.dir, '../apps/pwa/next.config.ts');
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -54,17 +48,22 @@ function crossBoundaryImports(): { file: string; specifier: string }[] {
 }
 
 describe('PWA → repo src imports must be resolvable by the bundler, not only by bun', () => {
-  it('never carries a .js extension — webpack does not map it back to .ts', () => {
+  it('uses extensionless imports directly into repo src (R-PWA3)', () => {
     const offenders = crossBoundaryImports().filter((entry) => entry.specifier.endsWith('.js'));
     // ⛔ 이 단언이 깨지면 「시험이 까다롭다」가 아니라 ***「PWA 빌드가 깨졌다」***로 읽는다.
     //   그 상태에서는 `nexus build` 가 실패하고 데몬은 «옛 번들»을 계속 서빙한다.
     expect(offenders.map((entry) => `${entry.file} → ${entry.specifier}`)).toEqual([]);
   });
 
-  it('never carries a .js extension deeper in — a src file the PWA bundles imports its neighbours extensionless too', () => {
-    const offenders = bundledPwaSrcImports(resolve(import.meta.dir, '..')).filter((entry) => entry.specifier.endsWith('.js'));
-    // ⛔ 깨지면 «새 체크아웃의 PWA 빌드가 깨졌다» — 옛 out/ 을 쓰는 호스트는 모른다(2026-12-07 mbpo).
-    expect(offenders.map((entry) => `${entry.file} → ${entry.specifier}`)).toEqual([]);
+  it('maps transitive .js imports to TypeScript and preserves existing webpack aliases', async () => {
+    const { default: nextConfig } = (await import(NEXT_CONFIG_MODULE)) as { default: { webpack?: unknown } };
+    const extensionAlias: Record<string, string[]> = { '.mjs': ['.mts', '.mjs'] };
+    const config = { module: { rules: [] }, resolve: { extensionAlias } };
+    const webpack = nextConfig.webpack as (input: typeof config) => typeof config;
+    expect(webpack(config).resolve.extensionAlias).toEqual({
+      '.mjs': ['.mts', '.mjs'],
+      '.js': ['.ts', '.tsx', '.js'],
+    });
   });
 
   it('the deeper sweep sees the copilot entry → copilot-view edge (denominator) and skips type-only imports', () => {

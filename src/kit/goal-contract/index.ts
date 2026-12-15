@@ -159,4 +159,4 @@ export function contractDocumentBlock(contract: GoalContract): string {
   return '## CONTRACT\n```yaml\n' + JSON.stringify(contract, null, 2) + '\n```';
 }
 
-export { settledFromContract, type SettlementEvidence } from './settled.js';
+export { settledFromContract, settlementGaps, type SettlementEvidence } from './settled.js';

@@ -7,6 +7,10 @@ import type { ElanMemoryWriteHookResult, NonCompliantElanReport } from '../kit/e
 
 export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
 export interface Observation {
+  /** Elapsed milliseconds per body phase, including actions completed after observe. */
+  readonly phaseMs?: Readonly<Record<string, number>>;
+  /** The observation has budget-deferred work. Its KPI is provisional. */
+  readonly partial?: true;
   /** The KPI value now (null = unknown — never read as 0). */
   readonly kpi: number | null;
   readonly subjects: readonly Subject[];
@@ -91,7 +95,17 @@ export interface AgentPorts {
   elanOrgans?(existence: string): import('../kit/elan-resident/index.js').ElanOrganDeps;
 }
 
+/** DSP-ACT-HOT-PATH — the act step by section (seconds, one decimal · last-tick budget.actSteps): closedLoop (readbacks ⊕
+ *  incident clocks) · raiseObserved (the observation's incidents) · plan (body ⊕ v3 shell plan) · actions (every runAction) ·
+ *  incidentReads / incidentReadSec (incident-ledger folds this act did — the 12-15 hot path) · slowestAction («key sec»). */
+export interface ActSteps {
+  closedLoop: number; raiseObserved: number; plan: number; actions: number; incidentReads: number; incidentReadSec: number; slowestAction?: string;
+}
+
 export interface TickReport {
+  readonly phaseMs?: Readonly<Record<string, number>>;
+  readonly partial?: true;
+  readonly budget?: { readonly phases: Record<string, number>; readonly deferred: readonly string[]; readonly actSteps?: ActSteps };
   readonly id: string; readonly at: string; readonly level: AgentLevel;
   readonly kpi: number | null; readonly kpiOk: boolean | null; readonly kpiLine: string;
   readonly subjects: number; readonly planned: number;

@@ -60,3 +60,12 @@ utilities:
       - { folder: vault, label: Vault folder, hint: Pick your Obsidian vault, or any folder of Markdown notes. Git is not needed. }
     visible: true
     requires: []
+  # DESKTOP-DEFAULT-HOME-GENERIC (0.4.15 Windows rehearsal: a new person's main window opened with a «Stock indicators» bar):
+  # the desktop is world-general (대표 12-09) — a domain view is opt-in. Hidden until Settings → Advanced; never on the home.
+  - id: stock-indicators
+    title: Stock indicators
+    summary: Moving averages, Bollinger bands, RSI and MACD from a daily OHLCV JSON file you choose.
+    icon: file-text
+    entry: { view: stock }
+    visible: false
+    requires: [advanced]

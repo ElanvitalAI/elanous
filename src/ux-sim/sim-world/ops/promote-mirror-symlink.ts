@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { decideAcquire, decideRelease, serializeLease, type LeaseRecord } from '../../../hq/lease.js';
 import { checkPromotionMirror, promoteHq, type PromoteRunner } from '../../../hq/promote.js';
@@ -70,6 +70,7 @@ export function runMirrorTransfer(root: string, link: 'transient' | 'forged' | '
   symlinkSync(link === 'forged' ? '../msg/messages.db' : 'missing-run', linkPath);
   writeFileSync(join(mirror, '.mirror-applied'), `${now} fixture-mirror\n`);
   writeFileSync(join(mirror, 'federation.yaml'), 'version: 1\n');
+  writeFileSync(join(mirror, 'config.redacted.json'), '{"telegram":{"enabled":false}}\n');
   mkdirSync(target);
   writeFileSync(join(target, 'previous'), 'old state');
   if (link === 'busy') writeFileSync(join(target, 'secrets.json.lock'), 'fixture holder');
@@ -114,16 +115,24 @@ export function runMirrorTransfer(root: string, link: 'transient' | 'forged' | '
     promotePlanned: (host, plannedHandoff) => promoteHq(host, true, runner, { plannedHandoff }),
   });
   const copy = result.steps.find(step => step.step === '⑧ promotion ③ copy to promotion universe');
+  const installedDb = join(target, coreDb);
+  let installedRows: unknown = null;
+  if (existsSync(installedDb)) {
+    const db = new Database(installedDb, { readonly: true });
+    try { installedRows = db.query('SELECT value FROM fixture').all(); } finally { db.close(); }
+  }
   return {
     ok: result.ok, copy, mutations, holder: lease.holder, generation: lease.generation,
-    previous: existsSync(join(target, 'previous')), steps: result.steps,
+    previous: existsSync(join(target, 'previous')), installedRows,
+    installedLink: !!lstatSync(join(target, transient), { throwIfNoEntry: false }), steps: result.steps,
   };
 }
 
 function successfulTransfer(result: ReturnType<typeof runMirrorTransfer>) {
   return result.ok && result.copy?.status === 'done' && result.copy.measurement.includes('skipped symlink 1')
     && result.mutations.join(',') === 'release:installed=true,acquire:installed=true'
-    && result.holder === 'host-b' && result.generation === 8;
+    && result.holder === 'host-b' && result.generation === 8 && !result.previous && !result.installedLink
+    && JSON.stringify(result.installedRows) === '[{"value":"preserved"}]';
 }
 
 function cleanMirror(result: ReturnType<typeof runMirrorProducer>) {
@@ -142,7 +151,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const result = { installed, blocked, produced };
       ctx.recorder.event('promotion.mirror.installed', result);
       const ok = successfulTransfer(installed) && cleanMirror(produced)
-        && !blocked.ok && blocked.previous && blocked.holder === 'host-a' && !blocked.mutations.length
+        && !blocked.ok && blocked.previous && blocked.holder === 'host-a' && blocked.generation === 7 && !blocked.mutations.length
         && blocked.copy?.status === 'failed' && blocked.copy.measurement.includes('secret store is busy');
       return { ok, diff: JSON.stringify(result) };
     },

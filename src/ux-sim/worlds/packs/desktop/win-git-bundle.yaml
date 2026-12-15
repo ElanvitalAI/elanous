@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-GIT-BUNDLE
+    module: src/ux-sim/sim-world/desktop/win-git-bundle.ts
+  - id: WIN-GIT-BUNDLE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-git-bundle.ts

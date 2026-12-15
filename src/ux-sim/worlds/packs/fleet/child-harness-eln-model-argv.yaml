@@ -5,3 +5,22 @@ seeds: [1, 2, 3, 4, 5]
 scenarios:
   - id: CHILD-HARNESS-ELN-MODEL-ARGV
     module: src/ux-sim/sim-world/fleet/child-harness-eln-model-argv.ts
+# The scenario reads and executes these cases on every numeric seed.
+modelArgvCases:
+  - id: model-env-alpha
+    model: test-model-alpha
+    goal: fix the widget
+    expectedEnv: test-model-alpha
+    expectedSpawn: true
+  - id: model-env-beta
+    model: test-model-beta
+    goal: fix the widget
+    expectedEnv: test-model-beta
+    expectedSpawn: true
+  - id: provider-rejection-unknown-model
+    model: synthetic-unknown-model
+    goal: fix the widget
+    expectedEnv: synthetic-unknown-model
+    expectedSpawn: true
+    expectedStatus: 400
+    expectedRefusal: provider rejected unknown model
