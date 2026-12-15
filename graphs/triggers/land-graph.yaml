@@ -37,7 +37,7 @@ loop:
     (rail canary land-tick-age). Level: eln land steward level shadow|off → the plain body.
     TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · CEO 12-02): live lands are GATE-DESK land-run jobs — the tick collects finished lands,
     settles them, then decides and submits only (never waits on a land · train-manager agent.yaml tick_budget_sec).
-  owner: TC # org duty «landing» (landingOwner) — veto stays JUD
+  owner: TRAIN-MANAGER # OP 12-15 05:1x — A = TRAIN-MANAGER (org duty «landing» · 착지 R&R) · C = TC (code repair) · veto stays JUD
   # BLOCK-AUTO-ANSWER ① — the machine address this graph's mail speaks as (refusal cards · land notices): a declared system
   # sender (src/kit/mail-route/system-senders.ts), trusted at the seat-mail frame.
   voice: LAND-GRAPH
@@ -52,7 +52,7 @@ loop:
     kind: file-mtime
     path: '{stateRoot}/land-graph/last-tick.json'
   failure:
-    goal_deadline_min: 45
+    goal_deadline_min: 30   # LAND-TICK-CELL-LINK-SWEEP-BUDGET: = run_timeout.per_graph land-graph 1800 s (bounded tick · reserve member)
     max_attempts: 2
     backoff_sec: [120]
   legacy:

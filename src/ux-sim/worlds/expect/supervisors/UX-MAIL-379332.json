@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UX-MAIL-379332": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Mail 379332 requires the registered desktop selection scene to execute."
+    }
+  }
+}

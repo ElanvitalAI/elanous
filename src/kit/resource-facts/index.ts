@@ -15,3 +15,5 @@ export { loadLlmAccountPack, lintPack, packPath, overlayPath, resetLlmAccountPac
 export { llmAccountDecision, decideLlmAccounts, decidedPodAccountPolicy, podAccountPolicyFromDecision, explainLines, staleConsumers, type LlmAccountDecision, type AccountDecision, type DecidedPodAccountPolicy } from './llm-decide.js';
 // HOSTS-FROM-REGISTRY-TAGS — the tag schema (graphs/policies/host-registry.yaml) and selectors.
 export { loadHostTagSchema, tryHostTagSchema, parseHostTagSchema, hostRegistryPolicyPath, resetHostTagSchemaCache, tagError, effectiveTags, parseSelector, matchesSelector, selectFrom, REGISTRY_STATES, REGISTRY_HEALTH, type HostTagSchema, type RegistryState, type RegistryHealth, type SelectableHost } from './host-tags.js';
+// GUARDIAN-CAPACITY-KNOBS-IN-LEDGER — per-host capacity knobs (ledger value → else the owning YAML default).
+export { KNOB, eligibleKnob, knobOf, resolveKnob, eligibleOverride, knobRule, checkKnobWrite, liveKnobLookup, type KnobCarrier, type ResolvedKnob } from './cap-knobs.js';

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RESOURCE-LADDER-PROOF": {
+      "expect": "green",
+      "reason": "Demand needs fresh sustained local pressure and the approved pilot can fill its floor.",
+      "greenSince": "2026-12-14"
+    },
+    "supervisors/GOAL-LAND-REPAIR-45834-PROOF": {
+      "expect": "green",
+      "reason": "Train intake requires a ready head and green same-head evidence.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

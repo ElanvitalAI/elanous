@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-SPLITTER-THROUGH-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Split contract selection and cell door proof scaffolds in isolated checkouts."
+    }
+  }
+}

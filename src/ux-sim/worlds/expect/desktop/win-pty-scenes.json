@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PTY-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PTY-SCENES",
+      "reason": "Five Windows argv shapes reach Bun through startPty with terminal dimensions, split UTF-8, output and exit status intact."
+    },
+    "desktop/WIN-PTY-SCENES-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PTY-SCENES",
+      "reason": "Win10 ignores mouse tracking without losing input. Before 24H2 a delayed child exit after terminal close reaches the registry once."
+    }
+  }
+}

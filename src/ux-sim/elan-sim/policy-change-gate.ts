@@ -17,6 +17,12 @@ export async function runPolicyChangeGate(paths: readonly string[], repoRoot = R
   const warnings: string[] = [];
   const policy = loadElanSimPolicy(join(repoRoot, 'graphs/policies/elan-sim.yaml'));
   const watched = new Set<string>();
+  for (const path of paths) {
+    for (const id of policy.gateWatch[path] ?? []) {
+      agents.add(id);
+      watched.add(id);
+    }
+  }
   if (policies.size) {
     const cards = join(repoRoot, 'graphs/loop-agents');
     const matched = new Set<string>();
@@ -31,10 +37,8 @@ export async function runPolicyChangeGate(paths: readonly string[], repoRoot = R
         agents.add(agent);
       }
     }
-    // elan-sim.yaml gate.watch: shared policies no card names (trigger-registry · sup-audit-kpi …) → their world / agent scene dirs
-    for (const path of policies) for (const id of policy.gateWatch[path] ?? []) { matched.add(path); agents.add(id); watched.add(id); }
     for (const path of policies) {
-      if (!matched.has(path)) warnings.push(`No ELAN scene mapped to ${path}. Suggested cell: add a policy-change scene for ${path}.`);
+      if (!matched.has(path) && !policy.gateWatch[path]) warnings.push(`No ELAN scene mapped to ${path}. Suggested cell: add a policy-change scene for ${path}.`);
     }
   }
 

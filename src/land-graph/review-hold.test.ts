@@ -12,6 +12,7 @@ import {
 } from './review-hold.js';
 import { parsePrTriagePolicy, prAgingPolicyPath, triageRows, type TriagePr } from '../kit/pr-aging/index.js';
 import * as proxy from '../proxy/proxy-identity.js';
+import { fixtureAdmissions, withOwnDiffFixture } from '../ux-sim/sim-world/supervisors/own-diff-carry-and-hunk-guard.js';
 
 const POLICY = parseReviewHoldPolicy(`
 version: 1
@@ -64,7 +65,9 @@ describe('review admission (12-05 incident scenes)', () => {
   // FAIL» and «post-land retains the receipt security checks» — post-land, security never waits or holds before landing.
   // SECURITY-PRE-LAND-GATE-REMOVE (대표 12-13 08:0x «사전 보안 결함 경로 없애라»): the last two «still hold» lines were pre-land security
   // waits in all but name — an unknown-count FAIL and an unreadable receipt security block now admit post-land too (→ security FU).
-  test('post-land: path contact · no-candidate-scan receipt · counted / unknown-count security FAIL · unreadable receipt security block all admit', () => {
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ② «지적 개수를 모르는 FAIL 은 admit 하지 말 것»): the unknown-count FAIL no longer admits
+  // post-land — shipped unknown_count_reread 0 (OP 안 A · no re-read loop yet) → review-fail (the delegation list) · its own tests elsewhere.
+  test('post-land: path contact · no-candidate-scan receipt · counted security FAIL · unreadable receipt security block admit · an unknown-count FAIL does not', () => {
     // the security axis alone — the expired absence delegation (OP-AUTO-WAIVER-EXPIRE) has its own scene below
     const policy = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: null };
     const pathContact = base({ postLand: true });
@@ -78,7 +81,7 @@ describe('review admission (12-05 incident scenes)', () => {
     expect(reviewAdmission({ ...pathContact, reviews: [fail] }, policy)).toMatchObject({ admit: true });
     expect(reviewAdmission({ ...pathContact, postLand: false, reviews: [fail] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
     const { security: _unknown, ...unknownCount } = fail;
-    expect(reviewAdmission({ ...pathContact, reviews: [unknownCount] }, policy)).toMatchObject({ admit: true, nonBlockingFailure: true });
+    expect(reviewAdmission({ ...pathContact, reviews: [unknownCount] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
     expect(reviewAdmission({ ...pathContact, postLand: false, reviews: [unknownCount] }, policy)).toMatchObject({ admit: false, cls: 'review-fail' });
     expect(reviewAdmission(base({ postLand: true, pregateSecurity: 'unreadable' }), policy)).toMatchObject({ admit: true, via: 'not-required' });
     expect(reviewAdmission(base({ postLand: false, pregateSecurity: 'unreadable' }), policy)).toMatchObject({ admit: false, cls: 'review-required' });
@@ -156,8 +159,9 @@ describe('review admission (12-05 incident scenes)', () => {
   });
 
   test('waiver then main merge → the waiver carries', () => {
-    const a = reviewAdmission(base({ reviews: [{ head: H0, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: 't' }],
-      waivers: [{ pr: 42831, head: H0, by: 'OP', reason: 'over-strict', at: 't' }], carries: only(H0) }), POLICY);
+    // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the waiver is signed after the FAIL it answers (an unreadable order voids it).
+    const a = reviewAdmission(base({ reviews: [{ head: H0, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: '2026-12-05T01:00:00Z' }],
+      waivers: [{ pr: 42831, head: H0, by: 'OP', reason: 'over-strict', at: '2026-12-05T02:00:00Z' }], carries: only(H0) }), POLICY);
     expect(a.admit && a.via).toBe('waiver');
     expect(a.carried?.kind).toBe('waiver');
   });
@@ -181,10 +185,10 @@ describe('review admission (12-05 incident scenes)', () => {
     expect(a.admit === false && a.cls).toBe('review-required');
   });
 
-  test('OP waiver on this head → admitted even over a FAIL', () => {
+  test('OP waiver on this head → admitted even over a FAIL (signed after it)', () => {
     const a = reviewAdmission(base({
-      reviews: [{ head: H1, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: 't' }],
-      waivers: [{ pr: 42831, head: H1, by: 'OP', reason: 'over-strict: edge findings only', at: 't' }],
+      reviews: [{ head: H1, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: '2026-12-05T01:00:00Z' }],
+      waivers: [{ pr: 42831, head: H1, by: 'OP', reason: 'over-strict: edge findings only', at: '2026-12-05T02:00:00Z' }],
     }), POLICY);
     expect(a.admit && a.via).toBe('waiver');
   });
@@ -280,7 +284,9 @@ describe('live readers', () => {
       const file = join(reviewDir, `pr-${pr.number}-${H1.slice(0, 12)}.json`);
       // #43067/#43103: only a security-4 FAIL blocks (a legacy file without securityFindings = 0 findings → admits),
       // so the FAIL a waiver has to cover — and a newer one reopens — carries a security finding.
-      const fail = { reviewed: true, verdict: 'fail', headCommit: H1, model: 'gpt-6.1-terra',
+      // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the file carries its must list (the writer always does) — without one its finding count is
+      // unknown and it would be read again (review-required) instead of blocking; this scene is about the waiver's time, not that.
+      const fail = { reviewed: true, verdict: 'fail', headCommit: H1, model: 'gpt-6.1-terra', mustFix: ['token printed'],
         securityFindings: [{ text: 'token printed', kind: 'security-only', securityClass: 'secret-leak' }] };
       const old = new Date('2026-12-05T03:00:00Z');
       const newer = new Date('2026-12-05T05:00:00Z');
@@ -605,5 +611,16 @@ describe('REVIEW-RESULT-FIRST-AT · one review id = one review (12-13 16:10:33Z 
       expect(reviews.map(r => r.at)).toEqual(['2026-12-13T16:01:17.816Z', '2026-12-13T16:10:33.040Z', '2026-12-13T15:00:00.000Z', '2026-12-13T15:30:00.000Z']);
       expect(reviewAdmission(base({ pr: 45750, reviews, waivers: [waived] }), policy)).toMatchObject({ admit: false, cls: 'review-fail' });
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+test('classified review follows unchanged own lines across a real main merge', () => {
+  withOwnDiffFixture(tmpdir(), ({ repo, main, old, merged, lost }) => {
+    const { pass, fail } = fixtureAdmissions(repo, main, old, merged);
+    expect(pass).toMatchObject({ admit: true, via: 'carried', carried: { kind: 'review-clear', fromHead: old, via: 'own-change-lines' } });
+    expect(fail).toMatchObject({ admit: false, cls: 'review-fail', carried: { kind: 'review-fail', fromHead: old, via: 'own-change-lines' } });
+    expect(fixtureAdmissions(repo, main, old, lost).pass).toMatchObject({ admit: false, cls: 'review-required' });
+    expect(fixtureAdmissions(repo, main, 'missing-head', merged).pass).toMatchObject({ admit: false, cls: 'review-required' });
+    expect(fixtureAdmissions(repo, main, merged, merged).pass).toMatchObject({ admit: true, via: 'clear' });
   });
 });

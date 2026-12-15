@@ -26,7 +26,7 @@ loop:
   title: Codex access mirror (30 min)
   root: 자원국
   description: >-
-    hosts (resource facts, HQ excluded, reachable within the probe timeout) → codex mirror push per host (full output kept) →
+    hosts (resource facts, HQ excluded, reachable within the probe timeout) → Codex access lease per host (full output kept) →
     profile converge on the pushed hosts → grok mirror → done mark. A host that fails push or grok raises one incident to GUARDIAN
     (replaces the old `eln notify op-report` line); unreachable hosts are skipped, never an alarm (OP 11-16).
   owner: OP
@@ -57,11 +57,11 @@ nodes:
     max_visits: 3
     # rc 2 = some host failed (partial) · every host's whole output is printed (the ledger keeps the tail, the run state all of it)
     input:
-      run: 'bad=0; : > "$OPS_STATE_ROOT/ops-graphs/codex-mirror.pushed"; while read -r h; do [ -n "$h" ] || continue; echo "== $h"; if timeout 120 eln codex mirror push "$h" < /dev/null 2>&1; then echo "$h" >> "$OPS_STATE_ROOT/ops-graphs/codex-mirror.pushed"; else echo "PUSH-FAIL $h rc=$?"; bad=1; fi; done < "$OPS_STATE_ROOT/ops-graphs/codex-mirror.hosts"; [ $bad = 0 ] || exit 2'
+      run: 'bad=0; : > "$OPS_STATE_ROOT/ops-graphs/codex-mirror.pushed"; while read -r h; do [ -n "$h" ] || continue; echo "== $h"; if timeout 120 eln secret lease codex --to "$h" --renew < /dev/null 2>&1; then echo "$h" >> "$OPS_STATE_ROOT/ops-graphs/codex-mirror.pushed"; else echo "PUSH-FAIL $h rc=$?"; bad=1; fi; done < "$OPS_STATE_ROOT/ops-graphs/codex-mirror.hosts"; [ $bad = 0 ] || exit 2'
       cwd: '{seatState}/../seats/OP'
       timeout_ms: 1500000
       partial_rc: [2]
-  - { node_id: push-incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: codex-mirror-push, owner: GUARDIAN, severity: P2, detail: 'codex mirror push failed on some host (see push output)' } }
+  - { node_id: push-incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 1, input: { builtin: incident, key: codex-mirror-push, owner: GUARDIAN, severity: P2, detail: 'Codex access lease failed on some host (see push output)' } }
   # ssh -n / < /dev/null: inside `while read` a child that reads stdin eats the host list — only the first host would converge
   # (review #41316 MF1 · the old shell looped over a fixed array, not stdin).
   - node_id: profile

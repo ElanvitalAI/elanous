@@ -9,11 +9,17 @@
 #     → route ─act == 0→ digest
 #         └→ waive (DELEGATION:<id> waiver row ⊕ audit row ⊕ an open card for that head withdrawn)
 #              → escalate (one security decision card per PR ⊕ head ⊕ failed review on the 대표 decision platform · YES / NO)
-#              → digest (once per KST day: the previous day's auto-waivers → one report to 대표) → done
+#              → digest (once per KST day: the previous day's auto-waivers → one report to 대표)
+#                  → owner-plan (REVIEW-REJECT-AUTO-REPAIR-OWNER: each core repair of this run → assign · alive · assigned · landed ·
+#                                exhausted — graphs/policies/review-reject-repair-owner.yaml)
+#                  → owner-route ─act == 0→ done
+#                       └→ owner-act (core-only r2 goal → the fleet batch door · `repair` row on the PR card · close a landed one) → done
 #
 # Node kinds: observe (collect) · agent = in-process code (settle · waive · digest) · judge (judge) · decision rule (route) ·
-# agent (escalate — raises the card and returns; 대표's tap is read back by `settle` on a later tick, never awaited here).
-# Every handler = src/land-graph/review-waiver.ts · numbers = graphs/policies/review-waiver-delegation.yaml.
+# agent (escalate — raises the card and returns; 대표's tap is read back by `settle` on a later tick, never awaited here) ·
+# judge (owner-plan) · decision rule (owner-route) · agent (owner-act).
+# Every handler = src/land-graph/review-waiver.ts (owner-* = src/land-graph/review-reject-owner.ts) · numbers =
+# graphs/policies/review-waiver-delegation.yaml ⊕ graphs/policies/review-reject-repair-owner.yaml.
 graph_id: land-review-waiver
 version: 1
 supervisors:
@@ -37,6 +43,18 @@ nodes:
   - { node_id: waive, kind: agent, recipe: 'handler:review-waiver-waive', max_visits: 1 }
   - { node_id: escalate, kind: agent, recipe: 'handler:review-waiver-escalate', max_visits: 1 }
   - { node_id: digest, kind: agent, recipe: 'handler:review-waiver-digest', max_visits: 1 }
+  - { node_id: owner-plan, kind: judge, recipe: 'handler:review-reject-owner-plan', max_visits: 1 }
+  - node_id: owner-route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [act, done]
+      rules:
+        - { when: 'act == 0', choice: done, rationale: 'no core-returned PR to assign, close or mark exhausted this tick' }
+      default_choice: act
+  - { node_id: owner-act, kind: agent, recipe: 'handler:review-reject-owner-act', max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
   - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
 edges:
@@ -46,4 +64,7 @@ edges:
   - { from: route, on: outcome, map: { waive: waive, digest: digest, failed: failed, hitl: failed } }
   - { from: waive, on: outcome, map: { ok: escalate, fail: failed } }
   - { from: escalate, on: outcome, map: { ok: digest, fail: failed } }
-  - { from: digest, on: outcome, map: { ok: done, fail: failed } }
+  - { from: digest, on: outcome, map: { ok: owner-plan, fail: failed } }
+  - { from: owner-plan, on: outcome, map: { ok: owner-route, fail: failed } }
+  - { from: owner-route, on: outcome, map: { act: owner-act, done: done, failed: failed, hitl: failed } }
+  - { from: owner-act, on: outcome, map: { ok: done, fail: failed } }

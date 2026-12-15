@@ -918,8 +918,15 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
             refs: m.refs ?? [], replyTo: m.replyTo ?? null, correlationId: m.correlationId ?? null, doneWhen: m.doneWhen ?? null, deadlineAt: m.deadlineAt ?? null,
             replyToSender: m.replyTo ? store.getMessage(m.replyTo)?.from ?? null : null,
           }));
-          const dups = findDuplicates(mails, policy.duplicateWindowMs);
-          return mails.map((m): QueueItem => {
+          // An answer from the actual decision maker resolves the original even if its inbox
+          // receipt is still open (including originals held in COS's door). Other senders' replies do not.
+          const pending = mails.filter(m => {
+            const reason = classifyStewardMail(m, { duplicateOf: null }, policy).reason;
+            if (open.has(m.id) || (lowerS(m.intent) !== 'decision' && lowerS(m.kind) !== 'decision' && reason !== 'decision' && reason !== 'hq-reason')) return true;
+            return !store.db.query('SELECT 1 FROM msg_messages WHERE reply_to = ? AND sender = ? LIMIT 1').get(m.id, m.to);
+          });
+          const dups = findDuplicates(pending, policy.duplicateWindowMs);
+          return pending.map((m): QueueItem => {
             const h = open.get(m.id);
             const d = classifyStewardMail(m, { duplicateOf: dups.get(m.id) ?? null }, policy);
             const cause = (m.refs ?? []).find(r => r.startsWith('cause:'))?.slice(6).trim() || ((m.refs ?? []).some(r => r.startsWith('hand-ask:auto-continue:')) ? 'plan-limit' : null);

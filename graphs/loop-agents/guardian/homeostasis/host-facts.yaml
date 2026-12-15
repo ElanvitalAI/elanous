@@ -4,7 +4,7 @@ playbook_id: guardian-host-facts
 duty: host-facts
 owner: guardian
 recipe: K-GUARDIAN-DUTY-HOSTS
-for_each: hosts
+for_each: placement-hosts
 inputs:
   unreachable_runs: 3
 entry_node: recipe

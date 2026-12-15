@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215-SIGNIN": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-EDGES-1215-B",
+      "reason": "Windows filters CLI hints and completes codes before and during sign-in"
+    }
+  }
+}

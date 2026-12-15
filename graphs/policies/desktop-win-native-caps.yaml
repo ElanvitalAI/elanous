@@ -1,0 +1,100 @@
+max_file_bytes: 16384
+max_rows: 48
+max_string_length: 512
+max_paths_per_row: 24
+# max_file_bytes must be the first line so it can be enforced before parsing YAML.
+# 내부 문서 `WINDOWS-NATIVE` §0, on top of WIN-NATIVE-FALLBACK.
+version: 1
+capabilities:
+  - id: install
+    status: ok
+    evidence: "live-host3.log and install-run.log: native install completed without admin or restart"
+    scene: WIN-NATIVE-FALLBACK
+    unlock: "0.4.16"
+  - id: install-pwsh7
+    status: ok
+    evidence: "장면 WIN-NATIVE-INSTALL-PWSH7 GREEN · PR #46543 · PowerShell 7 streams installer progress"
+    scene: WIN-NATIVE-INSTALL-PWSH7
+    unlock: "0.4.18"
+  - id: vendor-desktop-practice
+    status: ok
+    evidence: "docs/conductor/WINDOWS-NATIVE.md:33 (vendor Windows apps run independently of Elanous)"
+    scene: WIN-NATIVE-VENDOR-DESKTOP
+    unlock: out-of-scope
+  - id: daemon
+    status: ok
+    evidence: "live-host3.log: health in 4 s, restart in 5 s, wake in 2 s on #46280"
+    scene: WIN-NATIVE-FALLBACK
+    unlock: "0.4.16"
+  - id: open-project-folder
+    status: ok
+    evidence: "장면 WIN-NATIVE-PATH-BRIDGE GREEN · PR #46539 · Native project and chat preserve Windows paths"
+    scene: WIN-NATIVE-PATH-BRIDGE
+    unlock: "0.4.18"
+  - id: chat-ai
+    status: ok
+    evidence: "장면 WIN-NATIVE-BRAIN-SCENE GREEN · PR #46541 · Codex sign-in and first chat response"
+    scene: WIN-NATIVE-BRAIN-SCENE
+    unlock: "0.4.18"
+  - id: vault
+    status: ok
+    evidence: "장면 WIN-NATIVE-VAULT-DPAPI GREEN · PR #46374 · DPAPI protects file secrets under the same Windows profile"
+    scene: WIN-NATIVE-VAULT-DPAPI
+    unlock: "0.4.18"
+  - id: terminal-workbench
+    status: ok
+    evidence: "장면 WIN-WEBTERM-PWSH GREEN · PR #46597 · PowerShell 7 terminal with 5.1 fallback"
+    scene: WIN-WEBTERM-PWSH
+    unlock: "0.4.18"
+    routes: [/term]
+  - id: script-shell
+    status: limited
+    evidence: "장면 WIN-SHELL-ADAPTER GREEN · PR #46441 · Git Bash or portable sh required, otherwise needs-sh"
+    scene: WIN-SHELL-ADAPTER
+    unlock: "0.4.18"
+  - id: harness
+    status: ok
+    evidence: "장면 WIN-MISSION-NATIVE GREEN · PR #46658 · Native ConPTY mission driver completes codex/claude/agy missions"
+    scene: WIN-MISSION-NATIVE
+    unlock: "0.4.18"
+    routes: [/agents, /live-run, /live-run/adaptive, /copilot]
+  - id: git-worktree
+    status: ok
+    evidence: "장면 WIN-GIT-WORKTREE-SCENE GREEN · PR #46690 · Bundled MinGit commits and creates worktrees with longpaths and CRLF"
+    scene: WIN-GIT-WORKTREE-SCENE
+    unlock: "0.4.18"
+  - id: remote-federation
+    status: needs-wsl
+    evidence: "docs/conductor/WINDOWS-NATIVE.md:42 (native remote hand and federation unmeasured)"
+    scene: WIN-NATIVE-REMOTE-FEDERATION
+    unlock: out-of-scope
+  - id: automations
+    status: limited
+    evidence: "장면 WIN-AUTOMATIONS-LOGON GREEN · PR #46672 · User logon task verified, POSIX recipes unmeasured"
+    scene: WIN-AUTOMATIONS-LOGON
+    unlock: "0.4.18"
+  - id: weave-shell
+    status: ok
+    evidence: "장면 WIN-SHELL-MIGRATE-RUNNERS GREEN · PR #46673 · Graph and schedule shell runners use scriptShell and tree stop"
+    scene: WIN-SHELL-MIGRATE-RUNNERS
+    unlock: "0.4.18"
+  - id: plugin-market
+    status: ok
+    evidence: "장면 WIN-PLUGIN-SCENE GREEN · PR #46692 · Offline plugin install, menu registration and shell hook adapter verified"
+    scene: WIN-PLUGIN-SCENE
+    unlock: "0.4.18"
+  - id: updates
+    status: ok
+    evidence: "장면 WIN-SELF-UPDATE-PS1 GREEN · PR #46669 · PowerShell installer verifies the CLI release"
+    scene: WIN-SELF-UPDATE-PS1
+    unlock: "0.4.18"
+  - id: browser
+    status: ok
+    evidence: "장면 WIN-NATIVE-BROWSER GREEN · Native desktop browser bridge discovery, token auth and state/snapshot verified · #46738"
+    scene: WIN-NATIVE-BROWSER
+    unlock: "0.4.20"
+  - id: dynamic-app-permissions
+    status: ok
+    evidence: "장면 WIN-NATIVE-DYNAMIC-APP-PERMISSIONS GREEN · CurrentUser DPAPI key reload and build seal issuance (win32 seam)"
+    scene: WIN-NATIVE-DYNAMIC-APP-PERMISSIONS
+    unlock: "0.4.20"

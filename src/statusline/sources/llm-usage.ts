@@ -15,11 +15,12 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { grokUnmeasuredWeeklyReset } from '../../grok/usage.js';
-import type { AccountUsageRow, UnifiedUsageReport } from '../../budget/types.js';
+import type { AccountUsageRow, UnifiedUsageReport, AcpQuotaObservation } from '../../budget/types.js';
 
 export interface LlmUsageAccount {
   readonly provider: AccountUsageRow['provider'];
   readonly account: string;
+  readonly quotaObservations?: readonly AcpQuotaObservation[];
   /** Used share of the account's window (0–100); null = the provider did not say. */
   readonly usedPercent: number | null;
   /** Prepaid balance as shown (`$977.5`); only for balance accounts. */
@@ -75,7 +76,8 @@ function windowResetsIn(endMs: number, nowMs: number): string | undefined {
 /** Fold the collector's report into the compact snapshot (no credentials, no notes — numbers and states only). */
 export function llmUsageSnapshotFromReport(report: UnifiedUsageReport, nowMs: number): LlmUsageSnapshot {
   const accounts = report.rows.map((row): LlmUsageAccount => {
-    const base = { provider: row.provider, account: row.accountName.replace(/[\x00-\x1f\x7f]/g, ' ') };
+    const base = { provider: row.provider, account: row.accountName.replace(/[\x00-\x1f\x7f]/g, ' '),
+      ...(row.quotaObservations ? { quotaObservations: row.quotaObservations } : {}) };
     const credits = row.credits;
     if (credits.status === 'error' || credits.status === 'unauthorized') return { ...base, usedPercent: null, status: 'error' };
     if (credits.status !== 'ok') return { ...base, usedPercent: null, status: 'unknown' };

@@ -120,11 +120,15 @@ describe('LEASE-PROVIDER-ADAPTER-AZURE · vm lease door', () => {
     const row = w.rows()[0]!;
     expect(row).toMatchObject({ state: 'failed', size: 'Standard_D2s_v5', priority: 'spot', ratePerHourUsd: 0.038808,
       quotaFallbacks: [{ from: 'Standard_D4s_v5', to: 'Standard_D2s_v5', reason: expect.stringContaining('Current Limit: 3') }] });
+    for (const detail of ['QuotaExceeded', 'Current Limit: 3', 'Additional Required: 4']) expect(row.failReason).toContain(detail);
     const receipts = readFileSync(join(w.root, 'receipts.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     expect(receipts.filter((r) => r.event === 'quota-fallback')).toEqual([expect.objectContaining({ id: lease.id, fromSize: 'Standard_D4s_v5', toSize: 'Standard_D2s_v5', priority: 'spot', reason: expect.stringContaining('QuotaExceeded') })]);
-    expect(receipts.find((r) => r.event === 'failed').reason).toContain('Current Limit: 3');
+    const failed = receipts.find((r) => r.event === 'failed');
+    for (const detail of ['QuotaExceeded', 'Current Limit: 3', 'Additional Required: 4']) expect(failed.reason).toContain(detail);
+    expect(receipts.findIndex((r) => r.event === 'quota-fallback')).toBeLessThan(receipts.findIndex((r) => r.event === 'failed'));
     tickVmLeases(w.root, deps);
     expect(creates.map((a) => [a[a.indexOf('--size') + 1], a[a.indexOf('--priority') + 1]])).toEqual([['Standard_D4s_v5', 'Spot'], ['Standard_D2s_v5', 'Spot']]);
+    expect(w.rows()[0]!.location).toBe('koreacentral');
     expect(w.rows()[0]!.quotaFallbacks).toHaveLength(1);
   });
 

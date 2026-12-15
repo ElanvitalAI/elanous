@@ -5,6 +5,10 @@ import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
 import type { GraphRunState } from '../graph-runner/runner-types.js';
 import { DEAD_AFTER_CADENCES } from '../kit/heartbeat/index.js';
+import { failureWhyIdentity } from '../graph-runner/failure-reason.js';
+
+/** The node output field that carries a failure reason (scripts/graph-cmd-outcome.ts · kit/ops-work step). */
+const WHY_FIELD = 'why';
 
 export interface MemoPolicy {
   enabled: boolean;
@@ -51,9 +55,11 @@ export function resultFingerprint(state: Pick<GraphRunState, 'path' | 'nodes'>, 
   const normalize = (value: unknown): unknown => {
     if (typeof value === 'string') return value.replace(VOLATILE, '<volatile>');
     if (Array.isArray(value)) return value.map(normalize);
+    // LAND-TICK-FAIL-REASON-VISIBLE (review core#10.0): a failure `why` counts by its repeat identity (pid · duration · ids folded) —
+    // a varying pid must not break the same-failure streak; the raw why stays in the run and on the card.
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
       .filter(([key]) => !ignored.has(key)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-      .map(([key, v]) => [key, normalize(v)]));
+      .map(([key, v]) => [key, key === WHY_FIELD && typeof v === 'string' ? failureWhyIdentity(v) : normalize(v)]));
     return value;
   };
   const outputs = state.nodes.filter(node => node.executed).map(({ output }) => {
@@ -89,11 +95,13 @@ interface MemoLaunch {
   graph_hash: string | null;
   graph_mtime: number | null;
   memo_liveness?: string | null;
+  /** The launch's recorded reason (graph run reason · lost/killed verdict) — the repeated-failure card's `· why:`. */
+  error: string | null;
 }
 
 export function readMemoStreak(db: Database, graphId: string, k: number, capMs?: number, liveness?: string) {
   try {
-    const finished = `SELECT rowid, result_fp, status, started_at, ended_at, graph_path, graph_hash, graph_mtime${liveness === undefined ? '' : ', memo_liveness'}
+    const finished = `SELECT rowid, result_fp, status, started_at, ended_at, graph_path, graph_hash, graph_mtime, error${liveness === undefined ? '' : ', memo_liveness'}
       FROM graph_trigger_launches WHERE graph_id = ? AND ended_at IS NOT NULL`;
     const order = 'ORDER BY started_at DESC, rowid DESC LIMIT ?';
     const recent = db.query<MemoLaunch, [string, number]>(`${finished} ${order}`)

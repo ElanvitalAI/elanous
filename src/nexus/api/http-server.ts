@@ -40,6 +40,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { listProjects } from "../../project/project-store.js";
 import { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
+import { markBrowserAppShell, protectBrowserShellResponse, refuseForeignAppFrame } from "../apps/app-web-drive.js";
 import { handleAppCatalog, isAppCatalogPath } from "../apps/app-catalog.js";
 export { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
 import { handleOutputsGet, type OutputsDeps } from "./outputs-route.js";
@@ -320,6 +321,7 @@ import { handleGraphRunRoute } from "../../graph-runner/graph-run-api.js";
 import { handleGraphRunFeed, isGraphRunFeedRoute } from "./graph-run-feed.js";
 import { BRAIN_CHOICES_PATH, handleBrainChoices } from "./brain-choices-api.js";
 import { handleGraphsV2, isGraphsV2Route } from "./graphs-v2-api.js";
+import { handleAtelierCanvasRun, isAtelierCanvasRunRoute } from "./atelier-canvas-run-api.js";
 import { handleWeavePlay, isWeavePlayRoute } from "./weave-play-api.js";
 import { handlePluginGraphApiRun } from "../../graph-runner/plugin-graph-entry.js";
 import { isSelfVerifiedGraphWebhookRequest } from "./graph-route-allowlist.js";
@@ -357,6 +359,7 @@ import {
   handleOpenRouterImportConfirm,
   handleOpenRouterOAuthCallback,
   handleOpenRouterOAuthStart,
+  handleOpenRouterOAuthPasteBack,
 } from "./openrouter-oauth.js";
 import {
   handleSetupCodexLoginGet,
@@ -1491,9 +1494,9 @@ export function webChatSessionMember(
  * (Path=/) 중화 Set-Cookie 를 덧붙인다. 쿠키는 착지 + 채팅 쌍 2경로에서만
  * 살아 있어야 한다.
  */
-function withWebChatCookieSweep(response: Response): Response {
+function withWebChatCookieSweep(response: Response, clearDerived = true): Response {
   const headers = new Headers(response.headers);
-  for (const cookiePath of WEBCHAT_SESSION_COOKIE_PATHS) {
+  for (const cookiePath of clearDerived ? WEBCHAT_SESSION_COOKIE_PATHS : []) {
     headers.append(
       "set-cookie",
       // JUD terra — a __Secure-/__Host- cookie is only cleared by a Secure Set-Cookie.
@@ -1585,22 +1588,28 @@ export function routeBareWebChatHostRequest(
   if (!opts.pinnedHandles.has(handle))
     return jsonResponse({ error: "handle-not-pinned" }, 404);
   const pathname = url.pathname;
+  // Bare relay requests bypass routeRequest and its browser shell guard.
+  if (pathname === "/" || pathname === BARE_WEBCHAT_ENTRY_PREFIX ||
+      pathname.startsWith(`${BARE_WEBCHAT_ENTRY_PREFIX}/`)) {
+    const refusedFrame = refuseForeignAppFrame(request);
+    if (refusedFrame) return refusedFrame;
+  }
   // Explicit allowlist — no fallthrough to other /app paths, /v1, or
   // /_app-storage. Anything unmatched is 404.
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 (#39056): 루트("/")는 비-웹채팅 경로다 —
   // 착지로 보내되 파생 웹채팅 세션 쿠키와 레거시 원본 쿠키를 지운다(백스톱).
   if (pathname === "/")
-    return withWebChatCookieSweep(
+    return protectBrowserShellResponse(request, withWebChatCookieSweep(
       new Response(null, {
         status: 303,
         headers: { Location: `${BARE_WEBCHAT_ENTRY_PREFIX}/` },
       }),
-    );
+    ));
   if (pathname === BARE_WEBCHAT_ENTRY_PREFIX)
-    return new Response(null, {
+    return protectBrowserShellResponse(request, new Response(null, {
       status: 303,
       headers: { Location: `${BARE_WEBCHAT_ENTRY_PREFIX}/` },
-    });
+    }));
   // WEBCHAT-SESSION-HANDOFF: 회원 세션 쿠키는 api 원점에만 있으므로, 진입
   // 라우트가 발급한 일회용 토큰(60초 TTL · 회원 결속)을 여기서 교환한다.
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 (#39056): 교환 검증을 통과해야만 성공
@@ -1643,7 +1652,7 @@ export function routeBareWebChatHostRequest(
         `${WEBCHAT_SESSION_COOKIE_NAME}=${encodeURIComponent(derivedToken)}; Path=${cookiePath}; Secure; HttpOnly; SameSite=Lax`,
       );
     }
-    return new Response(null, { status: 303, headers });
+    return protectBrowserShellResponse(request, new Response(null, { status: 303, headers }));
   }
   // MK #109530: 해시 정적 산출물 — wcs_ 쿠키 게이트 없이 staticDir 아래 파일만 서빙.
   // 같은 판정(GET/HEAD · 탈출 거부)을 릴레이와 공유한다. 핀 확인은 위에서 끝났다.
@@ -1678,9 +1687,9 @@ export function routeBareWebChatHostRequest(
     }
     if (!opts.staticDir)
       return jsonResponse({ error: "static-not-wired" }, 404);
-    return Promise.resolve(
-      handleStaticAppRequest(url, { staticDir: opts.staticDir }),
-    ).then(markBareWebChatDocument);
+    return markBareWebChatDocument(handleStaticAppRequest(url, { staticDir: opts.staticDir }))
+      .then(markBrowserAppShell)
+      .then((response) => protectBrowserShellResponse(request, response));
   }
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — 릴레이 신뢰채널 배선:
   // 회원 채팅 쌍 2경로만, 그 핸들의 핀 소유자가 원장에 기록되어 있을 때만
@@ -1714,13 +1723,22 @@ export function routeBareWebChatHostRequest(
     if (opts.forwardApi) return opts.forwardApi(request);
     return jsonResponse({ error: "not-found" }, 404);
   }
-  if (!opts.forwardApi)
-    return withWebChatCookieSweep(
-      jsonResponse({ error: "not-found" }, 404),
-    );
-  return opts.forwardApi(request).then((forwarded) =>
-    withWebChatCookieSweep(forwarded),
-  );
+  // The PWA fetches background resources before its first turn. A same-origin
+  // read outside the cookie paths must not expire the session on those paths.
+  // Retain the sweep for navigations, untrusted callers and unexpected cookies.
+  const site = request.headers.get("sec-fetch-site");
+  const destination = request.headers.get("sec-fetch-dest");
+  // Some transports omit Fetch Metadata. Only the exact chat page is a fallback.
+  const fromChat = !site && !destination &&
+    request.headers.get("referer") === `https://${url.hostname}/app/chat/`;
+  const backgroundRead =
+    (request.method === "GET" || request.method === "HEAD") &&
+    ((site === "same-origin" && !!destination && !["document", "iframe", "frame"].includes(destination)) || fromChat) &&
+    !(request.headers.get("cookie") ?? "").includes(`${WEBCHAT_SESSION_COOKIE_NAME}=`);
+  const sweep = (response: Response) => withWebChatCookieSweep(response, !backgroundRead);
+  return opts.forwardApi
+    ? opts.forwardApi(request).then(sweep)
+    : sweep(jsonResponse({ error: "not-found" }, 404));
 }
 
 /** ROOMS-LEDGER-P0 — one Rooms API per daemon (lazy · 내부 문서 `ELANOUS-ROOMS` §4). */
@@ -2976,6 +2994,24 @@ export async function routeRequest(
   const resolvedAppResponse =
     appResponse instanceof Promise ? await appResponse : appResponse;
   if (resolvedAppResponse) return resolvedAppResponse;
+  const refusedFrame = refuseForeignAppFrame(req);
+  if (refusedFrame) return refusedFrame;
+  const response = await routeShellRequest(req, opts, server, bridge, devProxyRef, bind,
+    gridDataSource, loopEdgesDataSource, remoteElsCapabilities);
+  return response && protectBrowserShellResponse(req, response);
+}
+
+async function routeShellRequest(
+  req: Request,
+  opts: NexusHttpServerOpts,
+  server: BunServerLike,
+  bridge: ReturnType<typeof createWsBridge> | null,
+  devProxyRef: DevProxyRuntimeRef,
+  bind: { hostname: string; port: number },
+  gridDataSource?: GridDataSource,
+  loopEdgesDataSource?: LoopEdgesDataSource,
+  remoteElsCapabilities?: RemoteElsCapabilities,
+): Promise<Response | undefined> {
   const requestPath = new URL(req.url).pathname;
   const appVersionsMatch =
     /^\/v1\/apps\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/versions(?:\/(checkpoints))?$/.exec(
@@ -3343,7 +3379,7 @@ export async function routeRequest(
   }
   // WEAVE-PLAY-CORE — ▶ Play a weave in the sim universe (play · assumption sets · past Plays). Same operator gate as the v2
   // canvas door; checked before the generic /v1/graphs/<id>/… mutation and read blocks below.
-  if (isWeavePlayRoute(pathname)) {
+  if (isWeavePlayRoute(pathname) || isAtelierCanvasRunRoute(pathname)) {
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-not-wired" }, 503);
     const signal = operatorSignal(req, opts.metaApi);
@@ -3354,9 +3390,10 @@ export async function routeRequest(
         credential !== "bearer-match" &&
         credential !== "temp-token")
     ) {
-      debug.log("weave.play", "refused", { path: pathname, source: signal.operatorSource });
+      debug.log(isAtelierCanvasRunRoute(pathname) ? "atelier.canvas.run" : "weave.play", "refused", { path: pathname, source: signal.operatorSource });
       return jsonResponse({ error: "forbidden" }, 403);
     }
+    if (isAtelierCanvasRunRoute(pathname)) return handleAtelierCanvasRun(method, pathname, req, opts.capabilityProviders);
     return handleWeavePlay(method, pathname, req);
   }
 
@@ -5816,7 +5853,8 @@ retry.addEventListener('click',async()=>{
       });
     }
     if (
-      pathname === "/v1/credentials/openrouter/oauth/start" &&
+      (pathname === "/v1/credentials/openrouter/oauth/start" ||
+        pathname === "/v1/credentials/openrouter/oauth/complete") &&
       (method === "POST" || method === "OPTIONS")
     ) {
       if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
@@ -5826,7 +5864,9 @@ retry.addEventListener('click',async()=>{
         setupBearerScopeDenied(req, opts.metaApi)
       )
         return jsonResponse({ error: "unauthorized" }, 401);
-      return handleOpenRouterOAuthStart(req);
+      return pathname.endsWith("/complete")
+        ? handleOpenRouterOAuthPasteBack(req)
+        : handleOpenRouterOAuthStart(req);
     }
     if (
       pathname === "/v1/credentials/openrouter/import" &&
@@ -6672,7 +6712,7 @@ retry.addEventListener('click',async()=>{
   // through to the 404 below.
   if (pathMatchesStaticPrefix(pathname)) {
     if (opts.staticDir) {
-      return handleStaticAppRequest(url, { staticDir: opts.staticDir });
+      return markBrowserAppShell(handleStaticAppRequest(url, { staticDir: opts.staticDir }));
     }
     return jsonResponse({ error: "static-not-wired" }, 404);
   }

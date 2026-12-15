@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46042-PROOF": {
+      "expect": "green",
+      "reason": "The CLI and mobile entrypoints preserve the prepared input. A green receipt for the repaired head admits it, and missing, stale, conflicting, and red evidence block it.",
+      "greenSince": "LAND-REPAIR-46042"
+    }
+  }
+}

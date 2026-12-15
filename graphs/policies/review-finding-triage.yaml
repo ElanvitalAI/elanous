@@ -18,6 +18,24 @@
 #          판단 근거 = this file ⊕ the review row (findings[].class · mustFix) ⊕ the PR's contract lines when its body carries them ·
 #          수복과 인계 = delegate → waiver row → the train boards it · core → LAND-REPAIR cell · split → «core only» repair · security-post →
 #          the post-landing security review (security-review.yaml · score order).
+#
+# REVIEW-TRIAGE-DEFAULT-NOT-EDGE (0.4.15 P0 · owner OP · 12-14 13:49 KST waiver tick):
+# S: `default_class: edge` made every finding no marker matched an edge — the reviewer's own `core` label counted for nothing.
+# C: the 13:49 tick delegated #45735 (new head 5ae5130a: all five must of the earlier head carried by the reviewer — R0 not run but
+#    `done` returned · lock-less ledger race · a late success closes an open breaker · half-open stuck forever · `needs-human` counted
+#    as a failure → `default` 4 ⊕ a «add a scene» remedy read as proof 1) and #46210 (designation-file ⊕ lease read as an inconsistent
+#    snapshot · two trains across the expiry boundary → both «closer to E1 than to C1»); #46186 · #46188 · #46158 · #46166 went the
+#    same way. A core defect was waived because it was worded in no listed way, or because the cell's E line named the same words.
+# Q: which finding may the triage delegate without a person?
+# A: only one an explicit non-blocking rule names — or one the independent brain judged `edge` once more. ① No rule = `unclassified`
+#    — a blocking class (the loader refuses a default that does not block); a FAIL blocked by unclassified findings alone is judged
+#    once more (`recheck` · edge → delegated · core / unsure / no brain → blocks). ② A must the reviewer carries from an earlier FAIL head (`carry_over`) is core unless its claim is post-landing
+#    security · beyond this PR · an evidence request. ③ The core families (`family:` · concurrency · data loss · state transition ·
+#    false success · a security effect that breaks the function) are named rules that beat the contract's E / U lines: an E line
+#    lists a case the PR must hold (fixed or pinned) — a claim that the case is broken is the PR breaking its own contract, never an
+#    out-of-scope edge. Security-4 itself stays post-landing (대표 12-07 21:5x) — only its functional effect is core.
+#    Every other 대표 12-13 rule stands (proof · scope · observation are rejected · a big core is split · the C/E overlap still decides
+#    a finding outside the families).
 version: 1
 enabled: true
 
@@ -29,16 +47,37 @@ strip:
   # The «근거» tail restates the evidence; it is no part of the claim.
   - '\s+—\s*근거\s*:.*$'
 
-# A finding with no concrete claim (the reviewer's placeholder) blocks nothing.
+# A finding with no concrete claim (the reviewer's placeholder) blocks nothing (it gets `unparsed_class`).
 unparsed:
   - '구체 지적 미파싱'
   - '^\s*$'
+unparsed_class: edge
 
-# Ordered classes: the first class whose markers match wins (security · periphery · core · scope · proof · edge) · none = default_class.
+# REVIEW-TRIAGE-DEFAULT-NOT-EDGE ②: a must the reviewer carries from an earlier FAIL head of the PR — the delta review's
+# «앞 지적(직전 head must #N)» prefix (`markers`, tested on the raw text), or on a full re-review the same claim as a must of an
+# earlier FAIL head (compared by the one sameFinding rule of graphs/policies/review-inter-round.yaml · same_overlap ⊕ token_min) —
+# is `class` unless its claim falls to one of `keep` (it was not fixed on the new head: the author's answer is a fix or a seat's
+# rationale comment, never another automatic waiver). Neither the contract lines nor the default decide a carried finding.
+carry_over:
+  class: core
+  markers:
+    - '^\s*앞 지적\(직전 head must #\d+\)'
+  keep: [security-post, scope-split, proof-request]
+  # OP 12-14 20:5x ⊕ 대표 19:0x «r1 FAIL 때 한 번만 평가 · 뒤 라운드는 r1 코어가 닫혔는지만 · r1 에서 리젝한 엣지는 다시 막지 않음»: a PR
+  # whose saved review rows carry the hand door's r1 evaluation (`r1Eval` · REVIEW-TRIAGE-AT-HAND-DOOR #46362) — a carried must is
+  # `class` only when it is the same claim as an r1 core (r1Eval.core ⊕ the latest r1Gate.open · same claim = review-r1-eval.yaml
+  # regression_overlap); any other carried must follows r1's decision: its r1 class when that class does not block, else
+  # `r1_non_core_class` — never blocking, whatever families it names. A PR without r1Eval keeps the rule above.
+  r1_non_core_class: edge
+
+# Ordered classes: the first class whose markers match wins (security · periphery · core families · core · scope · proof · edge) ·
+# none = default_class (`unclassified` · blocks).
 rules:
   # terra r1 #3: a security finding that also breaks the function itself (creation · run · login fails) keeps its functional effect —
   # that part is a core defect (the security part still goes to the post-landing review).
   - class: core
+    family: security-functional
+    beats_contract: true
     markers:
       - '(비밀|암호|토큰|secret|password|credential).{0,80}(생성|실행|설치|배포|전송|로그인)(이|가)?\s*(실패|불가)'
       - '(생성|실행|설치|배포|전송|로그인)(이|가)?\s*실패.{0,80}(비밀|암호|토큰|secret|password|credential)'
@@ -57,27 +96,88 @@ rules:
   - class: proof-request
     markers:
       - '^(신규|새|새로운|기존|추가된|지정된|선언된)?\s*(시험|테스트|시뮬레이션|시뮬|장면|SimKit|E\d+\s*시뮬)(은|는|이|가|에서|의)\s'
-      - '^E\d+(이|은|는)?\s'
-      - '^(PR\s*본문|PR\s*에서|PR이)\s'
       - '^(선언된|요청된|지정된|필수)\s.{0,40}(장면|샤드|시뮬레이션|seed)'
+  # A claim whose subject is the PR's own text (its body · an E line) is periphery — unless it names a core family: «PR 본문은 잠금 없이
+  # 원장을 갱신해 경합이 발생한다» is a race, not an evidence request (#46224 terra r1 #1 · `yields_to_families`).
+  - class: proof-request
+    yields_to_families: true
+    markers:
+      - '^E\d+(이|은|는)?\s'
+      - '^(PR\s*본문(은|이|에는|에서)?|PR\s*에서|PR이)\s'
+  # REVIEW-WAIVER-TICK-RESERVE (#45944 · absorbed here · 12-13 10:4x sample of 10 «returned for repair»: 4 of 14 core findings were
+  # edge — a lost warning, a test list / scene rerun failing, both «실패한다» on the PR's own evidence). The PR's own test or scene
+  # failing is evidence (pregate measures it), never a core defect. Only the PR's own evidence: the test must be the subject and name
+  # the literal list (`SCENES` · literal-list) · a scene rerun is proof only when the PR's own evidence (시험 · 단언 · 기대값 · 원장
+  # 비교) is what fails — a rerun that overwrites · stops · resets · races · deadlocks stays core (the lookahead keeps those words).
+  - class: proof-request
+    markers:
+      - '^(?!.*(덮어|중단|유실|손실|깨진다|초기화|삭제|잃|동시|교착|영구|중복\s*실행))\s*(테스트|시험)(의|에|에서|은|는|이|가)?\s[^.]{0,40}(literal-list|`SCENES`)[^.]{0,40}(실패|fail)'
+      - '^(?!.*(덮어|중단|유실|손실|깨진다|초기화|삭제|잃|동시|교착|영구|중복\s*실행)).*장면을\s*재실행하면[^.]{0,60}(시험|테스트|단언|기대값|원장|equality|literal-list)[^.]{0,40}(실패|fail)'
   # A lost diagnostic (a cause, a log line, a reason) is observation, even when it is «lost».
   - class: edge
     markers:
+      # #45944 terra r3: a lost warning alone is edge · a sentence that also claims a functional failure (실패한다 · 중단 · 교착 · 덮어 ·
+      # 손실 · 거부 · 깨짐 · 중복/동시 실행) is a core defect — the lookahead hands it to the rules below.
+      - '^(?!.*(실패(한다|된다|하고|해)|중단|멈춘다|교착|덮어|손실|거부(한다|된다)|깨(진|져|지)|중복\s*(실행|발화|처리|생성)|동시에\s*실행)).*경고(를|가)?\s*.{0,10}(잃는다|유실|누락|전달하지)'
       - '(원인|로그|사유|출력|진단)(이|가|을|를)?\s*.{0,10}(유실|사라진다|잃는다)|로그에서\s*사라'
-  # A defect in the changed behavior: the only class that blocks.
+  # REVIEW-TRIAGE-DEFAULT-NOT-EDGE ③ — the core families: named defect shapes, checked after the PR's own test / lost-diagnostic rules
+  # above and before every periphery rule below; `beats_contract` = an E / U line sharing the words never turns them into an edge.
+  # Concurrency: a race, no lock / no atomic transition, two actors both proceeding, an interleaving, a stale (late) write.
+  - class: core
+    family: concurrency
+    beats_contract: true
+    markers:
+      - '경합|\brace\b|race\s*condition|TOCTOU|interleav'
+      - '잠금\s*(없이|이\s*없|을?\s*(잡지|걸지)\s*않)|무잠금|without\s+(a\s+)?lock'
+      - '원자적(이지\s*않|으로\s*(처리|기록|전이|설치)(하지|되지)\s*않)|비원자|non-?atomic'
+      - '동시(에)?\s*.{0,12}(실행|실패|호출|요청|기록|쓰기|진행|출발|예약|처리|변경|갱신|접근)'
+      - '(이중|중복)\s*(실행|열차|발화|처리|생성|예약|배정|기록|소비|출발)'
+      - '(둘|양쪽)(이|가|은|는)?\s*(모두|다|함께)\s.{0,30}(실행|예약|허용|출발|획득|돈다|진행)|(호출|프로세스|작업|열차|틱|요청|호스트)\s*둘(이|가)?\s*(모두|다)\s'
+      - '(읽는|쓰는|확인하는|검사하는|기록하는)\s*사이|사이에\s*다른\s*(작업|프로세스|호출|틱|요청)'
+      - '일관(된|성\s*있는)\s*스냅샷|비일관|inconsistent\s+snapshot|교차\s*실행'
+      - '늦게\s*(도착한|도착하는|온|들어온)\s*.{0,20}(결과|성공|응답|실패|쓰기)|stale\s+(result|outcome|write)|이전\s*세대|펜싱|fencing'
+  # Data loss: data overwritten or lost, an outcome left unrecorded, the ledger disagreeing with what ran.
+  - class: core
+    family: data-loss
+    beats_contract: true
+    markers:
+      - '덮어(쓰|써|쓴)'
+      - '유실|손실|data\s*loss|corrupt'
+      # #45944 terra r2: a reset / deletion of state is a loss (a rerun that resets the settings stays core).
+      - '초기화(된다|한다)|삭제된다'
+      - '(결과|원장)\s*(기록\s*)?없이|원장(이|에|을)?\s*.{0,6}남(지|기지)\s*않'
+      - '(원장|ledger)(은|이|과|와)?\s*.{0,30}(불일치|어긋|실제와\s*다르|일치하지\s*않)|원장과\s*실제'
+  # State transition: stuck / permanent / starving states and a transition taken when it must not be (a breaker · lock · lease
+  # opened or closed by the wrong event).
+  - class: core
+    family: state-transition
+    beats_contract: true
+    markers:
+      - '고착|stuck|교착|deadlock|livelock|기아|starv'
+      - '영구(히|적으로|\s*(중단|정지|대기|고착|잠김|차단))|무한\s*(대기|루프|반복|재시도)'
+      - '(차단|잠금|임대|lease|lock|breaker|회로)(을|를|이|가)?\s*.{0,12}(닫는다|닫힌다|해제한다|해제된다|연다|열린다|푼다|풀린다)'
+      - '상태\s*(전이|전환)(가|이|를|을)?\s*.{0,20}(잘못|누락|빠지|건너뛰|되돌|역행)'
+  # False success · fail-open: done / success reported for work that did not run, a failure recorded as success, a non-failure counted
+  # as one, a check that lets through what it cannot decide.
+  - class: core
+    family: false-success
+    beats_contract: true
+    markers:
+      - '오판|거짓\s*(기록|성공|판정|완료)|성공처럼|성공(과|으로)\s*.{0,20}기록'
+      - 'fail-?open|실패\s*시\s*(통과|허용)|미측정(을|이)?\s*.{0,20}(통과|허용|비제약|not\s+binding)'
+      - '(실행|호출|검증|기록|확인)(하지|되지)\s*않(고|은\s*채)\s*.{0,80}(done|성공|완료|통과|success|\bok\b)'
+      - '(실패|오류|예외)(를|가)?\s*.{0,20}(성공|done|완료|통과)(로|으로|처럼)\s*(처리|기록|반환|간주)'
+      - '모두\s*실패로\s*(세|센|집계|간주)|실패로\s*잘못\s*(세|집계)'
+  # Any other defect in the changed behavior (blocks · without `beats_contract` the cell's C/E overlap still decides: 대표 12-13).
   - class: core
     markers:
-      - '중복\s*(실행|발화|처리|생성)|동시에\s*실행'
-      - '덮어(쓰|써|쓴)'
-      - '유실|손실|잃는다|사라진다|누락된다'
+      - '잃는다|사라진다|누락된다'
       - '깨(진|져|지)|위반한다'
       - '(예외|오류)(를|가)?\s*(전파|던지|throw)|throw(s|한다)?\b'
       - '중단된다|멈춘다|죽는다|crash'
       - '(거부|실패|통과)(한다|된다|시킨다)'
       - '잘못\s*(귀속|자르|판정|처리|연결|기록|간주|선택)|잘못된\s'
-      - '오판|거짓\s*(기록|성공|판정)|성공처럼|성공(과|으로)\s*.{0,20}기록'
-      - '기아|영구(히|적으로)|무한|교착|deadlock'
-      - '경합|race|펜싱|이전 세대'
+      - '무한'
       - '재시도(하지|되지)\s*않|다시\s*(판정|읽)지\s*않'
       - '오래된\s.{0,30}(배정|받아들|커밋|해제|게시)'
       - '살아남|우회(한다|된다)?'
@@ -86,16 +186,21 @@ rules:
       - '전파된다|더\s*(이상|는)\s*(남지|기록되지|전달되지)|누락(하므로|해|되어)'
       - '오래된\s*(실행|probe|값|세대)|가짜\s|끊긴\s|예외를\s*처리하지\s*않|상태로\s*남'
       - '\b(wrong|incorrect(ly)?|breaks?|regress(es|ion)?|data\s*loss|corrupt)'
+  # #46224 r1 core #5 (OP 12-14 night review): an unwired claim — the new code is called only from tests / simulations, or not
+  # connected to the real path or entrypoint — says the PR's change does not work where it ships: a defect of this PR, never a split.
+  - class: core
+    markers:
+      - '(테스트|시험|시뮬레이션|시뮬)(·[가-힣]+)?에서만\s*호출'
+      - '(실제|운영|기존)\s.{0,20}(경로|흐름|진입점|여정|목록)에\s*(연결되지|연결하지)'
+      - '\bonly\s+called\s+(from|in)\s+tests'
   # A completion gap beyond what this PR changed (the rest of a big goal) → split: never a must on this PR.
   - class: scope-split
     markers:
       - '완료\s*(조건|선|경계|기준).{0,60}(충족하지\s*못|미충족|미달|못한다|않는다)'
       - '미구현|구현되지\s*않|구현·검증되지\s*않'
-      - '(테스트|시험|시뮬레이션|시뮬)(·[가-힣]+)?에서만\s*호출'
-      - '(실제|운영|기존)\s.{0,20}(경로|흐름|진입점|여정|목록)에\s*(연결되지|연결하지)'
       - '연결(되지|하지)\s*않'
       - '전체\s.{0,30}(미달|충족하지\s*못)'
-      - '\bout\s*of\s*scope\b|beyond\s+this\s+PR|only\s+called\s+(from|in)\s+tests'
+      - '\bout\s*of\s*scope\b|beyond\s+this\s+PR'
   # A request to add or rerun evidence (scene · shard · seeds · gate rerun) — no defect claimed.
   - class: proof-request
     markers:
@@ -114,11 +219,45 @@ rules:
       - '로그|관측|사유(를|가)|표시(하지|한다)|진단|문서|README|주석|문구'
       - '사용되지\s*않는|미사용|unused|naming'
 
-# A finding no rule matched: the review's own `core` label alone is no defect claim (대표 07:5x «핵심이 아닌 terra 지적은 거절»).
-default_class: edge
+# REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: a finding no rule matched is `unclassified` — it blocks (repair names it · a seat may answer it with
+# a «[review-over-strict]» rationale comment): only an explicit non-blocking rule may delegate a finding. The loader refuses a
+# default_class that is not in `blocking`. (Was `edge` · the 12-14 13:49 tick delegated #45735's five core findings by it.)
+default_class: unclassified
+
+# REVIEW-TRIAGE-DEFAULT-NOT-EDGE ① second judgment (OP 12-14 «즉시 차단 대신 판정 한 번 더» · 30/h 착지 보호): when every blocking
+# finding of a FAIL is one of `classes` decided by no rule (`default`), those findings are judged once more by an independent brain
+# through graphs/land/review-triage-recheck.yaml — the route `brain_by_reviewer_family` names for the reviewer's family; the family
+# rules, forbidden families (GLM), timeout and cache window are those of the security-4 check (review-waiver-delegation.yaml
+# security4_rule.check · read only). `edge` with a reason → `edge_class` (delegated) · `core` → `core_class` · unsure, a missing / late /
+# malformed / same- or forbidden-family answer, or no brain → unchanged (blocks · fail-closed). A carried must or a core family is
+# never re-judged (it is core already).
+# REVIEW-WAIVER-NO-CORE-DEMOTION (OP 12-15 · #45922): off — every finding the recheck could see is a must the reviewer tagged core,
+# and a second model never lowers a reviewer's core must (an «edge» answer is kept on the row, the finding still blocks · the code
+# enforces it whatever this switch says). The unmatched must goes to repair; the over-strict delegation covers rule-decided classes.
+recheck:
+  enabled: false
+  classes: [unclassified]
+  edge_class: edge
+  core_class: core
+  # agy subscription routes (대표 12-13: no Claude subscription outside the Claude OP seat — never claude-acp · 대표 12-10 «리뷰는 neon
+  # medium») · a gemini reviewer is re-judged by codex. 12-14 15:3x review-loop: «claude-acp no Claude account».
+  brain_by_reviewer_family:
+    codex: gemini-neon-acp
+    claude: gemini-neon-acp
+    grok: gemini-neon-acp
+    gemini: terra-default
+
+# A finding the contract decides (it names only E / U ids, or shares more words with an E / U line than with every C claim) and that
+# no `beats_contract` rule or carry-over claimed.
+contract_class: edge
 
 # Classes that block the landing (all others are delegated · 대표 12-07: no follow-up cell for edge).
-blocking: [core]
+blocking: [core, unclassified]
+
+# #46224 terra r1 #3 ⊕ r2 #1 (carried): the blocking classes a seat's rationale comment may still answer. Empty: a blocking triage
+# finding (a core family · a carried must · a recheck `core` · an `unclassified` one the recheck could not clear — refused, unsure or no
+# brain) goes to repair with or without a comment (OP 12-14 «core·판정 불확실만 repair · 두뇌 실패 시 fail-closed»).
+person_may_answer: []
 
 # «골이 크면 쪼개기»: core work above any of these (or a repeated FAIL round) → the repair names «core fix only in this PR · the rest as new cells».
 split:

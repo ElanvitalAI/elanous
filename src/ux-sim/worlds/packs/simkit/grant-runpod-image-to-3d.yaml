@@ -1,0 +1,11 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: GRANT-RUNPOD-IMAGE-TO-3D
+    module: src/ux-sim/sim-world/simkit/grant-runpod-image-to-3d.ts
+  - id: GRANT-RUNPOD-IMAGE-TO-3D-EDGES
+    module: src/ux-sim/sim-world/simkit/grant-runpod-image-to-3d.ts
+  - id: GRANT-RUNPOD-IMAGE-TO-3D-EVENT
+    module: src/ux-sim/sim-world/simkit/grant-runpod-image-to-3d.ts
+  - id: GRANT-RUNPOD-IMAGE-TO-3D-LEGACY-GRANT
+    module: src/ux-sim/sim-world/simkit/grant-runpod-image-to-3d.ts

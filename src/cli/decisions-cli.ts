@@ -20,6 +20,7 @@ import { readQueryCache } from '../storage/short-lived-read-cache.js';
 import { filterDecisionKind, formatDecisionRow, formatDecisionRowWithStatus } from './decision-list-format.js';
 import { readCardStatus } from '../decisions/card-status.js';
 import { decisionListSince, filterDecisionListSince } from './decision-list-since.js';
+import { appendOnce } from '../msg/hand-raise-ladder.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { resolveSeat } from '../seat-address/seat-address.js';
 import { recordAction } from '../fed-state/actions.js';
@@ -147,10 +148,11 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
     .option('--track <track>').option('--agent <agent>').option('--session <id>')
     .option('--resume-question <qid>').option('--run <runId>')
     .option('--ref <url>', '참조 (반복)', repeat, [] as string[])
+    .option('--once-ref <ref>', '같은 원천의 결정 또는 제안을 한 번만 기록')
     .option('--due <when>', '기한 — UTC ISO(2026-10-04T09:00:00Z) 또는 +Nh(지금부터 N시간) · 기한 2시간 전 텔레그램·디스코드로 다시 알린다')
     .option('--kind <kind>', '결정 종류(graphs/policies/decision-routing.yaml kinds) — 자리 제안이 조율자 몫이면 OP 대신 그 주인에게 간다')
     .option('--json').option('--hq-override')
-    .action((o: { kind?: string; due?: string; title: string; category: DecisionCategory; s: string; c: string; q?: string; a?: string; pendingQuestion?: string; option: string[]; recommend?: string; why?: string; skipRecommend?: string; xcheck: string[]; noXcheck?: string; alternative?: string; dissent?: string; track?: DecisionTrack; agent?: string; session?: string; resumeQuestion?: string; run?: string; ref: string[]; json?: boolean; hqOverride?: boolean }) => fail(() => {
+    .action((o: { kind?: string; due?: string; title: string; category: DecisionCategory; s: string; c: string; q?: string; a?: string; pendingQuestion?: string; option: string[]; recommend?: string; why?: string; skipRecommend?: string; xcheck: string[]; noXcheck?: string; alternative?: string; dissent?: string; track?: DecisionTrack; agent?: string; session?: string; resumeQuestion?: string; run?: string; ref: string[]; onceRef?: string; json?: boolean; hqOverride?: boolean }) => fail(() => {
       if (o.run !== undefined && o.resumeQuestion === undefined) throw new Error('--run requires --resume-question');
       if (o.skipRecommend !== undefined && (o.recommend !== undefined || o.why !== undefined)) throw new Error('choose recommendation or skip, not both');
       if (o.skipRecommend === undefined && (!o.recommend || !o.why)) throw new Error('--recommend and --why required, or --skip-recommend <reason>');
@@ -177,7 +179,7 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
         ...(o.dissent !== undefined ? { dissent: o.dissent } : {}),
         recommendation: o.skipRecommend !== undefined ? { skipped: true, reason: o.skipRecommend } : { option: o.recommend!, why: o.why! },
         raisedBy: { agent: who, ...(o.track ? { track: o.track } : {}), ...(o.session ? { session: o.session } : {}) },
-        ...(o.ref.length ? { refs: o.ref } : {}),
+        ...(o.ref.length || o.onceRef ? { refs: [...o.ref, ...(o.onceRef ? [o.onceRef] : [])] } : {}),
         ...(o.resumeQuestion !== undefined ? { resume: { questionId: o.resumeQuestion, ...(o.run !== undefined ? { runId: o.run } : {}) } } : {}),
         ...(o.due ? { dueAt: dueAt(o.due) } : {}),
       };
@@ -226,12 +228,14 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
         const routedBody = `${routeHead(route)}${body}${route.rerouted ? `\n결정 라우팅: ${route.reason} · 기한 ${route.dueMin}분 · 넘기면 사다리 한 칸 위(주인 → up → OP)` : ''}`;
         const store = openMsgStore(join(config.stateDir ?? elanousStateRoot(), 'msg', 'messages.db'));
         try {
-          const message = store.append({ from: seat, to, kind: 'question', body: routedBody });
+          const proposal = { from: seat, to, kind: 'question' as const, body: routedBody };
+          const message = o.onceRef ? appendOnce(store, o.onceRef, () => proposal).mail : store.append(proposal);
           recordAction({ kind: 'decision', verb: 'propose', by: seat, to, ref: `msg:${message.id}`, why: validated.title, source: 'decisions' });
           return emit({ routedTo: to, messageId: message.id, body: routedBody, route }, o.json, `${to} 우편으로 제안 전달: #${message.id}${route.rerouted ? ` (${route.reason})` : ''}`);
         } finally { store.close(); }
       }
-      const entry = new DecisionLedger(config).raise(validated);
+      const ledger = new DecisionLedger(config);
+      const entry = o.onceRef ? ledger.raiseOnce(validated, o.onceRef) : ledger.raise(validated);
       recordAction({ kind: 'decision', verb: 'raise', by: seat ?? actorSeat(who), ref: entry.id, why: validated.title, source: 'decisions' });
       return emit(entry, o.json, `올림: ${formatDecisionRow(entry)}`);
     }));

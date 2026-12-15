@@ -13,6 +13,7 @@ const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGEN
 
 const T0 = new Date('2026-11-27T10:00:00Z');
 const M = 60_000;
+const deployedPolicy = readFileSync(resolve(import.meta.dir, '../../../graphs/policies/silence-watch-sources.yaml'), 'utf8');
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 
 // Seeded mail ledger: requests to live seats (answer once their bell rings), to a reader-less address (RES), optionally to a
@@ -51,7 +52,10 @@ function harness(seed: number, opts: { deaf?: boolean; llm?: VoiceLlm } = {}) {
     beat: () => {}, speak: () => {}, llm: opts.llm ?? null,
   };
   const w = world(seed, opts);
-  return { root, card, memory, posts, ports, body: createBody({ stateRoot: root, card }, w.deps), ...w };
+  // These synthetic seat readers are controlled by the fixture. The policy tests below exercise the live sender census.
+  const policyPath = join(root, 'fixture-policy.yaml');
+  writeFileSync(policyPath, deployedPolicy.replace('system_senders: true', 'system_senders: false'));
+  return { root, card, memory, posts, ports, body: createBody({ stateRoot: root, card }, w.deps, policyPath), ...w };
 }
 
 describe('silence-watch sim: unanswered mail → wake → redeliver/bounce → KPI (seeds)', () => {
@@ -131,13 +135,11 @@ const msg = (id: number, from: string, body: string): VoiceMessage => ({ id, fro
 
 // LOOP-AGENT-DEMOTE: the voice round-trip was removed with the identity — a graph body has no voice (mail to its address is the owner's)
 describe('silence-watch windowless recipients', () => {
-  const yaml = readFileSync(resolve(import.meta.dir, '../../../graphs/policies/silence-watch-sources.yaml'), 'utf8');
-
   async function tick(policyYaml: string) {
     const h = harness(3);
     const policy = join(h.root, 'silence-watch-sources.yaml');
     writeFileSync(policy, policyYaml);
-    h.deps.overdue = () => ['OP', 'GATE-DESK', 'CAPSULE/abc', 'MK'].map((to, index) => ({
+    h.deps.overdue = () => ['OP', 'GATE-DESK', 'CAPSULE/abc', 'SAMPLE-SEAT'].map((to, index) => ({
       id: index + 1, from: 'TC', to, ageMin: 90, summary: 'Please decide',
     }));
     h.deps.readers = (_now, addrs) => new Map(addrs.map(to => [to, to === 'OP']));
@@ -145,25 +147,25 @@ describe('silence-watch windowless recipients', () => {
     return { report: await tickAgent(h.card, body, h.ports, T0), rung: h.rung };
   }
 
-  test('only OP and MK are counted and acted on', async () => {
-    const { report, rung } = await tick(yaml);
+  test('only OP and SAMPLE-SEAT are counted and acted on', async () => {
+    const { report, rung } = await tick(deployedPolicy);
     expect(report.kpi).toBe(2);
-    expect(report.acted).toEqual(['bounce:MK', 'redeliver:OP']);
+    expect(report.acted).toEqual(['bounce:SAMPLE-SEAT', 'redeliver:OP']);
     expect(rung).toEqual([['OP', 1]]);
     expect(report.kpiLine).toEndWith('skipped windowless 2');
   });
 
   test('system_senders: false restores GATE-DESK to the watch', async () => {
-    const { report } = await tick(yaml.replace('system_senders: true', 'system_senders: false'));
+    const { report } = await tick(deployedPolicy.replace('system_senders: true', 'system_senders: false'));
     expect(report.kpi).toBe(3);
-    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:MK', 'redeliver:OP']);
+    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:SAMPLE-SEAT', 'redeliver:OP']);
     expect(report.kpiLine).toEndWith('skipped windowless 1');
   });
 
   test('version 1 without skip_recipients watches every recipient and warns once', async () => {
     const { report, rung } = await tick('version: 1\n');
     expect(report.kpi).toBe(4);
-    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:CAPSULE/abc', 'bounce:MK', 'redeliver:OP']);
+    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:CAPSULE/abc', 'bounce:SAMPLE-SEAT', 'redeliver:OP']);
     expect(rung).toEqual([['OP', 1]]);
     expect(report.kpiLine.split(' · ').slice(1)).toEqual([
       'skipped windowless 0',
@@ -176,7 +178,7 @@ describe('silence-watch card', () => {
   test('graph body card loads (LOOP-AGENT-DEMOTE · no identity · escalation seat = trigger owner)', () => {
     const c = graphCard('silence-watch-agent');
     expect(c).toMatchObject({ id: 'silence-watch', address: 'SILENCE-WATCH', supervisor: 'OP', kpi: { name: 'unanswered_mail_past_sla', target: 0, dir: 'at_most' } });
-    expect(c.rights.actions).toEqual(['redeliver', 'bounce', 'settle', 'close-notice', 'reopen-notice']);
+    expect(c.rights.actions).toEqual(['redeliver', 'bounce', 'reroute', 'settle', 'close-notice', 'reopen-notice']);
     expect(c.soulText).toBe('');
     expect(c.voice.perHourMax).toBe(0);
   });

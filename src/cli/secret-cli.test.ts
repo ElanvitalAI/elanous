@@ -1,14 +1,21 @@
 import { expect, test } from 'bun:test';
 import { Command } from 'commander';
+import { proveRegisteredSecretMove } from '../ux-sim/sim-world/nexus/CRED-MOVE-SEALED.js';
+import { createHash } from 'node:crypto';
+import sodium from 'libsodium-wrappers';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { createSecretPrompt } from '../onboarding/secret-prompt.js';
 import { registerSecretCommands, runProcess, syncEncryptedBundleOverSsh } from './secret-cli.js';
 import { createEmptySecretCliMock } from './secret-cli.test-helpers.js';
 import { decryptSecretBundle, encryptSecretBundle } from '../nexus/config/secrets/transfer.js';
+import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
+import { SECRETS_VERSION } from '../nexus/config/types.js';
+import { currentBackend, currentBackendId, useBackend } from '../nexus/config/secrets/index.js';
+import { registerSealedMoveCommand } from './credentials-migration-sealed-move.js';
 
 function makeProgram(configure?: (fixture: ReturnType<typeof createEmptySecretCliMock>) => void) {
   const fixture = createEmptySecretCliMock();
@@ -437,4 +444,73 @@ test('secret env keeps pipe consumption when input is interactive', async () => 
   expect(f.output).toEqual(["export EXA_API_KEY='synthetic-pipe-canary'"]);
   expect(f.errors).toEqual([]);
   expect(f.exitCodes).toEqual([0]);
+});
+
+test('registered secret move seals between two local config directories', async () => {
+  const root = mkdtempSync(resolve(tmpdir(), 'registered-secret-move-'));
+  try {
+    await proveRegisteredSecretMove(root, (phase, log) => console.log(phase, log));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('secret move seals static typed slots and imports them into an empty isolated store', async () => {
+  await sodium.ready;
+  const receiver = sodium.crypto_box_keypair();
+  const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex');
+  const root = mkdtempSync(resolve(tmpdir(), 'secret-move-'));
+  const previousDir = getElanousConfigDirOverride();
+  const previousBackend = currentBackendId();
+  const values = {
+    'cred:firecrawl.api_key': 'synthetic-firecrawl-key',
+    'cred:brave.api_key': 'synthetic-brave-key',
+    'cred:codex-login': 'synthetic-oauth-token',
+    'unknown-key': 'synthetic-unknown-key',
+  };
+  const bundle = resolve(root, 'sealed.bundle');
+  const machine = 'synthetic-receiver';
+  const common = ['--to', machine, '--public-key', 'unused',
+    '--fingerprint', digest(receiver.publicKey), '--key-version', '1'];
+  const codes: number[] = [];
+  const output: string[] = [];
+  const run = async (approval: string, ...args: string[]) => {
+    const program = new Command();
+    registerSealedMoveCommand(program.command('secret'), {
+      initializeBackend: () => { useBackend('file'); },
+      isInteractive: () => true,
+      confirm: async () => approval,
+      readPublicKey: () => receiver.publicKey,
+      readPrivateKey: () => receiver.privateKey,
+      output: { log: (line) => output.push(line), error: (line) => output.push(line) },
+      setExitCode: (code) => codes.push(code),
+    });
+    await program.parseAsync(['secret', 'move', ...common, ...args], { from: 'user' });
+  };
+  try {
+    setElanousConfigDir(root);
+    writeFileSync(resolve(root, 'secrets.json'), JSON.stringify({ version: SECRETS_VERSION, secrets: values }), { mode: 0o600 });
+    await run(machine, '--out', bundle);
+    expect(codes).toEqual([0]);
+    const artifact = readFileSync(bundle, 'utf8');
+
+    setElanousConfigDir(resolve(root, 'destination'));
+    const approval = digest(artifact);
+    await run(approval, '--in', bundle, '--private-key', 'unused', '--approve-sha256', approval);
+    expect(codes).toEqual([0, 0]);
+    const backend = currentBackend();
+    expect(await backend.get('cred:firecrawl.api_key')).toBe(values['cred:firecrawl.api_key']);
+    expect(await backend.get('cred:brave.api_key')).toBe(values['cred:brave.api_key']);
+    expect(await backend.get('cred:codex-login')).toBeUndefined();
+    expect(await backend.get('unknown-key')).toBeUndefined();
+    for (const value of Object.values(values)) {
+      expect(artifact).not.toContain(value);
+      expect(output.join('\n')).not.toContain(value);
+    }
+  } finally {
+    if (previousDir) setElanousConfigDir(previousDir);
+    else resetElanousConfigDir();
+    useBackend(previousBackend);
+    rmSync(root, { recursive: true, force: true });
+  }
 });

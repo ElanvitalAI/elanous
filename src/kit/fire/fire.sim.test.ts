@@ -3,7 +3,7 @@
 // independent literals (scene targets from the design: fire inside 5 min · no fire on sparse signs · one fire per refractory ·
 // apex chain order · deterministic rung only past the cap · real 12-03 01:00–04:00 KST ledger replay).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -28,12 +28,12 @@ const T0 = Date.parse('2026-12-03T01:00:00.000Z');
 const at = (min: number) => new Date(T0 + min * 60_000);
 const desk = (line: Record<string, unknown>) => { mkdirSync(join(root, 'gate-desk'), { recursive: true }); appendFileSync(join(root, 'gate-desk', 'events.jsonl'), `${JSON.stringify(line)}\n`); };
 
-interface World { hosts: Record<string, number>; routeOk: boolean }
+interface World { hosts: Record<string, number>; routeOk: boolean; laneHosts?: FireRow[] | null }
 function harness(spec: FireSpec, w: World) {
   const posts: Array<{ key: string; to: string; body: string }> = []; const acts: Array<{ port: string; key: string; at: string }> = [];
   const tick = (now: Date) => runFire(spec, {
     stateRoot: root, agent: 'guardian', sub: 'neuron', now,
-    rows: (kind): FireRow[] | null => (kind === 'host' ? Object.entries(w.hosts).map(([id, ratio]) => ({ id, facts: { ratio } })) : null),
+    rows: (kind): FireRow[] | null => (kind === 'lane-host' ? (w.laneHosts === undefined ? [] : w.laneHosts) : kind === 'spot-worker' ? [] : kind === 'host' ? Object.entries(w.hosts).map(([id, ratio]) => ({ id, facts: { ratio } })) : null),
     act: (port, t) => { acts.push({ port, key: t.key, at: now.toISOString() }); const ok = port !== 'route-away' || w.routeOk; return { ok, line: ok ? `${port} done` : 'no other host to route to' }; },
     post: (key, to, body) => { posts.push({ key, to, body }); return posts.length; },
   });
@@ -78,7 +78,7 @@ describe('guardian neuron (kit/fire) — sim scenes', () => {
     for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(30 * 60_000);
   });
 
-  test('(d) S7 apex order sol → terra → opus → grok · codex window full → Claude ACP first · every step blocked → rung 1 only ⊕ one OP card', async () => {
+  test('(d) S7 apex-judge order sol → terra → grok → Claude ACP · codex window full → Grok first · every step blocked → rung 1 only ⊕ one OP card', async () => {
     const uses = parse(readFileSync(join(REPO, 'graphs/policies/llm/uses.yaml'), 'utf8')) as { uses: Record<string, unknown> };
     const policy = parseLoopVoice(uses.uses['loop-voice']);
     // Resolve the grade from the shipped, parsed guardian manifest, not a synthetic card.
@@ -90,11 +90,12 @@ describe('guardian neuron (kit/fire) — sim scenes', () => {
       undefined, policy, DEFAULT_LLM.routes,
     );
     expect(grade).toBe('apex-judge');
-    expect(chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'claude-acp', 'grok']);
+    // CLAUDE-OFF-PAID-CREDITS (f3f94f5a0188) moved Claude ACP behind Grok in apex-judge.
+    expect(chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'grok', 'claude-acp']);
     const full = { levels: { default: 'L3' }, at: at(0).toISOString() };
     const levels = ['L0', 'L1', 'L2', 'L3', 'L4'];
     const firstOk = chain.find(c => voiceStepSelect(c, policy.condition, full, at(1).getTime(), levels).ok);
-    expect(firstOk?.id).toBe('claude-acp');
+    expect(firstOk?.id).toBe('grok');
     const open = { levels: { default: 'L1' }, at: at(0).toISOString() };
     expect(chain.find(c => voiceStepSelect(c, policy.condition, open, at(1).getTime(), levels).ok)?.id).toBe('sol-default');
 
@@ -207,4 +208,75 @@ describe('guardian neuron (kit/fire) — sim scenes', () => {
     expect(receipts().filter(r => r.action).map(r => r.action)).toEqual(['route-away', 'input-cut', 'vm-burst', 'fire-card']);
     expect(h.posts.filter(p => p.to === 'OP')).toHaveLength(1);
   });
+});
+
+test('December 13 replay: capacity loss fires first and invalid job inputs add no host potential', () => {
+  const now = new Date('2026-12-13T15:58:00Z');
+  for (let i = 0; i < 75; i++) desk({ at: now.toISOString(), ev: 'failed', host: 'host-a', why: 'Invalid PR facts job inputs' });
+  const dir = join(root, 'gate-desk');
+  writeFileSync(join(dir, 'capacity.jsonl'), [
+    { at: '2026-12-13T15:48:00Z', type: 'request', lane: 'test-run', reason: { room: 23, oldestAgeMin: 10 } },
+    { at: now.toISOString(), type: 'request', lane: 'test-run', reason: { room: 9, oldestAgeMin: 44 } },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const h = harness(neuron(), { hosts: {}, routeOk: false });
+  const result = h.tick(now);
+  expect(result.fired.find(f => f.comp === 'gate:all')).toMatchObject({ cause: 'capacity-loss', done: ['host-heal'] });
+  expect(readFireState(fireStatePath(root, 'guardian', 'neuron')).comps['host:host-a']).toBeUndefined();
+});
+
+test('room drop measures quiet-lane snapshots and clears when the latest room recovers', () => {
+  const spec = neuron();
+  const h = harness(spec, { hosts: {}, routeOk: false });
+  mkdirSync(join(root, 'gate-desk'), { recursive: true });
+  const snapshot = (now: Date, room: number) => writeFileSync(join(root, 'gate-desk', 'last-scale.json'), JSON.stringify({
+    at: now.toISOString(), lanes: [{ lane: 'test-run', room, oldestAgeMin: 0 }],
+  }));
+  snapshot(at(0), 23);
+  expect(h.tick(at(0)).fired).toHaveLength(0);
+  snapshot(at(2), 9);
+  expect(h.tick(at(2)).fired[0]).toMatchObject({ cause: 'capacity-loss', done: ['host-heal'] });
+  const next = at(2 + spec.recoverCheckMin);
+  snapshot(next, 23);
+  h.tick(next);
+  expect(readFireState(fireStatePath(root, 'guardian', 'neuron')).fires[0]).toMatchObject({
+    status: 'recovered', done: ['host-heal'], carded: false,
+  });
+});
+
+test('capacity-loss host fire stays open while the same host is down', () => {
+  const spec = neuron();
+  const world: World = { hosts: { 'host-a': 8 }, routeOk: true, laneHosts: [{ id: 'host-a', facts: { health: 'down' } }] };
+  const h = harness(spec, world);
+  const hostFire = () => readFireState(fireStatePath(root, 'guardian', 'neuron')).fires.find(f => f.comp === 'host:host-a');
+  for (let m = 0; m <= 4; m++) h.tick(at(m));
+  expect(hostFire()).toMatchObject({ cause: 'capacity-loss', done: ['host-heal'] });
+  world.hosts = {};
+  h.tick(new Date(hostFire()!.checkAt));
+  expect(hostFire()?.status).toBe('acting');
+  world.laneHosts = [{ id: 'host-a', facts: { health: 'ready' } }];
+  h.tick(new Date(hostFire()!.checkAt));
+  expect(hostFire()?.status).toBe('recovered');
+});
+
+test.each(['ledger','snapshot'])('capacity-loss recovery waits for an unreadable %s', (source) => {
+  const spec = neuron();
+  const world: World = { hosts: {}, routeOk: false, laneHosts: [{ id: 'host-a', facts: { health: 'down' } }] };
+  const h = harness(spec, world);
+  mkdirSync(join(root, 'gate-desk'), { recursive: true });
+  const path = join(root, 'gate-desk', 'last-scale.json');
+  const snapshot = (now: Date) => writeFileSync(path, JSON.stringify({ at: now.toISOString(), lanes: [{ lane: 'test-run', room: 23, oldestAgeMin: 0 }] }));
+  snapshot(at(0));
+  h.tick(at(0));
+  const check = at(spec.recoverCheckMin);
+  world.laneHosts = source === 'ledger' ? null : [];
+  if (source === 'snapshot') writeFileSync(path, '{broken}');
+  else snapshot(check);
+  h.tick(check);
+  const gate = () => readFireState(fireStatePath(root, 'guardian', 'neuron')).fires.find(f => f.comp === 'gate:all');
+  expect(gate()).toMatchObject({ status: 'acting', done: ['host-heal'] });
+  expect(receipts().some(row => row.outcome === 'unobservable')).toBe(true);
+  world.laneHosts = [];
+  snapshot(at(spec.recoverCheckMin + 1));
+  h.tick(at(spec.recoverCheckMin + 1));
+  expect(gate()?.status).toBe('recovered');
 });

@@ -1,18 +1,17 @@
-// kit/booth-studio-gpu — Booth Studio's photo-to-3D conversion (cell BOOTH-STUDIO-GPU-SOURCE).
-// GPU source order (내부 문서 `BOOTH-STUDIO` §2, the same rule as resolveGpuSource): the person's own RunPod key
-// (an eln secret reference, never the value) → a granted seat whose credit allows image-to-3d → the local CPU. One photo
-// in, one GLB on disk out; the key never appears in any returned value or log line.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { readSeats, runOnSeat, type SeatEntry } from '../compute-grant/client.js';
-import { holdMicros, loadGrantPolicy, usd } from '../compute-grant/policy.js';
-import { runImageTo3d } from '../runpod-gpu/run.js';
+import { runOnSeat, type SeatEntry } from '../compute-grant/client.js';
+import { holdMicros, parseGrantPolicy, usd } from '../compute-grant/policy.js';
+import grantPack from '../../../graphs/policies/compute-grant.yaml';
+import { runImageTo3d, type WorkerInput } from '../runpod-gpu/run.js';
 import type { GpuPolicy } from '../runpod-gpu/contract.js';
-import { cpuConvert } from './cpu.js';
+import { resolve } from '../atelier-gen3d/registry.js';
+import type { Gen3dFailure, Gen3dStage } from '../atelier-gen3d/contract.js';
+import gen3dPack from '../../../graphs/policies/booth-studio-gen3d.yaml';
 
 export const BOOTH_STUDIO_JOB = 'image-to-3d';
 
-export type Route = 'own-key' | 'seat' | 'cpu';
+export type Route = 'own-key' | 'seat';
 export type RouteEvent =
   | { kind: 'source'; source: Route }
   | { kind: 'fallback'; from: 'own-key' | 'seat'; reason: 'run-failed' | 'no-seat' | 'budget'; detail?: string }
@@ -30,7 +29,13 @@ export interface ConvertOptions {
   /** The kit GPU policy (mcpUrl, serverlessUrl, secretRef …). */
   readonly policy: GpuPolicy;
   /** Budget approval row for the own-key serverless route. */
-  readonly approval: { line: string; endpoint: string; workerImage: string; maxSeconds: number; startupSeconds: number; maxMicros: number; microsPerSecond: number };
+  readonly approval?: { line: string; endpoint: string; workerImage: string; maxSeconds: number; startupSeconds: number; maxMicros: number; microsPerSecond: number };
+  readonly worker?: WorkerInput;
+  readonly limitMicros?: number;
+  readonly allowSeat?: boolean;
+  readonly seatStage?: Gen3dStage;
+  /** The selected seat's relay owns admission and accounting for this conversion. */
+  readonly relaySeat?: SeatEntry;
   readonly fetch?: typeof globalThis.fetch;
   readonly now?: () => Date;
   readonly signal?: AbortSignal;
@@ -49,8 +54,10 @@ export interface ConvertResult {
   readonly costMicros: number;
   /** Each paid attempt and what it spent, in order. */
   readonly attempts: readonly Attempt[];
+  readonly cold?: boolean;
+  readonly seatLimits?: SeatRunLimits;
   /** One-line English reason when !ok. */
-  readonly reason?: string;
+  readonly reason?: Gen3dFailure;
 }
 
 /** Photo bytes → base64, the RunPod serverless input form. */
@@ -59,7 +66,8 @@ const photoInput = (photo: Buffer): string => photo.toString('base64');
 /** What one paid attempt spent — failed attempts included. */
 export interface Attempt { readonly source: 'own-key' | 'seat'; readonly ok: boolean; readonly costMicros: number }
 
-async function viaOwnKey(photo: Buffer, opts: ConvertOptions, ref: string, limitMicros: number): Promise<{ ok: true; modelUrl: string; costMicros: number } | { ok: false; reason: string; costMicros: number }> {
+async function viaOwnKey(photo: Buffer, opts: ConvertOptions, ref: string, limitMicros: number): Promise<{ ok: true; glb: Buffer; cold?: boolean; costMicros: number } | { ok: false; reason: string; costMicros: number }> {
+  if (!opts.approval?.endpoint) return { ok: false, reason: 'setup', costMicros: 0 };
   let key: string | null = null;
   // The key named by THIS call's own reference — never the kit policy's default secretRef.
   try { key = (await opts.readSecret?.(ref)) ?? null; } catch { key = null; }
@@ -75,87 +83,141 @@ async function viaOwnKey(photo: Buffer, opts: ConvertOptions, ref: string, limit
       const e = event as { kind?: string; estimatedMicros?: number; limitMicros?: number };
       if (e.kind === 'receipt' && typeof e.estimatedMicros === 'number') receiptMicros = e.estimatedMicros;
       if (e.kind === 'guardian-reserved' && typeof e.limitMicros === 'number') reservedMicros = e.limitMicros;
-      opts.record?.(event);
+      if (!JSON.stringify(event).includes(key!)) opts.record?.(event);
     },
     fetch: opts.fetch,
-  });
+  }, opts.worker);
   // A run that reserved but never returned a receipt may have spent up to its reservation — count the reservation.
   const costMicros = receiptMicros ?? reservedMicros;
-  return result.ok ? { ok: true, modelUrl: result.modelUrl, costMicros } : { ok: false, reason: result.reason, costMicros };
+  if (!result.ok) return { ok: false, reason: result.reason, costMicros };
+  if (costMicros > limitMicros) return { ok: false, reason: 'budget', costMicros };
+  const glb = result.glb ?? await fetchGlb(result.modelUrl!, opts.fetch ?? fetch, opts.signal);
+  if (!glb || glb.includes(key)) return { ok: false, reason: 'provider', costMicros };
+  return { ok: true, glb, cold: result.glb ? result.cold : undefined, costMicros };
 }
 
-async function viaSeat(photo: Buffer, seat: SeatEntry, fetchImpl: typeof globalThis.fetch): Promise<{ ok: true; modelUrl: string; costMicros: number } | { ok: false; code: string; message: string }> {
-  const r = await runOnSeat(seat, BOOTH_STUDIO_JOB, { photo: photoInput(photo) }, fetchImpl);
-  if (!r.ok) return { ok: false, code: r.code, message: r.message };
-  const modelUrl = String((r as { output?: Record<string, unknown> }).output?.modelUrl ?? '');
-  const n = Number(String((r as { cost?: string }).cost ?? '').replace(/^\$/, ''));
-  return { ok: true, modelUrl, costMicros: Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6) : 0 };
+export interface SeatRunLimits {
+  badge?: { holds?: Record<string, unknown>; leftMicros?: number; max_seconds?: unknown };
+  max_seconds?: unknown;
 }
 
-/** One uploaded photo → one 3D asset (GLB). Own key → granted seat → local CPU; one GLB out, ≤ $0.10 across ALL attempts. */
+async function viaSeat(photo: Buffer, seat: SeatEntry, stage: Gen3dStage | undefined, fetchImpl: typeof globalThis.fetch): Promise<
+  ({ ok: true; modelUrl: string; costMicros: number } & SeatRunLimits) | { ok: false; code: string }
+> {
+  const r = await runOnSeat(seat, BOOTH_STUDIO_JOB, { image_b64: photoInput(photo), ...(stage ? { model: stage } : {}) }, fetchImpl);
+  if (!r.ok) return { ok: false, code: r.code };
+  const receipt = r as SeatRunLimits & { output?: Record<string, unknown>; cost?: string };
+  const modelUrl = String(receipt.output?.modelUrl ?? '');
+  const n = Number(String(receipt.cost ?? '').replace(/^\$/, ''));
+  return { ok: true, modelUrl, costMicros: Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6) : 0,
+    badge: receipt.badge, max_seconds: receipt.max_seconds };
+}
+
+/** One uploaded photo → one 3D asset (GLB). Own key → granted seat, within the conversion budget. */
 export async function convertPhotoTo3d(photo: Buffer, opts: ConvertOptions): Promise<ConvertResult> {
   const emit = (event: RouteEvent) => opts.onEvent?.(event);
-  // The per-conversion ceiling is the grant policy's own hold (graphs/policies/compute-grant.yaml:
-  // max_seconds 600 × max_usd_per_hour 0.6 = $0.10) — read from YAML, never a second TS copy of the number.
-  // It bounds the whole conversion: every paid attempt is checked against what is left BEFORE it starts.
-  const job = loadGrantPolicy().jobs[BOOTH_STUDIO_JOB];
-  const budgetMicros = job ? holdMicros(job) : 0;
-  const nowMs = (opts.now?.() ?? new Date()).getTime();
-  const seat = readSeats(opts.seatsPath).find((s) => s.jobs.includes(BOOTH_STUDIO_JOB) && Date.parse(s.until) > nowMs);
+  // The desktop bundles the relay job and its file policy, without loading unrelated class routes.
+  const grant = parseGrantPolicy({ files: grantPack.files, jobs: { [BOOTH_STUDIO_JOB]: grantPack.jobs[BOOTH_STUDIO_JOB] } });
+  const job = grant.jobs[BOOTH_STUDIO_JOB];
+  const seatHold = job ? holdMicros(job) : 0; // Source: no seat job means no reservation
+  const budgetMicros = Math.min(seatHold, opts.limitMicros ?? seatHold);
+  const ownBudgetMicros = gen3dPack.gen3d.max_conversion_micros;
+  // Resolve the seat independently so a failed own-key attempt can fall through.
+  const candidate = opts.relaySeat || opts.allowSeat === false ? null : resolve('gen3d', { ownKeyPresent: false, seatsPath: opts.seatsPath, now: opts.now });
+  const seat = opts.relaySeat ?? (candidate?.kind === 'grant' ? candidate.seat : undefined);
+  let reason: Gen3dFailure = opts.ownSecretRef && !opts.approval ? 'setup' : 'connect';
   const fetchImpl = opts.fetch ?? fetch;
   const attempts: Attempt[] = [];
+  let seatLimits: SeatRunLimits | undefined;
   const spent = (): number => attempts.reduce((n, a) => n + a.costMicros, 0);
   const left = (): number => Math.max(0, budgetMicros - spent());
   const done = (glb: Buffer, source: Route): ConvertResult => finish(glb, source, opts, emit, spent(), attempts);
 
-  if (opts.ownSecretRef) {
+  if (opts.signal?.aborted) return { ok: false, source: seat ? 'seat' : 'own-key', costMicros: 0, attempts, reason: 'cancelled' };
+
+  if (opts.ownSecretRef && opts.approval) {
     if (left() <= 0) {
+      reason = 'budget';
       emit({ kind: 'fallback', from: 'own-key', reason: 'budget', detail: `no budget left (${usd(spent())} of ${usd(budgetMicros)} spent)` });
     } else {
       emit({ kind: 'source', source: 'own-key' });
-      const own = await viaOwnKey(photo, opts, opts.ownSecretRef, left());
+      const own = await viaOwnKey(photo, opts, opts.ownSecretRef, Math.min(left(), ownBudgetMicros));
       attempts.push({ source: 'own-key', ok: own.ok, costMicros: own.costMicros });
-      if (own.ok && spent() <= budgetMicros) {
-        const glb = await fetchGlb(own.modelUrl, fetchImpl);
-        if (glb) return done(glb, 'own-key');
-        emit({ kind: 'fallback', from: 'own-key', reason: 'run-failed', detail: 'the model URL could not be fetched' });
+      if (own.ok && spent() <= budgetMicros && !opts.signal?.aborted) {
+        return { ...done(own.glb, 'own-key'), cold: own.cold };
       } else {
+        reason = own.ok || own.reason === 'budget' ? 'budget' : own.reason === 'secret' ? 'connect' : 'provider';
         const detail = own.ok ? `own-key cost ${usd(own.costMicros)} exceeds ${usd(budgetMicros)}` : own.reason;
         emit({ kind: 'fallback', from: 'own-key', reason: own.ok ? 'budget' : 'run-failed', detail });
       }
     }
   }
 
-  if (seat) {
+  if (seat && !opts.signal?.aborted) {
     // A seat run may charge up to the grant hold — it starts only when the whole hold still fits in what is left.
-    if (left() < budgetMicros || budgetMicros <= 0) {
+    if (!opts.relaySeat && (left() < seatHold || seatHold <= 0)) { // Source: seat dispatch requires a positive reservation
+      reason = 'budget';
       emit({ kind: 'fallback', from: 'seat', reason: 'budget', detail: `seat hold ${usd(budgetMicros)} exceeds the ${usd(left())} left (${usd(spent())} already spent)` });
     } else {
       emit({ kind: 'source', source: 'seat' });
-      const run = await viaSeat(photo, seat, fetchImpl);
-      attempts.push({ source: 'seat', ok: run.ok, costMicros: run.ok ? run.costMicros : 0 });
-      if (run.ok && spent() <= budgetMicros && run.modelUrl) {
-        const glb = await fetchGlb(run.modelUrl, fetchImpl);
-        if (glb) return done(glb, 'seat');
+      const run = await viaSeat(photo, seat, opts.seatStage, ((url, init) => fetchImpl(url, {
+        ...init, redirect: 'error', signal: opts.signal,
+      })) as typeof fetch);
+      const refused = !run.ok && (run.code === 'budget-exhausted' || run.code === 'seat-cap-reached');
+      if (run.ok) seatLimits = { badge: run.badge, max_seconds: run.max_seconds };
+      attempts.push({ source: 'seat', ok: run.ok,
+        costMicros: run.ok ? run.costMicros : opts.worker && !opts.relaySeat && !refused ? seatHold : 0 });
+      const withinBudget = opts.relaySeat || spent() <= budgetMicros;
+      if (run.ok && withinBudget && run.modelUrl) {
+        const glb = await fetchRelayGlb(run.modelUrl, seat, fetchImpl, opts.signal);
+        if (glb && !opts.signal?.aborted) return { ...done(glb, 'seat'), seatLimits };
+        reason = 'provider';
         emit({ kind: 'fallback', from: 'seat', reason: 'run-failed', detail: 'the model URL could not be fetched' });
       } else {
-        const detail = run.ok ? `seat cost ${usd(run.costMicros)} exceeds ${usd(budgetMicros)}` : run.code;
-        emit({ kind: 'fallback', from: 'seat', reason: run.ok ? 'budget' : 'run-failed', detail });
+        reason = (run.ok ? !withinBudget : refused)
+          ? 'budget' : 'provider';
+        const detail = reason;
+        emit({ kind: 'fallback', from: 'seat', reason: reason === 'budget' ? 'budget' : 'run-failed', detail });
       }
     }
   } else if (!opts.ownSecretRef) {
     emit({ kind: 'fallback', from: 'seat', reason: 'no-seat', detail: 'no granted seat allows image-to-3d' });
   }
 
-  emit({ kind: 'source', source: 'cpu' });
-  return done(cpuConvert(photo), 'cpu');
+  return { ok: false, source: seat || !opts.ownSecretRef ? 'seat' : 'own-key', costMicros: spent(), attempts,
+    reason: opts.signal?.aborted ? 'cancelled' : reason, seatLimits };
 }
 
-async function fetchGlb(modelUrl: string, fetchImpl: typeof globalThis.fetch): Promise<Buffer | null> {
+async function fetchRelayGlb(modelUrl: string, seat: SeatEntry, fetchImpl: typeof fetch, signal?: AbortSignal) {
   try {
-    const res = await fetchImpl(modelUrl, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
+    const url = new URL(modelUrl);
+    if (url.origin !== new URL(seat.relay).origin || url.username || url.password || url.search || url.hash
+      || !/^\/v1\/grant\/files\/[A-Za-z0-9_]{1,64}$/.test(url.pathname)) return null; // Source: compute-grant relay file route
+    const glb = await fetchGlb(url.href, fetchImpl, signal, { authorization: `Bearer ${seat.token}` });
+    return glb?.includes(seat.token) ? null : glb;
+  } catch { return null; }
+}
+
+async function fetchGlb(modelUrl: string, fetchImpl: typeof globalThis.fetch, signal?: AbortSignal, headers?: HeadersInit): Promise<Buffer | null> {
+  try {
+    const timeout = AbortSignal.timeout(gen3dPack.gen3d.download_timeout_s * 1000); // Source: SI seconds-to-milliseconds conversion
+    const res = await fetchImpl(modelUrl, { headers, redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const maxBytes = gen3dPack.props.max_glb_mb * 1_000_000; // Source: SI decimal megabyte-to-byte conversion
+    if (!res.ok || !res.body || Number(res.headers.get('content-length')) > maxBytes) return null;
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const buf = Buffer.concat(chunks, size);
     return glbBytes(buf) ? buf : null;
   } catch { return null; }
 }

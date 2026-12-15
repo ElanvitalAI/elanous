@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELEASE-APPEND-WHEN-PUSH-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/release-append-push-timeout.ts

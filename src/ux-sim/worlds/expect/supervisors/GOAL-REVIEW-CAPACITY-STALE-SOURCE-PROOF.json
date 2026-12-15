@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-CAPACITY-STALE-SOURCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "The production-backed judge scene checks stale, fresh, boundary, absent and failed-read capacity through tick, calibration and isolated explain."
+    }
+  }
+}

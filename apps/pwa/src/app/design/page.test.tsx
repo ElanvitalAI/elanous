@@ -26,7 +26,7 @@ test('cards not built yet say «곧» and are inert; New board is live', () => {
   for (const card of DESIGN_START_CARDS) {
     expect(html.includes(`data-el="design.home.start.${card.id}.soon"`)).toBe(!card.ready);
   }
-  expect(DESIGN_START_CARDS.filter((c) => c.ready).map((c) => c.id)).toEqual(['canvas', 'board']);
+  expect(DESIGN_START_CARDS.filter((c) => c.ready).map((c) => c.id)).toEqual(['canvas', 'board', 'clone']);
   expect(html).toContain('data-el="design.home.recent.empty" data-reason="none"');
 });
 

@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HARNESS-HEAL-ALERT-BATCH
+    module: src/ux-sim/sim-world/guardian/harness-heal-alert-batch.ts

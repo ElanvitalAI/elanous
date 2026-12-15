@@ -1,6 +1,11 @@
 // FEDERATION HAND POOL — derived view (no ledger of its own) · POOL borrowing · pool.lend · judge hands excluded.
 // Independent literals; fake ledgers; no dynamic imports in test bodies.
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as mailStream from "../kit/remote-hand/hq-mail-stream.js";
+import { liveHqMailPolicy } from "../kit/remote-hand/hq-mail-policy.js";
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import { buildFederationLadder } from '../msg/hand-raise-ladder.js';
 import { buildHandPool, handPoolBoardLine, handPoolLines, isJudgeHand, pickPoolHand, poolHands, type HandPoolInput } from './hand-pool.js';
@@ -167,4 +172,42 @@ describe('seat assign with the pool', () => {
     expect(busy.ok).toBe(false);
     if (!busy.ok) expect(busy.reason).toBe('seat assign: no idle hand in the federation pool (4 hands, all working) — eln seat pool');
   });
+});
+
+test('a mail stream supplies a heartbeat until the last connection closes without granting a pane', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hand-stream-'));
+  try {
+    const server = mailStream.createHqMailStreamServer({
+      read: (seat) => ({ seat, messages: [] }),
+      watchBell: () => () => {},
+      policy: liveHqMailPolicy,
+      presence: { root, now: () => NOW, authorize: (seat) => seat === 'TC-H-2' },
+    });
+    const connect = () => server.handle(new Request('http://localhost/hq/mail/stream?seat=TC-H-2'));
+    const first = connect();
+    const second = connect();
+    const row = () => buildHandPool(input({ panes: new Map(), streamHeartbeats: mailStream.readHqMailStreamHeartbeats(root, NOW) }))
+      .find((entry) => entry.seat === 'TC-H-2');
+    expect(row()).toMatchObject({ state: 'no-pane', heartbeatAt: NOW, closeCandidate: false });
+    await first.body!.cancel();
+    expect(row()?.heartbeatAt).toBe(NOW);
+    await second.body!.cancel();
+    expect(row()?.heartbeatAt).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('OP shared-seat work stays outside the lendable pool and does not hide a hand writing an OP cell', () => {
+  const at = new Date(NOW).toISOString();
+  const pool = buildHandPool(input({
+    writerWindowMs: H,
+    cells: [
+      { ...cell('OP-A', 'OP', 'yellow', at), writer: { seat: 'OP', at } },
+      { ...cell('OP-B', 'OP', 'yellow', at), writer: { seat: 'OP', at } },
+      { ...cell('LENT', 'OP', 'yellow', at), writer: { seat: 'TC-H-1', at } },
+    ],
+  }));
+  expect(pool.some(row => row.seat === 'OP')).toBe(false);
+  expect(pool.find(row => row.seat === 'TC-H-1')).toMatchObject({ state: 'working', cell: 'LENT' });
 });

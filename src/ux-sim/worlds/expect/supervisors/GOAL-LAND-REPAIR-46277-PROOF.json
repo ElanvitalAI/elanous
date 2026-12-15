@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46277-PROOF": {
+      "expect": "green",
+      "reason": "Prescription replay preserves the recipient, and landing requires green evidence for the repaired head.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

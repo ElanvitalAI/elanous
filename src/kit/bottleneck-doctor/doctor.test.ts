@@ -1,10 +1,10 @@
 import { test, expect } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { decide, draft, type Facts } from './index.js';
-import { cycle, verify, type Episode, type Ports } from './cycle.js';
-import { livePorts, loadDoctor } from './live.js';
+import { decide, draft, MINUTE, type Facts } from './index.js';
+import { cycle, doctorHome, verify, type Episode, type Ports } from './cycle.js';
+import { livePorts, loadDoctor, observe } from './live.js';
 import { loadElanLedgerPolicy, readRx, sweepRx } from '../elan-ledger/index.js';
 
 const config = loadDoctor();
@@ -114,4 +114,106 @@ test('the COS ledger can appear mid-episode without moving an existing commitmen
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a failed review hold issues a fresh prescription when the same red remains', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-escalate-'));
+  try {
+    const observation = { ...facts, metrics: { review_held_prs: 27 } };
+    const candidate = pick(observation).candidates[0]!;
+    const prescription = draft(candidate, now, config.policy)!;
+    expect(prescription.cause_key).toBe('review-hold');
+    mkdirSync(doctorHome(root), { recursive: true });
+    writeFileSync(join(doctorHome(root), 'state.json'), JSON.stringify({
+      episodes: [{ ...prescription, id: 'review-hold@fixture', opened: now, checked: now, notified: true,
+        hosts: [], state: 'failed', failures: 2 }], sample: null, missed: 0,
+    }));
+    const deliveries: Episode[] = [];
+    const notices: string[] = [];
+    const settled: Episode[] = [];
+    const ports: Ports = { prescribe: row => { deliveries.push(row); }, settle: row => { settled.push(row); },
+      notice: (key, to) => { notices.push(`${to}:${key}`); } };
+    const tick = (at: number) => cycle(root, { ...observation, at }, candidate, prescription, config.policy, ports);
+    const at = Date.parse('2026-12-07T01:36:00Z');
+    expect(tick(now + MINUTE).outcome).toBe('ongoing');
+    expect(deliveries).toHaveLength(0);
+    const other = pick().candidates[0]!;
+    expect(cycle(root, facts, other, draft(other, now, config.policy), config.policy, ports).outcome).toBe('prescribed');
+    expect(tick(at)).toMatchObject({
+      outcome: 'escalated', rung: 2, previous_owner: 'REVIEW-LOOP', new_owner: 'REVIEW-LOOP',
+      rx: { action: 'Launch a manual repair round for R1 core FAIL PRs and smart-merge clear PRs blocked only by merge conflicts.',
+        owner: 'REVIEW-LOOP', deadline_at: '2026-12-07T02:06:00.000Z', signal: 'review_held_prs' },
+    });
+
+    const failRung = (opened: number) => {
+      const failAt = opened + config.policy.ongoing_min * MINUTE;
+      verify(root, { ...observation, at: opened + config.policy.due_min * MINUTE }, config.policy, ports);
+      expect(verify(root, { ...observation, at: failAt }, config.policy, ports)).toEqual([]);
+      expect(settled.at(-1)).toMatchObject({ state: 'failed', failures: 2 });
+      return failAt;
+    };
+    const third = failRung(at);
+    expect(tick(third)).toMatchObject({ outcome: 'escalated', rung: 3, previous_owner: 'REVIEW-LOOP', new_owner: 'TRAIN-MANAGER' });
+    const fourth = failRung(third);
+    expect(tick(fourth)).toMatchObject({ outcome: 'escalated', rung: 4, previous_owner: 'TRAIN-MANAGER', new_owner: 'COS',
+      rx: { action: 'Convene OP to resolve the persistent review hold and assign recovery ownership.' } });
+    const exhausted = failRung(fourth);
+    expect(tick(exhausted)).toMatchObject({ outcome: 'ladder-exhausted', rung: 4 });
+    expect(tick(exhausted + MINUTE)).not.toHaveProperty('rx');
+    expect(tick(Date.parse('2026-12-08T00:00:00Z')).outcome).toBe('ladder-exhausted');
+    expect(notices).toEqual([
+      'COS:doctor:ladder-exhausted:review-hold:2026-12-07',
+      'COS:doctor:ladder-exhausted:review-hold:2026-12-08',
+    ]);
+    expect(deliveries.map(row => row.owner)).toEqual(['DSP', 'REVIEW-LOOP', 'TRAIN-MANAGER', 'COS']);
+    expect(new Set(deliveries.map(row => row.id)).size).toBe(4);
+    verify(root, { ...observation, at: exhausted + MINUTE, metrics: { review_held_prs: 0 } }, config.policy, ports);
+    expect(settled.at(-1)).toMatchObject({ state: 'verified', rung: 4 });
+    expect(tick(Date.parse('2026-12-08T00:01:00Z')).outcome).toBe('prescribed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('receiver tick age outranks review load after main, and missing ticks raise a measurement notice', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-organ-stall-'));
+  try {
+    const writeTick = (tick: string, age: number) => {
+      const path = join(root, 'loop-agents', tick);
+      mkdirSync(join(path, '..'), { recursive: true });
+      const at = new Date(now - age * MINUTE);
+      writeFileSync(path, JSON.stringify({ at: at.toISOString() }));
+      utimesSync(path, at, at);
+      return path;
+    };
+    for (const receiver of Object.values(config.policy.receivers ?? {})) writeTick(receiver.tick, 0);
+    const judge = config.policy.receivers!['JUDGE-BUTLER']!;
+    const metric = 'organ_stalled:JUDGE-BUTLER';
+    const read = async (): Promise<Facts> => {
+      const observed = await observe(root, now, config, {
+        idle: async () => ({ idleWithWork: [], stalledHolders: [] }), env: { ...process.env, LAND_TRAIN_QUEUE: '' },
+      });
+      return { ...observed, metrics: { ...observed.metrics, review_tick_health: 0, review_held_prs: 22 } };
+    };
+    expect(pick(await read()).candidates[0]?.cause_key).toBe('review-hold');
+    writeTick(judge.tick, 90);
+    expect(pick(await read()).candidates[0]?.cause_key).toBe('review-hold');
+    const judgePath = writeTick(judge.tick, 180);
+    const stalled = await read();
+    expect(draft(pick(stalled).candidates[0], now, config.policy)).toMatchObject({
+      stage: 'judge', metric, cause_key: metric, owner: 'JUDGE-BUTLER', due_at: '2026-12-07T01:06:00.000Z',
+      action: expect.stringContaining('tick-progress'), verify: 'organ_stalled:JUDGE-BUTLER<=90',
+    });
+    expect(pick({ ...stalled, metrics: { ...stalled.metrics, main_red_not_car: 4 } }).candidates[0]?.metric).toBe('main_red_not_car');
+    rmSync(judgePath);
+    const missing = await read();
+    const candidate = pick(missing).candidates[0];
+    expect(candidate?.cause_key).toBe('review-hold');
+    expect(missing.metrics[metric]).toBeNull();
+    const notices: string[] = [];
+    cycle(root, missing, candidate, draft(candidate, now, config.policy), config.policy, {
+      prescribe() {}, settle() {}, notice: (key, to) => { notices.push(`${to}:${key}`); },
+    });
+    expect(notices).toContain('COS:doctor:unobserved:organ_stalled:JUDGE-BUTLER:2026-12-07');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

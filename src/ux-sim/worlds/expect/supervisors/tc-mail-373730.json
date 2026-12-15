@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-373730": {
+      "expect": "green",
+      "greenSince": "0.4.16 TC-MAIL-373730",
+      "reason": "DSP handoff preserves the full request and guides evidence-based non-forced block and COS decision linkage."
+    }
+  }
+}

@@ -56,6 +56,36 @@ export function sceneRef(proof: GoalProof): string | undefined {
   if (proof.kind === 'synthetic') return /^(?:eln|elanous) sim run ['"]?([\w-]+\/[A-Z][A-Z0-9-]*)\b/.exec(proof.ref)?.[1];
 }
 
+/** JUDGE-SIGN-BUDGET-REFUSAL-CACHE C3 (12-16 00:52 tick: 62 «Complete review_core» · 36 «Complete core» · 16 «Complete sim»
+ *  refusal rows named no item): the contract items behind one missing settlement slot — row id ⊕ proof kind ⊕ scene ref — so the
+ *  refusal says what to supply. review_core / security name the review the slot waits for (the caller adds the PR heads). */
+export function settlementGaps(contract: GoalContract, evidence: SettlementEvidence, slot: string): string[] {
+  const clip = (s: string): string => (s.length > 80 ? `${s.slice(0, 79)}…` : s);
+  const item = (row: { id: string; proof: GoalProof }): string => `${row.id} ${row.proof.kind} ${clip(sceneRef(row.proof) ?? row.proof.ref)}`;
+  const passed = (row: { proof: GoalProof }): boolean => evidence.passedProofs.has(proofKey(row.proof));
+  switch (slot) {
+    case 'core':
+      return contract.core.length ? contract.core.filter(row => !evidence.passedCoreRows?.has(row.id) && !passed(row)).map(item) : ['no core row'];
+    case 'sim': {
+      if (!contract.sim) return ['no sim device'];
+      const prefix = `${contract.sim.device}/`;
+      const rows = proofRows(contract).filter(row => sceneRef(row.proof)?.startsWith(prefix));
+      return rows.length ? rows.map(row => `${item(row)} scene receipt`) : [`no proof row names a ${prefix} scene`];
+    }
+    case 'edges':
+      if (contract.edges_none_reason) return ['edges_none_reason set — no edge proof'];
+      return contract.edges.length ? contract.edges.filter(row => !passed(row)).map(item) : ['no edge row'];
+    case 'universe':
+      if (!contract.universe?.length) return ['no universe row'];
+      return contract.universe.filter(row => row.proof.kind === 'synthetic' && !sceneRef(row.proof)
+        ? evidence.passedUniverseRows?.has(row.id) !== true : !passed(row))
+        .map(row => `${item(row)} ${row.universe} receipt`);
+    case 'review_core': return ['r1 core review clear'];
+    case 'security': return ['security review clear'];
+    default: return [];
+  }
+}
+
 export function settledFromContract(contract: GoalContract, evidence: SettlementEvidence) {
   if (!order) return { settled: false, missing: ['policy'], next: 'Repair the settled policy' };
   const docsScene = evidence.docsOnly && contract.edges_none_reason && contract.core.some(row =>

@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WORLD-PHASE-PRODUCER-MISSING
+    module: src/ux-sim/sim-world/ops/world-phase-producer-missing.ts
+  - id: WORLD-PHASE-RELEASE-EVENTS
+    module: src/ux-sim/sim-world/ops/world-phase-producer-missing.ts

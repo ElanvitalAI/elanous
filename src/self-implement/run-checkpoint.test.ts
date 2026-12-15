@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { measureExplicitLedgerOnNonHolder, measurePregateReceiptTransition } from '../ux-sim/sim-world/self-implement/pregate-receipt-to-hq-2.js';
 import {
   CHECKPOINT_SCHEMA_ID,
   CHECKPOINT_SCHEMA_VERSION,
@@ -257,4 +258,22 @@ describe('해시와 저장의 직렬화가 같다', () => {
     expect(sha256Hex({ at: date })).toBe(sha256Hex({ at: date.toISOString() }));
     expect(sha256Hex([undefined])).toBe(sha256Hex([null]));
   });
+});
+
+test('pregate records the current head at the new lease-owning HQ', () => {
+  const result = measurePregateReceiptTransition(tmpRoot, 1);
+  expect(result.rows).toEqual([expect.objectContaining({
+    kind: 'pregate',
+    pr: 42064,
+    head: '6b61ccf214f3933f793aa22b5f3a69df3c342bbc',
+    status: 'GREEN',
+  })]);
+  expect(result.before).toBe(false);
+  expect(result.outside).toBe('ledger skipped: receipt unreadable');
+});
+
+test('receipt put --ledger on a non-holder HQ writes the named ledger, not the holder', async () => {
+  const result = await measureExplicitLedgerOnNonHolder(tmpRoot, 1);
+  expect(result.forwarded).toEqual([]);
+  expect(result.rows).toEqual([expect.objectContaining({ kind: 'pregate', pr: 42064, head: result.head, status: 'GREEN' })]);
 });

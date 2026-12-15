@@ -10,7 +10,8 @@ import { writePregateReceipt } from '../kit/receipt/index.js';
 import { redecideSinglePr } from './incremental-decide.js';
 import { rehomeDesk } from './land-desk.js';
 import { readLedger, tickLand, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
-import { createLedgerSshGrep, localFocusedRaw, readFocused } from './receipt-evidence.js';
+import { createLedgerSshGrep, createReceiptSourceFetcher, localFocusedRaw, readFocused } from './receipt-evidence.js';
+import { fileSshDownMemory, sshDownPath, sshDownRememberMin } from './ssh-down-memory.js';
 import { hostUnavailable, strandedReceipts } from './receipt-rehome.js';
 
 const KINDS = parseJobKinds(readFileSync(join(import.meta.dir, '../../graphs/policies/job-kinds.yaml'), 'utf8'));
@@ -238,5 +239,93 @@ describe('LAND-REPAIR-43155-2 · one-land-tick regate and gate-desk execution', 
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+// LAND-DECIDE-SLOW-PR (OP 12-15 02:5x): a gone receipt host costs one connect timeout, not one per tick.
+describe('LAND-DECIDE-SLOW-PR · ssh-down memory across ticks', () => {
+  test('tick 1 pays the connect failure · tick 2 answers at once without ssh · past the window it asks once more', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ssh-down-'));
+    try {
+      let t = Date.parse('2026-12-14T17:53:00Z');
+      const calls: string[] = [];
+      const run = (host: string) => { calls.push(host); return { status: 255, stdout: '' }; };
+      const memory = () => fileSshDownMemory(root, 30 * 60_000, () => t);
+      const r: Receipt = { dir: join(root, 'r'), head: HEAD_A, host: 'gone-spot', focused: ['src/x.test.ts'], rawDir: '/tmp/raw', focusedExit: 0 };
+      mkdirSync(r.dir, { recursive: true });
+      // tick 1 (its own process · its own grep)
+      expect(readFocused(r, createLedgerSshGrep(run, () => null, memory()))).toBe('unreadable');
+      expect(calls).toEqual(['gone-spot']);
+      // tick 2 — a new process, a new grep, the same state root
+      const g2 = createLedgerSshGrep(run, () => null, memory());
+      expect(readFocused(r, g2)).toBe('unreadable');
+      expect(calls).toEqual(['gone-spot']);
+      expect(g2.unavailable!('gone-spot')).toMatch(/ssh connection failed · remembered until 2026-12-14T18:23:00/);
+      // the receipt-source reader shares the memory
+      const fetch = createReceiptSourceFetcher(run, () => null, () => t, memory());
+      expect(fetch('gone-spot', '/x/receipt.json')).toBeNull();
+      expect(calls).toEqual(['gone-spot']);
+      // past the window: asked once more
+      t += 31 * 60_000;
+      expect(readFocused(r, createLedgerSshGrep(run, () => null, memory()))).toBe('unreadable');
+      expect(calls).toEqual(['gone-spot', 'gone-spot']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('r1 · one reader past the window asks again — a remembered host is not kept in the per-process set', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ssh-down-same-'));
+    try {
+      let t = Date.parse('2026-12-14T17:53:00Z');
+      const calls: string[] = [];
+      const memory = fileSshDownMemory(root, 30 * 60_000, () => t);
+      memory.markDown('gone-spot'); // an earlier tick could not connect
+      const r: Receipt = { dir: join(root, 'r'), head: HEAD_A, host: 'gone-spot', focused: ['src/x.test.ts'], rawDir: '/tmp/raw', focusedExit: 0 };
+      mkdirSync(r.dir, { recursive: true });
+      const grep = createLedgerSshGrep((host: string) => { calls.push(host); return { status: 3, stdout: 'RAW-MISSING' }; }, () => null, memory);
+      expect(readFocused(r, grep)).toBe('unreadable');
+      expect(calls).toEqual([]);
+      t += 31 * 60_000; // past the 30-min window, the SAME reader
+      readFocused(r, grep);
+      expect(calls).toEqual(['gone-spot']);
+      expect(grep.unavailable!('gone-spot')).toBeNull();
+      // the same reader's OWN connect failure expires the same way (the memory holds it, not the per-process set)
+      const own = createLedgerSshGrep((host: string) => { calls.push(host); return { status: 255, stdout: '' }; }, () => null, memory);
+      const r2: Receipt = { ...r, host: 'flaky' };
+      readFocused(r2, own);
+      readFocused(r2, own);
+      expect(calls.filter((h) => h === 'flaky')).toEqual(['flaky']); // remembered inside the window
+      t += 31 * 60_000;
+      readFocused(r2, own);
+      expect(calls.filter((h) => h === 'flaky')).toEqual(['flaky', 'flaky']); // past it, asked again
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('r1 · two processes marking different hosts at once — every row survives (one lock over read-modify-rename)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ssh-down-race-'));
+    try {
+      const mod = join(import.meta.dir, 'ssh-down-memory.ts');
+      const startAt = Date.now() + 1500; // 출처: R-TST36 · 장면 리터럴 — a shared start so both writers overlap
+      const each = 60; // 출처: R-TST36 · 장면 리터럴 — failures per process (enough to interleave)
+      const script = (tag: string) => `const { fileSshDownMemory } = await import(${JSON.stringify(mod)}); const m = fileSshDownMemory(${JSON.stringify(root)}, 3600000); while (Date.now() < ${startAt}) {} for (let i = 0; i < ${each}; i++) m.markDown('${tag}-' + i);`;
+      const procs = ['a', 'b'].map((tag) => Bun.spawn([process.execPath, '-e', script(tag)], { stdout: 'ignore', stderr: 'inherit' }));
+      expect(await Promise.all(procs.map((p) => p.exited))).toEqual([0, 0]);
+      const keys = Object.keys(JSON.parse(readFileSync(sshDownPath(root), 'utf8')));
+      expect(keys.length).toBe(2 * each);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('a torn memory file reads as empty (asked again · rewritten) · a host that answers is never remembered', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ssh-down-torn-'));
+    try {
+      const t = Date.parse('2026-12-14T17:53:00Z');
+      mkdirSync(join(root, 'land-graph'), { recursive: true });
+      writeFileSync(sshDownPath(root), '{"gone-spot": torn');
+      const calls: string[] = [];
+      const grep = createLedgerSshGrep((host: string) => { calls.push(host); return host === 'live' ? { status: 3, stdout: 'RAW-MISSING' } : { status: null, stdout: '' }; }, () => null, fileSshDownMemory(root, 60_000, () => t));
+      const r = (host: string): Receipt => ({ dir: join(root, host), head: HEAD_A, host, focused: ['src/x.test.ts'], rawDir: '/tmp/raw', focusedExit: 0 });
+      for (const h of ['gone-spot', 'live']) mkdirSync(join(root, h), { recursive: true });
+      readFocused(r('gone-spot'), grep);
+      readFocused(r('live'), grep);
+      expect(calls).toEqual(['gone-spot', 'live']);
+      expect(Object.keys(JSON.parse(readFileSync(sshDownPath(root), 'utf8')))).toEqual(['gone-spot']);
+      expect(sshDownRememberMin()).toBe(30);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

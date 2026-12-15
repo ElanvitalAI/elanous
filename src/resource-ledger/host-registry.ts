@@ -9,6 +9,7 @@
 //      · actor check   — writers = host-registry.yaml `writers` (GUARDIAN · CROWN · loop:guardian); anyone else only proposes
 //                        (a `world-host-proposal` row · result proposed); GUARDIAN-only fields refuse even CROWN
 //      · validation    — every tag against the YAML axes, state/health against their lists, capacity keys against capacity_fields
+//                        ⊕ capacity_knobs (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER · a knob outside its [min, max] is refused whole)
 //      · idempotent    — the planned row is compared with the folded row; equal = `noop`, nothing appended
 //      · audit         — an applied write is one `world-actor` row (by · at · meta.registryOp · meta.registryReason); a non-applied
 //                        write is one `world-host-proposal` row. Nothing is ever deleted: rm = state removed (retire=never).
@@ -18,6 +19,7 @@
 //          the folded row ⊕ the provider census · 수복과 인계 = retire moves every consumer (tag selectors drop the host); drift →
 //          proposal or safe self-heal; a failed act → escalate_to (OP door → 대표 Telegram).
 import { loadHostTagSchema, tagError, type HostTagSchema } from '../kit/resource-facts/host-tags.js';
+import { checkKnobWrite } from '../kit/resource-facts/cap-knobs.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
 import type { WorldActorFields, WorldHostProposalEvent, WorldLedgerEvent } from './world-ledger-events.js';
 import type { WorldActor } from './world-types.js';
@@ -43,7 +45,9 @@ export interface HostWrite {
   readonly lastSanitizeAt?: string;
   readonly sanitizeVerdict?: string;
   readonly goldenImage?: string;
-  readonly capacity?: Readonly<Record<string, number>>;
+  /** Measured facts (capacity_fields) ⊕ capacity knobs (capacity_knobs · GUARDIAN-CAPACITY-KNOBS-IN-LEDGER) · a knob set to null
+   *  is unset (the host goes back to the YAML default). */
+  readonly capacity?: Readonly<Record<string, number | null>>;
 }
 
 export interface HostWritePlan {
@@ -89,15 +93,15 @@ export function hostRowOf(actors: readonly Pick<WorldActor, 'id' | 'kind' | 'hos
   };
 }
 
-/** Read explicit placement retirement from the current registry. Missing or unreadable evidence cannot retire a host. */
+/** Read explicit placement retirement from the host registry and GUARDIAN’s spot fleet. */
 export function readRetiredPlacementHosts(stateRoot: string, now: Date): ReadonlySet<string> {
+  const retired = new Set<string>();
   try {
     const rl = require('./resource-ledger.js') as typeof import('./resource-ledger.js');
     const { foldWorld } = require('./world-registry.js') as typeof import('./world-registry.js');
     const events = rl.readResourceLedgerShared(rl.resourceLedgerPath(stateRoot));
     const declarations = events.filter(e => e.event === 'world-actor' && e.actor.mode === 'owner' && (e.actor.kind === 'host' || e.actor.kind === 'vm'));
     const actors = foldWorld(declarations, now).actors;
-    const retired = new Set<string>();
     const active = new Set<string>();
     for (const actor of actors) {
       if ((actor.kind !== 'host' && actor.kind !== 'vm') || !actor.registered || !actor.host) continue;
@@ -108,10 +112,21 @@ export function readRetiredPlacementHosts(stateRoot: string, now: Date): Readonl
       }
     }
     for (const host of active) retired.delete(host);
-    return retired;
-  } catch {
-    return new Set();
-  }
+  } catch { /* unreadable registry supplies no retirement evidence */ }
+  try {
+    const { prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    const { seatStateRoot } = require('../seat/seat-identity.js') as typeof import('../seat/seat-identity.js');
+    const seatState = process.env.ELANOUS_SEAT_STATE ?? (stateRoot === prodInstanceRoot() ? seatStateRoot() : null);
+    if (seatState) {
+      const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
+      const { loadFleet } = require('../res-graphs/spot-workers.js') as typeof import('../res-graphs/spot-workers.js');
+      // The spot watch removes its placement row before persisting gone. Legacy spot rows may never have had a registry actor.
+      for (const worker of loadFleet(resRoot(seatState)).workers) {
+        if (worker.state === 'gone' || worker.state === 'retired') retired.add(worker.host);
+      }
+    }
+  } catch { /* unreadable fleet supplies no retirement evidence */ }
+  return retired;
 }
 
 const sameRow = (a: HostRow | null, b: HostRow): boolean => !!a && a.registered === b.registered && a.state === b.state && a.health === b.health
@@ -126,13 +141,29 @@ export function validateHostWrite(w: HostWrite, schema: HostTagSchema): string |
   if (w.health !== undefined && !schema.health.includes(w.health)) return `unknown health «${w.health}» (allowed: ${schema.health.join(' · ')})`;
   for (const k of ['lastHeartbeatAt', 'lastSanitizeAt'] as const) if (w[k] !== undefined && !Number.isFinite(Date.parse(w[k]!))) return `${k} is not a timestamp`;
   if (w.capacity) for (const [k, v] of Object.entries(w.capacity)) {
-    if (!schema.capacityFields.includes(k)) return `unknown capacity field «${k}» (allowed: ${schema.capacityFields.join(' · ')})`;
+    // GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: a knob is checked against its YAML range (refused outside it · never clamped silently).
+    const knob = checkKnobWrite(k, v, schema, routePurposes());
+    if (knob.knob) { if (knob.error) return knob.error; continue; }
+    const knobs = Object.keys(schema.capacityKnobs ?? {});
+    if (!schema.capacityFields.includes(k)) return `unknown capacity field «${k}» (allowed: ${[...schema.capacityFields, ...knobs].join(' · ')})`;
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return `capacity.${k} must be a number ≥ 0`;
   }
   return null;
 }
 
 const guardianFieldsIn = (w: HostWrite): string[] => GUARDIAN_FIELDS.filter(k => w[k] !== undefined);
+/** The capacity map after a write: keys merged, a null value removes the key (a knob back to its YAML default). */
+const mergeCapacity = (cur: unknown, patch: Readonly<Record<string, number | null>>): Record<string, number> => {
+  const out: Record<string, number> = { ...(cur && typeof cur === 'object' ? cur as Record<string, number> : {}) };
+  for (const [k, v] of Object.entries(patch)) { if (v === null) delete out[k]; else out[k] = v; }
+  return out;
+};
+let purposesCache: readonly string[] | null = null;
+/** The route purposes a per-purpose knob may name (route.ts ROUTE_PURPOSES · lazy: route.ts pulls the probe stack). */
+function routePurposes(): readonly string[] {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return purposesCache ??= (require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js')).ROUTE_PURPOSES;
+}
 
 /** Pure: plan one write against the current row — the whole CRUD contract (authority · validation · idempotency · audit). */
 export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string): HostWritePlan {
@@ -164,7 +195,7 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   // A restored row is no longer retired: it comes back onboarding until GUARDIAN says ready (never straight into consumers).
   if (w.op === 'restore' && (health === 'retired' || health === null)) health = 'onboarding';
   const guardian: Record<string, unknown> = { ...(current?.guardian ?? {}) };
-  for (const k of GUARDIAN_FIELDS) if (k !== 'health' && w[k] !== undefined) guardian[k] = k === 'capacity' ? { ...(guardian.capacity as object ?? {}), ...w.capacity } : w[k];
+  for (const k of GUARDIAN_FIELDS) if (k !== 'health' && w[k] !== undefined) guardian[k] = k === 'capacity' ? mergeCapacity(guardian.capacity, w.capacity!) : w[k];
   const after: HostRow = { host: w.host, kind, registered: true, tags: [...tags].sort(), state, health, guardian };
   if (sameRow(current, after)) return { result: 'noop', why: `${w.host} already ${w.op === 'tag' || w.op === 'set' ? 'has that' : state} — nothing written`, events: [], before: current, after };
 

@@ -12,20 +12,25 @@
  * Without --port a free port is taken; a --port that is already listening stops the run, and before the first page
  * connection the process listening on the port must be the Chrome this run spawned (same PID) — never another browser.
  *
- * Steps (screenshot + one line each): home → sign-up form → consent → «Google 로 가입» → fake Google → the site page
- * the callback 303 lands on for a member with no handle yet (/members/): its handle step and the claim through its
- * form → the member home the API renders (/v1/members/home): its status line and whether its buttons lead anywhere →
- * a device key ISSUED DIRECTLY IN THE WORLD'S MEMBER STORE (not through any HTTP route and not through
- * `eln member connect`'s browser approval — this sim proves neither) → the home again: connected status, the device
- * row, and the web chat entry. Only what the home shows for a member who has a key is measured.
- * (A same-page POST /v1/member/keys from this API-origin page is refused 403 origin-not-allowed by design.)
- * The receipt records each step's verdict and what the screen said. The issued key is never read or recorded.
+ * Requires a local apps/pwa/out build. Google and the model are isolated test providers.
+ * The browser uses the real site, member API, relay registrar, handoff, PWA and prompt handler.
+ * A site-origin key request exercises the member API, not CLI pairing.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { completedSignupReply, missingSignupSteps } from '../../src/ux-sim/member-signup-verdict';
 import { launch, listeningPids, sleep } from './lib/cdp';
-import { createFakeMemberOidcWorld, FAKE_MEMBER_OIDC_REDIRECT_URI } from '../../src/ux-sim/fake-member-oidc-world';
+
+// The product store uses bun:sqlite. Keep the documented npx tsx entry point usable.
+if (!process.versions.bun) {
+  const child = spawnSync('bun', process.argv.slice(1), { stdio: 'inherit' });
+  if (child.error) throw child.error;
+  process.exit(child.status ?? 1);
+}
 
 function arg(name: string, fallback: string): string {
   const at = process.argv.indexOf(`--${name}`);
@@ -36,6 +41,7 @@ if (!out) throw new Error('--out is required');
 const width = Number(arg('width', '375'));
 // The handle the sim claims (the members API accepts ^[a-z][a-z0-9]{2,19}$, a relay DNS label).
 const handle = arg('handle', 'simmember');
+if (!/^[a-z][a-z0-9]{2,19}$/.test(handle)) throw new Error('invalid simulation handle');
 /** A port nothing listens on right now: the OS picks one for a throwaway listener, which is closed again. */
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -55,10 +61,35 @@ mkdirSync(out, { recursive: true });
 const SITE = 'https://elanous.ai';
 const API = 'https://api.elanous.ai';
 const GOOGLE_HOSTS = new Set(['accounts.google.test', 'accounts.google.com']);
-const callbackUrl = new URL(FAKE_MEMBER_OIDC_REDIRECT_URI);
-
-// The members API trusts exactly the site origin it redirects back to.
-const world = createFakeMemberOidcWorld({ successRedirectUri: `${SITE}/members/` });
+const callbackUrl = new URL('/v1/members/oauth/google/callback', API);
+const HOME = API + '/v1/members/home';
+const CHAT = 'https://' + handle + '.elanous.app';
+const prompt = '첫 메시지 확인 ' + randomBytes(5).toString('hex');
+const root = mkdtempSync(join(tmpdir(), 'signup-chat-'));
+process.on('exit', () => rmSync(root, { recursive: true, force: true }));
+Object.assign(process.env, {
+  ELANOUS_SESSION_ROOT: root, ELANOUS_STATE_DIR: root, ELANOUS_SIM_UNIVERSE: '1',
+  ELANOUS_WEBCHAT_HANDOFF_HMAC_KEY: randomBytes(32).toString('hex'),
+  ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_RESPONSE: '격리된 테스트 모델의 답변입니다.',
+});
+const { createFakeMemberOidcWorld } = await import('../../src/ux-sim/fake-member-oidc-world');
+const { createMemberWebChatRelay } = await import('../../src/ux-sim/member-webchat-relay');
+const { routeBareWebChatHostRequest, routeRequest } = await import('../../src/nexus/api/http-server');
+const { DaemonSessionHistory } = await import('../../src/boot/daemon-runtime');
+const { createDevProxyRuntimeRef } = await import('../../src/nexus/api/admin-dev-proxy');
+const relay = createMemberWebChatRelay(root);
+const world = createFakeMemberOidcWorld({
+  successRedirectUri: SITE + '/members/', redirectUri: callbackUrl.href, ...relay.hooks,
+});
+const metaApi = { history: new DaemonSessionHistory({ diskDir: root }), bearerToken: randomBytes(32).toString('hex'), toolCwd: root };
+const { createNexusState } = await import('../../src/nexus/state/state');
+const { TabRegistry } = await import('../../src/nexus/state/tab-registry');
+const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
+const registry = new TabRegistry(state);
+const proxy = createDevProxyRuntimeRef();
+let exchange = false;
+let promptStatus = 0;
+let streamReply: string | undefined;
 
 type Step = { step: string; pass: boolean; detail: string; url: string; shot: string };
 const steps: Step[] = [];
@@ -75,7 +106,7 @@ const pendingEvents = new Map<number, (value: unknown) => void>();
 const send = (method: string, params: object = {}) => new Promise<unknown>((resolve) => {
   const id = ++eventId; pendingEvents.set(id, resolve); events.send(JSON.stringify({ id, method, params }));
 });
-const fulfill = (requestId: string, response: Response, body: string) => send('Fetch.fulfillRequest', {
+const fulfill = (requestId: string, response: Response, body: ArrayBuffer) => send('Fetch.fulfillRequest', {
   requestId, responseCode: response.status,
   responseHeaders: [
     ...[...response.headers.entries()].filter(([name]) => name !== 'set-cookie').map(([name, value]) => ({ name, value })),
@@ -98,73 +129,71 @@ async function route(params: { requestId: string; request: { url: string; method
     await send('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: 302, responseHeaders: [{ name: 'location', value: back.toString() }] });
     return;
   }
-  if (url.origin === API) {
-    // The world's handlers know their callback by its configured URL; hand them the same path on that host.
-    const target = url.pathname === callbackUrl.pathname ? new URL(`${callbackUrl.origin}${url.pathname}${url.search}`) : url;
-    const headers = new Headers(params.request.headers);
-    // In production the members API and the member home share one origin (api.elanous.ai); in this world that API is
-    // configured on the callback host. Only the two writes the API admits from its own origin (#38340: the home's
-    // app-slot and app-slot/name) carry the world's callback origin — every other API-origin request keeps its Origin,
-    // so the sim can never be greener than production (#38346 REVIEW-1 ①).
-    const ownOriginWrite = params.request.method === 'POST' && (url.pathname === '/v1/members/app-slot' || url.pathname === '/v1/members/app-slot/name' || url.pathname === '/v1/members/logout');
-    if (ownOriginWrite && headers.get('origin') === API) headers.set('origin', callbackUrl.origin);
-    const request = new Request(target, { method: params.request.method, headers,
-      ...(params.request.postData !== undefined && params.request.method !== 'GET' ? { body: params.request.postData } : {}) });
-    let response = await world.membersApi.handle(request, 'sim') ?? new Response('{"error":"not_found"}', { status: 404 });
-    // Redirects the handlers build on the world's callback host belong to the API host in production.
-    const location = response.headers.get('location');
-    if (location?.startsWith(callbackUrl.origin)) {
-      const headers = new Headers(response.headers);
-      headers.set('location', `${API}${location.slice(callbackUrl.origin.length)}`);
-      response = new Response(response.body, { status: response.status, headers });
+  if (url.origin === API || url.origin === CHAT) {
+    const request = new Request(url, { method: params.request.method, headers: params.request.headers,
+      ...(params.request.postData !== undefined ? { body: params.request.postData } : {}) });
+    const response = (url.origin === API ? await world.membersApi.handle(request, 'sim')
+      : await routeBareWebChatHostRequest(request, {
+        pinnedHandles: relay.pins.handles, pinOwners: relay.pins.pinOwners, webChatHandoff: relay.handoffs,
+        staticDir: join(import.meta.dir, '../../apps/pwa/out'),
+        forwardApi: async req => await routeRequest(req, { state, registry, metaApi } as never, {} as never, null, proxy)
+          ?? new Response(null, { status: 404 }),
+      })) ?? new Response(null, { status: 404 });
+    const body = await response.arrayBuffer();
+    // Never log query strings, redirect locations, cookies, key values or prompt bodies.
+    intercepted.push(`${url.origin === API ? 'api' : 'chat'} ${request.method} ${url.pathname} → ${response.status}`);
+    if (url.origin === CHAT && url.pathname === '/app/chat/handoff') {
+      exchange = response.status === 303 && response.headers.getSetCookie().some(c => c.startsWith('__Secure-elanous_webchat_session=wcs_'));
     }
-    const body = await response.text();
-    intercepted.push(`api ${params.request.method} ${url.pathname} → ${response.status}${response.status >= 400 ? ` ${body.slice(0, 80)}` : ''}${response.status >= 300 && response.status < 400 ? ` location=${response.headers.get('location')} cookies=${response.headers.getSetCookie().length} headers=${[...response.headers.keys()].join(',')}` : ''}`);
+    if (url.origin === CHAT && url.pathname === '/v1/prompt/stream' && request.method === 'POST') {
+      const sent = JSON.parse(params.request.postData ?? '{}');
+      if (sent.userText === prompt && request.headers.get('cookie')?.includes('__Secure-elanous_webchat_session=wcs_')) {
+        promptStatus = response.status;
+        if (response.headers.get('content-type')?.includes('text/event-stream')) {
+          streamReply = completedSignupReply(new TextDecoder().decode(body), sent.sessionId);
+        }
+      }
+    }
     await fulfill(params.requestId, response, body);
     return;
   }
-  await send('Fetch.continueRequest', { requestId: params.requestId });
+  await send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' });
 }
 
 events.addEventListener('message', (message) => {
   const m = JSON.parse(String(message.data));
   if (m.id && pendingEvents.has(m.id)) { pendingEvents.get(m.id)!(m.result); pendingEvents.delete(m.id); }
   if (m.method === 'Fetch.requestPaused') void route(m.params).catch((error) => {
-    intercepted.push(`error ${String(error)}`);
+    intercepted.push(`error ${new URL(m.params.request.url).pathname} ${error instanceof Error ? error.name : 'interception failure'}`);
     void send('Fetch.failRequest', { requestId: m.params.requestId, errorReason: 'Failed' });
   });
 });
-await send('Fetch.enable', { patterns: [{ urlPattern: `${API}/*` }, { urlPattern: 'https://accounts.google.test/*' }, { urlPattern: 'https://accounts.google.com/*' }] });
+await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*.elanous.app/*' }, { urlPattern: `${API}/*` }, { urlPattern: 'https://accounts.google.test/*' }, { urlPattern: 'https://accounts.google.com/*' }] });
 
-type HomeFacts = { status: string; primary: string; primaryHref: string; brandHref: string; cards: string[]; devices: string[]; links: { text: string; href: string }[] };
+type HomeFacts = { status: string; primaryHref: string; brandHref: string; cards: string[]; devices: string[]; };
 const homeFacts = () => cdp.ev<HomeFacts>(`(() => {
-  const hero = document.querySelector('.hero'); const all = [...(hero?.querySelectorAll('a.primary') ?? [])];
-  // The status button (connect guide / start), not «내 엘라누스 열기» (data-member-my-elanous).
-  const a = all.find((n) => !n.hasAttribute('data-member-my-elanous')) ?? all[0];
-  return { status: (hero?.querySelector('.lead')?.textContent ?? '').trim(), primary: all.map((n) => n.textContent.trim()).join(' + '), primaryHref: a?.href ?? '',
+  const hero = document.querySelector('.hero');
+  return { status: (hero?.querySelector('.lead')?.innerText ?? '').trim(), primaryHref: hero?.querySelector('a.primary')?.href ?? '',
     brandHref: document.querySelector('a.brand')?.href ?? '', cards: [...document.querySelectorAll('section h2')].map((n) => n.textContent.trim()),
     devices: [...document.querySelectorAll('#devices ~ ul li, section[aria-labelledby=devices] li')].map((n) => n.textContent.replace(/\\s+/g, ' ').trim()),
-    links: [...document.querySelectorAll('a[href]')].map((n) => ({ text: n.textContent.trim(), href: n.href })) }; })()`);
+  }; })()`);
 
-/**
- * Whether a button leads somewhere, without leaving the simulated world: a same-page anchor must name an element on
- * this page; a members-API address is asked of the in-process API (with the page's cookie); only the public site is
- * asked over the network (read-only HEAD). Nothing here reaches the real api.elanous.ai.
- */
-async function leadsSomewhere(target: string): Promise<[boolean, string]> {
-  const url = new URL(target);
-  const here = await cdp.ev<string>('location.href');
-  if (url.hash && url.href.split('#')[0] === here.split('#')[0]) {
-    const found = await cdp.ev<boolean>(`!!document.getElementById(${JSON.stringify(decodeURIComponent(url.hash.slice(1)))})`);
-    return [found, `${target} → same-page anchor ${found ? 'present' : 'missing'}`];
+async function follow(selector: string, target: string, destination: string = target): Promise<boolean> {
+  const clicked = await cdp.ev<boolean>(`(() => {
+    const link = document.querySelector(${JSON.stringify(selector)});
+    if (!link?.getClientRects().length || link.href !== ${JSON.stringify(target)}) return false;
+    link.scrollIntoView({ block: 'center' }); link.click(); return true;
+  })()`);
+  if (!clicked) return false;
+  return waitFor(`location.href === ${JSON.stringify(destination)} && document.readyState !== 'loading'`);
+}
+
+async function waitFor(expression: string): Promise<boolean> {
+  for (let i = 0; i < 60; i++) {
+    await sleep(200);
+    if (await cdp.ev<boolean>(expression)) return true;
   }
-  if (url.origin === API) {
-    const status = await cdp.ev<number>(`fetch(${JSON.stringify(target)}, { credentials: 'include', redirect: 'manual' }).then((r) => r.status || 302)`);
-    return [status >= 200 && status < 400, `${target} → ${status} (in-process API)`];
-  }
-  let status = 0;
-  try { status = (await fetch(target, { method: 'HEAD', redirect: 'follow' })).status; } catch { status = -1; }
-  return [status >= 200 && status < 400, `${target} → ${status}`];
+  return false;
 }
 
 const screen = () => cdp.ev<{ url: string; text: string }>(`({ url: location.href.replace(/[?#].*$/, ''), text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 300) })`);
@@ -172,7 +201,7 @@ async function record(step: string, pass: boolean, detail: string): Promise<void
   const shot = join(out, `${String(steps.length + 1).padStart(2, '0')}-${step}-${width}.png`);
   await cdp.png(shot);
   const s = await screen();
-  steps.push({ step, pass, detail, url: s.url, shot });
+  steps.push({ step, pass: pass === true, detail, url: s.url, shot });
   console.log(`${pass ? 'PASS' : 'FAIL'} ${step} · ${detail} · ${s.url}`);
 }
 
@@ -190,19 +219,21 @@ try {
   // After a non-KCB sign-up whose member has no handle yet (members-api.ts callback), the 303 lands on the success
   // redirect — the site page with the handle step. A member who already has a handle lands on the API home.
   for (let i = 0; i < 30 && at.url !== `${SITE}/members/`; i++) { await sleep(500); at = await screen(); }
-  await record('google-round-trip', at.url === `${SITE}/members/`, `landed on ${at.url}`);
+  await record('google-round-trip', at.url === `${SITE}/members/` && intercepted.includes('api GET /v1/members/oauth/google/callback → 303'), `landed on ${at.url}`);
 
   // The handle step on the site page the callback landed on: the page's own JS reads the member (no handle yet) and
   // unhides its «핸들» section. Matched by the heading's own words, never the product's constant.
   await sleep(3000);
   const landing = await homeFacts();
-  const hasHandleStep = landing.cards.some((t) => /핸들/.test(t));
+  const hasHandleStep = landing.cards.some((t) => /핸들/.test(t))
+    && await cdp.ev<boolean>("!!document.querySelector('#handle-form')?.getClientRects().length");
   await record('handle-step', hasHandleStep, hasHandleStep
     ? `handle step on the site page the callback landed on («${landing.cards.find((t) => /핸들/.test(t))}»)`
     : 'no handle step heading on the site page the callback landed on');
 
   // The handle claim through the site page's form (#handle-input → submit → PUT /v1/members/handle, in-process API).
-  const member = [1, 0, 2].map((n) => world.memberStore.memberForGoogleSub(`fake-google-member-${n}`)).find(Boolean);
+  const member = world.memberStore.memberForGoogleSub('fake-google-member-1');
+  if (member) relay.bind(world.memberStore, member.id);
   const handleForm = await cdp.ev<boolean>(`!!document.getElementById('handle-form')`);
   if (handleForm) {
     await cdp.ev(`(() => { const i = document.getElementById('handle-input'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
@@ -217,46 +248,29 @@ try {
   }
 
   // The member home the API renders, after the claim: its status line and whether its buttons lead anywhere.
-  await cdp.send('Page.navigate', { url: `${API}/v1/members/home` });
-  await sleep(3000);
+  const opened = await follow('#home-open', HOME);
+  await record('my-elanous-target', opened && await cdp.ev<boolean>("!!document.querySelector('.hero #welcome')"), '내 엘라누스 열기 → ' + HOME);
   const home = await homeFacts();
-  const knows = home.status !== '' && !/확인하지 못했어요/.test(home.status);
-  await record('home-status', knows, `«${home.status}» · button «${home.primary}» → ${home.primaryHref} · cards ${home.cards.join(' · ')}`);
+  const empty = await cdp.ev<boolean>(`document.querySelector('[aria-labelledby=devices] .empty')?.innerText.includes('아직 연결된 기기가 없어요')`);
+  await record('home-status', opened && home.status.startsWith('연결 전') && empty && home.devices.length === 0
+    && !!member && world.memberStore.listMemberKeys(member.id).length === 0, home.status);
+  const guide = await follow('.hero a.primary', HOME + '#connect-guide');
+  await record('primary-target', guide && await cdp.ev<boolean>(`document.querySelector('#connect-guide:target')?.innerText.includes('eln member connect')`), home.primaryHref);
+  const brand = await follow('a.brand', SITE + '/');
+  await record('brand-target', brand && await cdp.ev<boolean>("!!document.querySelector('#signup')"), home.brandHref);
 
-  for (const [name, target] of [['primary-target', home.primaryHref], ['brand-target', home.brandHref]] as const) {
-    await record(name, ...(await leadsSomewhere(target)));
-  }
-
-  // Device key: issued directly in the world's member store (createMemberKey). No HTTP route and no browser approval is
-  // exercised here — a real device gets its key from `eln member connect`'s PKCE approval (its own tests). The receipt
-  // says «store direct issue». The key value is never read.
-  let connected = false;
-  if (member) { world.memberStore.createMemberKey(member.id, 'sim-terminal', undefined, () => {}); connected = true; }
-  await record('device-key-store-direct', connected, connected ? 'store direct issue (createMemberKey in the world store · no HTTP route · no browser approval · value not read)' : 'signed-up member not found in the store');
-  await cdp.send('Page.reload', {});
-  await sleep(2500);
+  const issued = brand && await cdp.ev<number>(`fetch('${API}/v1/member/keys', { method: 'POST', credentials: 'include',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'sim-terminal' }) }).then(r => r.status)`);
+  await record('device-key-api', issued === 201 && !!member && world.memberStore.listMemberKeys(member.id).some(k => k.name === 'sim-terminal'),
+    'site-origin POST /v1/member/keys → ' + issued);
+  await cdp.send('Page.navigate', { url: HOME });
+  await waitFor("!!document.querySelector('#devices')");
   const after = await homeFacts();
-  const linkedOk = /연결했어요/.test(after.status) && after.devices.some((row) => row.includes('sim-terminal'));
-  await record('home-linked', linkedOk, `«${after.status}» · button «${after.primary}» → ${after.primaryHref} · devices ${after.devices.join(' / ') || '-'}`);
-  const chat = after.links.find((link) => /웹채팅|채팅/.test(link.text));
-  // MEMBER-HOME-WEBCHAT-SERVING-GATE (#38799 · OP #92258): a linked member without a serving signal has no slot-host
-  // link to click — the entry is the member's own address with «곧 열림» (the retired terminal hint is gone).
-  const soonHint = await cdp.ev<boolean>(`(() => { const n = document.querySelector('[data-member-webchat-soon]'); return !!n && n.getClientRects().length > 0 && /내 주소: [^ ]+ \\(곧 열림\\)/.test((n.textContent ?? '').replace(/\\s+/g, ' ')); })()`);
-  await record('webchat-entry', linkedOk && !chat && soonHint,
-    `연결됐으나 웹채팅 미연동·«곧 열림» 주소 줄 노출 (chat ${chat ? `«${chat.text}» → ${chat.href}` : 'none'} · soon hint ${soonHint ? 'shown' : 'NOT shown'} · linked ${linkedOk ? 'yes' : 'no'})`);
-  if (chat) await record('webchat-target', ...(await leadsSomewhere(chat.href)));
-  // Where «엘라누스 시작하기» lands (the public site, read-only): is it a chat a member can type into?
-  if (after.primaryHref.startsWith(SITE)) {
-    await cdp.send('Page.navigate', { url: after.primaryHref });
-    await sleep(5000);
-    const landed = await cdp.ev<{ url: string; title: string; text: string; composer: boolean }>(`({ url: location.href, title: document.title,
-      text: document.body.innerText.replace(/\\s+/g, ' ').slice(0, 220), composer: !!document.querySelector('textarea, [contenteditable=true], input[type=text]') })`);
-    await record('start-lands', landed.composer, `${landed.url} · «${landed.title}» · composer ${landed.composer ? 'yes' : 'no'} · «${landed.text}»`);
-  }
+  const linkedOk = /연결했어요/.test(after.status) && after.devices.length === 1 && after.devices[0]!.includes('sim-terminal');
+  await record('home-linked', linkedOk, after.status + ' · ' + after.devices.join(' / '));
+  const appStep = await follow('[data-member-app-step]', HOME + '#app-name');
+  await record('app-name-target', appStep && await cdp.ev<boolean>("!!document.querySelector('#app-name:target') && !document.querySelector('#app-name-input').disabled"), after.primaryHref);
 
-  // Back home: the app-name card and, once a slot exists, the web chat link.
-  await cdp.send('Page.navigate', { url: `${API}/v1/members/home` });
-  await sleep(3000);
   // The boundary #38340 keeps: from the home's (API) origin, issuing a member key stays refused. Sent from the page with
   // its cookie; PASS only on 403. The response body is not read beyond its status.
   const keyWrite = await cdp.ev<number>(`fetch('${API}/v1/member/keys', { method: 'POST', credentials: 'include',
@@ -284,21 +298,41 @@ try {
     await sleep(2500);
     const slot = member ? world.memberStore.appSlotForMember(member.id) : null;
     const cardSaid = await cdp.ev<string>(`(document.querySelector('section[aria-labelledby=app-name]')?.innerText ?? '').replace(/\\s+/g, ' ').slice(0, 220)`);
-    await record('app-slot', slot !== null, `store slot = ${slot ? slot.appSlug : '-'} · card «${cardSaid}»`);
+    await record('app-slot', slot?.appSlug === appName && cardSaid.includes(appName), `store slot = ${slot ? slot.appSlug : '-'} · card «${cardSaid}»`);
   }
 
-  // The home once handle and device exist (the app slot from «app-slot» above): the «곧 열림» address
-  // line — not a web chat link — stays the entry, the same rule as «webchat-entry» (MEMBER-HOME-WEBCHAT-SERVING-GATE #38799).
-  await cdp.send('Page.reload', {});
-  await sleep(2500);
-  const ready = await homeFacts();
-  const chatNow = ready.links.find((link) => /웹채팅|채팅/.test(link.text));
-  const soonHintNow = await cdp.ev<boolean>(`(() => { const n = document.querySelector('[data-member-webchat-soon]'); return !!n && n.getClientRects().length > 0 && /내 주소: [^ ]+ \\(곧 열림\\)/.test((n.textContent ?? '').replace(/\\s+/g, ' ')); })()`);
-  await record('webchat-entry-after-slot', !chatNow && soonHintNow,
-    `연결·핸들 후에도 웹채팅 미연동·«곧 열림» 주소 줄 유지 (chat ${chatNow ? `«${chatNow.text}» → ${chatNow.href}` : 'none'} · soon hint ${soonHintNow ? 'shown' : 'NOT shown'})`);
-  if (chatNow) await record('webchat-after-slot-target', ...(await leadsSomewhere(chatNow.href)));
+  // Saving the first app name must bring the member back to the serving gate.
+  await waitFor("!!document.querySelector('[data-member-webchat-entry]')");
+  const entry = await cdp.ev<string>(`document.querySelector('[data-member-webchat-entry]')?.href ?? ''`);
+  const handoff = API + '/v1/members/webchat-handoff';
+  await record('webchat-entry', linkedOk && entry === handoff, entry || 'missing webchat entry');
+  const landed = await follow('[data-member-webchat-entry]', handoff, CHAT + '/app/chat/');
+  await record('webchat-target', landed && exchange && intercepted.includes('chat GET /app/chat/ → 200') && await cdp.ev<boolean>(`!!document.querySelector('meta[name=elanous-bare-webchat][content="1"]')`),
+    'handoff exchange=' + exchange);
+  const composer = landed && exchange && await waitFor(`[...document.querySelectorAll('textarea')].some(n => n.getClientRects().length && !n.disabled)
+    && !!document.querySelector('button[aria-label=Send]')?.getClientRects().length`);
+  await record('start-lands', composer, 'visible chat composer=' + composer);
+  if (composer) {
+    await cdp.ev(`(() => {
+      const input = [...document.querySelectorAll('textarea')].find(n => n.getClientRects().length && !n.disabled);
+      input.focus();
+      return true;
+    })()`);
+    await cdp.send('Input.insertText', { text: prompt });
+    if (await waitFor(`!!document.querySelector('button[aria-label=Send]:enabled')`)) {
+      await cdp.ev(`document.querySelector('button[aria-label=Send]:enabled').click()`);
+      await waitFor(`!!document.querySelector('[data-elanous-message=assistant][data-elanous-streaming=false]')`);
+    }
+  }
+  const visibleReply = composer && !!streamReply && await cdp.ev<boolean>(`
+    [...document.querySelectorAll('[data-elanous-message=user]')].some(n => n.innerText.includes(${JSON.stringify(prompt)}))
+    && [...document.querySelectorAll('[data-elanous-message=assistant][data-elanous-streaming=false][data-elanous-incomplete=false]')]
+    .some(n => n.getClientRects().length && n.innerText.includes(${JSON.stringify(streamReply)}))`);
+  await record('first-message', promptStatus === 200 && visibleReply,
+    `POST /v1/prompt/stream → ${promptStatus || 'missing'} · test model turn-end=${!!streamReply} · rendered reply=${visibleReply}`);
+  await cdp.send('Page.navigate', { url: HOME });
+  await waitFor("!!document.querySelector('#devices')");
 
-  // SIGNUP-SESSION-PERSIST boundary 1: cross-account cookie isolation (another member never sees this member's home/handle/devices).
   const otherSignup = await world.membersApi.handle(new Request(`${callbackUrl.origin}/v1/members`, {
     method: 'POST',
     headers: { origin: SITE, 'content-type': 'application/json' },
@@ -351,7 +385,10 @@ try {
   world.close();
 }
 
-const receipt = { at: new Date().toISOString(), width, port, green: steps.length > 0 && steps.every((s) => s.pass), steps, intercepted };
+for (const step of missingSignupSteps(steps)) {
+  steps.push({ step, pass: false, detail: 'not observed', url: '', shot: '' });
+}
+const receipt = { at: new Date().toISOString(), width, port, green: steps.every((s) => s.pass === true) && !intercepted.some(line => line.startsWith('error ')), steps, intercepted };
 writeFileSync(join(out, `receipt-${width}.json`), `${JSON.stringify(receipt, null, 2)}\n`);
 console.log(`${receipt.green ? 'GREEN' : 'RED'} · ${steps.filter((s) => s.pass).length}/${steps.length} · ${join(out, `receipt-${width}.json`)}`);
 console.log(intercepted.join('\n'));

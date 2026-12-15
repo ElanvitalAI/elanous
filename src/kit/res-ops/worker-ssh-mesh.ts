@@ -1,5 +1,8 @@
+import { hostname as osHostname } from 'node:os';
+import type { HostExecDeps } from '../host-exec/index.js';
 import { resourceFacts, type ReadOptions } from '../resource-facts/facts.js';
 import type { HostRole } from '../resource-facts/types.js';
+import { runHostMaintMeshCheck, type HostMaintMeshResult } from './host-maint-mesh.js';
 
 export interface WorkerMeshPolicy {
   readonly roles: readonly HostRole[];
@@ -150,4 +153,63 @@ export async function reconcileWorkerSshMesh(
     }
   }
   return { hosts, changes, checks };
+}
+
+// ── YAML door to the shared mesh operation (WORKER-HOST-SSH-MESH-5-3) ─────────────────────────────────────────────────
+// A policy YAML row activates the shared op by naming `<installed elanous> res mesh-check …` — no caller-specific code and no
+// enablement flag. Whatever the YAML hands over is sanitized here before the op runs: known flags only, each once, filled
+// values only (an unfilled `{placeholder}` is a YAML bug, never a host name), no dry-run (the check is live by definition).
+
+/** The CLI words after the installed binary that name the shared mesh check. */
+export const SHARED_MESH_COMMAND = ['res', 'mesh-check'] as const;
+
+export interface SharedMeshCheckRequest {
+  readonly stateRoot?: string;
+  readonly actor: string;
+  readonly host: string;
+  readonly peer: string;
+}
+
+const meshFlags = { '--state-dir': 'stateRoot', '--actor': 'actor', '--host': 'host', '--peer': 'peer' } as const;
+const meshValue = /^[^\s{}-][^\s{}]*$/u;
+
+/** True when a YAML argv (binary first) names the shared mesh check. */
+export function isSharedMeshCheckArgv(argv: readonly string[] | undefined): boolean {
+  return !!argv && argv.length > SHARED_MESH_COMMAND.length &&
+    SHARED_MESH_COMMAND.every((word, i) => argv[i + 1] === word);
+}
+
+/** Sanitize the flags a YAML row passes to the shared mesh check. Throws on anything the op must not receive. */
+export function sanitizeMeshCheckArgs(args: readonly string[]): SharedMeshCheckRequest {
+  const out: Partial<Record<(typeof meshFlags)[keyof typeof meshFlags], string>> = {};
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i]!;
+    const key = Object.hasOwn(meshFlags, flag) ? meshFlags[flag as keyof typeof meshFlags] : undefined;
+    if (!key) throw new Error(`Unsupported worker mesh check argument: ${flag}`);
+    if (out[key] !== undefined) throw new Error(`Duplicate worker mesh check argument: ${flag}`);
+    const value = args[i + 1];
+    if (value === undefined || !meshValue.test(value)) throw new Error(`Invalid or unfilled value for ${flag}`);
+    out[key] = value;
+  }
+  if (!out.actor || !out.host || !out.peer) throw new Error('Worker mesh check needs --actor, --host and --peer');
+  return { actor: out.actor, host: out.host, peer: out.peer, ...(out.stateRoot ? { stateRoot: out.stateRoot } : {}) };
+}
+
+/** This machine's world host name: the HQ host identity (`hq host set` · the lease's name), else the full OS hostname. */
+function meshLocalHost(): string {
+  try { return (require('../../hq/hq.js') as typeof import('../../hq/hq.js')).hqLocalHostName(); }
+  catch { return osHostname(); }
+}
+
+/** Run the shared mesh check (res-ops host-maint mesh-check) for sanitized YAML args. `stateRoot` is the host's own root. */
+export function runSharedMeshCheck(
+  args: readonly string[],
+  options: { readonly stateRoot: string; readonly deps?: HostExecDeps; readonly localHost?: string },
+): HostMaintMeshResult {
+  const request = sanitizeMeshCheckArgs(args);
+  // Probe the peer directly only when this machine is the named source worker. From any other machine the check keeps
+  // running on --host over ssh, so a receipt for --host never comes from a local probe (r1 core).
+  // Exact match only: a host that differs by domain alone (worker-a.lan vs worker-a) is another machine → remote run.
+  const onSourceHost = request.host === (options.localHost ?? meshLocalHost());
+  return runHostMaintMeshCheck({ ...request, stateRoot: request.stateRoot ?? options.stateRoot, onSourceHost }, options.deps);
 }

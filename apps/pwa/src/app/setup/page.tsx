@@ -12,6 +12,7 @@ import { ChildLlmPreferenceCard } from '@/components/settings/ChildLlmPreference
 import { PwaRolePicker } from '@/components/shell/PwaRolePicker';
 import { AnswerDepthCard } from '@/components/settings/AnswerDepthCard';
 import { ApiKeyField, validateApiKey } from '@/components/ui/api-key-field';
+import { OAuthPasteBack } from '@/components/ui/oauth-paste-back';
 import { Button } from '@/components/ui/button';
 import type {
   LlmProviderEntry,
@@ -70,7 +71,7 @@ export default function SetupPage() {
   const [apiKey, setApiKey] = useState('');
   const [submit, setSubmit] = useState<SubmitState>({ status: 'idle' });
   const [codex, setCodex] = useState<CodexLoginStatus>({ state: 'idle' });
-  const [codexMode, setCodexMode] = useState<'browser' | 'device'>('device');
+  const [codexMode, setCodexMode] = useState<'browser' | 'device' | 'paste'>('device');
   // The browser login calls back to localhost:1455 on the daemon's machine — only usable when this page is on that machine.
   const [codexLocal, setCodexLocal] = useState(false);
   const [codexError, setCodexError] = useState('');
@@ -124,7 +125,7 @@ export default function SetupPage() {
     }
   }, []);
 
-  const startCodex = useCallback(async (modeOverride?: 'browser' | 'device') => {
+  const startCodex = useCallback(async (modeOverride?: 'browser' | 'device' | 'paste') => {
     const mode = modeOverride ?? codexMode;
     if (!loginClient || startingCodex) return;
     if (modeOverride) setCodexMode(modeOverride);
@@ -132,11 +133,12 @@ export default function SetupPage() {
     setCodexError('');
     setCopyHint('');
     // Open in the click gesture so popup blockers do not prevent login.
-    const tab = mode === 'browser' ? window.open('', '_blank') : null;
+    const tab = mode !== 'device' ? window.open('', '_blank') : null;
+    if (tab) tab.opener = null;
     try {
       const next = await loginClient.startCodexLogin(mode);
       setCodex(next);
-      if (next.state === 'pending' && next.mode === 'browser' && next.authorizeUrl) {
+      if (next.state === 'pending' && next.mode !== 'device' && next.authorizeUrl) {
         if (tab) tab.location.href = next.authorizeUrl;
         else setCodexError('새 탭이 차단되었습니다. 아래 로그인 링크를 직접 열어 계속해주세요.');
       } else {
@@ -282,19 +284,22 @@ export default function SetupPage() {
             <h3 className="text-base font-semibold">{selectedOption.label}</h3>
             {codex.state === 'ok' ? <p role="status">연결됨</p> : null}
             {codex.state === 'pending' ? (
-              codex.mode === 'browser' ? (
+              codex.mode !== 'device' ? (
                 <div role="status" className="flex flex-col gap-2">
-                  <p>로그인을 마치면 이 화면이 다음으로 넘어갑니다.</p>
+                  {codex.mode === 'browser' && <p>로그인을 마치면 이 화면이 다음으로 넘어갑니다.</p>}
                   {codex.authorizeUrl ? (
                     <a href={codex.authorizeUrl} target="_blank" rel="noopener noreferrer" className="underline">ChatGPT 로그인 링크 열기</a>
                   ) : null}
-                  <p className="text-sm text-muted-foreground">새 탭이 열리지 않았다면 위 링크를 직접 여세요.</p>
+                  {codex.mode === 'paste' && loginClient ? (
+                    <OAuthPasteBack submit={callbackUrl => loginClient.completeCodexLogin(callbackUrl)} />
+                  ) : <p className="text-sm text-muted-foreground">새 탭이 열리지 않았다면 위 링크를 직접 여세요.</p>}
                   <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('device'); }}>기기 코드로 바꾸기</Button>
                 </div>
               ) : (
                 <div role="status" className="flex flex-col gap-3">
                   <p>아래 코드를 입력해 ChatGPT 에 로그인해주세요.</p>
                   <strong className="text-3xl tracking-widest" data-testid="codex-user-code">{codex.userCode ?? '코드 준비 중…'}</strong>
+                  {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('paste'); }}>브라우저 로그인 후 주소 붙여넣기</Button>}
                   {codex.userCode ? <Button type="button" variant="outline" onClick={() => { void copyCode(codex.userCode!); }}>복사</Button> : null}
                   {copyHint ? <p role="status" aria-live="polite">{copyHint}</p> : null}
                   {codex.verificationUrl ? <a href={codex.verificationUrl} target="_blank" rel="noopener noreferrer" className="underline">{codex.verificationUrl}</a> : null}
@@ -307,6 +312,9 @@ export default function SetupPage() {
                 <Button type="button" disabled={startingCodex} onClick={() => { void startCodex(); }}>
                   {codex.state === 'error' ? '다시 시도' : 'ChatGPT 로 로그인'}
                 </Button>
+                {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex(codexMode === 'paste' ? 'device' : 'paste'); }}>
+                  {codexMode === 'paste' ? '기기 코드로 로그인' : '브라우저 로그인 후 주소 붙여넣기'}
+                </Button>}
                 {codexLocal && (codex.state === 'error' || codexError) ? (
                   <Button type="button" variant="outline" onClick={() => { setCodexMode(codexMode === 'browser' ? 'device' : 'browser'); setCodexError(''); }}>
                     다른 방식으로 ({codexMode === 'browser' ? '기기 코드' : '브라우저'})

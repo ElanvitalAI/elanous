@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-WIN-KIT-SIGNIN-FALSE-OK
+    module: src/ux-sim/sim-world/desktop/desktop-win-kit-signin-false-ok.ts
+  - id: DESKTOP-WIN-KIT-SIGNIN-FALSE-OK-EDGES
+    module: src/ux-sim/sim-world/desktop/desktop-win-kit-signin-false-ok.ts

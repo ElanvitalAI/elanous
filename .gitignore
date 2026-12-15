@@ -2,6 +2,7 @@
 node_modules/
 /src/ux-sim/mock-scenario-catalog.json
 dist/
+/apps/desktop/release-atelier/
 data/
 
 # PWA static exports are immutable runtime generations; keep active and old server targets in place.
@@ -193,3 +194,8 @@ tsconfig.gate-roots.*.json
 
 # Generated internal docs map; regenerated on build/pack.
 docs-index.jsonl
+
+# 시험 우주 임시(미션 tmp) — 커밋 금지 · 12-15 #46430 잔재
+.mission-tmp/
+
+apps/desktop/vendor/

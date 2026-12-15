@@ -165,7 +165,7 @@ test('decision ledger outside the instance universe retains the HQ fence and obs
   const outsideRoot = root();
   const store = fileLeaseStore(join(instanceRoot, 'hq', 'lease.json'), () => 100);
   const events: string[] = [];
-  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, localPath: join(instanceRoot, 'local.json'), seenPath: join(instanceRoot, 'seen-generation'), now: () => 100,
+  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, hostPath: join(instanceRoot, 'host'), localPath: join(instanceRoot, 'local.json'), seenPath: join(instanceRoot, 'seen-generation'), now: () => 100,
     log: ((_category: string, event: string) => { events.push(event); }) as HqDeps['log'] };
   const lines: string[] = [];
   const errors: string[] = [];
@@ -316,7 +316,7 @@ test('decisions CLI fences raise/decide at generation, permits observed override
   const repoRoot = emptyGitRepo(join(stateDir, 'repo'));
   const store = fileLeaseStore(join(stateDir, 'lease.json'), () => 100);
   const logs: string[] = [];
-  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, localPath: join(stateDir, 'hq-local.json'), seenPath: join(stateDir, 'seen-generation'), now: () => 100,
+  const hq: HqDeps = { store, config: { hostName: 'mbp', standby: 'msb1' }, hostPath: join(stateDir, 'host'), localPath: join(stateDir, 'hq-local.json'), seenPath: join(stateDir, 'seen-generation'), now: () => 100,
     log: ((_category: string, event: string) => { logs.push(event); }) as HqDeps['log'] };
   const lines: string[] = [];
   const errors: string[] = [];
@@ -570,4 +570,28 @@ test('preauth raise · list · revoke (RELEASE-PRESIGNED-AUTO) — the CLI raise
   expect(JSON.parse(await run('preauth', 'list', '--json'))).toEqual([{ id: raised.id, version: '0.3.39', mode: 'auto', from: '2099-11-28T19:00:00.000Z', to: '2099-11-28T23:00:00.000Z', state: 'awaiting-signature' }]);
   expect(JSON.parse(await run('preauth', 'revoke', raised.id, '--reason', 'not tonight', '--json'))).toEqual({ id: raised.id, revoked: true, already: false });
   expect(new DecisionLedger({ stateDir }).show(raised.id).proof).toBeUndefined();
+});
+
+test('a repeated incident source reference returns the same decision', () => {
+  const stateDir = root();
+  const cli = new Command();
+  const lines: string[] = [];
+  registerDecisionsCommands(cli, { stateDir, resolveVersion: () => ({ released: null, dev: null, codename: null }) },
+    { log: line => lines.push(line) });
+  const oldSeat = process.env.ELANOUS_SEAT;
+  try {
+    delete process.env.ELANOUS_SEAT;
+    const args = withJudgment(['raise', '--agent', 'codex', '--title', '사건 처리', '--category', 'scope',
+      '--s', '사건이 상향됨', '--c', '담당자 기한이 지남', '--option', 'a=재배정:새 담당자를 지정',
+      '--option', 'b=유지:기존 담당자 유지', '--skip-recommend', '추가 판단 필요',
+      '--once-ref', 'incident:sample:2026-12-14T00:00:00.000Z:3', '--json']);
+    cli.parse(['decisions', ...args], { from: 'user' });
+    cli.parse(['decisions', ...args], { from: 'user' });
+    expect(JSON.parse(lines[1]!).id).toBe(JSON.parse(lines[0]!).id);
+    expect(new DecisionLedger({ stateDir }).list()).toHaveLength(1);
+  } finally {
+    if (oldSeat === undefined) delete process.env.ELANOUS_SEAT;
+    else process.env.ELANOUS_SEAT = oldSeat;
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });

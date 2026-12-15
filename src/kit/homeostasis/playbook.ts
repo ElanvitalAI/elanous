@@ -17,6 +17,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { DEFAULT_CODEX_ACCOUNT, isValidAccountName } from '../../oauth/codex-account.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 export const DEFAULT_PLAYBOOK = 'graphs/policies/homeostasis-default-playbook.yaml';
@@ -27,7 +28,7 @@ export interface PbNode { readonly id: string; readonly op: Op | 'gate'; readonl
   /** prescriptions.consume: hygiene class → the playbook that executes it (repo-relative). */
   readonly map: Readonly<Record<string, string>> }
 export interface Playbook {
-  readonly id: string; readonly duty: string; readonly owner: string; readonly recipe: string | null; readonly forEach: 'hosts' | null;
+  readonly id: string; readonly duty: string; readonly owner: string; readonly recipe: string | null; readonly forEach: 'hosts' | 'placement-hosts' | null;
   readonly inputs: Readonly<Record<string, number>>; readonly entry: string; readonly nodes: readonly PbNode[];
   readonly edges: Readonly<Record<string, Readonly<Record<string, string>>>>; readonly maxSteps: number;
 }
@@ -62,7 +63,7 @@ export function parsePlaybook(text: string): { pb: Playbook | null; errors: stri
   if (!duty) errors.push('duty: required (the duty id this playbook serves)');
   const pb: Playbook = {
     id: typeof j.playbook_id === 'string' ? j.playbook_id : duty, duty, owner: typeof j.owner === 'string' ? j.owner : '', recipe: typeof j.recipe === 'string' ? j.recipe : null,
-    forEach: j.for_each === 'hosts' ? 'hosts' : null, inputs, entry, nodes, edges, maxSteps: typeof j.max_steps === 'number' ? j.max_steps : 24,
+    forEach: j.for_each === 'hosts' || j.for_each === 'placement-hosts' ? j.for_each : null, inputs, entry, nodes, edges, maxSteps: typeof j.max_steps === 'number' ? j.max_steps : 24,
   };
   return { pb: errors.length ? null : pb, errors };
 }
@@ -75,11 +76,11 @@ export interface KitPorts {
   reachable(host: string): boolean;
   diskPct(host: string): number | null;
   runDoor(host: string, argv: readonly string[]): { ok: boolean; line: string };
-  setHealth(host: string, health: 'unhealthy' | 'healthy', note: string): boolean;
+  setHealth(host: string, health: 'unhealthy' | 'healthy', note: string, confirmedReachHold?: string): boolean;
   creds(): Array<{ id: string; expiresAtMs: number | null }>;
   retick(agent: string): { ok: boolean; line: string };
   /** Ladder step 2 for a prescribed agent: its declared deputy runs the agent's late duties' playbooks under the lease. */
-  deputy(agent: string): { ok: boolean; line: string };
+  deputy(agent: string, opts?: { readonly skip?: readonly string[] }): { ok: boolean; line: string };
   /** Ladder step 3: the agent's sanctioned restart door (agent.yaml homeostasis doors.restart). */
   restart(agent: string): { ok: boolean; line: string };
   /** A receipt of the agent's duty state right now (`late:a,b · unmeasured:c · ok:n`) — null = not an agent with a contract. */
@@ -103,8 +104,12 @@ export interface KitPorts {
   loadRatio(host: string): number | null;
 }
 export interface RunOpts { readonly by: string; readonly degraded: boolean; readonly forbidArgv: readonly string[]; readonly owner: string; readonly duty: string; readonly onlyHost?: string;
+  /** Fencing token for a retained deputy lease. */
+  readonly leaseGen?: number;
   /** The prescription row a consume-driven run executes (rx.door argv · proc.reap pid/match). */
-  readonly rx?: Readonly<Record<string, unknown>> }
+  readonly rx?: Readonly<Record<string, unknown>>;
+  /** The consumer whose leased duty dispatched this prescription. */
+  readonly dispatching?: { readonly owner: string; readonly duty: string } }
 
 // LOOP-ADDRESS-ROUTING (대표 12-08): a prescription's `agent` names the loop that must feel the change — but the mail address that
 // owns that loop is the SUPERVISOR seat (V2_AGENT_SEATS), and a demoted body's old seat belongs to its owner supervisor
@@ -172,8 +177,9 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
   const unreachable: Record<string, number> = { ...state.unreachable };
   const excluded = new Set(state.excluded);
   const trail: string[] = []; const failed: string[] = [];
-  const fleet = pb.forEach === 'hosts' ? p.hosts() : [];
-  const targets = pb.forEach === 'hosts' ? fleet.filter(h => !o.onlyHost || h.host === o.onlyHost).map(h => h.host) : [o.onlyHost ?? '-'];
+  const retired = pb.forEach === 'placement-hosts' ? p.retiredHosts?.(now) : undefined;
+  const fleet = pb.forEach ? p.hosts().filter(host => !retired?.has(host.host)) : [];
+  const targets = pb.forEach ? fleet.filter(h => !o.onlyHost || h.host === o.onlyHost).map(h => h.host) : [o.onlyHost ?? '-'];
   const reach = new Map<string, boolean>();
   if (targets.length && pb.nodes.some(n => n.op === 'hosts.reach')) {
     for (const host of fleet) reach.set(host.host, p.reachable(host.host));
@@ -184,12 +190,15 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
   }
   const inp = (k: string, d: number) => pb.inputs[k] ?? d;
   for (const host of targets) {
+    const holdNote = fleet.find(h => h.host === host)?.holdNote;
+    const reachHold = /^homeostasis:(?:host-facts|host-unreachable|hold-out-of-placement) /u.test(holdNote ?? '') ? holdNote : undefined;
     let cur = pb.entry; let steps = 0; let used: number | null = null;
+    let credentialCardDetail = '';
     while (steps++ < pb.maxSteps) {
       const node = pb.nodes.find(n => n.id === cur);
       if (!node) { trail.push(`${host}:${cur}=missing-node`); break; }
       if (node.op === 'gate') { trail.push(`${host}:${node.id}`); break; }
-      let outcome = 'done'; let detail = '';
+      let outcome = 'done'; let detail = ''; let receiptDetail = '';
       switch (node.op) {
         case 'recipe.load': {
           const kh = p.knowhow(o.owner); const block = recipeBlock(kh, recipeId ?? pb.recipe);
@@ -210,8 +219,11 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           const lines: string[] = [];
           for (const argv of node.doors) {
             const bad = argv.find(a => o.forbidArgv.some(w => a.toLowerCase() === w.toLowerCase()));
-            if (bad) { lines.push(`refused(${bad}): ${argv.join(' ')}`); continue; }
-            const r = p.runDoor(host, argv); lines.push(`${r.ok ? 'ok' : 'fail'}: ${argv.join(' ')} — ${r.line}`.slice(0, 200));
+            // A refused door did not run: the node failed, so no completion fact or executed receipt follows (r1 core).
+            if (bad) { lines.push(`refused(${bad}): ${argv.join(' ')}`); outcome = 'fail'; continue; }
+            const r = p.runDoor(host, argv);
+            if (!r.ok) outcome = 'fail';
+            lines.push(`${r.ok ? 'ok' : 'fail'}: ${argv.join(' ')} — ${r.line}`.slice(0, 200));
           }
           detail = lines.join(' | '); break;
         }
@@ -229,7 +241,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
         }
         case 'host.include': {
           if (!reach.size && !excluded.has(host)) { outcome = 'skip'; detail = 'not excluded by the kit'; break; }
-          const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}% (by ${o.by})`);
+          const ok = p.setHealth(host, 'healthy', `homeostasis:${o.duty} recovered ${used ?? '?'}% (by ${o.by})`, reach.get(host) ? reachHold : undefined);
           if (ok) excluded.delete(host);
           outcome = ok ? 'done' : 'fail'; detail = ok ? 're-admitted' : 'world write failed'; break;
         }
@@ -237,19 +249,47 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           const answered = reach.get(host) === true;
           const n = answered ? 0 : (unreachable[host] ?? 0) + 1;
           unreachable[host] = n;
-          const note = fleet.find(h => h.host === host)?.holdNote;
-          const reachHold = /^homeostasis:(?:host-facts|host-unreachable|hold-out-of-placement) /u.test(note ?? '');
           outcome = answered && reachHold ? 'recovered' : n >= inp('unreachable_runs', 3) ? 'unreachable' : 'ok';
           detail = answered ? 'Reachable' : `Unreachable for ${n} sweeps`; break;
         }
         case 'creds.scan': {
-          const soon = p.creds().filter(c => c.expiresAtMs !== null && c.expiresAtMs - now.getTime() <= inp('warn_h', 48) * 3_600_000);
-          outcome = soon.length ? 'warn' : 'ok'; detail = soon.map(c => c.id).join(',') || 'none';
-          if (soon.length) card(`creds-expiring:${soon.map(c => c.id).sort().join(',')}`, `[homeostasis] 자격 만료 임박 ${soon.length}: ${detail} · 시도: 자동 갱신 불가(계정 로그인 = 보안) · 결정 필요: 해당 계정 재로그인 (by ${o.by})`);
+          const soon = p.creds().filter((c): c is { id: string; expiresAtMs: number } =>
+            c.expiresAtMs !== null && c.expiresAtMs - now.getTime() <= inp('warn_h', 48) * 3_600_000);
+          outcome = soon.length ? 'warn' : 'ok';
+          detail = soon.map(c => c.id).join(',') || 'none';
+          // An explicit warn → card edge delegates notification to that node. Scheduled expiry scans still send their own card.
+          const warnTarget = pb.edges[node.id]?.warn;
+          if (pb.nodes.some(n => n.id === warnTarget && n.op === 'card')) {
+            const why = typeof o.rx?.why === 'string' && o.rx.why.trim() ? o.rx.why.trim() : '미기록';
+            const reason = `처방 사유 ${why}`;
+            if (!soon.length) {
+              detail = `자격 만료 임박 없음 · ${reason}`;
+              receiptDetail = detail;
+
+            } else {
+              const kst = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', dateStyle: 'short', timeStyle: 'medium' });
+              const credentials = soon.map(({ id, expiresAtMs }) => {
+                const [provider, account = ''] = id.split(':', 2);
+                const guidance = provider === 'openai-codex' && account !== DEFAULT_CODEX_ACCOUNT && isValidAccountName(account)
+                  ? `본부 등록 계정 갱신: eln provider codex account refresh ${account}`
+                  : `재로그인 = 대표 · ${provider || '해당 공급자'} 로그인 문`;
+                return `${id} · 만료 ${kst.format(expiresAtMs)} KST · ${guidance}`;
+              });
+              credentialCardDetail = [...credentials, reason].join('\n');
+            }
+          } else if (soon.length) {
+            card(`creds-expiring:${soon.map(c => c.id).sort().join(',')}`, `[homeostasis] 자격 만료 임박 ${soon.length}: ${detail} · 시도: 자동 갱신 불가(계정 로그인 = 보안) · 결정 필요: 해당 계정 재로그인 (by ${o.by})`);
+          }
           break;
         }
         case 'agent.retick': { const r = p.retick(typeof o.rx?.agent === 'string' && o.rx.agent ? o.rx.agent : o.owner); outcome = r.ok ? 'done' : 'fail'; detail = r.line; break; }
-        case 'agent.deputy': { const r = p.deputy(typeof o.rx?.agent === 'string' && o.rx.agent ? o.rx.agent : o.owner); outcome = r.ok ? 'done' : 'fail'; detail = r.line; break; }
+        case 'agent.deputy': {
+          const agent = typeof o.rx?.agent === 'string' && o.rx.agent ? o.rx.agent : o.owner;
+          const dispatching = o.dispatching;
+          const skip = dispatching?.owner === agent ? [dispatching.duty] : [];
+          const r = p.deputy(agent, { skip });
+          outcome = r.ok ? 'done' : 'fail'; detail = r.line; break;
+        }
         case 'agent.restart': { const r = p.restart(typeof o.rx?.agent === 'string' && o.rx.agent ? o.rx.agent : o.owner); outcome = r.ok ? 'done' : 'fail'; detail = r.line; break; }
         case 'prescriptions.consume': {
           // the consumer side only: execute each open prescription through the playbook its hygiene class maps to · one consumption
@@ -305,7 +345,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
             // 대표 11:41 alert → 인지 → 조치: a prescription about an agent carries a before/after receipt of that agent's duties (the
             // auditor still verifies on its next cycle — this is the consumer's own re-measure, not a verdict)
             const before = agent ? p.measure(agent) : null;
-            const r = runPlaybook(pbPath, null, p, { ...o, duty: cls, onlyHost: target, rx });
+            const r = runPlaybook(pbPath, null, p, { ...o, duty: cls, onlyHost: target, rx, leaseGen: undefined, dispatching: { owner: o.owner, duty: o.duty } });
             const after = agent ? p.measure(agent) : null;
             const st = p.readState(); Object.assign(unreachable, st.unreachable); excluded.clear(); for (const h of st.excluded) excluded.add(h);
             // a sub-run with a failed node is NOT an executed prescription — consumed as executed:false with its trail (the auditor
@@ -337,9 +377,15 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           used = Math.round(r * 100); detail = `load/cores ${r.toFixed(2)}`;
           outcome = r >= inp('shed_ratio', 1.5) ? 'pressure' : r < inp('include_below_ratio', 0.8) ? 'recovered' : 'ok'; break;
         }
-        case 'card': { card(`playbook-card:${o.owner}:${o.duty}:${host}`, `[homeostasis] ${o.owner}/${o.duty} ${host} — ${node.text || pb.id} (by ${o.by})`); break; }
+        case 'card': {
+          card(`playbook-card:${o.owner}:${o.duty}:${host}`,
+            [`[homeostasis] ${o.owner}/${o.duty} ${host} — ${node.text || pb.id} (by ${o.by})`, credentialCardDetail].filter(Boolean).join('\n'));
+          credentialCardDetail = '';
+          break;
+        }
       }
       trail.push(`${host}:${node.id}=${outcome}`);
+      if (receiptDetail && o.rx) trail.push(receiptDetail);
       if (outcome === 'fail' || outcome === 'error' || outcome === 'failed') failed.push(`${host}:${node.id}`);   // `failed` = a consume node whose sub-run failed
       p.row({ at, kind: 'playbook-node', playbook: pb.id, duty: o.duty, owner: o.owner, by: o.by, degraded: o.degraded, host, node: node.id, op: node.op, outcome, detail: detail.slice(0, 400) });
       const next = pb.edges[node.id]?.[outcome] ?? pb.edges[node.id]?.['*'];
@@ -351,8 +397,8 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
   // `ok` = no node ended fail/error — the duty observer takes only an ok completion as the duty's fact (a failed run is not «done»)
   // a per-host playbook that found no host to act on (fleet view empty · host lookup failed · onlyHost not in the fleet) did not do
   // its duty — never an ok completion that would refresh the duty fact
-  if (pb.forEach === 'hosts' && targets.length === 0) failed.push(`no-target:${o.onlyHost ?? 'fleet'}`);
-  p.row({ at, kind: 'playbook-done', playbook: pb.id, duty: o.duty, owner: o.owner, by: o.by, degraded: o.degraded, usedDefault, hosts: targets.length, ok: failed.length === 0, failed: failed.slice(0, 20) });
+  if (pb.forEach && targets.length === 0) failed.push(`no-target:${o.onlyHost ?? 'fleet'}`);
+  p.row({ at, kind: 'playbook-done', playbook: pb.id, duty: o.duty, owner: o.owner, by: o.by, degraded: o.degraded, usedDefault, hosts: targets.length, ok: failed.length === 0, failed: failed.slice(0, 20), leaseGen: o.leaseGen });
   return { playbook: pb.id, usedDefault, hosts: targets, trail, cards, done: true, failed };
 }
 

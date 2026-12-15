@@ -1,0 +1,4 @@
+[
+  { "foreground": "--ink", "background": "--paper", "ratio": 21, "meetsNormalText": true },
+  { "foreground": "--muted", "background": "--paper", "ratio": 4.478089453577214, "meetsNormalText": false }
+]

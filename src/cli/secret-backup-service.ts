@@ -5,7 +5,9 @@ import { dirname } from 'node:path';
 import { constants } from 'node:fs';
 import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, decryptMemberBackup, encryptMemberBackup,
   MAX_BACKUP_WIRE_BYTES, type EncryptedMemberBackup } from '../nexus/members/cloud-backup-e2e.js';
-import { getSecretAsync, importSecretBatchAsync, listSecretIdsAsync } from '../nexus/config/secrets/index.js';
+import { openToOthers } from '../platform/private-mode.js';
+import { dpapiBackupSnapshot } from '../nexus/config/secrets/file-backend.js';
+import { currentBackendId, getSecretAsync, importSecretBatchAsync, listSecretIdsAsync } from '../nexus/config/secrets/index.js';
 import { assertDistinctMigrationStaticIds, isExportableMigrationStaticId } from './credentials-migration-bundle.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { organizationBackupHeaders, organizationBackupTransport, resolveOrganizationBackup } from './secret-backup-gcs.js';
@@ -24,6 +26,7 @@ interface BackupIdentity {
 
 export interface SecretBackupDeps {
   fetch?: typeof fetch;
+  output?: { error: (line: string) => void };
   organizationHeaders?: typeof organizationBackupHeaders;
   stateDir?: string;
   listSecrets?: () => Promise<string[]>;
@@ -62,7 +65,7 @@ function privateText(path: string): string {
   try {
     const stat = fstatSync(fd);
     const uid = process.getuid?.();
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (uid !== undefined && stat.uid !== uid))
+    if (!stat.isFile() || openToOthers(stat.mode) || (uid !== undefined && stat.uid !== uid))
       throw new Error('BACKUP_PRIVATE_FILE_REQUIRED');
     return readFileSync(fd, 'utf8');
   } finally { closeSync(fd); }
@@ -95,6 +98,7 @@ function writeIdentity(path: string, value: BackupIdentity, sync: (fd: number) =
     try { writeFileSync(fd, JSON.stringify(value)); sync(fd); } finally { closeSync(fd); }
     chmodSync(temporary, 0o600);
     renameSync(temporary, path);
+    if (process.platform === 'win32') return;
     const directoryFd = openSync(directory, constants.O_RDONLY);
     try { sync(directoryFd); } finally { closeSync(directoryFd); }
   }
@@ -104,8 +108,9 @@ function readDurableIdentity(path: string, scope?: string, sync: (fd: number) =>
   const identity = readIdentity(path, scope);
   // A previous rename may have succeeded while its directory fsync failed. Re-establish
   // both durability edges before relying on the identity for any upload or restore.
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(path, (process.platform === 'win32' ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW);
   try { sync(fd); } finally { closeSync(fd); }
+  if (process.platform === 'win32') return identity;
   const directoryFd = openSync(dirname(path), constants.O_RDONLY);
   try { sync(directoryFd); } finally { closeSync(directoryFd); }
   return identity;
@@ -267,13 +272,18 @@ export async function pushSecretBackup(options: SecretBackupOptions, deps: Secre
 async function pushSecretBackupLocked(options: SecretBackupOptions, deps: SecretBackupDeps, assertHeld: () => void): Promise<{ id: string; generation: number }> {
   const { call, organization } = requestContext(options, deps);
   let identity = await identityForPush(options.identityFile, assertHeld, organization?.ref, deps.fsyncIdentity);
-  const ids = organization?.names ?? (await (deps.listSecrets ?? listSecretIdsAsync)()).filter(isExportableMigrationStaticId).sort();
+  const snapshot = !organization && !deps.listSecrets && !deps.getSecret && currentBackendId() === 'file'
+    ? dpapiBackupSnapshot(isExportableMigrationStaticId, id => {
+      (deps.output ?? console).error(`BACKUP_DPAPI_DECRYPT_FAILED\t${id}`);
+    }) : undefined;
+  const ids = organization?.names ?? (snapshot ? Object.keys(snapshot.entries)
+    : (await (deps.listSecrets ?? listSecretIdsAsync)()).filter(isExportableMigrationStaticId)).sort();
   if (ids.some(id => !isExportableMigrationStaticId(id))) throw new Error('BACKUP_CONTENT_INVALID');
   if (!ids.length) throw new Error('BACKUP_EMPTY');
   assertDistinctMigrationStaticIds(ids);
   const entries: Record<string, string> = {};
   for (const id of ids) {
-    const value = await (deps.getSecret ?? getSecretAsync)(id);
+    const value = snapshot ? snapshot.entries[id] : await (deps.getSecret ?? getSecretAsync)(id);
     if (value === undefined) throw new Error('BACKUP_LISTED_SECRET_MISSING');
     if (!value) throw new Error('BACKUP_CONTENT_INVALID');
     entries[id] = value;
@@ -294,6 +304,7 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
     if (observedHigher && current
       && current.plaintext.length === plaintext.length
       && current.plaintext.every((byte, index) => byte === plaintext[index])) {
+      snapshot?.confirm();
       return { id: identity.id, generation: current.backup.generation };
     }
     const generation = (current?.backup.generation ?? 0) + 1;
@@ -312,6 +323,7 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
       throw new Error('BACKUP_RESPONSE_INVALID');
     assertHeld();
     writeIdentity(options.identityFile, { ...identity, generation }, deps.fsyncIdentity);
+    snapshot?.confirm();
     return { id: identity.id, generation };
   } finally { plaintext.fill(0); current?.plaintext.fill(0); }
 }

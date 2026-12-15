@@ -3,15 +3,17 @@ import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from '
 import { setCredentialSlotAsync } from '../config/secrets/cred-slots.js';
 import { verifyServiceKey } from '../../setup/service-keys.js';
 import { scanCredentialImports, type CredentialImportScan } from '../../setup/cred-import-scan.js';
+import { debug } from '../../debug/log.js';
 import { jsonResponse } from './json-response.js';
 
 const AUTH_URL = 'https://openrouter.ai/auth';
+const CALLBACK_PATH = '/v1/credentials/openrouter/oauth/callback';
 const EXCHANGE_URL = 'https://openrouter.ai/api/v1/auth/keys';
 // Source: 내부 문서 `OPENROUTER-KEY-SUPPLY-FLOW` §보안 계약.
 const FLOW_TTL_MS = 600_000;
 // Source: 내부 문서 `OPENROUTER-KEY-SUPPLY-FLOW` §보안 계약.
 const IMPORT_TTL_MS = 600_000;
-export type Flow = { verifier: string; expiresAt: number; expiryTimer?: NodeJS.Timeout };
+export type Flow = { verifier: string; expiresAt: number; pasteBack?: boolean; expiryTimer?: NodeJS.Timeout };
 const flows = new Map<string, Flow>();
 interface ImportCandidate { value: string; expiresAt: number; expiryTimer?: NodeJS.Timeout }
 const imports = new Map<string, ImportCandidate>();
@@ -127,46 +129,69 @@ export function handleOpenRouterOAuthStart(req: Request, deps: OpenRouterOAuthDe
     store.delete(key);
     if (flow.expiryTimer) cancelExpiry(flow.expiryTimer);
   }
-  const flow: Flow = { verifier, expiresAt };
+  const pasteBack = new URL(req.url).searchParams.get('remote') === '1';
+  const flow: Flow = { verifier, expiresAt, pasteBack };
   store.set(state, flow);
   const expiryTimer = scheduleExpiryTimer(() => {
     if (store.get(state) === flow) store.delete(state);
   }, FLOW_TTL_MS, deps.scheduleExpiry);
   flow.expiryTimer = expiryTimer;
   expiryTimer.unref?.();
-  const callback = new URL('/v1/credentials/openrouter/oauth/callback', req.url);
-  // State is embedded in callback_url so it returns with the authorization code even
-  // when the provider does not echo an independent OAuth `state` parameter.
-  callback.searchParams.set('state', state);
   const authorize = new URL(AUTH_URL);
-  authorize.searchParams.set('callback_url', callback.toString());
+  if (!pasteBack) {
+    const callback = new URL(CALLBACK_PATH, req.url);
+    callback.searchParams.set('state', state);
+    authorize.searchParams.set('callback_url', callback.toString());
+    authorize.searchParams.set('state', state);
+  }
+  // With no callback_url, OpenRouter displays the one-time code for headless clients.
   authorize.searchParams.set('code_challenge', challenge);
   authorize.searchParams.set('code_challenge_method', 'S256');
   authorize.searchParams.set('key_label', 'Elanous');
-  // OpenRouter documents returning this unchanged; callback_url also embeds it so
-  // the callback remains bound if an intermediary preserves only that URL.
-  authorize.searchParams.set('state', state);
-  return privateJson({ authorizationUrl: authorize.toString(), expiresAt }, 200);
+  debug.log('oauth.openrouter', 'started', { pasteBack });
+  return privateJson({ authorizationUrl: authorize.toString(), expiresAt, ...(pasteBack ? { flowId: state } : {}) });
 }
 
-/** Consume state before exchanging; the plaintext key is verified and saved only on the Nexus host. */
+/** The direct redirect and authorized paste-back share verification and one-time consumption. */
 export async function handleOpenRouterOAuthCallback(req: Request, deps: OpenRouterOAuthDeps = {}): Promise<Response> {
-  const now = deps.now ?? Date.now;
-  const store = deps.flows ?? flows;
   const url = new URL(req.url);
-  const state = url.searchParams.get('state') ?? '';
-  const code = url.searchParams.get('code') ?? '';
-  const flow = store.get(state);
-  store.delete(state);
-  if (flow?.expiryTimer) (deps.cancelExpiry ?? clearTimeout)(flow.expiryTimer);
+  const [state, ...extraStates] = url.searchParams.getAll('state');
+  const denied = url.searchParams.has('error');
+  const code = denied ? '' : url.searchParams.get('code') ?? '';
+  // The provider can echo state in addition to the state embedded in callback_url.
+  const connected = !!state && extraStates.every(value => value === state) &&
+    url.searchParams.getAll('code').length <= 1 && (denied || !!code) &&
+    await completeOAuth(state, code, false, deps);
   const destination = new URL('/app/credentials/', url.origin);
-  if (!flow || flow.expiresAt <= now() || !state || !code || url.searchParams.has('error')) {
-    destination.searchParams.set('openrouter', 'failed');
-    return privateRedirect(destination);
+  destination.searchParams.set('openrouter', connected ? 'connected' : 'failed');
+  return privateRedirect(destination);
+}
+
+export async function handleOpenRouterOAuthPasteBack(req: Request, deps: OpenRouterOAuthDeps = {}): Promise<Response> {
+  let body: { flowId?: unknown; code?: unknown } | null;
+  try { body = await req.json(); }
+  catch { return privateJson({ error: 'invalid-code' }, 400); }
+  const flowId = body?.flowId;
+  const code = typeof body?.code === 'string' ? body.code.trim() : '';
+  if (typeof flowId !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(flowId) ||
+      !code || code.length > 4096 || /[\s\x00-\x1f]/.test(code) ||
+      !await completeOAuth(flowId, code, true, deps)) {
+    debug.log('oauth.openrouter', 'paste-back-failed');
+    return privateJson({ error: 'connection-failed' }, 400);
   }
+  return privateJson({ connected: true });
+}
+
+async function completeOAuth(state: string, code: string, pasteBack: boolean, deps: OpenRouterOAuthDeps): Promise<boolean> {
+  const store = deps.flows ?? flows;
+  const flow = store.get(state);
+  if (!flow || Boolean(flow.pasteBack) !== pasteBack) return false;
+  store.delete(state);
+  if (flow.expiryTimer) (deps.cancelExpiry ?? clearNodeTimeout)(flow.expiryTimer);
+  if (flow.expiresAt <= (deps.now ?? Date.now)() || !code) return false;
   try {
     const response = await (deps.fetch ?? fetch)(EXCHANGE_URL, {
-      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code, code_verifier: flow.verifier, code_challenge_method: 'S256' }),
     });
     if (!response.ok) throw new Error('exchange failed');
@@ -176,9 +201,10 @@ export async function handleOpenRouterOAuthCallback(req: Request, deps: OpenRout
     const verification = await (deps.verify ?? (value => verifyServiceKey('openrouter', value)))(key);
     if (verification.result !== 'verified') throw new Error('key verification failed');
     await (deps.save ?? (value => setCredentialSlotAsync('cred:openrouter.api_key', value)))(key);
-    destination.searchParams.set('openrouter', 'connected');
+    debug.log('oauth.openrouter', 'connected', { pasteBack });
+    return true;
   } catch {
-    destination.searchParams.set('openrouter', 'failed');
+    debug.log('oauth.openrouter', 'exchange-failed', { pasteBack });
+    return false;
   }
-  return privateRedirect(destination);
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-CODE-ENTRY-BUNDLE-PARTIAL-SAVE": {
+      "expect": "green",
+      "reason": "Atelier redeems class bundle credits atomically (all or nothing) with want credits; a failed seat save keeps zero seats, hands them back, reopens first run, recovers the same seats on retry, and lets another desktop install redeem the LLM seat without already-redeemed.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

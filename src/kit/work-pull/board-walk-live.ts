@@ -66,7 +66,21 @@ export interface WorkNextContext {
   readonly working: () => WorkingVersion;
 }
 
-export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
+/**
+ * DSP-OBSERVE-HOT-PATH r3 — the environment reads under a work-next context, replaceable for a test universe (the board cells
+ * always come from the real checklist ledger of the active config dir). Absent = the live source: the shared open-PR snapshot ·
+ * pregate receipts ⊕ review verdicts (liveSources) · green-triage lanes · the federation panes' activity clock.
+ */
+export interface WorkNextContextIo {
+  /** Raw open-PR rows (the `gh pr list` / snapshot shape that parsePrs reads). */
+  readonly readOpenPrs?: () => unknown;
+  readonly receipts?: () => WaitFacts['receipts'];
+  readonly verdicts?: () => WaitFacts['verdicts'];
+  readonly lanes?: (version: string, cells: readonly BoardCell[]) => CellLanes | undefined;
+  readonly active?: () => Map<string, number> | null;
+}
+
+export function liveWorkNextContext(now: number = Date.now(), io: WorkNextContextIo = {}): WorkNextContext {
   const ladder = loadFederationLadder();
   const roles = loadDeclaredSeatRoles();
   const pull = livePullPolicy();
@@ -75,6 +89,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   let active: Map<string, number> | null | undefined;
   const activeOf = (): Map<string, number> | null => {
     if (active !== undefined) return active;
+    if (io.active) { try { active = io.active(); } catch { active = null; } return active; }
     try {
       // WORK-NEXT-NO-SIDE-LS-CHILD — the federation pane list in process, shared for panes.ttl_s (never an `eln side ls` child).
       const body = panesForWalk(pull.policy.panesCache ?? PANES_CACHE_DEFAULT);
@@ -92,7 +107,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
     if (openPrs === null) throw new Error('open PR source unavailable');
     if (openPrs !== undefined) return openPrs;
     try {
-      openPrs = parsePrs(readAllOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS));
+      openPrs = parsePrs(io.readOpenPrs ? io.readOpenPrs() : readAllOpenPrs(resolveGhTarget(undefined, liveGhTargetDeps()), cli().WORK_NEXT_CHILD_TIMEOUT_MS));
       return openPrs;
     } catch (error) { openPrs = null; throw error; }
   };
@@ -102,7 +117,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
     try {
       const sources = liveSources(undefined, now, { childTimeoutMs: cli().WORK_NEXT_CHILD_TIMEOUT_MS });
       facts = { prs: readOpenPrs(),
-        receipts: sources.receipts(), verdicts: sources.verdicts() };
+        receipts: io.receipts ? io.receipts() : sources.receipts(), verdicts: io.verdicts ? io.verdicts() : sources.verdicts() };
     } catch { facts = null; }
     return facts;
   };
@@ -116,7 +131,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
       const target = resolveGhTarget(undefined, liveGhTargetDeps());
       const prs: ReadonlyMap<number, ParkPr> = readLocalOpenPrs(effectiveInstanceRoot(), target);
       const heads = localParkHeads(effectiveInstanceRoot(), target);
-      park = { receipts: sources.receipts(), verdicts: sources.verdicts(), prOf: (n) => prs.get(n), localHeadOf: (n) => heads().get(n) };
+      park = { receipts: io.receipts ? io.receipts() : sources.receipts(), verdicts: io.verdicts ? io.verdicts() : sources.verdicts(), prOf: (n) => prs.get(n), localHeadOf: (n) => heads().get(n) };
     } catch { park = null; }
     return park;
   };
@@ -138,7 +153,7 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   // unreadable gh still keeps lane a off the board. Unreadable lanes → none (the pre-lane board).
   const laneMaps = new Map<string, CellLanes | null>();
   const lanes = (v: string): CellLanes | undefined => {
-    if (!laneMaps.has(v)) { try { laneMaps.set(v, liveCellLanes(v, cells(v))); } catch { laneMaps.set(v, null); } }
+    if (!laneMaps.has(v)) { try { laneMaps.set(v, (io.lanes ? io.lanes(v, cells(v)) : liveCellLanes(v, cells(v))) ?? null); } catch { laneMaps.set(v, null); } }
     return laneMaps.get(v) ?? undefined;
   };
   // HAND-PULL-ON-BLOCK — cells parked by `eln work block` (unreadable ledger/mail → no block facts: the cell is a plain board cell).
@@ -185,6 +200,37 @@ export function liveWorkNextContext(now: number = Date.now()): WorkNextContext {
   };
 }
 
+/**
+ * DSP-OBSERVE-HOT-PATH — the contexts of a dispatch door over one tick (`now` = the tick's clock object): every observe-time
+ * question shares ONE context; a re-check right before a side effect (`fresh`) re-reads the facts a seat's WIP can change by
+ * in between — the board cells ⊕ their claims and the open PRs (the wait facts' PR list included) — and reuses the tick
+ * snapshot's slow derived facts (lanes · receipts · verdicts · parks · panes · blocks · disk · schedule). A cell claimed or a PR
+ * opened by another actor after observe is therefore seen by the next re-check; a full fresh context per re-check re-read lanes
+ * ⊕ receipts at 10–20 s each (r1 #46562 kept one fresh context per tick — a WIP made between two re-checks went unseen).
+ * A receipt or verdict that wakes an already-waiting cell is read at the next tick; the claim door (`eln work next`) re-checks
+ * WIP itself before any claim.
+ */
+export function workNextDoorContexts(make: (nowMs: number) => WorkNextContext = liveWorkNextContext): (now: Date, fresh: boolean) => WorkNextContext {
+  let snap: { at: Date; ctx: WorkNextContext } | undefined;
+  return (now, fresh) => {
+    if (snap?.at !== now) snap = { at: now, ctx: make(now.getTime()) };
+    const base = snap.ctx;
+    if (!fresh) return base;
+    const wip = make(now.getTime());
+    return {
+      ...base,
+      cells: wip.cells,
+      ...(wip.claims ? { claims: wip.claims } : {}),
+      openPrs: wip.openPrs,
+      waitFacts: () => {
+        const facts = base.waitFacts();
+        if (!facts) return null;
+        try { return { ...facts, prs: wip.openPrs() }; } catch { return null; }
+      },
+    };
+  };
+}
+
 function readScheduledVersionsWithStatus(): { versions: string[]; failed: boolean } {
   try {
     const { releaseLedgerRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
@@ -219,9 +265,9 @@ export function liveWorkNextBoards(seatRaw: string, opts: { version?: string; no
 }
 
 /** `eln work next` for `seat`, live — the walk over {@link liveWorkNextBoards}. `peek` = no write (the KPI's question). */
-export function liveWorkNext(seatRaw: string, opts: { version?: string; now?: number; scope?: string; peek?: boolean; ctx?: WorkNextContext } = {}): BoardWorkNextResult {
+export function liveWorkNext(seatRaw: string, opts: { version?: string; now?: number; scope?: string; peek?: boolean; wipOnly?: boolean; ctx?: WorkNextContext } = {}): BoardWorkNextResult {
   const boards = liveWorkNextBoards(seatRaw, { ...(opts.version ? { version: opts.version } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}), ...(opts.ctx ? { ctx: opts.ctx } : {}) });
-  return workNextAcrossBoards(seatRaw, boards, { ...(opts.scope ? { scope: opts.scope } : {}), ...(opts.peek ? { peek: true } : {}) });
+  return workNextAcrossBoards(seatRaw, boards, { ...(opts.scope ? { scope: opts.scope } : {}), ...(opts.peek ? { peek: true } : {}), ...(opts.peek && opts.wipOnly ? { wipOnly: true } : {}) });
 }
 
 /**

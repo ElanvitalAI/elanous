@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PTY-ELANGRAM-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PTY-ELANGRAM-LIVE",
+      "reason": "Replay the Win11 receipt with the Store pwsh alias, Git outside PATH and SystemRoot PowerShell."
+    },
+    "desktop/WIN-PTY-ELANGRAM-LIVE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PTY-ELANGRAM-LIVE",
+      "reason": "Skip missing tools, reject WSL launchers and keep unrelated access failures closed."
+    }
+  }
+}

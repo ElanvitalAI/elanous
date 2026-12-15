@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WEAVE-OBS-CANVAS-EVENTS
+    module: src/ux-sim/sim-world/graph/weave-obs-canvas-events.ts

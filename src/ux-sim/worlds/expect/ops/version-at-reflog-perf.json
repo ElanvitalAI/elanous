@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/VERSION-AT-REFLOG-PERF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Lazy snapshot lookup preserves version boundaries within the CLI budget."
+    }
+  }
+}

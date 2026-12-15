@@ -14,13 +14,16 @@ import { findSameHeadPregateReceipt, indexPregateReceiptDirs, writePregateReceip
 import { acceptReviewRecord } from '../../../kit/resource-facts/index.js';
 import { decide } from '../../../land-graph/land-graph.js';
 import { rehomeOne } from '../../../land-graph/receipt-rehome.js';
-import { createLiveReviewHold, verifyReceiptSecurity } from '../../../land-graph/review-hold.js';
+import { createLiveReviewHold, loadReviewHoldPolicy, verifyReceiptSecurity } from '../../../land-graph/review-hold.js';
 import { runLandTrain, type TrainPorts } from '../../../land-graph/train/body.js';
 import { loadLandTrainPolicyFile } from '../../../land-graph/train/live.js';
 import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repoRoot = resolve(import.meta.dir, '../../../..');
+// CROWN-ABSENCE-DELEGATION-1215: the scene reads the admission on the wall clock with the 11-03 absence row expired (every PR needs a
+// clearing review before its WARN) — pin that row, so a live absence window on file (대표 12-15 renewal) never flips it.
+const EXPIRED_ABSENCE = { id: 'crown-1103-0200-absence', grantedAt: '2026-11-03T02:00:00+09:00', expiresAt: '2026-12-12T06:20:00+09:00' };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
@@ -169,6 +172,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         accept: (r) => acceptReviewRecord(r).ok,
         carries: () => ({ same: false, unmeasured: false, reason: 'same head only' }),
         fetchReceiptSource: () => null,
+        policy: () => ({ ...loadReviewHoldPolicy(), absenceDelegation: EXPIRED_ABSENCE }),
       });
 
       const originalBeforeWarn = admission.admission(prInfo, originalDir, null);

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-REVIEW-REJECT-AUTO-REPAIR-OWNER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-REVIEW-REJECT-AUTO-REPAIR-OWNER-PROOF.ts }

@@ -39,10 +39,19 @@ export type SeatModelConvergeOutcome =
 
 /** sessionId → the ledger revision (rev@updatedAt) this session already handled. */
 const handled = new Map<string, string>();
+/** TUI-MODEL-SWITCH-EASY: sessionId → the seat-ledger model that replaced what the session ran (shown once to the person). */
+const replacedNotices = new Map<string, string>();
+
+/** The one-line notice for a seat-ledger model that replaced the session's model at a turn boundary (null = none · read once). */
+export function takeSeatModelNotice(sessionId: string): string | null {
+  const line = replacedNotices.get(sessionId) ?? null;
+  replacedNotices.delete(sessionId);
+  return line;
+}
 const revKey = (row: { revision: number; updatedAt: string }): string => `${row.revision}@${row.updatedAt}`;
 
 /** @internal test seam */
-export function _resetSeatModelConvergeForTest(): void { handled.clear(); }
+export function _resetSeatModelConvergeForTest(): void { handled.clear(); replacedNotices.clear(); }
 
 function liveSeat(deps: SeatModelConvergeDeps): string | undefined {
   if (deps.seat !== undefined) return deps.seat ? deps.seat.toUpperCase() : undefined;
@@ -143,6 +152,10 @@ export async function convergeSeatModelForSession(sessionId: string, deps: SeatM
     (deps.select ?? defaultSelect)(sessionId, choice.selection);
     handled.set(sessionId, key);
     clearTier(sessionId, seat, deps);
+    // The person's /model choice is not silently swapped: the TUI shows who set the seat model (newest wins · 대표 12-14).
+    if (current.model && current.model !== choice.id) {
+      replacedNotices.set(sessionId, `Seat ${seat} model → ${choice.id} (set by ${desired.writtenBy} · rev ${desired.revision}) — the newest seat model wins · /model <name> to choose again`);
+    }
     debug.log('seat', 'seat.model-desired-applied', { seat, sessionId, revision: desired.revision, by: desired.writtenBy, model: choice.id, provider: choice.family, from: current.model ?? null });
     report(store, seat, { model: choice.id, provider: choice.family });
     return { kind: 'applied', choice, revision: desired.revision };

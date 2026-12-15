@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-PTY-SCENES
+    module: src/ux-sim/sim-world/desktop/win-pty-scenes.ts
+  - id: WIN-PTY-SCENES-EDGES
+    module: src/ux-sim/sim-world/desktop/win-pty-scenes.ts

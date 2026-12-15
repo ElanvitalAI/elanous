@@ -18,6 +18,7 @@ import type { DesktopRailEntry } from '../../../../../src/maturity/desktop-menu-
 import { BROWSER_RAIL_EVENT, requestRailBrowser } from '../../../../../src/maturity/desktop-browser-rail';
 import { desktopModeEntry, desktopModeView, DESKTOP_MODE_EVENT, DESKTOP_MODE_QUERY, SELECT_DESKTOP_MODE_EVENT, type DesktopSpace } from '@/lib/desktop-space';
 import { PinnedApps } from '@/components/apps/PinnedApps';
+import { useLimitedMode, WslBadge, wslBadgeText } from './LimitedModeBanner';
 import { DesktopRail } from './DesktopRail';
 
 const NAV_ITEMS = SIDEBAR_NAV_ITEMS;
@@ -46,6 +47,7 @@ interface Props {
 }
 
 export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {}) {
+  const { mode, locale } = useLimitedMode();
   const pathname = usePathname();
   const current = normalizePath(pathname ?? '/');
   const shell = useDesktopShell();
@@ -113,6 +115,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
     const href = entry && item.href === '/chat' ? `/chat/?${DESKTOP_MODE_QUERY}=chat`
       : item.href === '/apps' ? appsHref(search) : item.href;
     const Icon = item.icon;
+    const wslBadge = wslBadgeText(mode, locale, item.href);
     const experimental = role === 'general' && showBeta && item.href !== '/settings' && routeMaturity(item.href) === 'beta';
     return (
       <li key={item.href} className="group/nav relative">
@@ -127,7 +130,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
             onNavigate?.();
           }}
           title={compact ? `${item.label}${experimental ? ' · Beta' : ''} — ${item.hint}` : item.hint}
-          aria-label={`${item.label}${experimental ? ' · Beta' : ''} — ${item.hint}`}
+          aria-label={`${item.label}${experimental ? ' · Beta' : ''} — ${item.hint}${wslBadge ? ` · ${wslBadge}` : ''}`}
           className={cn(
             'flex items-center rounded-md text-sm transition-colors',
             compact ? 'justify-center px-1.5 py-2' : 'gap-3 px-3 py-2',
@@ -143,6 +146,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
             )}
           />
           {!compact && item.label}
+          {wslBadge && <WslBadge label={wslBadge} compact={compact} />}
           {item.href === '/work' && needsYou > 0 && (
             <span data-elanous-rail-badge="work" aria-label={`${needsYou} need you`} title={`${needsYou} need you`}
               className={cn('rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-black', compact ? 'absolute right-0.5 top-0.5' : 'ml-auto')}>
@@ -207,6 +211,7 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
           if (items.length === 0) return null;
           const Icon = group.icon;
           const first = items[0]!;
+          const wslBadge = wslBadgeText(mode, locale, first.href);
           return (
             <section key={group.id} aria-label={group.label}>
               {/* The desktop rail is short (Home · Chats · Settings): every item is its own icon, never a group. */}
@@ -214,11 +219,12 @@ export function SidebarNav({ onNavigate, onClose, compact = false }: Props = {})
                 <ul className="space-y-1">{items.map(renderItem)}</ul>
               ) : compact ? (
                 <Link href={first.href as never}
-                  title={`${shell.desktop ? first.label : group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · Beta' : ''}`}
-                  aria-label={`${shell.desktop ? first.label : group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · Beta' : ''}`}
+                  title={`${shell.desktop ? first.label : group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · Beta' : ''}${wslBadge ? ` · ${wslBadge}` : ''}`}
+                  aria-label={`${shell.desktop ? first.label : group.label}${role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' ? ' · Beta' : ''}${wslBadge ? ` · ${wslBadge}` : ''}`}
                   onClick={() => onNavigate?.()}
                   className="relative flex justify-center rounded-md px-1.5 py-2 text-sidebar-foreground/70 hover:bg-sidebar-accent">
                   <Icon className="h-4 w-4" />
+                  {wslBadge && <WslBadge label={wslBadge} compact />}
                   {role === 'general' && showBeta && first.href !== '/settings' && routeMaturity(first.href) === 'beta' && <span aria-hidden className="absolute -right-1 -top-1 rounded bg-primary px-0.5 text-[8px] text-primary-foreground">Beta</span>}
                 </Link>
               ) : (

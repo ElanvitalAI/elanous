@@ -66,7 +66,7 @@ import { branchLineageSlug, findSiblingPrs } from './pr-lineage.js';
 import { parseReleaseNoteSection } from '../release-loop/release-note.js';
 import { registerPrLandOptions } from './pr-land-options.js';
 import { landingFreezeMessage } from '../release-loop/landing-freeze.js';
-import type { VerifyOverlapEvidenceInput } from './pr-land-overlap-evidence.js';
+import type { ReviewAdmissionNote, TrainReviewAdmission, VerifyOverlapEvidenceInput } from './pr-land-overlap-evidence.js';
 import { classifyTypecheckDrift, executeDriftPlan, planDriftRepair, resolveDriftAutorepairMode, type DriftDeps } from './pr-land-drift-repair.js';
 import { needsConductorMapRefresh, openConductorMapRefreshPr } from './pr-land-conductor-map.js';
 import { runTypeDriftRadarAfterLanding } from './pr-land-drift-radar.js';
@@ -306,6 +306,10 @@ export interface PrLandDeps {
   reviewResultsDir?: string;
   /** Test seam for persisted drift/gate receipts used by typefix-carry; production reads canonical stores. */
   typefixCarryEvidenceSources?: VerifyOverlapEvidenceInput['typefixCarryEvidenceSources'];
+  /** REVIEW-ONE-READER-PR-LAND: resolve the train's review reader for one PR (the `pr land` CLI wires the live
+   *  src/land-graph/review-gate-live.ts read — the computation `eln land review-gate` prints) · absent = the review evidence keeps
+   *  the verdict / must-fix contract refusal. */
+  trainReviewAdmission?: (pr: number) => Promise<TrainReviewAdmission | undefined>;
   /** INFLIGHT-REGISTRY — 착지 뒤 등록부 줄을 찾을 과제 카드 상태(기본 `taskAgentStatePath()` · 등록부는 그 옆). */
   taskStatePath?: string;
   listUnfinishedRuns?: () => FederatedUnfinishedRunLedgerQuery | readonly FederatedUnfinishedRunLedgerEntry[];
@@ -1410,6 +1414,27 @@ function emitLandingOverlapAdvisory(
   return false;
 }
 
+/** REVIEW-ONE-READER-PR-LAND: resolve the train's review reader once per pinned decision · a failed read is observed and left out
+ *  (the review evidence then keeps its contract refusal · fail closed). */
+async function resolveTrainReviewAdmission(deps: PrLandDeps, pr: number): Promise<TrainReviewAdmission | undefined> {
+  if (!deps.trainReviewAdmission || !Number.isSafeInteger(pr) || pr <= 0) return undefined;
+  try { return await deps.trainReviewAdmission(pr); } catch (error) {
+    record('train-review-reader', false, { pr, error: String(error).slice(0, 200) });
+    return undefined;
+  }
+}
+
+/** The landing line's note when the train's review reader admitted a review that missed the verdict / must-fix contract. */
+function trainAdmissionNote(v: { reviewAdmission?: ReviewAdmissionNote }): string {
+  return v.reviewAdmission ? ` · 열차 리더 admit(${v.reviewAdmission.via ?? '-'}): ${v.reviewAdmission.why}` : '';
+}
+
+/** REVIEW-ONE-READER-PR-LAND: the live train review reader for `pr land` (the same read `eln land review-gate` prints). */
+export async function liveTrainReviewAdmission(pr: number): Promise<TrainReviewAdmission | undefined> {
+  const [{ liveReviewGate }, { trainReviewAdmissionPort }] = await Promise.all([import('./land-graph-cli.js'), import('../land-graph/review-gate-live.js')]);
+  return trainReviewAdmissionPort(await liveReviewGate(pr));
+}
+
 /** The pinned overlap evidence decision is shared by landing and its read-only preview. */
 export async function verifyPinnedOverlapDecision(input: {
   opts: PrLandOpts;
@@ -1448,6 +1473,8 @@ export async function verifyPinnedOverlapDecision(input: {
   const reviewResultsDir = deps.reviewResultsDir ?? join(dirname(taskState.taskAgentStatePath()), 'review-results');
   let accepted = false;
   let ancestorResyncNeeded = false;
+  // REVIEW-ONE-READER-PR-LAND: the train's review reader — asked only for a review that misses the verdict / must-fix contract.
+  const trainReviewAdmission = decision === 'unavailable' ? await resolveTrainReviewAdmission(deps, Number(opts.pr)) : undefined;
   if (decision === 'unavailable' && opts.overlapEvidence !== undefined) {
     const overlap = require('./pr-land-overlap-evidence.js') as typeof import('./pr-land-overlap-evidence.js');
     const ref = resolveRemoteBranchRef(run, cwd, base);
@@ -1458,16 +1485,16 @@ export async function verifyPinnedOverlapDecision(input: {
       persistTypefixCarryReceipt: opts.dryRun !== true,
       typefixCarryEvidenceSources: deps.typefixCarryEvidenceSources,
       listDir: (dir) => readdirSync(dir), reviewMtime: (path) => statSync(path).mtimeMs,
-      reviewRealPath: (path) => realpathSync(path), overlappingLandings,
+      reviewRealPath: (path) => realpathSync(path), overlappingLandings, trainReviewAdmission,
     };
     const verdict = overlap.verifyOverlapEvidence(evidenceInput);
     accepted = verdict.ok;
     if (verdict.ok) {
       out.log(verdict.mode === 'already-ancestor'
-        ? `✓ overlap-evidence: already-ancestor — 겹친 최근 착지 ${overlappingLandings.length}개가 전부 head ${opts.expectedHead!.slice(0, 12)} 의 조상 · review pass must-fix 0 (${verdict.reviewResult})`
+        ? `✓ overlap-evidence: already-ancestor — 겹친 최근 착지 ${overlappingLandings.length}개가 전부 head ${opts.expectedHead!.slice(0, 12)} 의 조상 · review pass must-fix 0 (${verdict.reviewResult})${trainAdmissionNote(verdict)}`
         : verdict.mode === 'base-advanced-disjoint'
-          ? `✓ overlap-evidence: base-advanced-disjoint — gate base ${verdict.gateBase.slice(0, 12)} ⊂ head ${opts.expectedHead!.slice(0, 12)} · ${ref.remote}/${ref.branch} ${verdict.baseTip.slice(0, 12)} 까지 ${verdict.windowCommits}개 커밋이 PR 파일·공유 테스트 파일을 안 건드린다(델타 서로소) · review pass|warn must-fix 0 (${verdict.reviewResult})`
-          : `✓ overlap-evidence: ${ref.remote}/${ref.branch} ${verdict.baseTip.slice(0, 12)} ⊂ head ${opts.expectedHead!.slice(0, 12)} · gate passed on that base · review pass must-fix 0 (${verdict.reviewResult})`);
+          ? `✓ overlap-evidence: base-advanced-disjoint — gate base ${verdict.gateBase.slice(0, 12)} ⊂ head ${opts.expectedHead!.slice(0, 12)} · ${ref.remote}/${ref.branch} ${verdict.baseTip.slice(0, 12)} 까지 ${verdict.windowCommits}개 커밋이 PR 파일·공유 테스트 파일을 안 건드린다(델타 서로소) · review pass|warn must-fix 0 (${verdict.reviewResult})${trainAdmissionNote(verdict)}`
+          : `✓ overlap-evidence: ${ref.remote}/${ref.branch} ${verdict.baseTip.slice(0, 12)} ⊂ head ${opts.expectedHead!.slice(0, 12)} · gate passed on that base · review pass must-fix 0 (${verdict.reviewResult})${trainAdmissionNote(verdict)}`);
     } else {
       const pureNotRebased = verdict.baseTip !== undefined && verdict.reason ===
         `not-rebased: ${ref.remote}/${ref.branch} ${verdict.baseTip.slice(0, 12)} is not an ancestor of ${opts.expectedHead!.slice(0, 12)}`;
@@ -1482,7 +1509,7 @@ export async function verifyPinnedOverlapDecision(input: {
           evidencePath: opts.overlapEvidence,
         });
         if (patch.ok) {
-          out.log(`✓ overlap-evidence: virtual-rebase — ${ref.remote}/${ref.branch} ${verdict.baseTip!.slice(0, 12)} 와 head ${opts.expectedHead!.slice(0, 12)} 충돌 없음 · patch-id ${patch.patchId.slice(0, 12)} 동일 · review pass|warn must-fix 0 (${patch.reviewResult})`);
+          out.log(`✓ overlap-evidence: virtual-rebase — ${ref.remote}/${ref.branch} ${verdict.baseTip!.slice(0, 12)} 와 head ${opts.expectedHead!.slice(0, 12)} 충돌 없음 · patch-id ${patch.patchId.slice(0, 12)} 동일 · review pass|warn must-fix 0 (${patch.reviewResult})${trainAdmissionNote(patch)}`);
         } else if (measuredOverlap && !opts.dryRun) {
           // A stale overlapping base is normally refused. Let only a fully measured, reviewed
           // Git conflict proceed to the later conflict handler, which still refuses to land it.
@@ -1496,7 +1523,7 @@ export async function verifyPinnedOverlapDecision(input: {
               && repair.decision !== 'escalate'
               && (repair.decision !== 'automerge' || repair.mergedFiles));
             if (accepted) {
-              out.log(`✓ overlap-evidence: measured conflict on pinned base ${verdict.baseTip!.slice(0, 12)} · gate ${proof.gateBase.slice(0, 12)} · review ${proof.reviewResult} · conflict handler will not land the PR`);
+              out.log(`✓ overlap-evidence: measured conflict on pinned base ${verdict.baseTip!.slice(0, 12)} · gate ${proof.gateBase.slice(0, 12)} · review ${proof.reviewResult}${trainAdmissionNote(proof)} · conflict handler will not land the PR`);
               record('overlap-conflict-evidence', true, { pr: Number(opts.pr), head: opts.expectedHead, base: verdict.baseTip, gateBase: proof.gateBase, files: conflict!.files, decision: repair!.decision });
             } else refuse(`✗ overlap-evidence: ${verdict.reason} · conflict plan is ${repair?.decision ?? 'unmeasured'} (${repair?.reason ?? 'conflict-analysis-unmeasured'})`);
           } else refuse(`✗ overlap-evidence: ${verdict.reason} · conflict evidence: ${proof.reason} · virtual-rebase: ${patch.reason}`);
@@ -1508,11 +1535,11 @@ export async function verifyPinnedOverlapDecision(input: {
     const verdict = overlap.verifyAncestorAutoPass({
       pr: Number(opts.pr), expectedHead: opts.expectedHead!, cwd, run, readFile, overlappingLandings,
       reviewResultsDir: reviewResultsDir,
-      listDir: (dir) => readdirSync(dir),
+      listDir: (dir) => readdirSync(dir), trainReviewAdmission,
     });
     accepted = verdict.ok;
     if (verdict.ok) {
-      out.log(`✓ overlap-evidence: already-ancestor-auto — 겹친 최근 착지 ${overlappingLandings.length}개가 전부 head ${opts.expectedHead!.slice(0, 12)} 의 조상 · review pass|warn must-fix 0 (${verdict.reviewResult})`);
+      out.log(`✓ overlap-evidence: already-ancestor-auto — 겹친 최근 착지 ${overlappingLandings.length}개가 전부 head ${opts.expectedHead!.slice(0, 12)} 의 조상 · review pass|warn must-fix 0 (${verdict.reviewResult})${trainAdmissionNote(verdict)}`);
     } else {
       ancestorResyncNeeded = verdict.reason.startsWith('ancestor-auto-not-ancestor:');
       if (ancestorResyncNeeded) {
@@ -1523,7 +1550,7 @@ export async function verifyPinnedOverlapDecision(input: {
         const reviews = overlap.verifyAllSameHeadReviews({
           pr: Number(opts.pr), expectedHead: opts.expectedHead!, readFile,
           reviewResultsDir: reviewResultsDir,
-          listDir: (dir) => readdirSync(dir),
+          listDir: (dir) => readdirSync(dir), trainReviewAdmission,
         });
         const patch = reviews.ok && /^[a-f0-9]{40}$/iu.test(baseTip) && local.ok && local.out.trim() === baseTip
           ? (require('./pr-land-virtual-rebase.js') as typeof import('./pr-land-virtual-rebase.js')).verifyVirtualRebasePatch({ cwd, baseTip, head: opts.expectedHead! })
@@ -1536,7 +1563,7 @@ export async function verifyPinnedOverlapDecision(input: {
           reviewResult: reviews.ok ? reviews.reviewResult : null,
         });
         if (patch.ok && reviews.ok) {
-          out.log(`✓ overlap-evidence: virtual-rebase — ${ref.remote}/${ref.branch} ${baseTip.slice(0, 12)} 와 head ${opts.expectedHead!.slice(0, 12)} 충돌 없음 · patch-id ${patch.patchId.slice(0, 12)} 동일 · review pass|warn must-fix 0 (${reviews.reviewResult})`);
+          out.log(`✓ overlap-evidence: virtual-rebase — ${ref.remote}/${ref.branch} ${baseTip.slice(0, 12)} 와 head ${opts.expectedHead!.slice(0, 12)} 충돌 없음 · patch-id ${patch.patchId.slice(0, 12)} 동일 · review pass|warn must-fix 0 (${reviews.reviewResult})${trainAdmissionNote(reviews)}`);
         } else refuse(`✗ virtual-rebase: ${'reason' in patch ? patch.reason : 'virtual-rebase-unmeasured'} · ${verdict.reason}`);
       } else refuse(`✗ ancestor-auto: ${verdict.reason}`);
     }
@@ -2950,6 +2977,7 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
         : { ok: false as const, reason: 'gh' as const, detail: 'pinned PR is not the branch open PR' }
       : manager.upsertPr({
         branch,
+        landCurrentHead: true,
         worktreePath: cwd,
         // 기존 PR 재사용이면 명시 --base 일 때만 넘긴다 — 추론한 base 는 PR 을 main 으로 재타기팅한다(#26150).
         ...(opts.base?.trim() || !existing.url ? { base } : {}),
@@ -3569,7 +3597,8 @@ export function registerPrCommands(program: Command, deps: PrLandDeps = {}, queu
         const { registerStandaloneLogSink } = await import('../domains/standalone-log-sink.js');
         await registerStandaloneLogSink('pr-land');
       } catch { /* fail-open */ }
-      const code = await runPrLand(opts, { ...deps, onMergedSupersede: supersedeMerged });
+      // REVIEW-ONE-READER-PR-LAND: the CLI composition root wires the live train review reader (tests inject or leave it out).
+      const code = await runPrLand(opts, { ...deps, onMergedSupersede: supersedeMerged, trainReviewAdmission: deps.trainReviewAdmission ?? liveTrainReviewAdmission });
       // fed-state: a successful `pr land` is one land fact (fail-open · dry runs excluded).
       if (code === 0 && !(opts as { dryRun?: boolean }).dryRun) {
         try { (await import('../fed-state/ledger.js')).recordFact({ type: 'land', ...(opts.pr ? { ref: String(opts.pr) } : {}), seat: process.env.ELANOUS_TRACK?.toUpperCase(), source: 'pr-land' }); } catch { /* fail-open */ }

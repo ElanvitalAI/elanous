@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOMEOSTASIS-REACH-HOLD-AUTO-READMIT": {
+      "expect": "green",
+      "reason": "A confirmed reach probe releases a prescription hold, re-admits the host to placement, and refreshes its heartbeat. Unheld hosts and operator maintenance retain their state.",
+      "greenSince": "2026-12-13 HOMEOSTASIS-REACH-HOLD-AUTO-READMIT"
+    }
+  }
+}

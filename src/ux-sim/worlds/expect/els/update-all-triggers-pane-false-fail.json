@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/UPDATE-ALL-TRIGGERS-PANE-FALSE-FAIL": {
+      "expect": "green",
+      "greenSince": "0.4.14",
+      "reason": "The OP triggers monitor is skipped without a seat migration or a failed rail receipt."
+    }
+  }
+}

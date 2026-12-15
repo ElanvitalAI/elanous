@@ -1,3 +1,7 @@
+import { simWorldScenarios as toolbarScenarios } from '../ux-sim/sim-world/desktop/desktop-browser-tabs.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { withFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 import { pageTargetIds, planTabReclaim } from './browser-act-tabs.js';
@@ -127,4 +131,24 @@ describe('opened-tab reclaim', () => {
     });
   });
 
+});
+
+test('desktop-browser-tabs exercises the toolbar DOM', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'desktop-browser-tabs-contract-'));
+  const checks: string[] = [];
+  try {
+    const result = await toolbarScenarios[0]!.run({
+      universeRoot,
+      recorder: { event: (name: string, data: { name: string }) => {
+        if (name === 'desktop.toolbar.check') checks.push(data.name);
+      } },
+    } as never);
+    expect(result).toEqual({ ok: true });
+    expect(checks).toEqual(expect.arrayContaining([
+      'dragover accepts the toolbar tab payload',
+      'right-click opens the native tab menu',
+    ]));
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
 });

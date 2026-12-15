@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-INSTALL-PWSH7
+    module: src/ux-sim/sim-world/desktop/win-native-install-pwsh7.ts
+  - id: WIN-NATIVE-INSTALL-PWSH7-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-install-pwsh7.ts

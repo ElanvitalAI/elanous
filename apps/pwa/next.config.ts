@@ -45,6 +45,9 @@ const nextConfig: NextConfig = {
   basePath: '/app',
   assetPrefix: '/app',
   trailingSlash: true,
+  typescript: {
+    ignoreBuildErrors: process.env.ELANOUS_PWA_SKIP_TYPECHECK === '1',
+  },
   env: {
     NEXT_PUBLIC_BUILD_TIME: BUILD_TIME,
     NEXT_PUBLIC_BUILD_SHA: BUILD_SHA,
@@ -57,7 +60,14 @@ const nextConfig: NextConfig = {
   },
   // DESKTOP-PANE-SPLIT — a policy pack (graphs/policies/*.yaml) imported by a page arrives as its text; the page parses it
   // (pane-split-state.ts). One file, one set of numbers for els and the desktop terminal page.
-  webpack: (config: { module: { rules: unknown[] } }) => {
+  webpack: (config: {
+    module: { rules: unknown[] };
+    resolve: { extensionAlias?: Record<string, string | string[]> };
+  }) => {
+    config.resolve.extensionAlias = {
+      ...config.resolve.extensionAlias,
+      '.js': ['.ts', '.tsx', '.js'],
+    };
     config.module.rules.push({ test: /(?:graphs[\\/]policies[\\/][^\\/]+|src[\\/]domains[\\/]chat-card\.policy)\.ya?ml$/, type: 'asset/source' });
     return config;
   },

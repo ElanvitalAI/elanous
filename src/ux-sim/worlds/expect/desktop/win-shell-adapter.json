@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SHELL-ADAPTER": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SHELL-ADAPTER",
+      "reason": "Windows selects PowerShell for interaction and finds installed or portable Git Bash for scripts and skips WSL launchers. macOS and Linux honor SHELL for interaction."
+    },
+    "desktop/WIN-SHELL-ADAPTER-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SHELL-ADAPTER",
+      "reason": "Configured shells and unprofiled SHELL values take priority, unusable PATH entries are skipped, and argument quoting and policy validation hold."
+    }
+  }
+}

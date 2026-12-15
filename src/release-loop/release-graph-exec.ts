@@ -292,8 +292,8 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     // repo.git is a bare clone (no bin/): the tree CLI is checked in the cut worktree, the same tree prepare runs.
     s({ id: 'cli-fresh', phase: 'L-0', label: 'repo-tree CLI answers (installed copy hits ENOENT in prepare)', needs: ['cut'], clock: at('rehearsal'), expectMin: 0.5,
       cmd: `cd ${W} && bun bin/elanous.mjs --version` }),
-    s({ id: 'notes', phase: 'L-0', label: 'notes: release/<v>-draft.md (fallback release/next.md) + sha256', needs: [], clock: at('rehearsal'), expectMin: 0.5,
-      cmd: `mkdir -p ${q(dirname(files.notesFile))} && cd ${q(repo)} && (git show origin/main:release/${v}-draft.md > ${N} || git show origin/main:release/next.md > ${N}) && test -s ${N} && shasum -a 256 ${N}` }),
+    s({ id: 'notes', phase: 'L-0', label: 'notes: summarize the fixed cut and check the public draft', needs: ['cut'], clock: at('rehearsal'), expectMin: 0.5, hard: true,
+      cmd: `${tree} release notes --stage-version ${q(v)} --to "$(cat ${SHA})" --out ${N}` }),
     s({ id: 'roster', phase: 'L-1', label: 'roster count (yellow → known-issue / next version; security-4 stops)', needs: [], clock: at('rehearsal'), expectMin: 0.5,
       cmd: `ELANOUS_TRACK=OP ${opts.cli ?? 'elanous'} release checklist status --version ${v}` }),
     s({ id: 'schedule', phase: 'L-0', label: 'schedule row', needs: [], clock: at('rehearsal'), expectMin: 0.5,
@@ -486,7 +486,7 @@ export interface ExecDeps {
   /** Mail: returns an id. Cards go to OP; stall/NO-GO also wake REL. */
   post(to: string, kind: string, body: string): string;
   planOptions?: PlanOptions & PlanPaths;
-  /** Override the committed notes read for isolated simulations. */
+  /** Legacy simulation option. The notes command reads the fixed cut directly. */
   readNextNotes?(): string | null;
   /** CURRENT-RELEASE-ONE-SOURCE: flip the current board after the real publish of `published` (throws = retry next tick).
    *  Absent = no writer wired (sims): the step records «unwired» and is done. */
@@ -1052,6 +1052,12 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       st.status = 'done';
       st.by = 'graph';
       log({ kind: 'step-done', step: step.id, exit, ...(stepReceipt ?? {}) });
+      if (step.id === 'notes' && typeof stepReceipt?.notesWarning === 'string') {
+        const warning = stepReceipt.notesWarning;
+        st.warnings = [...(st.warnings ?? []), warning];
+        log({ kind: 'advisory', step: step.id, warnings: [warning] });
+        card(step.id, 'adv:what-you-get', `[release graph advisory · ${version}] ${warning} — continuing.`);
+      }
       const dmgReceipt = stepReceipt?.desktopSignNotarize;
       if (dmgReceipt && typeof dmgReceipt === 'object' && !Array.isArray(dmgReceipt)) {
         log({ kind: 'release-sign-notarize-receipt', step: step.id, ...(dmgReceipt as Record<string, unknown>) });
@@ -1242,16 +1248,6 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
             log({ kind: 'decision-fence-pass', step: step.id, targetEpoch: fence.targetEpoch, confirmedCount: fence.confirmed.length });
           }
         }
-        const repo = deps.planOptions?.repo ?? defaultRepoRoot();
-        const show = deps.readNextNotes ? null : spawnSync('git', ['-C', repo, 'show', 'origin/main:release/next.md'], { encoding: 'utf8' });
-        const notes = deps.readNextNotes ? deps.readNextNotes() : show?.status === 0 ? show.stdout : null;
-        const section = notes == null ? undefined : /^## What you get[^\S\r\n]*\r?\n([\s\S]*?)(?=^##\s|(?![\s\S]))/m.exec(notes)?.[1];
-        if (!section?.replace(/<!--(?:.|\n)*?-->/g, '').trim()) {
-          const warning = notes != null ? 'release/next.md: What you get is empty or missing' : 'release/next.md: What you get could not be checked';
-          st.warnings = [...(st.warnings ?? []), warning];
-          log({ kind: 'advisory', step: step.id, warnings: [warning] });
-          card(step.id, 'adv:what-you-get', `[release graph advisory · ${version}] ${warning} — continuing.`);
-        }
       }
       if (warnings.length) { st.warnings = [...(st.warnings ?? []), ...warnings]; log({ kind: 'advisory', step: step.id, warnings }); card(step.id, `adv:${step.id}`, `[release graph advisory · ${version}] ${step.id}: ${warnings.join(' | ')} — continuing.`); }
       if (step.cmd === null) { st.status = 'done'; st.by = 'graph(gate)'; st.startedAt = at; st.endedAt = at; progress(); log({ kind: 'gate-passed', step: step.id }); changed = true; continue; }
@@ -1335,7 +1331,7 @@ export function configuredMode(version: string, raw: unknown): Mode {
 }
 
 const STEWARD_TO_STEP: Record<string, string> = {
-  notes: 'notes', 'schedule-row': 'schedule', rehearsal: 'rehearsal', cut: 'cut', gonogo: 'go', publish: 'publish',
+  'schedule-row': 'schedule', rehearsal: 'rehearsal', cut: 'cut', gonogo: 'go', publish: 'publish',
   verify: 'verify', rail: 'rail', 'els-restart': 'els-restart',
 };
 

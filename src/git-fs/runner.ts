@@ -1,4 +1,5 @@
 import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
+import { gitCommand, type GitHost } from '../platform/git-command.js';
 import { hostname } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
@@ -9,6 +10,9 @@ import { debug } from '../debug/log.js';
 import { runGitWithRetry, type GitRunResult, type GitRunner } from './retry.js';
 
 export type GitCommandOptions = SpawnSyncOptions;
+export type GitProcessHost = GitHost & {
+  spawn?: (command: string, args: string[], options: SpawnSyncOptions) => ReturnType<typeof spawnSync>;
+};
 export type GitCommandRunner = (cwd: string, args: string[], options: GitCommandOptions) => GitRunResult;
 
 let testRunner: GitCommandRunner | undefined;
@@ -251,12 +255,15 @@ export function runGitCommand(
   args: string[],
   options: GitCommandOptions = {},
   runner?: GitRunner,
+  host?: GitProcessHost,
 ): GitRunResult {
   let caller = 'unknown';
   try { caller = gitIoCallsite(); } catch { /* Caller metadata is optional. */ }
   const execute = runner ?? ((gitArgs: string[]): GitRunResult => {
     if (testRunner) return testRunner(cwd, gitArgs, options);
-    const result = spawnSync('git', gitArgs, { ...options, cwd });
+    const invocation = gitCommand(gitArgs, { ...host, env: host?.env ?? options.env });
+    if (!invocation) return { status: null, errorCode: 'ENOENT', stdout: '', stderr: 'needs-git' };
+    const result = (host?.spawn ?? spawnSync)(invocation.command, invocation.args, { ...options, cwd });
     const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
     return {
       status: result.status,

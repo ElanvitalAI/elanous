@@ -10,15 +10,54 @@ import { randomUUID } from 'node:crypto';
 import { ENV_EVENT_PANE } from '../agent-events/protocol.js';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, parse } from 'node:path';
+import { join } from 'node:path';
 import policyPack from '../../graphs/policies/desktop-browser-policy.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
+import { nativeFilePath, platformPaths } from '../platform/win-path.js';
 import type { ToolRunResult, ToolRuntime } from './types.js';
 import { DESKTOP_BROWSER_TOOL_NAMES, type DesktopBrowserToolName } from './desktop-browser-catalog.js';
 
 export { DESKTOP_BROWSER_TOOL_NAMES, DESKTOP_BROWSER_MCP_CATALOG_ENTRIES } from './desktop-browser-catalog.js';
 
 interface BridgeFile { port: number; token: string; pid?: number }
+
+export function resolveDesktopBrowserHome(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  fallback: () => string = homedir,
+): string {
+  if (platform === 'win32') {
+    const userProfile = env.USERPROFILE?.trim();
+    if (userProfile) return userProfile;
+    if (env.HOMEDRIVE && env.HOMEPATH) {
+      const driveHome = `${env.HOMEDRIVE}${env.HOMEPATH}`.trim();
+      if (driveHome) return driveHome;
+    }
+    const homeEnv = env.HOME?.trim();
+    if (homeEnv) return homeEnv;
+  }
+  return fallback();
+}
+
+export function desktopBrowserDiscoveryDir(home: string, platform: NodeJS.Platform = process.platform): string {
+  return platformPaths(platform).join(home, '.elanous', 'desktop');
+}
+
+export function isDesktopBridgePidAlive(
+  pid: number,
+  kill: (target: number, signal: 0) => void = (target, signal) => { process.kill(target, signal); },
+): boolean {
+  if (!Number.isInteger(pid) || pid < 1) return false;
+  try {
+    kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Only ESRCH and EINVAL prove the PID is dead; EPERM proves alive and other/missing codes (e.g. Windows EACCES) cannot disprove liveness so keep the candidate.
+    const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code === 'ESRCH' || code === 'EINVAL') return false;
+    return true;
+  }
+}
 
 export interface DesktopBrowserDeps {
   home: () => string;
@@ -28,15 +67,25 @@ export interface DesktopBrowserDeps {
   now: () => Date;
   /** The desktop pane this agent runs in (ELANOUS_EVENT_PANE), named to the app as the browser's driver. */
   paneId: () => string | undefined;
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  isPidAlive: (pid: number) => boolean;
+  readDir: (dir: string) => string[];
+  readText: (path: string) => string;
 }
 
 const defaultDeps: DesktopBrowserDeps = {
-  home: () => homedir(),
+  home: () => resolveDesktopBrowserHome(deps.platform, deps.env, homedir),
   fetchImpl: (url, init) => fetch(url, init),
   screenshotDir: () => join(tmpdir(), 'elanous-desktop-browser'),
   pdfOutputDir: () => join(process.cwd(), 'outputs'),
   now: () => new Date(),
   paneId: () => process.env[ENV_EVENT_PANE],
+  platform: process.platform,
+  env: process.env,
+  isPidAlive: (pid) => isDesktopBridgePidAlive(pid),
+  readDir: (dir) => readdirSync(dir),
+  readText: (path) => readFileSync(path, 'utf8'),
 };
 
 let deps: DesktopBrowserDeps = defaultDeps;
@@ -79,19 +128,19 @@ export function selectDesktopBrowserInstance(): string {
 
 type Candidate = { id: string; bridge: BridgeFile };
 function readBridges(): Candidate[] {
-  const dir = join(deps.home(), '.elanous', 'desktop');
+  const paths = platformPaths(deps.platform);
+  const dir = desktopBrowserDiscoveryDir(deps.home(), deps.platform);
   const file = agentPolicy().bridgeFile;
-  const name = parse(file);
+  const name = paths.parse(file);
   let files: string[];
-  try { files = readdirSync(dir).sort(); } catch { return []; }
+  try { files = deps.readDir(nativeFilePath(dir, deps.platform)).sort(); } catch { return []; }
   return files.flatMap((id) => {
     if (id !== file && !(id.startsWith(`${name.name}-`) && id.endsWith(name.ext))) return [];
     try {
-      const raw = JSON.parse(readFileSync(join(dir, id), 'utf8')) as Partial<BridgeFile>;
+      const raw = JSON.parse(deps.readText(nativeFilePath(paths.join(dir, id), deps.platform))) as Partial<BridgeFile>;
       if (!Number.isInteger(raw.port) || raw.port! < 1 || raw.port! > 65535 || typeof raw.token !== 'string' || !raw.token) return [];
-      if (typeof raw.pid === 'number') {
-        if (!Number.isInteger(raw.pid) || raw.pid < 1) return [];
-        try { process.kill(raw.pid, 0); } catch (err) { if ((err as NodeJS.ErrnoException).code === 'ESRCH') return []; }
+      if (raw.pid !== undefined) {
+        if (typeof raw.pid !== 'number' || !Number.isInteger(raw.pid) || raw.pid < 1 || !deps.isPidAlive(raw.pid)) return [];
       }
       return [{ id, bridge: { port: raw.port!, token: raw.token, ...(typeof raw.pid === 'number' ? { pid: raw.pid } : {}) } }];
     } catch { return []; }

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { openToOthers } from '../../platform/private-mode.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { inspectTuiMemberSessionFile, readTuiMemberSession, tuiMemberSessionPath, type TuiMemberSessionFileState } from '../../tui/member-session-contract.js';
 import { assertMemberSessionCovers } from '../../tui/member-session-budget.js';
@@ -42,15 +43,16 @@ const MAX_CONTROL_BYTES = 8 * 1024;
 // Same source transport cap as the generic writer; JSON can escape each code unit sixfold.
 const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 
-function privateDirectory(path: string): void {
+function checkPrivateDirectory(path: string, platform?: NodeJS.Platform): void {
   const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 || realpathSync(path) !== path
+  if (!stat.isDirectory() || stat.isSymbolicLink() || openToOthers(stat.mode, platform) || realpathSync(path) !== path
     || process.getuid && stat.uid !== process.getuid()) refuse();
 }
 
 /** The default graph host: private member SDK transport, enforced local test sandbox,
  * and same-host issuer attestation. No graph argument supplies credentials or roots. */
 export function createBuildExecution(options: Options = {}) {
+  const privateDirectory = (path: string) => checkPrivateDirectory(path, options.platform);
   const sources = resolve(options.sourceRoot ?? join(nexusRootDir(), 'dynamic-app-sources'));
   // APP-BUILD-SANDBOX-TMPDIR-CANONICAL: canonicalize once when the scratch is
   // created. verify and checkpoint then share one real path, so the symlink
@@ -127,7 +129,7 @@ export function createBuildExecution(options: Options = {}) {
     // issuer claim must exist beneath our configured source root and match every field.
     const path = join(parent, appSlug + '.claim.json'); const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > MAX_CONTROL_BYTES
-      || (stat.mode & 0o077) !== 0 || realpathSync(path) !== path || process.getuid && stat.uid !== process.getuid()) refuse();
+      || openToOthers(stat.mode, options.platform) || realpathSync(path) !== path || process.getuid && stat.uid !== process.getuid()) refuse();
     const claim = row(JSON.parse(readFileSync(path, 'utf8')));
     for (const key of ['ownerId', 'userSlug', 'runId', 'appSlug', 'issuerExpiresAt', 'sourceHead']) if (claim[key] !== grant[key]) refuse();
     if (claim.root !== grant.sourceRoot) refuse();
@@ -235,7 +237,7 @@ export function createBuildExecution(options: Options = {}) {
       let stat;
       try { stat = lstatSync(path); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || openToOthers(stat.mode, options.platform)
         || stat.size > MAX_SOURCE_BYTES * 6 + MAX_CONTROL_BYTES || process.getuid && stat.uid !== process.getuid()) refuse();
       const value = row(JSON.parse(readFileSync(path, 'utf8')));
       if (value.ownerId !== grant.ownerId || value.runId !== grant.runId || value.appSlug !== grant.appSlug || value.sourceHead !== sourceHead

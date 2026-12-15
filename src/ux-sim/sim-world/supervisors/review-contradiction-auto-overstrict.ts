@@ -25,7 +25,8 @@ export async function runContradictionTick(options: { otherPr?: boolean; securit
     const ports: ReviewWaiverPorts = {
       now: () => now, stateRoot: root, listPrs: async () => [item],
       admission: p => reviewAdmission({ pr: p.number, head: p.head, title: p.title, labels: [], files: p.files, landHold: null,
-        pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 2 }, reviews: [{ head, verdict: 'FAIL', reviewer: 'sim-reviewer', at: failAt }],
+        // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the FAIL carries its finding as an open core (a FAIL with no countable finding is re-read first)
+        pregateSecurity: { status: 'REVIEW_REQUIRED', candidates: 2 }, reviews: [{ head, verdict: 'FAIL', reviewer: 'sim-reviewer', at: failAt, must: 1, proof: { findings: [{ text: finding, class: 'core' }] } }],
         waivers: readReviewWaivers(root, hold, p.number), carries: () => ({ same: false, unmeasured: false, reason: 'different' }) }, hold),
       pregate: () => ({ status: 'LIGHT_PASS_NOT_FULL_GATE', head, carried: false }),
       review: () => ({ securityFindings: options.security ? ['auth bypass'] : [], mustFix: [finding], reviewer: 'sim-reviewer', failAt }),

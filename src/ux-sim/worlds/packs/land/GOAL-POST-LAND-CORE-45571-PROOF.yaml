@@ -1,0 +1,10 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-POST-LAND-CORE-45571-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45571-PROOF.ts
+seed: 1
+fixture:
+  pane: test-host:w1/t1/p1234
+  text: echo prepared
+  hitlTimeoutMs: 0

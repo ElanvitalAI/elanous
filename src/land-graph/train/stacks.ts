@@ -8,11 +8,13 @@ import { readFileSync } from 'node:fs';
 import type { QueueStore } from './queue.js';
 import type { LoopBreaker } from '../no-spin/loop-breaker.js';
 import type { NoSpinPolicy } from '../no-spin/policy.js';
+import { mergeTree } from '../../kit/smart-merge/merge-tree.js';
 
-export interface StackPair { base: number; child: number; note: string; needsMerge: boolean; /** released together with its (unlanded) parent — the dependency is kept until the child is released with the parent mark */ withParent?: boolean }
+export interface StackPair { base: number; child: number; note: string; needsMerge: boolean; /** released together with its (unlanded) parent — the dependency is kept until the child is released with the parent mark */ withParent?: boolean; baseSuperseded?: boolean }
 
 const NEEDS_MERGE = '[needs-merge]';
 const WITH_PARENT = '[with-parent]';
+const BASE_SUPERSEDED = '[base-superseded]';
 
 /** `<base> <child>|note` lines; a child already flipped carries `[needs-merge]` in its note. Junk lines are dropped. */
 export function parseStacks(text: string): StackPair[] {
@@ -20,12 +22,12 @@ export function parseStacks(text: string): StackPair[] {
     const m = /^(\d+)\s+(\d+)(?:\|(.*))?$/.exec(l);
     if (!m) return [];
     const note = m[3] ?? '';
-    return [{ base: Number(m[1]), child: Number(m[2]), note: note.replace(NEEDS_MERGE, '').replace(WITH_PARENT, '').trim(), needsMerge: note.includes(NEEDS_MERGE), ...(note.includes(WITH_PARENT) ? { withParent: true } : {}) }];
+    return [{ base: Number(m[1]), child: Number(m[2]), note: note.replace(NEEDS_MERGE, '').replace(WITH_PARENT, '').replace(BASE_SUPERSEDED, '').trim(), needsMerge: note.includes(NEEDS_MERGE), ...(note.includes(WITH_PARENT) ? { withParent: true } : {}), ...(note.includes(BASE_SUPERSEDED) ? { baseSuperseded: true } : {}) }];
   });
 }
 
 export function formatStacks(pairs: readonly StackPair[]): string {
-  return pairs.map((p) => `${p.base} ${p.child}|${p.needsMerge ? `${NEEDS_MERGE} ` : ''}${p.withParent ? `${WITH_PARENT} ` : ''}${p.note.replace(/\n/g, ' ')}`).join('\n') + (pairs.length ? '\n' : '');
+  return pairs.map((p) => `${p.base} ${p.child}|${p.needsMerge ? `${NEEDS_MERGE} ` : ''}${p.withParent ? `${WITH_PARENT} ` : ''}${p.baseSuperseded ? `${BASE_SUPERSEDED} ` : ''}${p.note.replace(/\n/g, ' ')}`).join('\n') + (pairs.length ? '\n' : '');
 }
 
 export interface StackDeps {
@@ -34,6 +36,8 @@ export interface StackDeps {
   write(before: readonly StackPair[], after: readonly StackPair[]): void;
   /** true = the base landed on main · false = still open · null = unreadable now (keep the pair). */
   baseLanded(pr: number): boolean | null;
+  /** Close only a current head proven to contribute no changes to main. */
+  closeSuperseded?(child: number, note: string): 'closed' | 'retry' | 'unchanged';
   /** Flip the child's base to main; false = failed now (retry next tick). */
   retarget(child: number): boolean;
   /** Hand the child to repair (smart-merge graph or an author request) — fire and forget. */
@@ -57,6 +61,14 @@ export interface StackDeps {
 export const STACK_PARENT_MARK = 'stack-parent:#';
 export const stackParentOf = (note: string): number | null => { const i = note.indexOf(STACK_PARENT_MARK); if (i < 0) return null; const n = parseInt(note.slice(i + STACK_PARENT_MARK.length), 10); return Number.isSafeInteger(n) && n > 0 ? n : null; };
 
+/** Compare the virtual merge with the pinned main tree so unrelated main changes cannot look like PR changes. */
+export function stackHeadInMain(run: (args: string[]) => { ok: boolean; out: string }, main: string, head: string): boolean {
+  const tree = run(['rev-parse', main + '^{tree}']);
+  if (!tree.ok || !tree.out) return false;
+  const merged = mergeTree(run, main, head, [], []);
+  return merged.ok && merged.out === tree.out;
+}
+
 /** One pass over the stack file. Returns the children released into the queue and the ones waiting on a merge + receipt.
  *  LAND-TRAIN-BATCH-RESTORE (대표 12-06 11:1x «사슬 base 착지 → 나머지 자동 재적층 · 한 열차»): a chain releases transitively in one pass —
  *  a child whose base was released in this same pass is released too (marked with its parent), and the released children go back to
@@ -64,6 +76,7 @@ export const stackParentOf = (note: string): number | null => { const i = note.i
 export function releaseStacks(d: StackDeps): { released: number[]; waiting: number[] } {
   const all = d.read();
   const keep: StackPair[] = []; const released: number[] = []; const waiting: number[] = [];
+  const superseded = new Set<number>();
   const requeue: { pr: number; note: string }[] = [];
   let changed = false;
   const now = d.now?.() ?? Date.now();
@@ -89,12 +102,30 @@ export function releaseStacks(d: StackDeps): { released: number[]; waiting: numb
   pairs.push(...pending);   // a cycle (never valid) keeps its file order
   for (const p0 of pairs) {
     const p = { ...p0 };
+    if (superseded.has(p.base)) {
+      p.baseSuperseded = true;
+      delete p.withParent;
+      changed = true;
+    }
     const parentReleased = released.includes(p.base);
     // LAND-NO-SPIN (b): a child that is already merged / closed has nothing left to release — drop the pair (12-05: 190×
     // `stack-retarget-failed 42560→42555` every ~30 s for a merged child).
     const cs = sp && d.childState ? d.childState(p.child) : null;
     if (sp && cs && sp.dropWhenChild.includes(cs.state.toUpperCase())) { unstack(p, `child #${p.child} is ${cs.state}`, false); continue; }
-    if (!p.needsMerge && !parentReleased && d.baseLanded(p.base) !== true) { keep.push(p); continue; }
+    if (!p.needsMerge && !parentReleased && !p.baseSuperseded && d.baseLanded(p.base) !== true) { keep.push(p); continue; }
+    const supersede = d.closeSuperseded?.(p.child, 'Superseded: merging this PR into main would leave main unchanged.');
+    if (supersede === 'closed') {
+      superseded.add(p.child);
+      d.queue.take([p.child]);
+      unstack(p, 'superseded: zero diff against main', false);
+      continue;
+    }
+    if (supersede === 'retry') {
+      d.ledger({ event: 'train.stack-supersede-retry', base: p.base, child: p.child });
+      keep.push(p);
+      waiting.push(p.child);
+      continue;
+    }
     if (!p.needsMerge) {
       const subject = `stack:${p.base}:${p.child}`;
       if (d.breaker?.blockedUntil(subject, now)) { keep.push(p); continue; } // backoff: no retarget, no row

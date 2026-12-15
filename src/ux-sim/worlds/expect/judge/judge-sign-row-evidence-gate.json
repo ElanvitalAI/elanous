@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SIGN-ROW-EVIDENCE-GATE": {
+      "expect": "green",
+      "greenSince": "JUDGE-SIGN-ROW-EVIDENCE-GATE",
+      "reason": "The persisted tick returns commandless sign rows and keeps command-backed and bound PR capsule routes."
+    }
+  }
+}

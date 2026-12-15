@@ -35,6 +35,7 @@ export interface RefillPolicy {
   readonly require_idle_host: boolean;
   readonly max_goals_per_tick: number;
   readonly author_max_per_tick: number;
+  readonly cooldown_min: number;
   readonly budget_sec: number;
   /** SUPPLY-CANDIDATE-TIER-WIDEN: board priorities in tiers — tier 0 first; the next tier is authored in the same tick only while
    *  the goals so far stay under the line (N − queue). `unset_priority_as` names a cell with no priority inside a tier. */
@@ -91,7 +92,7 @@ const POLICY_URL = new URL('../../../graphs/policies/supply-refill.yaml', import
 
 export function loadRefillPolicy(raw?: string): RefillPolicy {
   const p = parse(raw ?? readFileSync(POLICY_URL, 'utf8')) as RefillPolicy;
-  const ints = p && [p.max_goals_per_tick, p.author_max_per_tick, p.budget_sec, p.lookahead_boards, p.main_window_days, p.refire_after_h, p.conductor_lock_stale_min,
+  const ints = p && [p.max_goals_per_tick, p.author_max_per_tick, p.cooldown_min, p.budget_sec, p.lookahead_boards, p.main_window_days, p.refire_after_h, p.conductor_lock_stale_min,
     p.pin?.max_files, p.pin?.expand_files, p.pin?.terms_max, p.pin?.term_min_len, p.pin?.grep_hits_max, p.pin?.name_word_min_len,
     p.pin?.score_high, p.pin?.score_medium];
   if (!p || !ints!.every(x => Number.isSafeInteger(x) && (x as number) >= 0) || !p.max_goals_per_tick || !p.pin.max_files
@@ -477,6 +478,9 @@ export interface RefillPorts {
   inject(goals: readonly RefillGoal[], need: number): { ok: true; injected: readonly string[] } | { ok: false; busy: string };
   /** record pins (all confidences) ⊕ which ones were injected ⊕ which ones the authoring lint refused (cell → finding) */
   recordPins(pins: readonly Pin[], injected: readonly string[], lintRefused?: Readonly<Record<string, string>>): void;
+  /** A recent failure is skipped. An expired failure retries after fresh cells in the same tier. */
+  cooldown?(cell: ChecklistItem, liveFiles: readonly string[]): 'skip' | 'retry' | undefined;
+  recordCooldown?(entries: readonly { pin: Pin; reason: 'live-files' | 'same-files' | 'goal-lint' | 'low' }[]): void;
   /** write the cell's «대상 경로:» line (high/medium pins that were injected) */
   ledgerLine(version: string, cell: ChecklistItem, files: readonly string[]): void;
   /** the ladder's recorded LLM answer for a low cell (pin store · same text · inside refire_after_h) · undefined = not asked yet ·
@@ -547,6 +551,8 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
   const liveFiles = ex0.liveFiles ?? [];
   const onLive = (files: readonly string[]) => files.some(f => liveFiles.some(b => overlaps(b, f)));
   const pins: Pin[] = [];
+  const cooled: { pin: Pin; reason: 'live-files' | 'same-files' | 'goal-lint' | 'low' }[] = [];
+  const ladderLivePins = new Map<string, Pin>();
   const goals: { goal: RefillGoal; cell: ChecklistItem }[] = [];
   const seen = new Set<string>();
   let authored = 0;
@@ -562,7 +568,11 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
   };
   const promoteOn = policy.ladder.promote.enabled && !!ports.promotion;
   const tryGoal = (c: ChecklistItem, version: string, pin: Pin, tests: PinTests, world: string | null): string | null => {
-    if (onLive(pin.files)) return 'live-files';
+    if (onLive(pin.files)) {
+      // Prefer the promoted pin if the low brief also clashes.
+      if (!ladderLivePins.has(c.id)) ladderLivePins.set(c.id, pin);
+      return 'live-files';
+    }
     if (pin.files.some(f => busy.some(b => overlaps(b, f)))) return 'same-files';
     const goal = buildRefillGoal(c, version, pin, policy, tests, world);
     const gap = goalGap(goal);
@@ -608,7 +618,16 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
   // 0 authored)
   for (let t = 0; t < policy.priority_tiers.length && goals.length < want; t++) {
     const row = tierRows[t]!;
-    const inTier = cands.filter(x => x.tier === t);
+    const freshCandidates: typeof cands = [];
+    const retries: typeof cands = [];
+    for (const candidate of cands) {
+      if (candidate.tier !== t) continue;
+      const cooldown = ports.cooldown?.(candidate.c, liveFiles);
+      if (cooldown === 'skip') base.skipped.cooldown = (base.skipped.cooldown ?? 0) + 1;
+      else if (cooldown === 'retry') retries.push(candidate);
+      else freshCandidates.push(candidate);
+    }
+    const inTier = [...freshCandidates, ...retries];
     if (!inTier.length) continue;
     row.reached = true;
     const started = ports.clock();
@@ -629,13 +648,13 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
       pins.push(pin);
       base.pins[pin.confidence]++;
       if (!policy.pin.accept.includes(pin.confidence) || !pin.files.length) { lows.push({ c, version, pin, tier }); continue; }
-      if (onLive(pin.files)) { base.skipped['live-files'] = (base.skipped['live-files'] ?? 0) + 1; continue; }
+      if (onLive(pin.files)) { cooled.push({ pin, reason: 'live-files' }); base.skipped['live-files'] = (base.skipped['live-files'] ?? 0) + 1; continue; }
       // same file group → one goal (the first by priority · board order)
-      if (pin.files.some(f => busy.some(b => overlaps(b, f)))) { base.skipped['same-files'] = (base.skipped['same-files'] ?? 0) + 1; continue; }
+      if (pin.files.some(f => busy.some(b => overlaps(b, f)))) { cooled.push({ pin, reason: 'same-files' }); base.skipped['same-files'] = (base.skipped['same-files'] ?? 0) + 1; continue; }
       const goal = buildRefillGoal(c, version, pin, policy, pinTests(c.id, pin.files, repo.tree, policy, pin.missing));
       // the launch door's own rule (fleet batch «goal lint (test-file)») run here — a goal it would refuse never enters the queue
       const gap = goalGap(goal);
-      if (gap) { base.skipped['goal-lint'] = (base.skipped['goal-lint'] ?? 0) + 1; base.lintRefused[c.id] = gap; continue; }
+      if (gap) { base.skipped['goal-lint'] = (base.skipped['goal-lint'] ?? 0) + 1; base.lintRefused[c.id] = gap; cooled.push({ pin, reason: 'goal-lint' }); continue; }
       busy.push(...pin.files);
       goals.push({ goal, cell: c });
       row.goals++;
@@ -645,6 +664,14 @@ export function refillTick(o: RefillObservation, policy: RefillPolicy, ports: Re
     if (o.holdLowerTiersOnPending && ladder.pending.length) break;
   }
   for (const why of Object.values(ladder.out)) for (const k of ['same-files', 'live-files']) if (why.includes(k)) base.skipped[k] = (base.skipped[k] ?? 0) + 1;
+  for (const { c, pin } of lows) {
+    if (ladder.pending.some(p => p.cell === c.id) || goals.some(g => g.cell.id === c.id)) continue;
+    const why = ladder.out[c.id] ?? '';
+    const livePin = ladderLivePins.get(c.id);
+    cooled.push(livePin ? { pin: livePin, reason: 'live-files' }
+      : { pin, reason: why.includes('same-files') ? 'same-files' : 'low' });
+  }
+  ports.recordCooldown?.(cooled);
   const ladderTail = (lows.length ? ` · ladder promoted ${ladder.promoted.length} · low-brief ${ladder.lowBrief.length} · pending ${ladder.pending.length}` : '')
     + ` · tiers ${tierRows.filter(r => r.reached).map(r => `${r.tier} ${r.candidates}→${r.authored}→${r.goals}`).join(' · ')}`;
   const tiers = tierRows.map(r => ({ ...r }));

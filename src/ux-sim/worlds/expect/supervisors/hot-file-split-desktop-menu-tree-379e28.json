@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-DESKTOP-MENU-TREE-379E28": {
+      "expect": "green",
+      "greenSince": "2026-12-14 HOT-FILE-SPLIT-DESKTOP-MENU-TREE-379E28",
+      "reason": "Home and browser-window policies are independently owned. The shipped and inline policy forms produce the same parsed menus and preserve validation."
+    }
+  }
+}

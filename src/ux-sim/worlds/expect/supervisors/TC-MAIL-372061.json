@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-372061": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-372061",
+      "reason": "The TC mail intake files one investigation with the original references and the evidence requirements for recurring build drift and the recovery KPI breach."
+    }
+  }
+}

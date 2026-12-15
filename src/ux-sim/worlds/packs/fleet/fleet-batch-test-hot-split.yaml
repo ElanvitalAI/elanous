@@ -1,0 +1,14 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HOT-FILE-SPLIT-FLEET-BATCH-TEST-3A63D0
+    module: src/ux-sim/sim-world/fleet/fleet-batch-test-hot-split.ts
+fixture:
+  original: src/worker/fleet-batch.test.ts
+  suites:
+    src/worker/fleet-batch-capacity.test.ts: 'RAM slots: 16 GiB'
+    src/worker/fleet-batch-summary.test.ts: 'only confirmed output PRs count'
+    src/worker/fleet-batch-slot-wait.test.ts: '0 slots → wait and re-measure'
+  replay:
+    goals: 12
+    peak: 3

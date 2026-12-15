@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HETERO-M2-BODY-ADAPTER-4-2": {
+      "expect": "green",
+      "greenSince": "2026-12-12 HETERO-M2-BODY-ADAPTER-4-2",
+      "reason": "Checks the published handoff and review verdicts through the same scenario as elan-organ/HETERO-BODY-REVIEW."
+    }
+  }
+}

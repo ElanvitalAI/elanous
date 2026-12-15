@@ -1,0 +1,6 @@
+# The ops command runs the supervisors proof through this shard name.
+schema: 1
+world: ops
+scenarios:
+  - id: OPS-RED-SAME-DIFF-NO-REPREGATE
+    module: src/ux-sim/sim-world/supervisors/red-same-diff-no-repregate.ts

@@ -31,7 +31,7 @@ export function formatRanking(r: CapacityRanking): string {
 
 /** The resource-facts boundary liveCapacityRanking reads (injectable so a scene drives the real function). */
 export interface CapacitySource {
-  resourceFacts(o: { fresh: boolean }): { hosts: readonly { host: string; ncpu?: number | null; load1?: number | null; loadAt?: string | null; memAvailGb?: number | null; health?: string; hq?: boolean }[] };
+  resourceFacts(o: { fresh: boolean }): { hosts: readonly { host: string; ncpu?: number | null; load1?: number | null; loadAt?: string | null; memAvailGb?: number | null; health?: string; hq?: boolean; guardian?: Readonly<Record<string, unknown>> }[] };
   hostsFor(kind: 'tsc', o: { facts: unknown }): string[];
 }
 /** Live: the routable tsc hosts (resource facts · hostsFor('tsc')) ranked by capacity · CPU-busy hosts last (LAND-BUSY-HOST-LAST). */
@@ -40,7 +40,7 @@ export function liveCapacityRanking(nowMs = Date.now(), src?: CapacitySource, po
   const rf = src ?? (require('../kit/resource-facts/index.js') as CapacitySource);
   const facts = rf.resourceFacts({ fresh: true });
   const routable = new Set(rf.hostsFor('tsc', { facts }));
-  const candidates = facts.hosts.filter(h => routable.has(h.host)).map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq }));
+  const candidates = facts.hosts.filter(h => routable.has(h.host)).map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq, guardian: h.guardian }));
   return withCpuBusyLast(rankHostsByCapacity(candidates, pol, nowMs), candidates, pol);
 }
 

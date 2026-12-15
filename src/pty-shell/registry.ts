@@ -23,7 +23,7 @@ import { getGlobalElementRegistry, publishElementEvent } from '../element-regist
 import { getSessionCwd } from '../session/working-dir.js';
 import { buildPtyEnv } from '../agent/identity-env.js';
 import { getCurrentPtyId } from '../agent/pty-identity.js';
-import { bunNativePtyAvailable, bunSpawnPty } from './bun-native-pty.js';
+import { bunNativePtyAvailable, bunSpawnPty, type BunPtySpawn } from './bun-native-pty.js';
 import { ptyAvailable } from './availability.js';
 export { ptyAvailable } from './availability.js';
 import { resolvePtyRef, canTransitionAccessMode, ptyIdSeparatorIndex, type PtyAccessMode, type PtyTransitionPolicy } from './pty-ref.js';
@@ -414,6 +414,7 @@ export function emitPtyEvent(ev: PtyEvent): void {
 }
 
 export interface StartOpts {
+  bunSpawnForTesting?: BunPtySpawn;
   /** Optional caller-minted canonical PTY id. Must match `<kind>_<8 lowercase hex>` exactly. */
   id?: string;
   cmd: string;
@@ -1477,6 +1478,7 @@ function spawnPty(opts: StartOpts): PtyAdapter {
       cachedSpawn = (o: StartOpts) => {
         const s = resolveSpawnShape(o);
         return bunSpawnPty(s.file, s.args, {
+          bunSpawnForTesting: o.bunSpawnForTesting,
           name: s.term, cols: s.cols, rows: s.rows, cwd: s.cwd, env: s.env,
         }) as PtyAdapter;
       };

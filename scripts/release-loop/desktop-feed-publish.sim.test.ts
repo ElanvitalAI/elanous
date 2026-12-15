@@ -235,3 +235,9 @@ test('bound graph commands require approval, then upload and verify using fake p
   expect(commands.at(-1)).toContain('--if-generation-match=0');
   expect(objects.has(policy.feed_prefix + folder + zip + '.blockmap')).toBe(true);
 });
+
+test('rejects a manifest whose sha512 does not match the staged artifact', () => {
+  const { root, ymlPath } = fixture();
+  writeFileSync(join(root, ymlPath), `version: 1.0.0-dev.4\npath: ${zip}\nsha512: ${Buffer.alloc(64).toString('base64')}\n`);
+  expect(() => planFeedPublish(root, policy)).toThrow('artifact-digest-mismatch');
+});

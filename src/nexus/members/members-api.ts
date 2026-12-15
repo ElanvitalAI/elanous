@@ -64,6 +64,7 @@ import {
 } from "./member-sessions.js";
 import { createMemberCloudBackupRoute } from "./member-cloud-backup-route.js";
 import { slugFromName } from "./member-handle-suggest.js";
+import { personalSpaceAppOrigin, personalSpaceHost } from "../../members/personal-space.js";
 import {
   createDeploymentGrantRoute,
   type DeploymentGrantRouteOptions,
@@ -664,6 +665,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
   ) {
     throw new Error("member web origin must be a fixed HTTPS origin");
   }
+  // Recheck on click too. A key can be revoked or the relay disconnected since rendering.
+  function canEnterWebChat(memberId: string, handle: string, linked: boolean): boolean {
+    if (!linked || !options.webChatHandoff) return false;
+    const slot = options.store.appSlotForMember(memberId);
+    return !!slot && options.webChatServing?.({ appSlug: slot.appSlug, handle, memberId }) === true;
+  }
+
   const kcbSuccess = new URL(
     options.kcbSuccessRedirectUri ?? "/app/board/",
     webOrigin,
@@ -814,7 +822,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
       ...publicAppSlot(
         slot,
         userSlug
-          ? "https://" + slot.appSlug + "--" + userSlug + ".elanous.app/"
+          ? personalSpaceAppOrigin(userSlug, slot.appSlug)
           : (options.publicAppUrl?.(slot) ?? null),
       ),
       userSlug,
@@ -1372,14 +1380,15 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           : null;
         if (!member || !sessionToken)
           return json({ error: "unauthorized" }, 401);
-        const handle = options.store.handleForMember(member.id);
-        const handoffUrl =
-          handle !== null
-            ? options.webChatHandoff?.issue({
-                handle,
-                memberId: member.id,
-              })
-            : undefined;
+        let handoffUrl: string | undefined;
+        try {
+          const handle = options.store.handleForMember(member.id);
+          if (handle && canEnterWebChat(member.id, handle, options.store.listMemberKeys(member.id).length > 0)) {
+            handoffUrl = options.webChatHandoff?.issue({ handle, memberId: member.id });
+          }
+        } catch {
+          return json({ error: "webchat-unavailable" }, 503);
+        }
         if (!handoffUrl)
           return json({ error: "webchat-unavailable" }, 503);
         return withCors(
@@ -1427,20 +1436,9 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
               const keys = options.store.listMemberKeys(member.id);
               let webChatUrl: string | undefined;
               try {
-                const slot =
-                  keys.length > 0 && handle !== null
-                    ? options.store.appSlotForMember(member.id)
-                    : null;
-                webChatUrl =
-                  slot &&
-                  handle !== null &&
-                  options.webChatServing?.({
-                    appSlug: slot.appSlug,
-                    handle,
-                    memberId: member.id,
-                  }) === true
-                    ? new URL("/v1/members/webchat-handoff", request.url).toString()
-                    : undefined;
+                if (handle && canEnterWebChat(member.id, handle, keys.length > 0)) {
+                  webChatUrl = new URL("/v1/members/webchat-handoff", request.url).toString();
+                }
               } catch {
                 webChatUrl = undefined;
               }
@@ -1462,7 +1460,7 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           })(),
           // The handle address <handle>.elanous.app is shown as text only: the relay serves <app>--<user>
           // hosts, and the web /app redirects to «곧 열립니다», so neither is a button target.
-          myElanous: { handleAddress: handle ? `${handle}.elanous.app` : null },
+          myElanous: { handleAddress: handle ? personalSpaceHost(handle) : null },
           // MEMBER-CONNECT-APPROVE-HOME: only requests this member already opened while signed in.
           connectRequests: (() => {
             try {
@@ -1472,9 +1470,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             }
           })(),
           siteUrl: new URL("/", webOrigin).toString(),
-          // MEMBER-JOURNEY S3: the handle confirmation step moved from the static site
-          // (/members/) onto the member server itself — same origin as this home.
-          handleStepUrl: new URL("/v1/members/handle", webOrigin).toString(),
+          // The site hosts the signup handle form and is the allowed origin for PUT /handle.
+          handleStepUrl: new URL("/members/", webOrigin).toString(),
           // MEMBER-APP-ADDRESS-NO-INVITE-1213 (대표 12-13): every signed-up member may open an app address —
           // an event/invite code no longer gates it (it only marks the signup's source and its benefit).
           appName: (() => {

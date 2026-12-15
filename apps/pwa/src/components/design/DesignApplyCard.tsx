@@ -1,0 +1,139 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { requestDesignApply, type DesignApplyAction, type DesignApplyClient, type DesignApplyResult } from '../../lib/design/design-boards-client';
+
+const buttonStyle = 'rounded-md border border-border px-2 py-1 text-sm disabled:opacity-50';
+
+export function DesignApplyCard({ client, boardId, dataEl, properties, disabled }: {
+  client: DesignApplyClient;
+  boardId: string;
+  dataEl: string;
+  properties: Record<string, string>;
+  disabled: boolean;
+}) {
+  const [outcome, setOutcome] = useState<{ version: number; result: Extract<DesignApplyResult, { ok: true }> | null; error: string | null; uncertain?: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [approvedId, setApprovedId] = useState<{ version: number; id: string } | null>(null);
+  const [applied, setApplied] = useState(false);
+  const inFlight = useRef(false);
+  // Compare values rather than object identity: the editor may recreate an equivalent properties object.
+  // Increment on every change, including A→B→A, so an old response can never become current again.
+  const key = JSON.stringify([boardId, dataEl, disabled, Object.entries(properties).sort(([a], [b]) => a.localeCompare(b))]);
+  const current = useRef({ key, client, version: 0 });
+  if (current.current.key !== key || current.current.client !== client) {
+    current.current = { key, client, version: current.current.version + 1 };
+  }
+  const version = current.current.version;
+  const result = outcome?.version === version ? outcome.result : null;
+  const error = outcome?.version === version ? outcome.error : null;
+  const receiptKey = `design-apply:${boardId}`;
+  useEffect(() => {
+    const id = window.sessionStorage?.getItem(receiptKey);
+    if (!id) return;
+    let cancelled = false;
+    void requestDesignApply(client, boardId, { action: 'status', id }).then(reply => {
+      if (cancelled || current.current.version !== version) return;
+      if (!reply.ok || reply.status !== 'approved') {
+        window.sessionStorage?.removeItem(receiptKey);
+        return;
+      }
+      setApprovedId({ version, id });
+      setApplied(reply.applied === true);
+      setOutcome({ version, result: reply, error: null });
+    });
+    return () => { cancelled = true; };
+  }, [receiptKey, client, boardId, version]);
+  useEffect(() => {
+    if (!approvedId || approvedId.version !== version || disabled || applied) return;
+    let cancelled = false;
+    let checking = false;
+    const timer = window.setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const reply = await requestDesignApply(client, boardId, { action: 'status', id: approvedId.id });
+        if (!cancelled && current.current.version === version && reply.ok && reply.status === 'approved' && reply.applied) {
+          setApplied(true);
+          window.location.reload();
+        }
+      } catch { /* A transient polling failure must not create another goal or refresh early. */ }
+      finally { checking = false; }
+    }, 3000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [approvedId, version, disabled, applied, client, boardId]);
+
+  const send = async (action: DesignApplyAction) => {
+    if (inFlight.current || disabled || current.current.version !== version) return;
+    if (action.action === 'rollback') {
+      if (approvedId?.version !== version || approvedId.id !== action.id) return;
+    } else if (action.action !== 'preview' && (result?.status !== 'ready' || result.id !== action.id)) return;
+    inFlight.current = true;
+    setBusy(true);
+    setOutcome(null);
+    try {
+      let reply = await requestDesignApply(client, boardId, action);
+      if (current.current.version !== version) return;
+      // A closed card after an approval may mean its success response was lost.
+      if (action.action === 'approve' && !reply.ok && reply.status === 409 && reply.reason === 'confirmation closed or expired') {
+        reply = await requestDesignApply(client, boardId, { action: 'status', id: action.id });
+        if (current.current.version !== version) return;
+        if (!reply.ok) {
+          setOutcome({ version, result, uncertain: true, error: '승인 결과를 확인할 수 없습니다. 새 골을 만들기 전에 기존 골을 확인하세요.' });
+          return;
+        }
+      }
+      if (action.action === 'status' && !reply.ok) {
+        setOutcome({ version, result, uncertain: true, error: '승인 결과를 확인할 수 없습니다. 새 골을 만들기 전에 기존 골을 확인하세요.' });
+      } else if (reply.ok) {
+        if (reply.status === 'approved') {
+          if (action.action === 'preview') {
+            setOutcome({ version, result: null, error: '예상치 못한 승인 응답입니다. 기존 골을 확인하세요.' });
+            return;
+          }
+          setApprovedId({ version, id: action.id });
+          window.sessionStorage?.setItem(receiptKey, action.id);
+          setApplied(reply.applied === true);
+        }
+        if (reply.status === 'rolled-back') {
+          setApplied(false);
+          setApprovedId(null);
+          window.sessionStorage?.removeItem(receiptKey);
+        }
+        setOutcome({ version, result: reply, error: null });
+      }
+      else setOutcome({ version, result: reply.status === 409 ? null : result, error: reply.reason });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section data-el="design.canvas.apply" className="space-y-2 border-t border-border pt-3" aria-busy={busy}>
+      {result?.status === 'ready' ? (
+        <section className="space-y-2 rounded-md border border-border p-2" aria-label="코드 변경 확인" data-el="design.canvas.apply.confirm">
+          <h3 className="break-all text-sm font-medium">{result.file}</h3>
+          <pre className="max-h-64 overflow-auto rounded bg-muted p-2 text-xs">{result.diff}</pre>
+          <div className="flex gap-2">
+            {outcome?.uncertain && <button type="button" className={buttonStyle} disabled={busy || disabled} data-el="design.canvas.apply.status"
+              onClick={() => void send({ action: 'status', id: result.id })}>승인 결과 다시 확인</button>}
+            <button type="button" className={buttonStyle} disabled={busy || disabled || outcome?.uncertain} data-el="design.canvas.apply.approve"
+              onClick={() => void send({ action: 'approve', id: result.id })}>승인하고 골 생성</button>
+            <button type="button" className={buttonStyle} disabled={busy || disabled || outcome?.uncertain} data-el="design.canvas.apply.reject"
+              onClick={() => void send({ action: 'reject', id: result.id })}>거절</button>
+          </div>
+        </section>
+      ) : (
+        <button type="button" className={buttonStyle} disabled={disabled || busy || !Object.keys(properties).length}
+          data-el="design.canvas.apply.preview" onClick={() => void send({ action: 'preview', dataEl, properties })}>코드로 반영</button>
+      )}
+      {result?.status === 'approved' && <p className="break-all text-xs" role="status">하니스 골 생성됨 <code>{result.goalFile}</code> · {applied ? 'CSS 적용 확인됨. 변경된 화면을 확인하세요.' : 'CSS는 아직 적용되지 않았습니다. 적용이 확인되면 브라우저가 새로고침됩니다.'}</p>}
+      {result?.status === 'approved' && approvedId?.version === version && applied && <button type="button" className={buttonStyle} disabled={busy || disabled}
+        onClick={() => void send({ action: 'rollback', id: approvedId.id })}>CSS 조건부 되돌리기</button>}
+      {result?.status === 'rolled-back' && <p role="status">CSS 되돌림 완료</p>}
+      {result?.status === 'rejected' && <p className="text-xs" role="status">변경 거절됨</p>}
+      {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
+    </section>
+  );
+}

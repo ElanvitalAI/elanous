@@ -1,7 +1,8 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireTickLock } from '../tick-lock/index.js';
-import { MINUTE, missingRequired, probeTrouble, recovered, testRunQueueReason, type Candidate, type DoctorPolicy, type Draft, type Facts, type NonBindingRed, type ObservationRx } from './index.js';
+import { evalSignal } from '../pipeline-council/index.js';
+import { doctorReadings, MINUTE, missingRequired, probeTrouble, recovered, testRunQueueReason, type Candidate, type DoctorPolicy, type Draft, type Facts, type NonBindingRed, type ObservationRx } from './index.js';
 
 export interface Episode extends Draft {
   id: string;
@@ -9,6 +10,8 @@ export interface Episode extends Draft {
   failures: number;
   checked: number | null;
   notified?: boolean;
+  rung?: number;
+  exhausted_notice_day?: string;
   state: 'open' | 'ongoing' | 'verified' | 'failed';
   hosts: string[];
 }
@@ -79,6 +82,7 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
 
     let outcome = 'clear';
     let rx: ObservationRx | undefined;
+    let escalation: { rung: number; previous_owner: string; new_owner: string; deadline_at: string } | undefined;
     let latency: number | null = null;
     const selected = candidate ?? draft;
     const validDraft = draft?.action.trim() && draft.owner.trim() && draft.metric.trim()
@@ -90,11 +94,43 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
     if (draft && validDraft) {
       const existing = state.episodes.find(row => row.cause_key === draft.cause_key && row.state !== 'verified');
       if (existing) {
+        outcome = 'ongoing';
         if (existing.state === 'open') {
           ports.settle({ ...existing, state: 'ongoing' });
           existing.state = 'ongoing';
         }
-        outcome = 'ongoing';
+        const ladder = policy.escalation;
+        const lastStep = existing.rung === undefined ? existing.checked ?? existing.opened : existing.opened;
+        if (existing.state === 'failed' && selected?.cause_key === existing.cause_key && ladder
+          && at - lastStep >= ladder.escalate_after_min * MINUTE) {
+          const rungs = (ladder.causes[existing.cause_key] ?? ladder.default).rungs;
+          // Legacy episodes are on rung 1. The policy lists only the prescriptions above it.
+          const rung = existing.rung ?? 1;
+          const next = rungs[rung - 1];
+          if (next) {
+            const nextRung = rung + 1;
+            const row: Episode = { ...existing, ...draft, id: `${existing.id}:rung-${nextRung}`,
+              rung: nextRung, owner: next.owner ?? existing.owner, action: next.action,
+              due_at: new Date(at + policy.due_min * MINUTE).toISOString(), opened: at, checked: null,
+              failures: 0, state: 'open', hosts: facts.overloadedHosts };
+            const deliveredTo = ports.prescribe(row);
+            escalation = { rung: nextRung, previous_owner: existing.owner, new_owner: row.owner, deadline_at: row.due_at };
+            rx = { action: row.action, owner: row.owner, deadline_at: row.due_at, signal: row.metric,
+              ...(deliveredTo && deliveredTo !== row.owner ? { delivered_to: deliveredTo } : {}),
+              evidence: { reading: facts.metrics[row.metric] ?? null, bound: row.bound, reason: row.cause_reason, verify: row.verify } };
+            Object.assign(existing, row);
+            latency = state.sample ? (at - state.sample.first) / MINUTE : 0;
+            outcome = 'escalated';
+          } else {
+            outcome = 'ladder-exhausted';
+            escalation = { rung, previous_owner: existing.owner, new_owner: existing.owner, deadline_at: existing.due_at };
+            if (existing.exhausted_notice_day !== day) {
+              ports.notice(`doctor:ladder-exhausted:${existing.cause_key}:${day}`, ladder.exhausted_notice_owner,
+                `OP card · Bottleneck Doctor exhausted rung ${rung} for ${existing.cause_key}. ${existing.owner}: ${existing.action}. Verify ${existing.verify}. Due ${existing.due_at}.`);
+              existing.exhausted_notice_day = day;
+            }
+          }
+        }
       } else if (throttles[draft.owner] || state.episodes.some(row =>
         row.owner === draft.owner && at - row.opened < ownerWindow)) {
         const throttle = throttles[draft.owner] ??= { since: at, suppressed: 0 };
@@ -118,7 +154,7 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
         outcome = 'prescribed';
       }
     }
-    if (coveredSample && state.sample && (outcome === 'prescribed' || outcome === 'ongoing')) state.sample.covered = true;
+    if (coveredSample && state.sample && (outcome === 'prescribed' || outcome === 'ongoing' || outcome === 'escalated' || outcome === 'ladder-exhausted')) state.sample.covered = true;
     const hold = state.episodes.some(row => row.metric === 'host_load_per_cpu' && row.state !== 'verified');
     write(home, 'delegation-hold.json', { hold, hosts: hold ? facts.overloadedHosts : [], at: new Date(at).toISOString() });
     // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR ①: no red is «clear» only when the required KPIs were read — a null lands/greens
@@ -141,9 +177,10 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
     }
     if (outcome === 'clear' && missing.length) outcome = 'unmeasured';
     const trouble = probeTrouble(facts, policy);
-    const causeReason = selected?.cause_reason ?? unresolved?.reason ?? testRunQueueReason(facts.metrics);
+    const causeReason = selected?.cause_reason ?? unresolved?.reason ?? testRunQueueReason(facts.metrics, policy, facts.at);
     const report = { at: new Date(at).toISOString(), outcome, cause: selected?.cause_key ?? unresolved?.cause ?? null,
       ...(rx ? { rx } : {}),
+      ...escalation,
       ...(causeReason ? { cause_reason: causeReason } : {}),
       ...(missing.length ? { missing } : {}), ...(trouble.failed.length || trouble.slow.length ? { probe_trouble: trouble } : {}),
       kpi: { bottleneck_detect_to_prescription_min: latency, missed_kpi_drops: state.missed } };
@@ -162,8 +199,10 @@ export function verify(root: string, facts: Facts, policy: DoctorPolicy, ports: 
     const state = readState(home);
     for (const row of state.episodes) {
       if (row.state === 'verified' || facts.at < Date.parse(row.due_at) + policy.remeasure_min * MINUTE) continue;
-      if (facts.metrics[row.metric] == null) continue;
-      if (recovered(row, facts)) {
+      const signal = policy.checks[row.metric]?.signal;
+      const verdict = signal ? evalSignal(signal, doctorReadings(facts), facts.at).red : undefined;
+      if (verdict === null || (!signal && facts.metrics[row.metric] == null)) continue;
+      if (signal ? verdict === false : recovered(row, facts)) {
         ports.settle({ ...row, state: 'verified' });
         row.state = 'verified';
         continue;
@@ -172,11 +211,13 @@ export function verify(root: string, facts: Facts, policy: DoctorPolicy, ports: 
       row.checked = facts.at;
       row.failures++;
       // 12-09 09:50 audit: due 09:28 passed with failures 1 · ongoing and nobody took it — the first miss hands it on in the same tick
-      if (row.failures === 1) ports.succeed?.(row);
+      if (row.failures === 1 && row.rung === undefined) ports.succeed?.(row);
       if (row.failures >= policy.failures_before_card) {
         // The human node owns the COS handoff. Keep the failed episode until measured recovery.
         ports.settle({ ...row, state: 'failed' });
         row.state = 'failed';
+        // Escalated prescriptions advance via cycle. The exhausted ladder owns the daily COS card.
+        if (row.rung !== undefined) row.notified = true;
       }
     }
     const hold = state.episodes.some(row => row.metric === 'host_load_per_cpu' && row.state !== 'verified');

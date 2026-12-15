@@ -11,31 +11,65 @@
 // Saves run one at a time and only the newest board is sent next — a late answer never undoes a newer edit.
 // Out of scope here: the «디자인 엘란» chat box under the panel (follow-up).
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
-import { DESIGN_DEVICES, DESIGN_DEVICE_SPECS, switchDesignDevice, type DesignBoard, type DesignDevice, type DesignFrame, type DesignLayer } from '../../../../../src/design/design-model';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
+import { buildDesignSourceMap, DESIGN_DEVICES, DESIGN_DEVICE_SPECS, switchDesignDevice, type DesignBoard, type DesignDevice, type DesignFrame, type DesignLayer } from '../../../../../src/design/design-model';
 import {
   applyLayerStyleEdit,
   createLatestWinsSaver,
   findDesignLayer,
+  layerDisplayText,
   layerStyleFieldText,
   parseLayerStyleInput,
   resolveLayerVisual,
   type LatestWinsSaver,
   type LayerStyleProp,
 } from '../../../../../src/design/layer-style-edit';
+import {
+  DESIGN_SPLIT_MODES,
+  SPLIT_MODE_SHOWS,
+  browserElementToLayer,
+  layerToBrowserElement,
+  loadSplitMode,
+  splitModeKey,
+  saveSplitMode,
+  type BrowserElementRef,
+  type DesignBrowserBridge,
+  type DesignSplitMode,
+  type SplitModeStorage,
+} from '../../../../../src/design/browser-split';
+
+import type { DesignApplyClient } from '../../lib/design/design-boards-client';
+import { DesignApplyCard } from './DesignApplyCard';
+import {
+  designBrowserTarget, designBrowserTargets, designLayerForBrowserPick, readDesignBrowserLayout,
+} from '../../../../desktop/src/design/live-preview';
 
 export interface DesignCanvasEditorProps {
   board: DesignBoard;
   frameId: string;
+  applyClient?: DesignApplyClient;
   /** Persist the board. Resolve with the stored board (or nothing). Rejections show «저장 실패». */
   onSave: (board: DesignBoard) => Promise<DesignBoard | void> | DesignBoard | void;
   /** Clock for `updatedAt` on edits (tests pin it). */
   now?: () => string;
+  /** ED5: where the view (canvas only · side by side · browser only) is remembered. Default: the page's localStorage. */
+  storage?: SplitModeStorage | null;
+  /** ED5: the Elanous browser beside the canvas. Absent = the browser views say it is not connected. */
+  browser?: DesignBrowserBridge;
+}
+
+export type { DesignBrowserBridge };
+
+const MODE_LABEL: Record<DesignSplitMode, string> = { canvas: '캔버스만', split: '나란히', browser: '브라우저만' };
+
+function pageStorage(): SplitModeStorage | null {
+  try { return typeof window !== 'undefined' ? (window.localStorage ?? null) : null; } catch { return null; }
 }
 
 type SaveState = 'clean' | 'dirty' | 'saving' | 'saved' | 'error';
 
 const FIELDS: ReadonlyArray<{ prop: LayerStyleProp; label: string; placeholder: string }> = [
+  { prop: 'text', label: 'Text content', placeholder: 'Visible text' },
   { prop: 'fill', label: '채우기', placeholder: '예: --accent' },
   { prop: 'radius', label: '모서리', placeholder: '예: 8' },
   { prop: 'padding', label: '패딩', placeholder: '예: 16 · 24' },
@@ -60,8 +94,37 @@ function firstLayerId(layers: readonly DesignLayer[]): string | null {
   return layers[0]?.id ?? null;
 }
 
-export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }: DesignCanvasEditorProps) {
+export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, applyClient, storage, browser }: DesignCanvasEditorProps) {
   const [board, setBoard] = useState<DesignBoard>(initialBoard);
+  const modeStorage = storage === undefined ? pageStorage() : storage;
+  const { id: boardId, projectId } = initialBoard;
+  const readMode = useCallback(() => {
+    try {
+      if (modeStorage && modeStorage.getItem(splitModeKey(boardId)) === null) {
+        return readDesignBrowserLayout(modeStorage, projectId);
+      }
+    } catch { /* Storage may be disabled. */ }
+    return loadSplitMode(modeStorage, boardId);
+  }, [boardId, projectId, modeStorage]);
+  const [mode, setModeState] = useState<DesignSplitMode>(readMode);
+  // The remembered view follows the board: another board opens in ITS last view.
+  useEffect(() => { setModeState(readMode()); }, [readMode]);
+  const setMode = (next: DesignSplitMode) => { setModeState(next); saveSplitMode(modeStorage, boardId, next); };
+  // One line about the canvas ↔ browser link (why a selection could not follow), cleared by the next selection that links.
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+  // Is the desktop main on the other end of the browser bridge? (A bridge without the notion — a fake — is always connected.)
+  const [connected, setConnected] = useState<boolean>(() => browser?.connected ?? true);
+  useEffect(() => {
+    setConnected(browser?.connected ?? true);
+    return browser?.onConnected?.(setConnected);
+  }, [browser]);
+  // The native browser fills this column while a browser view is on (the bridge reports its rect to the desktop).
+  const [browserSlot, setBrowserSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!browser?.mount || !browserSlot) return;
+    browser.mount(browserSlot);
+    return () => browser.mount?.(null);
+  }, [browser, browserSlot]);
   const frame: DesignFrame | undefined = board.frames.find((f) => f.id === frameId);
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     const f = initialBoard.frames.find((x) => x.id === frameId);
@@ -98,6 +161,53 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }
   }, [frame, selectedInFrame]);
 
   const layer = selectedInFrame;
+  const dataEl = layer?.dataEl;
+  const mapping = dataEl && applyClient ? buildDesignSourceMap(board)[dataEl] : undefined;
+  const canApply = mapping?.source && mapping.frameId === frameId && mapping.layerId === layer?.id;
+  const browserSelectors = useMemo(() => frame && [...new Set(designBrowserTargets(frame.layers).map(({ target }) => target.selector))], [frame]);
+
+  const selectLayer = (id: string) => {
+    setSelectedId(id);
+    setRefusal(null);
+    setHexChoice(null);
+  };
+  const shows = SPLIT_MODE_SHOWS[mode];
+  const frameIdNow = frame?.id ?? '';
+  const layerIdNow = layer?.id ?? null;
+  const target = layerIdNow ? layerToBrowserElement(board, frameIdNow, layerIdNow) : null;
+  const linked = target?.ok ? target : designBrowserTarget(layer);
+  const selector = linked?.selector ?? null;
+  const targetUrl = linked?.url;
+  const targetRefusal = target && !target.ok && !linked ? target.reason : null;
+
+  // Canvas → browser: a selection made here outlines the same element in the browser; no link → say why.
+  useEffect(() => {
+    browser?.highlight(shows.browser ? selector : null, shows.browser ? targetUrl : undefined);
+    setLinkNote(shows.browser ? targetRefusal : null);
+  }, [layerIdNow, frameIdNow, shows.browser, browser, connected, selector, targetUrl, targetRefusal]);
+
+  // Browser → canvas: a pick in the browser selects its layer (same frame only); no link → say why, keep the selection.
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  useEffect(() => {
+    if (!shows.browser || !browser) return;
+    return browser.onElementSelected((el) => {
+      const hit = browserElementToLayer(boardRef.current, el);
+      if (!hit.ok) {
+        const currentFrame = boardRef.current.frames.find((f) => f.id === frameIdNow);
+        const id = currentFrame && el.selector && el.url
+          ? designLayerForBrowserPick(currentFrame.layers, { selector: el.selector, url: el.url, matches: el.matches })
+          : null;
+        if (id) { selectLayer(id); setLinkNote(null); }
+        else setLinkNote(hit.reason);
+        return;
+      }
+      if (hit.frameId !== frameIdNow) { setLinkNote('That element belongs to another frame of this board'); return; }
+      setLinkNote(null);
+      // The selection effect above then outlines the same element again (idempotent), so no echo guard is needed.
+      selectLayer(hit.layerId);
+    });
+  }, [shows.browser, browser, frameIdNow]);
   const explicitHex = hexChoice ?? Boolean(layer?.style?.fill);
   const tokenNames = useMemo(() => Object.keys(board.themeTokens).sort(), [board.themeTokens]);
 
@@ -111,7 +221,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }
 
   const apply = (prop: LayerStyleProp, text: string) => {
     if (!layer) return;
-    if (text.trim() === layerStyleFieldText(board, layer, prop) && !(prop === 'fill' && explicitHex !== Boolean(layer.style?.fill))) {
+    if ((prop === 'text' ? text : text.trim()) === layerStyleFieldText(board, layer, prop) && !(prop === 'fill' && explicitHex !== Boolean(layer.style?.fill))) {
       clearRefusalFor(prop);
       return;
     }
@@ -145,15 +255,29 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }
     saverRef.current!.request(board);
   };
 
+  const columns = mode === 'canvas' ? 'grid-cols-[220px_minmax(0,1fr)_300px]'
+    : mode === 'split' ? 'grid-cols-[220px_minmax(0,1fr)_minmax(0,1fr)_300px]' : 'grid-cols-[220px_minmax(0,1fr)_300px]';
   return (
-    <div data-el="design.canvas.editor" className="grid h-full min-h-[480px] grid-cols-[220px_minmax(0,1fr)_300px] border-t border-border">
+    <div className="flex h-full min-h-[480px] flex-col"
+      data-design-browser-selectors={shows.browser ? JSON.stringify(browserSelectors) : undefined}>
+    <div role="group" aria-label="보기" data-el="design.canvas.view" className="flex items-center gap-2 border-t border-border px-4 py-2">
+      {DESIGN_SPLIT_MODES.map((m) => (
+        <button key={m} type="button" data-el={`design.canvas.view.${m}`} aria-pressed={mode === m} onClick={() => setMode(m)}
+          className="rounded border border-border bg-background px-3 py-1 text-sm aria-pressed:ring-2 aria-pressed:ring-primary">
+          {MODE_LABEL[m]}
+        </button>
+      ))}
+      {linkNote && <span data-el="design.canvas.link-note" role="status" className="text-xs text-muted-foreground">{linkNote}</span>}
+    </div>
+    <div data-el="design.canvas.editor" data-view={mode} className={`grid min-h-0 flex-1 ${columns} border-t border-border`}>
       <nav data-el="design.canvas.layers" aria-label="레이어" className="overflow-auto border-r border-border p-3">
         <h2 className="mb-2 text-sm font-semibold">레이어</h2>
         <ul role="tree" className="space-y-0.5 text-sm">
-          <LayerTree layers={frame.layers} depth={0} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setRefusal(null); setHexChoice(null); }} />
+          <LayerTree layers={frame.layers} depth={0} selectedId={selectedId} onSelect={selectLayer} />
         </ul>
       </nav>
 
+      {shows.canvas && (
       <section data-el="design.canvas.stage" aria-label="캔버스" className="flex flex-col items-center gap-4 overflow-auto bg-muted/40 p-8">
         <div role="group" aria-label="Device frame" className="flex gap-2">
           {DESIGN_DEVICES.map((device) => (
@@ -164,8 +288,17 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }
             </button>
           ))}
         </div>
-        <FramePreview board={board} frame={frame} selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setRefusal(null); setHexChoice(null); }} />
+        <FramePreview board={board} frame={frame} selectedId={selectedId} onSelect={selectLayer} />
       </section>
+      )}
+
+      {shows.browser && (
+        <section ref={setBrowserSlot} data-el="design.canvas.browser" aria-label="브라우저" className="relative flex flex-col items-center justify-center gap-2 border-l border-border bg-background p-4 text-sm text-muted-foreground">
+          {browser && connected
+            ? <p data-el="design.canvas.browser.status">브라우저와 연결됨 — 요소를 고르면(🎯) 서로 강조됩니다.</p>
+            : <p data-el="design.canvas.browser.status" role="status">{browser ? '브라우저에 연결하는 중… (Elanous 데스크톱 앱에서만 연결됩니다)' : '브라우저가 연결되지 않았습니다. Elanous Browser 탭에서 페이지를 여세요.'}</p>}
+        </section>
+      )}
 
       <aside data-el="design.canvas.props" aria-label="속성" className="space-y-3 overflow-auto border-l border-border p-4">
         <h2 className="text-sm font-semibold" data-el="design.canvas.props.title">
@@ -224,9 +357,21 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now }
           </button>
           <span data-el="design.canvas.save-status" role="status" className="text-xs text-muted-foreground">{SAVE_LABEL[saveState]}</span>
         </div>
+        {applyClient && layer && dataEl && canApply && (
+          <DesignApplyCard
+            key={JSON.stringify([board.id, frame.id, layer.id, mapping?.source])}
+            client={applyClient}
+            boardId={board.id}
+            dataEl={dataEl}
+            properties={layerCssProperties(board, layer)}
+            disabled={refusal !== null}
+          />
+        )}
       </aside>
     </div>
+    </div>
   );
+
 }
 
 function FillSource({ board, layer }: { board: DesignBoard; layer: DesignLayer }) {
@@ -266,6 +411,13 @@ function LayerTree({ layers, depth, selectedId, onSelect }: {
   );
 }
 
+function layerCssProperties(board: DesignBoard, layer: DesignLayer): Record<string, string> {
+  return Object.fromEntries(Object.entries(layerCss(board, layer)).map(([key, value]) => [
+    key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`),
+    typeof value === 'number' && key !== 'fontWeight' ? `${value}px` : String(value),
+  ]));
+}
+
 function layerCss(board: DesignBoard, layer: DesignLayer): CSSProperties {
   const v = resolveLayerVisual(board, layer);
   return {
@@ -280,10 +432,11 @@ function layerCss(board: DesignBoard, layer: DesignLayer): CSSProperties {
 
 const PREVIEW_MAX_WIDTH = 560;
 
-function FramePreview({ board, frame, selectedId, onSelect }: {
-  board: DesignBoard; frame: DesignFrame; selectedId: string | null; onSelect: (id: string) => void;
+export function FramePreview({ board, frame, selectedId = null, onSelect, maxWidth = PREVIEW_MAX_WIDTH, maxHeight = Infinity }: {
+  board: DesignBoard; frame: DesignFrame; selectedId?: string | null; onSelect?: (id: string) => void;
+  maxWidth?: number; maxHeight?: number;
 }) {
-  const scale = Math.min(1, PREVIEW_MAX_WIDTH / frame.width);
+  const scale = Math.min(1, maxWidth / frame.width, maxHeight / frame.height);
   return (
     <div style={{ width: frame.width * scale, height: frame.height * scale }}>
       <div
@@ -299,21 +452,21 @@ function FramePreview({ board, frame, selectedId, onSelect }: {
 }
 
 function PreviewLayer({ board, layer, selectedId, onSelect }: {
-  board: DesignBoard; layer: DesignLayer; selectedId: string | null; onSelect: (id: string) => void;
+  board: DesignBoard; layer: DesignLayer; selectedId: string | null; onSelect?: (id: string) => void;
 }) {
   const selected = layer.id === selectedId;
   let body: ReactNode = null;
   if (layer.children?.length) {
     body = layer.children.map((c) => <PreviewLayer key={c.id} board={board} layer={c} selectedId={selectedId} onSelect={onSelect} />);
   } else if (layer.kind === 'text' || layer.kind === 'button' || layer.kind === 'component') {
-    body = layer.name;
+    body = layerDisplayText(layer);
   }
   const base = layer.kind === 'container' ? 'flex flex-col gap-3 p-4' : layer.kind === 'button' ? 'flex items-center justify-center p-3 font-medium' : layer.kind === 'input' ? 'h-12 rounded-md border border-neutral-300' : 'p-1';
   return (
     <div
       data-el="design.canvas.preview-layer"
       data-layer-id={layer.id}
-      onClick={(e) => { e.stopPropagation(); onSelect(layer.id); }}
+      onClick={onSelect ? (e) => { e.stopPropagation(); onSelect(layer.id); } : undefined}
       style={layerCss(board, layer)}
       className={`${base} ${selected ? 'outline outline-2 outline-offset-2 outline-sky-500' : ''}`}
     >

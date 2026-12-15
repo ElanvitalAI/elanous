@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runSmartMergeBacklog } from '../ux-sim/sim-world/supervisors/smart-merge-push-no-regate.js';
 import { tickLand, type LandDeps, type PrInfo } from './land-graph.js';
 
 const sha = (n: number) => `b${String(n).padStart(39, '0')}`;
@@ -143,4 +144,13 @@ describe('LAND-TICK-FINISHER-BUDGET', () => {
       expect(reads).toEqual([]);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+});
+
+test('smart-merge head takes a pregate slot next tick without changing FIFO or the cap for ordinary work', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'land-smart-merge-backlog-'));
+  try {
+    expect(await runSmartMergeBacklog(root, 1)).toEqual({
+      pushedTick: 1, pushedJobs: 1, batches: [[100, 0, 1], [2, 3, 4]],
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

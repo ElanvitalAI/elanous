@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-WEBTERM-PWSH
+    module: src/ux-sim/sim-world/desktop/win-webterm-pwsh.ts
+  - id: WIN-WEBTERM-PWSH-EDGES
+    module: src/ux-sim/sim-world/desktop/win-webterm-pwsh.ts

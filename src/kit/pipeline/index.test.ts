@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseLiaisonMap } from '../liaison/index.js';
-import { capsuleHealth, decideStageCapacity, foldPipelineBoard, landableCoverage, parsePipelineContract, stageStateOf, type BoardSources, type PipelineContract } from './index.js';
+import { capsuleHealth, capsuleIncidentStep, decideStageCapacity, foldPipelineBoard, landableCoverage, parsePipelineContract, stageStateOf, type BoardSources, type PipelineContract } from './index.js';
 import { pipelineLintFindings } from './live.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -113,5 +113,30 @@ describe('capsule health', () => {
   test('one success at the end clears the streak', () => {
     const rs = [{ doorOutcome: { ok: false } }, { doorOutcome: { ok: false } }, { doorOutcome: { ok: true } }];
     expect(capsuleHealth(rs, 50)).toEqual({ successRatio: 0.33, window: 3, failStreak: 0, lastError: null });
+  });
+  // JUDGE-CAPSULE-RATIO-FRESH scene (12-14): the judge's last 50 receipts ran 12-13 05:12Z → 12-14 03:37Z (18 ok · 32 failed ·
+  // the last 10 «HQ 임대 없음») and no capsule ran after; at 09:44Z the KPI still read 0.36 «위반» as if measured now.
+  test('receipts older than the freshness window are left out — none left = «모름» (null), not yesterday\'s ratio', () => {
+    const at = (iso: string, ok: boolean) => ({ finishedAt: iso, doorOutcome: { ok, summary: ok ? 'pass' : 'evidence run 은 본부(HQ 임대 보유) 호스트에서 실행한다' } });
+    const old = [...Array.from({ length: 18 }, () => at('2026-12-13T19:48:00.000Z', true)), ...Array.from({ length: 32 }, () => at('2026-12-14T03:37:56.970Z', false))];
+    const nowMs = Date.parse('2026-12-14T09:44:00.000Z');
+    expect(capsuleHealth(old, 50).successRatio).toBe(0.36);   // without the window: the stale value
+    expect(capsuleHealth(old, 50, { nowMs, maxAgeMin: 180 })).toEqual({ successRatio: null, window: 0, failStreak: 0, lastError: null, staleDropped: 50 });
+    // a fresh capsule counts on its own — the stale tail does not drag it
+    const fresh = [...old, at('2026-12-14T09:40:00.000Z', true)];
+    expect(capsuleHealth(fresh, 50, { nowMs, maxAgeMin: 180 })).toMatchObject({ successRatio: 1, window: 1, failStreak: 0, staleDropped: 50 });
+    // review r1: the window edge is inclusive (exactly 180 min old counts · 1 ms older does not)
+    const edge = new Date(nowMs - 180 * 60_000).toISOString();
+    const older = new Date(nowMs - 180 * 60_000 - 1).toISOString();
+    expect(capsuleHealth([at(older, false), at(edge, true)], 50, { nowMs, maxAgeMin: 180 })).toMatchObject({ successRatio: 1, window: 1, staleDropped: 1 });
+    // review r1 must-fix: a stale-only window neither raises nor resolves the capsule-failing incident; a fresh streak raises · a fresh success resolves
+    expect(capsuleIncidentStep(capsuleHealth(old, 50, { nowMs, maxAgeMin: 180 }), 8)).toBeNull();
+    expect(capsuleIncidentStep(capsuleHealth(old, 50), 8)).toBe('raise');
+    expect(capsuleIncidentStep(capsuleHealth(fresh, 50, { nowMs, maxAgeMin: 180 }), 8)).toBe('resolve');
+    // review r1 must-fix: a fresh success behind more infra refusals than the window is still found (the caller reads past the window)
+    const infra = Array.from({ length: 60 }, () => ({ finishedAt: '2026-12-14T09:42:00.000Z', doorOutcome: { ok: false, outcomeClass: 'infra' } }));
+    expect(capsuleHealth([at('2026-12-14T09:40:00.000Z', true), ...infra], 50, { nowMs, maxAgeMin: 180 })).toMatchObject({ successRatio: 1, window: 1 });
+    // a receipt with no finishedAt is not «recent» under the window
+    expect(capsuleHealth([{ doorOutcome: { ok: false } }], 50, { nowMs, maxAgeMin: 180 }).successRatio).toBeNull();
   });
 });

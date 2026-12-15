@@ -37,6 +37,7 @@ interface Manifest {
   path: string;
   version: string;
   zip: string;
+  sha512?: string;
 }
 
 interface ExpectedFeed {
@@ -79,12 +80,13 @@ function signed(pointer: Pointer): boolean {
 }
 
 function manifest(raw: string, path: string): Manifest {
-  const value = parse(raw) as { version?: unknown; path?: unknown } | null;
+  const value = parse(raw) as { version?: unknown; path?: unknown; sha512?: unknown } | null;
   if (typeof value?.version !== 'string' || !valid(value.version) || typeof value.path !== 'string' ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._+ -]*\.(?:zip|exe)$/.test(value.path)) {
+    !/^[a-zA-Z0-9][a-zA-Z0-9._+ -]*\.(?:zip|exe)$/.test(value.path) ||
+    (value.sha512 !== undefined && (typeof value.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(value.sha512)))) {
     throw new FeedFailure('invalid-manifest', path);
   }
-  return { path, version: value.version, zip: value.path };
+  return { path, version: value.version, zip: value.path, ...(value.sha512 === undefined ? {} : { sha512: value.sha512 as string }) };
 }
 
 function requireFile(path: string, reason: string): void {
@@ -140,6 +142,9 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
       for (const name of [item.zip, `${item.zip}.blockmap`]) {
         const source = resolve(stagedDir, folder, name);
         requireFile(source, name.endsWith('.blockmap') ? 'blockmap-missing' : 'artifact-missing');
+        if (name === item.zip && item.sha512 && createHash('sha512').update(readFileSync(source)).digest('base64') !== item.sha512) {
+          throw new FeedFailure('artifact-digest-mismatch', source);
+        }
         const object = `${policy.releases_prefix}${item.version}/${name}`;
         const existing = archivePaths.get(object);
         if (existing) throw new FeedFailure('archive-name-collision', object);

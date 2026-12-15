@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseKnowhowItems } from '../../seat-loop/seat-knowhow.js';
@@ -10,6 +10,7 @@ import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessag
 import { createBody, diagnoseRed, liveDeps, type DiagnosisRow, type FailedRun, type RedGate, type RetryRow, type RunDoctorDeps } from './run-doctor.js';
 import { runLockedTick } from '../../kit/tick-lock/locked-tick.js';
 import { admittedPregateHosts, pregateLane } from './run-lifecycle-shared.js';
+import { pregateFailedStage as failedStageOf } from '../../kit/failure-class/pregate.js';
 import { readHandStallPolicy } from "../../kit/hand-stall/index.js";
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
@@ -92,6 +93,20 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
     expect(diagnoseRed({ stage: 'baseline-focused', exit: 1, failure: 'FOCUSED_NEW_FAILURE', host: 'msb1' }).cls).toBe('focused-new-failure');
     expect(diagnoseRed({ stage: 'interference-ratchet', exit: 1, failure: null, host: 'mbp' })).toMatchObject({ cls: 'interference-ratchet', kind: 'content' });
     expect(diagnoseRed({ stage: 'changed-tsc', exit: 1, failure: null, host: 'mbp' }).cls).toBe('tsc-error');
+  });
+  test('RUN-DOCTOR-RED-STAGE-EXIT: light «name:exit» stages name the first failing stage and its exit · plain names keep the last', () => {
+    // 12-14 receipt 45728-bac3d06aaf17-msb1: the passing ratchet was read as the cause («ratchet:0-red · 분류 밖»)
+    expect(failedStageOf(['diff-check:0', 'focused:1', 'changed-tsc:1', 'ratchet:0'], { exit: 0, failure: 'focused' })).toEqual({ stage: 'focused', exit: 1 });
+    expect(failedStageOf(['diff-check:0', 'focused:124', 'ratchet:0'], { exit: 0, failure: 'focused' })).toEqual({ stage: 'focused', exit: 124 });
+    expect(failedStageOf(['diff-check:0', 'focused:0', 'ratchet:0'], { exit: 0, failure: 'ratchet' })).toEqual({ stage: 'ratchet', exit: null });
+    expect(failedStageOf(['diff-check:0', 'focused:0'], { exit: null, failure: 'MAIN_MERGE_CONFLICT (main 위 재적층 필요)' })).toEqual({ stage: 'merge-main', exit: null });
+    // review r1: an unknown failure on an all-zero RED never names a passing stage
+    expect(failedStageOf(['diff-check:0', 'focused:0'], { exit: null, failure: 'SOMETHING ELSE' })).toEqual({ stage: '', exit: null });
+    expect(diagnoseRed({ stage: '', exit: null, failure: 'SOMETHING ELSE', host: 'msb1' }).kind).toBe('unknown');
+    expect(failedStageOf(['merge-main', 'changed-tsc'], { exit: 2, failure: 'changed-tsc_RED' })).toEqual({ stage: 'changed-tsc', exit: 2 });
+    expect(failedStageOf([], { exit: null, failure: null })).toEqual({ stage: '', exit: null });
+    expect(diagnoseRed({ stage: 'ratchet', exit: 1, failure: 'ratchet', host: 'minim5' })).toMatchObject({ cls: 'rules-and-ratchets', kind: 'content' });
+    expect(diagnoseRed({ ...failedStageOf(['focused:124', 'ratchet:0'], { exit: 0, failure: null }), failure: null, host: 'msb1' })).toMatchObject({ cls: 'focused-timeout@msb1', kind: 'infra' });
   });
 });
 
@@ -289,7 +304,7 @@ test('slow RED receipt reads stop within the tick budget, checkpoint, and write 
   expect(elapsed).toBeLessThanOrEqual(25_000);
   expect(timeouts).toEqual([10_000, 10_000, 5_000]);
   expect(h.memory.readState().marks?.['pending:red-receipts']).toContain('host-a');
-  expect(JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'))).toMatchObject({ at: at.toISOString(), kpi: null });
+  expect(JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'))).toMatchObject({ at: at.toISOString(), kpi: null, kpiOk: null, partial: true });
   const next = new Date(T0 + 60_000);
   await tick(next);
   expect(elapsed).toBe(50_000);
@@ -335,4 +350,32 @@ test('fresh screen results accumulate across three independently constructed tic
     ['host-a:hand-2', 'screen host-a:hand-2'],
   ]);
   expect(totals).toEqual([null, null, 0]);
+});
+
+test.each(['history', 'output'] as const)('partial KPI without a wall budget protects %s', async surface => {
+  const h = harness(26);
+  try {
+    const policies = { ...h.card.policies };
+    delete policies.tick_wall_budget_sec;
+    const card = { ...h.card, policies };
+    h.deps.redGates = () => [];
+    const tick = (now: Date) => tickAgent(card, createBody({ stateRoot: h.root, card }, h.deps), h.ports, now);
+    expect((await tick(new Date(T0))).kpi).toBe(1);
+    const before = h.memory.readState();
+    h.deps.redGates = (_now, scan) => {
+      if (scan) scan.marks['pending:red-receipts'] = 'host-a';
+      return [];
+    };
+    const next = new Date(T0 + 60_000);
+    const report = await tick(next);
+    const after = h.memory.readState();
+    expect(report).toMatchObject({ partial: true, kpi: null, kpiOk: null });
+    expect(after.lastTickAt).toBe(next.toISOString());
+    if (surface === 'history') {
+      expect(after).toMatchObject({ lastKpi: 1, kpiOk: true, kpiHistory: before.kpiHistory });
+    } else {
+      expect(report.kpiLine).toContain('잠정(partial)');
+      expect(h.memory.cases(20).find(c => c.kind === 'tick' && c.at === next.toISOString())?.why).toContain('잠정(partial)');
+    }
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
 });

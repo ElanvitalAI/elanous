@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-CAPS-UNLOCK
+    module: src/ux-sim/sim-world/desktop/win-caps-unlock.ts
+  - id: WIN-CAPS-UNLOCK-EDGES
+    module: src/ux-sim/sim-world/desktop/win-caps-unlock.ts

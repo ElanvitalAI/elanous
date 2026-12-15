@@ -5,8 +5,8 @@
 //    graded the coordinators on a clock, remembered the previous cycle, routed a cure, or checked that the cure worked.
 // C: diagnosis and action must stay separate (an actor grading its own work never closes the loop): this module only observes →
 //    classifies → prescribes → verifies. The cure is the restorer's (GUARDIAN · deputy RUN-DOCTOR) through desired-state rows.
-// Q: seven vital signs per coordinator · a grade · a federation number · new findings once per episode · verify next cycle?
-// A: pure functions over the dump (no IO): `vitalsOf` (one AgentDump ⊕ the extras the live cycle reads) → `signsOf` (seven signs ·
+// Q: vital signs per coordinator · a grade · a federation number · new findings once per episode · verify next cycle?
+// A: pure functions over the dump (no IO): `vitalsOf` (one AgentDump ⊕ the extras the live cycle reads) → `signsOf` (vital signs ·
 //    ok/warn/fail/unknown with the one-line evidence) → `gradeOf` → `diagnose` (this cycle vs the previous state: new findings ·
 //    worsening · cleared · prescription verify/escalate) → the texts (card · digest · drill · rollup). Numbers = graphs/policies/
 //    coord-homeostasis.yaml. Live cycle = ./live.ts.
@@ -17,14 +17,14 @@
 import { parse } from 'yaml';
 import type { AgentDump } from '../../loop-agent/v3/loop-dump.js';
 
-export const SIGNS = ['alive', 'wired', 'responsive', 'acting', 'honest_kpi', 'promises', 'brain'] as const;
+export const SIGNS = ['alive', 'wired', 'responsive', 'acting', 'honest_kpi', 'promises', 'brain', 'escalation_route'] as const;
 export type Sign = typeof SIGNS[number];
 export const GRADES = ['healthy', 'degraded', 'sick', 'dead'] as const;
 export type Grade = typeof GRADES[number];
 export type SignState = 'ok' | 'warn' | 'fail' | 'unknown';
 const GRADE_RANK: Readonly<Record<Grade, number>> = { healthy: 0, degraded: 1, sick: 2, dead: 3 };
 export const GRADE_KO: Readonly<Record<Grade, string>> = { healthy: '건강', degraded: '저하', sick: '아픔', dead: '죽음' };
-export const SIGN_KO: Readonly<Record<Sign, string>> = { alive: '살아있음', wired: '배선', responsive: '응답', acting: '행동', honest_kpi: '정직한 KPI', promises: '약속', brain: '두뇌' };
+export const SIGN_KO: Readonly<Record<Sign, string>> = { alive: '살아있음', wired: '배선', responsive: '응답', acting: '행동', honest_kpi: '정직한 KPI', promises: '약속', brain: '두뇌', escalation_route: '올림 경로' };
 
 // ── policy ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -53,7 +53,7 @@ const CYCLE_FIELDS = [['windowMin', 'window_min'], ['rollupEveryMin', 'rollup_ev
   ['lightBudgetMs', 'light_budget_ms'], ['lightBudgetReadBytes', 'light_budget_read_bytes'], ['cardCooldownMin', 'card_cooldown_min'], ['stormMin', 'storm_min'], ['renotifyEveryMin', 'renotify_every_min'], ['lockStaleMin', 'lock_stale_min']] as const;
 const SIGN_NUMS: Readonly<Record<Sign, readonly string[]>> = {
   alive: ['warn_cadence_x'], wired: [], responsive: ['default_sla_min', 'fail_sla_x', 'backlog_growth_warn'],
-  acting: ['failure_ratio_warn', 'failure_ratio_fail', 'min_attempts'], honest_kpi: ['outcome_red_ratio'], promises: ['overdue_grace_min'], brain: ['failures_warn', 'failures_fail'],
+  acting: ['failure_ratio_warn', 'failure_ratio_fail', 'min_attempts'], honest_kpi: ['outcome_red_ratio'], promises: ['overdue_grace_min'], brain: ['failures_warn', 'failures_fail'], escalation_route: ['self_escalations_warn'],
 };
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const posNum = (v: unknown, at: string): number => { if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`coord-homeostasis policy: ${at} must be a positive number`); return v; };
@@ -150,11 +150,11 @@ export function vitalsOf(d: AgentDump, policy: HomeostasisPolicy, now: Date, x: 
   };
 }
 
-// ── seven signs ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── vital signs ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface SignReading { readonly sign: Sign; readonly state: SignState; readonly why: string }
 
-/** The seven vital signs (pure). `prevUnread` = this agent's unread at the previous cycle (trend) · `fleet` = situation outcome. */
+/** The vital signs (pure). `prevUnread` = this agent's unread at the previous cycle (trend) · `fleet` = situation outcome. */
 export function signsOf(v: Vitals, policy: HomeostasisPolicy, prevUnread: number | null, fleet: FleetOutcome | null): SignReading[] {
   const P = policy.signs; const out: SignReading[] = [];
   const r = (sign: Sign, state: SignState, why: string): void => { out.push({ sign, state, why }); };
@@ -202,13 +202,16 @@ export function signsOf(v: Vitals, policy: HomeostasisPolicy, prevUnread: number
     else if (missing.length) r('promises', 'unknown', `${missing.join('·')} 못 읽음 — ${shown}`);
     else r('promises', 'ok', '기한 지난 약속 0');
   }
-  // 7 brain — repeating LLM errors · self-addressed escalation
-  if (v.selfEscalations > 0) r('brain', 'fail', `자기 자신에게 올림 ${v.selfEscalations}`);
-  else if (v.brainFailures === null && v.brainErrorHits === 0) r('brain', 'unknown', '목소리 원장 못 읽음');
+  // 7 brain — repeating LLM errors
+  if (v.brainFailures === null && v.brainErrorHits === 0) r('brain', 'unknown', '목소리 원장 못 읽음');
   else {
     const n = Math.max(v.brainFailures ?? 0, v.brainErrorHits);
     r('brain', n >= P.brain.n.failures_fail! ? 'fail' : n >= P.brain.n.failures_warn! ? 'warn' : 'ok', `LLM 오류 ${n}`);
   }
+  // 8 escalation route — report self-addressed mail to the owner for follow-up.
+  if (v.selfEscalations >= P.escalation_route.n.self_escalations_warn!) r('escalation_route', 'warn', `자기 자신에게 올림 ${v.selfEscalations}`);
+  else if (v.unread === null) r('escalation_route', 'unknown', '우편 원장 못 읽음');
+  else r('escalation_route', 'ok', `자기 자신에게 올림 ${v.selfEscalations}`);
   return out;
 }
 
@@ -592,7 +595,7 @@ export function renderHomeostasisMd(d: Diagnosis): string {
   const rank = (g: Grade | null): number => (g ? GRADE_RANK[g] : -1);
   const out = [`# 연방 항상성 — ${d.at}`, '', `- ${homeostasisLine(d, 20)}`, `- 새 징후 ${d.newFindings.length} · 나빠짐 ${d.worsened.length} · 회복 ${d.cleared.length} · 처방 행 ${d.prescriptions.length}`,
     ...(d.unmeasured.length ? [`- 미측정(원천 없음): ${d.unmeasured.map(c => INFRA_KO[c]).join(' · ')}`] : []), '',
-    '## 조율자 활력 징후 7', '', `| 등급 | 주소 | ${SIGNS.map(s => SIGN_KO[s]).join(' | ')} |`, `|---|---|${SIGNS.map(() => '---').join('|')}|`];
+    `## 조율자 활력 징후 ${SIGNS.length}`, '', `| 등급 | 주소 | ${SIGNS.map(s => SIGN_KO[s]).join(' | ')} |`, `|---|---|${SIGNS.map(() => '---').join('|')}|`];
   for (const h of [...d.health].sort((a, b) => rank(b.grade) - rank(a.grade) || a.address.localeCompare(b.address))) {
     out.push(`| ${gradeCell(h.grade)} | ${h.address} | ${SIGNS.map(s => cell(h.signs.find(x => x.sign === s))).join(' | ')} |`);
   }

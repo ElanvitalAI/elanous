@@ -64,3 +64,42 @@ export function dispatchPath(preferred: ExecutionPath, ordinal: number, share: n
   const explore = Math.ceil((ordinal + 1) * share) > Math.ceil(ordinal * share);
   return explore ? (preferred === 'mission' ? 'capsule' : 'mission') : preferred;
 }
+
+export const GOAL_TIMEOUT_PHASES = ['boot', 'install', 'agent', 'tests'] as const;
+export type GoalTimeoutPhase = typeof GOAL_TIMEOUT_PHASES[number];
+
+export interface GoalPhaseTiming {
+  readonly phase: GoalTimeoutPhase;
+  readonly minutes: number;
+}
+
+export interface GoalTimeoutMeasurement {
+  readonly phases: readonly GoalPhaseTiming[];
+  readonly totalMinutes: number;
+  readonly dominant: GoalPhaseTiming | null;
+  readonly cut: GoalPhaseTiming | null;
+  readonly reason: string;
+}
+
+const PHASE_SET = new Set<string>(GOAL_TIMEOUT_PHASES);
+
+/** Measure one capsule envelope. Unknown phases and non-finite durations are refused; the longest measured phase is dominant. */
+export function measureGoalTimeout(input: readonly { phase?: unknown; minutes?: unknown }[], timeoutMinutes = 90): GoalTimeoutMeasurement | { error: string } {
+  if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) return { error: 'timeout threshold must be a positive finite number' };
+  const phases: GoalPhaseTiming[] = [];
+  for (const row of input) {
+    if (typeof row.phase !== 'string' || !PHASE_SET.has(row.phase)) return { error: `unknown phase: ${String(row.phase)}` };
+    if (typeof row.minutes !== 'number' || !Number.isFinite(row.minutes) || row.minutes < 0) return { error: `invalid duration for ${row.phase}` };
+    phases.push({ phase: row.phase as GoalTimeoutPhase, minutes: row.minutes });
+  }
+  if (!phases.length) return { error: 'no phase timings' };
+  const totalMinutes = phases.reduce((sum, row) => sum + row.minutes, 0);
+  const dominant = phases.reduce((best, row) => row.minutes > best.minutes ? row : best);
+  if (dominant.minutes <= Math.max(timeoutMinutes, totalMinutes) / 2) {
+    return { phases, totalMinutes, dominant, cut: null, reason: `no phase exceeds the cut boundary for the ${timeoutMinutes}-minute timeout` };
+  }
+  return {
+    phases, totalMinutes, dominant, cut: dominant,
+    reason: `cut ${dominant.phase}: ${dominant.minutes} of ${totalMinutes} minutes dominates the ${timeoutMinutes}-minute timeout`,
+  };
+}

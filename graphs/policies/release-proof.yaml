@@ -26,3 +26,8 @@ preauth:
     auto: [red-0, dry-run-exact-cut, open-hold-0, notes-present, cut-head-prepared]
     # surgery = quick-surgery semantics: a non-critical red passes only with a recorded reason (cell knownIssue, else --waive-reason).
     surgery: [critical-red-0, noncritical-red-waived, dry-run-exact-cut, open-hold-0, notes-present, cut-head-prepared]
+
+notes:
+  what_you_get: hard # hard or advisory for an empty section in a release with changes
+  brain: brain-base
+  timeout_ms: 45000

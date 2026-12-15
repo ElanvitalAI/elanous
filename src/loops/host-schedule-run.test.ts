@@ -200,3 +200,14 @@ describe('RAIL-HOSTS-FROM-WORLD-FACTS-2 · host-schedule-run regression suite', 
     expect(dispatched).toEqual([SHA_2, SHA_2, SHA_2]);
   });
 });
+
+test('Windows without sh reports needs-sh and leaves the stamp absent', async () => {
+  const stamp = join(workDir, 'stamp');
+  const row = await hostScheduleRun({
+    input: { vars: { stateRoot: workDir, seatState: workDir } },
+    nodeInput: { command: 'echo hi', stamp },
+  }, { home: workDir, shellDeps: { platform: 'win32', env: {}, existsSync: () => false, gitExecPath: () => undefined } });
+  expect(row.outcome).toBe('error');
+  expect(row.error).toBe('needs-sh');
+  expect(existsSync(stamp)).toBe(false);
+});

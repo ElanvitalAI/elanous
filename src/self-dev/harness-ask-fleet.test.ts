@@ -17,13 +17,18 @@ const policy = parseFleetBatchPolicy(readFileSync('graphs/policies/worker-fleet.
 const host = { hostname: 'hq-test', totalRamMb: 65536, freeRamMb: 32000, cpus: 18, load1: 88 };
 const byHost = { 'hq-test': { idle: 0, working: 4 }, 'worker-a': { idle: 1, working: 3 }, 'worker-b': { idle: 2, working: 0 } };
 
+test('an unresolved local ask cannot fall through to local execution', () => {
+  expect(planAskFleet({ requested: 'local', host, hqHost: null, hqIdentity: 'unknown', byHost, policy }))
+    .toEqual({ substrate: 'fleet', host: null, why: 'HQ identity unknown — refuse_local_on_hq requires a verified host' });
+});
+
 test('HQ without capacity plans a remote fleet host and explains why', () => {
-  expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', byHost, policy })).toMatchObject({ substrate: 'fleet', host: 'worker-b', why: expect.stringContaining('cpu') });
+  expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', hqIdentity: 'hq', byHost, policy })).toMatchObject({ substrate: 'fleet', host: 'worker-b', why: expect.stringContaining('cpu') });
 });
 
 test('the plan picks only a conductor-routable non-preemptible host — a spot with more idle never wins', () => {
   const census = { 'hq-test': { idle: 0, working: 4 }, 'spot-1': { idle: 9, working: 0 }, 'worker-b': { idle: 1, working: 2 } };
-  expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', byHost: census, policy, routable: new Set(['worker-b']) }))
+  expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', hqIdentity: 'hq', byHost: census, policy, routable: new Set(['worker-b']) }))
     .toMatchObject({ substrate: 'fleet', host: 'worker-b' });
   // a census host the conductor does not place on (unknown to its purpose list) is never planned either
   expect(planAskFleet({ requested: 'fleet', host, hqHost: 'hq-test', byHost: { 'worker-z': { idle: 5, working: 0 } }, policy, routable: new Set(['worker-b']) }))
@@ -44,9 +49,9 @@ test('a plan with no host writes one fleet-refused row with reason and next acti
 });
 
 test('local and pod are preserved when automatic overflow does not apply', () => {
-  expect(planAskFleet({ requested: 'local', host: { ...host, load1: 0 }, hqHost: 'hq-test', byHost, policy })).toMatchObject({ substrate: 'local' });
+  expect(planAskFleet({ requested: 'local', host: { ...host, load1: 0 }, hqHost: 'hq-test', hqIdentity: 'hq', byHost, policy })).toMatchObject({ substrate: 'local' });
   expect(planAskFleet({ requested: 'pod', host, hqHost: 'hq-test', byHost, policy })).toMatchObject({ substrate: 'pod' });
-  expect(planAskFleet({ requested: 'local', host, hqHost: 'another', byHost, policy })).toMatchObject({ substrate: 'local' });
+  expect(planAskFleet({ requested: 'local', host, hqHost: 'another', hqIdentity: 'other', byHost, policy })).toMatchObject({ substrate: 'local' });
 });
 
 test('explicit fleet selects a different host even away from HQ', () => {
@@ -116,7 +121,7 @@ test('harvest records the full result envelope, PR and head on the ask run exact
 });
 
 test('HQ without a remote candidate refuses rather than running locally', () => {
-  expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', byHost: {}, policy })).toMatchObject({ substrate: 'fleet', host: null, why: expect.stringContaining('no other host') });
+  expect(planAskFleet({ requested: 'local', host, hqHost: 'hq-test', hqIdentity: 'hq', byHost: {}, policy })).toMatchObject({ substrate: 'fleet', host: null, why: expect.stringContaining('no other host') });
 });
 
 test('conductor places one ask batch and harvests its envelope into the originating run', async () => {

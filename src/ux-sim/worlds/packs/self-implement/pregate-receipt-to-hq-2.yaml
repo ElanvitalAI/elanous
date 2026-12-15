@@ -1,0 +1,12 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: PREGATE-RECEIPT-TO-HQ-2
+    module: src/ux-sim/sim-world/self-implement/pregate-receipt-to-hq-2.ts
+fixture:
+  former: former-hq
+  owner: lease-hq
+  worker: gate-worker
+  pr: 42064
+  now: 1000
+  ttl: 1500

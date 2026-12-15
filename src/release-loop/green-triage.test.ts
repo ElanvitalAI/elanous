@@ -34,6 +34,15 @@ test('evidence refs: #N · PR #N · (#N) · pull/N; html entities and path segme
   expect(evidencePrRefs('#38414 x · PR #38415 · (#38416) · https://github.com/o/r/pull/38417 · &#39000; · a/#39001')).toEqual([38414, 38415, 38416, 38417]);
 });
 
+test('board PR references are deduplicated and still require a merge log entry', () => {
+  expect(evidencePrRefs('#123 pr:46595 merged:46596@abcdef pr:123')).toEqual([123, 46595, 46596]);
+  const result = triageGreen('0.4.16', [cell('LANDED', 'pr:39933'), cell('OPEN', 'merged:39999@abcdef')], {
+    merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [],
+  });
+  expect(result.rows.evidence.map(row => row.id)).toEqual(['LANDED']);
+  expect(result.rows.supply.map(row => row.id)).toEqual(['OPEN']);
+});
+
 test('fixture checklist + fake git log → three buckets', () => {
   const result = triageGreen('0.3.35', FIXTURE, { merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: ['39905-fedcba987654-msb1', 'x-0123456789ab-msb1'] });
   expect(result.counts).toEqual({ judge: 2, evidence: 1, supply: 3 });

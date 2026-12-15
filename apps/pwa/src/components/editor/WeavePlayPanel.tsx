@@ -3,14 +3,17 @@
 // WEAVE-PLAY-CANVAS — the Play result panel under the weave canvas:
 // ① output widget (web · terminal · design · message · json) ② edge table (axis · node · status · invariants · pass rate)
 // ③ live edit inspector (paused node · sim only) ④ assumption set preview (read-only YAML ⊕ diff line counts).
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { FramePreview } from '../design/DesignCanvasEditor';
+import { DaemonContext } from '../providers/DaemonProvider';
+import { getDesignBoard, type DesignBoard } from '../../lib/design/design-boards-client';
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { getWeavePlay, WEAVE_PLAY_OUTPUT_POLICY, type WeavePlayClient } from '@/lib/weave-play-api';
 import type { PlayOutput, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import type { CanvasGraph } from './graph-canvas-model';
 import { runPlay, type SessionUpdate } from './WeavePlayControl';
 import {
-  activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, elanSimUnlinked, edgeRowsSorted, INVARIANT_LABELS, liveEditDraft, OUTPUT_TAB_LABEL,
+  activeSet, canvasStatusOf, changedWith, continueRequest, designOutputView, elanSimUnlinked, edgeRowsSorted, INVARIANT_LABELS, liveEditDraft, OUTPUT_TAB_LABEL,
   outputTabs, passRateText, pickOutputTab, resultOf, setDiffLines, setYaml, tabOf, terminalWorkbenchCell, webSandboxFrame, type LiveEditDraft, type OutputTab, type WeavePlaySession,
 } from './weave-play-model';
 
@@ -24,6 +27,45 @@ export function TerminalOutput({ output }: { output: PlayOutput }) {
     <pre data-el="weave.play.output.terminal" data-empty={view.empty ? 'true' : undefined} className="max-h-48 overflow-auto rounded bg-black p-2 font-mono text-[11px] whitespace-pre text-green-200">{expanded ? view.full : view.lines.join('\n')}</pre>
     {view.canExpand && <button type="button" data-el="weave.play.output.terminal.full" aria-expanded={expanded}
       className="mt-1 text-[11px] underline" onClick={() => setExpanded((v) => !v)}>{expanded ? 'Last ' + WEAVE_PLAY_OUTPUT_POLICY.terminalTailLines + ' lines' : 'All'}</button>}
+  </div>;
+}
+
+function DesignReason({ children }: { children: string }) {
+  return <span data-el="weave.play.output.design.reason" className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">{children}</span>;
+}
+
+function DesignFrameThumbnail({ boardId, frameId, projectId }: NonNullable<ReturnType<typeof designOutputView>['target']>) {
+  const client = useContext(DaemonContext)?.client;
+  const [board, setBoard] = useState<DesignBoard | null | undefined>(undefined);
+  useEffect(() => {
+    if (!client) return;
+    let active = true;
+    void getDesignBoard(client, boardId, projectId).then((result) => {
+      if (active) setBoard(result.ok ? result.board : null);
+    });
+    return () => { active = false; };
+  }, [client, boardId, projectId]);
+
+  if (!client) return <DesignReason>디자인 보드에 연결할 수 없음</DesignReason>;
+  if (board === undefined) return <span role="status" className="text-xs">시안을 불러오는 중…</span>;
+  const frame = board?.frames.find((candidate) => candidate.id === frameId);
+  if (!board || !frame) return <DesignReason>디자인 프레임을 불러올 수 없음</DesignReason>;
+  return <FramePreview board={board} frame={frame} maxWidth={240} maxHeight={192} />;
+}
+
+function DesignOutput({ output }: { output: PlayOutput }) {
+  const { src, href, target, reason } = designOutputView(output);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  return <div data-el="weave.play.output.design" className="flex flex-col items-start gap-2">
+    {src && src !== failedSrc
+      ? <img data-el="weave.play.output.design.thumbnail" src={src} alt={output.title} referrerPolicy="no-referrer"
+          onError={() => setFailedSrc(src)} className="max-h-48 max-w-full rounded border border-border" />
+      : target
+        ? <div data-el="weave.play.output.design.thumbnail"><DesignFrameThumbnail key={href} {...target} /></div>
+        : !output.design && output.body && <div className="break-all text-xs">{output.body}</div>}
+    {reason && <DesignReason>{reason}</DesignReason>}
+    {failedSrc && failedSrc === src && !target && <DesignReason>시안 이미지를 불러올 수 없음</DesignReason>}
+    {href && <a data-el="weave.play.output.design.open" href={href} className="text-xs underline">디자인 캔버스에서 열기</a>}
   </div>;
 }
 
@@ -41,12 +83,7 @@ function OutputBody({ output }: { output: PlayOutput }) {
     </div>;
   }
   if (tab === 'terminal') return <TerminalOutput output={output} />;
-  if (tab === 'design') {
-    const src = designImageSrc(output.body);
-    return src
-      ? <img data-el="weave.play.output.design" src={src} alt={output.title} className="max-h-48 rounded border border-border" />
-      : <div data-el="weave.play.output.design" className="rounded border border-border p-2 text-xs"><strong>참조</strong> · {output.body}</div>;
-  }
+  if (tab === 'design') return <DesignOutput output={output} />;
   if (tab === 'message') {
     return <div data-el="weave.play.output.message" className="max-w-prose rounded-2xl rounded-bl-sm bg-sky-600/10 px-3 py-2 text-xs whitespace-pre-wrap">{output.body}</div>;
   }

@@ -109,7 +109,7 @@ export async function defaultCritpathDeps(log: (line: string) => void): Promise<
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },
     npmPublish: async ({ version, tgz }) => {
-      const r = await runNpmPublish({ input: { version, previousVersion: '' }, outputs: { publish: { outcome: 'ok' }, prepare: { candidate: tgz } } });
+      const r = await runNpmPublish({ input: { version }, outputs: { publish: { outcome: 'ok' }, prepare: { candidate: tgz } } });
       return { ok: r.outcome === 'ok', npm: r.npm, summary: r.summary };
     },
     verify: async (version, repo) => {

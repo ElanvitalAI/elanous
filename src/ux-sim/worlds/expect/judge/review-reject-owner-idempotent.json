@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-REJECT-OWNER-IDEMPOTENT": {
+      "expect": "red",
+      "reason": "REVIEW-REJECT-OWNER-IDEMPOTENT: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

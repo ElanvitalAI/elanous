@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { appendKnob, knobPath, loadElanLedgerPolicy } from '../elan-ledger/index.js';
 import { loadCard } from '../../loop-agent/card.js';
 import { readJournal } from '../../loop-agent/journal.js';
 import { agentHome } from '../../loop-agent/memory.js';
@@ -16,6 +17,7 @@ const firstPr = 43_000; // 출처: #43764 synthetic IDs for the 12-07 replay
 const authHeads = 35; // 출처: #43764 12-07 17:4x claude-acp auth failures
 const terraHeads = 7; // 출처: #43764 12-07 17:4x remaining exhausted heads
 const freeSlots = 20; // 출처: #43764 12-07 17:4x available review slots
+const tickCeiling = 10; // 출처: #46188 GUARDIAN review-loop.max_per_tick fixture — below the free slots · inside review_tick_actions 1–16
 const exhausted = 2; // 출처: #43764 two failures exhaust the configured single retry
 const msPerMinute = 60_000; // 출처: #43764 policy minutes converted to milliseconds
 const auth = 'Authentication required: Your Claude session has expired';
@@ -82,14 +84,22 @@ function world(stateRoot: string, count: number) {
   const complete = (prs: readonly { pr: number }[]) => {
     for (const { pr } of prs) { active.delete(pr); completed.add(pr); }
   };
-  return { waits, state, save, tick, fail, complete, train, overCap, home, card };
+  return { waits, state, save, tick, fail, complete, train, overCap, home, card, stateRoot };
 }
 
 const key = (pr: number) => runKey(pr, head);
 const targets = (plan: readonly { action: string; target: string }[], action = 'review') => plan.filter(step => step.action === action).map(step => step.target);
 
-test('12-07 17:4x: old auth and waiver counters recover within the live slot cap', async () => {
+// #46188 REVIEW-LOOP-TICK-CEILING: every action of a tick (review starts ⊕ settles) counts against the tick ceiling — the GUARDIAN
+// knob (absent → the stage-slots review ceiling) — and starts stay under the free review slots. The old counters still reset on the
+// first tick; the remaining heads start in wait order on later ticks, never more than the ceiling's actions per tick.
+test('12-07 17:4x: old auth and waiver counters recover within the live slot cap and the tick ceiling', async () => {
   await scene(authHeads + terraHeads, async sim => {
+    appendKnob(knobPath(sim.stateRoot, 'GUARDIAN', loadElanLedgerPolicy()), [{
+      kind: 'knob', id: 'review-retry-scope-fixture', elan: 'GUARDIAN', knob: 'review-loop.max_per_tick',
+      from: tickCeiling, to: tickCeiling, clamp: [1, 16], reason: 'fixture',
+      verify_at: now.toISOString(), revert_if: 'review_waiting > 0', status: 'kept', at: now.toISOString(),
+    }]);
     const old = sim.state();
     for (const { pr } of sim.waits) {
       old.retries[key(pr)] = exhausted;
@@ -98,15 +108,24 @@ test('12-07 17:4x: old auth and waiver counters recover within the live slot cap
     }
     sim.save(old);
     const all = sim.waits.map(w => key(w.pr));
-    expect(targets(await sim.tick(now))).toEqual(all.slice(0, freeSlots));
+    const first = await sim.tick(now);
+    expect(targets(first)).toEqual(all.slice(0, Math.min(freeSlots, tickCeiling)));
     expect(sim.state().retries).toEqual({});
     expect(sim.state().incidents).toEqual([]);
-    sim.complete(sim.waits.slice(0, freeSlots));
-    const next = new Date(now.getTime() + msPerMinute);
-    expect(targets(await sim.tick(next))).toEqual(all.slice(freeSlots, freeSlots + freeSlots));
-    sim.complete(sim.waits.slice(freeSlots, freeSlots + freeSlots));
-    expect(targets(await sim.tick(new Date(next.getTime() + msPerMinute)))).toEqual(all.slice(freeSlots + freeSlots));
-    expect(readJournal(sim.home, now.getTime(), next.getTime()).filter(row => row.action === 'retry-reset').map(row => row.target)).toEqual(all);
+    const started = [...targets(first)];
+    sim.complete(sim.waits.filter(w => started.includes(key(w.pr))));
+    let at = now;
+    for (let ticks = 1; started.length < all.length && ticks <= all.length; ticks += 1) {
+      at = new Date(at.getTime() + msPerMinute);
+      const plan = await sim.tick(at);
+      expect(plan.length).toBeLessThanOrEqual(tickCeiling);
+      const fresh = targets(plan);
+      expect(fresh).not.toEqual([]);
+      started.push(...fresh);
+      sim.complete(sim.waits.filter(w => fresh.includes(key(w.pr))));
+    }
+    expect(started).toEqual(all);
+    expect(readJournal(sim.home, now.getTime(), at.getTime()).filter(row => row.action === 'retry-reset').map(row => row.target)).toEqual(all);
   });
 });
 

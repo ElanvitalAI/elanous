@@ -1,0 +1,2 @@
+# Local seat inbox heartbeat. Remote seats use HQ mail stream presence.
+intervalMs: 30000

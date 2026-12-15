@@ -1,0 +1,47 @@
+# MISSION-AUTO-HARVEST (0.4.17 P0 · 대표 12-15 20:0x «클로드 손 없이도 착지 20 이상»)
+# S: supervisors launch agent missions (`eln mission run` · codex/agy) for board cells on hand hosts; the mission commits on its
+#    branch and stops — a Claude supervisor then pushed, opened the PR, ran the light pregate and queued the GREEN head by hand.
+# C: 12-15 13:10–19:45 the Claude supervisors were down; finished missions (MIGRATE-CLI · GIT-BUNDLE · PTY-SCENES · MISSION-NATIVE ·
+#    Atelier VIDEO follow-up) sat unharvested for hours while landings fell to 2–6/h.
+# Q: who harvests a finished supervisor mission when no supervisor is there?
+# A: the fleet conductor's one harvester. The launcher registers the mission once (`eln fleet mission-harvest register` → an inbox
+#    line the harvest node adopts under its own lock); when the mission ends the harvest node reads its branch on the host, ships it
+#    from the mission's checkout (push · PR titled with its goal id · draft when stacked), the pregate node places the light pregate
+#    on a gate host with room, and the pass node puts the GREEN head on hq-lane by the cell priority and writes PR · head · receipt
+#    on the cell evidence. Code: src/kit/fleet-conductor/mission-harvest.ts · graph-nodes.ts. Live by default — no shadow mode.
+# 세 얼굴: 관측 = conductor events `mission-harvest-*` ⊕ the ledger batch `adopted` row · 판단 근거 = the mission status ⊕ commits
+#   ahead of the base ⊕ the mission's own commit against main ⊕ the claim · 수복과 인계 = a live claim keeps the supervisor's harvest ·
+#   an unreadable branch or landing read is read again next tick · a failed ship is the conductor's ship retry (ship.retry_max) then a
+#   card ⊕ a «stranded mission result» mail to the registering seat (host · checkout · branch · commit).
+# MISSION-HARVEST-LANDED-BY-COMMIT (0.4.17 P0 · 12-16 01:55 KST mission 47735931 · commit fd1fe713 dropped): «landed» = the mission's
+#   head is an ancestor of the freshly fetched main, or main holds a commit with its patch-id (its whole diff since the fork, or every
+#   one of its commits) — the cell's earlier merged PR is never that proof (it is named on the event as cellPr only).
+schema: 1
+owner: DSP
+# the inbox file under the conductor's state home (append-only · the harvest node adopts each line once)
+inbox: mission-inbox.jsonl
+# commits on the mission branch ahead of this ref (on the hand host) are the mission's work · a stacked mission names its parent branch
+base: origin/main
+# a supervisor that registers with --claim keeps the harvest this long (renewed by registering again); after it the conductor harvests
+claim_min: 30
+# the main commits since the mission's fork read for its patch-id twin (newest first) · also the subjects read for the cell's earlier PR
+landed_scan: 400
+# {seat} {priority} {cell} {goal} {title} — the PR title names the goal id ({goal} = the registered goal, else the cell id)
+title: '[{seat}] {priority} {goal} — {title}'
+# hq-lane line note ({priority} = p0 | p1 from the cell priority) — the train boards p0 first
+lane_note: '{priority} head={head12} receipt={receipt} · mission-harvest {cell}'
+# cell evidence line (appended · never overwrites)
+evidence_line: 'mission-harvest: PR #{pr} head={head12} receipt={receipt} · light pregate GREEN · hq-lane {priority}'
+# board priority words that ride the lane as p0 (everything else p1)
+p0_priorities: [P0]
+# a GREEN mission PR whose hq-lane line or cell evidence could not be written retries on the next pass ticks, this many in all
+pass_retry_max: 6
+# C2 — a mission whose provider never worked is relaunched on the other provider (`eln mission relaunch` on its host · same prompt ·
+# folder · output), and that host's provider gets a failure fact in the world ledger (the brain door's brain-observed row — the door
+# classifies the worker's reason). «Never worked» is read from the mission's last body try only (structural signals the worker records ·
+# #46686 r1: never words in a log): the mission FAILED ⊕ its result file was not written ⊕ (the body failed to start — one of
+# start_classes, the worker's zero-turn start verdict — or it produced zero provider items).
+relaunch:
+  max: 1                              # relaunches per registered mission
+  swap: { codex: agy, agy: codex }    # the other provider
+  start_classes: [auth, unavailable, gatekeeper, timeout-at-handshake]   # the worker's startupClass words (mission-out.ts)

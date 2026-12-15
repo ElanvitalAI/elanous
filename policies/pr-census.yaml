@@ -1,0 +1,3 @@
+apiVersion: elanous.ai/pr-census-policy-v1
+# Maximum remote patch fallbacks per census call; overflow fails closed before any patch request.
+maxDiffFallbacks: 32

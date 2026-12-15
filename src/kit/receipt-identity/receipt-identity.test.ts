@@ -280,8 +280,9 @@ describe('receipt identity → review admission (real git · the 4 literal scene
 
   test('waiver carries over a main merge', () => {
     const { r, h0, h1 } = merged();
-    const a = reviewAdmission(facts(r, h1, { reviews: [{ head: h0, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: 't' }],
-      waivers: [{ pr: 7, head: h0, by: 'OP', reason: 'over-strict', at: 't' }] }), HOLD);
+    // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the waiver answers the FAIL it was signed after.
+    const a = reviewAdmission(facts(r, h1, { reviews: [{ head: h0, verdict: 'fail', reviewer: 'gpt-6.1-terra', at: '2026-12-05T01:00:00Z' }],
+      waivers: [{ pr: 7, head: h0, by: 'OP', reason: 'over-strict', at: '2026-12-05T02:00:00Z' }] }), HOLD);
     expect(a.admit && a.via).toBe('waiver');
     expect(a.carried?.kind).toBe('waiver');
   });

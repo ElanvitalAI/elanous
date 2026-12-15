@@ -33,6 +33,9 @@ export interface CapacityRubricPolicy {
     spot_tsc_floor: { deadlineMin: number };
   };
   prescribe: { hygieneClass: string; ledger: string; spotAskTtlMin: number };
+  /** GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: per rule, the capacity knobs GUARDIAN writes on the finding's host (world registry ·
+   *  `eln world host set --cap` door · range-checked there) — the lever pulled at once, no PR · absent = card only. */
+  knobRx: Partial<Record<RubricId, Readonly<Record<string, number>>>>;
 }
 type Rec = Record<string, unknown>;
 const bad = (m: string): never => { throw new Error(`guardian-capacity-rubric policy: ${m}`); };
@@ -55,6 +58,11 @@ export function parseCapacityRubricPolicy(text: string): CapacityRubricPolicy {
       spot_tsc_floor: { deadlineMin: num(f, 'deadline_min', 'rows.spot_tsc_floor') },
     },
     prescribe: { hygieneClass: str(p, 'hygiene_class', 'prescribe'), ledger: str(p, 'ledger', 'prescribe'), spotAskTtlMin: num(p, 'spot_ask_ttl_min', 'prescribe') },
+    knobRx: Object.fromEntries(Object.entries(rec(d.knob_rx ?? {}, 'knob_rx')).map(([rule, v]) => {
+      if (rule !== 'stranded_capacity' && rule !== 'spot_tsc_floor') bad(`knob_rx.${rule}: only host rules (stranded_capacity · spot_tsc_floor) name a host`);
+      const knobs = rec(v, `knob_rx.${rule}`);
+      return [rule, Object.fromEntries(Object.keys(knobs).map(k => [k, num(knobs, k, `knob_rx.${rule}`)]))];
+    })),
   };
 }
 export const loadCapacityRubricPolicy = (path = capacityRubricPolicyPath()): CapacityRubricPolicy => parseCapacityRubricPolicy(readFileSync(path, 'utf8'));
@@ -68,6 +76,9 @@ export interface RubricInput {
   spots: readonly SpotWorkerRow[] | null;
   /** the tsc floor in GB (land-checks-remote.yaml slots.mem_gb.tsc ⊕ mem_reserve_gb · memFloorGb) · null = unreadable → row unmeasured */
   tscFloorGb: number | null;
+  /** GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: one host's own tsc floor (mem_gb.tsc ⊕ its ledger mem_reserve_gb) · absent = tscFloorGb for all
+   *  (terra #46009 r1: a spot GUARDIAN gave a lower reserve must not be graded on the global floor). */
+  tscFloorFor?: (host: string, gateOnly: boolean) => number;
   /** HOST-KIND-MEM-RESERVE: the floor of a gate-only spot (lower reserve) · absent = tscFloorGb · a spot carrying `hand` keeps tscFloorGb */
   gateSpotTscFloorGb?: number | null;
 }
@@ -124,10 +135,11 @@ export function capacityRubric(input: RubricInput, pol: CapacityRubricPolicy, no
       if (w.state !== 'ready' || !(w.roles ?? []).includes('gate')) continue;
       const ram = spotRamGiB(w.why);
       if (ram === null) { unread.push(w.host); continue; }   // a ready gate worker whose RAM is not readable is unmeasured, not ok
-      const floor = (w.roles ?? []).includes('hand') ? input.tscFloorGb : (input.gateSpotTscFloorGb ?? input.tscFloorGb);
-      if (ram >= floor) continue;
+      const gateOnly = !(w.roles ?? []).includes('hand');
+      const hostFloor = input.tscFloorFor?.(w.host, gateOnly) ?? (gateOnly ? input.gateSpotTscFloorGb ?? input.tscFloorGb : input.tscFloorGb);
+      if (ram >= hostFloor) continue;
       under++;
-      findings.push({ rule: 'spot_tsc_floor', subject: w.host, state: 'fail', why: `${w.host} RAM ${ram} GB < tsc floor ${floor} GB · gate 역할(tsc 슬롯 0)`, spotAsk: 0, deadlineMin: R.spot_tsc_floor.deadlineMin });
+      findings.push({ rule: 'spot_tsc_floor', subject: w.host, state: 'fail', why: `${w.host} RAM ${ram} GB < tsc floor ${hostFloor} GB · gate role (0 tsc slots)`, spotAsk: 0, deadlineMin: R.spot_tsc_floor.deadlineMin });
     }
     readings.push({ rule: 'spot_tsc_floor', state: under ? 'fail' : unread.length ? 'unknown' : 'ok', why: `gate spot < floor ${under}${unread.length ? ` · RAM 미측정 ${unread.slice(0, 4).join(',')}` : ''}` });
   }
@@ -150,12 +162,48 @@ function tail(path: string, bytes: number): string {
   try { const size = fstatSync(fd).size; const n = Math.min(size, bytes); const b = Buffer.alloc(n); readSync(fd, b, 0, n, size - n); return b.toString('utf8'); } finally { closeSync(fd); }
 }
 /** stateRoot = the instance state (GUARDIAN's desired-state ledger) · root = the RES graph-state (spot ask · this node's own ledger). */
-export interface RubricDeps { stateRoot: string; root: string; now: Date; policy: CapacityRubricPolicy; input: () => RubricInput }
+/** One knob write the rubric asked for (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER) — the registry door's answer, kept in the run row. */
+export interface KnobWrite { host: string; rule: RubricId; knobs: Readonly<Record<string, number>>; result: string; why: string }
+export interface RubricDeps {
+  stateRoot: string; root: string; now: Date; policy: CapacityRubricPolicy; input: () => RubricInput;
+  /** The world-registry write door (live: liveWriteKnobs = host-registry.ts writeHost as loop:guardian · range-checked and audited
+   *  there) · absent = no knob write (a replay without a ledger). */
+  writeKnobs?: (host: string, knobs: Readonly<Record<string, number>>, reason: string) => { result: string; why: string };
+}
+/** The live door: `eln world host set <host> --cap k=v --by loop:guardian --reason …` (one audited world-actor row, or a refusal row). */
+export function liveWriteKnobs(host: string, knobs: Readonly<Record<string, number>>, reason: string): { result: string; why: string } {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const hr = require('../resource-ledger/host-registry.js') as typeof import('../resource-ledger/host-registry.js');
+  const plan = hr.writeHost({ op: 'set', host, by: 'loop:guardian', reason, capacity: knobs });
+  try { // the next read in this process sees the new row
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).resetResourceFactsCache();
+  } catch { /* cache reset is best effort */ }
+  return { result: plan.result, why: plan.why };
+}
 export function runCapacityRubric(d: RubricDeps): Rec {
   const { readings, findings } = capacityRubric(d.input(), d.policy, d.now);
   const ledger = join(d.stateRoot, d.policy.prescribe.ledger);
   const known = new Set(tail(ledger, 2_000_000).split('\n').filter(x => x.includes('"capacity-rubric:')).map(x => { try { return String((JSON.parse(x) as Rec).finding); } catch { return ''; } }));
-  const rows = findings.map(f => prescriptionRow(f, d.policy, d.now)).filter(r => !known.has(String(r.finding)));
+  // GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: a host finding with a knob prescription pulls the lever at once — the registry write door
+  // (range-checked · audited · noop when the row already holds it). The card below stays the trail; the next pick reads the row.
+  const knobWrites: KnobWrite[] = [];
+  const write = d.writeKnobs;
+  for (const f of write ? findings : []) {
+    const knobs = d.policy.knobRx[f.rule];
+    if (!knobs || !Object.keys(knobs).length || (f.rule !== 'stranded_capacity' && f.rule !== 'spot_tsc_floor')) continue;
+    let out: { result: string; why: string };
+    try { out = write!(f.subject, knobs, `capacity-rubric:${f.rule} — ${f.why}`.slice(0, 300)); }
+    catch (error) { out = { result: 'error', why: error instanceof Error ? error.message : String(error) }; }
+    knobWrites.push({ host: f.subject, rule: f.rule, knobs, ...out });
+  }
+  // a knob write the door did not apply (refused · proposed · error) is not a fix: its finding's card says so and the node's
+  // outcome is knob-refused (terra #46009 r1 — never «ok» over a failed lever). noop = the row already holds it = fine.
+  const failedWrite = new Map(knobWrites.filter(k => k.result !== 'applied' && k.result !== 'noop').map(k => [`${k.rule}:${k.host}`, k] as const));
+  const rows = findings.map(f => {
+    const row = prescriptionRow(f, d.policy, d.now); const k = failedWrite.get(`${f.rule}:${f.subject}`);
+    return k ? { ...row, why: `${String(row.why)} · knob write ${k.result}: ${k.why}`.slice(0, 600), knobWrite: { result: k.result, why: k.why } } : row;
+  }).filter(r => !known.has(String(r.finding)));
   mkdirSync(dirname(ledger), { recursive: true });
   for (const r of rows) appendFileSync(ledger, `${JSON.stringify(r)}\n`);
   // spot ask: the larger of the standing ask and this one (never lowers a fresher ask the KPI graph wrote)
@@ -176,10 +224,10 @@ export function runCapacityRubric(d: RubricDeps): Rec {
       renameSync(tmp, p); asked = extra;
     }
   }
-  const row = { at: d.now.toISOString(), readings, findings: findings.length, prescribed: rows.map(r => r.finding), spotAsk: asked };
+  const row = { at: d.now.toISOString(), readings, findings: findings.length, prescribed: rows.map(r => r.finding), spotAsk: asked, knobWrites };
   const own = join(root, 'capacity-rubric'); mkdirSync(own, { recursive: true });
   appendFileSync(join(own, 'ledger.jsonl'), `${JSON.stringify(row)}\n`);
-  return { outcome: 'ok', ...row };
+  return { outcome: failedWrite.size ? 'knob-refused' : 'ok', ...row };
 }
 
 function liveDeps(): RubricDeps {
@@ -191,18 +239,20 @@ function liveDeps(): RubricDeps {
   const stateRoot = process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot();
   const policy = loadCapacityRubricPolicy();
   let cached: RubricInput | null = null;
-  return { stateRoot, root: resRoot(seatState), now: new Date(), policy, input: () => {
+  return { stateRoot, root: resRoot(seatState), now: new Date(), policy, writeKnobs: liveWriteKnobs, input: () => {
     if (cached) return cached;
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const lc = require('../land-graph/land-checks-remote.js') as typeof import('../land-graph/land-checks-remote.js');
-    let tscFloorGb: number | null = null; let gateSpotTscFloorGb: number | null = null;
-    try { const s = lc.loadLandChecksPolicy().slots; tscFloorGb = s ? lc.memFloorGb('tsc', s) : null; gateSpotTscFloorGb = s ? lc.memFloorGb('tsc', s, 'gate-spot') : null; } catch { /* unmeasured */ }
+    let slots: ReturnType<typeof lc.loadLandChecksPolicy>['slots'];
+    try { slots = lc.loadLandChecksPolicy().slots; } catch { /* unmeasured */ }
     let spots: SpotWorkerRow[] | null = null; try { const w = (JSON.parse(readFileSync(join(resRoot(seatState), 'spot-workers', 'fleet.json'), 'utf8')) as { workers?: unknown }).workers; spots = Array.isArray(w) ? w as SpotWorkerRow[] : null; } catch { /* unreadable → unmeasured */ }
-    const facts = rf.resourceFacts({ fresh: true }).hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq }));
+    const facts = rf.resourceFacts({ fresh: true }).hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq, guardian: h.guardian }));
     cached = { trainLines: tail(join(stateRoot, 'land-graph', 'train.jsonl'), policy.tailBytes), landLines: tail(join(stateRoot, 'land-graph', 'ledger.jsonl'), policy.tailBytes),
-      facts, capacity: loadCapacityPolicy(), spots, tscFloorGb, gateSpotTscFloorGb };
+      facts, capacity: loadCapacityPolicy(), spots, tscFloorGb: slots ? lc.memFloorGb('tsc', slots) : null,
+      gateSpotTscFloorGb: slots ? lc.memFloorGb('tsc', slots, 'gate-spot') : null,
+      ...(slots ? { tscFloorFor: (host: string, gateOnly: boolean) => lc.memFloorGb('tsc', lc.hostSlots(slots!, facts.find(f => f.host === host)), gateOnly ? 'gate-spot' : 'permanent') } : {}) };
     return cached;
   } };
 }

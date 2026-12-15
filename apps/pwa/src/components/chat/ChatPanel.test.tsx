@@ -148,3 +148,9 @@ test('bare webchat origin hides list polling and restores the active member sess
     { path: '/v1/sessions/store/one?ifExists=1', init: undefined },
   ]);
 });
+
+// DESKTOP-DEFAULT-HOME-GENERIC (0.4.15 Windows rehearsal): a new person's main window is the general home — no domain bar on top.
+test('the chat page (the first main view) carries no domain launcher: no «Stock indicators»', async () => {
+  await mount(true);
+  expect(JSON.stringify(tree!.toJSON())).not.toContain('Stock indicators');
+});

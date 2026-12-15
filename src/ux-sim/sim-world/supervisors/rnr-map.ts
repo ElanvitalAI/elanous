@@ -12,8 +12,8 @@
 // Seeds pick the domain / stage / order. Expectations are literals (rule 11).
 import { readFileSync } from 'node:fs';
 import { Command } from 'commander';
-import { parse, stringify } from 'yaml';
-import { fanoutLines, gapLine, LIAISON_MAP_PATH, lintRnr, parseLiaisonMap, readLoopAgentFacts, situationFrom, type LiaisonMap } from '../../../kit/liaison/index.js';
+import { stringify } from 'yaml';
+import { fanoutLines, gapLine, LIAISON_MAP_PATH, lintRnr, parseLiaisonMap, readLoopAgentFacts, resolveLiaisonPolicy, situationFrom, type LiaisonMap } from '../../../kit/liaison/index.js';
 import { registerRnrCommands } from '../../../cli/rnr-cli.js';
 import { DEFAULT_ORG, mergeOrg } from '../../../org/org-map.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -59,7 +59,7 @@ const FIXTURE_RNR = (): Y => ({
 const STAGES = ['공급', '배정', '구현', 'pregate', '리뷰', '판정', '착지', '레일'] as const;
 const IRREVERSIBLE = ['착지:직권 착지', '레일:판 발행', 'LLM 배분:비용 상한', '머신 관리:편입·방출', '본부 이사:이사'] as const;
 
-const realYaml = (): Y => parse(readFileSync(LIAISON_MAP_PATH, 'utf8')) as Y;
+const realYaml = (): Y => resolveLiaisonPolicy(readFileSync(LIAISON_MAP_PATH, 'utf8'));
 /** The real map with the fixture rnr, then `edit` applied to the raw YAML object. */
 function mapWith(edit: (y: Y) => void = () => {}, rnr: Y | null = FIXTURE_RNR()): LiaisonMap {
   const y = realYaml();

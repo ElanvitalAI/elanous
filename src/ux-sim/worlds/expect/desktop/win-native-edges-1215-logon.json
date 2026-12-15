@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215-LOGON": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-EDGES-1215-B",
+      "reason": "Windows logon ledger overrides the common ledger"
+    }
+  }
+}

@@ -10,7 +10,8 @@ import { registerSecretBackupCommands } from './secret-backup-cli.js';
 test('eln secret backup push, status and restore use member session and local identity without printing values', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'secret-backup-command-'));
   const store = createMemberStore({ path: join(dir, 'members.sqlite') });
-  const route = createMemberCloudBackupRoute({ memberStore: store, dbPath: join(dir, 'backups.sqlite') });
+  const route = createMemberCloudBackupRoute({ memberStore: store, dbPath: join(dir, 'backups.sqlite'),
+    now: () => new Date('2026-11-14T00:00:00Z') });
   try {
     // 'secrets' is explicit opt-in only (OP #130717 ①): provision perks plan for member A; unprovisioned free denies secrets.
     store.provisionPlan({

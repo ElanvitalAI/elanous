@@ -36,6 +36,7 @@ export type SupplyResult =
 
 // ── 대상 ────────────────────────────────────────────────────────────────────
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+const ITEM_RE = /^(?:cred:)?[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
 export function parseSupplyTarget(raw: string): SupplyTarget | null {
   const t = raw.trim();
@@ -51,7 +52,6 @@ export interface SupplyPolicy { readonly allow: ReadonlyArray<{ readonly item: s
 
 /** 키 모양 거부 — sk-·ghp_·ems_·emt_·eyJ·긴 무작위. */
 export const SECRET_SHAPE = /(sk-|ghp_|gho_|ems_|emt_|eyJ)|[A-Za-z0-9+/_=-]{40,}/;
-const ITEM_RE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,62}|cred:[A-Za-z0-9][A-Za-z0-9._-]{0,62})$/;
 const TARGET_SPEC = /^(pod|ta|host|config-dir)(:[A-Za-z0-9][A-Za-z0-9._-]{0,62})?$/;
 
 /** 순수 검증. 하나라도 어긋나면 정책 전체 무효(=전부 거부). */
@@ -146,10 +146,10 @@ export async function supply(req: { item: string; to: string; ttlMs?: number }, 
   const nowIso = () => new Date((deps.now ?? Date.now)()).toISOString();
   const who = (deps.who ?? whoAmI)();
   const refuse = (reason: SupplyRefusal, detail: string): SupplyResult => {
-    try { appendSupplyLedger(deps.configDir, { at: nowIso(), who, action: 'refused', item: req.item, target: req.to, reason }); } catch { /* 원장 실패가 거부를 뒤집지 않는다 */ }
-    return { ok: false, reason, item: req.item, target: req.to, detail };
+    try { appendSupplyLedger(deps.configDir, { at: nowIso(), who, action: 'refused', item: '[redacted]', target: '[redacted]', reason }); } catch { /* 원장 실패가 거부를 뒤집지 않는다 */ }
+    return { ok: false, reason, item: '[redacted]', target: '[redacted]', detail };
   };
-  if (!ITEM_RE.test(req.item)) return refuse('invalid-item', '금고 항목 이름 꼴이 아니다');
+  if (!ITEM_RE.test(req.item) || SECRET_SHAPE.test(req.item)) return refuse('invalid-item', '금고 항목 이름 꼴이 아니다');
   const target = parseSupplyTarget(req.to);
   if (!target) return refuse('invalid-target', 'pod:<Job> | ta:<카드> | host:<이름> | 절대 경로(config-dir)');
   const loaded = (deps.policy ?? (() => loadSupplyPolicy(deps.configDir)))();

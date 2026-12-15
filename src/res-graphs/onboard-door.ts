@@ -72,7 +72,7 @@ export function parseDetection(stdout: string): Detection | null {
       const container = j.container === 'docker' || j.container === 'podman' || j.container === 'none' ? j.container : null;
       const wsl = j.wsl === true;
       const ramBytes = Number(j.ramBytes);
-      if (!os || !Number.isInteger(cpus) || cpus < 1 || !(ramGiB >= 1) || !container) return null;
+      if (!os || os.toLowerCase() === 'darwin-unknown' || !Number.isInteger(cpus) || cpus < 1 || !Number.isFinite(ramGiB) || ramGiB < 1 || !container) return null;
       return { os, cpus, ramGiB, container, wsl, ...(Number.isFinite(ramBytes) && ramBytes > 0 ? { ramBytes } : {}) };
     } catch { /* try the next line */ }
   }

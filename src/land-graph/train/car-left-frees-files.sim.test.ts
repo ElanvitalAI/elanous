@@ -22,7 +22,7 @@ const gate = () => { let open!: () => void; const p = new Promise<void>((r) => {
  * Train A = [#1 x.ts · #2 y.ts]: #1 is diverted at once, the run then keeps isolating #2 until A's gate opens.
  * #3 (x.ts) and #4 (x.ts) wait in the queue. #3's run holds x.ts until B's gate opens.
  */
-async function scene(policy: LandTrainPolicy) {
+async function scene(policy: LandTrainPolicy, failDepartureLedger = false) {
   const cars = [car(1, 'src/x.ts'), car(2, 'src/y.ts'), car(3, 'src/x.ts'), car(4, 'src/x.ts')];
   let lines: QueueLine[] = parseQueue('1\n2\n3\n4');
   const events: Record<string, unknown>[] = [];
@@ -33,7 +33,7 @@ async function scene(policy: LandTrainPolicy) {
   const deps: ServeDeps = {
     queue: { read: () => lines, take: (prs) => { lines = lines.filter(({ pr }) => !prs.includes(pr)); }, requeue: () => {} },
     resolve: async (prs) => ({ cars: cars.filter(({ pr }) => prs.includes(pr)), skipped: [] }),
-    ledger: (e) => { events.push(e); },
+    ledger: (e) => { events.push(e); if (failDepartureLedger && e.event === 'train.car-left') throw new Error('ledger unavailable'); },
     runTrain: async (train, hooks) => {
       const name = train.map((c) => c.pr).join(',');
       order.push(`start ${name}${[...running].length ? ` while ${[...running].join(' ')}` : ''}`);
@@ -41,7 +41,7 @@ async function scene(policy: LandTrainPolicy) {
       const res = emptyTrainResult(); res.status = 'done';
       try {
         if (name === '1,2') {
-          hooks?.onCarLeft?.(1); // #1 diverted (pretsc-red) — the run goes on with #2
+          try { hooks?.onCarLeft?.(1); } catch { /* runLandTrain's outcome hook contains callback errors */ } // #1 leaves; #2 continues
           await A.p;
           res.landed.push({ pr: 2, head: train[1]!.head, train: 1 });
           return res;
@@ -64,6 +64,12 @@ test('a diverted car frees its files: #3 boards while the run that diverted #1 s
   const { order, events } = await scene(live);
   expect(order).toEqual(['start 1,2', 'start 3 while 1,2', 'end 1,2', 'end 3', 'start 4', 'end 4']);
   expect(events.filter((e) => e.event === 'train.car-left')).toEqual([{ event: 'train.car-left', pr: 1, freed: 1, aboard: [2] }]);
+});
+
+test('departure ledger failure does not leave a file locked or free the next train’s lock', async () => {
+  const { order, events } = await scene(live, true);
+  expect(events.some((e) => e.event === 'train.car-left')).toBe(true);
+  expect(order).toEqual(['start 1,2', 'start 3 while 1,2', 'end 1,2', 'end 3', 'start 4', 'end 4']);
 });
 
 test('release_left_cars false = the old run-end release (#3 waits for the whole run)', async () => {
@@ -127,3 +133,159 @@ test('the real train graph tells onCarLeft at each outcome, before the run ends 
   for (const n of [11, 12, 14]) expect(marks.indexOf(`left ${n}`)).toBe(marks.indexOf(`land ${n}`) + 1);
   expect(Math.max(...[11, 12, 13, 14].map((n) => marks.indexOf(`left ${n}`)))).toBeLessThan(marks.indexOf('done'));
 });
+
+for (const outcome of ['diverted', 'held'] as const) {
+  test(`real freshness ${outcome} announces departure while another car is still being checked`, async () => {
+    const blocked = gate(); const departed = gate();
+    const marks: number[] = [];
+    const ports: TrainPorts = {
+      now: () => 0,
+      async main() { return 'c'.repeat(40); },
+      async build(_main, cars) { return { commit: 'b'.repeat(40), merged: [...cars], conflicts: [] }; },
+      async check() { return { verdict: 'green', detail: 'green' }; },
+      async land() { return { landed: true, detail: 'landed' }; },
+      ledger: () => {}, situations: () => SIT, history: () => [],
+      freshness: {
+        async inspect() { return { base: 'base', behind: 33, ageH: 2.5, conflict: false, touched: 1 }; },
+        async pretsc(c) {
+          if (c.pr === 2) { await blocked.p; return { verdict: 'green', detail: 'green' }; }
+          return outcome === 'diverted' ? { verdict: 'red', detail: 'red' } : { verdict: 'unmeasured', detail: 'unavailable' };
+        },
+        divert: () => {},
+      },
+    };
+    const root = mkdtempSync(join(tmpdir(), 'car-left-freshness-'));
+    try {
+      const pending = runLandTrain([car(1, 'x'), car(2, 'y')], ports, live, {
+        root, onCarLeft: (pr) => { marks.push(pr); if (pr === 1) departed.open(); },
+      });
+      try {
+        await Promise.race([departed.p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('departure timeout')), 5000))]);
+        expect(marks).toEqual([1]);
+      } finally { blocked.open(); }
+      const result = await pending;
+      expect(result.status).toBe('done');
+      expect(outcome === 'diverted' ? result.staleDiverts?.map(x => x.pr) : result.sentBack.map(x => x.pr)).toContain(1);
+      expect(result.landed.map(x => x.pr)).toContain(2);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 15000);
+}
+
+// Exercise the complete production hook wiring: queue → actual train graph → queue.
+for (const outcome of ['diverted', 'held'] as const) for (const release of [true, false]) {
+  test(`queue + real ${outcome} graph: dynamic overlap, release=${release}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'car-left-e2e-'));
+    const blocked = gate();
+    const cars = [car(1, 'x'), car(2, 'y'), car(3, 'x')];
+    let lines = parseQueue('1\n2');
+    const order: string[] = []; const events: Record<string, unknown>[] = [];
+    let injected = false; let waits = 0; let running = 0;
+    const ports: TrainPorts = {
+      now: () => 0, main: async () => 'c'.repeat(40),
+      build: async (_m, cs) => ({ commit: 'b'.repeat(40), merged: [...cs], conflicts: [] }),
+      check: async () => ({ verdict: 'green', detail: 'green' }),
+      land: async () => ({ landed: true, detail: 'landed' }),
+      ledger: () => {}, situations: () => SIT, history: () => [],
+      freshness: {
+        inspect: async () => ({ base: 'base', behind: 33, ageH: 2.5, conflict: false, touched: 1 }),
+        pretsc: async (c) => {
+          if (c.pr === 2) { await blocked.p; return { verdict: 'green', detail: 'green' }; }
+          if (c.pr === 1) return outcome === 'diverted' ? { verdict: 'red', detail: 'red' } : { verdict: 'unmeasured', detail: 'unavailable' };
+          return { verdict: 'green', detail: 'green' };
+        },
+        divert: () => {},
+      },
+    };
+    const policy = release ? live : parseLandTrainPolicy(yaml.replace('release_left_cars: true', 'release_left_cars: false'));
+    const deps: ServeDeps = {
+      queue: { read: () => lines, take: (prs) => { lines = lines.filter(({ pr }) => !prs.includes(pr)); }, requeue: () => {} },
+      resolve: async (prs) => ({ cars: cars.filter(c => prs.includes(c.pr)), skipped: [] }),
+      ledger: e => { events.push(e); if (e.event === 'train.car-left' && e.pr === 1) throw new Error('ledger unavailable'); },
+      runTrain: async (train, hooks) => {
+        const name = train.map(c => c.pr).join(','); order.push(`start ${name}`); running++;
+        try { return await runLandTrain(train, ports, policy, { root, ...hooks }); }
+        finally { running--; order.push(`end ${name}`); }
+      },
+      wait: async () => {
+        if (!injected && events.some(e => e.event === 'train.take')) { lines.push(...parseQueue('3')); injected = true; }
+        if (++waits === 150) blocked.open();
+        await new Promise(r => setTimeout(r, 2));
+      },
+      stop: () => injected && lines.length === 0 && running === 0,
+    };
+    try {
+      await serveQueue(deps, policy);
+      expect(injected).toBe(true);
+      expect(order).toContain('start 3');
+      expect(order.indexOf('start 3') < order.indexOf('end 1,2')).toBe(release);
+      expect(events.some(e => e.event === 'train.car-left' && e.pr === 1)).toBe(release);
+    } finally { blocked.open(); rmSync(root, { recursive: true, force: true }); }
+  }, 20000);
+}
+
+// Real landing / isolation outcomes must release the queue's lock before another car finishes landing.
+for (const outcome of ['landed', 'culprit'] as const) for (const release of [true, false]) {
+  test(`queue + real ${outcome}: overlapping PR waits for car or whole run, release=${release}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'car-left-outcome-'));
+    const blocked = gate();
+    // The healthy car lands before the solo-red culprit is recorded; hold the subsequent lesson instead.
+    const departed = 1;
+    const other = 2;
+    const path = departed === 1 ? 'src/x.ts' : 'src/y.ts';
+    const cars = [car(1, 'src/x.ts'), car(2, 'src/y.ts'), car(3, path)];
+    let lines = parseQueue('1\n2');
+    const order: string[] = []; const events: Record<string, unknown>[] = [];
+    let inOtherLand = false; let injected = false; let waits = 0; let running = 0;
+    let gateOpen = false; let blockedAtStart3 = false;
+    const results: Awaited<ReturnType<typeof runLandTrain>>[] = [];
+    const ports: TrainPorts = {
+      now: () => 0, main: async () => 'c'.repeat(40),
+      build: async (_m, cs) => ({ commit: 'b'.repeat(40), merged: [...cs], conflicts: [] }),
+      check: async (_c, _m, cs) => outcome === 'culprit' && cs.some(c => c.pr === departed)
+        ? { verdict: 'red', detail: `TSC_ERR ${path}`, signature: 'tsc:culprit', failingFiles: [path] }
+        : { verdict: 'green', detail: 'green' },
+      land: async c => {
+        if (outcome === 'landed' && c.pr === other) { inOtherLand = true; await blocked.p; }
+        return { landed: true, detail: 'landed' };
+      },
+      rememberLesson: async () => {
+        if (outcome === 'culprit') { inOtherLand = true; await blocked.p; }
+      },
+      ledger: () => {}, situations: () => SIT, history: () => [],
+    };
+    const policy = release ? live : parseLandTrainPolicy(yaml.replace('release_left_cars: true', 'release_left_cars: false'));
+    const deps: ServeDeps = {
+      queue: { read: () => lines, take: prs => { lines = lines.filter(({ pr }) => !prs.includes(pr)); }, requeue: () => {} },
+      resolve: async prs => ({ cars: cars.filter(c => prs.includes(c.pr)), skipped: [] }),
+      ledger: e => { events.push(e); },
+      runTrain: async (train, hooks) => {
+        const name = train.map(c => c.pr).join(','); order.push(`start ${name}`); running++;
+        if (name === '3') blockedAtStart3 = !gateOpen;
+        try {
+          const result = await runLandTrain(train, ports, policy, { root, ...hooks });
+          if (name === '1,2') results.push(result);
+          return result;
+        } finally { running--; order.push(`end ${name}`); }
+      },
+      wait: async () => {
+        if (inOtherLand && !injected) { lines.push(...parseQueue('3')); injected = true; }
+        // Count only after #3 is queued: real isolation can take longer than the fallback itself.
+        if (injected && ++waits === 500) { gateOpen = true; blocked.open(); }
+        await new Promise(r => setTimeout(r, 2));
+      },
+      stop: () => injected && lines.length === 0 && running === 0,
+    };
+    try {
+      await serveQueue(deps, policy);
+      expect(injected).toBe(true);
+      expect(results).toHaveLength(1);
+      expect(results[0]!.status).toBe('done');
+      expect((outcome === 'landed' ? results[0]!.landed : results[0]!.culprits).map(c => c.pr)).toContain(departed);
+      expect(results[0]!.landed.map(c => c.pr)).toContain(other);
+      expect(order).toContain('start 3');
+      expect(blockedAtStart3).toBe(release);
+      expect(order.indexOf('start 3') < order.indexOf('end 1,2')).toBe(release);
+      expect(events.some(e => e.event === 'train.car-left' && e.pr === departed)).toBe(release);
+    } finally { blocked.open(); rmSync(root, { recursive: true, force: true }); }
+  }, 20000);
+}

@@ -104,6 +104,11 @@ function inputSummary(input: unknown): Obj {
   return out;
 }
 
+function designReference(obj: Obj) {
+  return [obj.designRef, obj.design].find((ref): ref is Obj =>
+    isObj(ref) && ('mediaRef' in ref || 'frameId' in ref || 'reason' in ref));
+}
+
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
 /** Shape a caught outside send for the output widget: html → web · ANSI/stdout → terminal · design artifact ref → design ·
  *  a text/message → message · anything else → json. */
@@ -112,6 +117,17 @@ export function classifyPlayOutput(node: string, contract: string | undefined, p
   const clip = (s: string) => s.length > max ? s.slice(0, max) : s;
   const base = { node, ...(contract ? { contract } : {}), title };
   const obj = isObj(payload) ? payload : {};
+  const designRef = designReference(obj);
+  if (obj.provider === 'design' || designRef || (typeof obj.boardId === 'string' && typeof obj.frameId === 'string' &&
+      (typeof obj.design === 'string' || typeof obj.designRef === 'string' || 'mediaRef' in obj))) {
+    const ref = designRef ?? obj;
+    const fields = ['mediaRef', 'boardId', 'frameId', 'projectId', 'reason'] as const;
+    const design = Object.fromEntries(fields.flatMap((key) => {
+      const value = ref[key];
+      return typeof value === 'string' && value.trim() && value.length <= max ? [[key, value.trim()]] : [];
+    }));
+    return { ...base, kind: 'design', body: '', design };
+  }
   const strings = Object.entries(obj).filter((e): e is [string, string] => typeof e[1] === 'string');
   const html = typeof obj.html === 'string' ? obj.html : strings.find(([, v]) => /^\s*<(!doctype|html|body|div|section|main|p|h[1-6])\b/i.test(v))?.[1];
   if (html) return { ...base, kind: 'web', body: clip(html) };
@@ -170,11 +186,22 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
     const result = stub && Object.hasOwn(stub, 'result') ? stub.result
       : { stub: true, text: `(stub) ${key} · ${c.nodeId}`, ...inputSummary(c.input) };
     const outcome = stub?.outcome ?? (ok ? okOutcome : 'fail');
+    // A returned design replaces the send preview, but the send still records its effect key.
+    const generated = ok && isObj(result) && designReference(result)
+      ? classifyPlayOutput(c.nodeId, key, result, policy.sim.outputBodyMax) : undefined;
+    if (generated) outputs.push(generated);
     let effectKey: string | undefined;
     if (ok && kind === 'capability' && outside.has(key)) {
       const payload = isObj(c.input) ? Object.fromEntries(Object.entries(c.input).filter(([k]) => k !== 'type')) : c.input;
       effectKey = `${key}:${typeof (payload as Obj)?.idempotencyKey === 'string' ? (payload as Obj).idempotencyKey : sha(stableJson(payload)).slice(0, 16)}`;
-      outputs.push(classifyPlayOutput(c.nodeId, key, payload, policy.sim.outputBodyMax));
+      if (!generated) outputs.push(classifyPlayOutput(c.nodeId, key, payload, policy.sim.outputBodyMax));
+    } else if (!generated && kind === 'capability' && key.startsWith('gen-job.')) {
+      // A gen-job stub returns its artifact (or a missing-media reason) in the result.
+      const provider = isObj(c.input) ? c.input.provider : undefined;
+      const artifact = isObj(result) ? result : {};
+      const output = classifyPlayOutput(c.nodeId, key,
+        provider === 'design' ? { ...artifact, provider } : artifact, policy.sim.outputBodyMax);
+      if (output.design) outputs.push(output);
     }
     push({ ...row, answer: stub ? 'stub' : 'echo', ok, ...(effectKey ? { effectKey } : {}) });
     return ok ? { ok: true, outcome, result, costUsd: 0 } : { ok: false, outcome, result, error: `${key} failed (assumption stub)`, costUsd: 0 };

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PR-LAND-REVIEW-ONE-READER
+    module: src/ux-sim/sim-world/supervisors/pr-land-review-one-reader.ts

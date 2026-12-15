@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-BRAIN-KEY-CARD-FALSE": {
+      "expect": "green",
+      "greenSince": "2026-12-14 GUARDIAN-BRAIN-KEY-CARD-FALSE",
+      "reason": "An expiry warning produces one card with the credential, KST expiry, registered refresh command and prescription reason."
+    },
+    "supervisors/GUARDIAN-BRAIN-KEY-CARD-FALSE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 GUARDIAN-BRAIN-KEY-CARD-FALSE",
+      "reason": "A clean credential scan records the prescription reason without posting a card."
+    },
+    "supervisors/GUARDIAN-BRAIN-KEY-CARD-FALSE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14 GUARDIAN-BRAIN-KEY-CARD-FALSE",
+      "reason": "Synthetic self-mail and voice errors go through the auditor and real queue consumer to one credential card."
+    }
+  }
+}

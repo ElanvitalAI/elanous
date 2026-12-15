@@ -1,3 +1,4 @@
+import { tickTimeoutMs, TickBudgetExpired } from '../kit/tick-clock/index.js';
 // kit/loop-shell · role-llm (PLATFORM-KITS-DUPLICATION-MAP-1127 §1-1): ONE role LLM for every loop agent voice.
 // Before: judge-butler `configuredVoiceLlm` and loop-agent `configuredRoleLlm` were letter-for-letter copies that called
 // `provider.chat` directly — outside streamLLM, so outside the usage records and the spend-policy junction. Now both (and the
@@ -128,12 +129,15 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
         // recipes.yaml >/dev/null hid it). Each candidate gets the remaining time (10s floor); when the budget is spent
         // the ladder stops and surfaces the last error (fail-soft up the caller's catch). No opts.timeoutMs → the old
         // per-candidate 120s (interactive voices unchanged).
-        const deadline = opts.timeoutMs ? Date.now() + opts.timeoutMs : null;
+        const cap = tickTimeoutMs(opts.timeoutMs ?? Infinity);
+        if (cap <= 0) throw new TickBudgetExpired();
+        const deadline = Number.isFinite(cap) ? Date.now() + cap : null;
         for (const c of fresh.length ? fresh : asked) {
           const remaining = deadline ? deadline - Date.now() : null;
           if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
           try {
-            const timeoutMs = deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000;
+            const timeoutMs = tickTimeoutMs(deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000);
+          if (timeoutMs <= 0) throw new TickBudgetExpired();
             const text = await deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
               { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site });
             if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
@@ -317,7 +321,9 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
       // opts.timeoutMs caps the WHOLE ladder, not per candidate; each candidate gets the remaining time (1s floor); when
       // the budget is spent the ladder stops and surfaces the last error (fail-soft up the caller's catch). No
       // opts.timeoutMs → main's per-candidate 120s default is unchanged.
-      const deadline = opts.timeoutMs ? nowMs + opts.timeoutMs : null;
+      const cap = tickTimeoutMs(opts.timeoutMs ?? Infinity);
+      if (cap <= 0) throw new TickBudgetExpired();
+      const deadline = Number.isFinite(cap) ? nowMs + cap : null;
       const candidates: ResolvedVoiceCandidate[] = [];
       const seen = new Set<string>();
       const pushCandidate = (provider: string, model: string, account: string | null, pay: VoicePay | null): void => {
@@ -379,7 +385,8 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
         const remaining = deadline ? deadline - (vdeps.now ?? Date.now)() : null;
         if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
         try {
-          const timeoutMs = deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000;
+          const timeoutMs = tickTimeoutMs(deadline && remaining !== null ? Math.max(1_000, remaining) : 120_000);
+          if (timeoutMs <= 0) throw new TickBudgetExpired();
           const streamed = inScope(c, () => deps.stream(
             [{ role: 'system', content: system }, { role: 'user', content: user }],
             { provider: c.p, model: c.model, maxTokens: opts.maxTokens ?? 900, timeoutMs, signal: AbortSignal.timeout(timeoutMs), usageRole: 'coordinator', usageSite: opts.site },

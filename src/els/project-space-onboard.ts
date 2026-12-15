@@ -4,7 +4,8 @@
 // Zero HQ-specific paths (`seat-state`, `elanous-hq`, `OP`) — works identically on a fresh user machine.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { checkGitCwd, nativeFilePath, platformPaths } from '../platform/win-path.js';
+import { basename, dirname, resolve } from 'node:path';
 import { parseDocument, stringify as stringifyYaml } from 'yaml';
 import { parseWorkspaceConfig, type WorkspaceConfig } from './workspace-config.js';
 
@@ -99,9 +100,11 @@ function defaultRunGit(cwd: string, args: readonly string[]): GitCommandResult {
 }
 
 /** Pure planner: builds the 1 space + 1 eln coordinator + N hands + worktrees/branches plan with zero HQ paths. */
-export function buildProjectSpacePlan(input: ProjectOnboardInput): ProjectSpacePlan {
+export function buildProjectSpacePlan(input: ProjectOnboardInput, platform: NodeJS.Platform = process.platform): ProjectSpacePlan {
+  const { resolve, join, basename } = platformPaths(platform);
   if (!input.repoPath || !input.repoPath.trim()) throw new Error('repoPath is required');
   const repoPath = resolve(input.repoPath);
+  checkGitCwd(repoPath, platform);
   const handCount = input.hands ?? defaultProjectHandCount();
   if (!Number.isSafeInteger(handCount) || handCount < 1) {
     throw new Error(`hands must be a positive integer (got ${String(input.hands)})`);
@@ -111,7 +114,7 @@ export function buildProjectSpacePlan(input: ProjectOnboardInput): ProjectSpaceP
     throw new Error(`unsupported hand runtime: ${String(defaultRuntime)} (expected ${PROJECT_HAND_RUNTIMES.join('|')})`);
   }
 
-  const { slug, spaceId } = normalizeProjectIdentity(repoPath, input.name);
+  const { slug, spaceId } = normalizeProjectIdentity(repoPath, input.name?.trim() || basename(repoPath));
   const host = input.host?.trim() || 'local';
   const baseBranch = input.baseBranch?.trim() || 'HEAD';
   const worktreeRoot = resolve(input.worktreeRoot ?? join(repoPath, '.elanous', 'worktrees'));
@@ -130,7 +133,7 @@ export function buildProjectSpacePlan(input: ProjectOnboardInput): ProjectSpaceP
       index: i,
       runtime: rt,
       branch: `${slug}/hand-${i}`,
-      worktreePath: join(worktreeRoot, `${slug}-hand-${i}`),
+      worktreePath: nativeFilePath(join(worktreeRoot, `${slug}-hand-${i}`), platform),
     });
   }
 
@@ -221,6 +224,7 @@ export function onboardProjectSpace(input: ProjectOnboardInput, deps: ProjectOnb
   const dryRun = input.dryRun === true;
 
   const repoPath = resolve(input.repoPath);
+  checkGitCwd(repoPath);
   if (!existsSync(repoPath)) {
     throw new Error(`repository path does not exist: ${repoPath}`);
   }

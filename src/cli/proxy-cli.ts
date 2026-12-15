@@ -2,9 +2,10 @@
 // grant runs only in a person's terminal (TTY · no agent ancestor · typed confirm code); status/revoke are plain reads/writes.
 import type { Command } from 'commander';
 import {
-  PROXY_PRINCIPAL, grantConfirmCode, grantPreflight, proxyStateRoot, readProxyGrant, revokeProxyGrant, verifyProxyCaller, writeProxyGrant,
+  PROXY_PRINCIPAL, appendProxyAudit, grantConfirmCode, grantPreflight, proxyStateRoot, readProxyGrant, revokeProxyGrant, verifyProxyCaller, writeProxyGrant,
   defaultProcLookup, defaultProcMeta, type ProcLookup, type ProcMetaLookup,
 } from '../proxy/proxy-identity.js';
+import { proxySshDir, revokeProxySshGrant } from '../proxy/ssh-proof.js';
 
 export interface ProxyCliDeps {
   readonly stateRoot?: () => string;
@@ -63,7 +64,7 @@ export function registerProxyCommands(program: Command, deps: ProxyCliDeps = {})
     .action((principal: string | undefined, opts: { json?: boolean }) => {
       const p = (principal ?? PROXY_PRINCIPAL).toUpperCase();
       const { grant, unsafe } = readProxyGrant(root(), p);
-      const v = verifyProxyCaller({ stateRoot: root(), principal: p, lookup: lookup(), now: now() });
+      const v = verifyProxyCaller({ stateRoot: root(), principal: p, ...(deps.lookup ? { lookup: lookup() } : {}), now: now() });
       const row = { principal: p, granted: grant !== null, unsafe, ...(grant ? { runtimePid: grant.runtime.pid, expiresAt: grant.expiresAt, grantId: grant.grantId.slice(0, 8) } : {}),
         thisProcess: v.ok ? 'proxy' : v.reason };
       if (opts.json) out(JSON.stringify(row));
@@ -76,5 +77,18 @@ export function registerProxyCommands(program: Command, deps: ProxyCliDeps = {})
       const done = revokeProxyGrant(root(), p, now());
       if (done) notify(`[Claude OP 대행] proxy grant revoked`);
       out(done ? `revoked ${p}` : `${p}: no grant`);
+    });
+
+  proxy.command('ssh-revoke <grantId>').description('Revoke a received SSH proxy grant (internal authenticated transport command)')
+    .action((grantId: string) => {
+      const verdict = verifyProxyCaller({ stateRoot: root(), now: now() });
+      if (!verdict.ok || verdict.grant.grantedVia !== 'ssh' || verdict.grant.grantId !== grantId) {
+        err('eln proxy ssh-revoke: refused — authenticated SSH grant proof required');
+        exit(1);
+        return;
+      }
+      revokeProxySshGrant(proxySshDir(), grantId, now());
+      appendProxyAudit(root(), { at: new Date(now()).toISOString(), event: 'revoke', principal: PROXY_PRINCIPAL, grantId, op: 'ssh-revoke', result: 'revoked' });
+      out(`revoked remote SSH grant ${grantId}`);
     });
 }

@@ -26,7 +26,7 @@ const ESCAPE = '\u001b';
 const PASTE_BEGIN = '\u001b[200~';
 const PASTE_END = '\u001b[201~';
 
-export function createKeyRouter(options: { pasteTimeoutMs?: number } = {}): { resetPrefix: () => void; feed: (text: string, literalPrefix?: boolean | (() => boolean), dispatch?: (event: KeyEvent) => void, detectPaste?: boolean) => KeyEvent[] } {
+export function createKeyRouter(options: { pasteTimeoutMs?: number } = {}): { hasPendingInput: () => boolean; resetPrefix: () => void; feed: (text: string, literalPrefix?: boolean | (() => boolean), dispatch?: (event: KeyEvent) => void, detectPaste?: boolean) => KeyEvent[] } {
   let armed = false;
   let pendingMouse = '';
   let pendingBegin = '';
@@ -36,6 +36,7 @@ export function createKeyRouter(options: { pasteTimeoutMs?: number } = {}): { re
   let discarding = false;
   let discardTail = '';
   return {
+    hasPendingInput: () => armed || !!pendingMouse || !!pendingBegin || paste !== undefined || discarding,
     resetPrefix() { armed = false; },
     feed(text, literalPrefix = false, dispatch, detectPaste = true) {
       const events: KeyEvent[] = [];

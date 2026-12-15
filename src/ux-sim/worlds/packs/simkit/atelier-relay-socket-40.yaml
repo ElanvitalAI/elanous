@@ -1,0 +1,8 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: ATELIER-RELAY-SOCKET-40
+    module: src/ux-sim/sim-world/simkit/atelier-relay-socket-40.ts
+policy:
+  max_fd_delta: 8
+  seeds: [1, 2, 3]

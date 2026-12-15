@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-ENGINE-RUNPOD": { "expect": "green", "reason": "The real engine registry sends the preview then the quality seat job (two holds, OP decision A) and admits the quality GLB for real-size placement.", "greenSince": "2026-12-14" },
+    "desktop/ATELIER-ENGINE-RUNPOD-EDGES": { "expect": "green", "reason": "Missing credentials, exhausted credit and provider failure assign the photo to the wall without a GLB.", "greenSince": "2026-12-14" },
+    "desktop/ATELIER-GEN3D-SEAT-CEILING": { "expect": "green", "reason": "The real engine follows seat admission and finishes a cold preview under the relay deadline.", "greenSince": "2026-12-15" }
+  }
+}

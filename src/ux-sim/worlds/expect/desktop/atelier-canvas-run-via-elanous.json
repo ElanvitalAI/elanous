@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-CANVAS-RUN-VIA-ELANOUS": {
+      "expect": "green",
+      "reason": "Atelier Canvas runs via Elanous daemon with chip and external node progress/done, falls back to shell when absent, and continues in shell without re-running done cards when dropped mid-run.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

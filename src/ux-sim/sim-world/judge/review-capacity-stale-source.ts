@@ -51,6 +51,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (tickCalibration.row.bottleneck?.owner === sub.actor) return { ok: false, reason: 'COS used stale tick capacity', diff: JSON.stringify(tickCalibration.row.bottleneck) };
     const cli = await simCli(['--test', root, '--config-dir', root, 'phase', 'explain', sub.actor], { mode: 'spawn', stateRoot: root, configRoot: root, allowPaths: [['phase', 'explain']] });
     if (cli.exitCode !== 0 || !cli.stdout.includes('stale capacity source:') || !cli.stdout.includes('executed=?')) return { ok: false, reason: 'isolated CLI did not expose stale reason', diff: `${cli.exitCode}: ${cli.stdout} ${cli.stderr}` };
+
+    // A torn source is an unobservable measurement, not a zero or a review failure.
+    // Use a separate universe so the previous stale tick cannot mask the read failure.
+    const failedRoot = join(root, 'failed-read');
+    const failedDir = join(failedRoot, 'loop-agents', 'review-loop');
+    mkdirSync(failedDir, { recursive: true });
+    writeFileSync(join(failedDir, 'last-scale.json'), '{');
+    phaseTickBegin(sub.agentId, defs.bases[sub.actor] ?? {}, { stateRoot: failedRoot, now }).finish();
+    const failedRow = readRows(failedRoot).find(row => row.type === 'capacity' && row.actor === sub.actor);
+    if (!failedRow || failedRow.type !== 'capacity' || Object.keys(expected).some(k => failedRow.fields[k as keyof typeof expected] !== null))
+      return { ok: false, reason: 'failed read was observable', diff: JSON.stringify(failedRow) };
+    const failedCalibration = calibrate({ policy, active: liveActive(failedRoot, now.getTime()).active, rows: [failedRow], subs: defs.subs, bases: defs.bases, verdicts: [], now, sources: { verdicts: 'sim', ledger: 'sim' } });
+    const failedCli = await simCli(['--test', failedRoot, '--config-dir', failedRoot, 'phase', 'explain', sub.actor], { mode: 'spawn', stateRoot: failedRoot, configRoot: failedRoot, allowPaths: [['phase', 'explain']] });
+    ctx.recorder.event('review-capacity.failed-read', { fields: failedRow.fields, bottleneck: failedCalibration.row.bottleneck, explain: failedCli.stdout });
+    if (failedCalibration.row.bottleneck?.owner === sub.actor || failedCli.exitCode !== 0 || !failedCli.stdout.includes('executed=?') || !failedCli.stdout.includes('failed=?'))
+      return { ok: false, reason: 'failed read was selected or displayed as observable', diff: JSON.stringify({ bottleneck: failedCalibration.row.bottleneck, exit: failedCli.exitCode, stdout: failedCli.stdout, stderr: failedCli.stderr }) };
     return { ok: true };
   },
 }];

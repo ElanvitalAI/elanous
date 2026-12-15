@@ -14,18 +14,19 @@ import { appendAuditSafe } from '../audit-ledger/index.js';
 import { GrantFiles } from './files.js';
 import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, untilLocal, type SeatEntry } from './client.js';
 import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
-import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy } from './policy.js';
+import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, pickClassModel, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy, type LlmKeyProviderSpec } from './policy.js';
 import { applyClassLlm, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
 import { mintSheet, writeSecretFile, openRouterKeysClient, syncGrantKeys, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 import type { GrantRow } from './store.js';
-import { meshyAdapter, runpodAdapter } from './providers.js';
+import { higgsfieldAdapter, meshyAdapter, runpodAdapter, runpodServerlessAdapter } from './providers.js';
 import { makeLlmRelay } from './llm-relay.js';
 import { applyClaudeCode, toolPlan, undoClaudeCode } from './tool-connect.js';
 import { qrPng, qrText } from './qr.js';
 import { makeGrantRelay } from './relay.js';
-import { withPeer } from './relay-peer.js';
+import { serveGrantRelay } from './relay-peer.js';
 import { registerRunpodGpuCommands } from '../runpod-gpu/cli.js';
 import { GrantStore } from './store.js';
+import { ClassBundles, classCreditSpecs } from './class-bundle.js';
 
 export const grantDbPath = (root = effectiveInstanceRoot()) => join(root, 'compute-grant', 'grants.db');
 export const grantAuditPath = (root = effectiveInstanceRoot()) => join(root, 'compute-grant', 'audit.jsonl');
@@ -183,7 +184,7 @@ export async function redeemOnDevice(input: string, opts: { relay?: string; name
   const pathEarly = opts.seatsPath ?? seatsFile(effectiveInstanceRoot());
   const parsedEarly = (() => { try { return parseShareInput(input); } catch { return null; } })();
   const held = parsedEarly ? readSeats(pathEarly).find((s) => s.code === parsedEarly.code) : undefined;
-  if (held) {
+  if (held && !held.bundle) {
     opts.out(`This device already has a seat on this code — Credit by ${held.from} · until ${untilLocal(held.until)}`);
     // its key is already in this side's vault (adopt / an earlier redeem): the brain route still follows it (DESKTOP-CODE-BRAIN-PROVIDER)
     const pointBrain = (opts.brain ?? liveBrainDeps(pathEarly)).pointBrain;
@@ -201,7 +202,7 @@ export async function redeemOnDevice(input: string, opts: { relay?: string; name
     onLlm: async (llm, ctx) => { given = llm; return (opts.codex ?? ((l, g) => applyClassLlm(l, localCodexDeps(), g)))(llm, ctx.grant); } });
   if (!r.ok) return { ok: false, message: r.message };
   const done = r as Extract<typeof r, { ok: true }>;
-  opts.out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${untilLocal(done.badge.until)}`);
+  showRedeemed(done, opts.out);
   const codex = !!done.llm?.applied;
   if (done.llm) opts.out(codex ? 'Codex is set up for this credit — restart Codex.' : `Codex setup: ${done.llm.detail}`);
   // DESKTOP-WIN-CODE-BRAIN-WSL — the Elanous brain on this device takes the code's key too (Mac · Linux · inside WSL alike)
@@ -222,6 +223,15 @@ export async function redeemOnDevice(input: string, opts: { relay?: string; name
   return { ok: true, seat: picked?.seat, codex, claudeCode, ...(brain ? { brain } : {}) };
 }
 
+function showRedeemed(done: Extract<Awaited<ReturnType<typeof redeemCode>>, { ok: true }>, write: (line: string) => void) {
+  if (done.seats.some((seat) => seat.bundle)) {
+    write(`Accepted — ${done.seats.length} seats · ${done.seats.map((seat) => seat.benefit?.name ?? seat.from).join(' · ')}`);
+    for (const item of done.missing) write(`Missing ${item.provider} — ${item.message}`);
+  } else {
+    write(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${untilLocal(done.badge.until)}`);
+  }
+}
+
 export interface EndClassSessionDeps {
   store: GrantStore;
   grantId: string;
@@ -234,21 +244,34 @@ export interface EndClassSessionDeps {
  *  Run again = safe (already-closed codes and switched-off keys are skipped) — it retries only the keys still on. Exit 1 while any key is on. */
 export async function endClassSession(deps: EndClassSessionDeps): Promise<{ exitCode: 0 | 1; message: string; codes: number; keys: { disabled: number; failed: number } }> {
   const { store, grantId } = deps;
-  const grant = store.grant(grantId);
-  if (!grant) return { exitCode: 1, message: `no grant ${grantId}`, codes: 0, keys: { disabled: 0, failed: 0 } };
-  store.revokeGrant(grantId);
-  let codes = 0;
-  for (const c of store.codes(grantId)) if (store.revokeCode(grantId, c.code)) codes++;
-  let keys = { disabled: 0, failed: 0 };
-  const live = store.keys(grantId, { live: true }).length;
-  if (live) {
-    let client: LlmKeysClient | null = null;
-    try { client = await deps.keysClient(grant); } catch { client = null; }
-    keys = client ? await withdrawKeys(store, client, grantId) : { disabled: 0, failed: live };
+  const ids = new ClassBundles(store).grantIds(grantId);
+  if (!ids.length) {
+    const message = `no grant or code ${grantId}`;
+    deps.out?.(message);
+    return { exitCode: 1, message, codes: 0, keys: { disabled: 0, failed: 0 } };
   }
-  const seats = store.seats(grantId).length;
-  appendAuditSafe(deps.auditPath, 'compute-grant.audit.v1', { event: 'session-end', grant: grantId, outcome: keys.failed ? 'error' : 'ok', seats, codes, keysDisabled: keys.disabled, keysFailed: keys.failed }, { mode: 0o600 });
-  const message = `session ended · grant ${grantId} withdrawn · seats ${seats} stopped · codes closed ${codes} · keys switched off ${keys.disabled}${keys.failed ? ` · ${keys.failed} NOT switched off — run again (eln secret ${grant.secret_ref})` : ''}`;
+  // Close all local access before waiting for any external key provider.
+  const codes = store.db.transaction(() => {
+    let closed = 0;
+    for (const id of ids) {
+      store.revokeGrant(id);
+      for (const code of store.codes(id)) if (store.revokeCode(id, code.code)) closed++;
+    }
+    return closed;
+  }).immediate();
+  const keys = { disabled: 0, failed: 0 };
+  for (const id of ids) {
+    const live = store.keys(id, { live: true }).length;
+    if (!live) continue;
+    let client: LlmKeysClient | null = null;
+    try { client = await deps.keysClient(store.grant(id)!); } catch { /* retry on end */ }
+    const stopped = client ? await withdrawKeys(store, client, id) : { disabled: 0, failed: live };
+    keys.disabled += stopped.disabled;
+    keys.failed += stopped.failed;
+  }
+  const seats = ids.reduce((count, id) => count + store.seats(id).length, 0);
+  appendAuditSafe(deps.auditPath, 'compute-grant.audit.v1', { event: 'session-end', grant: ids[0], outcome: keys.failed ? 'error' : 'ok', seats, codes, keysDisabled: keys.disabled, keysFailed: keys.failed }, { mode: 0o600 });
+  const message = `session ended · ${ids.length === 1 ? `grant ${ids[0]}` : `${ids.length} grants`} withdrawn · seats ${seats} stopped · codes closed ${codes} · keys switched off ${keys.disabled}${keys.failed ? ` · ${keys.failed} NOT switched off — run again (eln secret ${store.grant(ids[0]!)!.secret_ref})` : ''}`;
   deps.out?.(message);
   return { exitCode: keys.failed ? 1 : 0, message, codes, keys };
 }
@@ -387,7 +410,7 @@ export const liveGrantDeployDeps: GrantDeployDeps = {
   // Reuse the existing network timeout and per-peer rate policy while Caddy obtains its certificate.
   probe: async (url, token, policy) => {
     const deadline = Date.now() + policy.files.timeoutMs;
-    const retryMs = Math.ceil(60_000 / policy.relay.redeemPerPeerPerMin);
+    const retryMs = Math.ceil(60_000 / policy.relay.redeemFailPerDevicePerMin);
     let lastStatus: number | undefined;
     for (;;) {
       const remaining = deadline - Date.now();
@@ -405,6 +428,27 @@ export const liveGrantDeployDeps: GrantDeployDeps = {
     }
   },
 };
+
+/** CLASS-MODEL-LUNA-TERRA — the class grant `eln grant class` makes: `model` (a policy choice name like «terra», or none = the policy
+ *  default) is checked before anything is written, so a name the policy does not offer leaves the store as it was. */
+export function createClassGrant(store: GrantStore, spec: LlmKeyProviderSpec, g: { label: string; provider: string; secretRef: string; budgetMicros: number; perSeatMicros: number; expiresAt: string; validFrom: string | null; keyPrefix: string; workspace: string | null; model?: string }):
+  { ok: true; grant: GrantRow; model: string } | { ok: false; message: string } {
+  const model = g.model === undefined ? spec.codex.model : pickClassModel(spec, String(g.model));
+  if (!model) return { ok: false, message: `--model must be one of: ${Object.keys(spec.codex.choices).join(' · ')}` };
+  const { model: _name, ...rest } = g;
+  return { ok: true, model, grant: store.createGrant({ ...rest, allow: ['llm-key'], runsPerHour: 0, concurrent: 0, model }) };
+}
+
+export function createClassCode(store: GrantStore, policy: GrantPolicy, spec: LlmKeyProviderSpec,
+  input: Parameters<typeof createClassGrant>[2], seats: number, credits: ReturnType<typeof classCreditSpecs>) {
+  const bundles = new ClassBundles(store);
+  return store.db.transaction(() => {
+    const made = createClassGrant(store, spec, input);
+    if (!made.ok) return made;
+    const code = seats > 0 ? bundles.share(made.grant, seats, credits, policy.defaults) : null;
+    return { ...made, code };
+  }).immediate();
+}
 
 export function registerGrantCommands(program: Command): void {
   const g = program.command('grant').description('Share your compute credit (e.g. a RunPod key) without handing anyone the key — COMPUTE-GRANT');
@@ -573,6 +617,8 @@ export function registerGrantCommands(program: Command): void {
     .option('--workspace <slug>', 'provider workspace the keys are made in (its budget cap = fence 2) — default from policy')
     .option('--label <text>', 'what students see as the giver')
     .option('--secret <id>', 'eln secret id of the workspace management key (default from policy)')
+    .option('--with <providers>', 'add credit providers from class-bundle.yaml: meshy,runpod (each at --per-seat-limit) or meshy=0.60,runpod=0.40 (each its own per-seat share)')
+    .option('--model <name>', 'class model — one of the policy choices (compute-grant.yaml codex.model_choices: luna · terra) · default = the policy model')
     .option('--sheet-count <n>', 'also mint N keys on a printed sheet (no app)', '0')
     .option('--sheet <file.csv>').option('--sheet-html <file.html>')
     .option('--base <url>', 'relay address people reach').option('--qr-png <path>', 'QR of the redeem link (lecture screen)')
@@ -584,6 +630,13 @@ export function registerGrantCommands(program: Command): void {
       if (!Number.isInteger(seats) || seats < 0 || seats > 1000) fail('--seats must be 0..1000');
       if (!Number.isInteger(sheetCount) || sheetCount < 0 || sheetCount > 500) fail('--sheet-count must be 0..500');
       if (sheetCount > 0 && !o.sheet && !o.sheetHtml) fail('--sheet-count needs --sheet <file.csv> and/or --sheet-html <file.html>');
+      const credits = o.with === undefined ? [] : (() => {
+        try { return classCreditSpecs(o.with, policy); } catch (error) { return fail((error as Error).message); }
+      })();
+      if (credits.length && seats === 0) fail('--with requires at least one redeemable seat');
+      for (const credit of credits) {
+        if (!(await secretPresent(credit.secretRef))) fail(`secret ${credit.secretRef} is not stored — run: eln secret set ${credit.secretRef}`);
+      }
       const secret = o.secret ?? spec.managementSecret;
       if (!(await secretPresent(secret))) fail(missingManagementKeyMessage(secret, o.provider));
       const per = Math.min(parseMoney(o.perSeatLimit, policy.display.krwPerUsd), spec.maxPerSeatMicros);
@@ -593,13 +646,15 @@ export function registerGrantCommands(program: Command): void {
       if (from && Date.parse(from) >= Date.parse(until)) fail('--valid-from must be before --valid-until');
       if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(o.keyPrefix)) fail('--key-prefix: lowercase letters, digits, dashes');
       const store = openStore();
-      const grant = store.createGrant({ label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, allow: ['llm-key'], runsPerHour: 0, concurrent: 0, validFrom: from, keyPrefix: o.keyPrefix, workspace: o.workspace ?? spec.workspace });
+      const made = createClassCode(store, policy, spec, { label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, validFrom: from, keyPrefix: o.keyPrefix, workspace: o.workspace ?? spec.workspace, model: o.model }, seats, credits);
+      if (!made.ok) { store.close(); fail(made.message); }
+      const { grant, model, code } = made as Extract<typeof made, { ok: true }>;
       const k = policy.display.krwPerUsd;
-      out(`grant ${grant.id} · ${grant.label} · ${o.provider} keys ${o.keyPrefix}-001… · per seat ${usdKrw(per, k)} · budget ${usdKrw(budget, k)}${from ? ` · opens ${from}` : ''} · ends ${until}`);
-      if (seats > 0) {
-        const c = store.share(grant.id, seats, null);
-        const link = `${relayBase(policy, o.base)}/g/${c.code}`;
-        out(`code  ${c.code}   (${seats} seats — students enter it in the Elanous desktop · keys are made on redeem, so \`eln grant serve\` must run then)`);
+      out(`grant ${grant.id} · ${grant.label} · ${o.provider} keys ${o.keyPrefix}-001… · model ${model} · per seat ${usdKrw(per, k)} · budget ${usdKrw(budget, k)}${from ? ` · opens ${from}` : ''} · ends ${until}`);
+      if (credits.length) out(`included credits: ${credits.map((credit) => `${credit.provider} ${usdKrw(credit.perSeatMicros ?? per, k)}`).join(' · ')} per seat`);
+      if (code) {
+        const link = `${relayBase(policy, o.base)}/g/${code}`;
+        out(`code  ${code}   (${seats} seats — students enter it in the Elanous desktop · keys are made on redeem, so \`eln grant serve\` must run then)`);
         out(`link  ${link}`);
         if (o.qrPng) { const p = resolve(o.qrPng); writeFileSync(p, qrPng(link)); out(`qr    ${p}`); }
       }
@@ -610,7 +665,7 @@ export function registerGrantCommands(program: Command): void {
         out(`sheet ${r.made} key(s) → ${writeSheetFiles(r, o.sheet, o.sheetHtml).join(' · ')} (0600)${r.stopped ? ` · stopped: ${r.stopped}` : ''}`);
       }
       store.close();
-      out(`watch: eln grant keys ${grant.id}   ·   withdraw all: eln grant revoke ${grant.id}`);
+      out(`watch: eln grant keys ${grant.id}   ·   withdraw all: eln grant end ${grant.id}`);
       out(`fence 2: set the provider workspace budget cap to ≤ ${usdKrw(budget, k)} in its console`);
     });
 
@@ -634,10 +689,9 @@ export function registerGrantCommands(program: Command): void {
   // SESSION-RESET (grant side · 대표 12-10): the class is over — every seat stops at once, every key is switched off, every code is
   // closed, and the session-end row is the clear signal (devices see `status: revoked` on /v1/grant/me and their tools get
   // «The class session has ended.» from the relay; the device-side clear is `eln grant release` / the desktop's Remove).
-  g.command('end <grant>').description('End a class session: withdraw every seat ⊕ key ⊕ code now and record the clear signal')
+  g.command('end <codeOrGrant>').description('End a class session: withdraw every seat ⊕ key ⊕ code now and record the clear signal')
     .action(async (grantId: string) => {
       const store = openStore();
-      if (!store.grant(grantId)) { store.close(); fail(`no grant ${grantId}`); }
       const r = await endClassSession({ store, grantId, keysClient: (grant) => llmKeysClientFor(loadGrantPolicy(), grant), auditPath: grantAuditPath(), out });
       store.close();
       if (r.exitCode) process.exit(1);
@@ -664,7 +718,7 @@ export function registerGrantCommands(program: Command): void {
       // GRANT-CLASS-LLM-ALL-TOOLS — `/llm/<surface>/…` for `delivery: relay` grants (seat token in · seat key only in this memory)
       const llm = makeLlmRelay({ store, policy: () => policy, llmKeysFor: (grant) => llmKeysClientFor(policy, grant), record });
       const relay = makeGrantRelay({
-        store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter() }, llm,
+        store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter(), higgsfield: higgsfieldAdapter(), 'runpod-serverless': runpodServerlessAdapter({ host: policy.runpodServerlessHost }) }, llm,
         keyFor: async (grant) => (await getSecretAsync(grant.secret_ref)) ?? null,
         // set below from the socket (any client-sent value is overwritten) · behind a proxy all callers share one address
         peer: (req) => req.headers.get('x-eln-peer') || null,
@@ -681,9 +735,11 @@ export function registerGrantCommands(program: Command): void {
       };
       // the same 5-minute tick also runs the file retention sweep once a day (files.sweepIfDue · §9e)
       setInterval(() => { void sweepKeys(); files.sweepIfDue(); }, 300_000); // 출처: 내부 문서 `COMPUTE-GRANT` §9b — expiry sweep cadence
-      const server = Bun.serve({
-        hostname: o.bind ?? policy.relay.bind, port: Number(o.port ?? policy.relay.port), idleTimeout: 255,
-        fetch: (req, srv) => relay.handle(withPeer(req, srv.requestIP(req)?.address, policy.relay.trustedProxies)), // behind a TLS proxy: relay-peer.ts
+      const server = serveGrantRelay({
+        relay,
+        hostname: o.bind ?? policy.relay.bind,
+        port: Number(o.port ?? policy.relay.port),
+        trustedProxies: policy.relay.trustedProxies,
       });
       out(`compute-grant relay on http://${server.hostname}:${server.port}${swept ? ` · closed ${swept} stale hold(s)` : ''}${expired ? ` · removed ${expired} expired file(s)` : ''}${files.stuck().length ? ` · ${files.stuck().length} expired file(s) could not be removed` : ''}`);
     });
@@ -698,6 +754,7 @@ export function registerGrantCommands(program: Command): void {
       const ok = p as Extract<typeof p, { ok: true }>;
       out(ok.held ? `This device already has a seat on this code — Credit by ${ok.offer.from} · until ${untilLocal(ok.offer.until)}`
         : `Use ${ok.offer.from} for ${ok.offer.jobs.join(', ')} · up to ${ok.offer.perSeat} · until ${untilLocal(ok.offer.until)}`);
+      if (ok.offers) out(`Benefits: ${ok.offers.map((offer) => `${offer.provider} (up to ${offer.perSeat})`).join(' · ')}`);
       if (!o.yes) {
         process.stdout.write('Accept? [y/N] ');
         // stdin closed (a script, a pipe) = no answer = not accepted — never wait forever (CLASS-CODE-EDGES-1212)
@@ -710,7 +767,7 @@ export function registerGrantCommands(program: Command): void {
         onLlm: (llm, ctx) => { given = llm; return applyClassLlm(llm, localCodexDeps(), ctx.grant); } });
       if (!r.ok) fail(r.message);
       const done = r as Extract<typeof r, { ok: true }>;
-      out(`Accepted — Credit by ${done.badge.from} · ${done.badge.left} left · until ${untilLocal(done.badge.until)}`);
+      showRedeemed(done, out);
       if (done.llm) out(done.llm.applied ? 'Codex desktop is set up for this credit — restart Codex (sign in with your ChatGPT account as usual).' : `Codex setup: ${done.llm.detail}`);
       const llmGiven = given as (ClassLlmSetup & { via?: string }) | null;
       if (llmGiven && done.llm?.applied) {

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, existsSync, openSync, fsyncSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, existsSync, openSync, fsyncSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setElanousConfigDir, resetElanousConfigDir } from '../../../elanous-config-dir.js';
-import { fileBackend, importSecretsFileRaw, setSecretFileSyncHooksForTest, writeSecretsFileRaw } from './file-backend.js';
+import { available as dpapiAvailable } from '../../../platform/dpapi.js';
+import { dpapiBackupSnapshot, needsDpapiBackup, fileBackend, importSecretsFileRaw, setSecretFileSyncHooksForTest, writeSecretsFileRaw } from './file-backend.js';
 
 if (process.env.ELANOUS_SECRETS_RACE_WORKER === '1') {
   setElanousConfigDir(process.env.ELANOUS_SECRETS_RACE_DIR!);
@@ -11,8 +12,13 @@ if (process.env.ELANOUS_SECRETS_RACE_WORKER === '1') {
   await new Response(Bun.stdin.stream()).text();
   await fileBackend.set(process.env.ELANOUS_SECRETS_RACE_KEY!, 'value');
 } else {
+const unavailableDpapi = {
+  available: () => false,
+  protect: () => { throw new Error('DPAPI unavailable'); },
+  unprotect: () => { throw new Error('DPAPI unavailable'); },
+};
 let dir: string;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'secrets-file-')); setElanousConfigDir(dir); });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'secrets-file-')); setElanousConfigDir(dir); setSecretFileSyncHooksForTest({ platform: 'linux' }); });
 afterEach(() => { setSecretFileSyncHooksForTest(null); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); });
 
 test('corrupt or version-mismatched secrets never become an empty store on set or delete', async () => {
@@ -100,18 +106,83 @@ test('simultaneously released processes serialize writes to the same secrets fil
     const exits = await Promise.all(workers.map(worker => worker.exited));
     const errors = await Promise.all(workers.map(worker => new Response(worker.stderr).text()));
     expect(exits).toEqual(workers.map(() => 0));
-    expect(errors).toEqual(workers.map(() => ''));
-    const secrets = JSON.parse(readFileSync(join(dir, 'secrets.json'), 'utf8')).secrets;
-    expect(secrets).toEqual(Object.fromEntries(workers.map((_, i) => [`key${i}`, 'value'])));
+    if (process.platform === 'win32' && !dpapiAvailable()) {
+      expect(errors.every(error => /^Windows DPAPI[^\r\n]+\r?\n$/.test(error))).toBe(true);
+    } else {
+      expect(errors.every(error => error === '')).toBe(true);
+    }
+    setSecretFileSyncHooksForTest(null);
+    const keys = workers.map((_, i) => `key${i}`);
+    expect((await fileBackend.list()).sort()).toEqual(keys);
+    const matches = await Promise.all(keys.map(async key => await fileBackend.get(key) === 'value'));
+    expect(matches).toEqual(keys.map(() => true));
   } finally {
     for (const worker of workers) worker.kill();
   }
 }, 30_000);
+test('member backup receipt tracks the uploaded DPAPI snapshot even if the vault changes during upload', async () => {
+  expect(needsDpapiBackup()).toBe(false);
+  setSecretFileSyncHooksForTest({ platform: 'win32', dpapi: {
+    available: () => true, protect: bytes => bytes.slice().reverse(), unprotect: bytes => bytes.slice().reverse(),
+  } });
+  await fileBackend.set('first', 'fixture');
+  const snapshot = () => dpapiBackupSnapshot(() => true, () => { throw new Error('unexpected failure'); });
+  const pending = snapshot();
+  expect(needsDpapiBackup()).toBe(true);
+  await fileBackend.set('second', 'fixture');
+  pending!.confirm();
+  expect(needsDpapiBackup()).toBe(true);
+  snapshot()!.confirm();
+  expect(needsDpapiBackup()).toBe(false);
+});
+
+test('partial DPAPI receipts keep the warning until every slot has been backed up', async () => {
+  setSecretFileSyncHooksForTest({ platform: 'win32', dpapi: {
+    available: () => true, protect: bytes => bytes.slice().reverse(), unprotect: bytes => bytes.slice().reverse(),
+  } });
+  for (const id of ['first', 'second', 'excluded']) await fileBackend.set(id, 'fixture');
+  const fail = () => { throw new Error('unexpected failure'); };
+  const partial = dpapiBackupSnapshot(id => id !== 'excluded', fail)!;
+  expect(Object.keys(partial.entries).sort()).toEqual(['first', 'second']);
+  partial.confirm();
+  expect(needsDpapiBackup()).toBe(true);
+  dpapiBackupSnapshot(() => true, fail)!.confirm();
+  expect(needsDpapiBackup()).toBe(false);
+});
+
+test('Windows encrypts legacy values in both files on the next write', async () => {
+  const path = join(dir, 'secrets.json');
+  const legacy = 'dpapi:v1:legacy-fixture-value';
+  writeFileSync(path, JSON.stringify({ version: 1, secrets: { retained: legacy } }));
+  setSecretFileSyncHooksForTest({
+    platform: 'win32',
+    dpapi: {
+      available: () => true,
+      protect: bytes => Uint8Array.from(bytes, byte => byte ^ 0xff),
+      unprotect: bytes => Uint8Array.from(bytes, byte => byte ^ 0xff),
+    },
+  });
+  expect(await fileBackend.get('retained') === legacy).toBe(true);
+  await fileBackend.set('new', 'new-fixture-value');
+  for (const file of [path, `${path}.bak`]) {
+    const disk = readFileSync(file, 'utf8');
+    expect(disk.includes(legacy)).toBe(false);
+    const envelope = (JSON.parse(disk) as { secrets: Record<string, string> }).secrets.retained!;
+    const prefix = 'dpapi:v1:';
+    const encoded = envelope.slice(prefix.length);
+    expect(envelope.startsWith(prefix)).toBe(true);
+    expect(encoded.length > 0 && Buffer.from(encoded, 'base64').toString('base64') === encoded).toBe(true);
+  }
+  expect(await fileBackend.get('retained') === legacy).toBe(true);
+});
+
 test('Windows EPERM model uses writable descriptors through actual backend write and backup', async () => {
   const opened = new Map<number, string>();
   const synced: string[] = [];
   setSecretFileSyncHooksForTest({
     platform: 'win32',
+    dpapi: unavailableDpapi,
+    warn: () => {},
     openFile: (path, flags) => { const fd = openSync(path, flags); opened.set(fd, flags); return fd; },
     sync: (fd) => {
       const flags = opened.get(fd);
@@ -135,7 +206,7 @@ test('backend fsync error leaves the previous secret and backup intact', async (
   const before = readFileSync(path, 'utf8');
   const backup = readFileSync(`${path}.bak`, 'utf8');
   for (const code of ['EPERM', 'EACCES']) {
-    setSecretFileSyncHooksForTest({ platform: 'win32', sync: () => { throw Object.assign(new Error(code), { code }); } });
+    setSecretFileSyncHooksForTest({ platform: 'win32', dpapi: unavailableDpapi, warn: () => {}, sync: () => { throw Object.assign(new Error(code), { code }); } });
     await expect(fileBackend.set('third', 'three')).rejects.toThrow(code);
     expect(readFileSync(path, 'utf8')).toBe(before);
     expect(readFileSync(`${path}.bak`, 'utf8')).toBe(backup);
@@ -143,10 +214,20 @@ test('backend fsync error leaves the previous secret and backup intact', async (
   }
 });
 
-test('non-Windows backend still calls directory fsync', async () => {
-  let calls = 0;
-  setSecretFileSyncHooksForTest({ platform: 'darwin', sync: (fd) => { calls += 1; fsyncSync(fd); } });
-  await fileBackend.set('first', 'one');
-  expect(calls).toBe(2);
-});
+for (const platform of ['darwin', 'linux'] as const) {
+  test(`${platform} retains JSON format, mode and directory fsync`, async () => {
+    let calls = 0;
+    setSecretFileSyncHooksForTest({ platform, sync: fd => { calls++; fsyncSync(fd); } });
+    await fileBackend.set('first', 'one');
+    await fileBackend.set('second', 'two');
+    expect(calls).toBe(5);
+    const path = join(dir, 'secrets.json');
+    expect(readFileSync(path, 'utf8') === JSON.stringify({ version: 1, secrets: { first: 'one', second: 'two' } }, null, 2)).toBe(true);
+    expect(readFileSync(`${path}.bak`, 'utf8') === JSON.stringify({ version: 1, secrets: { first: 'one' } }, null, 2)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(statSync(`${path}.bak`).mode & 0o777).toBe(0o600);
+    }
+  });
+}
 }

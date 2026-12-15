@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46641-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Idle background renderers close and selection restores the address and Back history. Active, pinned, audible and editable tabs stay live."
+    }
+  }
+}

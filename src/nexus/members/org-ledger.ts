@@ -159,31 +159,101 @@ function tableHasColumn(db: Database, table: string, column: string): boolean {
   return rows.some((row) => row.name === column);
 }
 
+// Legacy market rows used owner/admin; the shared ledger only knows member and org-admin.
+const LEDGER_ROLE = "CASE WHEN role = 'member' THEN 'member' ELSE 'org-admin' END";
+
+// All enterprise stores call this before preparing statements against shared tables.
+// orgs is normalized first by ensureOrgsSchema (ENT-LEDGER-UNIFY-1), which owns its own
+// transaction and foreign-key toggle and therefore cannot nest inside the one below.
 export function migrateOrgLedger(db: Database): void {
   ensureOrgsSchema(db);
+  db.exec('PRAGMA legacy_alter_table = ON');
+  const foreignKeys = db.query('PRAGMA foreign_keys').get() as { foreign_keys: number };
+  const restoreForeignKeys = foreignKeys.foreign_keys === 1 && !db.inTransaction;
+  if (restoreForeignKeys) db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      const workshopCodes = tableHasColumn(db, 'org_signup_codes', 'uses');
+      const marketMemberships = tableHasColumn(db, 'org_memberships', 'id');
+      const bucketMemberships = tableHasColumn(db, 'org_memberships', 'status');
+      const legacyBucketTable = tableHasColumn(db, 'org_bucket_memberships', 'status');
+      const workshopItems = tableHasColumn(db, 'org_market_items', 'item_id');
+
+      if (workshopCodes) db.exec('ALTER TABLE org_signup_codes RENAME TO legacy_workshop_codes');
+      if (marketMemberships || bucketMemberships) db.exec('ALTER TABLE org_memberships RENAME TO legacy_enterprise_memberships');
+      if (workshopItems) db.exec('ALTER TABLE org_market_items RENAME TO org_workshop_seed_plugins');
+      createOrgLedgerSchema(db);
+      // Workshop provisioning used to keep its bucket quota on the orgs row.
+      db.exec(`
+        INSERT OR IGNORE INTO org_bucket_quotas (org_id, max_bytes, max_files, max_file_bytes, updated_at)
+        SELECT id, quota_bytes, quota_bytes, quota_bytes, created_at FROM orgs WHERE quota_bytes IS NOT NULL
+      `);
+      if (workshopCodes) db.exec(`
+        INSERT INTO org_signup_codes (code, org_id, starts_at, max_uses, uses_count, revoked_at, created_at)
+        SELECT code, org_id, '', max_uses, uses, CASE WHEN revoked <> 0 THEN created_at END, created_at FROM legacy_workshop_codes;
+        DROP TABLE legacy_workshop_codes
+      `);
+      if (marketMemberships) db.exec(`
+        INSERT INTO org_memberships (org_id, member_id, role, joined_at, left_at)
+        SELECT org_id, member_id, ${LEDGER_ROLE}, joined_at, left_at FROM (
+          SELECT *, ROW_NUMBER() OVER (PARTITION BY org_id, member_id
+            ORDER BY left_at IS NULL DESC, joined_at DESC, id DESC) AS rank FROM legacy_enterprise_memberships
+        ) WHERE rank = 1
+      `);
+      if (bucketMemberships) db.exec(`
+        INSERT INTO org_memberships (org_id, member_id, role, joined_at, left_at, bucket_grace)
+        SELECT org_id, member_id, ${LEDGER_ROLE}, updated_at, CASE WHEN status = 'revoked' THEN updated_at END,
+          status = 'grace' FROM legacy_enterprise_memberships
+      `);
+      if (marketMemberships || bucketMemberships) db.exec('DROP TABLE legacy_enterprise_memberships');
+      // A bucket-only table split off by an earlier draft (ENT-LEDGER-UNIFY-4) folds into the ledger too.
+      if (legacyBucketTable) db.exec(`
+        INSERT OR IGNORE INTO org_memberships (org_id, member_id, role, joined_at, left_at, bucket_grace)
+        SELECT org_id, member_id, ${LEDGER_ROLE}, updated_at, CASE WHEN status = 'revoked' THEN updated_at END,
+          status = 'grace' FROM org_bucket_memberships;
+        DROP TABLE org_bucket_memberships
+      `);
+    }).immediate();
+  } finally {
+    db.exec('PRAGMA legacy_alter_table = OFF');
+    if (restoreForeignKeys) db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+function createOrgLedgerSchema(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS org_signup_codes (
       code TEXT PRIMARY KEY COLLATE NOCASE,
       org_id TEXT NOT NULL REFERENCES orgs(id),
-      starts_at TEXT NOT NULL,
+      starts_at TEXT,
       ends_at TEXT,
       max_uses INTEGER CHECK(max_uses IS NULL OR max_uses > 0),
       revoked_at TEXT,
-      created_at TEXT NOT NULL DEFAULT ''
+      created_at TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT '',
+      uses_count INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS org_signup_codes_org ON org_signup_codes(org_id, revoked_at);
     CREATE TABLE IF NOT EXISTS org_memberships (
-      org_id TEXT NOT NULL REFERENCES orgs(id),
-      member_id TEXT NOT NULL REFERENCES members(id),
+      org_id TEXT NOT NULL,
+      member_id TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('member', 'org-admin')),
       via_code TEXT COLLATE NOCASE,
       joined_at TEXT NOT NULL,
       left_at TEXT,
+      bucket_grace INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (org_id, member_id)
     );
     CREATE INDEX IF NOT EXISTS org_memberships_member ON org_memberships(member_id, left_at);
     CREATE INDEX IF NOT EXISTS org_memberships_org ON org_memberships(org_id, left_at);
     CREATE INDEX IF NOT EXISTS org_memberships_via_code ON org_memberships(via_code);
+    CREATE TABLE IF NOT EXISTS org_bucket_quotas (
+      org_id TEXT PRIMARY KEY,
+      max_bytes INTEGER NOT NULL,
+      max_files INTEGER NOT NULL,
+      max_file_bytes INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS org_signup_requests (
       id TEXT PRIMARY KEY,
       member_id TEXT NOT NULL REFERENCES members(id),
@@ -197,6 +267,15 @@ export function migrateOrgLedger(db: Database): void {
     CREATE INDEX IF NOT EXISTS org_signup_requests_member ON org_signup_requests(member_id, status);
   `);
 
+  if (!tableHasColumn(db, 'org_memberships', 'bucket_grace')) {
+    db.exec('ALTER TABLE org_memberships ADD COLUMN bucket_grace INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!tableHasColumn(db, 'org_signup_codes', 'created_by')) {
+    db.exec("ALTER TABLE org_signup_codes ADD COLUMN created_by TEXT NOT NULL DEFAULT ''");
+  }
+  if (!tableHasColumn(db, 'org_signup_codes', 'uses_count')) {
+    db.exec('ALTER TABLE org_signup_codes ADD COLUMN uses_count INTEGER NOT NULL DEFAULT 0');
+  }
   if (!tableHasColumn(db, 'org_signup_codes', 'created_at')) {
     db.exec(`ALTER TABLE org_signup_codes ADD COLUMN created_at TEXT NOT NULL DEFAULT ''`);
   }
@@ -272,9 +351,9 @@ export function createOrgLedger(
   };
 
   const countCodeUses = (code: string): number => {
-    const row = db.query('SELECT COUNT(*) AS count FROM org_memberships WHERE via_code = ? COLLATE NOCASE')
+    const row = db.query('SELECT uses_count + (SELECT COUNT(*) FROM org_memberships WHERE via_code = c.code COLLATE NOCASE) AS count FROM org_signup_codes c WHERE c.code = ? COLLATE NOCASE')
       .get(code) as { count: number };
-    return Number(row.count);
+    return Number(row?.count ?? 0);
   };
 
   const validateOrgCode = (code: string, at: string): OrgCodeValidation => {
@@ -291,7 +370,7 @@ export function createOrgLedger(
     `).get(normalized) as {
       code: string;
       org_id: string;
-      starts_at: string;
+      starts_at: string | null;
       ends_at: string | null;
       max_uses: number | null;
       revoked_at: string | null;
@@ -301,7 +380,7 @@ export function createOrgLedger(
     } | null;
     if (!row) return { valid: false, reason: 'invalid' };
     if (row.revoked_at !== null || row.status !== 'active') return { valid: false, reason: 'inactive' };
-    const startsIso = parseIsoTimestamp(row.starts_at) ?? row.starts_at;
+    const startsIso = row.starts_at === null ? '' : (parseIsoTimestamp(row.starts_at) ?? row.starts_at);
     const endsIso = row.ends_at === null ? null : (parseIsoTimestamp(row.ends_at) ?? row.ends_at);
     if (atIso < startsIso || (endsIso !== null && atIso >= endsIso)) return { valid: false, reason: 'inactive' };
     if (row.max_uses !== null && countCodeUses(row.code) >= Number(row.max_uses)) {
@@ -344,7 +423,7 @@ export function createOrgLedger(
     }
     const normalizedCode = normalizeOrgCode(viaCode);
     if (existing) {
-      db.query(`UPDATE org_memberships SET role = 'member', via_code = ?, joined_at = ?, left_at = NULL
+      db.query(`UPDATE org_memberships SET role = 'member', via_code = ?, joined_at = ?, left_at = NULL, bucket_grace = 0
         WHERE org_id = ? AND member_id = ?`).run(normalizedCode, at, validated.orgId, memberId);
     } else {
       db.query(`INSERT INTO org_memberships (org_id, member_id, role, via_code, joined_at, left_at)
@@ -447,8 +526,8 @@ export function createOrgLedger(
       const code = input.code !== undefined ? normalizeOrgCode(input.code) : generateOrgCode(String(org.slug));
       if (!ORG_CODE_PATTERN.test(code)) throw new Error('invalid org signup code');
       db.query(`
-        INSERT INTO org_signup_codes (code, org_id, starts_at, ends_at, max_uses, revoked_at, created_at)
-        VALUES (?, ?, ?, ?, ?, NULL, ?)
+        INSERT INTO org_signup_codes (code, org_id, starts_at, ends_at, max_uses, revoked_at, created_at, created_by)
+        VALUES (?, ?, ?, ?, ?, NULL, ?, '')
       `).run(code, orgId, startsAt, endsAt, maxUses, at);
       return { code, orgId, startsAt, endsAt, maxUses, uses: 0, revokedAt: null, createdAt: at };
     },
@@ -471,7 +550,7 @@ export function createOrgLedger(
       return rows.map((row) => ({
         code: String(row.code),
         orgId: String(row.org_id),
-        startsAt: String(row.starts_at),
+        startsAt: String(row.starts_at ?? ''),
         endsAt: row.ends_at == null ? null : String(row.ends_at),
         maxUses: row.max_uses == null ? null : Number(row.max_uses),
         uses: countCodeUses(String(row.code)),
@@ -531,7 +610,7 @@ export function createOrgLedger(
           }
           db.query(`
             UPDATE org_memberships
-            SET role = ?, via_code = COALESCE(?, via_code), joined_at = ?, left_at = NULL
+            SET role = ?, via_code = COALESCE(?, via_code), joined_at = ?, left_at = NULL, bucket_grace = 0
             WHERE org_id = ? AND member_id = ?
           `).run(role, viaCode, at, orgId, input.memberId);
         } else {

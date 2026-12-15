@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-MCP-SURFACE-MIN": { "expect": "green", "reason": "Stdio handshake, seat-backed GLB and Codex config byte restoration.", "greenSince": "2026-12-14" },
+    "desktop/ATELIER-MCP-SURFACE-MIN-EDGES": { "expect": "green", "reason": "Shared ownership, path repair, manual config protection and safe refusals.", "greenSince": "2026-12-14" },
+    "desktop/ATELIER-MCP-SURFACE-MIN-CONNECT": { "expect": "green", "reason": "Real codex-mcp-setup kit (owner atelier), real runner-seat via runGen3dOnSeat, byte restore and zero-call edges.", "greenSince": "2026-12-15" },
+    "desktop/ATELIER-STUDIO-MCP-IMAGE": { "expect": "green", "reason": "Real stdio image call saves a PNG, reads the seat balance and refuses absent or expired seats locally.", "greenSince": "2026-12-15" }
+  }
+}

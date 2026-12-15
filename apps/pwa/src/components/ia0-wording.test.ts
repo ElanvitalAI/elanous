@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const files = {
-  'shell/sidebar-nav-items.ts': ["href: '/chat', label: 'Chat'", "hint: 'Chat (streaming · multimodal · mic)'"],
+  'shell/sidebar-nav-menu.ts': ["href: '/chat', label: 'Chat'", "hint: 'Chat (streaming · multimodal · mic)'"],
   'shell/MobileBottomTabs.tsx': ['aria-label="Bottom tabs"', 'aria-label="More"'],
   '../lib/chat-runtime.ts': ["description: '현재 대화 ID 보기'", "description: '현재 대화를 복사해 새 대화로 분기'"],
   'chat/ChatLayout.tsx': ['>이 대화는 지금 응답 중입니다</p>', 'aria-label="응답 중 알림 닫기"'],
@@ -54,6 +54,6 @@ test('IA0: each targeted source contains its replacement wording', () => {
 });
 
 test('IA0: the retained conversation route is /chat', () => {
-  const sidebar = sources.find(({ path }) => path === 'shell/sidebar-nav-items.ts');
+  const sidebar = sources.find(({ path }) => path === 'shell/sidebar-nav-menu.ts');
   expect(sidebar?.source).toContain("href: '/chat', label: 'Chat'");
 });

@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-POST-LAND-CORE-45707-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45707-PROOF.ts
+proof:
+  testFile: apps/pwa/src/components/workflows/alternatives.test.ts
+  testName: design comparison shows both drafts and persists only B through Design Check
+  baseUrl: https://design-comparison.test
+  checkPath: /v1/design-check
+  documentName: DESIGN.md

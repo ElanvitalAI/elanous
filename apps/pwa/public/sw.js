@@ -93,6 +93,8 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  // Embedded documents always go through the server's frame policy.
+  if (['iframe', 'frame', 'object', 'embed'].includes(req.destination)) return;
   const url = new URL(req.url);
 
   // Phase 2 — Share Target Level 2 receiver.
@@ -205,6 +207,10 @@ async function handleSharePost(request) {
 
 self.addEventListener('message', (event) => {
   const data = event.data;
+  if (data === 'elanous-app-frame-guard') {
+    event.ports[0]?.postMessage(data);
+    return;
+  }
   if (data && typeof data === 'object' && data.type === 'SKIP_WAITING') {
     // Page-side helper requests an immediate swap. Useful when an
     // updated SW is waiting and the user has confirmed they want

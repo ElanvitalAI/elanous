@@ -106,6 +106,16 @@ describe('review-waiver judge · post-land', () => {
     expect(j.kind).toBe('waive');
     expect(j.kind === 'waive' && j.why.includes('보안 사후')).toBe(true);
   });
+  test('REVIEW-TRIAGE-AT-HAND-DOOR: post-land, always_crown_classes (auth · secret) are no pre-land gate — #46208 secrets/file-backend.ts lands', () => {
+    for (const files of [['src/nexus/config/secrets/file-backend.ts'], ['src/oauth/refresh.ts'], ['src/hq/promote.ts', 'src/nexus/config/secrets/file-backend.ts']]) {
+      expect(sec4AlwaysCrown(files, rule).some(h => h.startsWith('secret:') || h.startsWith('auth:'))).toBe(true);
+      const f = facts(files, { securityPathContact: true });
+      expect(judgeWaiver(f, policy, NOW).kind).toBe('escalate');
+      const j = judgeWaiver({ ...f, postLand: true }, policy, NOW);
+      expect(j.kind).toBe('waive');
+      expect(j.kind === 'waive' && j.postLandSecurity).toBe(true);
+    }
+  });
   test('post-land: a delegation-scope policy file still asks the Crown BEFORE landing', () => {
     for (const file of ['graphs/policies/review-waiver-delegation.yaml', 'graphs/policies/land-review-hold.yaml', 'graphs/policies/security4-paths.yaml', 'graphs/policies/security-review.yaml']) {
       const j = judgeWaiver({ ...facts([file]), postLand: true }, policy, NOW);
@@ -131,19 +141,30 @@ describe('admission ⊕ decide · post-land handoff', () => {
     expect(post.why).toContain('· post-land ·');
     expect(reviewAdmission({ ...base, files: ['src/x.ts'], postLand: false, reviews: [r] } as never, hold)).toMatchObject({ admit: false, cls: 'review-fail' });
   });
-  test('an unknown-count FAIL on a non-security-4 path lands with the receipt line (the window finds it)', () => {
-    const rh = reviewAdmission({ ...base, files: ['src/x.ts'], postLand: true, reviews: [{ head: H, verdict: 'fail', reviewer: 'terra', at: '2026-12-13T08:00:00Z', must: 1 }] } as never, hold);
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ② «지적 개수를 모르는 FAIL 은 admit 하지 말 것 · 같은 head 재판독 1회 → 그래도 모르면 위임
+  // 판정 목록»): this was «an unknown-count FAIL lands with the receipt line». Shipped unknown_count_reread 0 (OP 안 A · no re-read loop
+  // yet) → the first reading is refused into the delegation list; with the allowance pinned to 1 it waits one re-read, a second unknown
+  // reading is refused, and a re-read with a counted security finding lands with the receipt line (security stays post-land).
+  test('an unknown-count FAIL on a non-security-4 path: shipped → delegation list (refuse) · re-read 1: 1 reading → wait · 2 → refuse · a counted re-read lands', () => {
+    const unknownFail = (at: string) => ({ head: H, verdict: 'fail', reviewer: 'terra', at, must: 1 });
+    const reread1 = { ...hold, unknownCountReread: 1 };
+    const rhOf = (reviews: object[], policy: typeof hold = reread1) => reviewAdmission({ ...base, files: ['src/x.ts'], postLand: true, reviews } as never, policy);
     const pr = { number: 45901, head: H, base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/x.ts'] };
     const org = join(mkdtempSync(join(tmpdir(), 'sec-pre-land-org-')), 'federation.yaml');
     writeFileSync(org, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
     const line = 'security-review: skipped (temp-HQ policy)';
-    const f: Facts = { org: { path: org }, pr, receipt: { dir: '/r/45901-cccccccccccc-hostx', head: H, host: 'hostx', focused: ['src/x.test.ts'], rawDir: '/raw' },
+    const decideWith = (rh: ReturnType<typeof rhOf>) => decide({ org: { path: org }, pr, receipt: { dir: '/r/45901-cccccccccccc-hostx', head: H, host: 'hostx', focused: ['src/x.test.ts'], rawDir: '/raw' },
       olderReceiptHead: null, focused: { pass: 3, fail: 0 }, hold: null, security: [], landedBefore: false, reviewHold: rh,
-      securityReview: { advisory: true, why: 'security-review post-land (standing · CEO 12-07)', receiptLine: line } };
-    const d = decide(f);
-    expect(d.action).toBe('land');
-    expect(d.why).toContain(line);
-    expect(d.why).toContain('security-4 unknown:review-fail');
+      securityReview: { advisory: true, why: 'security-review post-land (standing · CEO 12-07)', receiptLine: line } } satisfies Facts);
+    expect(decideWith(rhOf([unknownFail('2026-12-13T08:00:00Z')], hold))).toMatchObject({ action: 'refuse', cls: 'review-must-fix' });
+    const once = decideWith(rhOf([unknownFail('2026-12-13T08:00:00Z')]));
+    expect(once).toMatchObject({ action: 'wait', cls: 'review-required' });
+    expect(once.why).toContain('finding count unknown');
+    expect(decideWith(rhOf([unknownFail('2026-12-13T08:00:00Z'), unknownFail('2026-12-13T08:30:00Z')]))).toMatchObject({ action: 'refuse', cls: 'review-must-fix' });
+    const reread = decideWith(rhOf([unknownFail('2026-12-13T08:00:00Z'), { ...unknownFail('2026-12-13T08:30:00Z'), security: 1 }]));
+    expect(reread.action).toBe('land');
+    expect(reread.why).toContain(line);
+    expect(reread.why).toContain('security-4 unknown:review-fail');
   });
 });
 

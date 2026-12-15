@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STORYBOARD-SHELL": { "expect": "green", "reason": "Template shots through the real tour adapter, stop, resume, retry cap, export and reopen.", "greenSince": "2026-12-15" }
+  }
+}

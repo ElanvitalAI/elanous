@@ -23,6 +23,7 @@ import {
 import type { HostFact, HostRole, ResourceFacts } from './types.js';
 import { selectFrom, tryHostTagSchema, type HostTagSchema } from './host-tags.js';
 import { capacityRouteOrder, loadCapacityPolicy, validDiskFreeMb, type CapacityPolicy } from './capacity.js';
+import { eligibleKnob, eligibleOverride } from './cap-knobs.js';
 
 export const ROUTE_PURPOSES = ['pregate', 'full-gate', 'tsc', 'test-run', 'ta-launch', 'hand-placement', 'review', 'burst'] as const;
 export type RoutePurpose = typeof ROUTE_PURPOSES[number];
@@ -63,16 +64,21 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   if (f.hq && !liveHqLoadPolicy()?.essential.includes(purpose)) return no('HQ is reserved for essential workloads');
   if (f.state && f.state !== 'active') return no(`registry state ${f.state}`);
   if (purpose === 'tsc' && f.registryHealth && f.registryHealth !== 'ready') return no(`registry health ${f.registryHealth}`);
+  // GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: GUARDIAN's per-purpose knob in the host's registry row (eligible.<purpose>) decides
+  // admission over the role/tag — 0 = never, 1 = admitted without the role · health · state · HQ · paid approval still apply.
+  const pinned = eligibleOverride(f, purpose);
+  if (pinned === false) return no(`ledger ${eligibleKnob(purpose)}=0`);
   // HOSTS-FROM-REGISTRY-TAGS: a purpose the schema maps to a tag (purpose_tags · tsc → role:test-shard) selects by that tag.
   const tag = f.tags ? schema?.purposeTags[purpose] : undefined;
-  if (tag) { if (!f.tags!.includes(tag)) return no(`no tag ${tag}`); }
+  if (pinned) { /* admitted by the ledger knob */ }
+  else if (tag) { if (!f.tags!.includes(tag)) return no(`no tag ${tag}`); }
   else if (!f.roles.includes(role)) return no(`no role ${role}`);
   if (f.health === 'unhealthy') return no(`unhealthy${f.note ? ` (${f.note})` : ''}`);
   if (f.health === 'reserved') return no(`reserved${f.note ? ` (${f.note})` : ''}`);
   if (BOOT_GATED.has(purpose)) { const boot = bootPushBlocks(f); if (boot) return no(boot); }
   // A paid VM is routed only once OP/RES approved it in the registry or policy — no caller flag bypasses that.
   if (f.paid && !f.paidApproved) return no('paid VM not approved');
-  return { host: f.host, ok: true, why: `role ${role} · ${f.health} · ${f.source}`, fact: f };
+  return { host: f.host, ok: true, why: `${pinned ? `ledger ${eligibleKnob(purpose)}=1` : `role ${role}`} · ${f.health} · ${f.source}`, fact: f };
 }
 
 /** Routable hosts for a purpose; pregate additionally probes disk. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·

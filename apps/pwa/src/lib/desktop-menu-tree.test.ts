@@ -10,6 +10,7 @@ test('the policy loads from YAML text (webpack) the same as from the parsed obje
   const text = readFileSync(new URL('../../../../graphs/policies/desktop-menu-tree.yaml', import.meta.url), 'utf8');
   const fromText = loadDesktopMenuTree(text);
   expect(fromText.rail.map((entry) => entry.id)).toEqual(DESKTOP_MENU_TREE.rail.map((entry) => entry.id));
+  expect(fromText.home).toEqual(DESKTOP_MENU_TREE.home);
   expect(fromText.chats.noProjectLabel).toBe('No project');
 });
 
@@ -36,7 +37,7 @@ test('desktop policy menu, rail, chrome and chat labels are English', () => {
     DESKTOP_MENU_TREE.chats.operational.label,
   ];
   expect(labels).toEqual([
-    'Home', 'Overview', 'Work', 'Copilot', 'Search', 'Chat', 'Project', 'Runs', 'Board', 'Terminal', 'Browser', 'Design',
+    'Home', 'Overview', 'Work', 'Copilot', 'Search', 'Chat', 'Project', 'Runs', 'Board', 'Terminal', 'Browser', 'Design', 'Check',
     'Rooms', 'Graph', 'Apps', 'Agents', 'Utilities', 'Automations', 'Notes', 'Voice notes', 'Credentials', 'Settings', 'Space',
     'Overview', 'Chat', 'Space', 'Terminal', 'Agents', 'Project', 'Copilot',
     'Live sessions', 'Share capture', 'Voice', 'Pending approvals',

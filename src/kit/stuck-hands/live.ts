@@ -60,7 +60,12 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
 }
 
 /** The live tally. `hands` = the hand seats to count (default: the federation hand pool). */
-export async function liveStuckHands(input: { now?: number; hands?: readonly string[]; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>> } = {}): Promise<LiveStuckHands> {
+/** The els federation reads the tally makes (the pane list ⊕ pane screens) — one federation for both (DSP-OBSERVE-HOT-PATH). */
+export type StuckHandsFederation = Pick<ReturnType<typeof import('../../els/federation-client.js').federation>, 'list' | 'read'>;
+
+export async function liveStuckHands(input: { now?: number; hands?: readonly string[]; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>>;
+  /** The federation to list panes and read screens through (default: the live els federation · built once per tally). */
+  federation?: () => StuckHandsFederation } = {}): Promise<LiveStuckHands> {
   const now = input.now ?? Date.now();
   const policy = readStuckHandsPolicy();
   const signals: StuckSignal[] = [];
@@ -106,9 +111,18 @@ export async function liveStuckHands(input: { now?: number; hands?: readonly str
     const { blockKindOf } = await import('../../els/seat-marks.js');
     const { paneStatus, turnQuestionLine, turnRepromptLine } = await import('../../els/pane-status.js');
     const { screenRulesFor } = await import('../../els/runtime-adapters/index.js');
-    const rows = (await cli.federationPaneRows()) ?? [];
+    // DSP-OBSERVE-HOT-PATH: ONE federation for the pane list and every screen — each federation build re-derives the host registry
+    // from the world ledger, and the tally used to build one for the list and one more per non-working hand pane.
+    let fed: StuckHandsFederation | null = null;
+    try { fed = input.federation ? input.federation() : cli.federation(); } catch { fed = null; }
+    const rows = (fed ? await (async () => {
+      try { const answer = await fed!.list(); return answer.exitCode === 0 ? cli.parseFederationPoolPanes(answer.message) as readonly Record<string, unknown>[] | null : null; } catch { return null; }
+    })() : null) ?? [];
     const handRows = rows.flatMap(row => { const seat = paneSeatOf(row as { seat?: unknown; cwd?: unknown }); return seat && (!handSeats || handSeats.has(seat)) && typeof row.address === 'string' ? [{ row, seat }] : []; });
-    const screens = await input.readScreens?.(handRows.filter(({ row }) => parsePaneSeatStatus(row.status)?.state !== 'WORKING')
+    // A WORKING pane's screen is never read (its status code says working — same as before the batch reader).
+    const readScreens = input.readScreens ?? ((addresses: readonly string[], concurrency: number) =>
+      cli.federationReadScreens(addresses, concurrency, () => { if (!fed) throw new Error('els federation unavailable'); return fed; }));
+    const screens = await readScreens(handRows.filter(({ row }) => parsePaneSeatStatus(row.status)?.state !== 'WORKING')
       .map(({ row }) => String(row.address)), policy.readConcurrency);
     await mapLimit(handRows, policy.readConcurrency, async ({ row, seat }) => {
       const host = typeof row.host === 'string' ? row.host : '';
@@ -118,7 +132,7 @@ export async function liveStuckHands(input: { now?: number; hands?: readonly str
         const kind = blockKindOf({ seatState: status.state, ...(status.reason ? { seatReason: status.reason } : {}), seatSource: status.source, ...(status.detail ? { seatDetail: status.detail } : {}) });
         signals.push({ seat, source: 'status', ...(kind.on ? { owner: kind.on } : {}), sinceMs: status.since, why: `${status.state}${status.reason ? ` ${status.reason}` : ''}` });
       }
-      const screen = screens ? screens.get(String(row.address)) ?? null : await cli.federationReadScreen(String(row.address));
+      const screen = screens.get(String(row.address)) ?? null;
       if (screen === null) { panes.push({ seat, host, observed: status !== undefined }); return; }
       const kind = typeof row.kind === 'string' ? row.kind : undefined;
       const view = paneStatus({ pane: String(row.address), alive: true, exited: false, screen, lastOutputAt: undefined, now, repromptRules, ...(kind ? { kind } : {}) });

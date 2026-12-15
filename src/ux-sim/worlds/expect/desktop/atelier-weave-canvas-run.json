@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-WEAVE-CANVAS-RUN": { "expect": "green", "reason": "Real graph seat generation, cancellation, selected retry and credit refusal.", "greenSince": "2026-12-15" }
+  }
+}

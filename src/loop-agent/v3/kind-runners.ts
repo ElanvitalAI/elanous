@@ -1,3 +1,4 @@
+import { tickHasTime as hasTickTime } from '../../kit/tick-clock/index.js';
 // JUDGE-BUTLER-V3-LISTED — the shared v3 door `eln loop agent <id> tick` for an agent whose body is one node kind (agent.yaml
 // body.entry_node). A kind binds an EXISTING body (node-kinds.ts names it · this table runs it); the bespoke CLI door stays an
 // alias of the same runner (`eln loop butler tick` = `eln loop agent judge-butler tick`), so no caller changes behaviour.
@@ -7,8 +8,11 @@
 //   failed tick beats with err (watchers-check · the registry's goal deadline → exception card to the trigger owner).
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readLoopThreads, type ThreadStat } from '../../kit/loop-threads/index.js';
+import { cardsDir } from '../../judge-butler/cards.js';
 import type { AgentKpi } from './agent-yaml.js';
 import { ownTickKpiLine } from './tick-kpi.js';
+import { refusalCarryLine, type RefusalCacheStats } from '../../kit/judge-refusal-cache/index.js';
 import type { LandTickReport } from './land-graph-kind.js';
 import { liveRiskReportRespond } from '../../kit/risk-phase/live.js';
 
@@ -53,7 +57,7 @@ export interface JudgeButlerTickIo {
   /** agent.yaml policies before the view is built (collect · wall · tail · sign share · brain turn). */
   early(): Record<string, number>;
   compiled(): NonNullable<ReturnType<typeof import('./agent-yaml.js')['lintAgentDir']>['compiled']> | null;
-  lock(home: string): ReturnType<typeof import('../../kit/tick-lock/index.js')['acquireTickLock']>;
+  lock(home: string, staleMs?: number): ReturnType<typeof import('../../kit/tick-lock/index.js')['acquireTickLock']>;
   liveContext(now: Date, opts: import('../../judge-butler/live.js').LiveContextOpts): import('../../judge-butler/live.js').LiveContext;
   cards(): Awaited<ReturnType<typeof import('../../judge-butler/cards.js')['loadCards']>>;
   voiceLlm(): import('../../judge-butler/voice.js').VoiceLlm | null;
@@ -67,12 +71,12 @@ export interface JudgeButlerTickIo {
   l0(): string;
 }
 
-async function liveJudgeButlerIo(): Promise<JudgeButlerTickIo> {
+export async function liveJudgeButlerIo(): Promise<JudgeButlerTickIo> {
   const live = await import('../../judge-butler/live.js');
-  const { loadCards, cardsDir } = await import('../../judge-butler/cards.js');
+  const { loadCards } = await import('../../judge-butler/cards.js');
   const { lintAgentDir } = await import('./agent-yaml.js');
   const { beatSafe } = await import('../../kit/heartbeat/index.js');
-  const { acquireTickLock } = await import('../../kit/tick-lock/index.js');
+  const { acquireTickLock, TICK_LOCK_STALE_MS } = await import('../../kit/tick-lock/index.js');
   const opPhase = await import('../../kit/op-phase/live.js');
   const { liveOwnInboxPass } = await import('../own-inbox-pass.js');
   const { standardsL0 } = await import('../../kit/judge-standards/index.js'); // JUD-LOOP-STANDARDS: the ladder's L0, not a judge tab
@@ -83,7 +87,7 @@ async function liveJudgeButlerIo(): Promise<JudgeButlerTickIo> {
     processStartMs: () => Date.now() - Math.round(process.uptime() * 1000), // JUDGE-TICK-COMPLETE: the wall clock the trigger's cap counts
     early: () => { try { return (compiled()?.policies ?? {}) as Record<string, number>; } catch { return {}; } },
     compiled: () => compiled(),
-    lock: home => acquireTickLock(home),
+    lock: (home, staleMs) => acquireTickLock(home, new Date(), { staleMs: Math.max(staleMs ?? 0, TICK_LOCK_STALE_MS) }),
     liveContext: (now, opts) => live.liveContext(now, opts),
     cards: () => loadCards(),
     voiceLlm: () => live.configuredVoiceLlm(),
@@ -108,6 +112,10 @@ async function liveJudgeButlerIo(): Promise<JudgeButlerTickIo> {
 const judgeButlerTick: KindRunner = async o => judgeButlerTickWith(await liveJudgeButlerIo())(o);
 
 /** The tick runner over its I/O (live: liveJudgeButlerIo). Exported for the runner scene (src/loop-agent/v3/judge-butler-tick.sim.test.ts). */
+/** JUDGE-SIGN-BUDGET-REFUSAL-CACHE E1: the butler's KPI line carries the carried-refusal count ⊕ the oldest carried age. */
+const withRefusalCarry = (line: string | undefined, stats: RefusalCacheStats | undefined): string | undefined =>
+  line === undefined ? line : `${line}${refusalCarryLine(stats)}`;
+
 export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
   return async ({ stateRoot }) => {
   const processStartMs = io.processStartMs();
@@ -117,28 +125,111 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
   const { withPolicies } = await import('../policy-context.js');
   // BUTLER-TICK-CADENCE: one tick at a time (trigger ⊕ manual/stopgap ticks used to race and refuse each other's signs).
   mkdirSync(butlerHome(stateRoot), { recursive: true });
-  const lock = io.lock(butlerHome(stateRoot));
-  if (lock.held) return { summary: { skipped: 'tick-running', pid: lock.pid, since: lock.at }, text: `judge-butler tick skipped — another tick is running (pid ${lock.pid} since ${lock.at})` };
-  // JUDGE-COLLECT-BUDGET: the view's collect pass reads its budget from agent.yaml policies (read before the view is built)
   const early = io.early();
+  const lock = io.lock(butlerHome(stateRoot), ((early.tick_wall_budget_sec ?? 0)
+    + (early.tick_watchdog_grace_sec ?? 0) + (early.tick_finish_reserve_sec ?? 0)) * 1000);
+  if (lock.held) return { summary: { skipped: 'tick-running', pid: lock.pid, since: lock.at }, text: `judge-butler tick skipped — another tick is running (pid ${lock.pid} since ${lock.at})` };
+  let stopWatchdog: (() => void) | undefined;
+  try {
   // JUDGE-BUTLER-PRESIGN-TIME: per-phase wall clock (last-tick.json budget.phases) ⊕ the tick's wall numbers (src/kit/tick-clock)
-  const { createPhaseClock, timedPorts, collectHardBudgetSec, signDeadlineMs } = await import('../../kit/tick-clock/index.js');
-  const pc = createPhaseClock(() => io.nowMs());
+  const { budget, createPhaseClock, timedPorts, collectHardBudgetSec, signDeadlineMs, tickRead, TickBudgetExpired, withTickBudget } = await import('../../kit/tick-clock/index.js');
+  const clock = () => io.nowMs();
+  const { trackTick, startTickWatchdog, writeTickRecord } = await import('../../kit/tick-clock/progress.js');
+  const progress = early.tick_progress_interval_sec === undefined ? undefined
+    : trackTick(butlerHome(stateRoot), processStartMs, early.tick_progress_interval_sec * 1000, clock);
+  const deferred = new Set<string>();
+  const collectEvidence: Record<string, unknown> = {};
+  let collectSub: unknown;
+  const checkpoint = (name: string, phases: Record<string, number>, sub?: unknown) =>
+    progress?.mark(name, phases, sub, Object.keys(collectEvidence).length ? collectEvidence : undefined);
+  const pc = createPhaseClock(clock, (name, phases) => {
+    if (name.startsWith('port.')) {
+      if (progress?.phase) checkpoint(progress.phase, phases, { port: name });
+    } else checkpoint(name, phases);
+  });
+  const mark = (name: string, sub?: unknown) => {
+    if (name === 'collect.prs') collectSub = sub;
+    checkpoint(name, pc.phases(), sub);
+  };
+  const wallBudget = budget('tick_wall_budget_sec', early, { clock, startedMs: processStartMs });
+  const finishReserveMs = (early.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
+  const reportReserveMs = (early.tick_report_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
+  const otherReserveMs = (early.tick_other_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
   pc.add('boot', io.nowMs() - processStartMs);
+  mark('boot');
+  if (progress && Number.isFinite(wallBudget.remainingMs())) {
+    stopWatchdog = startTickWatchdog({ file: progress.file, report: progress.report, prevKilled: progress.prevKilled, startedAt: processStartMs,
+      deadlineMs: Date.now() + wallBudget.remainingMs()
+        + ((early.tick_watchdog_grace_sec ?? 0) - (early.tick_watchdog_write_reserve_sec ?? 0)) * 1000 });
+  }
+  const canEnter = (name: string, remainingMs: number, minimumSec = 0) => {
+    if (!progress || (remainingMs > 0 && remainingMs >= minimumSec * 1000)) return true;
+    deferred.add(name);
+    return false;
+  };
+  const diagnostics = () => ({
+    ...(progress?.prevKilled ? { prevKilled: progress.prevKilled } : {}),
+    ...(deferred.size ? { partial: true, deferred: [...deferred] } : {}),
+    ...(Object.keys(collectEvidence).length ? { collectEvidence } : {}),
+  });
   const wall = { processStartMs, wallSec: typeof early.tick_wall_budget_sec === 'number' ? early.tick_wall_budget_sec : null,
     tailSec: typeof early.tick_tail_reserve_sec === 'number' ? early.tick_tail_reserve_sec : 0,
     signMinSec: typeof early.tick_sign_min_sec === 'number' ? early.tick_sign_min_sec : 0 };
   // one voice turn ≈ brain_timeout_sec — also the room after collect before the body starts (setup · smart load)
   const turnSec = typeof early.brain_timeout_sec === 'number' && early.brain_timeout_sec > 0 ? early.brain_timeout_sec : 90;
+  const carryOnly = progress?.prevKilled?.phase.startsWith('collect') === true;
+  if (carryOnly) deferred.add('collect.fresh');
   const collect = typeof early.collect_budget_sec === 'number' && typeof early.collect_hard_budget_sec === 'number' && typeof early.collect_carry_max_min === 'number'
-    ? { budgetSec: early.collect_budget_sec, carryMaxMin: early.collect_carry_max_min,
-      hardBudgetSec: collectHardBudgetSec(wall, io.nowMs(), { budgetSec: early.collect_budget_sec, hardBudgetSec: early.collect_hard_budget_sec }, turnSec) } : undefined;
+    ? { budgetSec: carryOnly ? 0 : early.collect_budget_sec, carryMaxMin: early.collect_carry_max_min,
+      hardBudgetSec: carryOnly ? 0 : collectHardBudgetSec(wall, io.nowMs(), { budgetSec: early.collect_budget_sec, hardBudgetSec: early.collect_hard_budget_sec }, turnSec) } : undefined;
+  const save = (summary: unknown, root = stateRoot, beforeCommit?: () => void) => {
+    const home = butlerHome(root);
+    mkdirSync(home, { recursive: true });
+    writeTickRecord(join(home, 'last-tick.json'), summary, 'main', beforeCommit);
+  };
+  const finish = (summary: unknown, root = stateRoot) => {
+    save(summary, root, () => {
+      stopWatchdog?.();
+      stopWatchdog = undefined;
+    });
+    progress?.clear();
+  };
+  const saveExpired = (phase: string) => {
+    deferred.add(phase);
+    const at = new Date(io.nowMs()).toISOString();
+    const summary = { at, ...diagnostics(), budget: { phases: pc.phases(), tickSec: Math.round((io.nowMs() - processStartMs) / 1000) } };
+    finish(summary);
+    io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, last: at });
+    return { summary, text: `judge-butler partial · ${phase} deferred` };
+  };
+  const collectWork = wallBudget.slice(Infinity, finishReserveMs + reportReserveMs);
+  if (!canEnter('collect', collectWork.remainingMs(), early.tick_collect_stage_min_sec)) return saveExpired('collect');
   let ctx: import('../../judge-butler/live.js').LiveContext;
-  try { ctx = pc.time('collect', () => io.liveContext(new Date(io.nowMs()), collect ? { collect } : {})); } catch (e) { lock.release(); io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
   try {
+    ctx = pc.time('collect', () => withTickBudget(collectWork, () => io.liveContext(new Date(io.nowMs()), {
+      collect, mark,
+      ...(progress ? {
+        admit: (name: string) => canEnter(name, collectWork.remainingMs(), early.tick_collect_stage_min_sec),
+        observe: (name: string, row: unknown) => {
+          collectEvidence[name] = row;
+          checkpoint('collect.prs', pc.phases(), collectSub);
+          if (name === 'collect' && (row as { deferred?: number }).deferred) deferred.add('collect.prs');
+        },
+      } : {}),
+    })));
+  } catch (e) {
+    if (e instanceof TickBudgetExpired) return saveExpired(progress?.phase ?? 'collect');
+    io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) });
+    throw e;
+  }
+  try {
+    if (!canEnter('setup', collectWork.remainingMs(), early.tick_setup_min_sec)) return saveExpired('setup');
+    mark('setup');
     const setupT0 = io.nowMs();
     const cards = io.cards();
-    const llm = io.voiceLlm();
+    const voiceLlm = io.voiceLlm();
+    const llm = voiceLlm && { complete: (system: string, user: string) =>
+      pc.time('port.voice-llm', () => tickRead(Infinity, () => voiceLlm.complete(system, user))) };
     // SUPERVISORS-EXECUTE-NOT-PROPOSE: the tick runs under agent.yaml policies (its own-run caps read through pv())
     const compiled = io.compiled();
     const basePolicies = compiled?.policies ?? {};
@@ -152,66 +243,117 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const policies = picked.some(p => p.action === 'yellow-green-sign') ? { ...baseOrPhase, sign_every_min: 0 } : baseOrPhase;
     // JUDGE-TICK-COMPLETE (12-07): the tick's wall clock starts with this process (collect included) — no new sign and no new voice
     // turn starts past the wall budget, so report · state · beat always run inside the trigger's sub-thread cap (1800 s)
-    const tickDeadlineMs = wall.wallSec !== null ? processStartMs + wall.wallSec * 1000 : null;
+    const work = wallBudget.slice(Infinity, finishReserveMs);
     const recovery = io.recovery(stateRoot);
     pc.add('setup', io.nowMs() - setupT0);
-    const smartIn = await pc.time('smart-load', () => io.smart(ctx, llm));
+    const smartIn = !canEnter('smart-load', work.remainingMs() - reportReserveMs, early.tick_setup_min_sec) ? null : await pc.time('smart-load', () => withTickBudget(work, () => tickRead(turnSec * 1000, () => io.smart(ctx, llm))).catch(() => null));
+    mark('setup');
     const l0 = io.l0();
-    const { pendingOwnMail } = await import('../own-inbox.js');
+    const { pendingOwnMail, readInboxCursor } = await import('../own-inbox.js');
     const { readPrescriptionMailPolicy } = await import('../../kit/mail-door/prescription-mail.js');
     const requestPolicy = readPrescriptionMailPolicy();
-    const firstMail = ctx.store && requestPolicy ? pendingOwnMail(ctx.store, BUTLER_SEAT, ctx.view.now.getTime(), 1)[0] : undefined;
+    const inboxLimitMs = (early.tick_inbox_budget_sec ?? Infinity) * 1000;
+    const earlyInboxStart = io.nowMs();
+    const peekWork = progress ? work.slice(inboxLimitMs, reportReserveMs) : work;
+    const firstMail = ctx.store && requestPolicy && canEnter('inbox.peek', peekWork.remainingMs(), early.tick_inbox_min_sec) && peekWork.hasTime()
+      ? pc.time('inbox.peek', () => withTickBudget(peekWork, () => pendingOwnMail(ctx.store, BUTLER_SEAT, ctx.view.now.getTime(), 1, progress ? { afterId: readInboxCursor(join(butlerHome(ctx.stateRoot), 'inbox-answer-after.cursor')) ?? 0 } : {})[0])) : undefined;
     const urgent = firstMail && requestPolicy?.requestDuty.senders.includes(firstMail.from.trim().toUpperCase()) && firstMail.deadlineAt && (firstMail.kind === 'request' || firstMail.intent === 'request');
-    const roomBeforeBody = tickDeadlineMs === null || tickDeadlineMs - io.nowMs() >= turnSec * 1000;
-    const earlyInbox = urgent && roomBeforeBody ? await pc.time('inbox', () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: 1, fallback: { address: BUTLER_SEAT, l0 }, l0,
+    const roomBeforeBody = work.hasTime(turnSec * 1000);
+    const inboxOpts = { foldMax: early.tick_inbox_fold_max, dbBusyMs: early.tick_inbox_db_busy_ms, phases: pc, answerAfterId: !!progress };
+    const runVoice = (m: import('../runtime.js').VoiceMessage, frozenHands: number) =>
+      withTickBudget(work.slice(turnSec * 1000), () => voiceOnce(
+        { view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn },
+        { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, frozenHands));
+    const earlyInbox = urgent && roomBeforeBody ? await pc.time('inbox', () => withTickBudget(work.slice(Math.min(turnSec * 1000, inboxLimitMs), reportReserveMs), () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: 1, answerOnly: true, ...inboxOpts, fallback: { address: BUTLER_SEAT, l0 }, l0,
       acts: !['off', 'shadow'].includes(ctx.ports.memory.level().level),
-      voice: m => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, Object.keys(ctx.ports.memory.readState().frozenLast).length) }))) : null;
+      voice: m => runVoice(m, Object.keys(ctx.ports.memory.readState().frozenLast).length) })))) : null;
     // JUDGE-BUTLER-PRESIGN-TIME: the sign deadline is measured from the body start (≥ tick_sign_min_sec · never past the wall)
     const bodyStartMs = io.nowMs();
-    const view = { ...ctx.view, recovery, signDeadlineMs: signDeadlineMs(wall, bodyStartMs) };
+    const earlyInboxMs = bodyStartMs - earlyInboxStart;
+    const workDeadlineMs = wall.wallSec === null ? null : bodyStartMs + Math.max(0, work.remainingMs() - reportReserveMs);
+    const previousBody = progress?.prevKilled?.phase === 'body';
+    const signEnd = signDeadlineMs(wall, bodyStartMs);
+    const clippedSignEnd = previousBody && early.tick_recovery_sign_max_sec !== undefined
+      ? Math.min(signEnd ?? Infinity, bodyStartMs + early.tick_recovery_sign_max_sec * 1000) : signEnd;
+    const reportDeadlineMs = wall.wallSec === null ? null : bodyStartMs + work.remainingMs();
+    const view = { ...ctx.view, recovery, workDeadlineMs, reportDeadlineMs, signDeadlineMs: clippedSignEnd === null || workDeadlineMs === null ? clippedSignEnd : Math.min(clippedSignEnd, workDeadlineMs - otherReserveMs) };
     const bodyPorts = timedPorts(ctx.ports, pc, ['sign', 'freshFacts', 'readCell', 'runEvidence', 'runSimScene', 'judgeCriterion', 'decomposeCriterion', 'expireHolds', 'post']);
     // LOOP-TAB-PARITY step 2: the butler's own mail goes through the SAME pass as every loop agent (own-inbox-pass.ts — bus read ·
     // delivered → seen · questions first, newest first · one line ⊕ 근거 msg · bus decision/commitment · ✋ outcome · backlog fold),
     // not its private oldest-first inbox (11-30: 21 of 131 questions answered, 0 inside 15 min, 0 receipts). Same voice turn (voiceOnce).
-    const res = await pc.time('body', () => withPolicies(policies, () => wakeButler({ view, ports: bodyPorts, inbox: null, llm, cards, smart: smartIn })));
-    phase?.finish();
-    // JUDGE-TICK-COMPLETE ⊕ JUDGE-BUTLER-PRESIGN-TIME (review #43868): voice turns only for the whole turns left before the wall
-    // (one turn ≈ brain_timeout_sec). 0 turns left → no voice LLM call this tick: the report is saved, the mail waits a tick.
-    const inboxMax = tickDeadlineMs === null ? 10 : Math.min(10, Math.floor((tickDeadlineMs - io.nowMs()) / 1000 / turnSec));
-    const inbox = inboxMax <= 0 ? earlyInbox : await pc.time('inbox', () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: inboxMax, fallback: { address: BUTLER_SEAT, l0 }, l0,
+    if (!canEnter('body', work.remainingMs() - reportReserveMs, early.tick_body_min_sec)) return saveExpired('body');
+    const res = await pc.time('body', () => withTickBudget(work, () => withPolicies(policies, () => wakeButler({ view, ports: bodyPorts, inbox: null, llm, cards, smart: smartIn }))));
+    if (phase && canEnter('phase-finish', work.remainingMs(), early.tick_setup_min_sec)) pc.time('phase-finish', () => phase.finish());
+    // Mail shares one policy slice across both passes. A short remaining window still permits a clipped voice turn.
+    const mailWork = work.slice(Math.max(0, inboxLimitMs - earlyInboxMs), progress ? reportReserveMs : 0);
+    const inboxMax = early.tick_inbox_budget_sec === undefined
+      ? Math.min(10, Math.floor(work.remainingMs() / 1000 / turnSec))
+      : mailWork.hasTime() ? Math.max(0, (early.tick_inbox_reply_max ?? Infinity) - (earlyInbox?.read ? 1 : 0)) : 0;
+    const inbox = !canEnter('inbox', mailWork.remainingMs(), early.tick_inbox_min_sec) || inboxMax <= 0 ? earlyInbox : await pc.time('inbox', () => withTickBudget(mailWork, () => withPolicies(policies, () => io.inboxPass('judge-butler', { stateRoot: ctx.stateRoot, now: ctx.view.now, max: inboxMax, ...inboxOpts, fallback: { address: BUTLER_SEAT, l0 }, l0,
       acts: !['off', 'shadow'].includes(ctx.ports.memory.level().level),
-      voice: (m) => voiceOnce({ view: ctx.view, ports: ctx.ports, llm, cards, smart: smartIn }, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel }, res.tick.frozenHands) })));
+      voice: m => runVoice(m, res.tick.frozenHands) }))));
+    const mailDeferred = (early.tick_inbox_budget_sec !== undefined && inboxMax <= 0)
+      || inbox?.deferred || inbox?.disposition?.deferred || inbox?.fold.deferred || earlyInbox?.deferred || earlyInbox?.fold.deferred;
+    mark('tail');
     const tailT0 = io.nowMs();
     // heartbeat (watchers-check judges DEAD after 2× cadence): saw = yellow cells judged this tick
     io.beat({ name: 'judge-butler', saw: ctx.view.cells.filter(c => c.status === 'yellow').length, everyMin: 10, last: new Date(io.nowMs()).toISOString() });
     // JUDGE-BUTLER-V3-LISTED: the KPI values agent.yaml `kpis[].from` reads (greens/h = the same count `eln loop butler status` shows)
     const mem = fileMemory(ctx.stateRoot); const st = mem.readState();
     const q = res.tick.queueKpi; // JUD-LOOP-SIGN: judge queue lanes ⊕ wait age (judge_queue_median_wait reads judgeQueueMedianWaitMin)
-    const liveWaitCells = await io.liveWaitCells();
+    const liveWaitCells = !canEnter('tail.kpi', work.remainingMs(), early.tick_setup_min_sec) ? null
+      : await pc.time('tail.kpi', () => withTickBudget(work, () => tickRead(turnSec * 1000, () => io.liveWaitCells())).catch(() => null));
     const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, io.nowMs(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
-      ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}) };
+      ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}),
+      // JUDGE-SIGN-BUDGET-REFUSAL-CACHE E1: refusals carried on unchanged inputs ⊕ the oldest carried age (also on kpiLine)
+      ...(res.tick.refusalCache ? { refusalCarried: res.tick.refusalCache.carried, refusalCarriedOldestMin: res.tick.refusalCache.oldestCarriedMin } : {}) };
     // JUDGE-BUTLER-PRESIGN-TIME: budget.phases (sec) ⊕ the sign window the body got (deadline − body start, ≥ 0) ⊕ the whole tick.
     // The report is written, the journal rolled up, then `tail` and `tickSec` are re-measured to that end point and the report
     // rewritten (budget.measuredTo) — post-processing time is counted, not cut off before it.
+    // Scale dispatch follows the tick in the graph. Report the last completed dispatch, never charge it to the body.
+    const decl = readLoopThreads('judge-butler', join(cardsDir(), '..'));
+    let scale: { executed: number; queued: number; oldestQueueAgeMin: number | null } | undefined;
+    try {
+      const row = JSON.parse(readFileSync(join(butlerHome(ctx.stateRoot), 'last-scale.json'), 'utf8'));
+      if (Number.isFinite(row.executed) && Number.isFinite(row.queued)) scale = row;
+    } catch { /* no completed dispatch yet */ }
+    const elapsed = pc.phases();
+    const threads: ThreadStat[] = [];
+    for (const { id, budgetSec } of decl?.threads ?? []) {
+      if (id === 'classify') threads.push({ id, budgetSec, usedSec: elapsed.body ?? null, lagMin: q?.judgeQueueMedianWaitMin ?? null,
+        done: res.tick.signed.length + res.tick.signRefused.length, deferred: res.tick.budget?.deferredSigns ?? 0 });
+      if (id === 'voice') threads.push({ id, budgetSec, usedSec: elapsed.inbox ?? null, lagMin: null,
+        done: (earlyInbox?.answered ?? 0) + (inbox === earlyInbox ? 0 : inbox?.answered ?? 0), deferred: mailDeferred ? 1 : 0 });
+      if (id === 'calibrate' && scale) threads.push({ id, budgetSec, usedSec: null,
+        lagMin: Number.isFinite(scale.oldestQueueAgeMin) ? scale.oldestQueueAgeMin : null, done: scale.executed, deferred: scale.queued });
+    }
     const assemble = (measuredTo: 'pre-report' | 'journal-rollup') => {
-      const phases = { ...pc.phases(), tail: Math.round((io.nowMs() - tailT0) / 100) / 10 }; // ms → s, one decimal
-      const budget = { ...(res.tick.budget ?? {}), phases,
+      const phases = { ...res.tick.budget?.phases, ...pc.phases(), tail: Math.round((io.nowMs() - tailT0) / 100) / 10 }; // ms → s, one decimal
+      const bodyPhase = Object.entries(res.tick.budget?.phases ?? {})
+        .sort((a, b) => b[1] - a[1])[0];
+      const sources: Readonly<Record<string, string>> = {
+        plan: 'src/judge-butler/body.ts:578',
+        actions: 'src/judge-butler/body.ts:1070',
+        report: 'src/judge-butler/body.ts:1293',
+      };
+      const slowestBodyPhase = bodyPhase ? { phase: bodyPhase[0], seconds: bodyPhase[1], source: sources[bodyPhase[0]] } : null;
+      const budget = { ...(res.tick.budget ?? {}), phases, slowestBodyPhase,
         signWindowSec: view.signDeadlineMs != null ? Math.max(0, Math.round((view.signDeadlineMs - bodyStartMs) / 1000)) : null,
         ...(collect ? { collectHardSec: collect.hardBudgetSec } : {}), ...(inboxMax <= 0 ? { inboxSkipped: 'no-wall-room' } : {}),
         tickSec: Math.round((io.nowMs() - processStartMs) / 1000), measuredTo };
-      return { ...res.tick, budget, kpi, kpiLine: ownTickKpiLine(compiled?.kpis[0], butlerHome(ctx.stateRoot), { kpi }), ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
+      return { ...res.tick, threads, ...(mailDeferred ? { partial: true } : {}), ...diagnostics(), budget, kpi, kpiLine: withRefusalCarry(ownTickKpiLine(compiled?.kpis[0], butlerHome(ctx.stateRoot), { kpi }), res.tick.refusalCache), ...(res.smart ? { smart: res.smart } : {}), voice: res.voice.map(v => ({ msg: v.msg.id, from: v.msg.from, folded: v.folded, model: v.model, escalated: v.escalated })), ...(inbox ? { mailed: inbox.answered, inbox } : {}) };
     };
-    mkdirSync(butlerHome(ctx.stateRoot), { recursive: true });
-    const tickFile = join(butlerHome(ctx.stateRoot), 'last-tick.json');
-    const save = (s: unknown) => { const tmp = `${tickFile}.tmp.${process.pid}`; writeFileSync(tmp, JSON.stringify(s)); renameSync(tmp, tickFile); };
-    save(assemble('pre-report'));
-    await io.journalRollup();
-    const summary = assemble('journal-rollup');
-    save(summary);
+    if (!progress) save(assemble('pre-report'), ctx.stateRoot);
+    const rolled = canEnter('journal-rollup', work.remainingMs(), early.tick_setup_min_sec) && work.hasTime()
+      && await pc.time('journal-rollup', () => withTickBudget(work, () => tickRead(turnSec * 1000, () => io.journalRollup())).then(() => true, () => false));
+    mark('report');
+    const summary = assemble(rolled ? 'journal-rollup' : 'pre-report');
+    finish(summary, ctx.stateRoot);
     const reasons = res.tick.notSigned.slice(0, 12).map(x => `\n  not signed ${x.cell} — ${x.why.slice(0, 200)}`).join('');
     return { summary, text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → ${l0} ${res.tick.escalated.length}${q ? ` · queue butler ${q.butler}·JUD ${q.jud}·evidence ${q.evidence} (median wait ${q.judgeQueueMedianWaitMin}m) · woke ${res.tick.woke?.length ?? 0}` : ''} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${inbox ? `${inbox.answered}/${inbox.read} · ✋ ${inbox.hands.resolved.length + inbox.hands.escalated.length}/${inbox.hands.open} · fold ${inbox.fold.seen}` : res.voice.length}${reasons}` };
-  } catch (e) { io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
-  finally { ctx.close(); lock.release(); }
+  } catch (e) { if (e instanceof TickBudgetExpired) return saveExpired(progress?.phase ?? 'work'); io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
+  finally { ctx.close(); }
+  } finally { stopWatchdog?.(); lock.release(); }
   };
 }
 
@@ -295,8 +437,7 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
   const { landGraphAgentTick } = await import('./land-graph-kind.js');
   const { fileMemory, loadCards, stewardHome, STEWARD_ID, STEWARD_SEAT, STEWARD_SUPERVISOR } = await import('../../land-steward/memory.js');
   const { channelPort, l0MailPort } = await import('../../land-steward/cli.js');
-  const { sweepMainCellLinks } = await import('../../land-graph/main-cell-link.js');
-  const { liveSweepDeps } = await import('../../land-steward/cell-link-live.js');
+  const { runLiveCellSweep } = await import('../../land-graph/cell-link-worker.js');
   const d = { ...defaultLandDeps(), stateRoot };
   // LAND-REVIEW-WAIVER-DELEGATION (CEO 12-05 15:31) → REVIEW-WAIVER-OWN-TICK (CEO 12-06 10:5x): the waiver runs on its own short trigger
   // (graphs/triggers/review-waiver.yaml); this tick only reads its last result (a waiver it wrote is already in the ledger the
@@ -309,7 +450,7 @@ const landGraphTick: KindRunner = async ({ stateRoot }) => {
       waiverLine = await landTickWaiverLine(d.stateRoot, d.now(), () => liveReviewWaiverPorts(d));
     } catch (e) { waiverLine = `review-waiver: error ${String(e instanceof Error ? e.message : e).slice(0, 160)}`; }
   }
-  const cellSweep = () => sweepMainCellLinks(liveSweepDeps(d.stateRoot, d.dry ? { dry: true } : {}));
+  const cellSweep = () => runLiveCellSweep(d.stateRoot, !!d.dry);
   const raw = await landGraphAgentTick(d, { memory: fileMemory(d.stateRoot), channel: channelPort(d.stateRoot), report: l0MailPort(), cellSweep }, loadCards(),
     { id: STEWARD_ID, address: STEWARD_SEAT, l0Fallback: STEWARD_SUPERVISOR });
   const r = writeLandStewardTickFile(stewardHome(d.stateRoot), raw, d.now().toISOString());
@@ -478,6 +619,10 @@ export async function runAgentBody(o: {
     const run = runners[n.kind];
     let outcome = 'ok';
     if (run) {
+      if (runs.length > 0 && !hasTickTime()) {
+        runs.push({ node: n.node_id, kind: n.kind, outcome: 'skip', text: 'tick budget exhausted' });
+        break;
+      }
       try {
         const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}) });
         outcome = r.outcome ?? 'ok';

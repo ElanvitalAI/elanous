@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-LIAISON-MAP-DF51AC
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-LIAISON-MAP-DF51AC.ts
+fixture:
+  landKey: land-stall
+  landOwner: TRAIN-MANAGER
+  releaseKey: rail-actor-missing
+  releaseOwner: RELEASE-ROCKET
+  unknownKey: unregistered-liaison-scene-event

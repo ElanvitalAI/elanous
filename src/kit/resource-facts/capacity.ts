@@ -16,6 +16,7 @@ import { readFileSync, statfsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { KNOB, knobOf, type KnobCarrier } from './cap-knobs.js';
 
 export interface CapacityPolicy {
   readonly minFreeCores: number; readonly maxLoadPerCpu: number; readonly maxFactAgeMin: number;
@@ -42,11 +43,21 @@ export function loadCapacityPolicy(path = capacityPolicyPath()): CapacityPolicy 
 export interface CapacityFact {
   readonly host: string; readonly ncpu?: number | null; readonly load1?: number | null; readonly loadAt?: string | null;
   readonly memAvailGb?: number | null; readonly health?: string; readonly hq?: boolean;
+  /** The registry row's GUARDIAN fields — its capacity knobs (load_line · min_free_cores) override this policy per host
+   *  (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER · cap-knobs.ts) · absent = the YAML numbers. */
+  readonly guardian?: Readonly<Record<string, unknown>> | undefined;
+}
+
+/** Pure: the policy one host is judged by — GUARDIAN's ledger knobs for this host over the YAML numbers. */
+export function hostCapacityPolicy(f: KnobCarrier, pol: CapacityPolicy): CapacityPolicy {
+  const line = knobOf(f, KNOB.loadLine); const cores = knobOf(f, KNOB.minFreeCores);
+  return line === null && cores === null ? pol : { ...pol, ...(line !== null ? { maxLoadPerCpu: line } : {}), ...(cores !== null ? { minFreeCores: cores } : {}) };
 }
 export interface CapacityRanking { readonly ordered: string[]; readonly skipped: { host: string; why: string }[] }
 
 /** Pure: why a measured, fresh host is busy (null = has room). */
-export function busyWhy(f: CapacityFact, pol: CapacityPolicy): string | null {
+export function busyWhy(f: CapacityFact, policy: CapacityPolicy): string | null {
+  const pol = hostCapacityPolicy(f, policy);
   const free = (f.ncpu as number) - (f.load1 as number); const lpc = (f.load1 as number) / (f.ncpu as number);
   if (free < pol.minFreeCores) return `free cores ${free.toFixed(1)} < ${pol.minFreeCores}`;
   if (lpc > pol.maxLoadPerCpu) return `load/cpu ${lpc.toFixed(2)} > ${pol.maxLoadPerCpu}`;

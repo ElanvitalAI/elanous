@@ -1,4 +1,9 @@
-export const REVIEW_CAP_R5_LIMIT = 5;
+import { tryLoadR1EvalPolicy } from '../kit/review-loop/r1-eval.js';
+
+/** The review door's round cap — graphs/policies/review-r1-eval.yaml `round_cap` (REVIEW-TRIAGE-AT-HAND-DOOR · was a literal here).
+ *  An unreadable policy keeps the last shipped value (fail-closed: the cap never disappears). */
+const ROUND_CAP_WHEN_POLICY_UNREADABLE = 5;
+export const REVIEW_CAP_R5_LIMIT: number = tryLoadR1EvalPolicy()?.roundCap ?? ROUND_CAP_WHEN_POLICY_UNREADABLE;
 
 export const REVIEW_CAP_RELEASE_PATHS = [
   'op-waiver',
@@ -7,6 +12,8 @@ export const REVIEW_CAP_RELEASE_PATHS = [
 ] as const;
 
 export type ReviewCapReleasePath = typeof REVIEW_CAP_RELEASE_PATHS[number];
+/** REVIEW-TRIAGE-AT-HAND-DOOR (대표 12-14 19:0x): past the cap a round is admitted while an r1 core of the PR is still open — no person. */
+export type ReviewCapRelease = ReviewCapReleasePath | 'r1-core-open';
 export type ReviewCapBlocker = 'r5-cap' | 'review-loop-breaker' | 'review-loop-lock-corrupt';
 
 export interface ReviewCapPolicyInput {
@@ -18,6 +25,8 @@ export interface ReviewCapPolicyInput {
   priorAuthorization?: boolean;
   capClaimed?: boolean;
   mainMergeReviewInherited?: boolean;
+  /** REVIEW-TRIAGE-AT-HAND-DOOR: the PR's r1 evaluation still has an open core (kit/review-loop/r1-eval.ts openR1Core). */
+  r1CoreOpen?: boolean;
   loopBreaker?: { reason: string; head?: string };
 }
 
@@ -25,7 +34,7 @@ export interface ReviewCapPolicyDecision {
   incidentId: string;
   allowed: boolean;
   releasePaths: readonly ReviewCapReleasePath[];
-  releasePath?: ReviewCapReleasePath;
+  releasePath?: ReviewCapRelease;
   inheritedReviewHead?: string;
   blockedBy?: ReviewCapBlocker;
 }
@@ -42,12 +51,16 @@ export function decideReviewCapPolicy(input: ReviewCapPolicyInput): ReviewCapPol
   const incidentId = reviewCapIncidentId(input.pr, head);
   const hasWaiver = input.capClaimed === true || input.priorAuthorization === true;
   const hasOverCapRelease = input.opAllowlisted && Boolean(input.overCapReason?.trim());
-  const releasePath: ReviewCapReleasePath | undefined = input.mainMergeReviewInherited
+  const r1CoreOpen = input.r1CoreOpen === true;
+  const releasePath: ReviewCapRelease | undefined = input.mainMergeReviewInherited
     ? 'main-merge-review-inheritance'
-    : hasWaiver ? 'op-waiver' : hasOverCapRelease ? 'over-cap-reason' : undefined;
+    : hasWaiver ? 'op-waiver' : hasOverCapRelease ? 'over-cap-reason'
+      : r1CoreOpen && input.previousReviewCount >= REVIEW_CAP_R5_LIMIT ? 'r1-core-open' : undefined;
   const canRelease = hasWaiver || hasOverCapRelease;
+  // An open r1 core releases the round cap (and its own cap lock) only — never a stale-reopen or corrupt loop lock.
+  const capRelease = canRelease || r1CoreOpen;
 
-  if (input.previousReviewCount >= REVIEW_CAP_R5_LIMIT && !input.mainMergeReviewInherited && !canRelease) {
+  if (input.previousReviewCount >= REVIEW_CAP_R5_LIMIT && !input.mainMergeReviewInherited && !capRelease) {
     return { incidentId, allowed: false, releasePaths: REVIEW_CAP_RELEASE_PATHS, blockedBy: 'r5-cap' };
   }
 
@@ -61,7 +74,7 @@ export function decideReviewCapPolicy(input: ReviewCapPolicyInput): ReviewCapPol
       if (sameHead && !canRelease && !input.mainMergeReviewInherited) {
         return { incidentId, allowed: false, releasePaths: REVIEW_CAP_RELEASE_PATHS, blockedBy: 'review-loop-breaker' };
       }
-    } else if (lock.reason === 'review-cap-exceeded' && !canRelease && !input.mainMergeReviewInherited) {
+    } else if (lock.reason === 'review-cap-exceeded' && !capRelease && !input.mainMergeReviewInherited) {
       return { incidentId, allowed: false, releasePaths: REVIEW_CAP_RELEASE_PATHS, blockedBy: 'review-loop-breaker' };
     } else if (lock.reason !== 'review-cap-exceeded') {
       return { incidentId, allowed: false, releasePaths: REVIEW_CAP_RELEASE_PATHS, blockedBy: 'review-loop-breaker' };

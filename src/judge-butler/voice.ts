@@ -1,3 +1,4 @@
+import { tickHasTime, tickRead, TickBudgetExpired } from '../kit/tick-clock/index.js';
 // 판정 집사 — voice (LOOP-AGENT §1 ⑤ 목소리 · 대표 11-27 «새 개념 루프 에이전트는 말할 수 있나»).
 //
 // S: a loop agent that cannot be talked to cannot be handed work, asked «why», or corrected (LOOP-AGENT §4 왜 바꾸나).
@@ -125,6 +126,7 @@ export const actionToken = (verb: string, arg = ''): string => `${verb}${arg ? `
 export async function runVoiceActions(actions: readonly VoiceAction[], msg: VoiceMessage, cmds: VoiceCommands): Promise<{ lines: string[]; refs: string[]; escalated: boolean; tokens: string[] }> {
   const lines: string[] = []; const refs: string[] = []; const tokens: string[] = []; let escalated = false;
   for (const a of actions.slice(0, 6)) {
+    if (!tickHasTime()) throw new TickBudgetExpired();
     switch (a.cmd) {
       case 'sign': { const r = await cmds.sign(String(a.cell ?? '')); lines.push(r.line); if (r.ref) refs.push(r.ref); tokens.push(actionToken(r.ok ? 'sign' : 'sign-refused', String(a.cell ?? ''))); break; }
       case 'explain': lines.push(cmds.explain(String(a.cell ?? ''))); tokens.push(actionToken('explain', String(a.cell ?? ''))); break;
@@ -195,6 +197,7 @@ export function foldedReply(msg: VoiceMessage, state: VoiceState, why: string, c
 
 /** One voice turn for one message (budget-checked by the caller via `voiceBudgetOk`). */
 export async function voiceTurn(msg: VoiceMessage, state: VoiceState, deps: VoiceDeps, budgetOk: boolean): Promise<VoiceResult> {
+  if (!tickHasTime()) throw new TickBudgetExpired();
   const mem = deps.memory;
   let folded = false; let reply = ''; let refs: string[] = []; let model: string | null = null; let escalated = false; let actions: string[] = [];
   // MAIL-CAPS-IMPORTANCE: `budgetOk` false = a duplicate (same dedupe key in the window) or no voice (per_hour_max 0) — never a count
@@ -205,13 +208,15 @@ export async function voiceTurn(msg: VoiceMessage, state: VoiceState, deps: Voic
     const prompt = buildVoicePrompt({ soulText: deps.soulText, goalText: deps.goalText, msg, state, cases: mem.cases(30), lessons: mem.lessons(10), knowhow: deps.knowhow?.(msg.body) ?? '', ...(deps.cmds.rightsText ? { rights: deps.cmds.rightsText } : {}),
       primer: liveSituationPort.primer(), situation: liveSituationPort.tail('JUDGE-BUTLER') });
     try {
-      const out = await deps.llm!.complete(prompt.system, prompt.user);
+      const out = await tickRead(Infinity, () => deps.llm!.complete(prompt.system, prompt.user));
+      if (!tickHasTime()) throw new TickBudgetExpired();
       model = out.model;
       const parsed = parseVoice(out.text);
       const acted = await runVoiceActions(parsed.actions, msg, deps.cmds);
       escalated = acted.escalated; refs = acted.refs; actions = acted.tokens;
       reply = [parsed.reply || '(빈 답)', ...(acted.lines.length ? [`— 행동: ${acted.lines.join(' · ')}`] : [])].join('\n');
     } catch (e) {
+      if (e instanceof TickBudgetExpired || !tickHasTime()) throw new TickBudgetExpired();
       const llmWhy = `LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 60)}`;
       folded = true; ({ reply, refs } = foldedReply(msg, state, llmWhy, deps.cmds)); escalated = true; actions = [actionToken('escalate', foldTarget(llmWhy, BUTLER_SEAT, 'JUD').to)];
     }

@@ -4,19 +4,21 @@ import { TabRegistry } from '../state/tab-registry.js';
 import { NexusEventBus } from './event-bus.js';
 import { startNexusHttpServer } from './http-server.js';
 import type { MembersApi } from '../members/members-api.js';
-import type { BoardCardEvent, BoardEventStore } from './board-api.js';
+import type { MemberEvent, MemberEventStore } from './member-event-store.js';
+import type { BoardCardEvent } from './board-api.js';
 
 const servers: Array<{ stop(): void }> = [];
 afterEach(() => { for (const server of servers.splice(0)) server.stop(); });
 
 test('member session routes board reads and explicit approve; Nexus bearer alone cannot read a member board', async () => {
-  const log: BoardCardEvent[] = [{ type: 'board.card', cardId: 'card-a', memberId: 'member-a', state: 'suggested', title: '회원 앱', at: '2026-11-09T00:00:00.000Z' }];
-  const listeners = new Set<(event: unknown) => void>();
-  const store: BoardEventStore = {
+  const log: Array<BoardCardEvent & MemberEvent> = [{ type: 'board.card', cardId: 'card-a', memberId: 'member-a', state: 'suggested', title: '회원 앱', at: '2026-11-09T00:00:00.000Z' }];
+  const listeners = new Set<(event: MemberEvent) => void>();
+  const store: MemberEventStore = {
+    scan: async ({ type }) => log.filter(item => item.type === type),
     query: async ({ memberId, type }) => log.filter(item => item.memberId === memberId && item.type === type),
     subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     append: async value => {
-      const event = value as BoardCardEvent;
+      const event = value as BoardCardEvent & MemberEvent;
       log.push(event);
       for (const listener of listeners) listener(event);
     },

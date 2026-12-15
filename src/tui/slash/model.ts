@@ -2,6 +2,10 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { getSessionTierOverride, setSessionTierOverride } from '../../model-tier/session-override.js';
 import type { ModelTier } from '../../model-tier/types.js';
+import {
+  buildModelChoices, isCurrentChoice, modelAppliedLine, modelArgCandidates, modelChoiceState, modelListLines, resolveModelArgs, shortHold,
+  type ModelAvailability, type ModelChoice, type ModelChoiceState,
+} from './model-choices.js';
 
 export type NextTuiModelChoice = 'fast' | 'normal' | 'deep';
 
@@ -16,10 +20,27 @@ const CHOICES: Readonly<Record<string, { choice: NextTuiModelChoice; tier: Model
 
 export type NextTuiModelCommand =
   | { readonly kind: 'tier'; readonly choice: NextTuiModelChoice; readonly tier: ModelTier; readonly label: string }
-  | { readonly kind: 'provider'; readonly providerCommand: string }
+  | { readonly kind: 'provider'; readonly providerCommand: string; readonly model?: ModelChoice }
+  | { readonly kind: 'list' }
   | { readonly kind: 'invalid'; readonly message: string };
 
-const MODEL_USAGE = 'Usage: /model <fast|normal|deep> (Korean aliases 빠름|보통|깊음 also work) · /model <model id> (e.g. claude:opus · terra) · /provider is an alias';
+const MODEL_USAGE = 'Usage: /model <fast|normal|deep> (Korean aliases 빠름|보통|깊음 also work) · /model <name> (e.g. terra · agy · agy claude · grok · openrouter hydrogen) · /model alone lists every choice · /provider is an alias';
+
+// TUI-MODEL-SWITCH-EASY — the switchable names (catalog routes ⊕ provider defaults), built once per TUI process.
+let choicesMemo: ModelChoice[] | undefined;
+const choiceDeps = () => {
+  const { resolveSeatModelId } = require('../../seat/seat-model-desired.js') as typeof import('../../seat/seat-model-desired.js');
+  const { PROVIDER_DEFAULT_MODEL } = require('../../user-config.js') as typeof import('../../user-config.js');
+  return { resolve: (name: string) => resolveSeatModelId(name), providerDefaults: PROVIDER_DEFAULT_MODEL as Readonly<Record<string, string>> };
+};
+function nextTuiModelChoices(): ModelChoice[] {
+  if (choicesMemo) return choicesMemo;
+  try {
+    const { loadLlmCatalog } = require('../../kit/resource-facts/llm-catalog.js') as typeof import('../../kit/resource-facts/llm-catalog.js');
+    choicesMemo = buildModelChoices({ catalog: loadLlmCatalog(), ...choiceDeps() });
+  } catch { choicesMemo = []; /* an unreadable catalog leaves only raw provider/model pairs */ }
+  return choicesMemo;
+}
 
 /** Parse /model and its /provider alias; retain the older /provider subcommands. */
 export function parseNextTuiModelCommand(input: string): NextTuiModelCommand {
@@ -36,20 +57,142 @@ export function parseNextTuiModelCommand(input: string): NextTuiModelCommand {
   if (selected) {
     return { kind: 'tier', choice: selected.choice, tier: selected.tier, label: selected.label };
   }
-  if (command === '/provider' && (!args || /^(models|refresh|use)(\s|$)/.test(args))) {
+  if (command === '/provider' && (!args || args === 'list' || /^(models|refresh|use)(\s|$)/.test(args))) {
     return { kind: 'provider', providerCommand: args };
   }
-  // SEAT-MODEL-DESIRED: `/model <model id>` — the id resolves through the LLM catalog (the same door `eln seat model` uses) and
-  // becomes the session selection `/provider use` sets; in a seat it is also written to the world ledger (entry.ts).
-  if (command === '/model' && args && !/\s/u.test(args)) {
+  // TUI-MODEL-SWITCH-EASY: bare /model shows the current model and every switchable name (it printed only a hidden usage line).
+  if (command === '/model' && !args) return { kind: 'list' };
+  // SEAT-MODEL-DESIRED ⊕ TUI-MODEL-SWITCH-EASY: `/model <name>` — a short name (`agy claude`), `<provider> <model>`, or any id the
+  // LLM catalog resolves (the same door `eln seat model` uses) becomes the session selection `/provider use` sets; in a seat it is
+  // also written to the world ledger (applyNextTuiModelSelection).
+  if (command === '/model' && args) {
     try {
-      const { resolveSeatModelId } = require('../../seat/seat-model-desired.js') as typeof import('../../seat/seat-model-desired.js');
-      const resolved = resolveSeatModelId(args);
-      if (resolved.ok) return { kind: 'provider', providerCommand: `use ${resolved.choice.selection.provider} ${resolved.choice.selection.model}` };
+      const resolved = resolveModelArgs(args, nextTuiModelChoices(), choiceDeps());
+      if (resolved.ok) return { kind: 'provider', providerCommand: `use ${resolved.choice.selection.provider} ${resolved.choice.selection.model}`, model: resolved.choice };
       return { kind: 'invalid', message: `${resolved.message}\n${MODEL_USAGE}` };
     } catch { /* an unreadable catalog falls through to the usage line */ }
   }
   return { kind: 'invalid', message: MODEL_USAGE };
+}
+
+// ── availability (sign-in · credential · brain-door hold) — flags only, never a credential value ──
+let availabilityCache: { readonly at: number; readonly value: ModelAvailability } | undefined;
+let availabilityLoading: Promise<ModelAvailability> | undefined;
+const RECEIPT_DETECT_WAIT_MS = 1_500; // not-policy: a switch receipt waits at most this long for a cold sign-in detection
+const AVAILABILITY_TTL_MS = 120_000; // not-policy: sign-ins change rarely; a stale flag only colors a list row (a turn shows the real error)
+
+const heldHere = (runtime: string): string | null => {
+  try { return (require('../../kit/brain-door/llm-hook.js') as typeof import('../../kit/brain-door/llm-hook.js')).brainHeldHere(runtime); } catch { return null; }
+};
+const modelLoginHint = (backend: 'agy' | 'claude'): string => {
+  try { return (require('../../llm/acp-llm/backends.js') as typeof import('../../llm/acp-llm/backends.js')).ACP_LLM_BACKENDS[backend].loginHint; } catch { return `sign in to ${backend}`; }
+};
+
+/** The last detected availability, if fresh (null-free: undefined = not detected yet). */
+function cachedModelAvailability(now = Date.now()): ModelAvailability | undefined {
+  return availabilityCache && now - availabilityCache.at < AVAILABILITY_TTL_MS ? availabilityCache.value : undefined;
+}
+
+/** Detect which providers and subscription CLIs this host can run (one detection in flight; cached for a short while). */
+function loadModelAvailability(): Promise<ModelAvailability> {
+  const cached = cachedModelAvailability();
+  if (cached) return Promise.resolve(cached);
+  availabilityLoading ??= (async () => {
+    const [{ detectProviders }, { getUserConfig }] = await Promise.all([import('../../llm/provider-detect.js'), import('../../user-config.js')]);
+    const rows = await detectProviders().catch(() => []);
+    const llm = getUserConfig().llm;
+    const credentialed = new Set<string>([llm.provider, ...(llm.rotation ?? []).map((item) => item.provider)]);
+    for (const row of rows) if (row.available && row.auth !== 'agent-cli') credentialed.add(row.provider);
+    const cli = (name: string): boolean | null | undefined => {
+      const row = rows.find((r) => r.agent?.cli === name);
+      return row ? (row.agent?.loggedIn ?? null) : undefined;
+    };
+    const value: ModelAvailability = { credentialed, agentCli: { agy: cli('agy'), claude: cli('claude') }, held: heldHere };
+    availabilityCache = { at: Date.now(), value };
+    return value;
+  })().finally(() => { availabilityLoading = undefined; });
+  return availabilityLoading;
+}
+
+/** The state of a choice without waiting: a brain-door hold is read now (cheap); sign-in comes from the cached detection. */
+function quickModelChoiceState(choice: ModelChoice): ModelChoiceState {
+  const held = heldHere(choice.runtime);
+  if (held) return { kind: 'held', reason: held };
+  return modelChoiceState(choice, cachedModelAvailability(), modelLoginHint);
+}
+
+/** Bare `/model`: the list lines (waits for detection — at most the detector's own wall-clock bound). */
+export async function nextTuiModelListLines(sessionId: string | undefined): Promise<string[]> {
+  const availability = await loadModelAvailability().catch(() => undefined);
+  const [{ getUserConfig }, { configForSessionProviderTurn, getSessionProvider }] = await Promise.all([
+    import('../../user-config.js'), import('../../tui-client/session-provider.js')]);
+  const llm = (await configForSessionProviderTurn(getUserConfig(), sessionId ? getSessionProvider(sessionId) : undefined)).llm;
+  return modelListLines({ choices: nextTuiModelChoices(), current: { provider: llm.provider, ...(llm.model ? { model: llm.model } : {}) },
+    ...(availability ? { availability } : {}), loginHint: modelLoginHint, ...(liveSeat() ? { seat: liveSeat()! } : {}) });
+}
+
+/** `/model <partial>` picker rows (Tab completes · Enter switches). Without a fresh detection the rows show no state yet and
+ *  `onAvailability` is called once detection lands so the caller can repaint them. */
+export function nextTuiModelArgCandidates(partial: string, onAvailability?: () => void): { value: string; description: string }[] {
+  const availability = cachedModelAvailability();
+  if (!availability && onAvailability) void loadModelAvailability().then(onAvailability, () => {});
+  // The speed words are choices too (`/model de` → deep, never a model whose id happens to contain «de»).
+  const q = partial.trim().toLowerCase();
+  const tiers = q ? (['fast', 'normal', 'deep'] as const).filter((word) => word.startsWith(q))
+    .map((word) => ({ value: `/model ${word}`, description: `speed tier ${CHOICES[word]!.tier} · same model family` })) : [];
+  return [...tiers, ...modelArgCandidates(partial, nextTuiModelChoices(), availability, modelLoginHint)];
+}
+
+/** Picker entries for bare `/provider`: model-level choices (subscriptions included), ready first. */
+export async function nextTuiModelPickerEntries(sessionId: string | undefined): Promise<{ provider: string; model: string; current: boolean; ready: boolean; command: string; detail: string }[]> {
+  const availability = await loadModelAvailability().catch(() => undefined);
+  const [{ getUserConfig }, { configForSessionProviderTurn, getSessionProvider }] = await Promise.all([
+    import('../../user-config.js'), import('../../tui-client/session-provider.js')]);
+  const llm = (await configForSessionProviderTurn(getUserConfig(), sessionId ? getSessionProvider(sessionId) : undefined)).llm;
+  const current = { provider: llm.provider, ...(llm.model ? { model: llm.model } : {}) };
+  const rows = nextTuiModelChoices().map((choice) => {
+    const state = modelChoiceState(choice, availability, modelLoginHint);
+    return { provider: choice.name, model: choice.display, current: isCurrentChoice(choice, current),
+      ready: state.kind === 'ready' || state.kind === 'unknown' || state.kind === 'held',
+      command: `use ${choice.selection.provider} ${choice.selection.model}`,
+      detail: `${choice.via}${state.kind === 'held' ? ` · HELD ${shortHold(state.reason)}` : state.kind === 'sign-in' ? ' · sign-in needed' : ''}` };
+  });
+  return [...rows.filter((row) => row.current), ...rows.filter((row) => !row.current && row.ready), ...rows.filter((row) => !row.current && !row.ready)];
+}
+
+/** Apply an explicit model choice to this session — every door (`/model <name>` · `/provider use` · the picker) lands here:
+ *  the session selection is set, a `/model fast|normal|deep` tier no longer moves it (it silently ran `/model luna` as sol),
+ *  a seat records it in the world ledger, and the receipt line names the model, who answers, and any hold or missing sign-in. */
+export async function applyNextTuiModelSelection(sessionId: string, providerCommand: string, chosen?: ModelChoice): Promise<{ status: string; lines: string[] }> {
+  const { runLocalProviderCommand } = await import('../../tui-client/local-provider-command.js');
+  const lines: string[] = [];
+  await runLocalProviderCommand(providerCommand, new AbortController().signal, (line) => { lines.push(line); }, sessionId);
+  // Every explicit choice — a global default too — outranks an earlier `/model fast|normal|deep` tier.
+  const { clearSessionTierOverride } = require('../../model-tier/session-override.js') as typeof import('../../model-tier/session-override.js');
+  clearSessionTierOverride(sessionId);
+  if (/\s--global(\s|$)/u.test(providerCommand)) return { status: lines.at(-1) ?? 'Global provider changed', lines };
+  // A cold TUI has not detected sign-ins yet: wait briefly so the receipt can say «sign-in needed» and name a ready alternative.
+  await Promise.race([loadModelAvailability().catch(() => undefined), new Promise((resolve) => { setTimeout(resolve, RECEIPT_DETECT_WAIT_MS).unref?.(); })]);
+  const { getSessionProvider } = await import('../../tui-client/session-provider.js');
+  const { PROVIDER_DEFAULT_MODEL } = require('../../user-config.js') as typeof import('../../user-config.js');
+  const selection = getSessionProvider(sessionId);
+  // `/provider use grok` carries no model: the session runs the provider default, so the receipt names that.
+  const model = selection ? selection.model ?? (PROVIDER_DEFAULT_MODEL as Readonly<Record<string, string>>)[selection.provider] ?? '' : '';
+  const choices = nextTuiModelChoices();
+  const choice = chosen ?? (selection ? choices.find((c) => c.selection.provider === selection.provider && c.selection.model === model) : undefined)
+    ?? (selection ? { name: `${selection.provider} ${model}`.trim(), aliases: [], runtime: selection.provider,
+      selection: { provider: selection.provider, model }, display: `${selection.provider}:${model || 'default'}`, via: selection.provider } : undefined);
+  if (!choice) return { status: lines.at(-1) ?? 'Provider command done', lines };
+  const state = quickModelChoiceState(choice);
+  const alternative = state.kind === 'held' || state.kind === 'sign-in'
+    ? choices.find((c) => c !== choice && quickModelChoiceState(c).kind === 'ready') : undefined;
+  let status = modelAppliedLine(choice, state, alternative);
+  const seat = liveSeat();
+  if (seat && selection) {
+    const converge = await import('../../tui-client/seat-model-converge.js');
+    status += converge.recordHumanSeatModel(sessionId, selection) ? ` · seat ${seat} model recorded` : ` · not recorded for seat ${seat} — \`eln seat model ${seat} <id>\``;
+  }
+  return { status, lines };
 }
 
 /** SEAT-MODEL-SURVIVES-MIGRATION: a seat's /model choice is kept per seat (<root>/seat-model/<SEAT>.tier.json) — the session
@@ -117,14 +260,15 @@ export function writeBusySeatModel(text: string, opts: { seat?: string; stateRoo
   | { ok: false; message: string }
   | null {
   const seat = opts.seat ?? liveSeat();
-  if (!seat || !/^\/model\s+\S+\s*$/u.test(text.trim())) return null;
+  if (!seat || !/^\/model\s+\S/u.test(text.trim())) return null;
   const parsed = parseNextTuiModelCommand(text);
-  if (parsed.kind !== 'provider' || !parsed.providerCommand.startsWith('use ')) return null;
+  // TUI-MODEL-SWITCH-EASY: a short name (`agy claude`) records its catalog id; a raw provider/model pair has none (queued instead).
+  if (parsed.kind !== 'provider' || !parsed.providerCommand.startsWith('use ') || !parsed.model?.ledgerId) return null;
   try {
     const { writeSeatModelDesired, seatModelWriter } = require('../../seat/seat-model-desired.js') as typeof import('../../seat/seat-model-desired.js');
     const { elanousStateRoot } = require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js');
     const result = writeSeatModelDesired({ stateRoot: opts.stateRoot ?? elanousStateRoot(), seat,
-      model: text.trim().split(/\s+/u)[1]!, by: seatModelWriter(null)!, reason: `/model in the ${seat} TUI` });
+      model: parsed.model.ledgerId, by: seatModelWriter(null)!, reason: `/model in the ${seat} TUI` });
     return result.ok ? { ok: true, model: result.choice.id } : { ok: false, message: result.message };
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };

@@ -24,6 +24,7 @@
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { proxySshDir, receiveProxySshCall, SSH_PROOF_ENV } from './ssh-proof.js';
 import { PROXY_PRINCIPAL } from './proxy-principal.js';
 
 // PROXY_PRINCIPAL lives in the leaf proxy-principal.ts so msg/op-proxy-lesson.ts can name it without loading this module (CHAIN-CUT-7).
@@ -58,7 +59,7 @@ export interface ProxyGrant {
   readonly grantedAt: string;
   readonly expiresAt: string;
   /** `tty` = `eln proxy grant` from a person's terminal · `session` = recognised Claude OP session (TRUST-RELAX, no grant file). */
-  readonly grantedVia: 'tty' | 'session';
+  readonly grantedVia: 'tty' | 'session' | 'ssh';
 }
 
 export function proxyDir(stateRoot: string): string { return join(stateRoot, 'proxy'); }
@@ -118,7 +119,8 @@ export function linuxProcLookup(read: ProcFsRead = realProcRead): ProcLookup {
     if (!before || before !== after || !statusText) return undefined;
     const f = procStatusFields(statusText);
     const name = f.get('Name') ?? '';
-    const ppid = Number(f.get('PPid'));
+    const parent = f.get('PPid');
+    const ppid = parent && /^\d+$/.test(parent) ? Number(parent) : NaN;
     const uid = Number((f.get('Uid') ?? '').split(/\s+/)[1]);
     if (Number(f.get('Pid')) !== pid || (f.get('State') ?? '').startsWith('Z') || !name || !Number.isSafeInteger(ppid) || ppid < 0 || !Number.isSafeInteger(uid) || uid < 0) return undefined;
     return { pid, ppid, uid, start: `${Number.parseInt(bootHex, 16)}:${before}`, name };
@@ -133,7 +135,8 @@ export function linuxProcMeta(read: ProcFsRead = realProcRead): ProcMetaLookup {
     if (!statusText) return undefined;
     const f = procStatusFields(statusText);
     const uid = Number((f.get('Uid') ?? '').split(/\s+/)[1]);
-    const ppid = Number(f.get('PPid'));
+    const parent = f.get('PPid');
+    const ppid = parent && /^\d+$/.test(parent) ? Number(parent) : NaN;
     if (Number(f.get('Pid')) !== pid || !Number.isSafeInteger(uid) || uid < 0 || !Number.isSafeInteger(ppid) || ppid < 0) return undefined;
     // An unreadable or empty cmdline is an empty argv0 — humanTerminalPreflight refuses on it (never name-only).
     const argv0 = (read(`/proc/${pid}/cmdline`) ?? '').split('\0')[0] ?? '';
@@ -266,8 +269,25 @@ export function recogniseClaudeOpSession(chain: readonly ProcInfo[], probe: Sess
   return null;
 }
 
+let acceptedSshId: string | undefined;
+function verifySshCaller(input: VerifyInput): ProxyVerdict | undefined {
+  // An environment proof only belongs to this CLI invocation, never to a socket peer.
+  const token = process.env[SSH_PROOF_ENV];
+  if (!token || input.lookup || input.expectStart !== undefined || (input.pid ?? process.pid) !== process.pid
+    || (input.principal ?? PROXY_PRINCIPAL).toUpperCase() !== PROXY_PRINCIPAL) return undefined;
+  const proof = receiveProxySshCall(proxySshDir(), token, process.argv.slice(2), input.now ?? Date.now(), acceptedSshId);
+  const runtime = proof && defaultProcLookup()(process.pid);
+  if (!proof || !runtime) return { ok: false, reason: 'not-descendant', line: 'proxy: the SSH identity proof is invalid, expired or already used' };
+  acceptedSshId = proof.id;
+  const grant: ProxyGrant = { principal: PROXY_PRINCIPAL, role: PROXY_ROLE, grantId: proof.grantId, runtime,
+    grantedAt: new Date(proof.issued).toISOString(), expiresAt: new Date(proof.expires).toISOString(), grantedVia: 'ssh' };
+  return { ok: true, principal: PROXY_PRINCIPAL, grant, hops: 0 };
+}
+
 /** Is `pid` (default: this process) a descendant of the granted proxy runtime — same pid ⊕ kernel start time? */
 export function verifyProxyCaller(input: VerifyInput): ProxyVerdict {
+  const ssh = verifySshCaller(input);
+  if (ssh) return ssh;
   const granted = verifyGrantedCaller(input);
   if (granted.ok || granted.reason === 'no-lookup') return granted;
   // TRUST-RELAX — no valid grant: the Claude OP session itself is the identity (same user · claude · seats/OP cwd).

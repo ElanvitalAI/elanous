@@ -1,0 +1,90 @@
+// LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2 (0.4.16 P0 · 12-15 07:43 KST) — a recorded queue removal the green intake honors.
+//
+// S: 12-15 07:43 an OP hand took #45922 @7309ed18 off hq-lane (review FAIL · core must 1). The removal lived only in a backup file
+//    name (hq-lane.queue.bak-typefix-drop-074314); at 07:50:56 the green intake read a fresh msb1 GREEN receipt of the SAME head and
+//    wrote «45922|p1 green-intake» back · the train landed it 07:57 (52f944cf416).
+// C: the intake already keeps two removals out: a land hold (TRAIN-HONOR-LAND-HOLD · every head until unhold) and a stale eviction
+//    (TRAIN-STALE-PR-EVICT · the evicted head). A plain «take this head off the lane, for this reason» had no record at all.
+// A: one JSONL file next to the queue (`<queue>.drops.jsonl` · `{pr, head, by, why, at}` · the last row per PR stands) — written by
+//    `eln land train drop` under the queue's own flock together with the line removal. The intake skips a GREEN receipt while the
+//    PR's current head is the dropped head («dropped» · seen once per receipt); a new head is new information and boards again.
+//    An operator who puts the line back by hand (queue-p0) is not overruled: only the intake's automatic re-add is.
+// 세 얼굴: 관측 = `train.queue-drop` (train ledger) ⊕ `train.green-intake-skip` why «dropped» with the drop's by ⊕ why · 판단 근거 = the
+//          drop file (PR ⊕ head) · 수복과 인계 = push a new head (eligible again) or put the line back by hand.
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { evictedHeadOf } from './stale-evict.js';
+
+export interface QueueDrop { readonly pr: number; readonly head: string; readonly by: string; readonly why: string; readonly at: string }
+
+/** The drop file of one queue file (beside it, like `<queue>.handoff.json`). */
+export function queueDropFile(queueFile: string): string { return `${queueFile}.drops.jsonl`; }
+
+const HEAD = /^[a-f0-9]{12,40}$/;
+
+/** JSONL text → pr → its last drop (a torn or malformed row is skipped). */
+export function parseQueueDrops(text: string): Map<number, QueueDrop> {
+  const out = new Map<number, QueueDrop>();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line) as Record<string, unknown>;
+      if (typeof r.pr !== 'number' || !Number.isSafeInteger(r.pr) || typeof r.head !== 'string' || !HEAD.test(r.head.toLowerCase())) continue;
+      out.set(r.pr, { pr: r.pr, head: r.head.toLowerCase(), by: String(r.by ?? ''), why: String(r.why ?? ''), at: String(r.at ?? '') });
+    } catch { /* a torn line is skipped */ }
+  }
+  return out;
+}
+
+/** The intake's `dropped` port: the drop file read again only when its size ⊕ mtime changed · no file = no drops. A read error
+ *  throws (the intake records `train.green-intake-drops-unreadable` and reads no drops this sweep — the old behaviour). */
+export function queueDropReader(file: string): () => ReadonlyMap<number, QueueDrop> {
+  let cache: { key: string; drops: Map<number, QueueDrop> } | null = null;
+  return () => {
+    let key: string;
+    try { const st = statSync(file); key = `${st.size}:${st.mtimeMs}`; }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Map(); throw e; }
+    if (cache?.key !== key) cache = { key, drops: parseQueueDrops(readFileSync(file, 'utf8')) };
+    return cache.drops;
+  };
+}
+
+/** Is `head` (the PR's current head) the head its last drop names? (prefix either way: a 12-char queue token or a full sha) */
+export function droppedHeadOf(drops: ReadonlyMap<number, { head: string }>, pr: number, head: string): boolean {
+  return evictedHeadOf(drops, pr, head.toLowerCase());
+}
+
+/** The `head=` token of a queue line's note (the intake writes 12 hex chars · an operator may write a longer sha) · absent = none. */
+function lineHead(line: string): string | undefined {
+  return line.slice(line.indexOf('|') + 1).match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.toLowerCase();
+}
+
+/**
+ * Take the PR's line for THIS head off the queue and record the drop — one critical section under the queue's writer locks
+ * (`transact`), so a green-intake sweep (which writes under the same locks) sees either both or neither. A line whose `head=` names
+ * another head (a newer head queued meanwhile) is kept · a line with no head token is the PR's only line and leaves. Returns the
+ * removed and the kept lines · null = the queue lock was busy (nothing written). A PR with no line is still recorded (an earlier
+ * hand removal can be recorded after the fact).
+ */
+export function dropQueueLine(queue: { transact(update: (before: string) => string | undefined): boolean }, dropFile: string,
+  d: { pr: number; head: string; by: string; why: string }, now: () => Date = () => new Date()): { removed: string[]; kept: string[]; drop: QueueDrop } | null {
+  const head = d.head.toLowerCase();
+  if (!Number.isSafeInteger(d.pr) || d.pr <= 0) throw new Error('queue drop: PR number required');
+  if (!HEAD.test(head)) throw new Error('queue drop: --head must be 12–40 hex characters');
+  if (!d.why.trim()) throw new Error('queue drop: --reason required');
+  if (!d.by.trim()) throw new Error('queue drop: --by required');
+  const drop: QueueDrop = { pr: d.pr, head, by: d.by.trim().toUpperCase(), why: d.why.trim().slice(0, 300), at: now().toISOString() };
+  let removed: string[] = []; let kept: string[] = [];
+  const ok = queue.transact(before => {
+    const lines = before.split('\n');
+    const mine = lines.filter(l => Number(l.split('|', 1)[0]) === d.pr);
+    const sameHead = (l: string) => { const t = lineHead(l); return !t || t.startsWith(head) || head.startsWith(t); };
+    removed = mine.filter(sameHead); kept = mine.filter(l => !sameHead(l));
+    mkdirSync(dirname(dropFile), { recursive: true });
+    appendFileSync(dropFile, `${JSON.stringify(drop)}\n`);
+    if (!removed.length) return undefined;
+    const gone = new Set(removed);
+    return lines.filter(l => !gone.has(l)).join('\n');
+  });
+  return ok ? { removed, kept, drop } : null;
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DECIDE-CACHE-REPAIR-LANE": {
+      "expect": "green",
+      "reason": "Same-head repair exclusions clear 104 stale land verdicts. Empty, unrelated, transient and unreadable repair input leaves the cache unchanged.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

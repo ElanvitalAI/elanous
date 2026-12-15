@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/GRANT-RUNPOD-IMAGE-TO-3D": { "expect": "green", "reason": "Seat hold, execution billing and GLB retention.", "greenSince": "2026-12-14" },
+    "simkit/GRANT-RUNPOD-IMAGE-TO-3D-EDGES": { "expect": "green", "reason": "Canceled and failed runs release their holds.", "greenSince": "2026-12-14" },
+    "simkit/GRANT-RUNPOD-IMAGE-TO-3D-EVENT": { "expect": "green", "reason": "A synthetic seat downloads the worker GLB through the relay.", "greenSince": "2026-12-14" },
+    "simkit/GRANT-RUNPOD-IMAGE-TO-3D-LEGACY-GRANT": { "expect": "green", "reason": "An existing RunPod grant runs a Serverless job and downloads its GLB.", "greenSince": "2026-12-14" }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FLEET-CHILD-TSC-SLOT": {
+      "expect": "green",
+      "reason": "The child typecheck CLI reserves its 900 MiB slot, caps the compiler heap, releases on exit and refuses invalid or unavailable ledgers.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

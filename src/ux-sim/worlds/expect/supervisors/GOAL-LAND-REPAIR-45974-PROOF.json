@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45974-PROOF": {
+      "expect": "green",
+      "reason": "The landing tick refuses red and stale receipts and admits the repaired head with its own green fixture receipt.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

@@ -6,3 +6,5 @@ emitFirstOccurrenceImmediately: true
 p0ImmediateBypass: true
 maxBufferedSamplesPerKey: 10
 msPerMinute: 60000
+# Heal-loop sends the first alert in each window; repeats stay in the state ledger.
+healLoopStatePath: heal/alert-batch.json

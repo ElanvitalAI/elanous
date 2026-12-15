@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-LIAISON-MAP-DF51AC": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Independent event-policy files preserve incident routing and are read from the selected policy directory."
+    }
+  }
+}

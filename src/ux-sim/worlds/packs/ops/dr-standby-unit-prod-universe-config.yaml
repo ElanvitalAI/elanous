@@ -1,0 +1,9 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DR-STANDBY-UNIT-PROD-UNIVERSE-CONFIG
+    module: src/ux-sim/sim-world/ops/dr-standby-unit-prod-universe-config.ts
+  - id: DR-STANDBY-UNIT-PROD-UNIVERSE-CONFIG-EDGES
+    module: src/ux-sim/sim-world/ops/dr-standby-unit-prod-universe-config.ts
+  - id: DR-STANDBY-UNIT-PROD-UNIVERSE-CONFIG-EVENT
+    module: src/ux-sim/sim-world/ops/dr-standby-unit-prod-universe-config.ts

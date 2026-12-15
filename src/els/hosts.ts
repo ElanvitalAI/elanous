@@ -291,6 +291,50 @@ function pickElsBaseUrl(meta: Record<string, unknown> | undefined): string | und
   return undefined;
 }
 
+type WorldActorRow = { event?: string; actor?: { kind?: string; host?: string; id?: string; meta?: Record<string, unknown> } };
+
+/**
+ * DSP-OBSERVE-HOT-PATH — the lines of the world ledger that can carry a host actor: only a line naming `"world-actor"` can (the
+ * event field is that literal). Same lines, same order as a split — without a string per row of the 447k-row file.
+ */
+export function worldActorLines(text: string): string[] {
+  const out: string[] = [];
+  const needle = '"world-actor"';
+  let at = text.indexOf(needle);
+  while (at >= 0) {
+    const start = text.lastIndexOf('\n', at) + 1;
+    const nl = text.indexOf('\n', at);
+    const end = nl < 0 ? text.length : nl;
+    const line = text.slice(start, end);
+    if (line.trim()) out.push(line);
+    at = nl < 0 ? -1 : text.indexOf(needle, end);
+  }
+  return out;
+}
+
+/**
+ * DSP-OBSERVE-HOT-PATH (12-15 06:5x · DSP observe 252.6 s of a 300 s tick): every federation build re-derives the host registry,
+ * and this read split ⊕ JSON-parsed the whole 150 MB world ledger each time (≈1.5 s CPU a call at HQ load 60 · the stuck-hands
+ * read built a federation per hand pane). The world-actor rows now come from the process's tail-cached ledger snapshot
+ * (readResourceLedgerShared — the same file resourceFacts just read · only appended bytes are parsed); it holds every row of a
+ * readable ledger as written, in file order. A ledger the strict reader refuses (a malformed row) falls back to the tolerant
+ * scan of the world-actor lines — the old answer, partial lines skipped.
+ */
+function worldActorRows(ledgerPath: string): readonly WorldActorRow[] {
+  try {
+    const { readResourceLedgerShared } = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
+    return (readResourceLedgerShared(ledgerPath) as unknown as readonly WorldActorRow[]).filter((row) => row.event === 'world-actor');
+  } catch {
+    const rows: WorldActorRow[] = [];
+    try {
+      for (const line of worldActorLines(readFileSync(ledgerPath, 'utf8'))) {
+        try { rows.push(JSON.parse(line) as WorldActorRow); } catch { /* ignore partial line */ }
+      }
+    } catch { /* ignore unreadable ledger */ }
+    return rows;
+  }
+}
+
 function readWorldElsBaseUrls(opts: DeriveWorldHostsOptions): Map<string, string> {
   const urls = new Map<string, string>();
   const policyFile = opts.policyFile ?? join(opts.stateRoot, 'resource-facts', 'policy.json');
@@ -305,18 +349,14 @@ function readWorldElsBaseUrls(opts: DeriveWorldHostsOptions): Map<string, string
   }
   const ledgerPath = opts.ledgerPath ?? join(opts.stateRoot, 'resource-ledger', 'events.jsonl');
   if (existsSync(ledgerPath)) {
-    try {
-      for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {
-        if (!line.trim()) continue;
-        try {
-          const row = JSON.parse(line) as { event?: string; actor?: { kind?: string; host?: string; id?: string; meta?: Record<string, unknown> } };
-          if (row.event !== 'world-actor' || row.actor?.kind !== 'host') continue;
-          const host = (row.actor.host ?? row.actor.id?.replace(/^host:/u, '') ?? '').trim().toLowerCase();
-          const u = pickElsBaseUrl(row.actor.meta);
-          if (host && u) urls.set(host, u);
-        } catch { /* ignore partial line */ }
-      }
-    } catch { /* ignore unreadable ledger */ }
+    for (const row of worldActorRows(ledgerPath)) {
+      try {
+        if (row.event !== 'world-actor' || row.actor?.kind !== 'host') continue;
+        const host = (row.actor.host ?? row.actor.id?.replace(/^host:/u, '') ?? '').trim().toLowerCase();
+        const u = pickElsBaseUrl(row.actor.meta);
+        if (host && u) urls.set(host, u);
+      } catch { /* ignore a malformed row */ }
+    }
   }
   return urls;
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45707-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Design Check displays two directions, saves only B through the real handler and preserves project guidance; the comparison save path also checks A, invalid or duplicate labels, foreign drafts, stale revisions and workflow card pick requests."
+    }
+  }
+}

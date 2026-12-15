@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/GOAL-PR-LABEL-MISSING-NONBLOCKING-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "Injected PR manager verifies missing labels, PR number and distinct read/create failures."
+    },
     "supervisors/PR-LABEL-MISSING-NONBLOCKING": {
       "expect": "green",
       "greenSince": "2026-12-10",

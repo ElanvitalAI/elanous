@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-DELTA-SEES-PRIOR-FIXES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Prior repairs are available separately from the last delta."
+    }
+  }
+}

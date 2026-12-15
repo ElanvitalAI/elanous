@@ -5,6 +5,21 @@
       "expect": "red",
       "reason": "The land graph reports ready backlog, but the guardian slot planner ignores it when capacity-wait decisions are absent.",
       "redReason": "authoritative ready backlog does not drive guardian slot scaling"
+    },
+    "land/LAND-CAPACITY-RISING-READY": {
+      "expect": "green",
+      "reason": "Ready count 4→12 and age 10→30 min grow the land cap above 1.",
+      "greenSince": "2026-12-08"
+    },
+    "land/LAND-CAPACITY-FALLING-LOAD": {
+      "expect": "green",
+      "reason": "Ready count 6→0 and age 25→0 hold the raised cap at 6.",
+      "greenSince": "2026-12-08"
+    },
+    "land/LAND-CAPACITY-REFUSAL-RECOVERY": {
+      "expect": "green",
+      "reason": "Unmerged-conflict refusals shrink the cap, then a clean window grows it.",
+      "greenSince": "2026-12-08"
     }
   }
 }

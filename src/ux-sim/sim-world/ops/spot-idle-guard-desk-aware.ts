@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { emptyFleet, loadFleet, loadSpotPolicy, runSpotNode, saveFleet, type SpotCandidate, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
@@ -16,6 +16,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       deskRows: () => [{ type: 'request', id: 'req', at: now.toISOString(), kind: 'scale-up', lane: 'test', slots: 4, reason: { queued: 203, room: 0 }, ttlMin: 30, expiresAt: '2026-12-13T08:47:00Z' }],
       rosterSampleMin: () => 5, runRateUsd: () => 0, facts: { register: () => undefined, retire: () => undefined } } as unknown as SpotDeps;
     saveFleet(d, { ...emptyFleet(), workers });
+    const autoscaleDir = join(root, policy.launchWhen.autoscaleDir);
+    mkdirSync(autoscaleDir, { recursive: true });
+    const pressure = (at: Date) => writeFileSync(join(autoscaleDir, 'candidates.json'), JSON.stringify({ ts: at.toISOString(), pressure: { on: true, sustained: true, why: 'simulated pressure' }, candidates: [] }));
+    pressure(now);
     await runSpotNode('facts', d);
     // Replay the observed persisted low-load samples at the guard boundary; keep real desk demand and jobs from facts.
     const factsPath = join(root, 'spot-workers/facts.json');
@@ -37,6 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ...d, now: tick, deskJobs,
         deskRows: () => d.deskRows!().map(row => row.type === 'request' ? { ...row, at: tick.toISOString() } : row),
       };
+      pressure(tick);
       await runSpotNode('facts', deps);
       await runSpotNode('guard', deps);
       const snapshot = JSON.parse(readFileSync(join(root, 'spot-workers/candidates.json'), 'utf8')) as { candidates: SpotCandidate[] };

@@ -164,7 +164,7 @@ export function registerElanCommands(program: Command): void {
     });
   // KNOB-FREEZE-HOST-LOSS (OP 12-14 14:4x): the knob ledger's read ⊕ the parent's unfreeze door (the freeze Rx names knob.freeze_door ·
   // until now nothing wrote the decision row and a frozen stage waited out its TTL — land cap 0 for two hours with 74 slots of room).
-  const knob = elan.command('knob').description('Knob ledger ({stateRoot}/elan/<elan>/knobs.jsonl · kit/elan-ledger): ls · unfreeze (the parent decision door)');
+  const knob = elan.command('knob').description('Knob ledger ({stateRoot}/elan/<elan>/knobs.jsonl · kit/elan-ledger): ls · set · unfreeze');
   knob.command('ls')
     .description('The newest row per knob of one Elan — status · from→to · at · why (frozen ones first)')
     .option('--elan <elan>', 'Elan ledger to read', 'GUARDIAN')
@@ -175,13 +175,35 @@ export function registerElanCommands(program: Command): void {
       const el = await import('../../kit/elan-ledger/index.js');
       const p = el.loadElanLedgerPolicy(); const now = new Date(); const elanId = o.elan.toUpperCase();
       const rows = el.readKnobs(el.knobPath(liveStateRoot(), elanId, p)).filter(r => r.elan === elanId);
+      const { FINISHER_KNOB, FINISHER_RESOLVE_KNOB, finisherConcurrencyPolicy, finisherResolvePolicy } = await import('../../land-graph/finisher-knob.js');
       const last = new Map<string, (typeof rows)[number]>();
       for (const r of rows) { const prev = last.get(r.knob); if (!prev || r.at >= prev.at) last.set(r.knob, r); }
       const out = [...last.values()].map(r => ({ ...r, frozenNow: !!el.activeFreeze(rows, elanId, r.knob, now, p.knob.freezeTtlMin) }))
-        .filter(r => !o.frozen || r.frozenNow).sort((a, b) => Number(b.frozenNow) - Number(a.frozenNow) || a.knob.localeCompare(b.knob));
+        .filter(r => !o.frozen || r.frozenNow);
+      for (const [knobName, policyOf] of [[FINISHER_KNOB, finisherConcurrencyPolicy], [FINISHER_RESOLVE_KNOB, finisherResolvePolicy]] as const) {
+        if (elanId !== 'GUARDIAN' || o.frozen || last.has(knobName)) continue;
+        const { fallback, clamp } = policyOf();
+        out.push({ kind: 'knob', id: knobName, elan: elanId, knob: knobName, status: 'kept',
+          from: fallback, to: fallback, clamp, reason: 'YAML default', at: '', verify_at: '', revert_if: '', frozenNow: false });
+      }
+      out.sort((a, b) => Number(b.frozenNow) - Number(a.frozenNow) || a.knob.localeCompare(b.knob));
       if (o.json) { console.log(JSON.stringify(out)); return; }
       if (!out.length) { console.log(o.frozen ? `no frozen knob (${elanId})` : `no knob rows (${elanId})`); return; }
-      for (const r of out) console.log(`${r.frozenNow ? '❄' : ' '} ${r.knob} · ${r.status} · ${r.from}→${r.to} · ${r.at} · ${(r.why ?? r.reason).slice(0, 140)}`);
+      for (const r of out) console.log(`${r.frozenNow ? '❄' : ' '} ${r.knob} · ${r.status} · ${r.from}→${r.to} · ${r.at || 'default'} · ${(r.why ?? r.reason).slice(0, 140)}`);
+    });
+  knob.command('set <knob> <value> <reason>')
+    .description('Set a GUARDIAN land finisher knob (land.finisher.concurrency · land.finisher.resolve) and record the reason')
+    .action(async (name: string, value: string, reason: string) => {
+      const { liveStateRoot } = await import('../live.js');
+      const { FINISHER_KNOBS, setFinisherKnob } = await import('../../land-graph/finisher-knob.js');
+      try {
+        if (!FINISHER_KNOBS[name]) throw new Error(`Unknown writable GUARDIAN knob: ${name} (writable: ${Object.keys(FINISHER_KNOBS).join(' · ')})`);
+        const row = setFinisherKnob(liveStateRoot(), name, Number(value), reason);
+        console.log(`${row.knob} · ${row.from}→${row.to} · ${row.reason}`);
+      } catch (e) {
+        console.error(e instanceof Error ? e.message : String(e));
+        process.exitCode = 1;
+      }
     });
   knob.command('unfreeze <elan> <knob>')
     .description('The parent decision door (knob.freeze_door): one kept row lifts a live freeze — --by (the parent chain) and --why are required')

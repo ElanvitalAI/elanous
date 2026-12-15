@@ -397,9 +397,9 @@ export type DaemonTerminalRenameResult =
 
 export type CodexLoginStatus =
   | { state: 'idle' }
-  | { state: 'pending'; mode: 'browser' | 'device'; authorizeUrl?: string; userCode?: string; verificationUrl?: string }
-  | { state: 'ok'; mode: 'browser' | 'device' }
-  | { state: 'error'; mode: 'browser' | 'device'; error: string };
+  | { state: 'pending'; mode: 'browser' | 'device' | 'paste'; authorizeUrl?: string; userCode?: string; verificationUrl?: string }
+  | { state: 'ok'; mode: 'browser' | 'device' | 'paste' }
+  | { state: 'error'; mode: 'browser' | 'device' | 'paste'; error: string };
 
 export class DaemonClient {
   private readonly acpConnections = new Map<string, AcpConnectionImpl>();
@@ -478,9 +478,15 @@ export class DaemonClient {
     return this.fetchJson<CodexLoginStatus>('/v1/setup/codex-login');
   }
 
-  startCodexLogin(mode: 'browser' | 'device'): Promise<CodexLoginStatus> {
+  startCodexLogin(mode: 'browser' | 'device' | 'paste'): Promise<CodexLoginStatus> {
     return this.fetchJson<CodexLoginStatus>('/v1/setup/codex-login', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }),
+    });
+  }
+
+  completeCodexLogin(callbackUrl: string): Promise<CodexLoginStatus> {
+    return this.fetchJson<CodexLoginStatus>('/v1/setup/codex-login', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callbackUrl }),
     });
   }
 

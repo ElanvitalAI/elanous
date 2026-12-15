@@ -109,7 +109,8 @@ async function deadOnlyNotRed(): Promise<SimWorldScenarioOutcome> {
   if (live !== 20) return fail('live-p50-latest-row', live);
   const policy = { review: { waiting_max: 0, tick_gap_min: 30, backoff_sec: 600 } } as unknown as Parameters<typeof reviewHealth>[3];
   const waiting = reviewWaitingOf(root, t, 39, 15);
-  if (waiting !== 0 || reviewHealth(waiting, 120, null, policy) !== 0) return fail('doctor-not-red', { waiting, health: reviewHealth(waiting, 120, null, policy) });
+  const health = reviewHealth(waiting, 1, null, policy);
+  if (waiting !== 0 || health !== 0) return fail('doctor-not-red', { waiting, health });
   if (reviewWaitingOf(join(root, 'none'), t, 39, 15) !== 39) return fail('doctor-fallback-ledger', null);
   return { ok: true };
 }

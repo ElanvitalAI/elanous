@@ -22,8 +22,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       waivers: [], carries: () => ({ same: false, unmeasured: false, reason: 'different patch' }),
     };
     const policy = loadReviewHoldPolicy();
+    // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the red review carries its finding (an open core) — a FAIL with no countable finding is read again
+    // (review-required) instead, which is not what this scene is about.
     const redReview = reviewAdmission({
-      ...facts, reviews: [{ head: repaired, verdict: 'fail', reviewer: 'fixture', at: new Date(now).toISOString() }],
+      ...facts, reviews: [{ head: repaired, verdict: 'fail', reviewer: 'fixture', at: new Date(now).toISOString(), must: 1,
+        proof: { findings: [{ text: 'the adapter contract drops a market field', class: 'core' }] } }],
     }, policy);
     const greenReview = reviewAdmission({
       ...facts, reviews: [...facts.reviews, { head: repaired, verdict: 'pass', reviewer: 'fixture', at: new Date(now).toISOString() }],

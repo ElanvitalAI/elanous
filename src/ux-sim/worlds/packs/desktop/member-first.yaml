@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MEMBER-FIRST
+    module: src/ux-sim/sim-world/desktop/member-first.ts

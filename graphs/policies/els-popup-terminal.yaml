@@ -1,1 +1,5 @@
 narrow_columns: 60
+protect_other_popup_input: true
+other_popup_input_idle_ms: 1500
+cli_autofocus: true
+waiting_hint_blink_ms: 500

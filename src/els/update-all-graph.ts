@@ -13,7 +13,7 @@
 import type { UpdateAllIncidentDoor } from './update-all-incident.js';
 import { recordRemoteUpdateIncidents, recordUnidentifiedTabIncidents, updateAllIncidentOwner, updateAllRunIncidentKey,
   UPDATE_ALL_INCIDENT_DETECTOR } from './update-all-incident.js';
-import { railUpdateSummaryLine, updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
+import { isTriggersMonitor, railUpdateSummaryLine, updateAllElsTabs, updateAllReasonText, updateInstallProgress, updateRemoteHost, updateResultsTable, updateSummary,
   type UpdateAllDeps, type UpdateResultRow } from './update-all.js';
 import { heldByOther, newWave, type UpdateWave, type WaveIo } from './update-all-wave.js';
 import { seatUpdateHoldLine, type SeatUpdateHold } from './seat-update-hold.js';
@@ -160,7 +160,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     if (!listing.hosts.some(host => host.reach === 'local')) return failWave(w, p, 'local-els-owner-unavailable');
     if (w.desired && w.desired.toLowerCase() !== desired.toLowerCase()) { w.waits = {}; w.remote = {}; w.rows = []; }
     w.desired = desired; w.installed = installed;
-    const live = listing.panes.filter(pane => pane.state !== 'exited' && !NON_ELN.includes(pane.kind ?? ''));
+    const live = listing.panes.filter(pane => pane.state !== 'exited' && !NON_ELN.includes(pane.kind ?? '') && !isTriggersMonitor(pane));
     const localNames = new Set(listing.hosts.filter(h => h.reach === 'local').map(h => h.name));
     w.targets = { local: live.filter(pane => localNames.has(pane.host)).length,
       remote: live.filter(pane => !localNames.has(pane.host) && pane.host !== HERDR_HOST_NAME).length };

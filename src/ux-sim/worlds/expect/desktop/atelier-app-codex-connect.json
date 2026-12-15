@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-APP-CODEX-CONNECT": { "expect": "green", "reason": "Settings register the session seats, share ownership, recover from a blocked write and restore Codex settings.", "greenSince": "2026-12-15" }
+  }
+}

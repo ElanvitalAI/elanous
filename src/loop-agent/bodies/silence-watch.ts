@@ -35,6 +35,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { loadDispatchPolicy } from '../../kit/dispatch/index.js';
+import { isMissionMessageAddress, messageRouteFor } from '../../loops/msg-address.js';
 import { liveSystemSenders, PACKAGE_ROOT } from '../../kit/mail-route/system-senders.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
@@ -50,6 +52,8 @@ import {
 
 export interface OverdueMail {
   readonly id: number; readonly from: string; readonly to: string; readonly ageMin: number; readonly summary: string;
+  /** Stored origin identity of the request. */
+  readonly originSeat?: string;
   /** Structured `cell:<ID>` refs of the envelope (refs_json) — never parsed from the body. */
   readonly cells?: readonly string[];
   /** Envelope kind (assign · steward-exception · request …). */
@@ -74,6 +78,8 @@ export interface SilenceDeps {
   ring(to: string, msgId: number): boolean;
   /** kit/mail-route dormant reroute: who reads mail sent to a reader-less address instead (null = nobody · deliver back). */
   reroute?(m: { from: string; to: string; body: string }): string | null;
+  /** Verify a durable post when the live port returns null (duplicate or unavailable). */
+  postedId?(key: string): number | null;
   /** The runtime's deduped post port (wiring passes ports.post). */
   post(key: string, to: string, body: string, kind?: string): number | string | null;
   /** DETECT-TO-ACTION: the cell ledger's answer to this request (null = none · throws/absent = unknown → not settled). */
@@ -141,6 +147,8 @@ function readSkipRecipients(path: string): SkipRecipients {
 }
 
 export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateRoot, env.card.address), policyPath = skipPolicyPath): AgentBody {
+  const rerouteKey = (id: number) => `mission-rerouted:${id}`;
+  const deadMission = (m: { to: string; reader: boolean | null }) => m.reader === false && isMissionMessageAddress(m.to);
   let skipsRecipient = (_to: string): boolean => false;
   let mails = new Map<number, OverdueMail & { reader: boolean | null; answer: LedgerAnswer | null }>();
   let notices = new Map<number, OpenNotice>();
@@ -185,7 +193,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     const summary = `skipped windowless ${due.length - rows.length}${warning ? ` · ${warning}` : ''}`;
     const readers = deps.readers(ctx.now, [...new Set(rows.map(m => m.to))]);
     mails = new Map(rows.map(m => [m.id, { ...m, reader: readers?.get(m.to) ?? null, answer: answerOf(m) }]));
-    const open = [...mails.values()].filter(m => !ctx.state.acted[bounceKey(m.id)]);
+    const open = [...mails.values()].filter(m => !ctx.state.acted[rerouteKey(m.id)] && (deadMission(m) || !ctx.state.acted[bounceKey(m.id)]));
     const subjects: Subject[] = [
       ...open.sort((a, b) => b.ageMin - a.ageMin).map(m => ({ id: `msg:${m.id}`, kind: m.answer ? 'mail-answered-in-ledger' : m.reader === false ? 'mail-no-reader' : 'mail-overdue',
         summary: `${m.from} → ${m.to} · ${Math.round(m.ageMin)}분 무응답${m.reader === false ? ' · 읽는 몸 없음(24h)' : ''}${ctx.state.acted[redeliverKey(m.id)] ? ' · 재배달함' : ''}${m.answer ? ` · 원장 답: ${ANSWER_LINE[m.answer.why]}(${m.answer.cell})` : ''} · ${m.summary.slice(0, 60)}`, ageMin: m.ageMin })),
@@ -216,18 +224,21 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     // one action per addressee: `redeliver:<TO>` rings once for all its unrung mail · `bounce:<TO>` notices once for all of it
     const ring = new Map<string, OverdueMail[]>(); const bounce = new Map<string, OverdueMail[]>(); const settle = new Map<string, OverdueMail[]>();
     const close: string[] = [];
+    const reroutes: OverdueMail[] = [];
     for (const s of obs.subjects) {
       if (s.id.startsWith('notice:')) { if (deps.closeNotice) close.push(s.id.slice(7)); continue; }
       if (!s.id.startsWith('msg:')) continue;
       const m = mails.get(Number(s.id.slice(4)));
       if (!m) continue;
       if (m.answer && deps.settle) settle.set(m.to, [...(settle.get(m.to) ?? []), m]);
+      else if (deadMission(m)) reroutes.push(m);
       else if (m.reader === false) bounce.set(m.to, [...(bounce.get(m.to) ?? []), m]);
       else if (!ctx.state.acted[redeliverKey(m.id)]) ring.set(m.to, [...(ring.get(m.to) ?? []), m]);
     }
     return [
       ...close.map(to => { const ns = noticesByTo().get(to) ?? []; return { action: 'close-notice', target: to, why: `${to} 앞 알림 ${ns.length}통은 회신을 기다리지 않는다(notice-policy · ${[...new Set(ns.map(n => n.reason))].slice(0, 2).join(' · ')}) — 요청 SLA 에서 닫는다` }; }),
       ...[...settle].map(([to, ms]) => ({ action: 'settle', target: to, why: `${to} 앞 ${ms.length}통은 칸 원장이 이미 답함(${ms.slice(0, 3).map(m => `#${m.id} ${m.cells![0]}`).join(' · ')}${ms.length > 3 ? ` 외 ${ms.length - 3}` : ''})` })),
+      ...reroutes.map(m => ({ action: 'reroute', target: String(m.id), why: `${m.to} 읽는 몸 없음 · 미결 #${m.id}` })),
       ...[...bounce].map(([to, ms]) => ({ action: 'bounce', target: to, why: `${to} 읽는 몸 없음 · 미결 ${ms.length}통 · 가장 오래된 ${Math.round(Math.max(...ms.map(m => m.ageMin)))}분` })),
       ...[...ring].map(([to, ms]) => ({ action: 'redeliver', target: to, why: `${to} 미결 ${ms.length}통 무응답 · 가장 오래된 ${Math.round(Math.max(...ms.map(m => m.ageMin)))}분` })),
     ];
@@ -306,10 +317,30 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
         return { ok: back.length > 0, line: `알림 ${back.length}통 다시 엶(ack 이전 상태로)${back.length ? ` ${back.slice(0, BOUNCE_IDS_SHOWN).map(n => `#${n}`).join(' ')}` : ''}${failed.length ? ` · 실패 ${failed.length}` : ''}`, ...(back[0] ? { ref: `msg:${back[0]}` } : {}) };
       },
     },
+    reroute: {
+      describe: '읽는 몸 없는 미션의 미결 요청을 원 발신 자리 또는 수리 레인으로 한 번 알린다',
+      run(target, ctx): ActionResult {
+        const m = /^\d+$/u.test(target) ? mails.get(Number(target)) : undefined;
+        if (!m || !deadMission(m) || m.answer || ctx.state.acted[rerouteKey(m.id)]) {
+          return { ok: false, deferred: true, line: `${target}: 방금 관측에서 재경로할 미결 미션 요청이 없다` };
+        }
+        const origin = messageRouteFor(m.originSeat ?? m.from)?.msgAddress;
+        const to = origin && !isMissionMessageAddress(origin) && origin !== env.card.address ? origin : loadDispatchPolicy().policy?.boundaries.landing;
+        if (!to) return { ok: false, deferred: true, line: `#${m.id}: 원 발신 자리와 수리 레인 주소를 확인할 수 없다` };
+        const key = rerouteKey(m.id);
+        // A passive notice stays in the mail ledger even when this body's info goes to the bus.
+        const id = deps.post(key, to, `[${env.card.name}] ${m.to} 앞 미결 요청 #${m.id} · 읽는 몸 없음 · ${m.summary}`, 'notice') ?? deps.postedId?.(key) ?? null;
+        if (id === null) {
+          return { ok: false, deferred: true, line: `#${m.id}: ${to} 재경로 우편 기록을 확인할 수 없다` };
+        }
+        ctx.state.acted[key] = ctx.now.toISOString();
+        return { ok: true, line: `#${m.id}: ${m.to} → ${to} 재경로`, ref: `msg:${id}` };
+      },
+    },
     bounce: {
       describe: '읽는 몸이 없는 주소로 간 미결 요청을 대신 읽는 자리(kit/mail-route 잠든 수신처 경로)에, 없으면 보낸 이에게 하루 한 줄로 알린다 — 원본은 원장에 남는다 · 되돌림 없음',
       run(target, ctx): ActionResult {
-        const ms = mailOf(target, m => m.reader === false && !ctx.state.acted[bounceKey(m.id)]);
+        const ms = mailOf(target, m => m.reader === false && !deadMission(m) && !ctx.state.acted[bounceKey(m.id)]);
         if (!ms.length) return { ok: false, line: `${target}: 방금 관측에서 읽는 몸 없는 주소로 간 미결 요청이 아니다` };
         const to = ms[0]!.to;
         const groups = new Map<string, OverdueMail[]>();
@@ -342,7 +373,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
   return {
     observe, plan, actions,
     // Historical readbacks may predate the policy. Skip their checks without writing a receipt.
-    skipReadback: rb => (rb.action === 'redeliver' || rb.action === 'bounce') && skipsRecipient(rb.target),
+    skipReadback: rb => (rb.action === 'redeliver' || rb.action === 'bounce') && (skipsRecipient(rb.target) || (rb.action === 'bounce' && isMissionMessageAddress(rb.target))),
   };
 }
 
@@ -384,6 +415,7 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string)
       const replied = store.db.query('SELECT 1 FROM msg_messages WHERE reply_to = ? AND sender = ? LIMIT 1');
       return rows.filter(r => !replied.get(r.message.id, r.recipient)).map(r => ({ id: r.message.id, from: r.message.from, to: r.recipient,
         ageMin: (now.getTime() - Date.parse(r.message.createdAt)) / 60_000, summary: r.message.body.replace(/\s+/gu, ' ').slice(0, 120),
+        originSeat: r.message.origin?.seat ?? r.message.from,
         at: r.message.createdAt, ...(r.message.kind ? { kind: r.message.kind } : {}),
         cells: (r.message.refs ?? []).filter(x => x.startsWith('cell:')).map(x => x.slice(5)).filter(Boolean) }));
     }),
@@ -440,6 +472,7 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string)
     },
     releasePhase: (now) => readReleasePhaseSilence(stateRoot, now),
     mainRed: (now) => readMainRedSilence(stateRoot, now),
+    postedId: key => withStore(store => store.findByProvenanceKey(key)?.id ?? null),
     // Fallback only: the wiring should pass the runtime's ports.post. This builds the same live post port lazily.
     post: (key, to, body, kind) => {
       if (!posting) {

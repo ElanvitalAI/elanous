@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SHELL-MIGRATE-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SHELL-MIGRATE-CLI",
+      "reason": "Git Bash runs each script once and new els windows use PowerShell 7."
+    },
+    "desktop/WIN-SHELL-MIGRATE-CLI-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SHELL-MIGRATE-CLI",
+      "reason": "Missing sh stops all scripts with a localized needs-sh error. POSIX keeps sh, bash and SHELL."
+    }
+  }
+}

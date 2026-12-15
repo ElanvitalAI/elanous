@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-STANDBY-UNIT-PROD-UNIVERSE-CONFIG": {
+      "expect": "green",
+      "reason": "Generated standby units select production and promotion installs Telegram routing with an inline token restored from the local vault.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DR-STANDBY-UNIT-PROD-UNIVERSE-CONFIG-EDGES": {
+      "expect": "green",
+      "reason": "Promotion prefers mirror values, retains target-only keys and honors host-local overrides. Test roots stay isolated, older mirrors keep local config, and missing configs block the swap.",
+      "greenSince": "2026-12-14"
+    },
+    "ops/DR-STANDBY-UNIT-PROD-UNIVERSE-CONFIG-EVENT": {
+      "expect": "green",
+      "reason": "Promotion installs Telegram config on a synthetic Linux standby with public keys preserved and HOME relocated. The macOS linked home still selects production.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

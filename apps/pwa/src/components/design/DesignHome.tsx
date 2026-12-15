@@ -39,6 +39,10 @@ export const DESIGN_HOME_WORDS = {
     recent: '최근 프로젝트',
     themes: '테마로 시작',
     soon: '곧',
+    importGuide: 'WebClone에서 내보낸 JSON 두 개를 선택하세요. 측정한 대표 요소와 토큰을 분석 및 리디자인에 활용할 수 있습니다.',
+    importAction: '캔버스로 가져오기',
+    badJson: '선택한 파일을 JSON으로 읽을 수 없어요.',
+    cancel: '취소',
     open: '열기',
     empty: '아직 디자인 프로젝트가 없어요 — 위에 한 줄로 시작하거나 «새 보드»를 누르세요.',
     loading: '불러오는 중…',
@@ -66,6 +70,10 @@ export const DESIGN_HOME_WORDS = {
     recent: 'Recent projects',
     themes: 'Start from a theme',
     soon: 'Soon',
+    importGuide: 'Choose the two JSON files exported by WebClone. Use the measured elements and tokens for analysis and redesign.',
+    importAction: 'Import to canvas',
+    badJson: 'Could not read the selected files as JSON.',
+    cancel: 'Cancel',
     open: 'Open',
     empty: 'No design projects yet — start with one line above or press «New board».',
     loading: 'Loading…',
@@ -94,7 +102,7 @@ export type DesignStartCardId = 'canvas' | 'board' | 'clone' | 'copy' | 'figma';
 export const DESIGN_START_CARDS: readonly { readonly id: DesignStartCardId; readonly emoji: string; readonly ko: string; readonly en: string; readonly ready: boolean }[] = [
   { id: 'canvas', emoji: '🎨', ko: '새 캔버스', en: 'New canvas', ready: true },
   { id: 'board', emoji: '🗺️', ko: '새 보드 (플로우)', en: 'New board (flow)', ready: true },
-  { id: 'clone', emoji: '🌐', ko: '사이트에서 시작 (클론)', en: 'Start from a site (clone)', ready: false },
+  { id: 'clone', emoji: '🌐', ko: '사이트 분석 가져오기', en: 'Import site analysis', ready: true },
   { id: 'copy', emoji: '📋', ko: '기존 프로젝트 복사', en: 'Copy an existing project', ready: false },
   { id: 'figma', emoji: '🔄', ko: 'Figma 파일 열기', en: 'Open a Figma file', ready: false },
 ];
@@ -144,6 +152,7 @@ export interface DesignHomeViewProps {
   readonly onCard?: (id: DesignStartCardId) => void;
   /** «Start from a theme» block (the themes come from the daemon's 52 systems · see DesignThemeStart). */
   readonly themes?: ReactNode;
+  readonly siteImport?: ReactNode;
   /** «폴더 열기» on the no-project line · absent = the line says where a folder can be opened (not the desktop app). */
   readonly onOpenFolder?: () => void;
   readonly openingFolder?: boolean;
@@ -157,7 +166,7 @@ export function needsProjectFolder(reason: DesignBoardsListReason): boolean {
 }
 
 /** Pure view — tests and the sim scene render it with real rows. */
-export function DesignHomeView({ lang = 'ko', boards, components = [], reason, loading = false, offline = false, create = { state: 'idle' }, onStart, onCard, themes, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
+export function DesignHomeView({ lang = 'ko', boards, components = [], reason, loading = false, offline = false, create = { state: 'idle' }, onStart, onCard, themes, siteImport, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
   const w = DESIGN_HOME_WORDS[lang];
   const [prompt, setPrompt] = useState('');
   // No project folder yet: starting would fail (there is nowhere to save) — the «폴더 열기» line below is the way in.
@@ -215,6 +224,7 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], reason, l
             </li>
           ))}
         </ul>
+        {siteImport}
         {create.state === 'done' && (
           <p data-el="design.home.created" className="text-sm">
             {w.created}: <Link href={create.href as never} className="font-medium underline underline-offset-4">{create.title} — {w.open}</Link>
@@ -319,6 +329,8 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
   );
   const [create, setCreate] = useState<DesignHomeCreate>({ state: 'idle' });
   const asked = useRef(0);
+  const [showSiteImport, setShowSiteImport] = useState(false);
+  const w = DESIGN_HOME_WORDS[lang];
 
   const reload = useCallback(() => {
     if (!client) return;
@@ -342,6 +354,31 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
       const reason = DESIGN_HOME_WORDS[lang].reason[made.reason as keyof typeof DESIGN_HOME_WORDS.ko.reason];
       setCreate({ state: 'error', message: reason ?? made.errors?.join('; ') ?? made.reason });
     }
+  };
+
+  const importSite = async (spec: File, tokens: File) => {
+    if (!client) return;
+    setCreate({ state: 'busy' });
+    let pack: { spec: unknown; tokens: unknown };
+    try {
+      pack = { spec: JSON.parse(await spec.text()), tokens: JSON.parse(await tokens.text()) };
+    } catch {
+      setCreate({ state: 'error', message: w.badJson });
+      return;
+    }
+    const request = { action: 'import-webclone', title: w.importAction, pack };
+    const result = await createDesignBoard(client, request);
+    if (!result.ok) {
+      setCreate({ state: 'error', message: result.errors?.join('; ') ?? result.reason });
+      return;
+    }
+    const { board } = result;
+    setShowSiteImport(false);
+    setCreate({
+      state: 'done', id: board.id, title: board.title,
+      href: board.frames[0] ? canvasHref(board.id, board.frames[0].id) : designBoardHref(board.id),
+    });
+    reload();
   };
 
   const openFolder = async () => {
@@ -368,9 +405,33 @@ export function DesignHome({ lang = 'ko' }: { readonly lang?: DesignHomeLang }) 
       create={create}
       onStart={(prompt) => void make(boardTitleFromPrompt(prompt))}
       onCard={(id) => {
+        if (id === 'clone') setShowSiteImport(true);
         if (id === 'board') void make(lang === 'ko' ? '새 보드' : 'New board');
         if (id === 'canvas') void make(lang === 'ko' ? '새 캔버스' : 'New canvas', true);
       }}
+      siteImport={showSiteImport && (
+        <form
+          data-el="design.home.site-import"
+          className="space-y-3 rounded-xl border border-border p-4 text-sm"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const files = new FormData(event.currentTarget);
+            const spec = files.get('spec');
+            const tokens = files.get('tokens');
+            if (spec instanceof File && tokens instanceof File) void importSite(spec, tokens);
+          }}
+        >
+          <p>{w.importGuide}</p>
+          <fieldset disabled={!client || create.state === 'busy'} className="space-y-3">
+            <label className="block">spec.json <input name="spec" type="file" accept=".json" required /></label>
+            <label className="block">tokens.json <input name="tokens" type="file" accept=".json" required /></label>
+            <div className="flex gap-2">
+              <button type="submit" className="rounded-md bg-foreground px-4 py-2 text-background">{w.importAction}</button>
+              <button type="button" className="rounded-md border border-border px-4 py-2" onClick={() => setShowSiteImport(false)}>{w.cancel}</button>
+            </div>
+          </fieldset>
+        </form>
+      )}
       themes={<DesignThemeStart />}
       {...(desktop && client ? { onOpenFolder: () => void openFolder() } : {})}
       openingFolder={openingFolder}

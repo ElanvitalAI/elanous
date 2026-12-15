@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: PR-LABEL-MISSING-NONBLOCKING
     module: src/ux-sim/sim-world/supervisors/pr-label-missing-nonblocking.ts
+  - id: GOAL-PR-LABEL-MISSING-NONBLOCKING-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-pr-label-missing-nonblocking-proof.ts

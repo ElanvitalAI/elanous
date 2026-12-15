@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BOTTLENECK-DOCTOR-LIVENESS-TRUTH
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-liveness-truth.ts
+  - id: BOTTLENECK-DOCTOR-LIVENESS-TRUTH-STALLED
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-liveness-truth.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SMART-MERGE-PUSH-NO-REGATE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Run the real land tick and finisher over a 100-entry pending backlog with a smart-merge stale-head decision."
+    }
+  }
+}

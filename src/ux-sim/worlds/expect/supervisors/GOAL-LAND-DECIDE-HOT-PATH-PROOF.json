@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-DECIDE-HOT-PATH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A 50-PR land tick on a stale-mirror receipt layout asks no receipt host on the warm tick, decides exactly as the cold tick, re-decides a moved head, and writes decideSteps to last-tick.json."
+    }
+  }
+}

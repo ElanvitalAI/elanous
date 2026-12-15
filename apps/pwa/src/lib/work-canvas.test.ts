@@ -15,6 +15,19 @@ const LIST: ArtifactView[] = [
   art({ id: 'eeeeeeeeeeeeeeee', ref: 'promo/a.mp4', kind: 'video', ext: 'mp4', preview: 'video', thumb: 'design/booth-v2.png' }),
 ];
 
+test('work canvas delegates its public helpers to independent responsibility modules', async () => {
+  const boardModule = './work-canvas-board';
+  const artifactModule = './work-canvas-artifacts';
+  const apiModule = './work-canvas-api';
+  const [board, artifacts, api, workCanvas] = await Promise.all([
+    import(boardModule), import(artifactModule), import(apiModule), import('./work-canvas'),
+  ]);
+  expect(workCanvas.moveFocus).toBe(board.moveFocus);
+  expect(workCanvas.previewTarget).toBe(artifacts.previewTarget);
+  expect(workCanvas.canvasEvents).toBe(artifacts.canvasEvents);
+  expect(workCanvas.workApi).toBe(api.workApi);
+});
+
 describe('work canvas helpers', () => {
   test('status words and elapsed labels', () => {
     expect(['waiting', 'running', 'verifying', 'needs-you', 'failed', 'done'].map((s) => statusWord(s as never))).toEqual(['idle', 'running', 'running', 'need', 'need', 'ok']);

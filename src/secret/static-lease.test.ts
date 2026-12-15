@@ -633,7 +633,7 @@ test('cred slot resolves to the exact multi-slot environment name', () => {
 });
 
 test('owner-only policy permits a fresh config root; insecure policy does not', async () => {
-  const root = mkdtempSync(join(process.cwd(), 'lease-policy-root-'));
+  const root = mkdtempSync(join('/tmp', 'lease-policy-root-'));
   try {
     const issuer = join(root, 'issuer'); const target = join(root, 'home', '.elanous');
     mkdirSync(issuer, { recursive: true }); mkdirSync(target, { recursive: true });
@@ -644,4 +644,75 @@ test('owner-only policy permits a fresh config root; insecure policy does not', 
     chmodSync(path, 0o644);
     expect(await issueStaticLease({ id: 'openrouter', to: target }, deps)).toMatchObject({ ok: false, reason: 'config-dir-outside-roots' });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Windows OpenSSH leases into the configured WSL guest and revokes through the same guest', async () => {
+  const { fixture } = Bun.YAML.parse(readFileSync(new URL(
+    '../ux-sim/worlds/packs/supervisors/SECRET-LEASE-WINDOWS-TARGET.yaml', import.meta.url,
+  ), 'utf8')) as { fixture: { host: string; dnsName: string; ttlMs: number; guest: { distribution: string; user: string; bun: string } } };
+  const { host, dnsName, ttlMs, guest } = fixture;
+  rig.allowed.push(host);
+  rig.peers = tailnet([{ HostName: host, DNSName: dnsName }]);
+  const policyPath = join(rig.issuer, 'secret-lease-policy.yaml');
+  writeFileSync(policyPath, Bun.YAML.stringify({ wslHosts: { [host]: guest } }), { mode: 0o600 });
+
+  const home = join(rig.base, 'wsl-home');
+  mkdirSync(home);
+  const ssh: StaticLeaseSshRunner = (dest, command, stdin) => {
+    rig.sshCalls.push({ dest, script: command, stdin });
+    if (dest !== dnsName || !command.startsWith(
+      `wsl.exe --distribution ${guest.distribution} --user ${guest.user} --exec ${guest.bun} -e "`,
+    )) return { status: 1 };
+    const args = /^(.+) -e "([^"]+)" ([A-Za-z0-9+/=]+)$/.exec(command);
+    if (!args) return { status: 1 };
+    const child = spawnSync(process.execPath, ['-e', args[2]!, args[3]!], {
+      input: stdin, env: { ...process.env, HOME: home }, encoding: 'utf8',
+    });
+    return { status: child.status };
+  };
+  const deps = { ...rig.deps, ssh };
+  const issued = await issueStaticLease({ id: 'openrouter', to: host, ttlMs }, deps);
+  expect(issued).toMatchObject({ ok: true, record: { expiresAt: new Date(T0 + ttlMs).toISOString() } });
+  if (!issued.ok) throw new Error('WSL install failed');
+
+  const cacheFilePath = join(home, '.cache', issued.record.cacheName);
+  expect(readFileSync(cacheFilePath, 'utf8').trim()).toBe(CANARY);
+  const consume = (now: number) => spawnSync(process.execPath, ['-e', `
+    import { resolveStaticLeaseCopy } from './src/secret/static-lease-consumer.ts';
+    const [cacheName, cacheFilePath, now] = process.argv.slice(1);
+    try {
+      const result = resolveStaticLeaseCopy(cacheName, {
+        roots: [process.env.HOME + '/.elanous'], cacheFilePath, now: () => Number(now),
+      });
+      process.stdout.write(result?.value ? 'active' : 'missing');
+    } catch (error) {
+      process.stdout.write(error.reason ?? 'unexpected-error');
+    }
+  `, issued.record.cacheName, cacheFilePath, String(now)], {
+    env: { ...process.env, HOME: home }, encoding: 'utf8',
+  }).stdout;
+  expect(consume(T0)).toBe('active');
+
+  chmodSync(policyPath, 0o644);
+  expect(await issueStaticLease({ id: 'openrouter', to: host, ttlMs }, deps)).toMatchObject({
+    ok: false, reason: 'invalid-target',
+  });
+  chmodSync(policyPath, 0o600);
+  writeFileSync(policyPath, Bun.YAML.stringify({ wslHosts: { [host]: { ...guest, bun: guest.bun + ' --help' } } }));
+  expect(await issueStaticLease({ id: 'openrouter', to: host, ttlMs }, deps)).toMatchObject({
+    ok: false, reason: 'invalid-target',
+  });
+  writeFileSync(policyPath, Bun.YAML.stringify({ wslHosts: { [host]: { ...guest, user: 'different' } } }));
+  expect(await renewStaticLease({ id: 'openrouter', to: host, ttlMs }, deps)).toMatchObject({
+    ok: false, reason: 'invalid-target',
+  });
+  expect(rig.sshCalls).toHaveLength(1);
+  rig.clock.now += ttlMs;
+  expect(consume(rig.clock.now)).toBe('expired');
+  rmSync(policyPath);
+  expect(await revokeStaticLeases({ leaseId: issued.record.leaseId }, deps)).toMatchObject([{ result: 'removed' }]);
+  expect(existsSync(cacheFilePath)).toBe(false);
+  expect(consume(rig.clock.now)).toBe('revoked');
+  expect(rig.sshCalls[1]?.script).toBe(rig.sshCalls[0]?.script);
+  assertNoCanaryOutsideCopy();
 });

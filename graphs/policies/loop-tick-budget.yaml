@@ -17,4 +17,9 @@ defaults:
   heartbeat_stale_sec: 300       # no item finished for this long = the tick is stuck (liveness = progress)
   back_pressure_after_ticks: 2   # the dirty set did not fit the budget this many ticks in a row → back-pressure signal
 agents:
-  review-loop: { budget_sec: 120 }
+  review-loop:
+    budget_sec: 120
+    start_reserve_ms: 15000      # leave this much of the wall budget for review dispatch
+    start_min_per_tick: 2       # eligible detached starts protected even when pre-start work overruns
+    settle_min_per_tick: 1      # reserve up to this many actions for settle after the minimum starts
+    settle_min_remaining_ms: 1000  # local settle needs time to commit state and record its result

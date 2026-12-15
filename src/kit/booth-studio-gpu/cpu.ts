@@ -1,3 +1,4 @@
+// Legacy simulator fixture. Production photo conversion never imports this module.
 // kit/booth-studio-gpu — the CPU tier of Booth Studio's photo-to-3D (cell BOOTH-STUDIO-GPU-SOURCE).
 // The fallback the done-when names: when no own key and no granted seat is available, one photo still
 // becomes one 3D asset on the local CPU. The output is a real GLB — glTF 2.0 JSON chunk plus a BIN chunk

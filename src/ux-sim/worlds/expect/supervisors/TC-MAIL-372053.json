@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-372053": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-372053",
+      "reason": "The TC mail intake files one investigation with the original references and the evidence requirements for the BRD reply."
+    }
+  }
+}

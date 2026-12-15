@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DESK-SCALE-CAPABILITY-POOL
+    module: src/ux-sim/sim-world/ops/desk-scale-capability-pool.ts

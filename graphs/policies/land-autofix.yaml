@@ -31,7 +31,7 @@ route:
   # the new route's maturity tier (FEATURE_MATURITY.pwaRoute) — a new page starts in beta
   tier: beta
   maturity_file: src/maturity/feature-maturity.ts
-  nav_file: apps/pwa/src/components/shell/sidebar-nav-items.ts
+  nav_file: apps/pwa/src/components/shell/sidebar-non-menu-routes.ts
   nav_category: beta-direct-link
   # files holding a one-line `const retainedRoutes = [...]` list
   retained_route_files:

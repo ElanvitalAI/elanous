@@ -76,6 +76,11 @@ export class PageWc {
   nodes = new Map<number, Element>();
   /** Set to make the guard page function fail (the «could not check» case). */
   failGuard = false;
+  /** DESIGN-BROWSER-SPLIT-TOGGLE: the page DOM CDP DOM.querySelectorAll answers from, and what Overlay.highlightNode last outlined. */
+  dom: Document | null = null;
+  highlighted: Element | null = null;
+  readonly highlightCalls: Array<Element | null> = [];
+  private readonly queried = new Map<number, Element>();
   readonly navigationHistory = { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {} };
   readonly session = {};
   readonly debugger = {
@@ -97,6 +102,18 @@ export class PageWc {
         const value = (new win.Function(`return (${body});`)() as (...a: unknown[]) => unknown).apply(el, args);
         return { result: { value: JSON.parse(JSON.stringify(value ?? null)) } };
       }
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelectorAll') {
+        const hits = this.dom?.querySelectorAll(String(params?.selector ?? '')) ?? [];
+        const nodeIds = Array.from(hits, (hit) => {
+          const id = 1000 + this.queried.size;
+          this.queried.set(id, hit);
+          return id;
+        });
+        return { nodeIds };
+      }
+      if (method === 'Overlay.highlightNode') { this.highlighted = this.queried.get(Number(params?.nodeId)) ?? null; this.highlightCalls.push(this.highlighted); return {}; }
+      if (method === 'Overlay.hideHighlight') { this.highlighted = null; this.highlightCalls.push(null); return {}; }
       return {};
     },
   };
@@ -119,7 +136,7 @@ export class PageWc {
   emit(event: string, ...args: unknown[]) { for (const l of this.listeners.get(event) ?? []) l(...args); }
 }
 
-export function paneRig(home: string): { pane: BrowserPane; views: PageWc[]; clipboard: string[] } {
+export function paneRig(home: string, appPageExec: (code: string) => Promise<unknown> | unknown = async () => true): { pane: BrowserPane; views: PageWc[]; clipboard: string[] } {
   const views: PageWc[] = [];
   const clipboard: string[] = [];
   const electron = {
@@ -131,7 +148,7 @@ export function paneRig(home: string): { pane: BrowserPane; views: PageWc[]; cli
     dialog: { showMessageBox: async () => ({ response: 0 }) },
   } as unknown as BrowserPaneElectron;
   const win = {
-    webContents: { executeJavaScript: async () => true },
+    webContents: { executeJavaScript: async (code: string) => appPageExec(code) },
     contentView: { addChildView() {}, removeChildView() {}, setBounds() {} },
     setContentView() {},
     getContentSize: () => [1200, 800] as [number, number],

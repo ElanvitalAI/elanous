@@ -1,0 +1,17 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-POPUP-TERM-FOCUS
+    module: src/ux-sim/sim-world/els/els-popup-term-focus.ts
+  - id: ELS-POPUP-TERM-FOCUS-EDGES
+    module: src/ux-sim/sim-world/els/els-popup-term-focus.ts
+  - id: ELS-POPUP-TERM-FOCUS-EVENT
+    module: src/ux-sim/sim-world/els/els-popup-term-focus.ts
+fixture:
+  cols: 100
+  rows: 30
+  poll_ms: 1000
+  wait_ms: 20
+  deadline_ms: 8000
+  draft: echo prepared
+  shell: bash

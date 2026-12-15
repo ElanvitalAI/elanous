@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-372043": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-372043",
+      "reason": "TC delegates the Run Doctor investigation to DSP once with the original claim and explicit evidence requirements for recovery counts and DSP dedupe/wake."
+    }
+  }
+}

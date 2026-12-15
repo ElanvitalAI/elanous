@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-PATH-KOREAN-ONEDRIVE
+    module: src/ux-sim/sim-world/desktop/win-path-korean-onedrive.ts
+  - id: WIN-PATH-KOREAN-ONEDRIVE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-path-korean-onedrive.ts

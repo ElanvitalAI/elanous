@@ -15,7 +15,9 @@
 //   • ⛔ 대비 판정은 「못 쟀다」를 «통과»로 접지 않는다.
 //   • ⚠️ 이 파일은 「그래서 고쳐라」를 말하지 않는다 — 값과 판정만 낸다. 처방은 사람 몫이다.
 
+import { readFileSync } from 'node:fs';
 import { measureContrast, WCAG_NORMAL_TEXT_CONTRAST_RATIO } from '../theme/contrast.js';
+import { hexToRgb } from '../expression/color.js';
 import { readSectionItems } from './design-doc.js';
 
 export const PALETTE_HEADING = '## Palette';
@@ -73,6 +75,64 @@ export function readTokenSection(document: string, heading: string): TokenSectio
 }
 
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+/** Palette authoring accepts opaque sRGB hex, including CSS shorthand. */
+export function parsePaletteHex(value: string) {
+  const rgb = hexToRgb(value);
+  if (!rgb) return null;
+  const { r, g, b } = rgb;
+  const hex = '#' + [r, g, b].map((channel) => channel.toString(16).padStart(2, '0')).join('');
+  return { hex, chroma: Math.max(r, g, b) - Math.min(r, g, b), lightness: measureContrast(hex, '#000')! };
+}
+
+interface PaletteBundleDeclaration {
+  readonly id: string;
+  readonly name: string;
+  readonly license: string;
+  readonly notice?: string;
+  readonly colors: readonly string[];
+}
+
+const PUBLIC_PALETTE_MANIFEST = new URL('../../plugins/elanous-design/plugin.json', import.meta.url);
+
+/** Read plugin data and its redistributable notices together, before exposing any swatches. */
+export function loadPublicPaletteBundles(manifest = PUBLIC_PALETTE_MANIFEST) {
+  const plugin = JSON.parse(readFileSync(manifest, 'utf8')) as {
+    extensions: { 'ai.elanous': { paletteBundles: readonly PaletteBundleDeclaration[] } };
+  };
+  return plugin.extensions['ai.elanous'].paletteBundles.map((bundle) => {
+    const missingNotice = `Missing license notice for palette bundle ${bundle.id}`;
+    if (!bundle.notice?.trim()) throw new Error(missingNotice);
+    let notice: string;
+    try {
+      notice = readFileSync(new URL(bundle.notice, manifest), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(missingNotice, { cause: error });
+      throw error;
+    }
+    if (!notice.trim()) throw new Error(missingNotice);
+    return { ...bundle, notice };
+  });
+}
+
+/** Return the selected swatches in the same format as pasted HEX input. */
+export function publicPaletteHexes(id: string): string[] {
+  const bundle = loadPublicPaletteBundles().find((candidate) => candidate.id === id);
+  if (!bundle) throw new Error(`Unknown public palette bundle: ${id}`);
+  if (bundle.colors.length === 0) throw new Error(`Palette bundle ${id} is empty`);
+  return bundle.colors.map((value) => {
+    const color = parsePaletteHex(value);
+    if (!color) throw new Error(`Invalid opaque HEX in palette bundle ${id}: ${value}`);
+    return color.hex;
+  });
+}
+
+export function paletteBodyContrastWarning(text: string, surface: string): string | undefined {
+  const ratio = measureContrast(text, surface);
+  const minimum = WCAG_NORMAL_TEXT_CONTRAST_RATIO;
+  if (ratio === null || ratio >= minimum) return undefined;
+  return `fg on surface: ${ratio.toFixed(2)}:1 < ${minimum}:1 (WCAG AA)`;
+}
 
 export interface ContrastPair {
   readonly foreground: DeclaredToken;

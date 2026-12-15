@@ -424,6 +424,7 @@ async function readStdinLine(prompt: string = ''): Promise<string> {
   try { return await rl.question(prompt); }
   finally { rl.close(); }
 }
+import { registerLoginStatus } from './cli/login-status.js';
 import { loginWithCodex } from './oauth/codex.js';
 import { authStorePath, loadTokens, deleteTokens, saveTokens, listProviders as listAuthProviders, type CodexMirrorResult } from './oauth/store.js';
 import { renderKeyHelp, CONTEXT_LABELS, type KeyContext } from './keybindings.js';
@@ -1738,10 +1739,19 @@ if (shouldRegisterSetupCommand) {
   program.commands.find(command => command.name() === 'setup')!
     .option('--terminal', 'Run the terminal onboarding wizard')
     .hook('preAction', async (_command, action) => {
-      if (action.name() === 'setup' && action.opts().terminal) {
+      if (action.name() !== 'setup') return;
+      const opts = action.opts();
+      if (opts.terminal) {
         const completed = await runOnboardingForCli();
         process.exit(completed ? 0 : (process.exitCode || 2));
       }
+      if (opts.yes || opts.nonInteractive || !process.stdin.isTTY || existsSync(userConfigPath())) return;
+      const cfg = getUserConfig();
+      if (cfg.onboarding.webFirst === false) return;
+      const { runWebFirstSetup } = await import('./onboarding/web-first.js');
+      if (await runWebFirstSetup({
+        config: cfg, startIfMissing: true,
+      }) === 'link-shown') process.exit(0);
     });
 }
 // DESKTOP-CODE-BRAIN-PROVIDER — the commands that judge «is there a brain?» load the same vault keys ⊕ route the daemon does at boot
@@ -6679,10 +6689,11 @@ selfCmd
   .option('--save <name>', '리뷰 결과를 상태 디렉터리의 review-results/<name>-<PR>-<head12>.json에 저장')
   .option('--since-review <saved review name|head>', '저장된 리뷰의 mustFix와 해당 head 이후 변경만 다시 판정')
   .option('--full', '저장 리뷰가 있어도 PR 전체를 다시 리뷰')
+  .option('--scope <kind>', '범위 한정 판정(merge-resolution · delta · excerpt — land-review-hold.yaml scoped_review.kinds): head 판정을 대체하지 않고 review-results/scoped-<kind>-<PR>-<head12>.json 에 옆 저장 · FAIL 만 착지를 막는다')
   .option('--over-cap-reason <reason>', '저장 리뷰 r5 상한 이후 이번 호출 1회 예외 사유(doctor.review cap-override 기록)')
   .option('--classification-from <seat>', '미분류 보안 지적 요청 발신 자리(수신 자리도 명시 필요)')
   .option('--classification-to <seat>', '미분류 보안 지적 재분류 요청을 받을 판정자 자리')
-  .action(async (prParts: string[], opts: { intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; overCapReason?: string; classificationFrom?: string; classificationTo?: string }, command: Command) => {
+  .action(async (prParts: string[], opts: { intent?: string; model?: string; acp?: boolean; acpModel?: string; acpBackend?: string; acpTimeout?: string; context?: string[]; contextText?: string[]; contextPack?: boolean; json?: boolean; save?: string; sinceReview?: string; full?: boolean; scope?: string; overCapReason?: string; classificationFrom?: string; classificationTo?: string }, command: Command) => {
     if (!!opts.classificationFrom !== !!opts.classificationTo) { ui.error('분류 요청에는 --classification-from 과 --classification-to 둘 다 필요합니다.'); process.exit(2); }
     const prArgs = prParts.flatMap((p) => String(p).split(/[,\s]+/).filter(Boolean)); // 번호/#번호/URL·콤마목록.
     if (!prArgs.length) { ui.error('PR 필요: elanous self review <번호|URL> [..]'); process.exit(2); }
@@ -9767,27 +9778,7 @@ loginCmd
     }
   });
 
-loginCmd
-  .command('status')
-  .description('List providers that have OAuth tokens on file')
-  .action(() => {
-    const names = listAuthProviders();
-    if (names.length === 0) {
-      ui.info('No OAuth tokens stored. Try `elanous login openai-codex`.');
-      return;
-    }
-    ui.header('OAuth providers');
-    for (const name of names) {
-      const state = loadTokens(name);
-      // CODEX-OWNER-SELF-REFRESH — a row without `tokens` (account home only) is listed, not a crash.
-      if (!state?.tokens) { console.log(`  ${name.padEnd(14)} ${state?.authMode ?? '-'}  (no tokens on file)`); continue; }
-      const exp = state.tokens.expiresAt;
-      const when = exp
-        ? (Date.now() > exp ? 'EXPIRED' : `~${Math.round((exp - Date.now()) / 60000)}min left`)
-        : 'no expiry';
-      console.log(`  ${name.padEnd(14)} ${state.authMode ?? '-'}  refreshed ${state.lastRefresh}  (${when})`);
-    }
-  });
+registerLoginStatus(loginCmd, { listAuthProviders, loadTokens, saveTokens, ui });
 
 loginCmd
   .command('logout <provider>')
@@ -13560,14 +13551,12 @@ async function main(): Promise<void> {
   const { decideShellFirstRunGate, resolveLaunchProvider } = await import('./onboarding/shell-first-run-gate.js');
   const launchProvider = resolveLaunchProvider(rootProvider.provider, rootProvider.model, process.env);
   const explicitSession = resumeFromFlag !== undefined || continueLatest || Boolean(resumeSessionId);
-  // Next is usable once provider setup is ready, even while optional
-  // web onboarding remains incomplete. Keep setup for genuinely unready installs.
-  const shellNeedsFirstRun = (await import('./onboarding.js')).needsFirstRun(cfg)
-    && cfg.onboarding.ready !== true;
+  const needsFirstRun = (await import('./onboarding.js')).needsFirstRun(cfg);
+  // A ready marker can outlive its credentials. Check whether the configured provider still works.
+  const alreadyChats = needsFirstRun &&
+    (await (await import('./onboarding/first-run.js')).configuredFirstRunProvider(cfg)) !== undefined;
+  const shellNeedsFirstRun = needsFirstRun && (cfg.onboarding.ready !== true || !alreadyChats);
   if (shellNeedsFirstRun) {
-    // A config that already chats (member session's proxy token, saved or env key) is not «unready»: it skips the
-    // web/terminal setup chooser and goes straight to first-run, which keeps that provider and persists `ready`.
-    const alreadyChats = (await (await import('./onboarding/first-run.js')).configuredFirstRunProvider(cfg)) !== undefined;
     const gate = decideShellFirstRunGate({
       needsFirstRun: shellNeedsFirstRun,
       alreadyChats,

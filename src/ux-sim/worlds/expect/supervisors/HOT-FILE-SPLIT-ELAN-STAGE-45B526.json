@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-ELAN-STAGE-45B526": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Checklist results and standing wires survive the split, and an unknown event only advances the ticker and cursor."
+    }
+  }
+}

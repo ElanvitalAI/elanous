@@ -167,3 +167,11 @@ test('graph runner: a main_thread recipe ends the run inside its budget (outcome
   expect(String(second.nodes[0]?.output)).toContain('"late":true');
   expect(verdicts(root)).toEqual(['offloaded', 'consumed-late']);
 });
+
+test('native background work refuses to run without a POSIX watchdog even with Git Bash', async () => {
+  const root = tmp();
+  const d = deps({ shellDeps: { platform: 'win32', env: { PATH: 'C:\\Git\\bin' },
+    gitExecPath: () => undefined, existsSync: p => p === 'C:\\Git\\bin\\bash.exe' } });
+  await expect(runner(root, 'r1', 200, 1000, d)('echo hi', {})).rejects.toThrow('needs-sh');
+  expect(existsSync(subThreadDir(root, 'g', 'tick'))).toBe(false);
+});

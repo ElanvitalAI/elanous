@@ -86,3 +86,11 @@ readiness:
   # The incident hq-standby-not-ready (liaison-map events) — its owner (A of 임시 본부·비상 승격) and severity.
   incident_owner: GUARDIAN
   incident_severity: P1
+
+# JSON pointers. Mirror settings carry HQ identity, while these settings keep
+# the target host's paths, listeners and hardware when it supplies a value.
+host_local_keys:
+  - /hq/hostName
+  - /repoPath
+  - /nexus/port
+  - /hardware

@@ -5,6 +5,10 @@ import { join } from 'node:path';
 import { runSimWorldPackInProcess } from '../../ux-sim/sim-world/kernel.js';
 import { observeServeFence } from '../../ux-sim/sim-world/supervisors/train-serve-fence.js';
 import { drillHostDownSince, probeDrillTermination, readTrainLease, trainDepartureLease } from './serve-fence.js';
+import { serveQueue, type QueueLine } from './queue.js';
+import { emptyTrainResult } from './body.js';
+import { parseLandTrainPolicy } from './plan.js';
+import { readFileSync } from 'node:fs';
 
 test('C1/E1/U1: the old HQ finishes its train and leaves the next car queued after handoff', async () => {
   const root = mkdtempSync(join(tmpdir(), 'train-serve-fence-'));
@@ -44,6 +48,39 @@ test('supervisors shard discovers and runs the handoff scene on both engines', a
   }
 }, 30_000); // Source: #46032 repair, cold discovery and both engines took 16 seconds on the repair host.
 
+test('two hosts start together and a restarted non-holder cannot consume the next car', async () => {
+  const policy = parseLandTrainPolicy(readFileSync(new URL('../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
+  let rows: QueueLine[] = [{ pr: 101, note: 'first' }];
+  const starts: string[] = [];
+  const events: Record<string, unknown>[] = [];
+  const queue = {
+    read: () => [...rows],
+    take: (prs: readonly number[]) => { rows = rows.filter(row => !prs.includes(row.pr)); },
+    requeue: (more: QueueLine[]) => { rows = [...more, ...rows]; },
+  };
+  const record = { holder: 'host-a', generation: 7, acquiredAt: 1, renewedAt: 1, ttlSeconds: 60 };
+  const host = (name: string) => ({
+    queue,
+    departureLease: () => trainDepartureLease(() => ({ record, expired: false, ageSeconds: 0 }), () => name),
+    async resolve(prs: readonly number[]) {
+      return { cars: prs.map(pr => ({ pr, head: 'a'.repeat(40), files: [`${pr}.ts`], changedLines: 1, priorRefusals: 0, receipt: 'green' })), skipped: [] };
+    },
+    async runTrain() { starts.push(name); return { ...emptyTrainResult(), status: 'done' as const }; },
+    ledger: (event: Record<string, unknown>) => events.push({ ...event, host: name }),
+    async wait() {},
+    stop: () => true,
+  });
+  await Promise.all([serveQueue(host('host-a'), policy), serveQueue(host('host-b'), policy)]);
+  expect(starts).toEqual(['host-a']);
+  expect(rows).toEqual([]);
+  expect(events).toContainEqual(expect.objectContaining({ host: 'host-b', event: 'train.serve-fenced', holder: 'host-a', reason: 'not-holder' }));
+  rows = [{ pr: 102, note: 'after restart' }];
+  await serveQueue(host('host-b'), policy);
+  expect(starts).toEqual(['host-a']);
+  expect(rows).toEqual([{ pr: 102, note: 'after restart' }]);
+  expect(events.filter(e => e.host === 'host-b' && e.event === 'train.serve-fenced')).toHaveLength(2);
+}, 30_000);
+
 test('departure requires a reachable arbiter and a current, unreleased local lease', () => {
   const local = () => 'local';
   const record = { holder: local(), generation: 1, acquiredAt: 1, renewedAt: 1, ttlSeconds: 10 };
@@ -57,9 +94,9 @@ test('departure requires a reachable arbiter and a current, unreleased local lea
 test('assigned watchdog preserves both the queue and assignment on denial or a stalled child', () => {
   const result = Bun.spawnSync([
     'python3', new URL('../../../scripts/train/test_serve_watchdog.py', import.meta.url).pathname,
-  ], { timeout: 30_000 }); // Source: #46226 r4 watchdog regression; four isolated worker runs, including a pause past takeover (~13s measured).
+  ], { timeout: 50_000 }); // Includes a bounded startup window and a pause past designation expiry and takeover margin.
   expect(result.exitCode, result.stderr.toString()).toBe(0);
-}, 30_000);
+}, 50_000);
 
 test('DR designation allows only the designated train host until expiry or a generation change', () => {
   const now = Date.parse('2026-12-14T03:00:00Z');

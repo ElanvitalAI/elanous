@@ -39,7 +39,7 @@ import type { Job } from '../kit/gate-desk/index.js';
 import type { CapRow, RequestRow, ResponseRow } from '../kit/gate-desk/capacity.js';
 import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
-import { policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
+import { GUARDIAN_SPOT_NOTE, policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
 import { newWorkHold } from '../kit/resource-facts/route.js';
 import { hostRoom } from '../kit/stage-slots/index.js';
 import { liveLaneHosts, liveStageSlotsPolicy, withGuardianHeadroom } from '../kit/stage-slots/live.js';
@@ -121,10 +121,22 @@ function offerOf(v: unknown, w: string): SpotOffer {
     memGb: o.mem_gb === undefined ? undefined : num(o, 'mem_gb', w, true), type: str(o, 'type', w), imageFamily: str(o, 'image_family', w), subnet: typeof o.subnet === 'string' ? o.subnet : null, maxHourlyUsd: num(o, 'max_hourly_usd', w, true) };
 }
 /** Strict loader — a missing or malformed field throws (the graph fails; it never launches on guessed numbers). */
-export function parseSpotPolicy(text: string): SpotPolicy {
+export function parseSpotPolicy(text: string, path = spotPolicyPath()): SpotPolicy {
   const d = rec(parseYaml(text), 'root');
   if (d.schema !== 1) fail('schema must be 1');
   if (d.on_demand_requires_justification !== true) fail('on_demand_requires_justification must be true');
+  if (d.modules !== undefined) {
+    const base = dirname(path);
+    for (const file of strList(d.modules, 'modules')) {
+      if (!/^(?:[\w-]+\/)*[\w-]+\.yaml$/.test(file)) fail(`invalid module path: ${file}`);
+      const part = rec(parseYaml(readFileSync(join(base, file), 'utf8')), file);
+      if ('modules' in part) fail(`${file}: nested modules are not allowed`);
+      for (const [key, value] of Object.entries(part)) {
+        if (key in d) fail(`${file}: duplicate section ${key}`);
+        d[key] = value;
+      }
+    }
+  }
   const lw = rec(d.launch_when, 'launch_when'); const fl = rec(d.fleet, 'fleet'); const idle = rec(fl.idle, 'fleet.idle');
   const su = rec(d.scale_up, 'scale_up');
   const maxWorkers = Math.floor(num(fl, 'max_workers', 'fleet'));
@@ -201,7 +213,7 @@ export function parseSpotPolicy(text: string): SpotPolicy {
 }
 /** The worker checkout a golden image carries: `~/<HQ root segment (registry default)>/<providers.repo_subdir>`. */
 export function workerRepoDir(pol: SpotPolicy): string { return `~/${DEFAULT_SEAT_STATE_SEGMENTS[0]}/${pol.providers.repoSubdir}`; }
-export function loadSpotPolicy(path = spotPolicyPath()): SpotPolicy { return parseSpotPolicy(readFileSync(path, 'utf8')); }
+export function loadSpotPolicy(path = spotPolicyPath()): SpotPolicy { return parseSpotPolicy(readFileSync(path, 'utf8'), path); }
 
 /** The actuator's offer JSON (camelCase · provider plumbing folded in). */
 /** The real-task clock (policy onboard.task_budget_s): the actuator's per-phase timeouts and the caller's wait come from one row. */
@@ -373,7 +385,7 @@ export function spotDaySpendUsd(fleet: SpotFleet, now: Date): number {
 
 export type StageSlots = { at?: string; stages?: Record<string, { cap?: number; requestedCap?: number; localRoom?: number; localUnknown?: true; queueDepth?: number; waitP50Min?: number | null; signalAgeMin?: number; blocked?: string | null; kpi?: { waitPerSlot?: number | null } }> } | null;
 export interface SpotDemand { extra: number; why: string; stageLocal?: true; hold?: true; tscDemand?: true; minMemGb?: number; desk?: DeskAsk }
-type DeskAsk = { workers: number; why: string; tscDemand?: true };
+type DeskAsk = { workers: number; why: string; tscDemand?: true; sustained?: true };
 /**
  * GUARDIAN-SCALE-ON-DESK-REQUEST (12-09 P0 · the gate desk asked «scale-up test-run +4» every 20–30 min for 14 h, the lease pool
  * answered «빈 후보 호스트 없음» and spot demand stayed 0 — the desk's ask never reached the spot fleet): the desk's latest scale-up
@@ -382,6 +394,11 @@ type DeskAsk = { workers: number; why: string; tscDemand?: true };
  * in flight already counts toward it). Every guard (max_workers · budget pace · stage daily cap · quota · idle rule) still decides.
  * 세 얼굴: 관측 = {stateRoot}/gate-desk/capacity.jsonl ⊕ facts.json demand.desk / 판단 근거 = the request's reason ⊕ its response /
  * 수복과 인계 = the desk stops asking once its wait is back under target, the ask ages out, idle spots retire after idle_min.
+ * GUARDIAN-SCALE-DESK-SUSTAINED (12-15 02:22–10:2x KST: test-run 568 queued · oldest 174 min · the lease pool refused every ask and the
+ * RESOURCE-LADDER guard denied every spot launch «local pressure not observed sustained» — it read only the gate hosts' CPU (26%), which
+ * never rises for a lane whose jobs those hosts cannot run): a desk scale-up is born only after the lane stayed over its wait target for
+ * scale_up_after_min (L0 pressure, sustained by construction); once the lease pool answered it unfilled (refused · expired · partial ·
+ * past its TTL unanswered — L1 tried) it is that observed sustained local pressure → `sustained`, the ladder's step to spot.
  */
 export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): DeskAsk | null {
   const answers = new Map(rows.filter((r): r is ResponseRow => r.type === 'response').map(r => [r.requestId, r]));
@@ -389,6 +406,7 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): De
   for (const r of rows) if (r.type === 'request' && r.kind === 'scale-up') latest.set(r.lane, r);
   let slots = 0; const why: string[] = [];
   let tscDemand: true | undefined;
+  let sustained: true | undefined;
   for (const [lane, req] of latest) {
     const at = parseTs(req.at);
     if (!at || at > now || minutesBetween(now, at) > pol.demand.deskAskMaxAgeMin) continue;
@@ -396,10 +414,12 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): De
     const unfilled = !a ? req.slots : a.decision === 'approved' ? 0 : Math.max(0, req.slots - (a.decision === 'partial' ? a.grantedSlots : 0));
     if (unfilled <= 0) continue;
     slots += unfilled;
+    const ttlOver = (parseTs(req.expiresAt)?.getTime() ?? Infinity) <= now.getTime();
+    if (a || ttlOver) sustained = true;
     if (lane === 'pregate' || lane === 'land') tscDemand = true;
     why.push(`${lane} +${unfilled} (queue ${req.reason?.queued ?? '?'} · room ${req.reason?.room ?? '?'} · ${a ? `${a.decision}: ${a.why.slice(0, 60)}` : 'unanswered'})`);
   }
-  return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}) } : null;
+  return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}), ...(sustained ? { sustained } : {}) } : null;
 }
 /** The desk ask rides on the stage demand (never replaces it) · a stage hold does not mute a desk that is starving now. */
 export function withDeskAsk(demand: SpotDemand | null, ask: DeskAsk | null): SpotDemand | null {
@@ -557,17 +577,20 @@ export function massHold(fleet: SpotFleet, pol: SpotPolicy, now: Date): string |
   return null;
 }
 
-function spotTarget(count: number, facts: SpotFacts, pol: SpotPolicy, now: Date, ready = count): number {
+function spotTarget(count: number, facts: SpotFacts, pol: SpotPolicy, autoscale: SpotFacts['autoscale'], ready: number): number {
   const desk = facts.demand?.desk ? Math.min(pol.fleet.maxWorkers, ready + facts.demand.desk.workers) : 0;
   if (facts.demand?.stageLocal) return Math.max(desk, facts.demand.hold ? count : Math.min(pol.fleet.maxWorkers, Math.floor(facts.demand.extra)));
-  const a0 = facts.autoscale;
-  const fresh = !!a0 && !!parseTs(a0.at) && minutesBetween(now, parseTs(a0.at)!) <= pol.launchWhen.maxFactAgeMin;
-  const pressure = fresh && a0.pressureOn && a0.sustained && !(pol.launchWhen.requireOnDemandPoolExhausted && a0.onDemandStartAllowed);
+  const pressure = autoscale?.pressureOn && autoscale.sustained && !(pol.launchWhen.requireOnDemandPoolExhausted && autoscale.onDemandStartAllowed);
   return Math.min(pol.fleet.maxWorkers, Math.max(pol.fleet.minWorkers, Math.floor(facts.demand?.extra ?? 0), desk, pressure ? count + 1 : 0));
 }
 
 function scaleUpInspection(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, now: Date) {
-  const want = spotTarget(fleet.workers.filter(live).length, facts, pol, now, fleet.workers.filter(w => w.state === 'ready').length);
+  const observedAt = parseTs(facts.autoscale?.at);
+  const autoscale = observedAt !== null && observedAt <= now && minutesBetween(now, observedAt) <= pol.launchWhen.maxFactAgeMin
+    ? facts.autoscale : null;
+  // a desk ask the lease pool left unfilled is observed sustained local pressure too (GUARDIAN-SCALE-DESK-SUSTAINED · deskAsk)
+  const sustainedPressure = (autoscale?.pressureOn === true && autoscale.sustained === true) || facts.demand?.desk?.sustained === true;
+  const want = spotTarget(fleet.workers.filter(live).length, facts, pol, autoscale, fleet.workers.filter(w => w.state === 'ready').length);
   const recentLaunches = fleet.workers.filter(w => {
     const at = parseTs(w.launchedAt);
     return at && at <= now && minutesBetween(now, at) < 60 && (w.instanceId || w.state === 'launching');
@@ -577,7 +600,7 @@ function scaleUpInspection(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, 
   const cap = budgetUsd(pol);
   const reason = recentLaunches > launchLimit ? `runaway: launches last hour ${recentLaunches} > ${launchLimit} (want + step_max)`
     : pace !== null && pace > cap ? `runaway: budget pace $${pace.toFixed(0)} > $${cap.toFixed(0)}` : null;
-  return { want, recentLaunches, launchLimit, reason };
+  return { want, recentLaunches, launchLimit, reason, autoscale, sustainedPressure };
 }
 
 /** Record each sample once. An unread or missed sample breaks the observed idle window. */
@@ -631,7 +654,6 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
   observeExpansionWork(fleet, facts, pol, now);
   const out: SpotCandidate[] = [];
   const a0 = facts.autoscale;
-  const a0Fresh = !!a0 && !!parseTs(a0.at) && minutesBetween(now, parseTs(a0.at)!) <= pol.launchWhen.maxFactAgeMin;
   const count = fleet.workers.filter(live).length;
   const inspection = scaleUpInspection(fleet, facts, pol, now);
   const target = inspection.want;
@@ -701,16 +723,22 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
   // don't add more»): an idle ready spot means the demand is not real work yet.
   const idleSpot = count >= pol.fleet.minWorkers ? fleet.workers.find(w => idleForExpansion(w, facts, pol, now)) : undefined;
   const why = `spot ${count} → want ${target} (floor ${pol.fleet.minWorkers}${facts.demand ? ` · demand ${facts.demand.extra}: ${facts.demand.why}` : ''}${a0 ? ` · autoscale ${a0.why}` : ''})`;
-  let deny: string | null = inspection.reason;
+  let deny = inspection.reason;
   if (deny) { out.push({ action: 'launch', host: null, allowed: false, deny, why }); return out; }
   if (count >= target) {
     // nothing more wanted — say why autoscale pressure did not turn into a spot worker
-    deny = !a0Fresh ? (pol.fleet.minWorkers === 0 && !facts.demand ? 'autoscale facts missing/stale' : null)
-      : !a0!.pressureOn ? null
-      : !a0!.sustained ? 'pressure not sustained'
-      : pol.launchWhen.requireOnDemandPoolExhausted && a0!.onDemandStartAllowed ? 'the on-demand start pool can still start a VM'
+    deny = !inspection.autoscale ? (pol.fleet.minWorkers === 0 && !facts.demand ? 'autoscale facts missing/stale' : null)
+      : !inspection.autoscale.pressureOn ? null
+      : !inspection.autoscale.sustained ? 'pressure not sustained'
+      : pol.launchWhen.requireOnDemandPoolExhausted && inspection.autoscale.onDemandStartAllowed ? 'the on-demand start pool can still start a VM'
       : count >= pol.fleet.maxWorkers ? `fleet full ${count}/${pol.fleet.maxWorkers}` : null;
     if (deny) out.push({ action: 'launch', host: null, allowed: false, deny, why });
+    return out;
+  }
+  // The approved cloud pilot has its own cap. Demand-driven expansion needs fresh, sustained local pressure.
+  const fillingPilotFloor = !facts.demand?.stageLocal && count < pol.fleet.minWorkers;
+  if (!fillingPilotFloor && !inspection.sustainedPressure) {
+    out.push({ action: 'launch', host: null, allowed: false, deny: 'local pressure not observed sustained', why });
     return out;
   }
   const cooling = fleet.workers.some(w => {
@@ -1251,7 +1279,9 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
         if (w.quota) quotaUsed.set(w.quota.pool, (quotaUsed.get(w.quota.pool) ?? 0) + w.quota.units);
       }
       const wave: Array<{ w: SpotWorker; offer: SpotOffer }> = [];
-      const limit = only ? room : Math.min(room, inspection.want - count, inspection.launchLimit - inspection.recentLaunches);
+      // Without sustained pressure, an allowed pilot launch can fill only the remaining floor slots.
+      const launchTarget = inspection.sustainedPressure ? inspection.want : Math.min(inspection.want, pol.fleet.minWorkers);
+      const limit = only ? room : Math.min(room, launchTarget - count, inspection.launchLimit - inspection.recentLaunches);
       for (let i = 0; i < limit; i++) {
         const spent = facts.monthSpendUsd + (facts.spotMonthUsd ?? 0) + liveSpendUsd(fleet, pol.budget.horizonH);
         const ranked = rankOffers({ ...pol, offers: pol.offers.filter(o => !outOfStock.has(o.id) && (!facts.demand?.stageLocal || o.market === 'spot')) },
@@ -1436,7 +1466,7 @@ export function syncSpotRowTags(d: Pick<SpotDeps, 'root' | 'policy' | 'facts'>):
 function registerSpotRow(d: SpotDeps, w: SpotWorker, roles: string[], ncpu: number | null): void {
   const tags = spotRowTags(d.policy, w.market);
   d.facts.register(w.host, { roles, paid: true, paidApproved: true, preemptible: true, ...(ncpu !== null ? { ncpu } : {}), ...(tags.length ? { tags: [...tags] } : {}), priority: 40,
-    note: `guardian-spot ${w.market} ${w.offerId} ${w.instanceId ?? ''} · $${w.hourlyUsd}/h · disposable (going-away facts)` });
+    note: `${GUARDIAN_SPOT_NOTE} ${w.market} ${w.offerId} ${w.instanceId ?? ''} · $${w.hourlyUsd}/h · disposable (going-away facts)` });
   w.roles = roles; if (ncpu !== null) w.ncpu = ncpu;
 }
 /** Pure: a batch output → the proof envelopes (done ⊕ a PR) · empty = no PASS. */
@@ -1911,7 +1941,7 @@ export function nodeWatchVerify(d: SpotDeps): Out {
 export function retagFactsRow(path: string, host: string, tags: readonly string[], stripGate = false): boolean {
   const same = (r: Rec | undefined) => JSON.stringify(Array.isArray(r?.tags) ? r!.tags : []) === JSON.stringify([...tags])
     && !(stripGate && Array.isArray(r?.roles) && r.roles.includes('gate'));
-  const own = (r: Rec | undefined) => !!r && String(r.note ?? '').startsWith('guardian-spot');
+  const own = (r: Rec | undefined) => !!r && String(r.note ?? '').startsWith(GUARDIAN_SPOT_NOTE);
   const peek = (readJson<Rec>(path, {}).hosts ?? {}) as Record<string, Rec | undefined>;
   if (!own(peek[host]) || same(peek[host])) return false;
   let changed = false;
@@ -2097,7 +2127,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
     facts: {
       register: (host, row) => editFactsPolicy(policyPath(), (hosts) => { hosts[host] = row; }),
       // only the guardian's own rows (note «guardian-spot …») — a person's host row is never touched
-      retire: (host) => editFactsPolicy(policyPath(), (hosts) => { if (String((hosts[host] as Rec | undefined)?.note ?? '').startsWith('guardian-spot')) delete hosts[host]; }),
+      retire: (host) => editFactsPolicy(policyPath(), (hosts) => { if (String((hosts[host] as Rec | undefined)?.note ?? '').startsWith(GUARDIAN_SPOT_NOTE)) delete hosts[host]; }),
       retag: (host, tags, stripGate) => retagFactsRow(policyPath(), host, tags, stripGate),
     },
   };
@@ -2157,7 +2187,7 @@ export async function runDrill(step: string, d: SpotDeps, host?: string): Promis
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main) void (async () => {
   try {
     const p = process.env.ELANOUS_GRAPH_CONTEXT;
     const ctx = p && existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) as NodeContext : {};
@@ -2170,4 +2200,4 @@ if (import.meta.main) {
     console.log(JSON.stringify({ outcome: 'error', error: error instanceof Error ? error.message : String(error) }));
     process.exitCode = 1;
   }
-}
+})();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HARNESS-HEAL-ALERT-BATCH": {
+      "expect": "green",
+      "greenSince": "0.4.13 HARNESS-HEAL-ALERT-BATCH",
+      "reason": "Same-cause repeats stay quiet across midnight and until 30 minutes after delivery completes. Distinct causes alert independently and expired repeat records remain readable."
+    }
+  }
+}

@@ -14,9 +14,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync, rmdirSync, symlinkSync, lstatSync, unlinkSync, renameSync, readlinkSync, statSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { gitCommand } from '../platform/git-command.js';
 import { findGitDir } from './locate.js';
 import { isTransientGitError, runGitWithRetry } from './retry.js';
-import { runGitCommand } from './runner.js';
+import { runGitCommand, type GitProcessHost } from './runner.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -34,6 +35,7 @@ const WORKTREE_ADD_TIMEOUT_MAX_MS = 15 * 60_000;
 const TRACKED_FILE_COUNT_MAX_BUFFER = 16 * 1024 * 1024;
 
 export interface WorktreeAddDeps {
+  git?: GitProcessHost;
   spawn?: (command: string, args: string[], options: { cwd: string; encoding: 'utf8'; timeout: number; maxBuffer: number }) => SpawnSyncReturns<string>;
   installDependencies?: (cwd: string, timeoutMs: number) => { status: number | null; stderr?: string | null; error?: Error };
   countTrackedFiles?: (repoRoot: string, ref?: string) => number | null;
@@ -1496,11 +1498,13 @@ export function gateWorktreeReuse(
   return { reuse: true, owner };
 }
 
-function worktreeHoldingBranch(repoRoot: string, branch: string): string | null {
-  const listed = spawnSync('git', ['worktree', 'list', '--porcelain'], { cwd: repoRoot, encoding: 'utf8', timeout: GIT_TIMEOUT_MS });
+function worktreeHoldingBranch(repoRoot: string, branch: string, host?: GitProcessHost): string | null {
+  const listed = runGitCommand(repoRoot, ['worktree', 'list', '--porcelain'],
+    { encoding: 'utf8', timeout: GIT_TIMEOUT_MS }, undefined, host);
+  if (listed.errorCode === 'ENOENT') throw new Error('needs-git');
   if (listed.status !== 0) return null;
   let path: string | null = null;
-  for (const line of (listed.stdout ?? '').split('\n')) {
+  for (const line of (listed.stdout ?? '').split(/\r?\n/)) {
     if (line.startsWith('worktree ')) path = line.slice('worktree '.length);
     if (path && line === `branch refs/heads/${branch}`) return path;
   }
@@ -1510,7 +1514,7 @@ function worktreeHoldingBranch(repoRoot: string, branch: string): string | null 
 export function createWorktree(opts: CreateWorktreeOpts, deps: WorktreeAddDeps = {}): CreateWorktreeResult {
   const { repoRoot, branch, worktreeRoot } = opts;
   validateBranchName(branch);
-  const branchHolder = worktreeHoldingBranch(repoRoot, branch);
+  const branchHolder = worktreeHoldingBranch(repoRoot, branch, deps.git);
   if (branchHolder) {
     // ⛔ 후보 경로는 `git worktree list` 스냅숏이다 — 게이트가 **그 트리 안에서** 정체성을 다시 잰다.
     const gate = gateWorktreeReuse(branchHolder, opts.reuseOwnedWorktree === true, {
@@ -1582,10 +1586,11 @@ export function createWorktree(opts: CreateWorktreeOpts, deps: WorktreeAddDeps =
   const addTimeoutMs = addTimeout.ms;
   debug.log('git-fs.worktree', 'add.start', { branch, timeoutMs: addTimeoutMs, trackedFileCount: addTimeout.trackedFileCount, timeoutSource: addTimeout.source });
   const addSpawn = deps.spawn ?? spawnSync;
+  const invocation = gitCommand(['worktree', 'add', branchFlag, branch, wtPath, baseCheckout], deps.git);
+  if (!invocation) throw new Error('needs-git');
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const res = addSpawn(
-      'git',
-      ['worktree', 'add', branchFlag, branch, wtPath, baseCheckout],
+      invocation.command, invocation.args,
       { cwd: repoRoot, encoding: 'utf8', timeout: addTimeoutMs, maxBuffer: 4 * 1024 * 1024 },
     );
     if (res.status === 0) break;
@@ -1632,11 +1637,10 @@ export function createWorktree(opts: CreateWorktreeOpts, deps: WorktreeAddDeps =
       throw error;
     }
   }
-  const resolvedBase = spawnSync('git', ['rev-parse', 'HEAD'], {
-    cwd: wtPath,
+  const resolvedBase = runGitCommand(wtPath, ['rev-parse', 'HEAD'], {
     encoding: 'utf8',
     timeout: GIT_TIMEOUT_MS,
-  });
+  }, undefined, deps.git);
   const resolvedSha = (resolvedBase.stdout ?? '').trim();
   // ⛔ status 만 보면 빈 출력이 강한 `resolvedBase: string` 계약으로 새어나간다(리뷰 should-fix).
   //    빈 SHA 는 "모름" 이고, 이 필드의 존재 이유가 바로 그것을 값으로 안 바꾸는 것이다.

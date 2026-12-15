@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45954-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 LAND-REPAIR-45954",
+      "reason": "The landing tick admits same-head green evidence and rejects missing, stale, or failing focused evidence."
+    }
+  }
+}

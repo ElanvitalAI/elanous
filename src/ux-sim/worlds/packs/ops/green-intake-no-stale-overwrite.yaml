@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GREEN-INTAKE-NO-STALE-OVERWRITE
+    module: src/ux-sim/sim-world/ops/green-intake-no-stale-overwrite.ts

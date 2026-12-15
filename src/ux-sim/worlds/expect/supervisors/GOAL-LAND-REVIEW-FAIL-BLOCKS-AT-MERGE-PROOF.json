@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REVIEW-FAIL-BLOCKS-AT-MERGE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-REVIEW-FAIL-BLOCKS-AT-MERGE",
+      "reason": "A review FAIL (must 1) saved after boarding parks the car at the merge step (pre-land and per-car re-read) while a boarding-time verdict would merge it; a FAIL with must 0 and security 0 and a delegated waiver still admit; the green intake does not re-add a PR@head dropped with a recorded reason, and a new head boards again."
+    }
+  }
+}

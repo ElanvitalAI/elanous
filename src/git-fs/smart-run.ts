@@ -2,6 +2,7 @@
  * The git seam for src/kit/smart-merge (SMART-MERGE · CEO 11-27): one synchronous runner bound to a working directory.
  * Lives under src/git-fs/ so the spawn-discipline ratchet (I-T4) sees every smart-merge git call go through the seam.
  */
+import { tickTimeoutMs } from '../kit/tick-clock/index.js';
 import { spawnSync } from 'node:child_process';
 import { memoizeGit } from '../kit/hq-git-offload/index.js';
 
@@ -25,9 +26,11 @@ const memoRead = memoizeGit((cwd: string, args: readonly string[], timeoutMs: nu
 
 export function gitAt(cwd: string, base: { timeoutMs?: number } = {}): GitRun {
   return (args, opts = {}) => {
-    if (opts.input === undefined && !opts.env) return memoRead(cwd, args, opts.timeoutMs ?? base.timeoutMs ?? 120_000);
+    const timeoutMs = tickTimeoutMs(opts.timeoutMs ?? base.timeoutMs ?? 120_000);
+    if (!timeoutMs) return { status: null, stdout: '', stderr: 'tick budget exhausted', timedOut: true };
+    if (opts.input === undefined && !opts.env) return memoRead(cwd, args, timeoutMs);
     const r = spawnSync('git', ['-C', cwd, ...args], {
-      encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: opts.timeoutMs ?? base.timeoutMs ?? 120_000,
+      encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs,
       ...(opts.input !== undefined ? { input: opts.input } : {}),
       ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
     });

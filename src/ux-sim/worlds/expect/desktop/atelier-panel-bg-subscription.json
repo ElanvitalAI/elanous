@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-PANEL-BG-SUBSCRIPTION": { "expect": "green", "reason": "Brand preview and panel.generate agree on image or gradient, including disconnected and refused requests.", "greenSince": "2026-12-15" }
+  }
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PAVILION-BRAND-PANEL
+    module: src/ux-sim/sim-world/desktop/pavilion-brand-panel.ts
+  - id: PAVILION-BRAND-PANEL-EDGES
+    module: src/ux-sim/sim-world/desktop/pavilion-brand-panel.ts

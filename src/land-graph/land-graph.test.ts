@@ -1,3 +1,5 @@
+import { loadIncidentPolicy } from './lane-order.js';
+import { loadRepairCellPolicy } from './repair-cell.js';
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,6 +43,12 @@ describe('decide', () => {
   test('doc-only with empty focused → L0 land; code with empty focused → refuse', () => {
     expect(decide(facts({ pr: { ...pr, files: ['docs/a.md'] }, receipt: { ...receipt, focused: [] }, focused: null })).lane).toBe('L0-doc-only');
     expect(decide(facts({ receipt: { ...receipt, focused: [] }, focused: null })).cls).toBe('no-focused-stage');
+  });
+  test('AUTOPSY-LAND-NO-FOCUSED-STAGE: a light RED whose only failed step is no-focused-stage stays that class (not pregate-red)', () => {
+    const red = { ...receipt, focused: [] as string[], grade: 'L2', focusedExit: null, red: { failed: [{ name: 'no-focused-stage', exit: 1 }], failure: 'no-focused-stage' } };
+    const d = decide(facts({ receipt: red, focused: null }));
+    expect([d.action, d.cls]).toEqual(['refuse', 'no-focused-stage']);
+    expect(d.why).toContain('no focused');
   });
   test('only security-4 findings bind', () => { expect(decide(facts({ security: ['auth:x'] })).cls).toBe('security-finding'); });
   test('cardSeat overrides every recipient', () => { expect(decide(facts({ hold: 'x', cardSeat: 'TEST-LAND' })).card?.to).toEqual(['TEST-LAND']); });
@@ -216,6 +224,28 @@ describe('tickLand', () => {
     now: () => new Date('2026-11-25T21:00:00Z'), stateRoot, mode: 'live', slots: 2,
     listPrs: async () => [pr], prNow: async () => pr, receipt: () => receipt, olderReceiptHead: () => null,
     focused: () => ({ pass: 9, fail: 0 }), security: () => [], land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {}, ...over,
+  });
+  test('incident card names the single notified writer or repair owner across retries', async () => {
+    const incident = loadIncidentPolicy()!;
+    const policy = loadRepairCellPolicy();
+    for (const [body, author, expected] of [
+      ['작성: UX', 'MK', 'UX'],
+      ['', 'MK', 'MK'],
+      ['', incident.ownerFallback, policy.cell.owner],
+    ] as const) {
+      const root = mkdtempSync(join(tmpdir(), 'lg-recipient-'));
+      try {
+        const current = { ...pr, author, body };
+        const posts: string[] = [];
+        const d = deps(root, { incident, listPrs: async () => [current], prNow: async () => current,
+          repairCell: { policy: () => policy, board: () => null, add: () => {} },
+          land: async () => ({ rc: 10, text: 'STOP tsc-preflight rc=1' }), post: to => { posts.push(to); } });
+        await tickLand(d);
+        await tickLand(d);
+        expect(readLedger(root).filter(r => r.event === 'card').map(r => r.to)).toEqual([[expected]]);
+        expect(posts).toEqual([expected]);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }
   });
   test('synthetic tick waits for predecessor then lands after it merges, without OP HOLD', async () => {
     const root = mkdtempSync(join(tmpdir(), 'lg-order-'));

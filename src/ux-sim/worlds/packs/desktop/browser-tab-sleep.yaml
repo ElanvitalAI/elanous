@@ -1,0 +1,4 @@
+schema: 1
+world: desktop
+scenarios:
+  - { id: BROWSER-TAB-SLEEP, module: src/ux-sim/sim-world/desktop/browser-tab-sleep.ts }

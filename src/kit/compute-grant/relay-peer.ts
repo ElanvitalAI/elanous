@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { parse as parseYaml } from 'yaml';
+import { debug } from '../../debug/log.js';
 
 /** `::ffff:127.0.0.1` → `127.0.0.1` · trims · '' when it is not an IP address */
 export function normalizeIp(raw: string | null | undefined): string {
@@ -35,9 +36,57 @@ export function peerOf(socketIp: string | null | undefined, forwardedFor: string
   return socket;
 }
 
-const RELAY_OVERLAY_KEYS = ['bind', 'port', 'public_base', 'max_body_bytes', 'redeem_per_peer_per_min', 'trusted_proxies'] as const;
+const RELAY_OVERLAY_KEYS = ['bind', 'port', 'public_base', 'max_body_bytes', 'redeem_per_peer_per_min', 'redeem_fail_per_device_per_min', 'redeem_fail_per_peer_per_min', 'trusted_proxies'] as const;
 
 const plainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const formatInvalidValue = (v: unknown): string =>
+  typeof v === 'number' && !Number.isFinite(v) ? String(v) : JSON.stringify(v);
+
+/** Validate a relay per-minute failure limit when explicitly set: reject 0, negative, non-integer, or non-numeric values instead of falling back to a looser default. */
+export function parseRelayFailLimit(v: unknown, key: string): number | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) {
+    throw new Error(`compute-grant policy: invalid relay.${key}=${formatInvalidValue(v)} (expected integer >= 1)`);
+  }
+  return v;
+}
+
+let warnedLegacyPeerLimitIgnored = false;
+
+/** Reset the per-process legacy-key warning latch (tests and multi-seed sim runs only). */
+export function resetLegacyPeerLimitWarningForTest(): void {
+  warnedLegacyPeerLimitIgnored = false;
+}
+
+/** Same layer: validate fail-limit values; new redeem_fail_per_peer_per_min wins (logging legacy once per process); legacy fills the slot only when the new key is absent. */
+export function normalizeRelayPeerFailLimit(relay: Record<string, unknown>): Record<string, unknown> {
+  parseRelayFailLimit(relay.redeem_fail_per_device_per_min, 'redeem_fail_per_device_per_min');
+  const newLimit = parseRelayFailLimit(relay.redeem_fail_per_peer_per_min, 'redeem_fail_per_peer_per_min');
+  const legacyLimit = parseRelayFailLimit(relay.redeem_per_peer_per_min, 'redeem_per_peer_per_min');
+  if (!Object.hasOwn(relay, 'redeem_per_peer_per_min')) return relay;
+  const { redeem_per_peer_per_min: _ignoredLegacy, ...rest } = relay;
+  if (legacyLimit === undefined) return rest;
+  if (newLimit !== undefined) {
+    if (!warnedLegacyPeerLimitIgnored) {
+      warnedLegacyPeerLimitIgnored = true;
+      try {
+        debug.log(
+          'grant.policy',
+          'legacy-peer-limit-ignored',
+          {
+            ignoredKey: 'relay.redeem_per_peer_per_min',
+            ignoredValue: legacyLimit,
+            activeKey: 'relay.redeem_fail_per_peer_per_min',
+            activeValue: newLimit,
+          },
+          { level: 'warn', registeredSinks: true },
+        );
+      } catch { /* observation never blocks policy parsing */ }
+    }
+    return rest;
+  }
+  return { ...rest, redeem_fail_per_peer_per_min: legacyLimit };
+}
 
 /** The packaged policy with this host's `relay:` overlay laid over it. Only `relay:` at the top and only relay keys under it —
  *  anything else (a `jobs:` block, keys without the `relay:` wrapper, a list) is a named error, never a silent fallback. */
@@ -52,7 +101,9 @@ export function withRelayOverlay(raw: unknown, overlay: unknown): unknown {
   if (!plainObject(o)) throw new Error('compute-grant relay overlay: `relay:` must be a map');
   const bad = Object.keys(o).filter((k) => !(RELAY_OVERLAY_KEYS as readonly string[]).includes(k));
   if (bad.length) throw new Error(`compute-grant relay overlay: unknown key(s) ${bad.join(', ')} — allowed: ${RELAY_OVERLAY_KEYS.join(', ')}`);
-  return { ...base, relay: { ...(plainObject(base.relay) ? base.relay : {}), ...o } };
+  const baseRelay = plainObject(base.relay) ? normalizeRelayPeerFailLimit(base.relay) : {};
+  const overlayRelay = normalizeRelayPeerFailLimit(o);
+  return { ...base, relay: { ...baseRelay, ...overlayRelay } };
 }
 
 /** `relay.trusted_proxies` → normalized addresses · a list item that is not an IP address (a typo, `localhost`, a CIDR) is a
@@ -79,4 +130,28 @@ export function withPeer(req: Request, socketIp: string | null | undefined, trus
   const h = new Headers(req.headers);
   h.set('x-eln-peer', peerOf(socketIp, req.headers.get('x-forwarded-for'), trustedProxies));
   return new Request(req, { headers: h });
+}
+
+export interface GrantRelayHandler {
+  handle(request: Request, onLongRun?: () => void): Promise<Response>;
+}
+
+export interface ServeGrantRelayOptions {
+  relay: GrantRelayHandler;
+  hostname: string;
+  port: number;
+  trustedProxies: readonly string[];
+  idleTimeout?: number;
+}
+
+/** Start the HTTP server for a compute-grant relay with the exact `eln grant serve` wiring:
+ *  `idleTimeout: 255`, socket peer extraction (`withPeer`), and `srv.timeout(req, 0)` for long runs.
+ *  Shared by the CLI serve command and the socket load scene so both exercise the same HTTP path. */
+export function serveGrantRelay(opts: ServeGrantRelayOptions): ReturnType<typeof Bun.serve> {
+  return Bun.serve({
+    hostname: opts.hostname,
+    port: opts.port,
+    idleTimeout: opts.idleTimeout ?? 255,
+    fetch: (req, srv) => opts.relay.handle(withPeer(req, srv.requestIP(req)?.address, opts.trustedProxies), () => srv.timeout(req, 0)), // behind a TLS proxy: relay-peer.ts
+  });
 }

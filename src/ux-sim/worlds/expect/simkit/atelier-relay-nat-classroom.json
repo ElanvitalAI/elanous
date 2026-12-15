@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "simkit/ATELIER-RELAY-NAT-CLASSROOM": {
+      "expect": "green",
+      "reason": "40 classroom devices behind one NAT address all redeem the class code while 12 neighbours mistype; a noisy device is refused alone and rotating install ids still hit the per-address total cap.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

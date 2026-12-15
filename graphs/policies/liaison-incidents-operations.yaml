@@ -1,0 +1,40 @@
+# Operational maintenance incidents: release rail, rollout, and infrastructure health.
+rail-actor-missing:   # RAIL-ACTOR-LEDGER — an install/rollback/update request with no actor (graphs/policies/stage-ledger/rail.yaml)
+  match: '^rail-actor-missing:'
+  domain: ~                   # 운영 메타(설치 문 거절) — 손 표 그대로 · rail.yaml 과 한 목록
+  owner: RELEASE-ROCKET
+  subscribers: [RAIL-CANARY, OP]
+els-update-all:       # UPDATE-ALL-GRAPH (대표 12-01 09:5x «REL 이 하게 해주세요») — every update-all incident has ONE repair owner:
+  match: '^(els-update-all(-remote)?:|unidentified-tab-stale:)'   # 원격 호스트 실패 · 로컬 els 주인 없음 · 대상 수 모름 · 대기 소진 · 식별 안 된 탭
+  domain: ~                   # 운영 메타(레일 뒤 자리 이동) — src/els/update-all-incident.ts 가 주인을 여기서 읽는다(상수 0)
+  owner: RELEASE-ROCKET       # 레일 A = 발행 매니저 · 그래프 graphs/triggers/els-update-all.yaml 감독도 같은 주인
+  subscribers: [GUARDIAN, OP] # GUARDIAN = C(준비 풀·이미지 갱신 · 구독만) · OP = 알림
+baton-return-missed:  # BATON-RETURN-NOT-TIED-TO-UPDATE-ALL (대표 12-01 10:2x «TC 가 OP 대행인데 왜 해소 안 되나») — 자동 OP 대행 임대가
+  match: '^els-baton-return-missed:'   # 기한 안에 안 돌아옴 · 반납될 때까지 열려 있다(src/els/baton-watch.ts) · 서버가 OP 가 desired 빌드로 살아 있음을 보면 스스로 반납
+  domain: ~
+  owner: RELEASE-ROCKET       # 레일 뒤 자리 이동(update-all)과 한 주인
+  subscribers: [OP]
+remote-build-lag:     # UPDATEALL-PIN-TARGET (#41230) — 원격 eln 탭이 설치본보다 60분 넘게 뒤처짐 · 호스트 맥박·갱신 = 수호자 몫
+  match: '^remote-build-lag:'
+  domain: ~                   # src/els/update-all-incident.ts recordRemoteBuildLagIncidents 가 주인을 여기서 읽는다(상수 0)
+  owner: GUARDIAN
+  subscribers: [RELEASE-ROCKET, OP]
+unregistered-ops-script:  # OPS-SCRIPTS-TO-GRAPHS «인지될 때마다» — 원장(그래프 머리 ops.replaces)에 없는 운영 스크립트 실행(graphs/ops/ops-script-census.yaml)
+  match: '^unregistered-ops-script:'
+  domain: ~                   # 운영 메타(세계 원장 원칙 «미등록 실행 = 이상») — 수호자가 제안 주인(ops-work.yaml census.owners)에게 카드
+  owner: GUARDIAN
+  subscribers: [OP]
+capsule-failing:      # PIPELINE-RNR-ONE-STREAM (대표 12-02 17:0x «10시간 아무도 몰랐다»): 리뷰·판정 스케일아웃 캡슐 연속 실패(graphs/contracts/pipeline.yaml capsule)
+  match: '^capsule-failing:'   # src/loop-agent/v3/scale-dispatch.ts capsuleHealthLive — 성공 한 번이면 해소
+  domain: ~                   # 운영 메타(런 실패 진단) — 상한 문제 아님(단계판 failing · COS 상한 고정)
+  owner: RUN-DOCTOR
+  subscribers: [COS, TC]      # COS = 단계판(용량 결정 보류) · TC = 기술 1차(문·도구·argv)
+land-lane-host-dropped:   # RNR-REFRESH-1203 (12-03 착지 슬롯 4→2→1 주인 답 없음) — 원격 착지 레인 호스트가 부하·고장으로 빠져 착지 슬롯이 줄었다
+  match: '^land-lane-host-dropped:'   # src/kit/stage-slots/live.ts laneIncidentKey · 슬롯 크기 = 수호자(stage-slots 배분자) · 착지 줄 = 기차 매니저(I)
+  domain: 파이프라인 공급               # A = GUARDIAN · 구독 = 그 영역 C·I(COS·TRAIN-MANAGER·…) 파생
+  also: [OP]                          # 착지 슬롯 1 이하 = 착지 20/h 뿌리를 직접 깎는다
+hq-or-balance-low:    # OR-BALANCE-ALERT (0.4.3 P1) — OpenRouter 잔액 경보 (graphs/policies/llm/uses.yaml alerts.openrouter_balance)
+  match: '^hq-or-balance-low(:|$)'
+  domain: ~                   # 운영 메타(연료관 잔액 경보) — owner GUARDIAN · subscribers OP
+  owner: GUARDIAN
+  subscribers: [OP]

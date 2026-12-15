@@ -15,7 +15,7 @@
 import { spawn as spawnChild, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { createConnection } from 'node:net';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { resolvePreferredCodexBinary } from './codex-auth.js';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
@@ -610,8 +610,11 @@ function findWindowsShellCommandCandidate(codexBinary: string, cwd: string, env:
   const hasPath = codexBinary.includes('/') || codexBinary.includes('\\') || codexBinary.includes(':');
   const directories = hasPath
     ? [resolve(workingDirectory, codexBinary)]
-    : [workingDirectory, ...(envValue(env, 'PATH', 'win32') ?? '').split(';').map((directory) =>
-      resolve(workingDirectory, directory || '.')).filter((directory) => directory !== workingDirectory)];
+    // Unlike a native executable, an implicit batch wrapper must be on PATH.
+    // The session's project directory can contain untrusted files.
+    : (envValue(env, 'PATH', 'win32') ?? '').split(';')
+      .filter((directory) => isAbsolute(directory) || win32.isAbsolute(directory))
+      .map((directory) => resolve(workingDirectory, directory));
   const name = codexBinary.split(/[\\/]/).at(-1) ?? codexBinary;
   const extension = name.slice(name.lastIndexOf('.')).toLowerCase();
   const candidates = extension === '.cmd' || extension === '.bat'
@@ -658,6 +661,7 @@ function resolveCodexBinaryPath(codexBinary: string, cwd: string, env: NodeJS.Pr
   let shellWrapperCandidate: string | undefined;
   for (const candidate of candidates) {
     if (windows && /\.(?:cmd|bat)$/i.test(candidate) && isFile(candidate)) {
+      if (!hasPath) continue;
       try { shellWrapperCandidate = realpathSync(candidate); }
       catch { shellWrapperCandidate = candidate; }
       break;
@@ -778,9 +782,27 @@ export function spawnCodexAppServer(
   // ⛔⭐ 테스트 심 — env 병합 «계약»(넘긴 값이 이기고 나머지 부모 env 는 보존)을 무는 유일한 방법이다.
   //   계정별 쿼터 측정이 이 병합에 걸려 있고, 여기가 틀리면 「B 를 재려다 A 를 잰다」가 된다.
   const spawnFn = opts.spawnImpl ?? spawnChild;
-  const child = spawnFn(binary, args, {
+  const wrapper = codeModeHost.shellWrapperCandidate;
+  let command = binary;
+  let spawnArgs = args;
+  if (wrapper) {
+    const systemRoot = envValue(effectiveEnv, 'SystemRoot', 'win32');
+    if (!systemRoot || !win32.isAbsolute(systemRoot)) {
+      throw new Error('An absolute SystemRoot is required to launch a Windows Codex wrapper');
+    }
+    // cmd expands percent expressions even inside quotes. Refuse values
+    // that could change the command instead of forwarding them to a batch file.
+    const words = [wrapper, ...args];
+    if (words.some((word) => /["%!\r\n\0]/.test(word))) {
+      throw new Error('Codex wrapper path or arguments cannot be quoted safely for cmd.exe');
+    }
+    command = win32.join(systemRoot, 'System32', 'cmd.exe');
+    spawnArgs = ['/d', '/v:off', '/s', '/c', `"${words.map((word) => `"${word}"`).join(' ')}"`];
+  }
+  const child = spawnFn(command, spawnArgs, {
     cwd: opts.cwd,
     env: effectiveEnv,
+    ...(wrapper ? { windowsVerbatimArguments: true, windowsHide: true } : {}),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   // Remote mode speaks over the Unix socket, leaving the app-server child's

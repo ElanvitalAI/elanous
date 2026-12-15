@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-AGENT-7AB6BC
+    module: src/ux-sim/sim-world/supervisors/hot-file-split-agent-7ab6bc.ts

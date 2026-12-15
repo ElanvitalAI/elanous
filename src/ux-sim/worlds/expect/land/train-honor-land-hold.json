@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-HONOR-LAND-HOLD": {
+      "expect": "green",
+      "reason": "A land hold by the HQ seat keeps a p0 GREEN line off the train and out of the green intake; unhold boards the same head.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

@@ -49,6 +49,9 @@ function harness(root: string) {
     onRepairParked: (pr, head, e) => parked.push({ pr, head, e }),
     onRepairParkWriteFailed: (pr, head, e) => writeFailed.push({ pr, head, e }),
     nowIso: () => '2026-12-06T13:30:00.000Z',
+    // CROWN-ABSENCE-DELEGATION-1215: the scene's day sat inside the 11-03 absence window (no review wait) — pin «no absence wait» so the
+    // live row on file (its window starts 12-15) never turns these receipt-repair scenes into review waits.
+    policy: () => ({ ...loadReviewHoldPolicy(), absenceDelegation: null }),
   });
   const admit = (pr: number, head: string, dir: string, alt: string[] = []) =>
     hold.admission({ number: pr, head, title: 'fixture', files: ['src/land-graph/review-hold.ts'] }, dir, null, alt);

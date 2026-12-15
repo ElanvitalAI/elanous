@@ -54,6 +54,10 @@ export interface DrSimScene {
   readonly credMissingOnce?: boolean;
   /** OP plan B: the run's pin is given (golden eln sha) and differs from the office HQ install. */
   readonly pinShaInput?: string;
+  /** 12-14 07:00: the run starts from launchd (PATH=/usr/bin:/bin) — the first probe that shells out finds no tool. */
+  readonly minimalEnv?: boolean;
+  /** 12-14 07:00: the operator's gcloud user login expired (invalid_grant) — only the automation identity works. */
+  readonly userLoginExpired?: boolean;
 }
 
 export interface DrSimWorld {
@@ -97,6 +101,8 @@ export interface DrSimWorld {
   desk: { office: number; cloud: number };
   credRestored: boolean;
   pinFromInput: boolean;
+  envFixed: boolean;
+  gcloudIdentity: 'user-expired' | 'automation' | 'user';
   officeBuildDiffAllowed: string | null;
   log: string[];
 }
@@ -113,7 +119,7 @@ export function initialDrSimWorld(scene: DrSimScene): DrSimWorld {
     hands: 0, workers: [], flow: { review: 0, pregate: 0, land: 0 }, tailAgeMin: scene.chainBacklogMin ?? 0, supervisorAlive: true,
     faults: (scene.faults ?? []).map((f) => ({ ...f, used: 0, cleared: false })), cards: [], sleeps: [], rebooted: false, rolledBack: false, leaseHeldSeen: 0, brainCalls: 0,
     pinSha: null, officeBuild: 'sha-start', cloudBuild: scene.cloudBuildDrift ? 'sha-golden' : 'sha-start', railFrozen: false, railReleased: false, railFires: 0, railBlocked: 0,
-    chainLock: scene.chainOrphanLock ? 'orphan' : 'none', chainRuns: [], chainBacklogMin: scene.chainBacklogMin ?? 0, desk: { office: scene.officeDeskQueued ?? 0, cloud: 0 }, credRestored: false, pinFromInput: false, officeBuildDiffAllowed: null, log: [],
+    chainLock: scene.chainOrphanLock ? 'orphan' : 'none', chainRuns: [], chainBacklogMin: scene.chainBacklogMin ?? 0, desk: { office: scene.officeDeskQueued ?? 0, cloud: 0 }, credRestored: false, pinFromInput: false, officeBuildDiffAllowed: null, envFixed: false, gcloudIdentity: scene.userLoginExpired ? 'user-expired' : 'user', log: [],
   };
 }
 
@@ -152,6 +158,8 @@ export function createDrSimHarness(scene: DrSimScene, worldPath: string, opts: {
       w.railFires += 1;
       if (w.railFrozen) w.railBlocked += 1; else w.officeBuild = 'sha-rail-new';   // an unfrozen regular rail reinstalls the office HQ
     }
+    if (scene.minimalEnv && !w.envFixed && (node === 'r0-rail-freeze' || node === 'f11b-backup-chain')) return fail('env: eln not found (minimal env · PATH=/usr/bin:/bin)');
+    if (w.gcloudIdentity === 'user-expired' && (node === 'c0-cloud-start' || node === 'chain-full')) return fail('env: gcloud automation identity unavailable (OPS-NO-HUMAN-REAUTH · user login expired?)');
     const f = activeFault(node);
     if (f) { w.log.push(`fault ${node}: ${f.message}`); return fail(f.message); }
     switch (node) {
@@ -257,6 +265,8 @@ export function createDrSimHarness(scene: DrSimScene, worldPath: string, opts: {
         w.log.push('handback graph'); persist(); return ok(`hq-move-handback: lease ${OLD_HQ} gen ${w.lease.generation} · cloud services stopped`);
       }
       if (kind === 'stand-down') { w.vm[w.target] = 'stopped'; w.services = []; w.log.push('stand-down'); persist(); return ok(`${w.target} stopped · old hq keeps the lease`); }
+      if (door === 'env-path') { w.envFixed = true; persist(); return ok('tools resolve on the adapter PATH'); }
+      if (door === 'gcloud-automation-identity') { w.gcloudIdentity = 'automation'; persist(); return ok('automation SA identity active'); }
       if (door === 'cred-restore') { w.credRestored = true; w.log.push('cred restore again'); persist(); return ok('vault hq-core restored again · missing 0'); }
       if (door === 'chain-lock-reclaim') { if (w.chainLock === 'orphan') w.chainLock = 'none'; w.log.push('chain lock reclaimed'); persist(); return ok('orphan chain lock reclaimed (no live chain process)'); }
       if (door === 'rail-release') { w.railFrozen = false; w.railReleased = true; w.log.push('rail released'); persist(); return ok('rail triggers revived'); }

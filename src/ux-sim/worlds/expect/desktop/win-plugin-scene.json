@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PLUGIN-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PLUGIN-SCENE",
+      "reason": "Signed offline install yields one /v1/plugins row. The installed declaration is tested separately through the Git Bash adapter because the host blocks installed hooks."
+    },
+    "desktop/WIN-PLUGIN-SCENE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-PLUGIN-SCENE",
+      "reason": "A Korean archive path with spaces survives installation. The adapter reports needs-sh without spawning and the row persists until removal."
+    }
+  }
+}

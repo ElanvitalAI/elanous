@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { parseLivenessPolicy } from '../pin-liveness/index.js';
 import { buildOverlapMap, loadOverlapPolicy, parseOverlapPolicy, type FeatureNode, type OverlapMap } from './index.js';
 import { fileHeat, hotSplitCellId, hotSplitEvent, hotSplitTick, readHotSplitRows, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
+import { readSimWorldExpectTable } from '../../ux-sim/sim-world/expect-load.js';
 import { liveHotSplitIo } from './live.js';
 
 const BASE = `schema: feature-overlap-policy/1
@@ -215,4 +216,44 @@ test('ELAN design separates world guide and resident contracts into linked respo
   expect(world).toContain('### 0b. 세계 안내');
   expect(contracts).toContain('### 0i. 상주 엘란 기관 계약');
   expect(contracts).toContain('### 0j. 엘란 지능 계약');
+});
+
+
+describe('HOT-FILE-SPLIT-SUPERVISORS-EAF8ED', () => {
+  test('the live ledger registers the supervisor file with the structural completion every hot-split cell now uses', () => {
+    const root = mkdtempSync(join(tmpdir(), 'hot-split-supervisors-'));
+    try {
+      const policy = loadOverlapPolicy().hotFileSplit;
+      const file = 'src/ux-sim/worlds/expect/supervisors.json';
+      const cells: HotSplitCell[] = [];
+      const io = liveHotSplitIo({ stateRoot: root, version: null, map: { at: '', nodes: [], edges: [], suspects: [], ended: [] } });
+      for (const target of [file, HOT]) {
+        for (const day of [0, 1, 2]) {
+          io.append({ kind: 'heat', at: new Date(T0 + day * DAY).toISOString(), file: target, weight: 2, pairs: ['#1 × #2', '#3 × #4'] });
+        }
+      }
+      const receipts = hotSplitTick({ ...io, addCell: cell => cells.push(cell), log: () => {} }, policy, new Date(T0 + 3 * DAY));
+      expect(receipts.map(receipt => receipt.event)).toEqual(['registered', 'registered']);
+      expect(cells.find(cell => cell.id === 'HOT-FILE-SPLIT-SUPERVISORS-EAF8ED')?.doneCriterion).toContain('구조 영수');
+      expect(cells.find(cell => cell.id === hotSplitCellId(HOT))?.doneCriterion).toContain('구조 영수');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('split supervisor expectations resolve through the default table with their original metadata', async () => {
+    const worlds = join(import.meta.dir, '../../ux-sim/worlds');
+    const main = await Bun.file(join(worlds, 'expect/supervisors.json')).json();
+    const table = readSimWorldExpectTable(join(worlds, 'sim-world-expect.json'));
+    expect(main.entries).not.toHaveProperty('supervisors/COS-V4-E1');
+    expect(main.entries).not.toHaveProperty('supervisors/GATE-DESK-E1');
+    expect(table.entries['supervisors/COS-V4-E1']).toMatchObject({
+      expect: 'green',
+      greenSince: '2026-12-02 COS-MAIL-TICK-V4 (LOOP-AGENT-V4-FANOUT · this PR)',
+    });
+    expect(table.entries['supervisors/GATE-DESK-E1']).toMatchObject({
+      expect: 'green',
+      greenSince: '2026-12-01 GATE-DESK 2a (LOOP-AGENT-V4-FANOUT · this PR)',
+    });
+  });
 });

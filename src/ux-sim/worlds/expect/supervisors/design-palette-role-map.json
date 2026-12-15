@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESIGN-PALETTE-ROLE-MAP": {
+      "expect": "green",
+      "greenSince": "2026-12-14 DESIGN-PALETTE-ROLE-MAP",
+      "reason": "Empty and mixed-invalid palettes return a single-line reason before any library files are written"
+    }
+  }
+}

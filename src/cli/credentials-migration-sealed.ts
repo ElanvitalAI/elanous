@@ -1,6 +1,8 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import sodium from 'libsodium-wrappers';
-import { assertDistinctMigrationStaticIds, migrationStaticSlots } from './credentials-migration-bundle.js';
+import { assertDistinctMigrationStaticIds, migrationStaticSlots, migrationTypedSlotAliases } from './credentials-migration-bundle.js';
+
+import { credentialSlotTransferClass, parseCredentialSlotId } from '../nexus/config/secrets/cred-slot-schema.js';
 
 const FORMAT = 'elanous-static-sealed-v1';
 const MAX_ENVELOPE_BYTES = 1024 * 1024;
@@ -86,7 +88,14 @@ const signingIds = new Set(['MAC_BUILD_KEYCHAIN_PW', 'MAC_NOTARY_CREDENTIALS']);
 
 export function sealedMoveSlots(id: string): readonly string[] | undefined {
   if (signingIds.has(id)) return [id];
-  const slots = migrationStaticSlots(id);
+  if (id.startsWith('cred:') && credentialSlotTransferClass(id) !== 'static') return undefined;
+  const typed = id.startsWith('cred:') ? parseCredentialSlotId(id) : undefined;
+  const slots = typed
+    ? migrationTypedSlotAliases(id)
+      ?? migrationStaticSlots(`${typed.service}.${typed.field}`)
+      ?? (typed.field === 'api_key' ? migrationStaticSlots(typed.service) : undefined)
+      ?? [id]
+    : migrationStaticSlots(id);
   return slots?.includes('telegram') ? undefined : slots;
 }
 
@@ -95,7 +104,7 @@ function validateStaticSecrets(value: unknown): asserts value is Record<string, 
   const entries = Object.entries(value);
   if (entries.length === 0 || entries.length > 128
     || entries.some(([id, secret]) => !sealedMoveSlots(id)
-      || typeof secret !== 'string' || !secret || secret.includes('\0'))) reject();
+      || typeof secret !== 'string' || !secret || secret.includes('\0') || (id.startsWith('cred:') && !secret.trim()))) reject();
   try { assertDistinctMigrationStaticIds(entries.map(([id]) => id), sealedMoveSlots); } catch { reject(); }
 }
 

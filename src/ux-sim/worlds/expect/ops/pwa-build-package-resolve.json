@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PWA-BUILD-PACKAGE-RESOLVE": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The PWA build exports index.html from the npm pack file tree without webpack module resolution errors."
+    },
+    "ops/PWA-BUILD-PACKAGE-RESOLVE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The package guard names a missing transitive TypeScript file imported with a .js specifier."
+    },
+    "ops/PWA-BUILD-PACKAGE-RESOLVE-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The materialized npm pack file tree contains the PWA relative import graph, including live-preview.ts."
+    }
+  }
+}

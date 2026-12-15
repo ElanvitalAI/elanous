@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BROWSER-TOOLBAR-DOM-HARNESS
+    module: src/ux-sim/sim-world/supervisors/BROWSER-TOOLBAR-DOM-HARNESS.ts

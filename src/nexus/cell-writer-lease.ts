@@ -145,7 +145,19 @@ export function activeWipSeats(rows: readonly CellWriterLease[], nowMs: number, 
 
 export function activeLease(rows: readonly CellWriterLease[], version: string, cell: string, nowMs: number, silenceMin?: number): CellWriterLease | undefined {
   const windowMin = silenceMin ?? writerLeaseSilenceMin();
-  const row = foldLeases(rows).get(keyOf(version, cell));
+  return activeRow(foldLeases(rows).get(keyOf(version, cell)), nowMs, windowMin);
+}
+
+/** Fold once for callers that resolve many cells at the same instant. */
+export function indexActiveLeases(rows: readonly CellWriterLease[], nowMs: number, silenceMin = writerLeaseSilenceMin()): (version: string, cell: string) => CellWriterLease | undefined {
+  const index = foldLeases(rows);
+  for (const [key, row] of index) {
+    if (!activeRow(row, nowMs, silenceMin)) index.delete(key);
+  }
+  return (version, cell) => index.get(keyOf(version, cell));
+}
+
+function activeRow(row: CellWriterLease | undefined, nowMs: number, windowMin: number): CellWriterLease | undefined {
   if (!row || row.endedAt) return undefined;
   const basis = Date.parse(row.lastReceiptAt ?? row.startedAt);
   if (!Number.isFinite(basis) || !Number.isFinite(nowMs)) return row;

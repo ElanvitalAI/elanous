@@ -233,7 +233,15 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
       }
     });
   redactParserErrors(desktopUpdateKey);
-  registerSealedMoveCommand(secret);
+  registerSealedMoveCommand(secret, {
+    isInteractive: deps.isInteractive,
+    initializeBackend: cli.initializeBackend,
+    listSecrets: cli.listSecrets,
+    getSecret: cli.getSecret,
+    output: cli.output,
+    setExitCode: cli.setExitCode,
+    confirm: deps.promptSecret && (async (prompt) => (await cli.promptSecret(prompt)) ?? ''),
+  });
   registerSecretBackupCommands(secret);
   registerSecretInventoryCommand(secret);
   // HQ-VAULT V2 — Codex OAuth mirror lease. V3 (#38086) owns `secret lease <id>`; its `oauthLease` seam calls runCodexOauthLease.

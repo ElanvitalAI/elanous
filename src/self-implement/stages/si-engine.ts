@@ -186,7 +186,9 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
       const land = ensureLand();
       mainSyncRan = true;
       const outcome = await land.mainSyncStep();
-      if (outcome === 'regate' || outcome === 'open-pr') return { ok: true, outcome };
+      // FLEET-BATCH-PR-REPAIR-NO-COMMIT (12-15 run-4625c7ec: review → main-sync → «worktree-completed» → no outgoing edge → the walk
+      // failed): a worktree-only completion is the run's done terminal here too, as in si-open-pr.
+      if (outcome === 'regate' || outcome === 'open-pr' || outcome === 'worktree-completed') return { ok: true, outcome };
       return { ok: false, outcome };
     }),
 

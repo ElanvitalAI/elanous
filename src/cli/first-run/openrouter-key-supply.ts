@@ -7,6 +7,7 @@ import { credentialRegistrationCompleted, issueCredentialRegistrationLinkToken, 
 import { renderTerminalQr } from '../../onboarding/web-first.js';
 import { resolveNexusPwa } from '../../nexus/pwa-resolution.js';
 import { browserLaunchCommand } from '../../oauth/codex-browser-login.js';
+import { isSshEnvironment } from '../../oauth/browser-availability.js';
 import { isHeadlessEnv } from '../../acp/codex-auth.js';
 import type { SetupKeysIO, FirstRunProviderSetupOptions } from '../setup-keys.js';
 
@@ -135,5 +136,5 @@ export async function existingOpenRouterKey(): Promise<string | undefined> {
 }
 
 export function openRouterHeadless(options: FirstRunProviderSetupOptions): boolean {
-  return options.isHeadless?.() ?? isHeadlessEnv(options.env);
+  return options.isHeadless?.() ?? (isSshEnvironment(options.env) || isHeadlessEnv(options.env));
 }

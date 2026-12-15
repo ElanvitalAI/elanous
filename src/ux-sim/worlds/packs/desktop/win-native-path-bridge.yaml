@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-PATH-BRIDGE
+    module: src/ux-sim/sim-world/desktop/win-native-path-bridge.ts
+  - id: WIN-NATIVE-PATH-BRIDGE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-path-bridge.ts

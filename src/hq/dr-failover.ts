@@ -168,7 +168,7 @@ export interface DrArgRow {
   readonly effect?: DrArgEffect; readonly to?: string; readonly insertedNode?: string; readonly brain?: string;
   readonly strikes?: number; readonly ok?: boolean; readonly note?: string;
 }
-export interface DrReceipt { readonly at: string; readonly node: string; readonly status: 'start' | 'ok' | 'fail' | 'decline' | 'inserted' | 'door' | 'card'; readonly measurement: string }
+export interface DrReceipt { readonly at: string; readonly node: string; readonly status: 'start' | 'ok' | 'fail' | 'decline' | 'inserted' | 'door' | 'card' | 'red' | 'deferred'; readonly measurement: string }
 
 interface DrRunState {
   runId: string;
@@ -181,6 +181,8 @@ interface DrRunState {
   pending?: { node: string; signature: string; cls: DrFailureClass; recipe: string; brain: string; key: string; escalate?: boolean; exhausted?: boolean };
   degraded: string[];
   inserted: string[];
+  /** Survey dry-run (DR_SURVEY=1): probes that measured RED but let the walk go on — the run can never end «survived» with any. */
+  surveyRed?: string[];
   declined?: boolean;
   leaseMoved?: boolean;
   standDown?: boolean;
@@ -256,6 +258,8 @@ export interface DrFailoverResult {
   readonly graphRevision: number;
   readonly degraded: readonly string[];
   readonly inserted: readonly string[];
+  /** Survey RED nodes (dry-run walk) — non-empty means the run is «failed», never «survived». */
+  readonly surveyRed: readonly string[];
   readonly argLedger: readonly DrArgRow[];
   readonly receipts: readonly DrReceipt[];
   readonly autopsy: DrAutopsy | null;
@@ -327,8 +331,12 @@ export async function runDrFailoverGraph(options: RunDrFailoverOptions): Promise
       state.declined = true; save(); receipt(node, 'decline', r.measurement);
       return { ok: true, outcome: 'decline', result: { ...(r.facts ?? {}), measurement: redactMeasurement(r.measurement) } };
     }
-    receipt(node, r.ok ? 'ok' : 'fail', r.measurement);
-    if (r.ok && node === 'f7-lease') state.leaseMoved = true;
+    // 12-14 07:00: a survey probe that measured RED was printed GREEN and the run said «survived» — a RED is a RED, a DEFERRED is a DEFERRED.
+    const surveyRed = r.ok && /(^|· )SURVEY-RED\b/u.test(r.measurement);
+    const deferred = r.ok && !surveyRed && /(^|· )DEFERRED\b/u.test(r.measurement);
+    receipt(node, surveyRed ? 'red' : deferred ? 'deferred' : r.ok ? 'ok' : 'fail', r.measurement);
+    if (surveyRed) { state.surveyRed = [...(state.surveyRed ?? []), node]; }
+    if (r.ok && !surveyRed && !deferred && node === 'f7-lease') state.leaseMoved = true;
     if (!r.ok) state.lastFailure = { node: failAs, measurement: redactMeasurement(r.measurement) };
     else if (state.lastFailure?.node === failAs && node === failAs) state.lastFailure = undefined;
     save();
@@ -469,14 +477,15 @@ export async function runDrFailoverGraph(options: RunDrFailoverOptions): Promise
 
   // 부검 — 끝 상태와 갭 환류(이번 런에 필요했던 대체 노드·정식 문·우회 = 다음 그래프/선언 YAML PR 후보).
   const autopsy: InProcessHandler = async () => {
-    const terminal = state.standDown || state.declined ? 'declined' : state.humanHold ? 'held' : state.exhausted ? 'failed' : 'survived';
+    const terminal = state.standDown || state.declined ? 'declined' : state.humanHold ? 'held' : state.exhausted || (state.surveyRed?.length ?? 0) > 0 ? 'failed' : 'survived';
     // The lease receipt is written before the state file — a kill between them still counts as «moved» (the receipt is the truth).
     const f7 = readJsonl<DrReceipt>(receiptPath).filter((x) => x.node === 'f7-lease');
     // moved = an ok receipt, or ANY attempt whose outcome was never journaled (a `start` not followed by its own ok/fail — killed
     // mid-effect), even when a later attempt failed: the later fail cannot prove the earlier effect did not land. A refused CAS
     // that was journaled (start → fail) is not «moved». The handback graph observes the real lease and stays put if nothing moved.
     const leaseMoved = leaseMaybeMoved(f7, !!state.leaseMoved);
-    const rollback = (terminal === 'held' || terminal === 'failed') && leaseMoved && !!policy.rollback?.when.includes(terminal);
+    // a survey RED (dry-run walk) fails the run but never rolls back — only a real hold/exhaustion after the lease moved does
+    const rollback = (terminal === 'held' || (terminal === 'failed' && !!state.exhausted)) && leaseMoved && !!policy.rollback?.when.includes(terminal);
     const rows = readJsonl<DrArgRow>(ledgerPath).filter((r) => r.verb === 'apply' && (r.effect === 'add-node' || r.effect === 'repair' || r.effect === 'skip-node'));
     const seen = new Set<string>();
     const feedback = rows.filter((r) => { const k = `${r.node}|${r.recipe}`; if (seen.has(k)) return false; seen.add(k); return true; }).map((r) => ({
@@ -530,7 +539,7 @@ export async function runDrFailoverGraph(options: RunDrFailoverOptions): Promise
   const terminal = t === 'survived' || t === 'declined' || t === 'held' || t === 'failed' || t === 'rolled-back' ? t : 'unknown';
   return {
     runId, graphStatus: graphRun.status, terminal, path: graphRun.path,
-    graphRevision: finalState.graphRevision, degraded: finalState.degraded, inserted: finalState.inserted,
+    graphRevision: finalState.graphRevision, degraded: finalState.degraded, inserted: finalState.inserted, surveyRed: finalState.surveyRed ?? [],
     argLedger: readJsonl<DrArgRow>(ledgerPath), receipts: readJsonl<DrReceipt>(receiptPath),
     autopsy: readJson<DrAutopsy>(join(dir, 'autopsy.json')), dir,
   };

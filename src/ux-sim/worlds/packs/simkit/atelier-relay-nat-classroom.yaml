@@ -1,0 +1,5 @@
+schema: 1
+world: simkit
+scenarios:
+  - id: ATELIER-RELAY-NAT-CLASSROOM
+    module: src/ux-sim/sim-world/simkit/atelier-relay-nat-classroom.ts

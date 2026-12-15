@@ -30,7 +30,7 @@ const primaries = (page: string) =>
 test("signed-in home has one next action, public account data and no key controls", () => {
   const page = renderMemberHomePage(member);
   expect(page).toContain("로그인됨 · 회원 A");
-  expect(page).toContain("연결 전 · 기기를 연결하면 웹채팅을 시작할 수 있어요");
+  expect(page).toContain("연결 전 · 먼저 이 계정에 기기를 연결하세요");
   // Not connected: the next action is the connect guide, never a chat button (the chat API would answer 401).
   expect(primaries(page)).toEqual(["기기 연결하는 법"]);
   // No handle yet: the card offers the website's handle step instead of saying «핸들을 먼저 정해야» with nowhere to go.

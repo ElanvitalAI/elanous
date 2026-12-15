@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXUS-UPGRADE-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The supervisor transfers admission after readiness, keeps existing work with the incumbent, and preserves clean exit without an upgrade."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+PASS discovery-korean-home (ok)
+PASS roundtrip-state (ok)
+PASS roundtrip-snapshot (ok)
+PASS dead-pid-ignored (ok)
+PASS wrong-token-refused (401 unauthorized)
+PASS stop-removes-discovery (removed)
+SUMMARY PASS 6/6 FAIL 0

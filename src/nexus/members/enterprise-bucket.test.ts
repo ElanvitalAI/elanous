@@ -3,6 +3,8 @@
 // cross-org isolation (다른 기업 403), append-only metering ledger (미터 원장 1행),
 // R1 read-only grace mode, R3 offboarding preservation, and fail-closed key validation.
 
+import { Database } from 'bun:sqlite';
+import { migrateOrgLedger } from './org-ledger.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,11 +23,15 @@ afterEach(() => {
   }
 });
 
+// The bucket API must accept a shared ledger database and keep using durable org IDs.
+type BucketApi = ReturnType<typeof createEnterpriseBucketApi>;
+
 function createWorld() {
   const dir = mkdtempSync(join(tmpdir(), 'ent-bucket-'));
   const memberStore = createMemberStore({ path: join(dir, 'members.sqlite') });
+  const dbPath = join(dir, 'enterprise-bucket.sqlite');
   const api = createEnterpriseBucketApi({
-    dbPath: join(dir, 'enterprise-bucket.sqlite'),
+    dbPath,
     memberStore,
     now: () => FIXED_NOW,
   });
@@ -49,14 +55,14 @@ function createWorld() {
   api.setOrgMembership({ orgId: 'org-alpha', memberId: bob.profile.id, role: 'member', status: 'active' });
   api.setOrgMembership({ orgId: 'org-beta', memberId: carol.profile.id, role: 'org-admin', status: 'active' });
 
-  const call = (
+  const callBucket = (bucket: BucketApi) => (
     token: string | null,
     method: string,
     path: string,
     body?: string,
     headers: Record<string, string> = {},
   ) =>
-    api.handle(new Request(`https://bucket.example.test${path}`, {
+    bucket.handle(new Request(`https://bucket.example.test${path}`, {
       method,
       headers: {
         ...(token ? { cookie: `__Host-elanous_member_session=${token}` } : {}),
@@ -71,10 +77,61 @@ function createWorld() {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  return { dir, memberStore, api, alice, bob, carol, call };
+  return { dir, dbPath, memberStore, api, alice, bob, carol, call: callBucket(api), callBucket };
 }
 
 describe('ENT-BUCKET (0.4.12 P0): enterprise shared bucket API, quota & metering ledger', () => {
+  test('ENT-LEDGER-UNIFY-4 preserves bucket organization association across shared ledger migration', async () => {
+    const w = createWorld();
+    const key = '/v1/orgs/org-alpha/bucket/files/note.txt';
+    const payload = 'before migration';
+    expect((await w.call(w.alice.token, 'PUT', key, payload)).status).toBe(201);
+
+    // Legacy bucket-only schemas are covered by enterprise-ledger.e2e.test.ts; here the ledger
+    // gains org rows (with slugs) after bucket grants were written, then a new opener reads them.
+    const db = new Database(w.dbPath);
+    cleanups.push(() => db.close());
+    if (db.query("SELECT 1 FROM sqlite_schema WHERE name = 'org_bucket_memberships'").get()) {
+      db.exec('ALTER TABLE org_bucket_memberships RENAME TO org_memberships');
+    }
+    db.exec('PRAGMA foreign_keys = ON; CREATE TABLE members (id TEXT PRIMARY KEY)');
+    db.query('INSERT INTO members (id) VALUES (?), (?)').run(w.alice.profile.id, w.carol.profile.id);
+    migrateOrgLedger(db);
+    const insertOrg = db.query(`
+      INSERT INTO orgs (id, slug, display_name, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    insertOrg.run('org-alpha', 'alpha', 'Alpha', w.alice.profile.id, FIXED_ISO, FIXED_ISO);
+    insertOrg.run('org-beta', 'beta', 'Beta', w.carol.profile.id, FIXED_ISO, FIXED_ISO);
+    db.query(`
+      INSERT INTO org_memberships (org_id, member_id, role, joined_at) VALUES (?, ?, 'org-admin', ?)
+      ON CONFLICT(org_id, member_id) DO NOTHING
+    `).run('org-alpha', w.alice.profile.id, FIXED_ISO);
+    migrateOrgLedger(db);
+
+    const shared = createEnterpriseBucketApi({ dbPath: w.dbPath, memberStore: w.memberStore, now: () => FIXED_NOW });
+    cleanups.push(() => shared.close());
+    const call = w.callBucket(shared);
+    const list = await call(w.alice.token, 'GET', '/v1/orgs/alpha/bucket/files');
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({
+      orgId: 'org-alpha', quota: { maxBytes: 100 }, files: [{ orgId: 'org-alpha', key: 'note.txt' }],
+    });
+    const get = await call(w.alice.token, 'GET', key);
+    expect(get.status).toBe(200);
+    expect(get.headers.get('x-elanous-org-id')).toBe('org-alpha');
+    expect(await get.text()).toBe(payload);
+    // Standalone bucket grants fold into the shared ledger (ENT-LEDGER-UNIFY-8); a ledger removal wins.
+    expect((await call(w.carol.token, 'GET', '/v1/orgs/org-beta/bucket/files')).status).toBe(200);
+    db.query('UPDATE org_memberships SET left_at = ? WHERE org_id = ? AND member_id = ?')
+      .run(FIXED_ISO, 'org-beta', w.carol.profile.id);
+    expect((await call(w.carol.token, 'GET', '/v1/orgs/org-beta/bucket/files')).status).toBe(403);
+    expect((await call(w.alice.token, 'DELETE', key)).status).toBe(200);
+    expect(shared.listMeterEntries('org-alpha').map(({ orgId, op }) => [orgId, op])).toEqual([
+      ['org-alpha', 'put'], ['org-alpha', 'get'], ['org-alpha', 'delete'],
+    ]);
+    expect(shared.listMeterEntries('org-beta')).toEqual([]);
+  });
+
   test('upload, list, download, overwrite, and delete record exact append-only meter ledger rows', async () => {
     const w = createWorld();
     const payload = 'hello-enterprise-bucket';

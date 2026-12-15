@@ -3,7 +3,7 @@ import { RELEASE_CUT_NODE_IDS, RELEASE_RECEIPT_COMMIT_NODE_IDS } from '../../scr
 import { failedRunReason } from './failure-reason.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +38,7 @@ import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { loadNodeCatalog } from '../self-implement/graph-catalog.js';
 import { recordFailureEvent } from '../self-implement/heal-intake.js';
 import { growthApprovalRef, proposeGrowth, type GrowthProposer, type GrowthRecipeEffect, type GrowthDecisionDeps, type GrowthCommand } from './graph-grow.js';
-import { emitSignal } from '../kit/supervision/signals.js';
+import { batchHealLoopAlert } from '../res-graphs/alert-batch.js';
 import { DecisionLedger, type DecisionEntry } from '../decisions/decision-ledger.js';
 import { createLLMGrowthProposer } from './graph-grow-llm.js';
 import type { ResearchEdgeDecisionRegistry } from '../research/edge-decision.js';
@@ -58,7 +58,8 @@ import { ArgFeedbackLedger, type ArgFeedbackIdentity } from './arg-feedback-life
 import { ArgFeedbackDurabilityError, readDurableArgFeedbackOutcome } from './arg-feedback-consumer.js';
 export { UnitNotFoundError } from '../self-implement/graph-unit-resolver.js';
 import { createGraphVariant } from '../self-implement/graph-variant.js';
-import { psProcessStartMs, START_TOLERANCE_MS } from '../harness/harness-stop.js';
+import { killTree, needsShellMessage, runnerShell, spawnScript, treeOptions, treeProcessStartMs, type ProcessTreeDeps } from '../platform/process-tree.js';
+import { START_TOLERANCE_MS } from '../harness/harness-stop.js';
 import { liveMainThreadDeps, mainThreadRunBash } from './main-thread.js';
 import { executeBashNode } from '../workflow-runtime/nodes/bash.js';
 import { executeClassifyNode } from '../workflow-runtime/nodes/classify.js';
@@ -658,14 +659,13 @@ export const NODE_KILL_GRACE_MS = 5_000; // not-policy: SIGTERM→SIGKILL signal
  *  wrapper (execFile `timeout`) orphaned the real command: `bash -c 'bun … tick && echo ok || echo fail'` forks bun, so a
  *  timed-out node left bun running under launchd. 11-30 20:3x: 93 orphaned train-manager ticks + land-steward ticks kept
  *  walking worktrees with git, load 300, every loop tick then timed out too (LOOP-TICK-ORPHANS). */
-export function killNodeGroup(pid: number | undefined, signal: NodeJS.Signals, fallback?: () => void): void {
-  if (!pid || pid <= 1) return;
-  try { process.kill(-pid, signal); } catch { try { fallback?.(); } catch { /* already gone */ } }
+export function killNodeGroup(pid: number | undefined, signal: NodeJS.Signals, fallback?: () => void, deps: ProcessTreeDeps = {}): void {
+  try { killTree(pid, signal, { ...deps, fallback }); } catch { /* already gone */ }
 }
 
 const NODE_OUTPUT_MAX_BYTES = 10 * 1024 * 1024; // not-policy: the execFile maxBuffer this runner already used inline (10 MiB), kept per stream
 
-export function realRunBash(onSpawn: (pid: number) => boolean, graceMs = NODE_KILL_GRACE_MS): BashRun {
+export function realRunBash(onSpawn: (pid: number) => boolean, graceMs = NODE_KILL_GRACE_MS, deps: ProcessTreeDeps = {}): BashRun {
   return (body, opts) => new Promise((resolve, reject) => {
     let unverified: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -674,14 +674,19 @@ export function realRunBash(onSpawn: (pid: number) => boolean, graceMs = NODE_KI
     let settled = false;
     // spawn (not execFile): Bun's execFile ignores `detached` (measured on msb1 11-30 — the child shared the runner's
     // group and kill(-pid) hit ESRCH). detached = the node leads its own process group, so a stop reaches the forked command.
-    const child = spawn('/bin/bash', ['-c', body], { cwd: opts.cwd, env: opts.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const shell = runnerShell('bash', deps);
+    if (!shell.found) throw new Error(`${shell.reason}: ${needsShellMessage()}`);
+    const child = spawnScript(shell, body, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] }, deps);
+    let stopping = false;
     const out: Buffer[] = []; const err: Buffer[] = [];
     const stopGroup = (why?: Error): void => {
       if (why && !failure) failure = why;
-      killNodeGroup(child.pid, 'SIGTERM', () => child.kill('SIGTERM'));
-      if (!hardKill) {
+      if (stopping) return;
+      stopping = true;
+      killNodeGroup(child.pid, 'SIGTERM', () => child.kill('SIGTERM'), deps);
+      if (treeOptions(deps).detached) {
         // stays armed after bash exits: a child blocked in a sync call ignores SIGTERM.
-        hardKill = setTimeout(() => killNodeGroup(child.pid, 'SIGKILL'), graceMs);
+        hardKill = setTimeout(() => killNodeGroup(child.pid, 'SIGKILL', undefined, deps), graceMs);
         hardKill.unref?.();
       }
     };
@@ -794,37 +799,23 @@ function recordReleaseRunFailure(state: GraphRunState, root: string, summary: st
   }
 }
 
-/** HEAL-LOOP-SKIP-ABORTED-RUNS — one OP mail per (host, failure shape) per sig/v1 fold window (the ledger's own
- *  default, no new knob here); repeats fold into the ledger.
- *  The failure shape drops the per-run id so every heal-<hash> failing the same way folds together. */
-export function healLoopFailureShape(state: Pick<GraphRunState, 'runId' | 'path'>, summary: string): string {
-  return `${state.path.at(-1) ?? 'unknown'} · ${summary.split(state.runId).join('<run>')}`;
-}
-
-function healLoopAlertFolded(state: GraphRunState, summary: string, root: string): boolean {
-  try {
-    const result = emitSignal({ type: 'run.failed', subject: { kind: 'heal-loop-alert', id: hostname() },
-      severity: 'warn', evidenceRef: state.statePath, source: 'loop:heal-loop@1',
-      signature: healLoopFailureShape(state, summary), summary }, { stateRoot: root });
-    if (result.folded) debug.log('heal.intake', 'op-alert-folded', { runId: state.runId, count: result.signal.count,
-      dedupeKey: result.signal.dedupeKey });
-    return result.folded;
-  } catch (error) {
-    // Fail open: a broken fold ledger must not silence the alert.
-    debug.log('heal.intake', 'op-alert-fold-failed', { runId: state.runId, error: String(error) }, { level: 'warn' });
-    return false;
-  }
+/** Use the recorded cause when available and remove the per-run identifiers. */
+export function healLoopFailureShape(state: Pick<GraphRunState, 'runId' | 'path' | 'reason'>, summary: string): string {
+  return state.reason && !state.reason.startsWith('no-reason:')
+    ? state.reason.split(state.runId).join('<run>')
+    : `${state.path.at(-1) ?? 'unknown'} · ${summary.split(state.runId).join('<run>')}`;
 }
 
 function alertHealLoopFailure(state: GraphRunState, summary: string, root: string, postOpAlert?: (body: string) => void): void {
-  if (healLoopAlertFolded(state, summary, root)) return;
+  if (!postOpAlert && (process.env.NODE_ENV === 'test' || process.env.ELANOUS_TEST_HOME)) return;
   const body = `heal-loop 실패 · ${state.runId} · ${state.path.at(-1) ?? 'unknown'} · ${summary} · ${state.statePath}`;
-  try {
+  let sendAttempted = false;
+  const send = () => {
+    sendAttempted = true;
     if (postOpAlert) {
       postOpAlert(body);
       return;
     }
-    if (process.env.NODE_ENV === 'test' || process.env.ELANOUS_TEST_HOME) return;
     // OP-SENDERS-REROUTE (12-09 · eln OP tab retired): a failed heal run is the run doctor's (멈춘 런 = RUN-DOCTOR · liaison-map) —
     // 135/24h of these sat in OP's box via the remote relay
     const result = spawnElanousSync(['msg', 'post', '--from', 'HARNESS', '--to', 'RUN-DOCTOR', '--kind', 'alert', '--body', body],
@@ -833,9 +824,27 @@ function alertHealLoopFailure(state: GraphRunState, summary: string, root: strin
       const failureMessage = result.stderr || result.stdout || `eln exit ${result.status}`;
       throw result.error ?? new Error(String(failureMessage));
     }
-  } catch (error) {
-    debug.log('heal.intake', 'op-alert-failed', { graphId: state.graphId, runId: state.runId, statePath: state.statePath,
+  };
+  const logError = (event: string, error: unknown) =>
+    debug.log('heal.intake', event, { graphId: state.graphId, runId: state.runId, statePath: state.statePath,
       error: String(error) }, { level: 'error' });
+  try {
+    const decision = batchHealLoopAlert(root, {
+      loopId: state.graphId,
+      alertKey: healLoopFailureShape(state, summary),
+      summary,
+      ref: state.statePath,
+    }, send);
+    if (decision.action === 'buffered_repeat') {
+      debug.log('heal.intake', 'op-alert-folded', {
+        runId: state.runId, count: decision.suppressedCount + 1, dedupeKey: decision.bucketKey,
+      });
+    }
+  } catch (error) {
+    logError(sendAttempted ? 'op-alert-failed' : 'op-alert-fold-failed', error);
+    if (!sendAttempted) {
+      try { send(); } catch (sendError) { logError('op-alert-failed', sendError); }
+    }
   }
 }
 
@@ -845,7 +854,7 @@ export function decideGraphApproval(graphId: string, runId: string, decision: 'a
 
 
 
-export async function runGraph(path: string, options: GraphRunOptions = {}): Promise<GraphRunState> {
+export async function runGraph(path: string, options: GraphRunOptions & { shellDeps?: ProcessTreeDeps } = {}): Promise<GraphRunState> {
   let lifecycleObserverQueue = Promise.resolve();
   const scopedContext = options.deps?.growthScope ?? graphGrowthScope.getStore();
   const envGrowthScope = process.env[GRAPH_GROWTH_SCOPE_ENV];
@@ -1091,7 +1100,12 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     throw new Error(`harness loop template ${graph.graphId} runs through the self-implement harness — graph run only plans it with --dry-run`);
   }
   const harnessLoopRoute = harnessLoopTemplate ? planHarnessLoopRoute(graph, (nodeId) => units.get(nodeId)?.template.unit?.exits[0]) : undefined;
-  const graphManifest = loadGraphManifestForFile(graphFile, graph.graphId, graphMode === 'snapshot' ? source : undefined);
+  const fileManifest = loadGraphManifestForFile(graphFile, graph.graphId, graphMode === 'snapshot' ? source : undefined);
+  // An internally generated fan-out branch executes only its slice of the parent
+  // graph. Retain all authority limits and drop approval declarations for absent nodes.
+  const graphManifest = fileManifest && options.runId && fanOutDailyBudgetExemptRunIds.has(options.runId)
+    ? { ...fileManifest, hitl: fileManifest.hitl.filter(id => graph.nodes.some(node => node.nodeId === id)) }
+    : fileManifest;
   if (graphManifest) assertGraphManifestTemplate(graphManifest, graph);
   const declaredRecipeFree = graphManifest && graph.nodes.every(node => node.recipe === 'none' ||
     (node.kind === 'hitl' && node.recipe.startsWith('hitl:') && graphManifest.hitl.includes(node.nodeId)) ||
@@ -1569,7 +1583,8 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
   if (eventBus && isReleaseLoop && useReleaseGraphEventAdapters) disposeReleaseGraphEventAdapters = registerReleaseGraphEventAdapters(eventBus,
     { graphId, runId, dryRun: options.resumeRunId ? saved?.dryRun === true : options.dryRun === true }, { root, ...(options.deps?.releaseStageMail ? { stageMail: options.deps.releaseStageMail } : {}),
       ...(options.deps?.log ? { log: options.deps.log } : {}) });
-  const startMs = (options.deps?.processStartMs ?? psProcessStartMs)(process.pid);
+  const resolveProcessStartMs = options.deps?.processStartMs ?? ((pid: number) => treeProcessStartMs(pid, options.shellDeps));
+  const startMs = resolveProcessStartMs(process.pid);
   const runnerOwner = { pid: process.pid, pidStartedAt: new Date(startMs ?? Date.now() - process.uptime() * 1_000).toISOString() };
   const state: GraphRunState = options.resumeRunId
     ? readGraphRun(graphId, runId, root)
@@ -2718,7 +2733,7 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
     // The fast ledger check above is not atomic; this exclusive claim is. It is taken before the ledger and any node.
     await options.deps?.beforeLaunchClaim?.();
     const pendingClaim = acquireLaunchClaim(root, graphId, launchRunId, { pid: process.pid, pidStartedAt: runnerOwner.pidStartedAt,
-      host: hostname(), claimedAt: new Date().toISOString() }, options.deps?.processStartMs ?? psProcessStartMs,
+      host: hostname(), claimedAt: new Date().toISOString() }, resolveProcessStartMs,
       { beforeReclaim: options.deps?.beforeLaunchReclaim });
     // Production and synchronous test seams publish the ledger before another
     // launcher in this process can observe our live claim without its ledger.
@@ -3563,19 +3578,19 @@ export async function runGraph(path: string, options: GraphRunOptions = {}): Pro
         const mainThread = command?.main_thread && !state.dryRun ? command.main_thread : undefined;
         const execute = mainThread ? mainThreadRunBash({ root, graphId, nodeId: current!, runId,
           spec: { budgetMs: mainThread.budget_ms, subTimeoutMs: mainThread.sub_timeout_ms },
-          deps: liveMainThreadDeps(options.deps?.processStartMs ?? psProcessStartMs, START_TOLERANCE_MS) })
+          deps: liveMainThreadDeps(resolveProcessStartMs, START_TOLERANCE_MS, options.shellDeps) })
           : options.deps?.runBash ?? realRunBash((pid) => {
           debug.log('graph.run', 'command-spawn', { ...fingerprint, pid });
           // Publish the child before its start time is known, so a concurrent stop refuses instead of failing
           // the ledger while an untracked node keeps working (REL8b review round 3).
           state.activeNode = { nodeId: current!, pid, pidStartedAt: UNVERIFIED_NODE_START };
           persist();
-          const started = (options.deps?.processStartMs ?? psProcessStartMs)(pid);
+          const started = resolveProcessStartMs(pid);
           if (started === null) return false;
           state.activeNode = { nodeId: current!, pid, pidStartedAt: new Date(started).toISOString() };
           persist();
           return true;
-        });
+        }, NODE_KILL_GRACE_MS, options.shellDeps);
         const gateProgressPath = isReleaseLoop && current === 'gate' ? `${contextPath}.gate-progress.jsonl` : undefined;
         const gateCorrelationScope = isReleaseLoop && (current === 'gate' || current === 'residual-run');
         const workdirBody = options.workdir?.body;
@@ -5176,8 +5191,9 @@ function runArtifacts(state: GraphRunState): string[] {
 
 /** Manage only an identity-checked ledger in this instance, never a caller-supplied path. */
 export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 'pause' | 'cancel' | 'destroy',
-  root = effectiveInstanceRoot(), processStartMs: (pid: number) => number | null = psProcessStartMs,
-  signal: (pid: number) => void = (pid) => process.kill(pid, 'SIGTERM')): GraphRunState {
+  root = effectiveInstanceRoot(), processStartMs?: (pid: number) => number | null,
+  signal?: (pid: number) => void, shellDeps: ProcessTreeDeps = {}): GraphRunState {
+  const resolveProcessStartMs = processStartMs ?? ((pid: number) => treeProcessStartMs(pid, shellDeps));
   const file = graphRunPath(safeSegment(graphId), safeSegment(runId), root);
   return withRunWriteLock(file, () => {
   if (lstatSync(join(root, 'graph-runs')).isSymbolicLink() || lstatSync(dirname(file)).isSymbolicLink() || lstatSync(file).isSymbolicLink()) throw new Error('graph run path is a symlink');
@@ -5190,7 +5206,7 @@ export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 
     try { if (lstatSync(path).isSymbolicLink()) throw new Error('graph run artifact is a symlink'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
-  const live = graphRunAlive(state, processStartMs);
+  const live = graphRunAlive(state, resolveProcessStartMs);
   if ((action === 'stop' || action === 'pause' || action === 'cancel') && state.status !== 'running') {
     throw new Error(`run is not running: ${graphId}/${runId}`);
   }
@@ -5219,11 +5235,18 @@ export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 
       // Runner gone (e.g. reboot): the pid may be reused, so never signal an identity we could not verify.
       debug.log('graph.runs', 'unverified-node-not-signaled', { graphId, runId, nodeId: node.nodeId, pid: node.pid });
     } else if (node) {
-      const nodeAlive = graphRunAlive({ ...state, pid: node.pid, pidStartedAt: node.pidStartedAt }, processStartMs);
+      const nodeAlive = graphRunAlive({ ...state, pid: node.pid, pidStartedAt: node.pidStartedAt }, resolveProcessStartMs);
       if (nodeAlive === 'unknown') throw new Error('cannot verify node process owner');
       if (nodeAlive && node.pid === process.pid) throw new Error('cannot stop the current process');
       if (nodeAlive && node.pid !== state.pid) {
-        try { signal(node.pid); }
+        try {
+          if (signal) signal(node.pid);
+          else killTree(node.pid, 'SIGTERM', {
+            ...shellDeps,
+            // A failed taskkill must not publish a successful stop with surviving descendants.
+            fallback: treeOptions(shellDeps).detached ? () => process.kill(node.pid, 'SIGTERM') : undefined,
+          });
+        }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
       }
     }
@@ -5257,7 +5280,7 @@ export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 
     delete state.activeNode;
     persistGraphRun(state);
     try {
-      if (live) signal(state.pid!);
+      if (live) (signal ?? ((pid) => process.kill(pid, 'SIGTERM')))(state.pid!);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     } finally {

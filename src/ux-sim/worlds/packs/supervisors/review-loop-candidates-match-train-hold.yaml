@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD
+    module: src/ux-sim/sim-world/supervisors/review-loop-candidates-match-train-hold.ts
+  - id: REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD-EDGES
+    module: src/ux-sim/sim-world/supervisors/review-loop-candidates-match-train-hold.ts
+  - id: REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD-EVENT
+    module: src/ux-sim/sim-world/supervisors/review-loop-candidates-match-train-hold.ts
+  - id: REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD-STALE-LAND
+    module: src/ux-sim/sim-world/supervisors/review-loop-candidates-match-train-hold.ts
+  - id: GOAL-LAND-REPAIR-46508-PROOF
+    module: src/ux-sim/sim-world/supervisors/review-loop-candidates-match-train-hold.ts

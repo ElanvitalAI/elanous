@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-RULE-NO-INJECTED-RESULT": {
+      "expect": "green",
+      "greenSince": "JUDGE-RULE-NO-INJECTED-RESULT",
+      "reason": "A proof scene that assigns its measured KPI through a fake port is refused by the butler's sim-evidence gate even with full green receipts; a scene that computes its KPI with the same receipts is met."
+    }
+  }
+}

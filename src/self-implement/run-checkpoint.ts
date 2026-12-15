@@ -27,6 +27,60 @@ import { normalizeRunId } from '../harness/harness-space.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { recordCanaryZeroRateIncident } from './doctor-visit.js';
 
+type ReceiptPut = typeof import('../kit/receipt/index.js').putReceiptRow;
+type PregateLedgerRow = Parameters<ReceiptPut>[1];
+type ReceiptLedgerShape = import('../kit/receipt/ledger-policy.js').ReceiptLedgerShape;
+type ReceiptPutOutcome = ReturnType<ReceiptPut>;
+
+export interface PregateHqWriteOptions {
+  hq?: import('../hq/hq.js').HqDeps;
+  forwarded?: boolean;
+  forward?: (holder: string, row: PregateLedgerRow) => ReceiptPutOutcome;
+}
+
+/** Resolve ownership at receipt time. The receiving CLI fences again before appending. */
+export function writePregateReceiptAtHq(
+  stateRoot: string,
+  row: PregateLedgerRow,
+  shape: ReceiptLedgerShape,
+  options: PregateHqWriteOptions = {},
+  ledgerPath?: string,
+): ReceiptPutOutcome {
+  const { receiptLedgerPath } = require('../kit/receipt/ledger-policy.js') as typeof import('../kit/receipt/ledger-policy.js');
+  const path = ledgerPath ?? receiptLedgerPath(stateRoot, shape);
+  const { isIsolatedLedgerWriteRoot } = require('../hq/ledger-write-target.js') as typeof import('../hq/ledger-write-target.js');
+  const { getTestStateRoot } = require('../nexus/paths.js') as typeof import('../nexus/paths.js');
+  const isolated = isIsolatedLedgerWriteRoot(path, getTestStateRoot()) || isIsolatedLedgerWriteRoot(path);
+  if (options.hq || options.forwarded || !isolated) {
+    const { hqFenceDecision, hqLocalHostName } = require('../hq/hq.js') as typeof import('../hq/hq.js');
+    const decision = hqFenceDecision('ledger-cli', options.hq);
+    if (!decision.run && (options.forwarded || decision.reason !== 'no-lease')) {
+      const holder = decision.holder;
+      if (!options.forwarded && decision.reason === 'not-holder' && holder && holder !== hqLocalHostName(options.hq)) {
+        // The raw receipt remains on the source host. A host-local path is invalid on the destination.
+        const { ref: _sourceRef, ...forwardedRow } = row;
+        return (options.forward ?? forwardPregateReceipt)(holder, forwardedRow);
+      }
+      throw new Error(`HQ receipt write refused: ${decision.reason}`);
+    }
+  }
+  const { putReceiptRow } = require('../kit/receipt/index.js') as typeof import('../kit/receipt/index.js');
+  return putReceiptRow(path, row, shape);
+}
+
+function forwardPregateReceipt(holder: string, row: PregateLedgerRow): ReceiptPutOutcome {
+  if (!/^[a-z0-9][a-z0-9.-]*$/iu.test(holder)) throw new Error('Invalid HQ receipt destination');
+  const { defaultSshRunner } = require('../hq/lease.js') as typeof import('../hq/lease.js');
+  const { shellQuoteRemote } = require('../ssh/ssh-fs.js') as typeof import('../ssh/ssh-fs.js');
+  const args = ['elanous', 'receipt', 'put', '--kind', row.kind, '--pr', String(row.pr), '--odi', row.odi,
+    '--head', row.head, '--goal', row.goal ?? 'none', '--status', row.status ?? '', '--hq-forwarded', '--json'];
+  const result = defaultSshRunner(holder, args.map(shellQuoteRemote).join(' '));
+  if (result.status !== 0) throw new Error(`HQ receipt forwarding failed for ${holder}: ${result.stderr.trim()}`);
+  const outcome = JSON.parse(result.stdout) as ReceiptPutOutcome;
+  if (typeof outcome.id !== 'string') throw new Error(`HQ receipt acknowledgement missing from ${holder}`);
+  return outcome;
+}
+
 /** 판 번호 — 묶음 필드 구성이 바뀌면 이 값을 올리고 읽는 쪽은 판을 검사한다. */
 export const CHECKPOINT_SCHEMA_VERSION = 1;
 

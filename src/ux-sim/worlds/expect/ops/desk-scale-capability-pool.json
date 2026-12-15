@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESK-SCALE-CAPABILITY-POOL": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "C1 pins one scale-up for kinds sharing a host tag: the pool's summed load less its room once, the ask naming both kinds, every member row carrying that ask instead of «over · waiting answer». E1 pins the busy pool counted once (both kinds' runs) under a capability block. E2 pins that the pool keeps its members' earliest over-since on deploy."
+    }
+  }
+}

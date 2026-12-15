@@ -79,8 +79,10 @@ describe('DESKTOP-CODE-BRAIN-PROVIDER — real entry points', () => {
     const brain = await nexusBrainBoot(process.env);
     expect(brain.vault).toContain('OPENROUTER_API_KEY');
     expect(brain.healed?.provider).toBe('openrouter');
-    const nexusSetup = readNexusSetupMode({ ...process.env, ELANOUS_NEXUS_SETUP_MODE: '1' }, () => checkSetupStatus({ pwaBuilt: true, codexOAuthAvailable: () => false }));
+    const inheritedEnv = { ...process.env, ELANOUS_NEXUS_SETUP_MODE: '1' };
+    const nexusSetup = readNexusSetupMode(inheritedEnv, () => checkSetupStatus({ pwaBuilt: true, codexOAuthAvailable: () => false }));
     expect(nexusSetup).toEqual({ setupMode: false, setupMissing: [] });
+    expect(inheritedEnv.ELANOUS_NEXUS_SETUP_MODE).toBeUndefined();
     const health = await handleHealth({ nexusVersion: 'sim', phase: 'running', startedAt: Date.now() } as never, { list: () => [] } as never,
       { setup: { mode: nexusSetup.setupMode, missing: nexusSetup.setupMissing } }).json() as { setupMode?: boolean };
     expect(health.setupMode).toBeUndefined(); // /v1/health carries setupMode only in setup mode

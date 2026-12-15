@@ -291,7 +291,7 @@ function FrameCard({
  * gaps come from `WIREFRAME_SHAPE_PX` · `WIREFRAME_GAP_PX`, the same numbers the skeleton is budgeted with, so it fits
  * the smallest card whole — shapes never shrink or get clipped; layers that do not fit are counted («+N»).
  */
-function WireframeThumb({ frame }: { frame: DesignFrame }) {
+export function WireframeThumb({ frame }: { frame: DesignFrame }) {
   const { body, actions, omitted } = wireframeSkeleton(frame);
   const px = (shape: keyof typeof WIREFRAME_SHAPE_PX) => ({ height: `${WIREFRAME_SHAPE_PX[shape]}px` });
   return (

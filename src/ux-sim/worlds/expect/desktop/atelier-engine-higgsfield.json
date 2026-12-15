@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-ENGINE-HIGGSFIELD": { "expect": "green", "reason": "Real kit saves API and CLI media while the CLI fixture owns its subscription session.", "greenSince": "2026-12-14" },
+    "desktop/ATELIER-ENGINE-HIGGSFIELD-EDGES": { "expect": "green", "reason": "Rejected credentials, cancelled CLI login, missing CLI, echoed secrets, absent capability and oversized results fail closed.", "greenSince": "2026-12-14" }
+  }
+}

@@ -75,6 +75,8 @@ export interface NexusHealth {
   setupMode?: boolean;
   /** Names of required slots still missing (e.g. `['llm']`). Absent when the daemon does not report them. */
   setupMissing?: string[];
+  /** WIN-NATIVE-FALLBACK: a daemon on Windows itself (WSL blocked) — the limited mode and why. Absent elsewhere. */
+  limitedMode?: { reasons: string[] };
 }
 
 export interface NexusRuntimeMeta {

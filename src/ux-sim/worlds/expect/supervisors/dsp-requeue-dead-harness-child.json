@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DSP-REQUEUE-DEAD-HARNESS-CHILD": {
+      "expect": "green",
+      "greenSince": "2026-12-15 (DSP-REQUEUE-DEAD-HARNESS-CHILD)",
+      "reason": "Twelve stalled child IDs go to GUARDIAN once. Two idle hands get a claim and an assignment among three ready cells. A live stalled hand requeues on the following tick."
+    }
+  }
+}

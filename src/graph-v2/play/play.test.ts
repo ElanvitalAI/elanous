@@ -35,6 +35,21 @@ describe('playWeave', () => {
     expect(existsSync(join(root, 'weave-play', out.play.playId, 'receipt.json'))).toBe(true);
   });
 
+  test('a returned designRef replaces the outside send exactly once and persists only bounded wire fields', async () => {
+    const root = fresh();
+    const design = { boardId: 'draft', frameId: 'variant', projectId: 'shop', mediaRef: 'preview.png' };
+    const result = { designRef: { ...design, privateField: 'omit', reason: 'x'.repeat(100000) } };
+    const base = stored.sets[0]!;
+    const out = await playWeave({ yaml, root, stored: { ...stored, sets: [
+      { ...base, stubs: { ...base.stubs, notify: { result } } },
+    ] } });
+    if (!out.ok) throw new Error(out.error);
+    const outputs = readPlay(root, out.play.playId)?.outputs;
+    expect(outputs).toHaveLength(1);
+    expect(outputs?.[0]).toMatchObject({ node: 'notify', kind: 'design', body: '' });
+    expect(outputs?.[0]?.design).toEqual(design);
+  });
+
   test('default clock twice → same outputs hash (reproducible)', async () => {
     const a = await playWeave({ yaml, root: fresh(), stored });
     const b = await playWeave({ yaml, root: fresh(), stored });

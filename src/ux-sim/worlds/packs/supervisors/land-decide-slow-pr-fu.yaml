@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LAND-DECIDE-SLOW-PR-FU, module: src/ux-sim/sim-world/supervisors/land-decide-slow-pr-fu.ts }

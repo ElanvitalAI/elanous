@@ -1,0 +1,32 @@
+window: { width: 1440, height: 900 }
+zoom: { min: 0.25, max: 2, factor: 1.12 }
+card_width: 210
+output_folder: canvas-results
+concurrency: 1
+engines: [seat, own-key, subscription]
+pending: []
+cards:
+  - { id: prompt, kind: prompt, x: 48, y: 100 }
+  - { id: image, kind: image, command: image, bind: { prompt: prompt }, output: png_path, x: 338, y: 100 }
+  - { id: gen3d, kind: gen3d, command: gen3d, bind: { image_path: png_path }, output: glb_path, x: 628, y: 100 }
+  - { id: placement, kind: placement, command: booth.place, bind: { asset: glb_path }, output: null, x: 918, y: 100 }
+  - { id: panel, kind: panel, command: panel.generate, bind: { text: input.panel_text, panel: input.panel_kind }, output: png_path, x: 918, y: 430 }
+  - { id: render, kind: render, command: booth.render, bind: {}, output: png_path, x: 628, y: 430 }
+  - { id: video, kind: video, command: video, bind: { image_path: png_path }, output: mp4_path, x: 338, y: 430 }
+edges: [[prompt, image], [image, gen3d], [gen3d, placement], [placement, panel], [panel, render], [render, video]]
+card_height: 216
+thumbnail_px: 420
+weave:
+  default_id: canvas
+  node_type: extract
+  version: 1.0.0
+  terminal: [done, failed]
+  layout_suffix: .layout.yaml
+  extensions: [.yaml]
+elanous_run:
+  enabled: true
+  probe_timeout_ms: 1800
+  poll_ms: 250
+  run_timeout_ms: 1800000
+  route: /v1/atelier/canvas/runs
+  folder: atelier-canvas-runs

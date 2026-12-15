@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { loadSweepBudgetMs } from '../land-graph/auto-cell.js';
 import type { DoneWhen, MergedPr, SweepDeps } from '../land-graph/main-cell-link.js';
 
 interface GhMerged { number: number; title: string; body?: string; headRefName?: string; headRefOid?: string; mergedAt: string; files?: Array<{ path: string }>; author?: { login?: string } }
@@ -18,9 +19,8 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
   // attached cell, so a 100-merge window never finished inside the 45-min land tick. The cell's evidence is re-read fresh
   // (listChecklist · ~30 ms) so the just-attached #PR counts in the verdict.
   let ctx: ReturnType<typeof import('../judge-butler/live.js').liveContext> | null = null;
-  const budgetMs = (() => {
-    try { return (require('../land-graph/auto-cell.js') as typeof import('../land-graph/auto-cell.js')).loadSweepBudgetMs(); } catch { return null; } // eslint-disable-line @typescript-eslint/no-require-imports
-  })();
+  let contextAttempted = false;
+  const budgetMs = loadSweepBudgetMs();
   return {
     now: () => new Date(), stateRoot, ...(budgetMs ? { budgetMs } : {}), ...(o.dry ? { dry: true } : {}), ...(o.since ? { since: o.since } : {}),
     listMerged(since) {
@@ -66,7 +66,11 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
       const { liveContext } = require('../judge-butler/live.js') as typeof import('../judge-butler/live.js');
       const { judgeCell } = require('../judge-butler/done-when.js') as typeof import('../judge-butler/done-when.js');
       /* eslint-enable @typescript-eslint/no-require-imports */
-      ctx ??= liveContext();
+      if (!contextAttempted) {
+        contextAttempted = true;
+        ctx = liveContext();
+      }
+      if (!ctx) return null;
       const c = ctx.view.cells.find(x => x.id === cell);
       if (!c) return null;
       const fresh = listChecklist(_version).items.find(i => i.id === cell);

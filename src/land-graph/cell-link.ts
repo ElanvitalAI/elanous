@@ -84,11 +84,17 @@ export function cellRefs(pr: Pick<PrInfo, 'title' | 'body'>, items: readonly Pic
   return { found, unknown: unknown.filter(u => !found.some(f => f.id === u)) };
 }
 
-/** Cell ids that appear in a head branch name (ids ≥ 6 chars · case-insensitive · word-bounded). Pure. */
+/** Cell ids that appear in a head branch name (ids ≥ 6 chars · case-insensitive · word-bounded). Pure.
+ *  DSP-OBSERVE-HOT-PATH: the word-bounded regex can only match where the id is a substring — that test runs first, so a board of
+ *  5k cells × every open PR (green-triage lanes · DSP's work-next door) builds a RegExp only for the few ids the branch holds. */
 export function branchCellIds(headRef: string | null | undefined, ids: Iterable<string>): string[] {
   if (!headRef) return [];
   const ref = headRef.toLowerCase();
-  return [...ids].filter(id => id.length >= 6 && new RegExp(`(?<![a-z0-9])${esc(id.toLowerCase())}(?![a-z0-9])`).test(ref));
+  return [...ids].filter(id => {
+    if (id.length < 6) return false;
+    const low = id.toLowerCase();
+    return ref.includes(low) && new RegExp(`(?<![a-z0-9])${esc(low)}(?![a-z0-9])`).test(ref);
+  });
 }
 
 // ── JUDGE-GREEN-PR-BINDING (11-28 · eln OP caught 2 wrong greens · the day scan found 12 more) ─────────────────────────

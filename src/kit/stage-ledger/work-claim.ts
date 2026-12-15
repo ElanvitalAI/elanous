@@ -5,6 +5,7 @@
 // Refusals: an umbrella / decision cell (code 2 — not work; its children are) · no such cell / not open (code 5) · not
 // claimable for the caller (code 3 — the work next breakdown says why).
 import { workNext, type BoardCell, type WorkNextDeps, type WorkNextResult } from '../../steward/space/work-next.js';
+import { sharedSeatWipCapacity } from '../../seat/wip-writer.js';
 import { isNeverWork } from './assign.js';
 
 export type WorkClaimResult = WorkNextResult | { readonly code: 2 | 5; readonly line: string };
@@ -19,8 +20,8 @@ export function workClaim(seatRaw: string, cellId: string, deps: WorkNextDeps, o
   if (isNeverWork(cell)) return { code: 2, line: `work claim: ${id} is a ${cell.dispatchKind} cell — not work (its child cells are) · eln work next hands you a READY cell` };
   if (cell.status !== 'yellow') return { code: 5, line: `work claim: ${id} is ${cell.status} — only an open (yellow) cell is claimed` };
   const mineOrTarget = (c: BoardCell): boolean => c.id === id || c.status !== 'yellow' || seatOf(c.owner) === seat || seatOf(c.writer?.seat) === seat;
-  const narrowed: WorkNextDeps = { ...deps, cells: () => all.filter(mineOrTarget), hintOf: (c) => (c.id === id ? seat : deps.hintOf?.(c)) };
-  const r = workNext(seat, narrowed, opts);
+  const narrowed: WorkNextDeps = { ...deps, cells: () => sharedSeatWipCapacity(seat) === undefined ? all.filter(mineOrTarget) : all, hintOf: (c) => (c.id === id ? seat : deps.hintOf?.(c)) };
+  const r = workNext(seat, narrowed, { ...opts, targetCell: id });
   if (r.code === 3) return { code: 3, line: `work claim: ${id} is not claimable for ${seat} — ${r.breakdown ?? r.line}`, ...(r.breakdown ? { breakdown: r.breakdown } : {}) };
   return r;
 }

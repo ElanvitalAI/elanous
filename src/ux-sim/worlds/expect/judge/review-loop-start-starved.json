@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-LOOP-START-STARVED": {
+      "expect": "green",
+      "greenSince": "REVIEW-LOOP-START-STARVED",
+      "reason": "Planned starts precede maintenance under short and exhausted budgets; deferred maintenance is checkpointed."
+    }
+  }
+}

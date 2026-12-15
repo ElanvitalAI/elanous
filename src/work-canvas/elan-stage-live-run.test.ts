@@ -8,7 +8,7 @@ import { EFFECT_KINDS, foldStage, type StageLine, type StagePolicy } from './ela
 import { elanEvents, organEvents } from '../kit/elan-organ/events';
 import { parseOrganSpec } from '../kit/elan-organ/spec.js';
 import { organTick, emptyBoard } from '../kit/elan-organ/tick.js';
-import { parseOrganRetryPolicy } from '../kit/elan-organ/retry.js';
+import { loadOrganRetryPolicy } from '../kit/elan-organ/retry.js';
 
 const POLICY: StagePolicy = {
   // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — the test's own literal policy (rule 11), not the YAML
@@ -132,13 +132,14 @@ test('real retry decisions reach the stage event stream without early reassignme
   const t = Date.parse(at); const clock = (seconds: number) => new Date(t + seconds * 1000);
   const facts = { pending: [{ id: 'outline', since: at }], members: { convener: 'up' as const }, hands: null };
   let starts = 0;
-  const deps = { retryPolicy: parseOrganRetryPolicy('version: 1\nretry: { backoff_s: 10, max_per_unit: 3 }\nstop: { grace_s: 60, kill_wait_ms: 2000 }\nlock: { wait_ms: 10000, retry_ms: 100 }'), assign: async () => `elan:${++starts}` };
+  const retryPolicy = loadOrganRetryPolicy();
+  const deps = { retryPolicy, assign: async () => `elan:${++starts}` };
   const initial = await organTick(spec, null, facts, emptyBoard(), clock(0), deps);
   const first = await organTick(spec, initial.state, { ...facts, stages: { 'slot-1': 'failed' }, failureReasons: { 'slot-1': 'world locations gate · train' } }, initial.board, clock(1), deps);
-  const early = await organTick(spec, first.state, facts, first.board, clock(10), deps);
+  const early = await organTick(spec, first.state, facts, first.board, clock(retryPolicy.backoffSeconds), deps);
   expect(starts).toBe(1);
-  const next = await organTick(spec, early.state, facts, early.board, clock(11), deps);
-  const blocked = await organTick(spec, next.state, { ...facts, stages: { 'slot-2': 'failed' }, failureReasons: { 'slot-2': 'world locations gate · train' } }, next.board, clock(12), deps);
+  const next = await organTick(spec, early.state, facts, early.board, clock(1 + retryPolicy.backoffSeconds), deps);
+  const blocked = await organTick(spec, next.state, { ...facts, stages: { 'slot-2': 'failed' }, failureReasons: { 'slot-2': 'world locations gate · train' } }, next.board, clock(2 + retryPolicy.backoffSeconds), deps);
   expect(starts).toBe(2);
   const lines = organEvents([...first.moves, ...blocked.moves], { spec, gen: 1, at, seq0: 0, slotRole: () => 'outline' });
   expect(lines.filter(l => l.type === 'unit.retry-deferred' || l.type === 'unit.blocked').map(({ type, unit, reason }) => ({ type, unit, reason }))).toEqual([

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIM-FAKE-AT-BOUNDARY-ONLY-CORE": {
+      "expect": "green",
+      "reason": "The world YAML linter refuses a fixture injecting internal node context.",
+      "greenSince": "2026-12-08"
+    },
+    "ops/SIM-FAKE-AT-BOUNDARY-ONLY-EDGE": {
+      "expect": "green",
+      "reason": "The same world YAML linter accepts a fixture injecting an LLM response at the boundary.",
+      "greenSince": "2026-12-08"
+    }
+  }
+}

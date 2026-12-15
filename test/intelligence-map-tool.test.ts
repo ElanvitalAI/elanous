@@ -75,8 +75,8 @@ describe('PFC-S5 P5 — IntelligenceMap tool', () => {
     const home = scratchHome();
     persistCostConfig({ weeklyCapUsd: 1 }, { home });
     await logUsage(
-      { modelId: 'gpt-4o', inputTokens: 0, outputTokens: 0, usd: 0.95 },
-      { home, skipAutoAttribution: true },
+      { modelId: 'gpt-4o', inputTokens: 0, outputTokens: 0, usd: 0.95, skipAutoAttribution: true },
+      { home },
     );
     const r = await dispatchIntelligenceMap({ home, env: {} });
     expect(r.weekly_cap_status).toBe('warning');
@@ -120,8 +120,8 @@ describe('PFC-S5 P5 — IntelligenceMap tool', () => {
     );
     await dispatchEnterAutoMode({ goal_slug: 'g' }, { vault });
     await logUsage(
-      { modelId: 'gpt-4o-mini', inputTokens: 100, outputTokens: 100, usd: 0.15, goalSlug: 'g' },
-      { home, skipAutoAttribution: true },
+      { modelId: 'gpt-4o-mini', inputTokens: 100, outputTokens: 100, usd: 0.15, goalSlug: 'g', skipAutoAttribution: true },
+      { home },
     );
     const r = await dispatchIntelligenceMap({ home, env: {} });
     expect(r.active_goal_cost_usd).toBeCloseTo(0.15);

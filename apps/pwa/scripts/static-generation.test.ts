@@ -16,7 +16,7 @@ function buildFixture(): { root: string; repo: string; appDir: string } {
   roots.push(root);
   const repo = join(root, 'repo');
   const appDir = join(repo, 'apps', 'pwa');
-  for (const directory of ['src', 'scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'node_modules']) {
+  for (const directory of ['src', 'scripts', 'skills/omni-crawl', 'scenarios', 'catalog', 'docs/profiles', 'plugins', 'apps/desktop/src/design', 'graphs/policies', 'node_modules']) {
     mkdirSync(join(repo, directory), { recursive: true });
   }
   mkdirSync(appDir, { recursive: true });
@@ -88,14 +88,63 @@ describe('validateStaticExport', () => {
   });
 });
 
+test('only the installed build tells Next to skip type checking', async () => {
+  const { repo, appDir } = buildFixture();
+  const nextBin = join(repo, 'node_modules', 'next', 'dist', 'bin');
+  mkdirSync(nextBin, { recursive: true });
+  cpSync(join(import.meta.dir, '..', 'next.config.ts'), join(appDir, 'next.config.ts'));
+  // Replace the external Next executable, but load the real staged config with
+  // the environment passed by runStaticBuild.
+  writeFileSync(join(nextBin, 'next.js'), `
+    const { default: config } = await import(process.cwd() + '/next.config.ts');
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    mkdirSync('out/_next', { recursive: true });
+    mkdirSync('out/term');
+    writeFileSync('out/_next/fixture.js', 'asset');
+    writeFileSync('out/term/index.html', '<html>term</html>');
+    writeFileSync('out/index.html', '<html>' + (config.typescript?.ignoreBuildErrors === true) + '</html>');
+  `);
+  const key = 'ELANOUS_PWA_SKIP_TYPECHECK';
+  const previous = process.env[key];
+  try {
+    delete process.env[key];
+    await runStaticBuild(appDir);
+    expect(readFileSync(join(appDir, 'out/index.html'), 'utf8')).toBe('<html>true</html>');
+
+    writeFileSync(join(repo, '.git'), 'gitdir: fixture');
+    process.env[key] = '1';
+    await runStaticBuild(appDir);
+    expect(readFileSync(join(appDir, 'out/index.html'), 'utf8')).toBe('<html>false</html>');
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
+});
+
 describe('PWA staged repository inputs', () => {
+  test('fails the build when Next exits zero with a root prerender error shell', async () => {
+    const { appDir } = buildFixture();
+    const runBuild = (_sourceApp: string, _stagedRepo: string, stagedApp: string) => {
+      const out = join(stagedApp, 'out');
+      mkdirSync(join(out, '_next'), { recursive: true });
+      mkdirSync(join(out, 'term'), { recursive: true });
+      writeFileSync(join(out, 'index.html'), '<html id="__next_error__"></html>');
+      writeFileSync(join(out, 'term', 'index.html'), '<html>terminal</html>');
+      writeFileSync(join(out, '_next', 'asset.js'), 'fixture');
+      return 0;
+    };
+    await expect(runStaticBuild(appDir, { runBuild })).rejects.toThrow('__next_error__');
+    expect(existsSync(join(appDir, 'out'))).toBe(false);
+  });
+
   test('runStaticBuild stages plugin TypeScript imports, catalog and profiles before invoking Next', async () => {
     const root = mkdtempSync(join(tmpdir(), 'pwa-stage-inputs-test-'));
     roots.push(root);
     const repo = join(root, 'checkout');
     const appDir = join(repo, 'apps', 'pwa');
-    const expected = ['scenarios', 'catalog', 'docs/profiles', 'plugins', 'graphs/policies', 'graphs/hands', 'node_modules'];
-    for (const path of [...expected, 'src', 'scripts', 'skills/omni-crawl', 'scenarios', 'catalog/models/openrouter', 'docs/profiles', 'plugins/graph-instance-view', 'graphs/policies', 'node_modules']) {
+    const expectedLinks = ['catalog', 'docs/profiles', 'graphs/hands', 'node_modules'];
+    const expectedCopies = ['scenarios', 'plugins', 'apps/desktop/src/design', 'graphs/policies'];
+    for (const path of [...expectedLinks, ...expectedCopies, 'src', 'scripts', 'skills/omni-crawl', 'catalog/models/openrouter']) {
       mkdirSync(join(repo, path), { recursive: true });
     }
     mkdirSync(appDir, { recursive: true });
@@ -112,6 +161,7 @@ describe('PWA staged repository inputs', () => {
 
     // A page's policy-pack import (SplitPanes.tsx → graphs/policies/els-pane-split.yaml) resolves from the staged app.
     writeFileSync(join(repo, 'graphs/policies/pane-fixture.yaml'), 'version: 1\n');
+    writeFileSync(join(repo, 'graphs/policies/pane-fixture.ts'), 'export const version = 1;\n');
     writeFileSync(join(repo, 'graphs/hands/hand.schema.json'), '{"type":"object"}\n');
     const pageImport = '../../../../../graphs/policies/pane-fixture.yaml';
     const pageDir = 'src/components/terminal';
@@ -119,16 +169,22 @@ describe('PWA staged repository inputs', () => {
     let inspected = false;
     await runStaticBuild(appDir, {
       runBuild: (_sourceApp, stagedRepo, stagedApp) => {
-        expect(readFileSync(join(stagedApp, pageDir, pageImport), 'utf8')).toBe('version: 1\n');
+        const policyAsset = join(stagedApp, pageDir, pageImport);
+        expect(lstatSync(policyAsset).isSymbolicLink()).toBe(true);
+        expect(readFileSync(policyAsset, 'utf8')).toBe('version: 1\n');
+        expect(lstatSync(join(stagedRepo, 'graphs/policies/pane-fixture.ts')).isFile()).toBe(true);
         const handSchema = ts.resolveModuleName('../../../graphs/hands/hand.schema.json',
           join(stagedRepo, 'src/kit/hand/declaration.ts'),
           { moduleResolution: ts.ModuleResolutionKind.Bundler, resolveJsonModule: true }, ts.sys).resolvedModule;
         expect(handSchema?.resolvedFileName).toBe(join(stagedRepo, 'graphs/hands/hand.schema.json'));
         expect(readFileSync(join(stagedRepo, 'src/kit/hand/../../../graphs/hands/hand.schema.json'), 'utf8')).toBe('{"type":"object"}\n');
-        for (const path of expected) {
+        for (const path of expectedLinks) {
           const staged = join(stagedRepo, path);
           expect(lstatSync(staged).isSymbolicLink()).toBe(true);
           expect(realpathSync(staged)).toBe(realpathSync(join(repo, path)));
+        }
+        for (const path of expectedCopies) {
+          expect(lstatSync(join(stagedRepo, path)).isDirectory()).toBe(true);
         }
         expect(existsSync(join(stagedRepo, 'catalog/models/openrouter'))).toBe(true);
         const resolved = ts.resolveModuleName('../../../plugins/upstage-solar-decide/plugin.js',
@@ -158,7 +214,7 @@ describe('PWA staged repository inputs', () => {
     const appDir = join(repo, 'apps', 'pwa');
     for (const path of [
       'src', 'scripts', 'skills/omni-crawl', 'scenarios', 'catalog/models/openrouter',
-      'docs/profiles', 'plugins/graph-instance-view',
+      'docs/profiles', 'plugins/graph-instance-view', 'apps/desktop/src/design', 'graphs/policies',
       'apps/pwa/node_modules',
     ]) mkdirSync(join(repo, path), { recursive: true });
     mkdirSync(join(project, 'node_modules', 'yaml'), { recursive: true });

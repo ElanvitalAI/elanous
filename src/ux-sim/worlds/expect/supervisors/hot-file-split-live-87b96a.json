@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-LIVE-87B96A": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The live entry point uses distinct worktree and process adapters, and the isolated release handler preserves eligible and ineligible outcomes."
+    }
+  }
+}

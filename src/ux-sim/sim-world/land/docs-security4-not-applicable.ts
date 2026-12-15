@@ -8,7 +8,8 @@
 //   ③ a docs page under a security-sounding folder (docs/auth/…) → admitted: the canonical table never counts docs as security-4
 //     (judge-butler/done-when.ts isNonExecutablePath — one rule, not a second list)
 //   ④ docs only but the receipt security block is unreadable → review-required (fail closed)
-//   ⑤ docs only with a FAIL of unknown security count on this head → still blocked (a FAIL on file binds)
+//   ⑤ docs only with a FAIL of unknown security count on this head → still blocked (a FAIL on file binds) — REVIEW-UNKNOWN-COUNT-FAIL-CLOSED
+//     (OP 12-14 20시대 ② · shipped unknown_count_reread 0): never admitted · straight to the delegation list (review-fail)
 //   ⑥ an ordinary source change with REVIEW_REQUIRED → review-required (unchanged)
 // No shadow mode.
 import { loadReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts } from '../../../land-graph/review-hold.js';

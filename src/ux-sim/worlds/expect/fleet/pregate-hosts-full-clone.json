@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PREGATE-HOSTS-FULL-CLONE-NO-FIXED-LIST": {
+      "expect": "green",
+      "greenSince": "2026-12-07",
+      "reason": "Tagged and ready shards are admitted in local preference order, two partial repositories hydrate, and light pregate accepts both synthetic workers."
+    }
+  }
+}

@@ -16,6 +16,7 @@ import {
   admitLaneLaunch, classifyReserve, loadRunTimeoutPolicy, loopAgentReserveGraphs, parseRunTimeoutPolicy, startRateGate,
   type RunTimeoutPolicy, type SlotHolder,
 } from './trigger-launch.js';
+import { loadSweepBudgetMs } from '../land-graph/auto-cell.js';
 
 interface FixGraph { w: number[]; d: number[]; open?: number; reflex?: boolean; dl?: number }
 interface Scene { from: string; to: string; graphs: Record<string, FixGraph> }
@@ -31,6 +32,17 @@ const OLD: RunTimeoutPolicy = { ...SHIPPED, hqMax: 12,
   startRate: { windowSec: 60, max: 12, supervisorMax: 4, shed: { load1PerCore: 3, max: 6 } },
   // 출처: docs/goals/SUPERVISOR-RESERVE-RESHAPE.contract.yaml (the pre-change pack · counters start at zero · scene literals)
   reflex: { max: 7, runTimeoutSec: 240, startRateExempt: true } };
+
+// LAND-TICK-CELL-LINK-SWEEP-BUDGET (#45363 · 12-15): the 12-11 land-graph runs (590–1407 s) were tickLand ⊕ an unbounded post-merge
+// cell-link sweep. The sweep now runs in a worker killed at sweep.budget_sec, so a land-graph run is at most tickLand ⊕ that budget —
+// the new pack replays land-graph with that bound (the old pack keeps the recorded lengths).
+// 출처: graph-trigger-registry.db land-graph launches 12-13 21:08Z → 12-14 00:58Z (tick ⊕ a still-fast sweep, before the judge context grew): 154–314 s
+const LAND_TICK_BODY_MAX_SEC = 314;
+const LAND_TICK_BOUND_SEC = LAND_TICK_BODY_MAX_SEC + (loadSweepBudgetMs() ?? 0) / 1000; // not-policy: ms to s
+const bounded = (sc: Scene): Scene => {
+  const lg = sc.graphs['land-graph'];
+  return lg ? { ...sc, graphs: { ...sc.graphs, 'land-graph': { ...lg, d: lg.d.map(x => Math.min(x, LAND_TICK_BOUND_SEC)) } } } : sc;
+};
 
 const declsOf = (sc: Scene) => Object.entries(sc.graphs).map(([graphId, g]) => ({ graphId, ...(g.reflex ? { lane: 'reflex' as const } : {}), ...(g.dl ? { goalDeadlineMin: g.dl } : {}) }));
 
@@ -101,8 +113,9 @@ test('the shipped pack: one rule · ticks ⊕ primary-KPI inputs ⊕ exceptions 
   expect(r.inputs).toEqual(expect.arrayContaining(['review-waiver', 'landing-heal']));
   expect(r.graphs).toContain('supervisor-auditor-agent'); // an exception (its KPI is not declared by judge-butler yet)
   expect(r.graphs).not.toContain('res-burst-lease');  // 120 min run cap — a batch
-  expect(r.excluded?.['land-graph']).toBe('batch · run cap 2700s > 1800s');
-  expect(r.inputs).toContain('land-graph');           // a batch that feeds lands_per_hour still waits first in line
+  // LAND-TICK-CELL-LINK-SWEEP-BUDGET (12-15): the bounded land tick (1800 s cap) is a member again — as a batch it started every ~40 min
+  expect(r.excluded?.['land-graph']).toBeUndefined();
+  expect(r.graphs).toContain('land-graph');
   expect(r.graphs.filter(g => FIX.scenes['1300-1400']!.graphs[g]?.reflex)).toEqual([]);
   // 출처: docs/goals/SUPERVISOR-RESERVE-RESHAPE.contract.yaml — the replay: all 60 own-KPI inputs as members ran the supervisor ticks 44–64 %
   expect(r.graphs.length).toBeLessThanOrEqual(30);
@@ -111,7 +124,7 @@ test('the shipped pack: one rule · ticks ⊕ primary-KPI inputs ⊕ exceptions 
 for (const [name, sc] of Object.entries(FIX.scenes)) {
   test(`replay ${name} (12-11 ${sc.from.slice(11, 16)}–${sc.to.slice(11, 16)}Z): new pack — supervisor ticks ≥ 90 % · gate-desk ⊕ fleet-conductor never pushed · ordinary floor never 0`, () => {
     const p = classifyReserve(SHIPPED, declsOf(sc));
-    const r = replay(p, sc);
+    const r = replay(p, bounded(sc));
     expect(runRate(r.stats, TICKS)).toBeGreaterThanOrEqual(0.9);
     for (const g of ['gate-desk', 'fleet-conductor']) {
       expect(r.stats.get(g)!.started).toBeGreaterThan(0);
@@ -123,7 +136,7 @@ for (const [name, sc] of Object.entries(FIX.scenes)) {
   });
 
   test(`replay ${name}: the old pack fails — the reserve empties the ordinary floor`, () => {
-    const oldR = replay(OLD, sc); const newR = replay(classifyReserve(SHIPPED, declsOf(sc)), sc);
+    const oldR = replay(OLD, sc); const newR = replay(classifyReserve(SHIPPED, declsOf(sc)), bounded(sc));
     expect(oldR.floorZero).toBeGreaterThan(0);
     const ordinary = Object.keys(sc.graphs).filter(g => !FIX.oldReserve.includes(g) && !sc.graphs[g]!.reflex);
     expect(runRate(newR.stats, ordinary)).toBeGreaterThan(runRate(oldR.stats, ordinary));

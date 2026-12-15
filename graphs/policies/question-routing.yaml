@@ -146,7 +146,7 @@ rules:
 
 # HAND→TC: an already delegated missing prerequisite needs a door, not a coordinator decision.
 hand_coordinator_questions:
-  role: HAND
+  roles: [HAND, HAND-T1]
   recipients: [TC]
   rules:
     - id: hand-coordinator-open-prerequisite

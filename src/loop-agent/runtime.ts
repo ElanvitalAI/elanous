@@ -1,3 +1,4 @@
+import { budget, createPhaseClock, tickHasTime, withTickBudget, TickBudgetExpired, type TickBudget } from '../kit/tick-clock/index.js';
 // LOOP-AGENT v2 generic shell — the runtime: body tick (L1) ⊕ voice turn ⊕ L0 escalation ⊕ heartbeat ⊕ audit ⊕ self-learning.
 //
 // 세 얼굴:
@@ -20,7 +21,7 @@ import { join } from 'node:path';
 import { appendRetro, beginSmart, failureCause, fileSmartStore, humanMemory, readRetros, retro, retroDue, retroLine, shellIntent, shellPlan, type ActionRow, type RetroEntry, type ShellPlan, type SmartConfig } from './v3/smart.js';
 import type { AgentSoul } from './v3/agent-yaml.js';
 import { classifyVoiceReply, openingSentence } from './voice-refusal.js';
-import { raise as raiseIncident, readback as incidentReadback, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
+import { incidentReadStats, raise as raiseIncident, readback as incidentReadback, tick as incidentTick, type IncidentIo, type Readback } from '../kit/incident/index.js';
 import { errorLine } from '../kit/incident/read-failure.js';
 import { importanceBatches, loadMailImportance, noteVoiceSeen, type ImportanceVerdict } from '../kit/mail-importance/index.js';
 import { checkAgentOutcomes, contractFor, expectOutcome, loadOutcomeContracts } from '../kit/outcome-check/index.js';
@@ -28,8 +29,8 @@ import { escalationOwner, loadDecisionRouting, ownersPrimer, routeDecisionLive }
 import { afterOutcomeWriteHook, type ElanMemoryWriteHookResult, type ElanOutcomeEvent } from '../kit/elan-memory/index.js';
 import { AGENT_LEVELS, addCandidate, addLesson, decideLesson, maintainLessons, notePattern, readPendingVoiceDigest, recall, seatCommonRecall, type AgentLevel, type AgentMemory, type AgentState, type Recall, type VoiceDigestEntry } from './memory.js';
 
-import type { Subject, Observation, PlannedAction, ActionResult, BodyCtx, ActionDef, AgentBody, VoiceLlm, AgentPorts, TickReport, V2TickHookOption } from './runtime-types.js';
-export type { Subject, Observation, PlannedAction, ActionResult, BodyCtx, ActionDef, AgentBody, VoiceLlm, AgentPorts, TickReport, V2TickHookOption } from './runtime-types.js';
+import type { Subject, Observation, PlannedAction, ActionResult, BodyCtx, ActionDef, AgentBody, VoiceLlm, AgentPorts, TickReport, V2TickHookOption, ActSteps } from './runtime-types.js';
+export type { Subject, Observation, PlannedAction, ActionResult, BodyCtx, ActionDef, AgentBody, VoiceLlm, AgentPorts, TickReport, V2TickHookOption, ActSteps } from './runtime-types.js';
 
 export const beatName = (id: string): string => `loop:${id}`;
 import { noteSubject } from './runtime-subject.js';
@@ -104,7 +105,10 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
     return { status: 'parked', line: `${key}: ${streaks[key]!.n}번 연속 실패로 멈춤(${streaks[key]!.parkedAt!.slice(5, 16)}Z · ${PARK_RETRY_H}h 뒤 한 번 다시)` };
   let r: ActionResult;
   try { r = await def.run(pa.target, { ...ctx, obs, by }); }
-  catch (e) { r = { ok: false, line: `${key} 실패 — ${e instanceof Error ? e.message : String(e)}` }; }
+  catch (e) {
+    r = e instanceof TickBudgetExpired ? { ok: false, deferred: true, line: `${key}: ${e.message}` }
+      : { ok: false, line: `${key} 실패 — ${e instanceof Error ? e.message : String(e)}` };
+  }
   if (r.deferred) {
     mem.appendCase({ at, kind: 'act-deferred', subject: key, why: `${r.line} · 이유: ${pa.why}`, decidedBy: by, supervisedBy: card.supervisor });
     return { status: 'deferred', line: r.line };
@@ -159,14 +163,52 @@ interface TickRun {
   readonly card: AgentCard; readonly body: AgentBody; readonly ports: AgentPorts; readonly now: Date; readonly at: string;
   readonly lvl: AgentLevel; readonly state: AgentState; ctx: BodyCtx | null;
   readonly smart: ShellSmart | null; planOut: ShellPlan | null; smartRows: ActionRow[]; learned: { created: string[]; promoted: string[] } | null; retro: RetroEntry | null;
+  readonly budget: TickBudget<string[]> | null;
+  readonly budgetDeferred: Set<string>;
+  judged: boolean;
   obs: Observation | null; ok: boolean | null; err: string | null; subjectLost: boolean;
   plan: PlannedAction[]; actionSlotsUsed: number; acted: string[]; refused: string[]; failed: string[]; candidates: string[]; promoted: string[]; journal: JournalRow[];
   breach: TickReport['breach']; escalated: boolean; walked: string[];
   /** DETECT-TO-ACTION: why each planned action waits (cooldown · parked) — the 11-27 journals counted these as «거절». */
   deferred: string[];
   readback: TickReport['readback'] | null;
+  /** DSP-ACT-HOT-PATH: the act step's own wall clock (the tick's) · its sections land in last-tick budget.actSteps. */
+  readonly clock: () => number;
+  actSteps: ActSteps | null;
   v2?: V2TickHookOption | null;
   v2MemoryWrite?: ElanMemoryWriteHookResult | null;
+}
+
+function provisionalKpi(r: TickRun): boolean {
+  return !r.judged && (r.budget !== null || r.budgetDeferred.has('observe'));
+}
+
+function tickKpiLine(r: TickRun, value: number | null): string {
+  const line = kpiLine(r.card.kpi, value);
+  return provisionalKpi(r) ? `잠정(partial) · ${line}` : line;
+}
+
+
+function startActSteps(r: TickRun) {
+  const sec = (ms: number): number => Math.round(ms / 100) / 10;
+  const acc = { closedLoop: 0, raiseObserved: 0, plan: 0, actions: 0 };
+  const reads0 = incidentReadStats();
+  let slow: { key: string; ms: number } | null = null;
+  const timeSync = <T>(name: keyof typeof acc, fn: () => T): T => { const t0 = r.clock(); try { return fn(); } finally { acc[name] += r.clock() - t0; } };
+  return {
+    timeSync,
+    async time<T>(name: keyof typeof acc, fn: () => Promise<T>): Promise<T> { const t0 = r.clock(); try { return await fn(); } finally { acc[name] += r.clock() - t0; } },
+    async action<T>(key: string, fn: () => Promise<T>): Promise<T> {
+      const t0 = r.clock();
+      try { return await fn(); } finally { const ms = r.clock() - t0; acc.actions += ms; if (!slow || ms > slow.ms) slow = { key, ms }; }
+    },
+    finish(): void {
+      const reads = incidentReadStats();
+      const done = slow as { key: string; ms: number } | null;
+      r.actSteps = { closedLoop: sec(acc.closedLoop), raiseObserved: sec(acc.raiseObserved), plan: sec(acc.plan), actions: sec(acc.actions),
+        incidentReads: reads.n - reads0.n, incidentReadSec: sec(reads.ms - reads0.ms), ...(done ? { slowestAction: `${done.key} ${sec(done.ms)}s` } : {}) };
+    },
+  };
 }
 
 const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
@@ -179,10 +221,20 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     r.ctx = { now, card, state, recall: rc, level: r.lvl };
     try { r.obs = await r.body.observe(r.ctx); }
     catch (e) {
+      if (e instanceof TickBudgetExpired) {
+        r.budgetDeferred.add('observe');
+        r.ctx = null; // an interrupted observation did not construct a plan snapshot
+        r.obs = { partial: true, kpi: null, subjects: [], facts: [e.message] };
+        return 'unknown';
+      }
       r.err = errorLine(e); // LOOP-READ-INCIDENT ⓓ: message first line ⊕ code location — never «?»
       mem.appendCase({ at, kind: 'observe-error', subject: card.subject || card.id, why: r.err, decidedBy: card.address, supervisedBy: card.supervisor });
       r.subjectLost = noteSubject(card, ports, state, false, at, `observe error: ${r.err}`);
       return 'error';
+    }
+    if (r.obs.partial) {
+      r.budgetDeferred.add('observe');
+      return 'unknown';
     }
     r.ok = kpiOk(card.kpi, r.obs.kpi);
     r.subjectLost = noteSubject(card, ports, state, !r.obs.unreadable && (r.obs.kpi !== null || r.obs.subjects.length > 0), at,
@@ -192,11 +244,14 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
   async act(r) {
     const { card, ports, now, at, state } = r; const mem = ports.memory; const obs = r.obs; const ctx = r.ctx;
     if (!obs || !ctx) return 'ok';
-    if (ports.incidents && r.lvl !== 'shadow') await closedLoop(r, obs, ctx);
-    if (ports.incidents && r.lvl !== 'shadow') raiseObserved(r, obs);
+    // DSP-ACT-HOT-PATH (12-15 20:14 · act 294.5 s · every planned action budget-deferred): each section of the act step is timed
+    // so last-tick names WHERE the act went (closed loop · raised incidents · plan · actions) instead of one number.
+    const steps = startActSteps(r);
+    if (ports.incidents && r.lvl !== 'shadow' && tickHasTime()) await steps.time('closedLoop', () => closedLoop(r, obs, ctx));
+    if (ports.incidents && r.lvl !== 'shadow') steps.timeSync('raiseObserved', () => raiseObserved(r, obs));
     // A planned action outside the card's rights (not granted yet · narrowed by policy) is recorded as «planned», not refused —
     // once per target per cooldown — so a body can carry an action its L0 has not switched on.
-    const planned = r.lvl === 'shadow' ? [] : r.smart ? smartPlan(r, r.body.plan(obs, ctx)) : r.body.plan(obs, ctx);
+    const planned = steps.timeSync('plan', () => r.lvl === 'shadow' ? [] : r.smart ? smartPlan(r, r.body.plan(obs, ctx)) : r.body.plan(obs, ctx));
     const handoff = r.lvl !== 'shadow' && !planned.length ? r.body.planHandoff?.(ctx) : null;
     if (handoff) {
       try {
@@ -216,7 +271,10 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       mem.appendCase({ at, kind: 'planned', subject: `${pa.action}:${pa.target}`, why: `권한 꺼짐(카드 rights.actions 밖) — ${pa.why}`, decidedBy: card.address, supervisedBy: card.supervisor });
     }
     // a parked target does not take a slot of max_per_tick from the targets that can still move (SUPERVISOR-JOURNAL-DEFECTS)
-    r.plan = planned.filter(p => {
+    const carried = new Set(r.budget?.resumeFrom() ?? []);
+    const keyOf = (p: PlannedAction) => JSON.stringify([p.action, p.target]);
+    const queue = carried.size ? [...planned.filter(p => carried.has(keyOf(p))), ...planned.filter(p => !carried.has(keyOf(p)))] : planned;
+    r.plan = queue.filter(p => {
       if (!card.rights.actions.includes(p.action) || isParked(state, `${p.action}:${p.target}`, now)) return false;
       if (r.body.slotLimitedActions?.has(p.action)) return true;
       if (r.actionSlotsUsed >= card.rights.maxPerTick) return false;
@@ -228,8 +286,18 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       mem.appendCase({ at, kind: 'planned', subject: `${pa.action}:${pa.target}`, why: `shadow — ${pa.why}`, decidedBy: card.address, supervisedBy: card.supervisor });
     // a failure streak older than the pattern window is forgotten (its target is long gone or long fixed)
     for (const [k, v] of Object.entries(state.failStreak ?? {})) if (now.getTime() - Date.parse(v.since) > PARK_KEEP_DAYS * 86_400_000) delete state.failStreak![k];
+    const pending: string[] = [];
     for (const pa of r.plan) {
-      const res = await runAction(card, r.body, ports, ctx, obs, pa, card.address);
+      if (!tickHasTime()) {
+        r.budgetDeferred.add('act');
+        pending.push(keyOf(pa));
+        continue;
+      }
+      const res = await steps.action(`${pa.action}:${pa.target}`, () => runAction(card, r.body, ports, ctx, obs, pa, card.address));
+      if (res.status === 'deferred' && r.budget) {
+        r.budgetDeferred.add('act');
+        pending.push(keyOf(pa));
+      }
       if (res.status === 'acted' && ports.incidents) {
         // the body's own receipt (mail seen) AND the result contract (assign → claimed · claim-for → the hand's turn) when
         // contracts.yaml names one and the body's receipt is a different one — a seen mail is not a claimed cell
@@ -244,6 +312,8 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
         outcome: res.status === 'acted' ? 'acted' : 'unacted', resolvedAt: at, ...(res.status === 'failed' ? { cause: failureCause(res.line, pa.target) } : {}) });
       if (res.journal) r.journal.push(res.journal); // a cooldown skip carries no journal row — it is not a correction
     }
+    r.budget?.checkpoint(pending);
+    steps.finish();
     return 'ok';
   },
   async learn(r) {
@@ -262,8 +332,9 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
   },
   async judge(r) {
     const { card, ports, now, at, state } = r; const mem = ports.memory; const obs = r.obs;
-    if (!obs) return 'ok';
+    if (!obs || obs.partial || r.budgetDeferred.has('observe')) return 'ok';
     // KPI breach — speak once in the channel; card the L0 once if it lasts
+    r.judged = true;
     const step = breachStep({ ok: state.kpiOk, since: state.breachSince }, r.ok, at);
     r.breach = step.event; state.breachSince = step.next.since;
     if (r.breach === 'new') {
@@ -359,17 +430,19 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       return 'ok';
     }
     const obs = r.obs!;
-    if (r.ok !== null) state.kpiOk = r.ok;
-    state.lastKpi = obs.kpi; state.kpiHistory.push({ at, v: obs.kpi });
+    if (!provisionalKpi(r)) {
+      if (r.ok !== null) state.kpiOk = r.ok;
+      state.lastKpi = obs.kpi; state.kpiHistory.push({ at, v: obs.kpi });
+    }
     state.lastTickAt = at; state.ticks += 1;
     mem.writeState(state);
     // SUPERVISOR-CORRECTION-JOURNAL — one line per correction ⊕ the rollup of windows that ended (OP digest ⊕ ws:supervisors)
     try { appendJournal(mem.root, r.journal); } catch { /* fail-soft: the cases row keeps it */ }
     if (ports.rollup) { try { emitWindowRollups(mem.root, card.id, r.now, ports.rollup); } catch { /* fail-soft */ } }
-    mem.appendCase({ at, kind: 'tick', subject: card.kpi.name, why: `${kpiLine(card.kpi, obs.kpi)} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length}/${r.plan.length}${r.refused.length ? ` · 거절 ${r.refused.length}` : ''}${r.failed.length ? ` · 실패 ${r.failed.length}` : ''}${deferredLine(r.deferred)}`,
-      decidedBy: card.address, supervisedBy: card.supervisor, extra: { level: r.lvl, ...(r.walked.join('>') !== 'observe>act>learn>judge>finish' ? { walked: r.walked } : {}) } });
+    mem.appendCase({ at, kind: 'tick', subject: card.kpi.name, why: `${tickKpiLine(r, obs.kpi)} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length}/${r.plan.length}${r.refused.length ? ` · 거절 ${r.refused.length}` : ''}${r.failed.length ? ` · 실패 ${r.failed.length}` : ''}${deferredLine(r.deferred)}`,
+      decidedBy: card.address, supervisedBy: card.supervisor, extra: { level: r.lvl, ...(r.budgetDeferred.size ? { partial: true, deferred: [...r.budgetDeferred] } : {}), ...(r.walked.join('>') !== 'observe>act>learn>judge>finish' ? { walked: r.walked } : {}) } });
     ports.beat({ name: beatName(card.id), saw: obs.subjects.length, everyMin: card.heartbeatEveryMin, last: at });
-    if (r.smart?.cfg.retro) smartRetro(r);
+    if (r.smart?.cfg.retro && tickHasTime()) smartRetro(r);
     return 'ok';
   },
 };
@@ -489,7 +562,7 @@ export function writeRetro(i: { memory: AgentMemory; card: Pick<AgentCard, 'id' 
  *  sims and tests that do not inject it never touch live stores. A throw = `fail` (the walk goes on to the terminal). */
 export type TickNodeRunner = (agentId: string) => Promise<StepOutcome>;
 
-export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: AgentPorts, now = new Date(), opts: { graph?: TickGraph; policies?: Readonly<Record<string, number>>; smart?: ShellSmart | null; nodeRunners?: Readonly<Record<string, TickNodeRunner>>; v2?: V2TickHookOption | null } = {}): Promise<TickReport> {
+export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: AgentPorts, now = new Date(), opts: { graph?: TickGraph; policies?: Readonly<Record<string, number>>; smart?: ShellSmart | null; nodeRunners?: Readonly<Record<string, TickNodeRunner>>; v2?: V2TickHookOption | null; clockMs?: () => number } = {}): Promise<TickReport> {
   return withPolicies(opts.policies ?? baseCard.policies, async () => {
     if (ports.writeFrozen?.()) {
       return { id: baseCard.id, at: now.toISOString(), level: levelOf(baseCard, ports.memory).level,
@@ -498,9 +571,25 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
         error: 'HQ write freeze is active' };
     }
     const mem = ports.memory; const card = nowCard(baseCard, mem); const at = now.toISOString();
-    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state: mem.readState(), ctx: null, obs: null, ok: null, err: null, subjectLost: false,
+    const policies = opts.policies ?? baseCard.policies ?? {};
+    const clock = opts.clockMs ?? Date.now;
+    const phases = createPhaseClock(clock);
+    const state = mem.readState();
+    const checkpointKey = 'tick-budget:actions';
+    const wall = policies.tick_wall_budget_sec === undefined ? null : budget<string[]>('tick_wall_budget_sec', policies, {
+      clock,
+      load: () => state.marks?.[checkpointKey]?.split('\n'),
+      save: keys => {
+        if (keys.length) (state.marks ??= {})[checkpointKey] = keys.join('\n');
+        else if (state.marks) delete state.marks[checkpointKey];
+      },
+    });
+    const finishReserveMs = (policies.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
+    const actReserveMs = (policies.tick_act_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
+    const maintenanceReserveMs = (policies.tick_maintenance_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
+    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state, budget: wall, budgetDeferred: new Set(), judged: false, ctx: null, obs: null, ok: null, err: null, subjectLost: false,
       plan: [], actionSlotsUsed: 0, acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
-      smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null, v2: opts.v2 ?? null, v2MemoryWrite: null };
+      smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null, clock, actSteps: null, v2: opts.v2 ?? null, v2MemoryWrite: null };
     const g = opts.graph ?? DEFAULT_TICK_GRAPH;
     const visits = new Map<string, number>();
     let node = g.entry;
@@ -510,7 +599,21 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
       const v = (visits.get(node) ?? 0) + 1; visits.set(node, v);
       if (v > (n.max_visits ?? 1)) break;
       const hook = n.kind ? opts.nodeRunners?.[n.kind] : undefined;
-      const out: StepOutcome = hook ? (r.lvl === 'off' ? 'ok' : await hook(card.id).catch((): StepOutcome => 'error')) : n.step === 'gate' ? 'ok' : await STEP[n.step](r);
+      const execute = async (): Promise<StepOutcome> => hook
+        ? (r.lvl === 'off' ? 'ok' : await hook(card.id).catch((): StepOutcome => 'error'))
+        : n.step === 'gate' ? 'ok' : STEP[n.step](r);
+      const reserve = n.step === 'finish' ? 0 : finishReserveMs
+        + (n.step === 'observe' || n.step === 'act' ? maintenanceReserveMs : 0)
+        + (n.step === 'observe' ? actReserveMs : 0);
+      const slice = wall?.slice(Infinity, reserve);
+      const required = n.step === 'observe' || n.step === 'act' || n.step === 'finish';
+      let out: StepOutcome;
+      if (slice && !required && !slice.hasTime()) {
+        r.budgetDeferred.add(n.node_id);
+        out = 'ok';
+      } else {
+        out = await phases.time(n.node_id, () => slice ? withTickBudget(slice, execute) : execute());
+      }
       if (n.step !== 'gate') r.walked.push(n.step);
       const next = g.edges.find(e => e.from === node)?.map[out];
       if (!next) break;
@@ -523,8 +626,8 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     if (r.lvl === 'off') return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false };
     if (r.err !== null) return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false, error: r.err, ...(r.subjectLost ? { subjectLost: true } : {}) };
     const kpi = r.obs?.kpi ?? null;
-    const line = kpiLine(card.kpi, kpi);
-    return { ...base, kpi, kpiOk: r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
+    const line = tickKpiLine(r, kpi);
+    return { ...base, ...(r.obs?.phaseMs ? { phaseMs: { ...r.obs.phaseMs } } : {}), ...(r.budgetDeferred.size ? { partial: true as const } : {}), ...(wall ? { budget: { phases: phases.phases(), deferred: [...r.budgetDeferred], ...(r.actSteps ? { actSteps: r.actSteps } : {}) } } : {}), kpi, kpiOk: provisionalKpi(r) ? null : r.ok, kpiLine: r.obs?.summary ? `${line} · ${r.obs.summary}` : line, subjects: r.obs?.subjects.length ?? 0, planned: r.plan.length, acted: r.acted, refused: r.refused, failed: r.failed, ...(r.deferred.length ? { deferred: r.deferred } : {}),
       breach: r.breach, escalated: r.escalated, ...(r.subjectLost ? { subjectLost: true } : {}),
       ...(r.planOut ? { plan: r.planOut } : {}), ...(r.learned && (r.learned.created.length || r.learned.promoted.length) ? { learned: r.learned } : {}), ...(r.retro ? { retro: retroLine(r.retro) } : {}), ...(r.readback ? { readback: r.readback } : {}),
       ...(r.v2MemoryWrite ? { v2MemoryWrite: r.v2MemoryWrite } : {}) };

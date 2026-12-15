@@ -13,6 +13,21 @@ import type { ReviewVerdict } from './staged-harness.js';
 import type { ReviewVerdict as ReviewVerdictKind, ReviewResult } from '../agent-substrate/pr-reviewer.js';
 import { debug } from '../debug/log.js';
 
+/** The last JSON object in the reply carrying a verdict. */
+export function parsePlainVerdict(reply: string): { verdict: string; mustFix: string[]; summary: string } | null {
+  // Consume JSON strings whole so braces in summaries and findings stay inside the verdict.
+  const found = reply.match(/\{(?:[^{}"]|"(?:[^"\\]|\\.)*")*\}/gu);
+  for (const raw of (found ?? []).reverse()) {
+    try {
+      const j = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof j.verdict !== 'string') continue;
+      const fix = Array.isArray(j['must-fix']) ? j['must-fix'].map(String) : [];
+      return { verdict: j.verdict, mustFix: fix, summary: typeof j.summary === 'string' ? j.summary : '' };
+    } catch { /* next */ }
+  }
+  return null;
+}
+
 /** 무결성 게이트 결과의 최소 형상(runIntegrityGate GateResult 구조적 subset). */
 export interface GateLike {
   passed: boolean;

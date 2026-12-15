@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46346-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Exercise the lease and mirror entrypoints and require a green receipt for the current head in the landing decision."
+    }
+  }
+}

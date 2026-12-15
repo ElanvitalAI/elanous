@@ -1,7 +1,7 @@
-// BOOTH-STUDIO-GPU-SOURCE — Booth Studio photo-to-3D: own key or granted seat within $0.10, CPU fallback
+// BOOTH-STUDIO-GPU-SOURCE — photo-to-3D with a granted seat within $0.10, or no GLB when GPU access is unavailable.
 // (SIMKIT 내부 문서 `SIMKIT` §4). run() drives the REAL route code (src/kit/booth-studio-gpu/convert.ts)
 // against fake devices in ctx.universeRoot and checks each done-when line against independent literals.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
 import { convertPhotoTo3d, glbBytes, type RouteEvent } from '../../../kit/booth-studio-gpu/convert.js';
@@ -42,12 +42,12 @@ function remoteGlb(): Buffer {
   return buf;
 }
 
-/** The fake device tier inside the scenario universe: the seat relay's /v1/grant/run and the model host. */
+/** The fake seat relay serves both the run response and the GLB file. */
 function fakeRemote(glb: Buffer, cost: string): typeof globalThis.fetch {
   return Object.assign(async (url: string | URL | Request) => {
     const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
     if (href.includes('/v1/grant/run')) {
-      return new Response(JSON.stringify({ ok: true, job: 'image-to-3d', output: { modelUrl: 'https://models.example.test/prop.glb', format: 'glb' }, cost, left: '$0.97', seconds: 36 }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ ok: true, job: 'image-to-3d', output: { modelUrl: new URL('/v1/grant/files/prop', href).href, format: 'glb' }, cost, left: '$0.97', seconds: 36 }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response(new Uint8Array(glb), { status: 200, headers: { 'content-type': 'model/gltf-binary' } });
   }, { preconnect: () => {} });
@@ -66,7 +66,7 @@ const SIM_APPROVAL = {
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'BOOTH-STUDIO-GPU-SOURCE',
-    title: "Booth Studio photo-to-3D: own key or granted seat within $0.10, CPU fallback",
+    title: 'Photo-to-3D within $0.10 with a granted seat, or a connection prompt without GPU access',
     async run(ctx) {
       const universe = ctx.universeRoot;
       const fail = (diff: string, reason: string) => ({ ok: false as const, diff, reason });
@@ -94,34 +94,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return fail('no converted event for the seat route', 'seat-event-missing');
       }
 
-      // Done-when 2: 좌석 없으면 CPU 폴백 — no live seat (expired) ⇒ the CPU route still produces one 3D asset.
-      const cpuOut = join(universe, 'cpu-fallback', 'prop.glb');
-      const cpuSeats = join(universe, 'cpu-fallback', 'seats.json');
-      writeSeats(cpuSeats, [seatEntry(Date.now() - 86_400_000)]);
-      const cpuEvents: RouteEvent[] = [];
-      const cpuResult = await convertPhotoTo3d(PHOTO, {
-        outPath: cpuOut, seatsPath: cpuSeats, policy: SIM_POLICY, approval: SIM_APPROVAL,
-        fetch: fakeRemote(remoteGlb(), '$0.03'), onEvent: (e) => cpuEvents.push(e),
+      // Done-when 2: an expired seat and no own key leave only the photo and the connection prompt.
+      const unavailableDir = join(universe, 'gpu-unavailable');
+      const unavailableSeats = join(unavailableDir, 'seats.json');
+      writeSeats(unavailableSeats, [seatEntry(Date.now() - 86_400_000)]);
+      const unavailableEvents: RouteEvent[] = [];
+      const unavailable = await convertPhotoTo3d(PHOTO, {
+        outPath: join(unavailableDir, 'prop.glb'), seatsPath: unavailableSeats, policy: SIM_POLICY, approval: SIM_APPROVAL,
+        fetch: fakeRemote(remoteGlb(), '$0.03'), onEvent: (e) => unavailableEvents.push(e),
       });
-      if (!cpuResult.ok || cpuResult.source !== 'cpu') {
-        return fail(`CPU fallback did not convert: ${JSON.stringify({ ok: cpuResult.ok, source: cpuResult.source })}`, 'cpu-fallback-failed');
+      if (unavailable.ok !== false || unavailable.reason !== 'connect') {
+        return fail(`expected a connection prompt: ${JSON.stringify({ ok: unavailable.ok, reason: unavailable.reason })}`, 'gpu-connect-missing');
       }
-      const cpuGlb = readFileSync(cpuOut);
-      if (!glbBytes(cpuGlb)) {
-        return fail('CPU fallback did not write one GLB 3D asset', 'cpu-glb-missing');
+      const glbCount = readdirSync(unavailableDir, { encoding: 'utf8', recursive: true })
+        .filter(path => path.toLowerCase().endsWith('.glb')).length;
+      if (glbCount !== 0) {
+        return fail(`expected no GLB without GPU access, found ${glbCount}`, 'unexpected-glb');
       }
-      if (cpuResult.costMicros !== 0) {
-        return fail(`CPU fallback cost ${cpuResult.costMicros} is not 0`, 'cpu-cost-not-zero');
+      if (unavailable.costMicros !== 0) {
+        return fail(`unavailable conversion cost ${unavailable.costMicros} is not 0`, 'unavailable-cost-not-zero');
       }
-      if (!cpuEvents.some((e) => e.kind === 'fallback' && e.reason === 'no-seat')) {
-        return fail('no no-seat fallback event before the CPU route', 'cpu-event-missing');
+      if (!unavailableEvents.some((e) => e.kind === 'fallback' && e.reason === 'no-seat')) {
+        return fail('no no-seat fallback event when GPU access is unavailable', 'no-seat-event-missing');
       }
 
       ctx.recorder.event('seat-route', { source: seatResult.source, costMicros: seatResult.costMicros, glbBytes: seatGlb.length });
-      ctx.recorder.event('cpu-fallback', { source: cpuResult.source, costMicros: cpuResult.costMicros, glbBytes: cpuGlb.length });
+      ctx.recorder.event('gpu-unavailable', { reason: unavailable.reason, costMicros: unavailable.costMicros, glbCount });
       ctx.recorder.step('seat-within-ceiling', 1);
-      ctx.recorder.step('cpu-fallback-one-glb', 1);
-      ctx.recorder.event('simkit.metric', { name: 'booth_studio_conversions', value: 2 });
+      ctx.recorder.step('gpu-unavailable-no-glb', 1);
+      ctx.recorder.event('simkit.metric', { name: 'booth_studio_conversions', value: 1 });
       return { ok: true };
     },
   },

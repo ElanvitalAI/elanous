@@ -12,7 +12,7 @@
 //   elanous release recover-landing --run <runId> --merge <full-sha> [--from export-check] [--repo-root <path>] [--no-partial] [--json]
 //   elanous release rehearsal tick [--apply] [--checkout <dir>] [--shards <n>] [--remote <host>] [--recovery-run <id>] [--json]
 //   elanous release preflight --version <x.y.z> [--publish-at <iso>] [--json]   (컷 − 60분 main export 포함 사전 점검 · 읽기 전용 · ⛔ 있으면 exit 1)
-//   elanous release cut-branch --version <x.y.z> [--base <sha>] --pick <sha>... [--append] [--dry-run]
+//   elanous release cut-branch --version <x.y.z> [--base <sha>] --pick <sha>... [--repo-root <path>] [--append] [--dry-run]
 //     (--append 에서 --base 생략: 런 원장 version-release 기록 또는 release/<v> 끝의 첫 부모에서 스스로 찾는다)
 //
 // 🩸 계기(2026-09-25 v0.1.0 첫 공개): 손으로 밟은 절차에서 둘을 빠뜨릴 뻔했다 — 공개본 git 커밋(판 커밋이 공개본 커밋이 된다) ·
@@ -52,7 +52,11 @@ import { hqCliWriteAllowed, type HqDeps } from '../hq/hq.js';
 import { fileLeaseStore } from '../hq/lease.js';
 import { isIsolatedLedgerWriteRoot } from '../hq/ledger-write-target.js';
 import { runUnattendedRelease, type UnattendedReleaseDeps } from '../../scripts/release-loop/unattended-release.js';
+import { releaseLoopGraphId } from '../loops/trigger-release-readiness.js';
+import { readGraphContext } from '../../scripts/release-loop/node-verdict.js';
+import { runNpmPublish, type NpmPublishContext, type NpmPublishResult } from '../../scripts/release-loop/npm-publish-node.js';
 import { publishAtError } from '../../scripts/release-loop/publish-at.js';
+import { gitPushTimeoutMs } from '../git-fs/push-policy.js';
 import { cutReleaseBranch } from '../../scripts/release-loop/cut-branch.js';
 import { planResumeReleaseRun, recoverLandingPartialOption, recoverReleaseRun, recoverReleaseRunFromLanding, resumeReleaseRun, ReleaseRecoverStopped, type RecoverReleaseDeps } from '../../scripts/release-loop/resume-release.js';
 import type { AcceptedRegression } from '../../scripts/release-loop/resume.js';
@@ -127,7 +131,10 @@ export function installedNexusFirstRun(binary: string, home: string, env: NodeJS
 }
 
 export const defaultRunner: Runner = (command, args, cwd, opts = {}) => {
-  const r = spawnSync(command, [...args], { cwd, encoding: 'utf8', env: opts.env ?? process.env, input: opts.input, maxBuffer: 256 * 1024 * 1024 });
+  const r = spawnSync(command, [...args], {
+    cwd, encoding: 'utf8', env: opts.env ?? process.env, input: opts.input, maxBuffer: 256 * 1024 * 1024,
+    ...(command === 'git' && args[0] === 'push' ? { timeout: gitPushTimeoutMs() } : {}),
+  });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.error ? String(r.error) : (r.stderr ?? '') };
 };
 
@@ -442,6 +449,50 @@ export async function publishRelease(opts: { dir: string; notesFile: string; yes
   return { published: true, steps, ...(dmgReceipt ? { dmgReceipt } : {}) };
 }
 
+function isReleaseGraphNode(nodeId: 'publish' | 'verify'): boolean {
+  if (!process.env.ELANOUS_GRAPH_CONTEXT) return false;
+  const context = readGraphContext();
+  return context.graphId === releaseLoopGraphId && context.nodeId === nodeId;
+}
+
+export type NpmPublisher = (context: NpmPublishContext) => Promise<NpmPublishResult>;
+export interface ManualPublishResult {
+  published: boolean;
+  steps: PublishStep[];
+  npmResult?: NpmPublishResult;
+}
+
+/** The manual lane reuses the graph's npm publisher after the GitHub release succeeds. */
+export async function publishManualRelease(
+  opts: { dir: string; notesFile: string; yes?: boolean; repoRoot?: string; instanceRoot?: string; ledgerRoot?: string; log?: (line: string) => void },
+  run: Runner = defaultRunner,
+  publishNpm: NpmPublisher = runNpmPublish,
+): Promise<ManualPublishResult> {
+  const release = await publishRelease(opts, run);
+  if (!release.published) return release;
+
+  const manifest = readManifest(opts.dir);
+  const npmResult = await publishNpm({
+    // Keep the shared publisher's registry propagation window (40 minutes by default).
+    input: { version: manifest.version },
+    outputs: {
+      prepare: { candidate: join(manifest.distDir, 'elanous.tgz') },
+      publish: { outcome: 'ok' },
+    },
+  });
+  const success = npmResult.outcome === 'ok' && npmResult.npm !== 'staged-not-visible' && Boolean(npmResult.npm);
+  const summary = npmResult.summary.replace(/\s+/g, ' ').trim().slice(0, 500);
+  const diagnostic = npmResult.diagnostic?.replace(/\s+/g, ' ').trim().slice(0, 500);
+  (opts.log ?? console.log)(`${success ? '✅' : '⛔'} npm ${manifest.version}: ${summary}${diagnostic ? ` · ${diagnostic}` : ''}`);
+  return { ...release, npmResult };
+}
+
+export function manualPublishSucceeded(result: ManualPublishResult): boolean {
+  return !result.published || (result.npmResult?.outcome === 'ok'
+    && result.npmResult.npm !== undefined
+    && result.npmResult.npm !== 'staged-not-visible');
+}
+
 // ── yank(릴리스 내리기 · CEO 09-26 승인 · 로드맵 #2) ─────────────────────────────────────────
 // 지우지 않고 «내린다»: 대상 판을 pre-release 로 강등 ⊕ Latest 해제 ⊕ 제목에 (yanked) → 직전 안정 판에 Latest.
 // 그러면 `latest/download/install.sh` 가 직전 판을 준다. 자산은 남는다 — 판을 고정한 사용자(`ELANOUS_VERSION=`)도
@@ -645,11 +696,17 @@ export function checkReleaseNotesPage(
 }
 
 export async function verifyRelease(
-  opts: { version?: string; publicRepo?: string; docsResultPath?: string; docsResult?: VerifyDocsResult | null; log?: (l: string) => void },
+  opts: { version?: string; publicRepo?: string; docsResultPath?: string; docsResult?: VerifyDocsResult | null; requireNpmPublished?: boolean; log?: (l: string) => void },
   run: Runner = defaultRunner,
 ): Promise<{ ok: boolean; error?: string; versionLine: string; installerUrl: string; steps?: { install: number | null; selfUpdate: number | null; uninstall: number | null; daemonStop: number | null }; state?: { memory: boolean; logs: LogRoundTrip }; notesPage?: NotesPage; notesDetail?: string; daemonStopped?: boolean; nexusFirstRun?: NexusFirstRunReceipt }> {
   const log = opts.log ?? ((l: string) => console.log(l));
   if (opts.version !== undefined && !isReleaseVersion(opts.version)) throw new Error(`버전 모양이 아니다: ${opts.version}`);
+  if (opts.requireNpmPublished) {
+    if (!opts.version) throw new Error('An explicit version is required to verify npm publication');
+    const npm = run('npm', ['view', `elanous@${opts.version}`, 'version'], process.cwd());
+    if (npm.status !== 0 || npm.stdout.trim() !== opts.version)
+      throw new Error(`npm elanous@${opts.version} is not visible in the registry (rc=${npm.status}; observed=${npm.status === 0 ? npm.stdout.trim() || 'empty' : 'unavailable'})`);
+  }
   const repo = opts.publicRepo ?? DEFAULT_PUBLIC_REPO;
   const installerUrl = `https://github.com/${repo}/releases/${opts.version ? `download/v${opts.version}` : 'latest/download'}/install.sh`;
   const root = mkdtempSync(join(tmpdir(), 'elanous-release-verify-'));
@@ -837,6 +894,121 @@ export function formatResumeGatePlan(mode: 'not-run' | 'partial' | 'full', reaso
   if (mode === 'not-run') return 'gate 실행 없음';
   if (mode === 'full') return `전체 gate${reason ? ` (${reason})` : ''}`;
   return `부분 gate 계획 ${partial.requested && partial.applied ? `${partial.files}파일${partial.invalidatedShardIds?.length ? ` · 손상 receipt 재측 ${partial.invalidatedShardIds.join(',')}` : ''}` : '미상'}`;
+}
+
+/** Build the notes artifact consumed by prepare and publish from the recorded Git cut. */
+export async function stageReleaseNotes(
+  options: { version: string; to: string; out: string; from?: string },
+  deps: { cwd?: string; root?: string; ledgerRoot?: string; redactionsPath?: string; callLLM?: (prompt: string) => Promise<string> } = {},
+): Promise<{ from: string; to: string; commits: number; graphRunId?: string; notesWarning?: string }> {
+  const { draftReleaseNotes, readLandedCommits, renderReleaseNotes } = await import('../../scripts/release-notes.js');
+  const { configuredSecretCanaries, homeUserPattern, LEAK_MARKERS, loadPrivateRedactions,
+    privateIdentifierMarkers, scanLeaks } = await import('../../scripts/public-export.js');
+  const { sharedLineFindings } = await import('../../scripts/announce-loop/check-node.js');
+  const { scanSecretCanaries } = await import('../ux-sim/secret-canary.js');
+  const { redactSecretText } = await import('../debug/secret-redaction.js');
+  const { parse: parseYaml } = await import('yaml');
+  const { latestPublishedPreviousVersion } = await import('../../scripts/release-loop/unattended-release.js');
+  const cwd = deps.cwd ?? process.cwd();
+  const git = (args: string[]) => defaultRunner('git', args, cwd);
+  const version = options.version;
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('release notes: version must be x.y.z');
+  if (!options.to) throw new Error('release notes: cut SHA is required');
+  const ledgerRoot = deps.ledgerRoot ?? releaseLedgerRoot();
+  const previousSource = () => {
+    const previous = latestPublishedPreviousVersion(version, ledgerRoot);
+    const record = JSON.parse(readFileSync(join(ledgerRoot, 'release', previous, 'release.json'), 'utf8')) as { sourceCommit?: unknown };
+    if (typeof record.sourceCommit !== 'string' || !record.sourceCommit) throw new Error('release notes: previous release has no source SHA');
+    return record.sourceCommit;
+  };
+  const resolveCommit = (ref: string) => {
+    const result = git(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+    if (result.status !== 0) throw new Error('release notes: cannot resolve a cut SHA');
+    return result.stdout.trim();
+  };
+  const from = resolveCommit(options.from ?? previousSource());
+  const to = resolveCommit(options.to);
+  if (git(['merge-base', from, to]).status !== 0) throw new Error('release notes: cuts do not share Git history');
+  // The release graph creates one version-only commit on top of the landed changes.
+  const versionFiles = new Set(['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json']);
+  const changes = readLandedCommits(from, to, cwd).filter(commit => !(
+    commit.sha === to && commit.subject === `release: ${version}`
+    && commit.files.length > 0 && commit.files.every(file => versionFiles.has(file))
+  ));
+  const draftPath = `release/${version}-draft.md`;
+  const versionDraft = git(['show', `${to}:${draftPath}`]);
+  const fallback = versionDraft.status === 0 ? versionDraft : git(['show', `${to}:release/next.md`]);
+  if (fallback.status !== 0 && !changes.length) throw new Error('release notes: no draft at the fixed cut');
+  const draft = fallback.status === 0 ? fallback.stdout : `# Elanous ${version}\n`;
+  const redactions = loadPrivateRedactions(deps.redactionsPath);
+  if (!redactions) throw new Error('release notes: private identifier list unavailable');
+  const markers = [...LEAK_MARKERS, { marker: 'home-path', pattern: homeUserPattern('') }, ...privateIdentifierMarkers(redactions)];
+  const canaries = configuredSecretCanaries();
+  const leaks = (content: string) => content.includes('\0') || redactSecretText(content) !== content
+    || scanSecretCanaries(canaries, [{ path: draftPath, content, kind: 'static-export' }]).verdict === 'leaked'
+    || scanLeaks(cwd, [draftPath], markers, new Map([[draftPath, content]])).length > 0
+    || content.split(/\r?\n/).some(line => sharedLineFindings(line).includes('B7'));
+
+  const section = /^## What you get[^\S\r\n]*(?:\r?\n|$)([\s\S]*?)(?=^#{1,2}\s|(?![\s\S]))/m;
+  let candidate = draft;
+  let graphRunId: string | undefined;
+  let notesWarning: string | undefined;
+  if (changes.length) {
+    const repoSource = resolve(import.meta.dir, '../..');
+    const policy = (parseYaml(readFileSync(join(repoSource, 'graphs/policies/release-proof.yaml'), 'utf8')) as {
+      notes?: { what_you_get?: unknown; brain?: unknown; timeout_ms?: unknown };
+    }).notes;
+    const mode = policy?.what_you_get ?? 'hard';
+    if (mode !== 'hard' && mode !== 'advisory') throw new Error('release notes: invalid what_you_get policy');
+    const callLLM = deps.callLLM ?? (async (prompt: string) => {
+      const { agentVoiceLlm } = await import('../loop-agent/role-llm.js');
+      if (typeof policy?.brain !== 'string' || typeof policy.timeout_ms !== 'number' || !(policy.timeout_ms > 0)) {
+        throw new Error('release notes: invalid summary brain policy');
+      }
+      const { llm } = agentVoiceLlm({ id: 'release-notes', voice: { role: 'summarizer', model: policy.brain } },
+        { site: 'release-notes', timeoutMs: policy.timeout_ms, declaredModelOnly: true, purpose: 'brain' });
+      if (!llm) throw new Error('release notes: summary brain unavailable');
+      return (await llm.complete('Write public release notes from the supplied changes.', prompt)).text;
+    });
+    const { runGraph } = await import('../graph-runner/runner.js');
+    const input = renderReleaseNotes(draftReleaseNotes(changes.filter(commit => !leaks(commit.subject)), from, to));
+    let rejectedOutput = false;
+    const run = await runGraph(join(repoSource, 'graphs/release-notes/graph.yaml'), {
+      input, quiet: true, routeGraphEvents: false,
+      deps: { root: deps.root ?? effectiveInstanceRoot(), callLLM: async prompt => {
+        const output = await callLLM(prompt);
+        if (leaks(output)) {
+          rejectedOutput = true;
+          throw new Error('release notes: summary failed public leak check');
+        }
+        return output;
+      } },
+    });
+    const [node] = run.nodes;
+    if (rejectedOutput) throw new Error('release notes: summary failed public leak check');
+    if (!node?.ok || typeof node.output !== 'string') throw new Error('release notes: summary graph failed');
+    graphRunId = run.runId;
+    const body = node.output.replace(/ \(#\d+\)/g, '').trim();
+    const heading = `## What you get\n\n${body}\n\n`;
+    candidate = section.test(draft) ? draft.replace(section, () => heading) : `${draft.trimEnd()}\n\n${heading}`;
+    const actual = section.exec(candidate)?.[1]?.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+    if (!actual || !/[\p{L}\p{N}]/u.test(actual)) {
+      notesWarning = `${draftPath}: What you get is empty or missing`;
+      if (mode === 'hard') throw new Error(notesWarning);
+    }
+  }
+  candidate = candidate.replace(/ \(#[0-9]+\)/g, '');
+  if (!candidate.trim() || leaks(candidate)) throw new Error('release notes: public draft failed leak or content check');
+  mkdirSync(dirname(options.out), { recursive: true });
+  const staging = mkdtempSync(join(dirname(options.out), '.release-notes-'));
+  try {
+    const temp = join(staging, 'notes.md');
+    writeFileSync(temp, candidate);
+    renameSync(temp, options.out);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+  return { from, to, commits: changes.length, graphRunId, notesWarning };
 }
 
 export function registerReleaseCommands(program: Command, releaseRunDeps: UnattendedReleaseDeps = {}, landedDeps: LandedButYellowDeps = {}, hqDeps: HqDeps = {}, lightRcDeps: LightRcDeps = {}, rehearsalDeps: RehearsalDeps = {}, resumeDeps: RecoverReleaseDeps = {}, checklistEvidenceReader?: ChecklistEvidenceReader, manualSeatClaimDeps: ManualSeatClaimDeps = {}): void {
@@ -1356,7 +1528,9 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       }
       catch (error) { throw new CliUserError(error instanceof Error ? error.message : String(error)); }
       const data = claimItem(version, id, opts.by, { force: opts.force, reason: opts.reason, actor: process.env.ELANOUS_TRACK || 'cli' });
-      if (json) console.log(JSON.stringify(data)); else console.log(`✅ ${id} 주인 ${opts.by}`);
+      // CELL-CLAIM-BLOCKS-FLEET-PICK: another seat's live lease is kept — the line names it (a failed lease write already threw)
+      const held = data.lease?.outcome === 'held' ? ` · 임대는 ${data.lease.holder} 가 잡고 있음(유지)` : '';
+      if (json) console.log(JSON.stringify(data)); else console.log(`✅ ${id} 주인 ${opts.by}${held}`);
     });
   withContext(checklist.command('unassign <id>').alias('release').description('칸 담당을 명시적으로 해제한다 (빈 --owner 대신 사용 · 이미 비어 있으면 그대로 유지)'))
     .option('--reason <reason>', '담당 해제 사유')
@@ -1480,17 +1654,21 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       await jsonAction(o.json, (log) => yankRelease({ version: o.version, undo: o.undo, publicRepo: o.publicRepo, yes: o.yes, log }), (r) => !r.applied || r.propagated !== false);
     });
   release.command('publish')
-    .description('⛔ 되돌릴 수 없다 — 공개 저장소 푸시 ⊕ GitHub 릴리스. --yes 없으면 보기만')
+    .description('Irreversible. Push the public repository and publish the GitHub release and npm package. Preview without --yes.')
     .requiredOption('--dir <dir>', 'prepare 산출 폴더')
     .requiredOption('--notes-file <file>', '공개용 릴리스 본문(내부 PR 번호·트랙 표식 없이)')
     .option('--yes', '실제로 공개한다')
     .option('--json', '결과 한 줄 JSON(stdout) · 사람 줄은 stderr')
     .action(async (o: { dir: string; notesFile: string; yes?: boolean; json?: boolean }) => {
+      // The release graph publishes npm in its next node.
+      let graphPublish = false;
       await jsonAction(o.json, async (log) => {
-        const r = await publishRelease({ dir: o.dir, notesFile: o.notesFile, yes: o.yes, log });
+        graphPublish = isReleaseGraphNode('publish');
+        const opts = { dir: o.dir, notesFile: o.notesFile, yes: o.yes, log };
+        const r = await (graphPublish ? publishRelease(opts) : publishManualRelease(opts));
         const m = readManifest(o.dir);
         return { ...r, tag: m.tag, publicRepo: m.publicRepo, publicCommit: m.publicCommit, assets: [...new Set([...m.files.map((f) => f.name), 'SHA256SUMS'])].map((name) => join(m.distDir, name)) };
-      }, () => true);
+      }, (r) => graphPublish || manualPublishSucceeded(r));
     });
   release.command('tag')
     .description('이미 발행된 판의 내부 원본 커밋에 주석 태그를 달고 origin 에 push. --yes 없으면 계획만')
@@ -1502,31 +1680,46 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     });
   release.command('verify')
     .description('공개 주소로 끝까지 — 깨끗한 임시 홈에서 설치 → --version → self-update → 제거')
-    .option('--version <x.y.z>', '고정 버전(없으면 latest)')
+    .option('--version <x.y.z>', 'Verify a specific version on npm and GitHub. Defaults to the latest GitHub release.')
     .option('--public-repo <owner/name>', '공개 저장소', DEFAULT_PUBLIC_REPO)
     .option('--docs-result <path>', 'release graph docs 단계 결과 JSON 경로')
     .option('--json', '결과 한 줄 JSON(stdout) · 사람 줄은 stderr')
     .action(async (o: { version?: string; publicRepo: string; docsResult?: string; json?: boolean }) => {
-      await jsonAction(o.json, (log) => verifyRelease({ version: o.version, publicRepo: o.publicRepo, docsResultPath: o.docsResult, log }), (r) => r.ok);
+      await jsonAction(o.json, (log) => verifyRelease({ version: o.version, publicRepo: o.publicRepo, docsResultPath: o.docsResult, log,
+        requireNpmPublished: o.version !== undefined && !isReleaseGraphNode('verify'),
+      }), (r) => r.ok);
     });
   release.command('notes')
     .description('두 ref 사이 착지로 변경 기록 초안(공개 전에 다듬는다)')
-    .requiredOption('--from <ref>', '시작 ref')
-    .option('--to <ref>', '끝 ref', 'HEAD')
-    .action(async (o: { from: string; to: string }) => {
+    .option('--from <ref>', '시작 ref')
+    .option('--to <ref>', '끝 ref')
+    .option('--stage-version <v>', '발행 그래프에서 공개용 본문을 생성·검사할 판')
+    .option('--out <file>', '발행 그래프에서 검사한 본문을 기록할 파일')
+    .action(async (o: { from?: string; to?: string; stageVersion?: string; out?: string }) => {
+      if (o.stageVersion) {
+        if (!o.out || !o.to) throw new Error('release notes: --stage-version requires --out and --to');
+        const receipt = await stageReleaseNotes({ version: o.stageVersion, from: o.from, to: o.to, out: o.out });
+        const receiptPath = process.env.ELANOUS_RELEASE_STEP_RECEIPT;
+        if (receiptPath) writeFileSync(receiptPath, JSON.stringify(receipt));
+        console.log(JSON.stringify(receipt));
+        return;
+      }
+      if (!o.from || o.out) throw new Error('release notes: --from is required for drafts');
+      const to = o.to ?? 'HEAD';
       const { draftReleaseNotes, readLandedCommits, renderReleaseNotes } = await import('../../scripts/release-notes.js');
-      console.log(renderReleaseNotes(draftReleaseNotes(readLandedCommits(o.from, o.to), o.from, o.to)));
+      console.log(renderReleaseNotes(draftReleaseNotes(readLandedCommits(o.from, to), o.from, to)));
     });
   release.command('cut-branch')
     .description('원래 컷에 main 의 수리 커밋만 얹은 release/<v> 가지를 만들고 push. --append --dry-run 은 충돌 import 정의 커밋을 의존 pick 으로 최대 2개 제안한다')
     .requiredOption('--version <v>', '릴리스 판(x.y.z)')
     .option('--base <sha>', '원래 컷 SHA(--append 에서 생략하면 런 원장 version-release 기록이나 release/<v> 끝의 첫 부모에서 스스로 찾는다)')
     .requiredOption('--pick <sha...>', '차례로 얹을 main 커밋 SHA')
+    .option('--repo-root <path>', 'cut-branch 를 실행할 checkout (기본값: 현재 폴더)')
     .option('--append', '이미 있는 release/<v> 를 출발점으로 fast-forward push(강제 push 없음)')
     .option('--dry-run', 'push 없이 계획 출력; --append 는 임시 worktree 충돌과 의존 pick 후보도 확인')
     .option('--json', '결과 한 줄 JSON(stdout)')
-    .action(async (o: { version: string; base?: string; pick: string[]; append?: boolean; dryRun?: boolean; json?: boolean }) => {
-      await jsonAction(o.json, async (log) => cutReleaseBranch({ ...o, log }), () => true);
+    .action(async (o: { version: string; base?: string; pick: string[]; repoRoot?: string; append?: boolean; dryRun?: boolean; json?: boolean }) => {
+      await jsonAction(o.json, async (log) => (resumeDeps.cutBranch ?? cutReleaseBranch)({ ...o, log }), () => true);
     });
   const runAction = async (o: { version: string; cutCommit?: string; mainCut?: boolean; prerelease?: string; dryRun?: boolean; ifReady?: boolean; readinessCountdown?: boolean; publishAt?: string; forceFreeze?: boolean; forceNew?: boolean; gateExecutor?: string; gateHost?: string; gatePodPool?: string; opApprovalMarker?: string; json?: boolean }, logRun = console.log): Promise<boolean | AutoStartDeferral | undefined> => {
       const launchRefusal = releaseRunLaunchRefusal({ sourcePath: fileURLToPath(import.meta.url) });

@@ -141,3 +141,7 @@ v2:
     - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-loop-triggers-kpi.yaml
     - src/ux-sim/worlds/packs/supervisors/sim-world-supervisors-work-block-scale-out.yaml
     - docs/changelog/**
+
+revert_guard:
+  # Refuse discarded own files or hunks left verbatim on main. Allow combined resolutions and main absorption.
+  preserve_own_hunks: true

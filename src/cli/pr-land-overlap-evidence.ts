@@ -14,6 +14,12 @@
  *   ③ 리뷰 — 증거가 가리키는 `review-results/<card>-<pr>-<head접두 10~40>.json`(TA 가 받는 `self review --json` stdout)이
  *      파일명에서 같은 PR·머리 접두이고 내용에서 전체 PR·머리가 정확히 같으며 `reviewed:true` · `verdict ∈ {pass, warn}` · must-fix 가 «잰 수» 0 인가
  *      (자동 병합 canAuto · TA-LAND-WARN-MUSTFIX0 과 같은 규칙 — must-fix 를 못 셌으면 거부).
+ *   ③'' 한 판정 함수(REVIEW-ONE-READER-PR-LAND) — 리뷰 파일이 verdict·must-fix 계약에만 걸리면(종전 `review-verdict-<v>` ·
+ *      `review-must-fix-N`) 바로 거부하지 않고 열차와 같은 리더(`trainReviewAdmission` 포트 = src/land-graph/review-gate-live.ts ·
+ *      `eln land review-gate` 와 같은 계산 · review-hold `reviewAdmission`)에 그 PR·고정 머리를 묻는다. `admit: true` 만 통과
+ *      (관측 `reviewAdmission`) · 거부·미측정(null)·던짐·포트 없음은 종전 거부 그대로(fail-closed). review-error · not-reviewed ·
+ *      invalid · PR/머리 불일치 · JUD 서명 · OP-waiver 유효성은 먼저 돌고, typefix-carry 영수는 묻지 않는다.
+ *      같은 머리 «다른» 시도(supersedes 장부 · OP-waiver 짝 실패)를 가르는 판정은 종전 규칙 그대로다.
  *   ③' 공급자(PRLAND-ACP-CLAUDE-ALLOW) — 백엔드가 `acp:claude`(또는 `acp:claude/…`, acp-fallback+`claude`)인 리뷰도
  *      ③ 을 만족하고 «같은 머리의 선택된 리뷰» 이면 착지 증거다. 같은 머리의 실패한 금지 리뷰는 후보에서
  *      superseded 로 제외되고(supersedes 장부), 유효한 같은-머리 리뷰가 없으면 종전처럼 거부한다(fail-closed).
@@ -55,10 +61,20 @@ interface OverlapEvidenceFile {
   followupPr?: number;
 }
 
+/** REVIEW-ONE-READER-PR-LAND: the train's review reader answer that let a contract-missing review through (observation). */
+export interface ReviewAdmissionNote { via?: string; why: string }
+
+/**
+ * REVIEW-ONE-READER-PR-LAND: the train's review reader for (PR, pinned head) — the live port is src/land-graph/review-gate-live.ts
+ * (the computation `eln land review-gate` prints). Asked only when a review file misses the verdict / must-fix contract;
+ * only `admit === true` passes · `admit: false`, null (unmeasured) and a throw keep the contract refusal (fail closed).
+ */
+export type TrainReviewAdmission = (pr: number, head: string) => { admit: boolean; via?: string; cls?: string; why: string } | null;
+
 export type OverlapEvidenceVerdict =
-  | { ok: true; mode: 'already-ancestor'; reviewResult: string }
-  | { ok: true; mode: 'rebased'; baseTip: string; reviewResult: string }
-  | { ok: true; mode: 'base-advanced-disjoint'; baseTip: string; gateBase: string; windowCommits: number; reviewResult: string }
+  | { ok: true; mode: 'already-ancestor'; reviewResult: string; reviewAdmission?: ReviewAdmissionNote }
+  | { ok: true; mode: 'rebased'; baseTip: string; reviewResult: string; reviewAdmission?: ReviewAdmissionNote }
+  | { ok: true; mode: 'base-advanced-disjoint'; baseTip: string; gateBase: string; windowCommits: number; reviewResult: string; reviewAdmission?: ReviewAdmissionNote }
   | { ok: false; reason: string; baseTip?: string };
 
 /** Resolve CLI-supplied evidence against the selected repository, not the caller's shell cwd. */
@@ -161,6 +177,17 @@ export interface VerifyOverlapEvidenceInput {
   overlappingLandings?: readonly string[];
   /** VERDICT-FILE-SIGNED: explicit trust root for judiciary verdict signature verification (defaults to `<stateRoot>/jud-verdict-trust-root.json`). */
   judTrustRoot?: JudVerdictTrustRoot | null;
+  /** REVIEW-ONE-READER-PR-LAND: the train's review reader — absent = the verdict / must-fix contract refuses as before. */
+  trainReviewAdmission?: TrainReviewAdmission;
+}
+
+/** Same-head sibling attempts are classified by the file's own rule (supersedes ledger · OP-waiver pairing), never the train's answer. */
+function ownRule<T extends { trainReviewAdmission?: TrainReviewAdmission }>(input: T): T {
+  return input.trainReviewAdmission ? { ...input, trainReviewAdmission: undefined } : input;
+}
+
+function admissionOf(r: { reviewAdmission?: ReviewAdmissionNote }): { reviewAdmission?: ReviewAdmissionNote } {
+  return r.reviewAdmission ? { reviewAdmission: r.reviewAdmission } : {};
 }
 
 function checkSelectedReviewAttempts(input: VerifyOverlapEvidenceInput, e: Partial<OverlapEvidenceFile>, head: string): { ok: true } | { ok: false; reason: string } {
@@ -190,7 +217,7 @@ function checkSelectedReviewAttempts(input: VerifyOverlapEvidenceInput, e: Parti
         try { candidateRecord = lastReviewRecord(input.readFile(candidate)); }
         catch { return { ok: false, reason: 'review-attempts-unmeasured' }; }
         if (candidateRecord?.reviewer === 'typefix-carry') continue;
-        if (checkReview(input, { reviewResult: candidate }, head).ok) return { ok: false, reason: 'carry-new-head-review-exists' };
+        if (checkReview(ownRule(input), { reviewResult: candidate }, head).ok) return { ok: false, reason: 'carry-new-head-review-exists' };
       }
     }
   }
@@ -221,7 +248,7 @@ function checkSelectedReviewAttempts(input: VerifyOverlapEvidenceInput, e: Parti
   const errorCandidates = new Set<string>();
   for (const path of candidates) {
     if (path === selected) continue;
-    const candidateReview = checkReview(input, { reviewResult: path }, selectedHead);
+    const candidateReview = checkReview(ownRule(input), { reviewResult: path }, selectedHead);
     if (candidateReview.ok === false && (candidateReview as { ok: false; reason: string }).reason === 'review-error') {
       errorCandidates.add(path);
       ignoredErrors.push(basename(path));
@@ -250,7 +277,7 @@ function checkSelectedReviewAttempts(input: VerifyOverlapEvidenceInput, e: Parti
     }
     const linkedSameHeadFailure = candidates.some((path) => {
       if (path === selected || !adjudicatesReviewFile(waiver.adjudicates, path)) return false;
-      const failed = checkReview(input, { reviewResult: path }, selectedHead);
+      const failed = checkReview(ownRule(input), { reviewResult: path }, selectedHead);
       return !failed.ok && /^review-(?:verdict-fail|must-fix-[1-9][0-9]*)$/.test(failed.reason)
         && reviewAttemptHasExactSameHeadFail(input, path, selectedHead);
     });
@@ -284,7 +311,7 @@ function checkSelectedReviewAttempts(input: VerifyOverlapEvidenceInput, e: Parti
   }
   for (const path of candidates) {
     if (path === selected) continue;
-    const review = checkReview(input, { reviewResult: path }, selectedHead);
+    const review = checkReview(ownRule(input), { reviewResult: path }, selectedHead);
     if (review.ok) {
       if (superseded.has(path)) return { ok: false, reason: 'review-supersedes-passing' };
       continue;
@@ -645,7 +672,7 @@ function waiverHasFixedAfterReviewDiffEvidence(
 type EvidenceReviewCheck =
   | { ok: false; reason: string; baseTip?: string }
   | { ok: true; reviewResult: string; evidence: Partial<OverlapEvidenceFile>; virtualCarry?: boolean; virtualReceipt?: TypefixCarryReceipt;
-      carryEvents?: { event: 'typefix-carry-accepted' | 'typefix-carry-refused'; fields: Record<string, unknown> }[] };
+      carryEvents?: { event: 'typefix-carry-accepted' | 'typefix-carry-refused'; fields: Record<string, unknown> }[]; reviewAdmission?: ReviewAdmissionNote };
 
 function persistSelectedCarry(input: VerifyOverlapEvidenceInput, selected: EvidenceReviewCheck): { ok: true } | { ok: false; reason: string } {
   if (!selected.ok) return { ok: false, reason: 'carry-unmeasured' };
@@ -708,9 +735,30 @@ type Checked = { ok: false; reason: string; baseTip?: string; gateBase?: string;
 const ACCEPTED_REVIEW_VERDICTS: ReadonlySet<string> = new Set(['pass', 'warn']);
 const COMMIT_MARK = '\u0001';
 
-function checkReview(input: Pick<VerifyOverlapEvidenceInput, 'pr' | 'readFile'> & Partial<Pick<VerifyOverlapEvidenceInput, 'cwd' | 'remote' | 'branch' | 'reviewResultsDir' | 'loadTypefixCarryContext' | 'persistTypefixCarryReceipt' | 'typefixCarryEvidenceSources' | 'judTrustRoot'>>,
+/**
+ * REVIEW-ONE-READER-PR-LAND: ask the train's review reader about (PR, head) for a review that missed the verdict / must-fix contract.
+ * Only `admit === true` admits; a refusal, null (unmeasured), a throw or no port keeps the contract refusal (fail closed) · one
+ * observation row per ask.
+ */
+function askTrainReviewReader(input: { pr: number; trainReviewAdmission?: TrainReviewAdmission }, head: string, contract: string, reviewResult: string): ReviewAdmissionNote | null {
+  const port = input.trainReviewAdmission;
+  if (!port) return null;
+  let answer: ReturnType<TrainReviewAdmission>;
+  let threw: string | undefined;
+  try { answer = port(input.pr, head); } catch (error) { answer = null; threw = String(error).slice(0, 200); }
+  const admitted = answer?.admit === true && typeof answer.why === 'string';
+  debug.log('pr.land', 'review-train-admission', {
+    pr: input.pr, head, reviewResult, contract,
+    decision: admitted ? 'admitted' : answer ? 'refused' : 'unmeasured',
+    via: answer?.via ?? null, cls: answer?.cls ?? null, why: answer?.why ?? threw ?? null,
+  });
+  if (!admitted) return null;
+  return { ...(typeof answer!.via === 'string' ? { via: answer!.via } : {}), why: answer!.why };
+}
+
+function checkReview(input: Pick<VerifyOverlapEvidenceInput, 'pr' | 'readFile'> & Partial<Pick<VerifyOverlapEvidenceInput, 'cwd' | 'remote' | 'branch' | 'reviewResultsDir' | 'loadTypefixCarryContext' | 'persistTypefixCarryReceipt' | 'typefixCarryEvidenceSources' | 'judTrustRoot' | 'trainReviewAdmission'>>,
   e: Partial<OverlapEvidenceFile>, head: string, baseTip?: string): { ok: false; reason: string; baseTip?: string } | { ok: true; reviewResult: string; virtualCarry?: boolean; virtualReceipt?: TypefixCarryReceipt;
-    carryEvents?: { event: 'typefix-carry-accepted' | 'typefix-carry-refused'; fields: Record<string, unknown> }[] } {
+    carryEvents?: { event: 'typefix-carry-accepted' | 'typefix-carry-refused'; fields: Record<string, unknown> }[]; reviewAdmission?: ReviewAdmissionNote } {
   if (typeof e.reviewResult !== 'string' || !e.reviewResult) return { ok: false, reason: 'review-missing', baseTip };
   const carry = e.reviewCarry;
   const reviewHead = carry?.oldHead?.toLowerCase() ?? head;
@@ -836,9 +884,18 @@ function checkReview(input: Pick<VerifyOverlapEvidenceInput, 'pr' | 'readFile'> 
   }
   if (review.error) return { ok: false, reason: 'review-error', baseTip };
   if (review.reviewed !== true) return { ok: false, reason: 'review-not-reviewed', baseTip };
-  if (review.verdict === null || !ACCEPTED_REVIEW_VERDICTS.has(review.verdict)) return { ok: false, reason: `review-verdict-${review.verdict ?? 'null'}`, baseTip };
-  if (review.mustFix !== 0) return { ok: false, reason: review.mustFix === null ? 'review-must-fix-unknown' : `review-must-fix-${review.mustFix}`, baseTip };
   const typefixCarryFilename = basename(e.reviewResult).startsWith(`typefix-carry-${input.pr}-`);
+  // REVIEW-ONE-READER-PR-LAND: the verdict / must-fix contract is the train reader's call (fail_blocks_security_only ·
+  // proof_blocks_clear_verdict · waivers · PR-own diff carry) — asked only here, after every integrity check above; a typefix-carry
+  // receipt keeps its own pass|warn ⊕ must-fix 0 rule (it is never a reviewer's verdict).
+  const contract = review.verdict === null || !ACCEPTED_REVIEW_VERDICTS.has(review.verdict) ? `review-verdict-${review.verdict ?? 'null'}`
+    : review.mustFix !== 0 ? (review.mustFix === null ? 'review-must-fix-unknown' : `review-must-fix-${review.mustFix}`) : null;
+  let reviewAdmission: ReviewAdmissionNote | undefined;
+  if (contract) {
+    const admitted = typefixCarryFilename || carryRecord?.reviewer === 'typefix-carry' ? null : askTrainReviewReader(input, head, contract, e.reviewResult);
+    if (!admitted) return { ok: false, reason: contract, baseTip };
+    reviewAdmission = admitted;
+  }
   if (typefixCarryFilename || carryRecord?.reviewer === 'typefix-carry') {
     const rejectCarry = (reason: string) => {
       debug.log('pr.land', 'typefix-carry-refused', {
@@ -909,12 +966,12 @@ function checkReview(input: Pick<VerifyOverlapEvidenceInput, 'pr' | 'readFile'> 
       oldHead: reviewHead, newHead: head, oldBase: proof.oldBase,
       newBase: proof.newBase, patchId: proof.patchId, reviewSha256: digest, decision: 'accepted' });
   }
-  return { ok: true, reviewResult: e.reviewResult };
+  return { ok: true, reviewResult: e.reviewResult, ...(reviewAdmission ? { reviewAdmission } : {}) };
 }
 
 /** Reuse the evidence-selected review when a pinned head needs a read-only virtual rebase. */
 export function verifyOverlapEvidenceVirtualRebase(input: VerifyOverlapEvidenceInput, baseTip: string):
-  { ok: true; reviewResult: string; patchId: string } | { ok: false; reason: string; baseTip?: string } {
+  { ok: true; reviewResult: string; patchId: string; reviewAdmission?: ReviewAdmissionNote } | { ok: false; reason: string; baseTip?: string } {
   const head = input.expectedHead.toLowerCase();
   if (!SHA40.test(head) || !SHA40.test(baseTip)) return { ok: false, reason: 'virtual-rebase-invalid-sha' };
   let raw: unknown;
@@ -955,14 +1012,14 @@ export function verifyOverlapEvidenceVirtualRebase(input: VerifyOverlapEvidenceI
   }
   const persistedCarry = persistSelectedCarry(input, selectedReview);
   if (!persistedCarry.ok) return persistedCarry;
-  return { ok: true, reviewResult: review.reviewResult, patchId: patch.patchId };
+  return { ok: true, reviewResult: review.reviewResult, patchId: patch.patchId, ...admissionOf(review) };
 }
 
 /** Proof for the narrow path where the pinned gate/review passed, but the base advanced
  * with an overlapping append-only conflict that the normal virtual-rebase path cannot apply. */
 export function verifyAppendOnlyConflictEvidence(input: VerifyOverlapEvidenceInput, baseTip: string):
   | { ok: false; reason: string }
-  | { ok: true; gateBase: string; reviewResult: string } {
+  | { ok: true; gateBase: string; reviewResult: string; reviewAdmission?: ReviewAdmissionNote } {
   const head = input.expectedHead.toLowerCase();
   if (!SHA40.test(head) || !SHA40.test(baseTip)) return { ok: false, reason: 'conflict-evidence-invalid-sha' };
   let raw: unknown;
@@ -992,7 +1049,7 @@ export function verifyAppendOnlyConflictEvidence(input: VerifyOverlapEvidenceInp
   if (!selectedReview.ok) return { ok: false, reason: selectedReview.reason };
   const attempts = checkSelectedReviewAttempts(input, selectedReview.evidence, head);
   if (!attempts.ok) return { ok: false, reason: attempts.reason };
-  return { ok: true, gateBase, reviewResult: selectedReview.reviewResult };
+  return { ok: true, gateBase, reviewResult: selectedReview.reviewResult, ...admissionOf(selectedReview) };
 }
 
 type WindowResult = { ok: true; windowCommits: number } | { ok: false; reason: string; windowCommits?: number };
@@ -1084,7 +1141,7 @@ function check(input: VerifyOverlapEvidenceInput): Checked {
       : checkSelectedReviewAttempts(input, selectedReview.evidence, head);
     if (!attempts.ok) return attempts;
     const persistedCarry = persistSelectedCarry(input, selectedReview);
-    return persistedCarry.ok ? { ok: true, mode: 'already-ancestor', reviewResult: review.reviewResult } : persistedCarry;
+    return persistedCarry.ok ? { ok: true, mode: 'already-ancestor', reviewResult: review.reviewResult, ...admissionOf(review) } : persistedCarry;
   }
 
   // ① 재기반 — 원격의 «지금» 끝을 읽기 전용으로 받는다(로컬 ref 를 안 바꾼다).
@@ -1110,7 +1167,7 @@ function check(input: VerifyOverlapEvidenceInput): Checked {
     if (!attempts.ok) return { ...attempts, gateBase, windowCommits: window.windowCommits };
     const persistedCarry = persistSelectedCarry(input, selectedReview);
     return persistedCarry.ok
-      ? { ok: true, mode: 'base-advanced-disjoint', baseTip, gateBase: gateBase!, windowCommits: window.windowCommits, reviewResult: review.reviewResult }
+      ? { ok: true, mode: 'base-advanced-disjoint', baseTip, gateBase: gateBase!, windowCommits: window.windowCommits, reviewResult: review.reviewResult, ...admissionOf(review) }
       : { ...persistedCarry, gateBase, windowCommits: window.windowCommits };
   };
   if (!ancestor.ok) {
@@ -1136,11 +1193,11 @@ function check(input: VerifyOverlapEvidenceInput): Checked {
     : checkSelectedReviewAttempts(input, selectedReview.evidence, head);
   if (!attempts.ok) return attempts;
   const persistedCarry = persistSelectedCarry(input, selectedReview);
-  return persistedCarry.ok ? { ok: true, mode: 'rebased', baseTip, reviewResult: review.reviewResult } : persistedCarry;
+  return persistedCarry.ok ? { ok: true, mode: 'rebased', baseTip, reviewResult: review.reviewResult, ...admissionOf(review) } : persistedCarry;
 }
 
 export type AncestorAutoVerdict =
-  | { ok: true; mode: 'already-ancestor-auto'; reviewResult: string }
+  | { ok: true; mode: 'already-ancestor-auto'; reviewResult: string; reviewAdmission?: ReviewAdmissionNote }
   | { ok: false; reason: string };
 
 export interface VerifyAncestorAutoInput {
@@ -1156,17 +1213,20 @@ export interface VerifyAncestorAutoInput {
   overlappingLandings: readonly string[];
   /** VERDICT-FILE-SIGNED: explicit trust root for judiciary verdict signature verification. */
   judTrustRoot?: JudVerdictTrustRoot | null;
+  /** REVIEW-ONE-READER-PR-LAND: the train's review reader — absent = the verdict / must-fix contract refuses as before. */
+  trainReviewAdmission?: TrainReviewAdmission;
 }
 
 /** Standard same-head reviews must all pass; a later passing review cannot hide a failed attempt. */
-export function verifyAllSameHeadReviews(input: Pick<VerifyAncestorAutoInput, 'pr' | 'expectedHead' | 'readFile' | 'reviewResultsDir' | 'listDir'> & Partial<Pick<VerifyAncestorAutoInput, 'judTrustRoot'>>):
-  { ok: true; reviewResult: string } | { ok: false; reason: string } {
+export function verifyAllSameHeadReviews(input: Pick<VerifyAncestorAutoInput, 'pr' | 'expectedHead' | 'readFile' | 'reviewResultsDir' | 'listDir'> & Partial<Pick<VerifyAncestorAutoInput, 'judTrustRoot' | 'trainReviewAdmission'>>):
+  { ok: true; reviewResult: string; reviewAdmission?: ReviewAdmissionNote } | { ok: false; reason: string } {
   const head = input.expectedHead.toLowerCase();
   let names: readonly string[];
   try { names = input.listDir(input.reviewResultsDir); } catch { return { ok: false, reason: 'review-missing' }; }
   const filename = new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]*-${input.pr}-([a-f0-9]{10,40})\\.json$`, 'i');
   // 같은 PR·머리 접두의 리뷰가 여럿이면 «전부» 통과해야 한다 — 내용 headCommit 이 정확히 맞아야 승인한다.
   let accepted: string | undefined;
+  let reviewAdmission: ReviewAdmissionNote | undefined;
   const ignoredErrors: string[] = [];
   for (const name of [...names].filter((n) => {
     const match = filename.exec(n);
@@ -1180,10 +1240,11 @@ export function verifyAllSameHeadReviews(input: Pick<VerifyAncestorAutoInput, 'p
       return { ok: false, reason };
     }
     accepted = review.reviewResult;
+    reviewAdmission = review.reviewAdmission ?? reviewAdmission;
   }
   const notes = ignoredErrors.map((name) => `ignored same-head error review candidate: ${name}`);
   if (notes.length) debug.log('pr.land', 'review-attempt-selection', { pr: input.pr, head, selected: accepted ?? null, notes });
-  return accepted === undefined ? { ok: false, reason: ignoredErrors.length ? 'review-error' : 'review-missing' } : { ok: true, reviewResult: accepted };
+  return accepted === undefined ? { ok: false, reason: ignoredErrors.length ? 'review-error' : 'review-missing' } : { ok: true, reviewResult: accepted, ...(reviewAdmission ? { reviewAdmission } : {}) };
 }
 
 function checkAncestorAuto(input: VerifyAncestorAutoInput): AncestorAutoVerdict {
@@ -1194,7 +1255,7 @@ function checkAncestorAuto(input: VerifyAncestorAutoInput): AncestorAutoVerdict 
     && input.run('git', ['merge-base', '--is-ancestor', sha, head], { cwd: input.cwd }).ok));
   if (notAncestor !== undefined) return { ok: false, reason: `ancestor-auto-not-ancestor: ${notAncestor.slice(0, 12)} is not an ancestor of ${head.slice(0, 12)}` };
   const reviews = verifyAllSameHeadReviews(input);
-  return reviews.ok ? { ok: true, mode: 'already-ancestor-auto', reviewResult: reviews.reviewResult } : reviews;
+  return reviews.ok ? { ok: true, mode: 'already-ancestor-auto', reviewResult: reviews.reviewResult, ...admissionOf(reviews) } : reviews;
 }
 
 /**
@@ -1207,6 +1268,7 @@ export function verifyAncestorAutoPass(input: VerifyAncestorAutoInput): Ancestor
   debug.log('pr.land', 'overlap-evidence', {
     decision: verdict.ok ? 'accepted' : 'rejected',
     reason: verdict.ok ? 'already-ancestor-auto' : verdict.reason,
+    reviewAdmission: verdict.ok ? verdict.reviewAdmission ?? null : null,
     overlappingLandings: input.overlappingLandings,
     pr: input.pr,
     head: input.expectedHead,
@@ -1225,6 +1287,7 @@ export function verifyOverlapEvidence(input: VerifyOverlapEvidenceInput): Overla
     reason: verdict.ok
       ? (verdict.mode === 'already-ancestor' ? 'already-ancestor' : verdict.mode === 'base-advanced-disjoint' ? 'base-advanced-disjoint' : 'rebased+gated+reviewed')
       : verdict.reason,
+    reviewAdmission: verdict.ok ? verdict.reviewAdmission ?? null : null,
     overlappingLandings: input.overlappingLandings ?? [],
     pr: input.pr,
     head: input.expectedHead,
@@ -1237,9 +1300,9 @@ export function verifyOverlapEvidence(input: VerifyOverlapEvidenceInput): Overla
   if (!verdict.ok) return (verdict.reason.startsWith('not-rebased:') || verdict.reason.startsWith('base-stale-overlap:')) && verdict.baseTip
     ? { ok: false, reason: verdict.reason, baseTip: verdict.baseTip }
     : { ok: false, reason: verdict.reason };
-  if (verdict.mode === 'already-ancestor') return { ok: true, mode: 'already-ancestor', reviewResult: verdict.reviewResult };
+  if (verdict.mode === 'already-ancestor') return { ok: true, mode: 'already-ancestor', reviewResult: verdict.reviewResult, ...admissionOf(verdict) };
   if (verdict.mode === 'base-advanced-disjoint') {
-    return { ok: true, mode: 'base-advanced-disjoint', baseTip: verdict.baseTip!, gateBase: verdict.gateBase, windowCommits: verdict.windowCommits, reviewResult: verdict.reviewResult };
+    return { ok: true, mode: 'base-advanced-disjoint', baseTip: verdict.baseTip!, gateBase: verdict.gateBase, windowCommits: verdict.windowCommits, reviewResult: verdict.reviewResult, ...admissionOf(verdict) };
   }
-  return { ok: true, mode: 'rebased', baseTip: verdict.baseTip!, reviewResult: verdict.reviewResult };
+  return { ok: true, mode: 'rebased', baseTip: verdict.baseTip!, reviewResult: verdict.reviewResult, ...admissionOf(verdict) };
 }

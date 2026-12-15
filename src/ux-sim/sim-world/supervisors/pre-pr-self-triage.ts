@@ -57,7 +57,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   },
 }, {
   id: 'PRE-PR-SELF-TRIAGE-EDGE',
-  title: 'Out-of-list edge appended once with a planned scene · security-4 core sends the work back · no contract is recorded',
+  title: 'Out-of-list edge appended once with a planned scene · a security-4 hit is post-land (never sent back) · no contract is recorded',
   async run(ctx) {
     const ledgerPath = join(ctx.universeRoot, 'land-graph', 'receipts.jsonl');
     const dir = join(ctx.universeRoot, 'goal-edge'); mkdirSync(dir, { recursive: true });
@@ -71,12 +71,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const second = await runSelfTriage({ cwd: dir, goalFile, ledgerPath, diff });
     if (second.outcome !== 'ready' || second.goalFileAmended) return fail('idempotent', JSON.stringify(second.newEdges));
     const core = await runSelfTriage({ cwd: dir, goalFile, ledgerPath, diff: 'diff --git a/src/kit/reap/x.ts b/src/kit/reap/x.ts\n+  db.run("DELETE FROM runs");' });
-    if (core.outcome !== 'implement' || core.newCore[0]?.key !== 'security4/data-loss' || !core.section.includes('Core outside the contract')) return fail('core-back', JSON.stringify(core.newCore));
+    // REVIEW-TRIAGE-AT-HAND-DOOR (대표 12-14 18:5x «보안은 사후»): a security-4 hit is named for the post-land window — never sent back.
+    if (core.outcome === 'implement' || core.newCore.length || core.postLand[0]?.key !== 'security4/data-loss' || !core.section.includes('post-land security review')) return fail('security-post', JSON.stringify({ outcome: core.outcome, newCore: core.newCore, postLand: core.postLand }));
     const bare = join(dir, 'BARE.md'); writeFileSync(bare, '# no contract\n');
     const none = await runSelfTriage({ cwd: dir, goalFile: bare, ledgerPath, diff });
     if (none.outcome !== 'no-contract' || none.section.includes('Appended to the goal contract') || readFileSync(bare, 'utf8') !== '# no contract\n') return fail('no-contract', JSON.stringify(none));
     const written = rows(ledgerPath).map((row) => [row.outcome, row.contract]);
-    if (JSON.stringify(written) !== JSON.stringify([['amend', 'present'], ['ready', 'present'], ['implement', 'present'], ['no-contract', 'absent']])) return fail('ledger-row', JSON.stringify(written));
+    if (JSON.stringify(written) !== JSON.stringify([['amend', 'present'], ['ready', 'present'], ['ready', 'present'], ['no-contract', 'absent']])) return fail('ledger-row', JSON.stringify(written));
     ctx.recorder.event('pre-pr-self-triage-edge', { appended: planned.length });
     return { ok: true };
   },

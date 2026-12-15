@@ -1,7 +1,8 @@
 // kit/goal-contract · PRE-PR-SELF-TRIAGE (GOAL-CONTRACT §4.2 self-triage) — before the PR opens, the implementation reads its own diff
 // and predicts what the review will say, then compares that to the goal contract:
 //   predicted edge outside the contract → appended to `edges` (planned scene · status new) — the reviewer finds it already listed
-//   predicted core outside the contract (a security-4 hit the contract does not declare) → back to implement
+//   predicted security-4 path (a security_patterns hit) → `security-post`: named for the post-land security window, never sent back
+//     (REVIEW-TRIAGE-AT-HAND-DOOR · 대표 12-07 21:5x «보안 4종 = 사전 관문 아님» · 12-14 18:5x «보안은 사후» — this was a pre-PR security gate)
 //   nothing outside → ready
 // 세 얼굴:
 //   관측 = one receipt-ledger row per triage (kind from policy · {goal, pr?, outcome, predicted, newEdges, newCore}) ⊕ the PR body section
@@ -23,11 +24,13 @@ export interface SelfTriagePolicy {
   readonly receiptKind: string;
   readonly edgeSceneInfix: string;
   readonly securityPatterns: Readonly<Partial<Record<Exclude<Security4, 'none'>, string>>>;
+  /** The class of a predicted security-4 hit (goal-contract.yaml self_triage.security_class) — post-land, never `core`. */
+  readonly securityClass: 'security-post';
 }
 
-/** One finding the review is expected to raise. key = `<catalogue group>/<case>` (edge) or `security4/<class>` (core). */
+/** One finding the review is expected to raise. key = `<catalogue group>/<case>` (edge) or `security4/<class>` (security-post). */
 export interface PredictedFinding {
-  readonly class: 'edge' | 'core';
+  readonly class: 'edge' | 'core' | 'security-post';
   readonly key: string;
   readonly text: string;
   /** The first diff line that triggered the prediction (observation only). */
@@ -42,6 +45,8 @@ export interface SelfTriageResult {
   readonly inContract: readonly PredictedFinding[];
   readonly newEdges: readonly PredictedFinding[];
   readonly newCore: readonly PredictedFinding[];
+  /** Security-4 paths the diff touches — the post-land security window scores them (never a pre-land fix). */
+  readonly postLand: readonly PredictedFinding[];
   /** The contract with the new edges appended (absent when nothing was appended or there was no contract). */
   readonly amended?: GoalContract;
 }
@@ -52,12 +57,15 @@ export function loadSelfTriagePolicy(path = join(ROOT, 'graphs/policies/goal-con
   if (typeof st.receipt_kind !== 'string' || typeof st.edge_scene_infix !== 'string' || !st.security_patterns || typeof st.security_patterns !== 'object') {
     throw new Error(`goal-contract policy ${path}: self_triage needs receipt_kind · edge_scene_infix · security_patterns`);
   }
+  // 대표 12-07 21:5x · 12-14 18:5x: a predicted security-4 hit is post-land — a policy that makes it a core (a pre-PR gate) is refused.
+  if (st.security_class !== 'security-post') throw new Error(`goal-contract policy ${path}: self_triage.security_class must be security-post (security-4 is post-land)`);
   return {
     defaultDevice: String(raw.default_device ?? 'supervisors'),
     edgeCatalogue: (raw.edge_catalogue ?? {}) as SelfTriagePolicy['edgeCatalogue'],
     receiptKind: st.receipt_kind,
     edgeSceneInfix: st.edge_scene_infix,
     securityPatterns: st.security_patterns as SelfTriagePolicy['securityPatterns'],
+    securityClass: st.security_class,
   };
 }
 
@@ -105,7 +113,7 @@ export function predictFindings(diff: string, policy: SelfTriagePolicy): Predict
     if (!pattern) continue;
     const re = new RegExp(pattern, 'i');
     const hit = shipped.find((line) => re.test(line));
-    if (hit) out.push({ class: 'core', key: `security4/${cls}`, text: `security-4 ${cls} path touched`, evidence: hit.trim().slice(0, 200) });
+    if (hit) out.push({ class: policy.securityClass, key: `security4/${cls}`, text: `security-4 ${cls} path touched`, evidence: hit.trim().slice(0, 200) });
   }
   return out;
 }
@@ -116,12 +124,13 @@ const sceneId = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, '-').repla
 export function triageAgainstContract(contract: GoalContract | undefined, predicted: readonly PredictedFinding[], policy: SelfTriagePolicy): SelfTriageResult {
   const covered = (f: PredictedFinding): boolean => {
     if (!contract) return false;
-    if (f.class === 'core') return contract.core.some((row) => `security4/${row.security4}` === f.key);
+    if (f.class !== 'edge') return contract.core.some((row) => `security4/${row.security4}` === f.key);
     return contract.edges.some((row) => row.from_catalogue === f.key || row.case.toLowerCase().includes(f.text.toLowerCase()));
   };
   const inContract = predicted.filter(covered);
   const newEdges = predicted.filter((f) => f.class === 'edge' && !covered(f));
   const newCore = predicted.filter((f) => f.class === 'core' && !covered(f));
+  const postLand = predicted.filter((f) => f.class === 'security-post');
   let amended: GoalContract | undefined;
   if (contract && newEdges.length) {
     const device = contract.sim?.device ?? policy.defaultDevice;
@@ -139,7 +148,7 @@ export function triageAgainstContract(contract: GoalContract | undefined, predic
   return {
     ...(contract?.goal ? { goal: contract.goal } : {}),
     outcome: newCore.length ? 'implement' : !contract ? (predicted.length ? 'no-contract' : 'ready') : newEdges.length ? 'amend' : 'ready',
-    predicted, inContract, newEdges, newCore, ...(amended ? { amended } : {}),
+    predicted, inContract, newEdges, newCore, postLand, ...(amended ? { amended } : {}),
   };
 }
 
@@ -176,6 +185,7 @@ export function renderSelfTriageSection(t: SelfTriageResult, written: { readonly
     `Outcome: **${t.outcome}** · predicted ${t.predicted.length} · in contract ${t.inContract.length} · edges outside ${t.newEdges.length} · core outside contract ${t.newCore.length}`,
     '', edgesHead, list(t.newEdges),
     '', '### Core outside the contract (fix before review)', list(t.newCore),
+    ...(t.postLand.length ? ['', '### Security-4 paths touched (post-land security review · not a pre-land fix)', list(t.postLand)] : []),
   ].join('\n');
 }
 

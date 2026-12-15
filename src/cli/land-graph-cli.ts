@@ -30,7 +30,7 @@ import { hotFileSets } from '../kit/smart-merge/registry-merge.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { userConfigPath } from '../user-config.js';
 import { landingOwner, mayRunLandOps } from '../org/land-authority.js';
-import { defaultRetryHosts, nextHost, redVerdict, tscHostsFor } from '../land-graph/red-receipt.js';
+import { contentRed, defaultRetryHosts, nextHost, redVerdict, tscHostsFor } from '../land-graph/red-receipt.js';
 import { filterRoutable, hostsFor, resourceFacts } from '../kit/resource-facts/index.js';
 import { capacityOrder, loadCapacityPolicy } from '../land-graph/land-check-hosts.js';
 import { hostUnavailable, strandedReceipts, type Stranded } from '../land-graph/receipt-rehome.js';
@@ -45,7 +45,7 @@ import { pregateCarryTouched } from '../land-graph/no-spin/verdict-carry.js';
 import { preexistingOnly as preexistingOnlyRule } from '../land-graph/receipt-rules.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
 import { carriedOnce, createReceiptIdentity, fileIdentityStore, fileMissStore, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
-import { createLiveReviewHold, fileRepairParkStore, loadReviewHoldPolicy, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
+import { createLiveReviewHold, fileRepairParkStore, loadReviewHoldPolicy, openReviewMust, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { readGreenSmartMergeParent } from '../land-graph/smart-merge/body.js';
 import { discoverParents, sweepStaleSmartDirs, type SmartRefreshResult } from '../kit/smart-merge/smart-refresh.js';
@@ -71,9 +71,9 @@ import {
   type LocalGitLatestState, type LocalGitRunner, type OpenPrRecord,
 } from '../kit/gh-governor/open-pr-snapshot.js';
 import {
-  acquireLock, appendLedger, clearHold, fixFor, focusedCounts, isDocOnly, landHome, legacyReviewSecurity, legacyReviewSecurityCount, noSpinPolicyOrNull, readHolds, readLedger, replayAttempt, SECURITY4, setHold, tickLand, vetoFor,
+  acquireLock, appendLedger, clearHold, fixFor, focusedCounts, holdVerdict, isDocOnly, landHome, legacyReviewSecurity, legacyReviewSecurityCount, noSpinPolicyOrNull, readHolds, readLedger, replayAttempt, landOne, SECURITY4, setHold, tickLand, vetoFor,
   type BaselineDiff, type Focused, type LandDeps, type LedgerRow, type Mode, type PrInfo, type Receipt, type RefusalClass, type ReplayRow, type TerraReview,
-  postLandSecurityStatus, reviewHoldOf,
+  postLandSecurityStatus,
 } from '../land-graph/land-graph.js';
 import { readSecurityFuQueue } from '../land-graph/post-land-security-fu.js';
 import { isJudVerdictCandidate, parseJudVerdictFilename, readJudVerdictTrustRoot, verifyJudVerdict } from '../kit/verdict-sign/index.js';
@@ -81,6 +81,22 @@ import { mainChangedFilesFromLog, redecideSinglePr, type IncrementalDecideDeps }
 import { retryMergeRace, type MergeRaceIo, type MergeRacePolicy } from '../land-graph/merge-race.js';
 
 import { fetchReceiptSource, liveReceiptHostUnavailable, localFocusedRaw, parseFocused, readFocused } from '../land-graph/receipt-evidence.js';
+
+/** LAND-SINGLE-RESPECTS-HOLDS: one cached reader of the train queue's drops ledger per state root (re-read on size ⊕ mtime change). */
+const queueDropReaders = new Map<string, () => ReadonlyMap<number, import('../land-graph/train/queue-drop.js').QueueDrop>>();
+function liveQueueDropReader(stateRoot: string): () => ReadonlyMap<number, import('../land-graph/train/queue-drop.js').QueueDrop> {
+  let r = queueDropReaders.get(stateRoot);
+  if (!r) {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { queueDropFile, queueDropReader } = require('../land-graph/train/queue-drop.js') as typeof import('../land-graph/train/queue-drop.js');
+    const { landTrainQueuePath } = require('../land-graph/train/queue.js') as typeof import('../land-graph/train/queue.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    r = queueDropReader(queueDropFile(landTrainQueuePath(stateRoot)));
+    queueDropReaders.set(stateRoot, r);
+  }
+  return r;
+}
+
 export {
   createLedgerSshGrep, createReceiptSourceFetcher, createSshGrep, liveHostUnavailable,
   localFocusedRaw, parseFocused, readFocused, type RemoteGrep, type SshRun,
@@ -254,7 +270,7 @@ export function preferReadableRed(green: Receipt, reds: readonly Receipt[], o: {
   const since = o.at(green);
   return reds.find(r => {
     const v = redVerdict(r);
-    return o.at(r) > since && v?.kind !== 'launcher-infra' && (v?.kind === 'other' || o.readable(r));
+    return o.at(r) > since && v?.kind !== 'launcher-infra' && (v?.kind === 'other' || v?.kind === 'no-focused-stage' || o.readable(r));
   }) ?? green;
 }
 const receiptAt = (r: Receipt): number => { const m = (r as Receipt & { mtimeMs?: number }).mtimeMs; return typeof m === 'number' ? m : 0; };
@@ -381,6 +397,13 @@ export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: s
     liveReviewHolds.set(key, g);
   }
   return g;
+}
+
+/** REVIEW-ONE-READER-PR-LAND: the live review gate read of one PR (src/land-graph/review-gate-live.ts) — `eln land review-gate` and
+ *  `pr land`'s review evidence (pr-land-overlap-evidence checkReview) ask this one function · null = the PR is unreadable. */
+export function liveReviewGate(prNumber: number, d: LandDeps = defaultLandDeps()): Promise<import('../land-graph/review-gate-live.js').ReviewGateRead | null> {
+  const { readReviewGate } = require('../land-graph/review-gate-live.js') as typeof import('../land-graph/review-gate-live.js');
+  return readReviewGate(d, prNumber, () => liveReviewHoldFor(d.stateRoot, dirname(join(getElanousConfigDir(), 'review-results')), landTarget(readConfig()).root ?? process.cwd()));
 }
 
 export function readTerraReview(dir: string, pr: number, head: string, postLand = false): TerraReview | null {
@@ -693,23 +716,7 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       return landedPrFromGh(n, (args) => ghJson(args, target), authors);
     },
     receipt(pr, head) {
-      // Several hosts may hold a same-head receipt (…-minim5 · …-msb1): prefer one whose focused raw is still readable locally.
-      const all = indexedReceiptDirs(pr).map(d => readLandGreenReceipt(d, pr, head)).filter((r): r is Receipt => !!r);
-      const rs = all.filter(r => r.head === head && isSameHeadReceiptDir(r.dir, pr, head));
-      // GREEN same head → GREEN reused by patch-id → RED same head (RED-RECEIPT · decide() keeps only focused / tsc-timeout reds).
-      const reds = redReceipts(indexedReceiptDirs(pr, 'PREGATE-RED'), head, pr);
-      // LAND-SMART-RECEIPT-PATCHID: an older head's GREEN stands when the PR-own diff identity is equal (kit/receipt-identity).
-      const id = landReceiptIdentity(this.stateRoot, repoCwd);
-      // LAND-NO-SPIN (a): … and main since the receipt's base did not touch its focused / own files (land-no-spin.yaml pregate_carry).
-      const ns = noSpinPolicyOrNull();
-      const eligible = (receipt: Receipt): boolean => !!ns && (
-        !ns.pregateCarry.invalidateOnBaseTouch ||
-        pregateCarryTouched(gitAt(repoCwd, { timeoutMs: 60_000 }), receipt, head, 'origin/main', ns.carry.maxBaseDiffFiles) === null
-      );
-      const green = pickSameHeadReceipt(rs, r => localFocusedRaw(r) !== null, r => readFocused(r)) ??
-        reuseByIdentity(all, head, (old, rec) => id.carries(pr, 'pregate-green', old, head, rec), id.carried, pr, eligible);
-      // LAND-RECEIPT-REHOME ②: a GREEN stranded on a down host loses to a newer readable same-head RED.
-      return (green ? preferReadableRed(green, reds, { readable: r => localFocusedRaw(r) !== null || readFocused(r) !== 'unreadable' || preexistingOnlyRule(r.focusedBaseline), at: receiptAt }) : null) ?? reds[0] ?? null;
+      return pickLandPregateReceipt(pr, head, repoCwd, this.stateRoot, indexedReceiptDirs(pr), indexedReceiptDirs(pr, 'PREGATE-RED'));
     },
     gateFixes() {
       // GATE-FIX-RECHECKS-REFUSED: the last 7 days of `fix` commits on the local origin/main (git only · 0 API calls).
@@ -755,6 +762,8 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
       return r.ok ? r.id : null;
     },
     judHold: (pr, head) => readJudHold(reviewDir, pr, head),
+    // LAND-SINGLE-RESPECTS-HOLDS: the train's drops ledger (`eln land train drop`) — the single lane holds a dropped PR@head too.
+    queueDrop(pr) { return liveQueueDropReader(this.stateRoot)().get(pr) ?? null; },
     // CUSTOMER-NAME-SCRUB: the PR title and added lines against the customer-name list kept outside git (<stateRoot>/land-graph/
     // customer-names.txt · source = the customer artifacts bucket) · main's message is train-written (mergeRaceIo.merge · the land command)
     nameGuard(pr) {
@@ -1188,6 +1197,38 @@ export function reuseByPatchId(receipts: readonly Receipt[], head: string, pidOf
   return null;
 }
 
+export function pickLandPregateReceipt(pr: number, head: string, repoCwd: string, stateRoot: string, greenDirs: string[], redDirs: string[]): Receipt | null {
+  // Several hosts may hold a same-head receipt (…-minim5 · …-msb1): prefer one whose focused raw is still readable locally.
+  const all = greenDirs.map(d => readLandGreenReceipt(d, pr, head)).filter((r): r is Receipt => !!r);
+  const rs = all.filter(r => r.head === head && isSameHeadReceiptDir(r.dir, pr, head));
+  // Same-head evidence retains its existing precedence. An older GREEN can also carry by identity.
+  const reds = redReceipts(redDirs, head, pr);
+  // LAND-SMART-RECEIPT-PATCHID: an older head's GREEN stands when the PR-own diff identity is equal (kit/receipt-identity).
+  const id = landReceiptIdentity(stateRoot, repoCwd);
+  // LAND-NO-SPIN (a): … and main since the receipt's base did not touch its focused / own files (land-no-spin.yaml pregate_carry).
+  const ns = noSpinPolicyOrNull();
+  const eligible = (receipt: Receipt): boolean => !!ns && (
+    !ns.pregateCarry.invalidateOnBaseTouch ||
+    pregateCarryTouched(gitAt(repoCwd, { timeoutMs: 60_000 }), receipt, head, 'origin/main', ns.carry.maxBaseDiffFiles) === null
+  );
+  const green = pickSameHeadReceipt(rs, r => localFocusedRaw(r) !== null, r => readFocused(r)) ??
+    reuseByIdentity(all, head, (old, rec) => id.carries(pr, 'pregate-green', old, head, rec), id.carried, pr, eligible);
+  // LAND-RECEIPT-REHOME ②: a GREEN stranded on a down host loses to a newer readable same-head RED.
+  const measured = (green ? preferReadableRed(green, reds, { readable: r => localFocusedRaw(r) !== null || readFocused(r) !== 'unreadable' || preexistingOnlyRule(r.focusedBaseline), at: receiptAt }) : null) ?? reds[0];
+  if (measured && !measured.reusedFrom) return measured;
+  const carriedRed = carriedContentRed(redDirs, pr, head, repoCwd);
+  return carriedRed && (!measured || receiptAt(carriedRed) >= receiptAt(measured)) ? carriedRed : measured ?? null;
+}
+
+/** A carried RED is a refusal for this diff, never evidence that the current head passed. */
+function carriedContentRed(dirs: readonly string[], pr: number, head: string, repo: string): Receipt | null {
+  const older = dirs.map(dir => readReceipt(dir, { red: true, expectedPr: pr }))
+    .filter((r): r is Receipt => !!r && r.head !== head && contentRed(r))
+    .sort((a, b) => receiptAt(b) - receiptAt(a))
+    .find(r => carriesOwnDiff(repo, r.head, head));
+  return older ? { ...older, head, reusedFrom: older.head, reusedVia: 'own-diff' } : null;
+}
+
 /** LAND-SMART-RECEIPT-PATCHID: the newest older-head GREEN whose PR-own diff identity equals `head`'s (one kit for every
  *  receipt · `receipt.carried` row on use). Replaces the stable-patch-id ∨ carryProof pair of PATCHID-1127. */
 export function reuseByIdentity(receipts: readonly Receipt[], head: string, carries: (oldHead: string, recorded?: RecordedPatchId) => IdentityMatch,
@@ -1422,7 +1463,8 @@ export function repairFocusedHosts(purpose: string, pick?: (purpose: import('../
     if (!rf.isRoutePurpose(purpose)) return [];
     const { gp } = require('../guardian-agent/def.js') as typeof import('../guardian-agent/def.js');
     const overloadLine = gp('host_load_per_cpu_max');
-    return (pick ?? rf.pickHost)(purpose).ranked.filter(h => h.ratio <= overloadLine).map(h => h.host);
+    const knobs = rf.liveKnobLookup();
+    return (pick ?? rf.pickHost)(purpose).ranked.filter(h => h.ratio <= rf.resolveKnob(knobs(h.host), rf.KNOB.loadLine, overloadLine).value).map(h => h.host);
   } catch { return []; }
 }
 /** REPAIR-THROUGHPUT ③ order: the PRs named by open P0 cells of every release whose cut is still ahead (the release checklist). */
@@ -1456,7 +1498,7 @@ export function landTscFirstHost(rEnv: { LAND_RATCHET_HOST?: string }, tscHosts:
 export function landTscHostsByCapacity(cfg: { retryHosts?: unknown }, rEnv: { LAND_RATCHET_HOST?: string }, nowMs = Date.now()): string[] {
   const base = retryHosts(cfg, landTscFirstHost(rEnv, hostsFor('tsc')));
   try {
-    const hosts = resourceFacts().hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq }));
+    const hosts = resourceFacts().hosts.map(h => ({ host: h.host, ncpu: h.ncpu, load1: h.load1 ?? null, loadAt: h.loadAt ?? null, memAvailGb: h.memAvailGb ?? null, health: h.health, hq: h.hq, guardian: h.guardian }));
     const ordered = capacityOrder(base, rEnv.LAND_RATCHET_HOST, hosts, loadCapacityPolicy(), nowMs);
     return ordered;
   } catch { return base; }
@@ -1690,9 +1732,24 @@ function triageCells(): TriageCellOf {
   return triageCellsFrom((() => { try { const v = readBoardPointer(); return v ? listChecklist(v).items : null; } catch { return null; } })());
 }
 
+/** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the current head's open review must as the land admission reads it (the same live gate as
+ *  the land graph · train · single lane: review index ⊕ waivers ⊕ PR-own diff carry) — no receipt is read (a must does not depend on
+ *  it · no receipt-source fetch). An unreadable gate fails closed (the draft is not readied). null = no open must. */
+export function liveTriageReviewMust(stateRoot: string): (p: PrInfo) => string | null {
+  let gate: LiveReviewHold | null = null;
+  return p => {
+    try {
+      gate ??= liveReviewHoldFor(stateRoot, getElanousConfigDir(), landTarget(readConfig()).root ?? process.cwd());
+      return openReviewMust(gate.admission({ number: p.number, head: p.head, title: p.title, labels: p.labels ?? [], files: p.files }, null, null));
+    } catch (e) { return `review gate unreadable (${String(e).slice(0, 100)}) — fail closed`; }
+  };
+}
+
 /** Every open PR (drafts included) as the triage reads it. Throws when the open set is unreadable (the run fails · retried).
- *  `src` = where receipts and cells come from (production: the seat-state receipts and the current board · a sim world: its own). */
-export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState'>, src: { seatRoot: string; cellOf: TriageCellOf } = { seatRoot: seatState(), cellOf: triageCells() }): Promise<{ prs: PrInfo[]; inputs: TriagePr[] }> {
+ *  `src` = where receipts and cells come from (production: the seat-state receipts and the current board · a sim world: its own) ·
+ *  `reviewMust` (C9) = the open review must of a draft that could be readied (same-head GREEN or a smart-merge signal) · absent = none. */
+export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState'> & Partial<Pick<LandDeps, 'receipt'>>,
+  src: { seatRoot: string; cellOf: TriageCellOf; reviewMust?: (p: PrInfo) => string | null } = { seatRoot: seatState(), cellOf: triageCells(), reviewMust: liveTriageReviewMust(d.stateRoot) }): Promise<{ prs: PrInfo[]; inputs: TriagePr[] }> {
   const prs = (await d.listPrs()).filter(p => p.state === 'OPEN');
   const times = (() => { try { return d.headTimes ? d.headTimes(prs.map(p => p.head)) : new Map<string, number>(); } catch { return new Map<string, number>(); } })();
   const ledger = readLedger(d.stateRoot); const holds = readHolds(d.stateRoot);
@@ -1722,6 +1779,13 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
   const inputs = prs.map((p): TriagePr => {
     const g = greens.get(p.number) ?? [];
     const baseInfo = resolveTriageBase(p);
+    const sameHeadReds = redReceipts(reds.get(p.number) ?? [], p.head, p.number);
+    const carriedRed = !sameHeadReds.length && reds.has(p.number) ? d.receipt?.(p.number, p.head) : null;
+    const green = greenStatusOf(g, p.number, p.head);
+    const redSteps = [...new Set((carriedRed?.reusedFrom && carriedRed.red ? [carriedRed] : sameHeadReds).flatMap(r => (r.red?.failed ?? []).map(f => f.name)))];
+    const landRefusals = ledger.filter(r => r.pr === p.number && r.head === p.head && r.event === 'refused' && r.cls && !r.synthetic).map(r => r.cls!);
+    // C9: only a draft the triage could ready (GREEN → ready · a smart-merge signal → up-to-date → ready) asks the review gate.
+    const reviewMust = src.reviewMust && p.draft && (green !== null || redSteps.length > 0 || landRefusals.length > 0) ? src.reviewMust(p) : null;
     return {
       pr: p.number, head: p.head, base: p.base, draft: p.draft, title: p.title, labels: p.labels ?? [],
       ...(p.body !== undefined ? { body: p.body } : {}),
@@ -1730,11 +1794,12 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
       // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a land hold (holds.json · `eln land hold`) is the ledger form of a held draft — the triage
       // keeps it (never readied), like the hold labels / title markers of land-review-hold.yaml (pr-aging.yaml keep_*).
       headAt: headAtOf(times.get(p.head), p.updatedAt), held: !!holds[String(p.number)],
-      green: greenStatusOf(g, p.number, p.head),
+      green,
       olderReceipt: g.some(x => !x.split('/').pop()!.startsWith(`${p.number}-${p.head.slice(0, 12)}-`)),
-      redSteps: [...new Set(redReceipts(reds.get(p.number) ?? [], p.head, p.number).flatMap(r => (r.red?.failed ?? []).map(f => f.name)))],
-      landRefusals: ledger.filter(r => r.pr === p.number && r.head === p.head && r.event === 'refused' && r.cls && !r.synthetic).map(r => r.cls!),
+      redSteps,
+      landRefusals,
       cell: cellOf(p),
+      ...(reviewMust ? { reviewMust } : {}),
       ...baseInfo,
     };
   });
@@ -2021,19 +2086,9 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   graph.command('land-one').argument('<pr>').argument('<head>').option('--why <text>', 'the land decision', '').option('--lane <lane>')
     .option('--tsc-attempt <n>', 'land-time tsc tries so far', '0').option('--ratchet-attempt <n>', 'land-time ratchet-unmeasured tries so far', '0').option('--json')
     .action((prArg: string, head: string, o: { why: string; lane?: string; tscAttempt: string; ratchetAttempt: string; json?: boolean }) => handle(async () => {
-      const d = { ...deps(), desk: null };
-      const n = Number(prArg);
-      const say = (rc: number, text: string) => { console.log(JSON.stringify({ rc, text: text.length > 200_000 ? text.slice(-200_000) : text })); }; // not-policy: receipt text cap
-      const rows = readLedger(d.stateRoot).filter(r => !r.synthetic && r.pr === n && r.head === head);
-      const last = rows.map(r => r.event).lastIndexOf('landing');
-      if (d.mode !== 'live' || last < 0 || rows.slice(last + 1).some(r => r.event === 'landed' || r.event === 'refused')) { say(97, `REFUSE land-one: no open land reservation for #${n}@${head.slice(0, 12)} (mode ${d.mode})`); return; }
-      const r = d.receipt(n, head);
-      if (!r) { say(97, `REFUSE land-one: no same-head receipt for #${n}@${head.slice(0, 12)}`); return; }
-      const pr = (await d.prNow(n).catch(() => null)) ?? { number: n, head, base: 'main', draft: false, state: 'OPEN' as const, title: '', author: '', files: [] };
-      const baselineDiff = (() => { try { return d.baselineDiff?.(n, head) ?? null; } catch { return null; } })();
-      const lane = o.lane === 'L0-doc-only' ? { lane: 'L0-doc-only' as const } : {};
-      const res = await d.land({ ...pr, head }, r, o.why, { ...lane, baselineDiff, tscAttempt: Number(o.tscAttempt) || 0, ratchetAttempt: Number(o.ratchetAttempt) || 0 }).catch(e => ({ rc: 99, text: String(e) }));
-      say(res.rc, res.text);
+      const d = { ...deps(), desk: null };   // the detached run never re-dispatches to the desk
+      const res = await landOne(d, Number(prArg), head, o);
+      console.log(JSON.stringify({ rc: res.rc, text: res.text.length > 200_000 ? res.text.slice(-200_000) : res.text })); // not-policy: receipt text cap
     }));
   graph.command('finish-batch', { hidden: true }).argument('<key>').argument('<attempt>')
     .action((key: string, attempt: string) => handle(async () => {
@@ -2232,8 +2287,9 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
               verifyLanding: (cell, n) => {
                 const merged = rebuildChecks.get(n) ?? viewRebuildPr(n);
                 rebuildChecks.set(n, merged);
+                if (merged.state !== 'MERGED' || merged.baseRefName !== rebuildPolicy.base) return false;
                 const binding = prCellBinding({ title: merged.title, body: merged.body ?? null, headRef: merged.headRefName ?? null }, boardForRebuild().items);
-                return merged.state === 'MERGED' && merged.baseRefName === rebuildPolicy.base && bindsCell(binding, cell).ok;
+                return bindsCell(binding, cell).ok;
               },
               close: (pr, body) => {
                 const current = viewRebuildPr(pr.number);
@@ -2426,7 +2482,12 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       if (!res.ok) process.exitCode = 1;
     }));
   land.command('hold <pr>').requiredOption('--reason <text>').option('--by <seat>', 'who holds', process.env.ELANOUS_TRACK ?? 'JUD')
-    .action((pr: string, o: { reason: string; by: string }) => handle(() => { setHold(deps().stateRoot, Number(pr), o.reason, o.by); console.log(`HOLD #${pr} · ${o.reason}`); }));
+    .action((pr: string, o: { reason: string; by: string }) => handle(() => {
+      setHold(deps().stateRoot, Number(pr), o.reason, o.by);
+      // TRAIN-HONOR-LAND-HOLD: a mark the lanes will not stop for says so here — never a silent «HOLD» that boards anyway
+      const v = holdVerdict({ reason: o.reason, by: o.by });
+      console.log(`HOLD #${pr} · ${o.reason}${v.block ? '' : ` · ⚠ ${v.ignored ?? 'not binding'} — the land graph and the train do not stop for it`}`);
+    }));
   // LAND-TRAIN-HOLD-REVIEW-REQUIRED: a CROWN / OP waiver of an over-strict review FAIL for exactly one head (policy waiver.actors).
   // The waiving seat is the calling seat (ELANOUS_TRACK) — no --by, no default: a hand seat cannot sign as OP.
   // Break-glass only (대표 16:37 «터미널에서 애시당초 CLI 로 트리거하지 않게»): the normal path is the Telegram decision card the land
@@ -2462,7 +2523,17 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       });
       if (r.reasonSource !== 'custom') console.log(`${r.reasonSource === 'ai' ? 'AI reason' : 'Template reason (AI unavailable)'}: ${r.reason}`);
       // writeReviewWaiver still checks the signer against the policy's actors (land-review-hold.yaml waiver.actors).
-      const row = writeReviewWaiver(deps().stateRoot, loadReviewHoldPolicy(), { pr: Number(pr), head: o.head, by, reason: r.reason, via: 'tty', reasonSource: r.reasonSource, ...(r.aiDraft ? { aiDraft: r.aiDraft } : {}) });
+      // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the signature names the FAILs on file as it signs (`answers`) — this head's ⊕ the head its
+      // blocking FAIL was carried from (#46778 r3 · rw.signedFailKeys) · a FAIL stored after it (or a recurrence on another head) needs a
+      // new signature · the PR moved past --head = this head's FAILs only.
+      const answers = await (async () => {
+        try {
+          const d = deps(); const ports = liveReviewWaiverPorts(d);
+          const now = await d.prNow(Number(pr)).catch(() => null);
+          return now && now.head === o.head ? rw.signedFailKeys(ports, now) : [...(ports.failKeys?.(Number(pr), [o.head]) ?? [])];
+        } catch { return []; }
+      })();
+      const row = writeReviewWaiver(deps().stateRoot, loadReviewHoldPolicy(), { pr: Number(pr), head: o.head, by, reason: r.reason, via: 'tty', reasonSource: r.reasonSource, ...(r.aiDraft ? { aiDraft: r.aiDraft } : {}), ...(answers.length ? { answers } : {}) });
       console.log(`REVIEW-WAIVED #${pr}@${row.head.slice(0, 12)} by ${row.by} · ${row.reason} (reason: ${r.reasonSource})`);
     }));
   // REVIEW-WAIVER-OWN-TICK (대표 12-06): the review waiver's own short tick (graphs/triggers/review-waiver.yaml) · its stale watch
@@ -2504,16 +2575,10 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   // before landing): rc 0 = admitted · rc 3 = refused (held · review FAIL · review required) · rc 1 = unreadable.
   land.command('review-gate <pr>').option('--json', 'one JSON line')
     .action((n: string, o: { json?: boolean }) => handle(async () => {
-      const d = deps();
-      const pr = await d.prNow(Number(n));
-      if (!pr) throw new Error(`review-gate: #${n} unreadable`);
-      const veto = vetoFor(d, readHolds(d.stateRoot), pr);
-      const receipt = d.receipt(pr.number, pr.head);
-      const a = veto
-        ? { admit: false as const, cls: 'held' as const, why: `held (${veto})` }
-        : receipt
-          ? liveReviewHoldFor(d.stateRoot, dirname(join(getElanousConfigDir(), 'review-results')), landTarget(readConfig()).root ?? process.cwd()).admission(pr, receipt.dir, null)
-          : reviewHoldOf(d, pr, null);
+      // REVIEW-ONE-READER-PR-LAND: the same read `pr land`'s review evidence asks (src/land-graph/review-gate-live.ts).
+      const r = await liveReviewGate(Number(n), deps());
+      if (!r) throw new Error(`review-gate: #${n} unreadable`);
+      const pr = r.pr; const a = r.admission();
       if (!a) throw new Error('Receipt review information could not be verified');
       console.log(o.json ? JSON.stringify({ pr: pr.number, head: pr.head, ...a }) : `REVIEW-GATE #${pr.number}@${pr.head.slice(0, 12)} ${a.admit ? 'ADMIT' : `REFUSE ${a.cls}`} · ${a.why}`);
       if (!a.admit) process.exitCode = 3;
@@ -2565,17 +2630,17 @@ function reviewWaiverReasonLlm(): ((prompt: string) => Promise<string>) | null {
 
 /** DELEGATION-SEC4-EDGE: the independent security-4 check's LLM on one brain (security4_rule.check.brain_by_reviewer_family) —
  *  declared brain only · the answer carries the model that answered (the check refuses a same-family / forbidden-family answer). */
-function reviewWaiverSec4Llm(): import('../land-graph/review-waiver.js').Sec4Llm {
+function reviewWaiverSec4Llm(site = 'review-waiver-sec4-check', system = 'You are an independent security reviewer. Answer exactly in the requested JSON.'): import('../land-graph/review-waiver.js').Sec4Llm {
   return (brain) => {
     try {
       const { loadReviewWaiverPolicy } = require('../land-graph/review-waiver.js') as typeof import('../land-graph/review-waiver.js');
       const rl = require('../loop-agent/role-llm.js') as typeof import('../loop-agent/role-llm.js');
       const p = loadReviewWaiverPolicy();
       const llm = rl.agentVoiceLlm({ id: 'train-manager', voice: { role: 'coordinator', model: brain } },
-        { site: 'review-waiver-sec4-check', timeoutMs: p.security4Rule?.check.timeoutMs ?? p.ai.timeoutMs, declaredModelOnly: true, purpose: 'brain' }).llm;
+        { site, timeoutMs: p.security4Rule?.check.timeoutMs ?? p.ai.timeoutMs, declaredModelOnly: true, purpose: 'brain' }).llm;
       if (!llm) return null;
       return async (prompt) => {
-        const r = await llm.complete('You are an independent security reviewer. Answer exactly in the requested JSON.', prompt);
+        const r = await llm.complete(system, prompt);
         return { text: r.text, model: r.model };
       };
     } catch { return null; }
@@ -2589,13 +2654,23 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
   const hold = () => liveReviewHoldFor(d.stateRoot, dirname(reviewDir), repoCwd);
   const { DecisionLedger } = require('../decisions/decision-ledger.js') as typeof import('../decisions/decision-ledger.js');
   const ledger = new DecisionLedger();
-  const { createReviewIndex } = require('../land-graph/review-hold.js') as typeof import('../land-graph/review-hold.js');
+  const { createReviewIndex, reviewFailKeys } = require('../land-graph/review-hold.js') as typeof import('../land-graph/review-hold.js');
   const reviewIndex = createReviewIndex(dirname(reviewDir), (r) => (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).acceptReviewRecord(r).ok);
   const { security4Hits } = require('../judge-butler/done-when.js') as typeof import('../judge-butler/done-when.js');
   const { debug } = require('../debug/log.js') as typeof import('../debug/log.js');
   return {
     callLLM: reviewWaiverReasonLlm(),
     sec4Llm: reviewWaiverSec4Llm(),
+    // REVIEW-TRIAGE-DEFAULT-NOT-EDGE ①: the triage recheck asks the same independent routes (its own site in the brain ledger).
+    triageRecheckLlm: reviewWaiverSec4Llm('review-triage-recheck', 'You are an independent code reviewer. Answer exactly in the requested JSON.'),
+    // OP 12-14 20:5x: the hand door's «same claim as an r1 core» overlap (graphs/policies/review-r1-eval.yaml · REVIEW-TRIAGE-AT-HAND-DOOR)
+    // — absent until that door ships = no r1 comparison (no r1Eval rows exist without it either).
+    r1ClaimOverlap: () => {
+      try {
+        const doc = (require('yaml') as typeof import('yaml')).parse(readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'policies', 'review-r1-eval.yaml'), 'utf8')) as { regression_overlap?: unknown } | null;
+        return typeof doc?.regression_overlap === 'number' ? doc.regression_overlap : null;
+      } catch { return null; }
+    },
     notice: (to, text, correlationId) => d.post(to, text, { kind: 'event', correlationId }),
     now: () => d.now(),
     stateRoot: d.stateRoot,
@@ -2605,6 +2680,8 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
     // REVIEW-WAIVER-BUDGET: what the admission reads besides the receipt (head ⊕ reviews ⊕ waivers fingerprint) — the cache key.
     admissionKey: (pr) => `${pr.head}|${hold().fp(pr)}`,
     hasFail: (pr) => { const fails = loadReviewHoldPolicy().failVerdicts; return reviewIndex(pr).some(r => fails.includes(r.verdict.toLowerCase())); },
+    // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the FAILs a CROWN signature adjudicates (its `answers`) — the same index the admission reads.
+    failKeys: (pr, heads) => reviewFailKeys(pr, reviewIndex(pr), loadReviewHoldPolicy().failVerdicts, heads),
     // REVIEW-WAIVER-COLLECT-THROUGHPUT: the land lane queue (the same file the train intake reads) and the newest FAIL of the review index.
     laneLines: () => readFileSync(join(landHome(d.stateRoot), 'train', 'hq-lane.queue'), 'utf8').split('\n'),
     lastFailAt: (pr) => { const fails = loadReviewHoldPolicy().failVerdicts; return reviewIndex(pr).filter(r => fails.includes(r.verdict.toLowerCase())).map(r => r.at).filter(a => Number.isFinite(Date.parse(a))).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null; },
@@ -2692,5 +2769,11 @@ export function liveReviewWaiverPorts(d: LandDeps): import('../land-graph/review
       return sendTelegramReport(getUserConfig(), text, { markdown: false, kind });
     },
     event: (row) => { try { debug.log('land.review-waiver', String(row.event ?? 'event'), row); } catch { /* observation only */ } },
+    // REVIEW-REJECT-AUTO-REPAIR-OWNER: a core-returned PR whose author is gone → a repair owner (fleet batch door · PR card row).
+    repairOwner: (require('../land-graph/review-reject-owner-live.js') as typeof import('../land-graph/review-reject-owner-live.js')).liveRepairOwnerPorts({
+      stateRoot: d.stateRoot, repoCwd, slug: target.slug ?? null,
+      ownDiffId: (head) => landReceiptIdentity(d.stateRoot, repoCwd).ownDiffId(head),
+      post: (to, text, correlationId) => d.post(to, text, { kind: 'event', correlationId }),
+    }),
   };
 }

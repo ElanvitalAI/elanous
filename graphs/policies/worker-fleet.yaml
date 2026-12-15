@@ -178,9 +178,15 @@ drivers:
       note: >-
         This capsule repairs open PR #{pr} on its own branch `{branch}`. Your worktree already starts at that PR's head ({head}) —
         do not check out another branch, do not open a new PR and do not `git push` yourself: commit your repair here and the
-        capsule pushes your commits to `{branch}` (never forced). A push made by `land smart-merge-graph {pr}` counts as well. `gh pr view {pr} --comments` and `gh pr checks {pr}` show why it was refused.
+        capsule pushes your commits to `{branch}` (never forced). Only a commit in this worktree counts as this repair — do not run
+        `land smart-merge-graph {pr}` (it pushes from elsewhere): when the branch is behind main, merge origin/main here and commit. `gh pr view {pr} --comments` and `gh pr checks {pr}` show why it was refused.
         If main already has the change, merge origin/main into this branch and commit a proof scene or test that shows it on the
         real entrypoint (the same-head GREEN receipt is the evidence) — a comment alone with no commit is a failed repair.
+      # FLEET-BATCH-PR-REPAIR-NO-COMMIT C1 (12-15 02:42 batch-49319: 4 of 5 «no commit reached»): a worktree-only completion
+      # (`--no-open-pr`) leaves the repair UNCOMMITTED in its self-implement checkout (by design: the worktree is the deliverable) —
+      # the capsule commits it there with this message ({pr} · {branch} · {head} filled) before the push-back. A failed run is
+      # committed too (kept, never pushed) so its work has a sha the end names («stranded <branch> <sha>»).
+      commit_message: 'repair #{pr}: capsule work on {branch} (from {head})'
     cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
   ta:
     label: TA graph run (graph runner · its nodes may be Pod harness jobs)
@@ -325,6 +331,7 @@ batch:
   # «slot-timeout». A batch whose first measure gave room keeps that count (unchanged). Absent = the old one-shot refusal.
   slot_wait: { max_min: 20, remeasure_sec: 60 }
   goal_timeout_min: 90       # a capsule past this is stopped (its cleanup still runs)
+  dominant_phase_cut_min: 90 # shorter goal budgets use the existing whole-capsule timeout
   wallclock_finalize_reserve_ms: 300000 # begin terminal recording and salvage within the 90-minute cap
   # ELAN-LIGHT-BODY-SLOTS (대표 12-06 17:5x real mission: HQ load 88/18 → «cpu: 0 slots» refused every document Elan of the lecture-prep
   # organ). A body whose deliverable is a model's work (the work-graph runtime of deliverable_runtime) holds its own RSS, runs no test

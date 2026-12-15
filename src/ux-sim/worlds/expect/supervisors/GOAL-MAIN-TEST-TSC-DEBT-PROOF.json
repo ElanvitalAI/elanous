@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TEST-TSC-DEBT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "The baseline retains 468 entries and changed-tsc rejects a replayed regression in each of the five repaired tests."
+    }
+  }
+}

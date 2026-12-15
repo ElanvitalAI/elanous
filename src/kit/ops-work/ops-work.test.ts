@@ -372,6 +372,8 @@ describe('E4 fed-observe graph (OPS-SCRIPTS-TO-GRAPH 1st exemplar · product com
     expect(u.incidents).toEqual([{ key: `fed-observe-failed:${run.runId}`, owner: 'GUARDIAN' }]);
     expect(existsSync(join(u.root, 'ops-graphs', 'fed-observe.done'))).toBe(false);
     expect(ledgerRows(u, 'fed-observe').find(r => r.nodeId === 'snapshot')).toMatchObject({ outcome: 'fail', rc: 1, stderr: 'fed snapshot: hard deadline 120s\n' });
+    // WORLD-PHASE-PRODUCER-MISSING: the failing step's stderr is its run-level why (not «no reason given»)
+    expect(run.reason).toContain('fed snapshot: hard deadline 120s');
   });
 
   test('condition: quiet while the pulse refreshed latest.json 10 min ago · fires once it is 31 min old', async () => {

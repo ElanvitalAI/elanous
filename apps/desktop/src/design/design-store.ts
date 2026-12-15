@@ -1,5 +1,6 @@
 // Shared implementation used by desktop, PWA, and SimKit.
 export {
+  type DesignOutputReference,
   type DesignStoreOptions,
   type DesignBoardSummary,
   type DesignBoardFlowMutation,

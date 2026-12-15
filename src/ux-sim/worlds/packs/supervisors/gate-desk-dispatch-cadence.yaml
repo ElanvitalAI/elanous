@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GATE-DESK-DISPATCH-CADENCE
+    module: src/ux-sim/sim-world/supervisors/gate-desk-dispatch-cadence.ts

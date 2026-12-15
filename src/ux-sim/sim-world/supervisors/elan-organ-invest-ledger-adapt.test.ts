@@ -23,6 +23,9 @@ test('ELAN-ORGAN-INVEST-LEDGER-ADAPT-1 records the origin/main YAML boundary thr
   expect(obs.loadedNames.includes('dev-mission')).toBe(true);
   expect(obs.loadedNames.includes('invest')).toBe(obs.investLoaded);
 
+  // Print the actual observation rather than silently passing a RED baseline.
+  console.log('invest-ledger-baseline', JSON.stringify(obs));
+
   if (obs.contractGreen) {
     expect(obs.verdict).toBe('GREEN');
     expect(obs.yamlPresent).toBe(true);

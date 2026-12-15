@@ -8,7 +8,18 @@
  * A: removed(main → result) − removed(own base → own head), per file, as a line multiset. Any foreign removal of a
  *    non-trivial line (≥ minLines per file, or a whole file the PR never deleted) aborts with the evidence.
  */
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
+import { droppedOwnHunks } from '../receipt-identity/index.js';
 import type { GitRun } from '../../git-fs/smart-run.js';
+
+const policyFile = new URL('./policy.yaml', import.meta.url);
+
+function preserveOwnHunks(): boolean {
+  const enabled: unknown = parse(readFileSync(policyFile, 'utf8'))?.revert_guard?.preserve_own_hunks;
+  if (typeof enabled !== 'boolean') throw new Error('revert_guard.preserve_own_hunks must be true/false');
+  return enabled;
+}
 
 export interface ForeignRemoval { file: string; lines: number; sample: string[]; wholeFile?: boolean }
 export interface RevertGuardResult { ok: boolean; foreign: ForeignRemoval[]; removedLines: number; card?: string }
@@ -41,11 +52,12 @@ const deletedFiles = (git: GitRun, a: string, b: string): Set<string> | null => 
 export type OwnChange = { ownBase: string; ownHead: string } | { ownRevs: readonly string[] };
 export function revertGuard(git: GitRun, o: { mainRef: string; result: string; minLines?: number } & OwnChange): RevertGuardResult {
   const minLines = o.minLines ?? 3;
-  const res = git(['diff', '-U0', '--no-color', '--no-renames', o.mainRef, o.result]);
+  const diffArgs = ['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv'];
+  const res = git([...diffArgs, o.mainRef, o.result]);
   // Own change: one range, or (stack rebuild) the own commits' patches — `rev-list` args like [head, ^main, ^parent].
   const own = 'ownRevs' in o
-    ? git(['log', '-p', '-U0', '--no-merges', '--no-color', '--no-renames', '--format=', ...o.ownRevs])
-    : git(['diff', '-U0', '--no-color', '--no-renames', o.ownBase, o.ownHead]);
+    ? git(['log', '-p', '-U0', '--no-merges', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', '--format=', ...o.ownRevs])
+    : git([...diffArgs, o.ownBase, o.ownHead]);
   if (res.status !== 0 || own.status !== 0) {
     return { ok: false, foreign: [], removedLines: 0, card: `REFUSE revert-guard: diff unreadable (${(res.stderr || own.stderr).trim().slice(0, 120)}) — fail closed` };
   }
@@ -71,7 +83,24 @@ export function revertGuard(git: GitRun, o: { mainRef: string; result: string; m
   }
   for (const file of resDeleted) if (!ownDeleted.has(file) && !removed.has(file)) foreign.push({ file, lines: 0, sample: [], wholeFile: true });
   foreign.sort((a, b) => b.lines - a.lines);
-  if (!foreign.length) return { ok: true, foreign, removedLines: total };
+  if (!foreign.length) {
+    const refuse = (reason: string): RevertGuardResult =>
+      ({ ok: false, foreign, removedLines: total, card: `REFUSE ${reason} — nothing pushed` });
+    let enabled: boolean;
+    try { enabled = preserveOwnHunks(); } catch {
+      return refuse('own-hunk guard: policy unreadable');
+    }
+    const stack = 'ownRevs' in o;
+    if (enabled && own.stdout.trim()) {
+      const base = stack ? git(['merge-base', o.mainRef, o.ownRevs[0] ?? '']) : null;
+      if (base && (base.status !== 0 || !base.stdout.trim())) return refuse('own-hunk guard: merge-base unreadable');
+      const absorbed = git([...diffArgs, stack ? base!.stdout.trim() : o.ownBase, o.mainRef]);
+      if (absorbed.status !== 0) return refuse('own-hunk guard: main diff unreadable');
+      const lost = droppedOwnHunks(own.stdout, res.stdout, absorbed.stdout, stack);
+      if (lost.length) return refuse(`own-hunk-lost: ${lost.map(({ file, lines }) => `${file}:${lines}`).join(', ')}`);
+    }
+    return { ok: true, foreign, removedLines: total };
+  }
   const n = foreign.reduce((s, f) => s + f.lines, 0);
   const card = [
     `REFUSE revert-guard: the automatic result would remove ${n} line(s) of main that are not in the PR's own change (${'ownRevs' in o ? o.ownRevs.map(r => r.slice(0, 13)).join(' ') : `${o.ownBase.slice(0, 12)}..${o.ownHead.slice(0, 12)}`}).`,

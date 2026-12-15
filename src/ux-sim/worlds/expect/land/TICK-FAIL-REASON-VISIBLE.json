@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TICK-FAIL-REASON-VISIBLE": {
+      "expect": "green",
+      "reason": "Three failed land ticks through the shipped recipe wrapper record exit 3 and the masked stderr tail as run reason and launch error; one repeated-failure card carries the why; a silent failure still records exit 4.",
+      "greenSince": "2026-12-15"
+    },
+    "land/REPEATED-FAILURE-VARYING-PID": {
+      "expect": "green",
+      "reason": "Three failures whose stderr names a new pid, duration and lease id each run keep one same-failure streak and post exactly one TRAIN-MANAGER card carrying the last raw why.",
+      "greenSince": "2026-12-15"
+    },
+    "land/TICK-OUTPUT-BOUNDED": {
+      "expect": "green",
+      "reason": "A child writing about 20 MiB to each stream leaves the wrapper holding at most two failure_why.tail_bytes tails, and the why is still the last stderr line.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

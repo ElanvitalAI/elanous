@@ -16,9 +16,12 @@ import { createLedgerSshGrep, localFocusedRaw, readFocused } from './receipt-evi
 import { hostUnavailable, rehomeOne, strandedReceipts } from './receipt-rehome.js';
 import { appendReceiptSecurityEventOnce, receiptSecurityLedgerSink } from './receipt-security-seen.js';
 import { pickSameHeadReceipt, readReceipt, receiptSecurityRepeatMs } from '../cli/land-graph-cli.js';
-import { createLiveReviewHold, verifyReceiptSecurity } from './review-hold.js';
+import { createLiveReviewHold, loadReviewHoldPolicy, verifyReceiptSecurity } from './review-hold.js';
 
 const T0 = Date.parse('2026-12-06T03:00:00Z');
+// CROWN-ABSENCE-DELEGATION-1215: these scenes read the admission on the wall clock with the 11-03 absence row expired (every PR needs
+// a clearing review) — pin that row, so a live absence window on file (대표 12-15 renewal) never flips them.
+const EXPIRED_ABSENCE = { id: 'crown-1103-0200-absence', grantedAt: '2026-11-03T02:00:00+09:00', expiresAt: '2026-12-12T06:20:00+09:00' };
 const KINDS = parseJobKinds(readFileSync(join(import.meta.dir, '../../graphs/policies/job-kinds.yaml'), 'utf8'));
 const ONE_MINUTE = 60_000; // not-policy: unit conversion (ms per minute)
 
@@ -37,6 +40,7 @@ function world() {
     carries: () => ({ same: false, unmeasured: false, reason: 'different head' }),
     fetchReceiptSource: () => null,
     onReceiptSecurity: receiptSecurityLedgerSink(stateRoot, () => repeatMs, () => now),
+    policy: () => ({ ...loadReviewHoldPolicy(), absenceDelegation: EXPIRED_ABSENCE }),
   });
   const rowsOf = () => { try { return readFileSync(ledger, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>)
     .map(({ pr, head, event, why }) => ({ pr, head, event, why })); } catch { return []; } };

@@ -1,6 +1,6 @@
 /**
  * `eln land rail-watch` — post-rail regression watch (src/land-graph/rail-watch.ts). The trigger graph
- * graphs/triggers/rail-watch.yaml runs it every 10 min; it does work only on the first tick after a new rail.
+ * graphs/triggers/rail-watch.yaml runs it every 10 min; it watches intake age every tick and probes one queued PR per rail.
  * Read-only toward GitHub and git (one `git log` on the HQ clone): it never reverts a PR — the card carries the revert command.
  * RAIL-WATCH-ROLLBACK: a confirmed regression of a RAIL install rolls the installed build back (graphs/policies/rail-watch.yaml).
  */
@@ -8,6 +8,9 @@ import type { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { liveGhGovernorPolicy } from '../kit/gh-governor/index.js';
+import { landTrainQueuePath } from '../land-graph/train/queue.js';
+import { configuredLandRepo } from '../land-graph/land-repo.js';
 import { landingOwner } from '../org/land-authority.js';
 import { installJsonCommit, parseSuspects, SMOKES, tickRailWatch, type RailWatchDeps, type RailWatchRollbackPolicy, type SmokeResult } from '../land-graph/rail-watch.js';
 import { defaultInstallRoot, rollbackDevInstall } from './self-update.js';
@@ -47,10 +50,16 @@ const installSourceOf = (root: string): string | null => {
 };
 
 export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWatchDeps {
-  const repo = resolveLandRepo({ defaultRoot: join(homedir(), 'elanous-hq', 'repo.git') });
+  const defaultRoot = join(homedir(), 'elanous-hq', 'repo.git');
+  const repo = resolveLandRepo({ defaultRoot });
+  const train = resolveLandRepo({ cfgRepo: configuredLandRepo(), defaultRoot });
+  const policy = liveGhGovernorPolicy();
+  const stateRoot = over.stateRoot ?? effectiveInstanceRoot();
+  const owner = landingOwner();
   return {
     now: () => new Date(),
-    stateRoot: effectiveInstanceRoot(),
+    stateRoot,
+    ...(policy && train.root ? { intake: { target: { slug: train.slug, cwd: train.root }, policy, owner, queue: landTrainQueuePath(stateRoot) } } : {}),
     installedSha: () => installJsonCommit(defaultInstallRoot()),
     // The installed build's own CLI (the commit install.json names), not this module's tree.
     runSmokes: () => runSmokesWith(installedBin()),
@@ -66,7 +75,7 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
       const store = openMsgStore();
       try { store.post({ from: 'rail-watch', to, kind: 'info', body } as Parameters<typeof store.post>[0]); } finally { store.close(); }
     },
-    recipients: [...new Set([landingOwner(), 'OP'])],
+    recipients: [...new Set([owner, 'OP'])],
     ...(() => { const p = loadRailWatchRollbackPolicy(); return p ? { rollbackPolicy: p } : {}; })(),
     installSource: () => installSourceOf(defaultInstallRoot()),
     rollback: () => { const r = rollbackDevInstall(); return r.ok ? { ok: true as const, to: r.record.commit ?? null } : { ok: false as const, reason: r.reason }; },

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: QA-UP-MAIL-QUESTION-HAND-T1-TC-581016
+    module: src/ux-sim/sim-world/supervisors/qa-up-mail-question-hand-t1-tc-581016.ts

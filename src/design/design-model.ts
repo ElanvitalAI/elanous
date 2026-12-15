@@ -25,6 +25,8 @@ export interface DesignLayer {
   readonly id: string;
   readonly name: string;
   readonly kind: DesignLayerKind;
+  /** Visible content, independent of the layer name. */
+  readonly text?: string;
   readonly componentId?: string;
   /** CSS custom-property token references (e.g. { fill: '--surface', foreground: '--text' }). */
   readonly tokenRefs: Readonly<Record<string, string>>;
@@ -76,6 +78,7 @@ export interface DesignLayerStyle {
 
 export const DESIGN_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/u;
 const DESIGN_TEXT_MAX = 120; // not-policy: design board text schema length limit
+export const DESIGN_LAYER_TEXT_MAX = 1000; // not-policy: design layer text schema length limit
 const isPx = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const isSafeText = (v: unknown): v is string =>
   typeof v === 'string' && v.trim().length > 0 && v.length <= DESIGN_TEXT_MAX && !/[{};<>\\]/u.test(v);
@@ -122,6 +125,7 @@ export interface DesignSourceMapEntry {
   readonly frameId: string;
   readonly layerId: string;
   readonly layerName: string;
+  readonly layerText?: string;
   readonly source: DesignSourceAnchor | null;
 }
 
@@ -220,6 +224,7 @@ function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors:
 
   if (!isNonEmpty(raw.name)) errors.push(`${path}: missing layer name`);
   if (!isLayerKind(raw.kind)) errors.push(`${path}: invalid layer kind ${String(raw.kind)}`);
+  if (raw.text !== undefined && (typeof raw.text !== 'string' || raw.text.length > DESIGN_LAYER_TEXT_MAX)) errors.push(`${path}.text: must be a string of at most ${DESIGN_LAYER_TEXT_MAX} characters`);
   if (raw.componentId !== undefined && !isNonEmpty(raw.componentId)) errors.push(`${path}: invalid componentId`);
   if (raw.dataEl !== undefined && !isNonEmpty(raw.dataEl)) errors.push(`${path}: invalid dataEl`);
   if (raw.source !== undefined && !isSourceAnchor(raw.source)) errors.push(`${path}: invalid source anchor`);
@@ -265,6 +270,7 @@ function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors:
     ...(isPickOrigin(raw.pickedFrom) ? { pickedFrom: { url: raw.pickedFrom.url, selector: raw.pickedFrom.selector } } : {}),
     ...(isBounds(raw.bounds) ? { bounds: { x: raw.bounds.x, y: raw.bounds.y, width: raw.bounds.width, height: raw.bounds.height } } : {}),
     tokenRefs,
+    ...(typeof raw.text === 'string' ? { text: raw.text } : {}),
     ...(style !== undefined ? { style } : {}),
     ...(isNonEmpty(raw.flowTarget) ? { flowTarget: raw.flowTarget } : {}),
     ...(typeof raw.keyboardAccessible === 'boolean' ? { keyboardAccessible: raw.keyboardAccessible } : {}),
@@ -590,6 +596,7 @@ export function buildDesignSourceMap(board: DesignBoard): Record<string, DesignS
         frameId: frame.id,
         layerId: layer.id,
         layerName: layer.name,
+        ...(layer.text !== undefined ? { layerText: layer.text } : {}),
         source: layer.source ? { file: layer.source.file, selector: layer.source.selector } : null,
       };
     });

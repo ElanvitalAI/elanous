@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "loop-agent/GOAL-OP-ORGAN-TAB-HQ-ONLY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "OP-ORGAN-TAB-HQ-ONLY-1: two isolated ELS hosts exercise automatic and recorded organ tabs, remote pane isolation, and lease handoff."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-OBS-CANVAS-EVENTS": {
+      "expect": "green",
+      "greenSince": "WEAVE-OBS-CANVAS-EVENTS",
+      "reason": "Real canvas calls persist author, apply and round-trip events. Replaying a committed edit adds no event, and the weekly logs query groups the refused edit."
+    }
+  }
+}

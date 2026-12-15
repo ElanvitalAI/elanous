@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-VERDICT-MATCHES-MUSTS": {
+      "expect": "green",
+      "reason": "C1, E1 and U1: saved verdict and train admission follow findings",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

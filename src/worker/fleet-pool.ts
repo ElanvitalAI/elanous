@@ -980,3 +980,30 @@ export function formatFleetPoolLine(s: FleetPoolSnapshot): string {
   const kinds = Object.entries(s.liveByKind).sort(([a], [b]) => a.localeCompare(b)).map(([k, n]) => `${k} ${n}`).join(' · ') || 'none';
   return `fleet pool ${s.captain}: ${s.live} live (${kinds}) · queued ${s.queued} · peak ${s.peakLive} · delivered ${s.delivered} · failed ${s.failed} · redispatched ${s.redispatched} · reclaimed ${s.reclaimed} · preempted ${s.preempted} · duplicates dropped ${s.duplicatesDropped} · leases ${s.leases.length}`;
 }
+
+/** Admission primitive. The caller must supply an authenticated role and real
+ * sanitization/work ports; admission alone does not attach a host to FleetPool. */
+export class EnterprisePoolAdmission {
+  private readonly admitted = new Set<string>();
+  private readonly pending = new Set<string>();
+
+  constructor(private readonly ports: {
+    sanitize(host: string): Promise<void>;
+    probe(host: string): Promise<boolean>;
+  }) {}
+
+  async register(role: string, host: string): Promise<void> {
+    if (role !== 'admin') throw new Error('admin required');
+    if (!host || this.pending.has(host) || this.admitted.has(host)) throw new Error('invalid or already registered host');
+    this.pending.add(host);
+    try {
+      await this.ports.sanitize(host);
+      if (!await this.ports.probe(host)) throw new Error('work probe failed');
+      this.admitted.add(host);
+    } finally {
+      this.pending.delete(host);
+    }
+  }
+
+  hosts(): readonly string[] { return [...this.admitted]; }
+}

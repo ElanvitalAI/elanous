@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-PTY-ELANGRAM-LIVE
+    module: src/ux-sim/sim-world/desktop/win-pty-elangram-live.ts
+  - id: WIN-PTY-ELANGRAM-LIVE-EDGES
+    module: src/ux-sim/sim-world/desktop/win-pty-elangram-live.ts

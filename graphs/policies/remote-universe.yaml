@@ -36,6 +36,18 @@ patch:
 timeouts:
   fetch_s: 180
   install_s: 600
+# CHILD-HARNESS-BATCH-REMOTE-SPAWN-6 — the receipt a placed worker batch prints back over ssh (`eln fleet batch --json` stdout,
+# read by src/worker/fleet-batch-remote.ts liveBatchRemote on HQ). Up to inline_max_mb it stays in memory; past it the whole
+# receipt is written byte-exact to <nexus root>/<artifact_dir>/result-*/receipt.json (dir 0700 · file 0600) and the HQ envelope
+# carries artifactPath with a short summary (the artifact line ⊕ the receipt's last line, capped at summary_tail_chars, so a
+# CHILD_RESULT line still parses). Past artifact_max_mb the run fails without redispatch and the artifact is removed. A result
+# directory older than artifact_keep_h is swept when the next receipt spills.
+batch_result:
+  inline_max_mb: 16
+  artifact_max_mb: 256
+  artifact_keep_h: 168
+  summary_tail_chars: 2000
+  artifact_dir: fleet-result-artifacts
 # exit codes the remote launcher uses for its own refusals (the child's own exit codes pass through unchanged).
 exit_codes:
   fetch_failed: 83

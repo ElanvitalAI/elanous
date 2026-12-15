@@ -8,8 +8,9 @@
 //   AI-CONNECT-NONE     nothing → [Continue] still works → the no-AI choices: Gemini free tier first with its data-use notice ·
 //                       the local model only on a PC with the memory · the features that need no AI listed
 //   AI-CONNECT-LOGIN    a row's [Sign in] runs the vendor's own sign-in, then the list is read again and the row is ✓
-//   AI-CONNECT-CODE     the last row, a special code: redeemed → the rows it gives are ✓ «via code» (relay: Codex + Claude · key: Codex),
-//                       the others stay choosable · an expired code gives nothing
+//   AI-CONNECT-CODE     the last row, a special code: redeemed → the rows it gets show «via code» (relay: Codex + Claude for the
+//                       person's AI tools — a source, never ✓: the brain has no relay route yet · key: Codex ✓), the others stay
+//                       choosable · an expired code gives nothing
 import assert from 'node:assert/strict';
 import { Command } from 'commander';
 import { registerAiConnectCommand } from '../../../cli/ai-connect-cli.js';
@@ -152,7 +153,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'AI-CONNECT-CODE',
-    title: 'The special-code row: redeemed → the rows the code gives are ✓ via code · the others stay choosable',
+    title: 'The special-code row: redeemed → the rows the code gives show «via code» (relay: shown, never ✓ · key: Codex ✓) · the others stay choosable',
     async run(ctx) {
       const seats: CodeSeat[] = [];
       const pc = () => ({ ...machine({ login: { codex: 'out', claude: 'out' } }), codeSeats: () => seats, now: () => new Date('2027-01-04T10:00:00+09:00') });
@@ -167,16 +168,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       await program.parseAsync(['node', 'eln', 'ai', 'code', 'K7Q-2MX', '--json']);
       assert.equal(code, 0); assert.deepEqual(redeemed, ['K7Q-2MX'], 'one code, one redeem (the compute-grant path)');
       const r = JSON.parse(lines.join('\n')) as ConnectReport;
-      assert.deepEqual(r.connected.sort(), ['claude', 'codex'], 'a relay code gives Codex and Claude');
-      assert.ok(r.providers.find((p) => p.id === 'codex')!.sources.some((x) => x.kind === 'code'));
-      assert.equal(r.code.connected, true); assert.equal(r.plan.found, 2); assert.equal(r.plan.ready, true);
+      // DESKTOP-CODE-BRAIN-PROVIDER (#45172): ✓ is what the Elanous brain can use — a relay seat is a source on the tools' rows,
+      // never a ✓ (no false ✓: the brain has no relay route yet)
+      assert.deepEqual(r.connected, [], 'a relay code gives no ✓');
+      for (const id of ['codex', 'claude']) {
+        const row = r.providers.find((p) => p.id === id)!;
+        assert.ok(row.sources.some((x) => x.kind === 'code' && /via code .*for your AI tools only/.test(x.where)), `${id} shows «via code» for the tools`);
+        assert.equal(row.connected, false, `${id} is shown, not counted — stays choosable`);
+      }
+      assert.equal(r.code.connected, false, 'a relay-only code row stays a choice');
+      assert.equal(r.plan.found, 0); assert.equal(r.plan.ready, false);
       assert.ok(!r.providers.find((p) => p.id === 'agy')!.connected, 'the rows the code does not give stay choosable');
-      // a key-delivery code gives Codex only · an expired code gives nothing
+      // a key-delivery code gives Codex only (✓ — the brain can use it) · an expired code gives nothing
       seats.splice(0, seats.length, { from: 'Event', until: '2027-01-04T18:00:00+09:00', via: 'key' });
-      assert.deepEqual((await json(pc())).connected, ['codex']);
+      const keyed = await json(pc());
+      assert.deepEqual(keyed.connected, ['codex']);
+      assert.ok(keyed.providers.find((p) => p.id === 'codex')!.sources.some((x) => x.kind === 'code'));
+      assert.equal(keyed.code.connected, true); assert.equal(keyed.plan.found, 1); assert.equal(keyed.plan.ready, true);
       seats.splice(0, seats.length, { from: 'Old class', until: '2027-01-03T18:00:00+09:00', via: 'relay' });
       const expired = await json(pc());
       assert.equal(expired.code.connected, false); assert.equal(expired.plan.found, 0);
+      assert.ok(expired.providers.every((p) => !p.sources.some((x) => x.kind === 'code')), 'an expired code gives nothing');
       ctx.recorder.event('ai-connect.code', { connected: r.connected });
       return { ok: true };
     },

@@ -1,0 +1,8 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-POST-LAND-CORE-45710-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45710-PROOF.ts
+fixture:
+  args: [proxy, status, CLAUDE-OP, --json]
+  issued: 1000000

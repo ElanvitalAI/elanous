@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-THEME-CONTRAST": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Declared passing and failing token pairs match independent WCAG contrast expectations offline."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-CELL-CLAIM-BLOCKS-FLEET-PICK-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-CELL-CLAIM-BLOCKS-FLEET-PICK-PROOF.ts }

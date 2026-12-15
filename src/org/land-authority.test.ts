@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { registerOrgCommands } from '../cli/org-cli.js';
-import { evaluateLandVetoes, landRefusalRecipient, landingOwner, maySetVeto, mayRunLandOps, vetoOwner, disputeRecipient } from './land-authority.js';
+import { evaluateLandVetoes, landRefusalRecipient, landingOwner, mayHoldLanding, maySetVeto, mayRunLandOps, vetoOwner, disputeRecipient } from './land-authority.js';
 import { liveStewardRequests } from '../resource-opt/steward-live.js';
 
 const world = (seed: number) => {
@@ -41,6 +41,11 @@ const check = (w: ReturnType<typeof world>, landing: string) => {
   const r = evaluateLandVetoes([{ seat: 'TC', kind: 'hold' }, { seat: 'OP', kind: 'no-go' }], w.deps);
   expect(r.blocked).toBe(false);
   expect(r.ignored.map(m => m.seat)).toEqual(['TC', 'OP']);
+  // (c2) TRAIN-HONOR-LAND-HOLD: the HQ seat's (escalation-parent OP) HOLD binds · its NO-GO / security veto stays the judiciary's
+  expect(mayHoldLanding('OP', w.deps)).toBe(true);
+  expect(mayHoldLanding('TC', w.deps)).toBe(false);
+  expect(evaluateLandVetoes([{ seat: 'op', kind: 'hold' }], w.deps).blocked).toBe(true);
+  expect(evaluateLandVetoes([{ seat: 'OP', kind: 'security-veto' }], w.deps).blocked).toBe(false);
   // judge requests follow the veto owner
   expect(w.judgeMail()).toEqual(['JUD']);
 };

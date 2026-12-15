@@ -62,9 +62,8 @@ doctor:
     stalled_hands: { stage: impl, max: 0, liaison: 손 정지, action: Diagnose and recover stalled implementation runs }
     pregate_waiting: { stage: test, max: 3, liaison: pregate, action: Drain the pregate queue and verify gate progress }
     review_tick_health: { stage: review, max: 0, liaison: 리뷰, action: Recover the review tick and clear backoff }
-    # BOTTLENECK-DOCTOR-FRONT-RED-ORDER: review_tick_health is a liveness reading (red only on a stale tick / backoff) — it read 0 for all
-    # of 12-12 15:00 ~ 12-13 15:20 KST while the landing audit ranked review-hold #1 in 22 of 25 hours (5~47 PRs). This is the review
-    # stage's load at the land door: distinct PRs the train held/parked or the land graph refused for review in the landing audit's
+    # review_tick_health is 1 when tick age exceeds the review deadline or retry backoff reaches its policy threshold.
+    # review_held_prs measures load at the land door: distinct PRs the train held/parked or the land graph refused for review in the audit's
     # window, classified by the audit's own class rule (review_hold.audit_class below · op-landing-audit.yaml) — one classifier.
     # Source of 10: 1/5 of the lands target (50/h · throughput-targets.yaml) — a fifth of an hour's landings held by review alone binds
     # the land; the 12-12 15:00 ~ 12-13 15:20 KST median was 13 PRs/h at lands 1~22/h.
@@ -83,13 +82,15 @@ doctor:
   review_hold: { audit_class: review-hold }
   # A prescription receiver whose tick file is older than fresh_min is not alive (12-09 09:2x: REVIEW-LOOP tick 80 min old, brain acts 0
   # in the census) — the prescription goes to stand_in instead (ELAN-DETOUR-BY-ROLE minimum) and COS gets one notice.
+  # Escalate after three freshness windows. A missing tick is a measurement defect.
   receivers:
-    REVIEW-LOOP: { tick: review-loop/last-tick.json, fresh_min: 30 }
-    TRAIN-MANAGER: { tick: train-manager/train-supervision.json, fresh_min: 30 }
-    GUARDIAN: { tick: guardian/last-tick.json, fresh_min: 30 }
-    DSP: { tick: dsp/last-tick.json, fresh_min: 30 }
-    GATE-DESK: { tick: gate-desk/last-tick.json, fresh_min: 30 }
-    JUDGE-BUTLER: { tick: judge-butler/last-tick.json, fresh_min: 30 }
+    REVIEW-LOOP: { tick: review-loop/last-tick.json, fresh_min: 30, stalled_after_min: 90, stage: review, liaison: 리뷰 }
+    TRAIN-MANAGER: { tick: train-manager/train-supervision.json, fresh_min: 30, stalled_after_min: 90, stage: land, liaison: 착지 }
+    GUARDIAN: { tick: guardian/last-tick.json, fresh_min: 30, stalled_after_min: 90, stage: resources, liaison: 자원-부하 }
+    DSP: { tick: dsp/last-tick.json, fresh_min: 30, stalled_after_min: 90, stage: supply, liaison: 배정 }
+    GATE-DESK: { tick: gate-desk/last-tick.json, fresh_min: 30, stalled_after_min: 90, stage: test, liaison: pregate }
+    JUDGE-BUTLER: { tick: judge-butler/last-tick.json, fresh_min: 30, stalled_after_min: 90, stage: judge, liaison: 판정 }
+  organ_stall_action: 'Check last-tick and tick-progress for the cause of the stopped tick. Open a repair cell within the no-restart rules.'
   stand_in: RUN-DOCTOR
   main_red_window_min: 60
   train_tail_bytes: 4000000   # the train ledger tail read for main_red_not_car (a 60-min window ≈ 1 MB on the HQ · 12-09)
@@ -116,3 +117,22 @@ doctor:
     upstream_supplied_ratio: 0.4    # Source: 12-10 night GREEN intake ~25/h against 50/h — half the target arriving is not a supply shortage; 0.4 keeps a margin under it
     skip_when_supplied: [supply, impl, test, review]
     preempt_after: [main]           # a red main still outranks a train stall (it reddens the train itself)
+  # Rung 1 is the original draft. Retry failed causes at most once per due window.
+  escalation:
+    escalate_after_min: 30
+    exhausted_notice_owner: COS
+    default:
+      rungs:
+        - action: Compare the failed prescription with the latest reading and try a different recovery action at the blocked stage.
+        - owner: RUN-DOCTOR
+          action: Take over the stalled recovery and verify that the blocked stage resumes.
+        - owner: COS
+          action: Convene OP to decide recovery ownership and unblock the stage.
+    causes:
+      review-hold:
+        rungs:
+          - action: Launch a manual repair round for R1 core FAIL PRs and smart-merge clear PRs blocked only by merge conflicts.
+          - owner: TRAIN-MANAGER
+            action: Take over the review-hold queue and route each held PR to repair or landing.
+          - owner: COS
+            action: Convene OP to resolve the persistent review hold and assign recovery ownership.

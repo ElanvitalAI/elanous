@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: BLOCKED-WAKE-EVENTS
+    module: src/ux-sim/sim-world/graph/blocked-wake-events.ts

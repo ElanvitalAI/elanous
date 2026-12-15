@@ -1,5 +1,7 @@
 // CANVAS-EDIT-DIFF proof (universe ops-synthetic): C1 apply = new version ⊕ ledger row · E1 run pinned · U1 three applies → rollback to v2.
 import { afterEach, describe, expect, test } from 'bun:test';
+import { debug, type DebugEvent } from '../../debug/log.js';
+
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -319,4 +321,22 @@ describe('CANVAS-EDIT-DIFF — simulation: random edit sequences, rollback to an
     expect(passed).toBe(sims);
     expect(sims).toBe(SIM_SEEDS);
   });
+});
+
+test('canvas apply emits one success on retransmission and one structured refusal', () => {
+  const root = freshRoot();
+  const baseYaml = yamlOf({ id: 'observe-apply', purpose: 'before', nodes: ['a'], failTo: {} });
+  const nextYaml = yamlOf({ id: 'observe-apply', purpose: 'after', nodes: ['a', 'b'], failTo: {} });
+  const edit = { baseYaml, nextYaml, by: 'synthetic', why: 'test' };
+  const rows: DebugEvent[] = [];
+  const off = debug.registerSink({ name: 'canvas-apply-test', emit: row => rows.push(row) });
+  try {
+    expect(applyCanvasEdit(edit, { root, policy }).ok).toBe(true);
+    applyCanvasEdit(edit, { root, policy });
+    expect(applyCanvasEdit({ ...edit, nextYaml: '[invalid' }, { root, policy }).ok).toBe(false);
+    expect(rows.filter(row => row.category === 'canvas.apply').map(row => [row.event, row.data])).toEqual([
+      ['applied', expect.objectContaining({ graph: 'observe-apply', from_hash: expect.any(String), to_hash: expect.any(String), by: 'synthetic' })],
+      ['failed', expect.objectContaining({ reason: 'graph_id_mismatch' })],
+    ]);
+  } finally { off(); }
 });

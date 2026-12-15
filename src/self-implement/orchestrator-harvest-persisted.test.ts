@@ -106,7 +106,6 @@ fi
         await production.updatePrBodyForHarvest!(input);
       },
       createWorktree: async () => ({ path: stateDir, branch: 'self-impl/fixture', base: 'main', headSha: 'test-head' }),
-      removeWorktree: async () => {},
       implement: async () => ({ ok: false, summary: 'deliberate fixture failure' }),
       preservationHasChanges: () => true,
       readPrFiles: async () => ['fixture.ts'],

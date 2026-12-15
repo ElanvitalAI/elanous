@@ -1,3 +1,4 @@
+import { tickRead } from '../tick-clock/index.js';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -103,11 +104,10 @@ async function defaultCall(prompt: string): Promise<string> {
   const policy = readJudgeLlmPolicy();
   const route = judgeLlmRoute(policy);
   if (!route.ok) throw new Error(route.why);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`judge LLM timeout ${policy.timeoutMs}ms`)), policy.timeoutMs); });
-  try {
-    return await Promise.race([streamLLM([{ role: 'user', content: prompt }], () => {}, { model: route.model, provider: PROVIDERS[route.provider]!, reasoningEffort: route.reasoning, usageSite: 'kit:requirement-judge' }), timeout]);
-  } finally { if (timer) clearTimeout(timer); }
+  return tickRead(policy.timeoutMs, signal => streamLLM([{ role: 'user', content: prompt }], () => {}, {
+    model: route.model, provider: PROVIDERS[route.provider]!, reasoningEffort: route.reasoning,
+    usageSite: 'kit:requirement-judge', ...(signal ? { signal } : {}),
+  }));
 }
 
 export type CriterionDecomposition =

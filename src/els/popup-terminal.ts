@@ -9,7 +9,7 @@ export type PopupTerminalRequest =
   | { readonly op: 'popup-terminal'; readonly action: 'send'; readonly pane: string; readonly text: string; readonly enter: boolean }
   | { readonly op: 'popup-terminal'; readonly action: 'keys'; readonly pane: string; readonly keys: readonly string[] }
   | { readonly op: 'popup-terminal'; readonly action: 'read'; readonly pane: string; readonly lines?: number }
-  | { readonly op: 'popup-terminal'; readonly action: 'close'; readonly pane: string }
+  | { readonly op: 'popup-terminal'; readonly action: 'close' | 'focus'; readonly pane: string }
   | { readonly op: 'popup-terminal'; readonly action: 'take' | 'type'; readonly pane: string; readonly controller: string; readonly text?: string; readonly enter?: boolean };
 
 export function popupPaneId(core: ElsCore, ref: string, host: string): string | undefined {
@@ -29,6 +29,7 @@ export async function operatePopupTerminal(
     rules: () => readonly AllowRule[];
     native?: { classify: (text: string) => { dangerous: boolean; reason: string }; ask: (pane: string, text: string, reason: string) => Promise<boolean> };
     hide: (pane: string) => void;
+    focus?: (pane: string) => ElsResult;
   },
 ): Promise<ElsResult> {
   const pane = typeof request.pane === 'string' ? popupPaneId(core, request.pane, context.host) : undefined;
@@ -76,7 +77,17 @@ export async function operatePopupTerminal(
         enter: request.enter, grant: () => canType(request.enter, nativeApproved), ...(nativeApproved ? { requireUnchanged: inputVersion } : {}),
       });
       note(done.exitCode === 0 ? (request.enter ? 'submitted' : 'prepared') : 'send refused');
-      return done;
+      if (done.exitCode !== 0 || request.enter || !context.focus) return done;
+      const focus = context.focus(pane);
+      if (focus.exitCode === 0) return done;
+      return { ...done, sent: true, focus: 'failed', reason: focus.message,
+        message: `${done.message}\nWarning: popup focus failed: ${focus.message} Retry with els term focus <id> using the same popup ID.` };
+    }
+    case 'focus': {
+      if (!canType(false, false)) return { exitCode: 1, message: 'Popup terminal focus denied.' };
+      const focus = context.focus?.(pane) ?? { exitCode: 1, message: 'Popup terminal overlays are unavailable.' };
+      note(focus.exitCode === 0 ? 'focus requested' : 'focus failed');
+      return focus.exitCode === 0 ? { exitCode: 0, message: 'Popup terminal focus requested.' } : focus;
     }
     case 'keys': {
       if (!Array.isArray(request.keys) || !request.keys.length) return { exitCode: 2, message: 'Name at least one terminal key.' };

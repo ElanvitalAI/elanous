@@ -13,7 +13,7 @@ import { foldPlan, judgeDuty, type DutyRow, type LadderState } from './judge.js'
 import type { InnerPorts, InnerState } from './inner.js';
 import type { OuterPorts } from './outer.js';
 import { runPlaybook, repoText, type KitPorts, type KitState } from './playbook.js';
-import { acquireLease, leaseDir, releaseLease, renewLease } from './lease.js';
+import { acquireLease, leaseDir, leaseHolder, releaseLease, renewLease } from './lease.js';
 import { learnRung } from './learn.js';
 import { loadAgentHomeostasis, observePath, type HomeostasisSpec, type KitPolicy } from './spec.js';
 
@@ -255,19 +255,30 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
     reachable: host => sh(host, 'true').ok,
     diskPct(host) { const r = sh(host, "df -P / | awk 'NR==2{gsub(\"%\",\"\",$5); print $5}'"); const n = Number(r.out.trim().split('\n').pop()); return r.ok && Number.isFinite(n) ? n : null; },
     runDoor(host, argv) { const r = sh(host, isLocal(host) ? elnArgv(argv).map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ') : `elanous ${argv.map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ')}`); return { ok: r.ok, line: r.out.trim().split('\n').slice(-1)[0]?.slice(0, 200) ?? '' }; },
-    setHealth(host, health, note) {
+    setHealth(host, health, note, confirmedReachHold) {
       try {
-        const view = world();
-        const actor = view.actors.find(a => a.host === host && (a.kind === 'host' || a.kind === 'vm'));
-        const id = actor?.id ?? `host:${host}`; const meta: Record<string, unknown> = { ...((actor?.meta ?? {}) as Record<string, unknown>) };
-        // an exclusion rides the existing maintenance hold (the 임대관's hostFacts keeps «reserved» while a window is open) — so the
-        // owner's next pulse does not flip it back · re-admission clears only a hold this kit set
-        const maintenance = meta.maintenance as { by?: unknown } | null | undefined;
-        if (maintenance && maintenance.by !== 'homeostasis') return false;
-        if (health === 'unhealthy') Object.assign(meta, { health: 'reserved', healthNote: note.slice(0, 160), maintenance: { phase: 'maintenance', by: 'homeostasis', note: note.slice(0, 160) } });
-        else Object.assign(meta, { health: 'healthy', healthNote: note.slice(0, 160), maintenance: null, unreachableSince: null });
-        rl.recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by: 'homeostasis:kit', actor: { id, kind: (actor?.kind ?? 'host') as 'host', mode: 'owner', registered: true, host, meta } }], ledgerPath);
-        return true;
+        const now = new Date();
+        const at = now.toISOString();
+        const by = 'homeostasis:kit';
+        const rows = rl.recordWorldEventsWith(ledgerPath, events => {
+          const actor = foldWorld(events, now).actors.find(a => a.host === host && (a.kind === 'host' || a.kind === 'vm'));
+          const id = actor?.id ?? `host:${host}`;
+          const maintenance = actor?.meta.maintenance as { by?: unknown; note?: unknown } | null | undefined;
+          if (maintenance && maintenance.by !== 'homeostasis') return [];
+          // Match the hold observed by the successful probe under the write lock.
+          if (confirmedReachHold !== undefined && maintenance?.note !== confirmedReachHold) return [];
+          const healthNote = note.slice(0, 160);
+          const meta = health === 'unhealthy'
+            ? { health: 'reserved', healthNote, maintenance: { phase: 'maintenance', by: 'homeostasis', note: healthNote } }
+            : { health: 'healthy', healthNote, maintenance: null, unreachableSince: null };
+          const update = { event: 'world-actor' as const, at, by,
+            actor: { id, kind: (actor?.kind ?? 'host') as 'host' | 'vm', mode: 'owner' as const, registered: true, host, meta } };
+          if (confirmedReachHold === undefined) return [update];
+          // The probe proves only this host's heartbeat. Keep the health transition and beat in the same append.
+          return [update, { event: 'world-sweep', at, by, scope: by, ok: true,
+            appeared: [], gone: [], beats: { [id]: at }, counts: {} }];
+        });
+        return rows.length > 0;
       } catch { return false; }
     },
     creds() {
@@ -287,15 +298,30 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       return r.ok && Number.isFinite(l) && Number.isFinite(c) && c! > 0 ? l! / c! : null;
     },
     retick: agent => spawnDoor(['loop', 'agent', agent, 'tick'], stateRoot, `${agent}-kit`, registryTickCapSec(agent, null)),
-    deputy(agent) {
+    deputy(agent, opts = {}) {
       const { spec } = loadAgentHomeostasis(agent);
       if (!spec?.deputy) return { ok: false, line: `${agent}: no deputy declared` };
       const by = loadAgentHomeostasis(spec.deputy).spec?.address ?? spec.deputy.toUpperCase();
-      const late = spec.duties.filter(d => d.playbook && d.id !== spec.recoversBy && judgeDuty(d, readFact(d.observe, stateRoot, agentHomeOf(stateRoot, agent), Date.now(), spec.skewToleranceMin), null, Date.now()).state === 'late');
-      if (!late.length) return { ok: true, line: `${agent}: no late duty for the deputy` };
-      // a yielded run (lease held elsewhere) is NOT a deputy execution — the step fails and the next prescription/rung decides
-      const out = late.map(d => { try { const r = runDutyPlaybook(agent, d.id, by, true, stateRoot); return { line: `${d.id}:${r.lease}`, ran: r.result !== null && r.result.failed.length === 0 }; } catch (e) { return { line: `${d.id}:error ${(e as Error).message.slice(0, 80)}`, ran: false }; } });
-      return { ok: out.every(x => x.ran), line: `deputy ${by} · ${out.map(x => x.line).join(' ')}` };
+      const lateAll = spec.duties.filter(d => d.playbook && d.id !== spec.recoversBy && judgeDuty(d, readFact(d.observe, stateRoot, agentHomeOf(stateRoot, agent), Date.now(), spec.skewToleranceMin), null, Date.now()).state === 'late');
+      // The dispatching duty already holds the owner's lease and cannot re-enter itself.
+      const skip = new Set(opts.skip ?? []);
+      const skipped = lateAll.filter(d => skip.has(d.id)).map(d => `${d.id}:dispatching`);
+      const late = lateAll.filter(d => !skip.has(d.id));
+      if (!late.length) return { ok: true, line: [`${agent}: no late duty for the deputy`, ...skipped].join(' · ') };
+      // A matching completion fact lets the deputy report coverage without re-entering the lease.
+      const out = late.map(d => {
+        try {
+          const r = runDutyPlaybook(agent, d.id, by, true, stateRoot, this);
+          if (r.result !== null) return { line: `${d.id}:${r.lease}`, ran: r.result.failed.length === 0 };
+          const fact = readJson<{ leaseGen?: number }>(dutyFactPath(stateRoot, agent, d.id, by));
+          const grant = leaseHolder(leaseDir(stateRoot), `${agent}.${d.id}`, new Date());
+          if (grant?.holder === by && fact?.leaseGen === grant.gen) return { line: `${d.id}:covered by ${by}`, ran: true };
+          return { line: `${d.id}:${r.lease}`, ran: false };
+        } catch (e) {
+          return { line: `${d.id}:error ${(e as Error).message.slice(0, 80)}`, ran: false };
+        }
+      });
+      return { ok: out.every(x => x.ran), line: `deputy ${by} · ${[...out.map(x => x.line), ...skipped].join(' ')}` };
     },
     restart(agent) {
       const { spec } = loadAgentHomeostasis(agent);
@@ -316,7 +342,7 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       // the duty's own fact (coord COORD-HOMEOSTASIS-NO-FALSE-ALARM ③): one small file per (owner · duty · by) that the duty observer
       // reads — never a needle in the shared emergency log, whose tail every host row of every run pushes along
       if (r.kind === 'playbook-done' && r.ok !== false && typeof r.duty === 'string' && typeof r.by === 'string' && typeof r.at === 'string')
-        writeJsonAtomic(dutyFactPath(stateRoot, String(r.owner ?? ''), r.duty, r.by), { at: r.at, by: r.by, duty: r.duty, owner: r.owner ?? null, playbook: r.playbook ?? null });
+        writeJsonAtomic(dutyFactPath(stateRoot, String(r.owner ?? ''), r.duty, r.by), { at: r.at, by: r.by, duty: r.duty, owner: r.owner ?? null, playbook: r.playbook ?? null, leaseGen: r.leaseGen });
     },
     readState: () => readJson<KitState>(statePath) ?? { unreachable: {}, excluded: [] },
     writeState: s => writeJsonAtomic(statePath, s),
@@ -367,10 +393,15 @@ export function runDutyPlaybook(agent: string, dutyId: string, by: string, degra
   const now = new Date();
   const l = acquireLease(leaseDir(stateRoot), `${agent}.${dutyId}`, by, spec.ladder.leaseMin, now);
   if (!l.ok) { appendJsonl(join(homeoRoot(stateRoot), 'emergency.jsonl'), { at: now.toISOString(), kind: 'playbook-yielded', duty: dutyId, owner: agent, by, holder: l.holder }); return { lease: `held by ${l.holder}`, result: null }; }
+  let succeeded = false;
   try {
-    const result = runPlaybook(duty.playbook, duty.recipe, ports ?? kitPorts(stateRoot, spec.escalation.digestTo), { by, degraded, forbidArgv: spec.forbidArgv, owner: agent, duty: dutyId });
+    const result = runPlaybook(duty.playbook, duty.recipe, ports ?? kitPorts(stateRoot, spec.escalation.digestTo), { by, degraded, forbidArgv: spec.forbidArgv, owner: agent, duty: dutyId, leaseGen: degraded ? l.gen : undefined });
+    succeeded = result.failed.length === 0;
     return { lease: `gen ${l.gen}`, result };
-  } finally { if (!degraded) releaseLease(leaseDir(stateRoot), `${agent}.${dutyId}`, by, l.gen); } // fenced: only this grant · the deputy keeps its lease until handback
+  } finally {
+    // A failed deputy execution must leave the duty available for a retry.
+    if (!degraded || !succeeded) releaseLease(leaseDir(stateRoot), `${agent}.${dutyId}`, by, l.gen);
+  }
 }
 
 // ── outer ports ───────────────────────────────────────────────────────────────────────────────────────────────────────────

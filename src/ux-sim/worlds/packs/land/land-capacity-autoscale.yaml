@@ -3,3 +3,9 @@ world: land
 scenarios:
   - id: LAND-CAPACITY-AUTOSCALE
     module: src/ux-sim/sim-world/land/land-capacity-autoscale.ts
+  - id: LAND-CAPACITY-RISING-READY
+    module: src/ux-sim/sim-world/land/land-capacity-events.ts
+  - id: LAND-CAPACITY-FALLING-LOAD
+    module: src/ux-sim/sim-world/land/land-capacity-events.ts
+  - id: LAND-CAPACITY-REFUSAL-RECOVERY
+    module: src/ux-sim/sim-world/land/land-capacity-events.ts

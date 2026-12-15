@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HAND-STREAM-AS-HEARTBEAT
+    module: src/ux-sim/sim-world/supervisors/HAND-STREAM-AS-HEARTBEAT.ts
+fixture:
+  now: "2026-12-14T00:00:00Z"
+  localIntervalMs: 30000

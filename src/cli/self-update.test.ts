@@ -1,9 +1,10 @@
 import { describe, expect, test, spyOn } from 'bun:test';
-import { resolve, join } from 'node:path';
+import { resolve, join, dirname } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, readFileSync, lstatSync, readlinkSync, symlinkSync, existsSync, copyFileSync, chmodSync, readdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir, platform } from 'node:os';
-import { assessRailSafe, childPath, defaultPruneVersions, procStatHoldsNothing, liveRestartBlocked, planVersionPrune, relayImportClosure, rollbackTarget, runReleaseUpdate, runSelfUpdate, runUpdateForInstallation, updateRelay, versionCommit, type SelfUpdateDeps, type ReleaseUpdateDeps } from './self-update.js';
+import { assessRailSafe, childPath, createWindowsStopProbe, defaultPruneVersions, loadWinUpdateFileLockPolicy, procStatHoldsNothing, liveRestartBlocked, planVersionPrune, relayImportClosure, rollbackTarget, runReleaseUpdate, runSelfUpdate, runUpdateForInstallation, updateRelay, versionCommit, type SelfUpdateDeps, type ReleaseUpdateDeps } from './self-update.js';
+import { cleanupWindowsOldUpdateFiles } from '../instance/cli-bin.js';
 import type { RestartNeededResult } from './nexus-restart-needed.js';
 
 const checkout = resolve(import.meta.dir, '../..');
@@ -63,6 +64,334 @@ describe('runReleaseUpdate — release installer', () => {
     };
     return { prefix, packageRoot, calls, urls, lines, deps, setInstalledVersion: (value: string) => { installedVersion = value; }, cleanup: () => rmSync(prefix, { recursive: true, force: true }) };
   }
+
+  test('win32 merges Path and PATH in insertion order before spawning', async () => {
+    const f = setup();
+    try {
+      await runReleaseUpdate({}, { ...f.deps, os: 'win32',
+        shell: { env: { NODE_ENV: 'test', Path: 'C:\\First', PATH: 'C:\\Tools' }, existsSync: path => path.endsWith('pwsh.exe') } });
+      const env = f.calls[0]!.env!;
+      expect(Object.keys(env).filter(key => /^path$/i.test(key))).toEqual(['PATH']);
+      expect(env.PATH).toEndWith(';C:\\First;C:\\Tools');
+    } finally { f.cleanup(); }
+  });
+
+  test('win32 prepends dirname(process.execPath) ahead of caller PATH when Bun directory is absent', async () => {
+    const f = setup();
+    try {
+      await runReleaseUpdate({}, {
+        ...f.deps,
+        os: 'win32',
+        shell: { env: { NODE_ENV: 'test', PATH: 'C:\\Windows\\System32' }, existsSync: (path) => path.endsWith('pwsh.exe') },
+      });
+      const env = f.calls[0]!.env!;
+      expect(env.PATH).toBe(`${dirname(process.execPath)};C:\\Windows\\System32`);
+      expect(env.PATH?.split(';')[0]).toBe(dirname(process.execPath));
+    } finally { f.cleanup(); }
+  });
+
+  test('win32 surfaces rollback partial line as an honest user-facing partial-rollback failure', async () => {
+    const f = setup();
+    const exe = 'C:\\Tools\\pwsh.exe';
+    const lockedInstallJson = join(f.prefix, 'install.json');
+    try {
+      const result = await runReleaseUpdate({}, {
+        ...f.deps,
+        os: 'win32',
+        releaseBase: 'https://example.invalid/releases',
+        shell: { env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Tools' }, existsSync: (path) => path === exe },
+        windowsStop: { probeState: () => ({ kind: 'stopped' }) },
+        run(command, args) {
+          f.calls.push({ command, args, cwd: f.prefix });
+          return {
+            status: 1,
+            stdout: [
+              `WIN-LOCK-STEP: rollback partial ${lockedInstallJson}`,
+            ].join('\n'),
+            stderr: `ERROR: failed to write prefix install.json (sharing violation)`,
+          };
+        },
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.installedVersion).toBeNull();
+      expect(result.winFileLockSteps).toContainEqual({
+        step: 'rollback',
+        status: 'partial',
+        target: lockedInstallJson,
+      });
+      expect(result.reason).toContain('install.json 복원 중 잠금');
+      expect(result.reason).toContain(lockedInstallJson);
+    } finally { f.cleanup(); }
+  });
+
+  test('win32 latest uses the release PowerShell script and removes it even on installer failure', async () => {
+    const f = setup();
+    const exe = 'C:\\Tools\\pwsh.exe';
+    let script = '';
+    try {
+      const result = await runReleaseUpdate({}, {
+        ...f.deps, os: 'win32', releaseBase: 'https://example.invalid/releases',
+        shell: { env: { PATH: 'C:\\Tools' }, existsSync: path => path === exe },
+        run(command, args) {
+          script = args[args.indexOf('-File') + 1]!;
+          f.calls.push({ command, args, cwd: f.prefix });
+          return { status: 1, stderr: 'checksum mismatch' };
+        },
+      });
+      expect(f.urls).toEqual(['https://example.invalid/releases/latest/download/install.ps1']);
+      expect(f.calls.map(c => c.command)).toEqual([exe]);
+      expect(script).toEndWith('install.ps1');
+      expect(existsSync(script)).toBe(false);
+      expect(result.reason).toBe('설치 실패: checksum mismatch');
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(readFileSync(join(f.prefix, 'install.json'), 'utf8')).version).toBe('0.1.0');
+    } finally { f.cleanup(); }
+  });
+
+  test('win32 file-lock policy clamps values from update-all.yaml and rejects malformed packs', () => {
+    const prod = loadWinUpdateFileLockPolicy();
+    expect(prod).toEqual({
+      stopVerifyTimeoutMs: 15_000,
+      stopVerifyPollMs: 500,
+      stopVerifyMinMs: 100,
+      stopVerifyMaxMs: 60_000,
+      asidePrefix: '.old-',
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'elanous-win-lock-policy-'));
+    try {
+      const clampedPath = join(dir, 'clamped.yaml');
+      writeFileSync(clampedPath, [
+        'version: 1',
+        'win_update_file_lock:',
+        '  stop_verify_timeout_ms: 999999',
+        '  stop_verify_poll_ms: 500',
+        '  stop_verify_min_ms: 100',
+        '  stop_verify_max_ms: 2000',
+        "  aside_prefix: '.old-'",
+      ].join('\n'));
+      expect(loadWinUpdateFileLockPolicy(clampedPath).stopVerifyTimeoutMs).toBe(2_000);
+      const badPath = join(dir, 'bad.yaml');
+      writeFileSync(badPath, 'version: 1\n');
+      expect(() => loadWinUpdateFileLockPolicy(badPath)).toThrow(/win_update_file_lock/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('win32 stop-verify waits for owned daemon pid and records installer WIN-LOCK-STEP rows', async () => {
+    const f = setup();
+    const exe = 'C:\\Tools\\pwsh.exe';
+    let polls = 0;
+    let clockMs = 0;
+    const requested: number[] = [];
+    try {
+      const result = await runReleaseUpdate({}, {
+        ...f.deps,
+        os: 'win32',
+        releaseBase: 'https://example.invalid/releases',
+        shell: { env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Tools' }, existsSync: (path) => path === exe },
+        wait: async (ms) => { clockMs += ms; },
+        windowsStop: {
+          runningPid: () => (polls++ < 2 ? 5150 : null),
+          requestStop: (pid) => { requested.push(pid); },
+          now: () => clockMs,
+        },
+        run(command, args) {
+          f.calls.push({ command, args, cwd: f.prefix });
+          writeFileSync(join(f.prefix, 'install.json'), JSON.stringify({ version: '0.2.0' }));
+          return {
+            status: 0,
+            stderr: '',
+            stdout: [
+              'WIN-LOCK-STEP: bun-rename-aside ok C:\\bun.exe.old-99',
+              'WIN-LOCK-STEP: bun-copy ok C:\\bun.exe',
+              'WIN-LOCK-STEP: shim-stage ok C:\\elanous.cmd.tmp-99',
+              'WIN-LOCK-STEP: shim-swap ok C:\\elanous.cmd',
+              'WIN-LOCK-STEP: junction-switch ok C:\\current',
+            ].join('\n'),
+          };
+        },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.installedVersion).toBe('0.2.0');
+      expect(requested).toEqual([5150]);
+      expect(f.calls.map((c) => c.command)).toEqual([exe]);
+      expect(result.winFileLockSteps?.map((r) => `${r.step}:${r.status}`)).toEqual([
+        'stop-verify:ok',
+        'bun-rename-aside:ok',
+        'bun-copy:ok',
+        'shim-stage:ok',
+        'shim-swap:ok',
+        'junction-switch:ok',
+      ]);
+    } finally { f.cleanup(); }
+  });
+
+  test('win32 stop-verify timeout aborts before invoking installer and preserves the old version', async () => {
+    const f = setup();
+    const exe = 'C:\\Tools\\pwsh.exe';
+    let clockMs = 0;
+    const requested: number[] = [];
+    try {
+      const result = await runReleaseUpdate({}, {
+        ...f.deps,
+        os: 'win32',
+        releaseBase: 'https://example.invalid/releases',
+        shell: { env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Tools' }, existsSync: (path) => path === exe },
+        wait: async (ms) => { clockMs += ms; },
+        windowsStop: {
+          runningPid: () => 6260,
+          requestStop: (pid) => { requested.push(pid); },
+          now: () => clockMs,
+        },
+        run(command, args) {
+          f.calls.push({ command, args, cwd: f.prefix });
+          return { status: 0, stderr: '' };
+        },
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.installedVersion).toBeNull();
+      expect(requested).toEqual([6260]);
+      expect(f.calls).toEqual([]);
+      expect(result.reason).toBe('정지 확인 시간 초과(daemon pid 6260, 15000ms): 변경 없음 — 옛 판 유지. 다음: eln nexus stop 실행 후 다시 시도');
+      expect(result.winFileLockSteps?.map((r) => `${r.step}:${r.status}`)).toEqual(['stop-verify:timed-out']);
+      expect(JSON.parse(readFileSync(join(f.prefix, 'install.json'), 'utf8')).version).toBe('0.1.0');
+    } finally { f.cleanup(); }
+  });
+
+  test('win32 PID reuse: alive pid with mismatched image path, mismatched start time, or unreadable identity is never killed and aborts update', async () => {
+    const exe = 'C:\\Tools\\pwsh.exe';
+    const policy = loadWinUpdateFileLockPolicy();
+    const expectedBun = 'C:\\Users\\pilot\\AppData\\Local\\Elanous\\runtime\\bun\\1.4.2\\bun.exe';
+    const recordedStartedAt = '2026-12-15T10:00:00.000Z';
+    const recordedStartedAtMs = Date.parse(recordedStartedAt);
+
+    for (const scenario of [
+      {
+        name: 'image-mismatch',
+        inspect: () => ({ executablePath: 'C:\\Windows\\System32\\notepad.exe', startedAtMs: recordedStartedAtMs }),
+        expectedReasonPart: 'image path mismatch',
+      },
+      {
+        name: 'start-time-mismatch',
+        inspect: () => ({ executablePath: expectedBun, startedAtMs: recordedStartedAtMs + 3_600_000 }),
+        expectedReasonPart: 'start time mismatch',
+      },
+      {
+        name: 'unreadable-identity',
+        inspect: () => null,
+        expectedReasonPart: 'live process identity unreadable',
+      },
+    ]) {
+      const f = setup();
+      try {
+        const runtimeFile = join(f.prefix, 'nexus-runtime.json');
+        writeFileSync(runtimeFile, JSON.stringify({ pid: 9410, startedAt: recordedStartedAt }));
+        const killed: number[] = [];
+        const probe = createWindowsStopProbe({
+          prefix: f.prefix,
+          policy,
+          runtimePaths: [runtimeFile],
+          expectedBunPaths: [expectedBun],
+          isPidAlive: (pid) => pid === 9410,
+          inspectProcess: scenario.inspect,
+          killPid: (pid) => { killed.push(pid); },
+        });
+        const result = await runReleaseUpdate({}, {
+          ...f.deps,
+          os: 'win32',
+          releaseBase: 'https://example.invalid/releases',
+          shell: { env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Tools' }, existsSync: (path) => path === exe },
+          windowsStop: probe,
+          run(command, args) {
+            f.calls.push({ command, args, cwd: f.prefix });
+            return { status: 0, stderr: '' };
+          },
+        });
+        expect(result.exitCode, scenario.name).toBe(1);
+        expect(killed, scenario.name).toEqual([]);
+        expect(f.calls, scenario.name).toEqual([]);
+        expect(result.reason, scenario.name).toContain('신원 불확실');
+        expect(result.reason, scenario.name).toContain('종료하지 않고 갱신 중단');
+        expect(result.reason, scenario.name).toContain(scenario.expectedReasonPart);
+        expect(result.winFileLockSteps?.map((r) => `${r.step}:${r.status}`), scenario.name).toEqual(['stop-verify:failed']);
+        expect(JSON.parse(readFileSync(join(f.prefix, 'install.json'), 'utf8')).version).toBe('0.1.0');
+      } finally { f.cleanup(); }
+    }
+  });
+
+  test('win32 createWindowsStopProbe kills only when both image path and start time match runtime.json', async () => {
+    const f = setup();
+    const exe = 'C:\\Tools\\pwsh.exe';
+    const policy = loadWinUpdateFileLockPolicy();
+    const expectedBun = 'C:\\Users\\pilot\\AppData\\Local\\Elanous\\runtime\\bun\\1.4.2\\bun.exe';
+    const recordedStartedAt = '2026-12-15T10:00:00.000Z';
+    const recordedStartedAtMs = Date.parse(recordedStartedAt);
+    try {
+      const runtimeFile = join(f.prefix, 'nexus-runtime.json');
+      writeFileSync(runtimeFile, JSON.stringify({ pid: 7310, startedAt: recordedStartedAt }));
+      let alive = true;
+      let clockMs = 0;
+      const killed: number[] = [];
+      const probe = createWindowsStopProbe({
+        prefix: f.prefix,
+        policy,
+        runtimePaths: [runtimeFile],
+        expectedBunPaths: [expectedBun],
+        isPidAlive: (pid) => pid === 7310 && alive,
+        inspectProcess: () => ({ executablePath: expectedBun.toUpperCase(), startedAtMs: recordedStartedAtMs - 1_200 }),
+        killPid: (pid) => { killed.push(pid); alive = false; },
+        now: () => clockMs,
+      });
+      const result = await runReleaseUpdate({}, {
+        ...f.deps,
+        os: 'win32',
+        releaseBase: 'https://example.invalid/releases',
+        shell: { env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Tools' }, existsSync: (path) => path === exe },
+        wait: async (ms) => { clockMs += ms; },
+        windowsStop: probe,
+        run(command, args) {
+          f.calls.push({ command, args, cwd: f.prefix });
+          writeFileSync(join(f.prefix, 'install.json'), JSON.stringify({ version: '0.2.0' }));
+          return { status: 0, stderr: '', stdout: 'WIN-LOCK-STEP: junction-switch ok C:\\current\n' };
+        },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(killed).toEqual([7310]);
+      expect(result.winFileLockSteps?.map((r) => `${r.step}:${r.status}`)).toEqual(['stop-verify:ok', 'junction-switch:ok']);
+    } finally { f.cleanup(); }
+  });
+
+  test('win32 startup cleanup removes only owned unlocked .old-* files, skips locked ones, and preserves foo.old-123', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'elanous-win-old-cleanup-'));
+    try {
+      const active = join(dir, 'bun.exe');
+      const freeOld = join(dir, 'bun.exe.old-111');
+      const lockedOld = join(dir, 'elanous.cmd.old-222');
+      const unrelatedOld = join(dir, 'foo.old-123');
+      writeFileSync(active, 'active');
+      writeFileSync(freeOld, 'old-free');
+      writeFileSync(lockedOld, 'old-locked');
+      writeFileSync(unrelatedOld, 'keep-me');
+      const env = { ...process.env, NODE_ENV: 'test' };
+      const noop = cleanupWindowsOldUpdateFiles(env, { platform: 'darwin', cleanupDirs: [dir] });
+      expect(noop).toEqual({ removed: [], skipped: [] });
+      expect(existsSync(freeOld)).toBe(true);
+
+      const res = cleanupWindowsOldUpdateFiles(env, {
+        platform: 'win32',
+        cleanupDirs: [dir],
+        unlink: (target) => {
+          if (target === lockedOld) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+          rmSync(target);
+        },
+      });
+      expect(res.removed).toEqual([freeOld]);
+      expect(res.skipped).toEqual([lockedOld]);
+      expect(existsSync(active)).toBe(true);
+      expect(existsSync(freeOld)).toBe(false);
+      expect(existsSync(lockedOld)).toBe(true);
+      expect(existsSync(unrelatedOld)).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 
   test('decision-drift: the release install and prune decisions are identical for either shadow verdict', async () => {
     const original = debug.log.bind(debug);

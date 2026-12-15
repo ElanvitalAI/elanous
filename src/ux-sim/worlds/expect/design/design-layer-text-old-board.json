@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-LAYER-TEXT-OLD-BOARD": {
+      "expect": "green",
+      "reason": "The real canvas preview of a board saved before layer text shows its text, button and component names; a text edit replaces the name.",
+      "greenSince": "2026-12-15"
+    },
+    "design/OLD-BOARD-CLEAR-TEXT": {
+      "expect": "green",
+      "reason": "An old layer's Text field shows its name; clearing it stores an explicit empty text that survives save and reopen; untouched layers keep no text on file.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

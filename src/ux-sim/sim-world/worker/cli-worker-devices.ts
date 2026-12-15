@@ -12,11 +12,13 @@ export interface FakeCliDevice {
 const line = (stream: PassThrough, frame: unknown) => { stream.write(`${JSON.stringify(frame)}\n`); };
 const text = (input: unknown): string => Array.isArray(input) ? input.map(part => (part as { text?: unknown })?.text).filter(part => typeof part === 'string').join('') : '';
 
-export function createFakeCodexAppServer(sentinel: string, approvalMethod = 'item/commandExecution/requestApproval'): { client: CodexAppServerClient; device: FakeCliDevice } {
+/** `holdTurnAfterApproval`: an accepted approval keeps the turn running (as a real tool call does) and the next steer ends it. */
+export function createFakeCodexAppServer(sentinel: string, approvalMethod = 'item/commandExecution/requestApproval', opts: { holdTurnAfterApproval?: boolean } = {}): { client: CodexAppServerClient; device: FakeCliDevice } {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const device = { sends: [] as string[], steers: [] as string[], approvals: [] as string[], approvalResponses: [] as unknown[], interrupts: 0 };
   let turn = '';
+  let accepted = false;
   let initialized = false;
   let count = 0;
   const threadId = 'fake-thread';
@@ -30,7 +32,7 @@ export function createFakeCodexAppServer(sentinel: string, approvalMethod = 'ite
     if (!msg.method && msg.id !== undefined) {
       device.approvalResponses.push(msg.result);
       device.approvals.push(msg.result?.decision ?? '');
-      if (msg.result?.decision === 'accept') complete();
+      if (msg.result?.decision === 'accept') { if (opts.holdTurnAfterApproval) accepted = true; else complete(); }
       return;
     }
     switch (msg.method) {
@@ -53,7 +55,9 @@ export function createFakeCodexAppServer(sentinel: string, approvalMethod = 'ite
         line(stdout, { jsonrpc: '2.0', id: `approval-${count}`, method: approvalMethod, params: { threadId, turnId: turn, secret: sentinel, permissions: { network: { enabled: true } } } });
         break;
       case 'turn/steer':
-        device.steers.push(text(msg.params?.input)); line(stdout, { jsonrpc: '2.0', id: msg.id, result: {} }); break;
+        device.steers.push(text(msg.params?.input)); line(stdout, { jsonrpc: '2.0', id: msg.id, result: {} });
+        if (accepted) { accepted = false; complete(); }
+        break;
       case 'turn/interrupt':
         device.interrupts++; line(stdout, { jsonrpc: '2.0', id: msg.id, result: {} }); break;
     }

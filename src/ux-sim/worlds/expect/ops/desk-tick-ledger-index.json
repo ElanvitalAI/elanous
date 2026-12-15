@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TEST-RUN-DESK-TICK-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Slot-capacity lookups for 30 hosts x 2 lanes walk the RES ledger once (index memoized by array identity) with answers equal to the naive latest-RES-row reference; the active-slot fold runs once for both lanes; a grown ledger gets its own index."
+    }
+  }
+}

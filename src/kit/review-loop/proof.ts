@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { assessSimEvidence, loadSimEvidencePolicy, readSimSummaries, scenesNamed, simSceneIndex } from '../requirement-judge/sim-evidence.js';
+import { assessSimEvidence, gitSceneSourceAt, loadSimEvidencePolicy, readSimSummaries, scenesNamed, simSceneIndex, type SceneSourceAt } from '../requirement-judge/sim-evidence.js';
 
 export interface ReviewFinding {
   readonly text: string;
@@ -47,7 +47,9 @@ export const openCore = (proof: ReviewProof): readonly ReviewFinding[] =>
 
 export type ScenePass = (scene: string) => boolean;
 
-export function reviewScenePass(pr: number, head: string, summaries?: ReturnType<typeof readSimSummaries>, index?: ReadonlyMap<string, string>): ScenePass {
+/** `sourceAt` = JUDGE-RULE-NO-INJECTED-RESULT: the scene source at the reviewed head (default: the HQ repo blob). */
+export function reviewScenePass(pr: number, head: string, summaries?: ReturnType<typeof readSimSummaries>, index?: ReadonlyMap<string, string>,
+  sourceAt?: SceneSourceAt): ScenePass {
   return scene => {
     summaries ??= readSimSummaries();
     // The review supervisor can be on main while the reviewed head introduces the scene.
@@ -58,7 +60,9 @@ export function reviewScenePass(pr: number, head: string, summaries?: ReturnType
     const world = registered.get(scene) ?? observed?.summary.scenarios.find(r => r.scenario === scene)?.world;
     if (!world) return false;
     const result = assessSimEvidence({ cellId: '', criterion: '', e4Line: null, prs: [{ pr, head, scenes: [scene] }] },
-      { summaries: summaries.filter(s => !s.summary.sourceHead || s.summary.sourceHead === head), index: new Map([[scene, world]]) });
+      { summaries: summaries.filter(s => !s.summary.sourceHead || s.summary.sourceHead === head), index: new Map([[scene, world]]),
+        // deferred: the HQ repo path lives with the release loop (a static import would load the land graph here)
+        sourceAt: sourceAt ??= gitSceneSourceAt((require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js')).HQ_REPO_DIR) });
     return result.need === 'met' && result.rows.some(r => r.id === `SIM-${scene}`);
   };
 }

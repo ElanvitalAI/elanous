@@ -40,7 +40,7 @@ test('ledger and policy both missing → code defaults, a «default used» warni
   expect(capOf('accountCap', f)).toBe(0.95);
   // the HQ host is never a test/gate candidate, paid VMs are not approved by default
   expect(hostsFor('tsc', { facts: f })).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
-  expect(hostsFor('pregate', { facts: f })).not.toContain('mshq');
+  expect(hostsFor('pregate', { facts: f, probe: flat(1) })).not.toContain('mshq');
 });
 
 test('a corrupt policy file and a corrupt ledger fall back with warnings', () => {
@@ -100,7 +100,7 @@ test('paid VMs: routed only once approved — for burst too', () => {
   recordWorldEvents([hostLine('gcp2', { roles: ['test', 'gate', 'burst'], paid: true, paidApproved: true })], ledgerPath);
   const f = resourceFacts({ ledgerPath, policyFile: join(dir, 'none.json') });
   expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toContain('gcp2');
-  expect(hostsFor('pregate', { facts: f })).not.toContain('aws1');
+  expect(hostsFor('pregate', { facts: f, probe: flat(1) })).not.toContain('aws1');
   expect(hostsFor('burst', { facts: f })).toEqual(['gcp2']);
 });
 

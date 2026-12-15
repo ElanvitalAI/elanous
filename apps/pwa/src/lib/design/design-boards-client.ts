@@ -103,8 +103,8 @@ export async function listDesignBoards(client: Client, project: string | null = 
   return { boards, components, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null };
 }
 
-export function getDesignBoard(client: Client, id: string): Promise<DesignBoardResult> {
-  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`));
+export function getDesignBoard(client: Client, id: string, projectId?: string): Promise<DesignBoardResult> {
+  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`, projectId));
 }
 
 export function createDesignBoard(client: Client, input: NewDesignBoardInput): Promise<DesignBoardResult> {
@@ -129,4 +129,34 @@ export function saveDesignBoard(client: Client, board: DesignBoard): Promise<Des
 /** `/design/board?id=` — the board screen (static export: query, not a dynamic segment). */
 export function designBoardHref(id: string): string {
   return withProject(`/design/board?id=${encodeURIComponent(id)}`);
+}
+
+export type DesignApplyClient = Client;
+export type DesignApplyAction =
+  | { action: 'preview'; dataEl: string; properties: Record<string, string> }
+  | { action: 'approve' | 'reject' | 'status' | 'rollback'; id: string };
+export type DesignApplyResult =
+  | { ok: true; status: 'ready'; id: string; file: string; diff: string }
+  | { ok: true; status: 'approved'; goalFile: string; applied?: boolean }
+  | { ok: true; status: 'rolled-back' | 'rejected' }
+  | { ok: false; status: number; reason: string };
+
+export async function requestDesignApply(client: Client, boardId: string, input: DesignApplyAction): Promise<DesignApplyResult> {
+  let res: Response;
+  try {
+    res = await client.fetchResponse(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}/apply-to-code`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+    });
+  } catch {
+    return { ok: false, status: 0, reason: 'offline' };
+  }
+  const body = await readBody(res);
+  if (res.ok && body?.ok === true) {
+    if (body.status === 'ready' && typeof body.id === 'string' && typeof body.file === 'string' && typeof body.diff === 'string') {
+      return { ok: true, status: 'ready', id: body.id, file: body.file, diff: body.diff };
+    }
+    if (body.status === 'approved' && typeof body.goalFile === 'string') return { ok: true, status: 'approved', goalFile: body.goalFile, applied: body.applied === true };
+    if (body.status === 'rejected' || body.status === 'rolled-back') return { ok: true, status: body.status };
+  }
+  return { ok: false, status: res.status, reason: typeof body?.reason === 'string' ? body.reason : `http-${res.status}` };
 }

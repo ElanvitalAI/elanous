@@ -1,5 +1,5 @@
-import { batchSlots, liveBatchHost, loadFleetBatchPolicy, placeBatch, type BatchHost, type FleetBatchPolicy } from '../worker/fleet-batch.js';
-import { declaredHqHost } from '../hq/declaration.js';
+import { batchSlots, liveBatchHost, loadFleetBatchPolicy, placeRemoteBatch, type BatchHost, type FleetBatchPolicy } from '../worker/fleet-batch.js';
+import { liveFleetIdentity, unknownHq, type FleetHqIdentity } from '../worker/fleet-hq.js';
 import { liveWorkerCensus } from '../worker/census.js';
 import type { WorkerFleet } from '../worker/fleet.js';
 import type { RunLedgerEntry } from '../self-implement/run-ledger.js';
@@ -28,6 +28,7 @@ export function recordAskFleetRefusal(input: { runId: string; why: string; corre
 export interface AskFleetPlanInput {
   readonly requested: 'local' | 'pod' | 'fleet';
   readonly host: BatchHost;
+  readonly hqIdentity?: FleetHqIdentity;
   readonly hqHost: string | null;
   readonly byHost: Readonly<Record<string, { readonly idle: number; readonly working: number }>>;
   readonly policy: FleetBatchPolicy;
@@ -44,13 +45,13 @@ export type AskFleetPlan =
 export async function liveAskFleetPlan(requested: 'local' | 'pod' | 'fleet'): Promise<AskFleetPlan> {
   if (requested === 'pod') return { substrate: 'pod' };
   const host = liveBatchHost();
-  const hqHost = declaredHqHost();
-  if (requested === 'local' && (!hqHost || host.hostname.trim().toLowerCase().split('.')[0] !== hqHost.trim().toLowerCase().split('.')[0])) return { substrate: 'local' };
-  const policy = loadFleetBatchPolicy();
-  const initial = planAskFleet({ requested, host, hqHost, policy, byHost: {} });
-  if (initial.substrate !== 'fleet') return initial;
+  const identity = liveFleetIdentity(host.hostname);
+  const common = { requested, host, hqHost: identity.hqHost, hqIdentity: identity.hqIdentity, policy: loadFleetBatchPolicy() };
+  const initial = planAskFleet({ ...common, byHost: {} });
+  if (initial.substrate !== 'fleet' || (requested === 'local' && identity.hqIdentity === 'unknown')) return initial;
   const census = await liveWorkerCensus();
-  return planAskFleet({ requested, host, hqHost, policy, byHost: census.kpi.byHost, routable: liveConductorRoutableHosts() });
+  const byHost = requested === 'fleet' ? census.kpi.byHost : Object.fromEntries(Object.entries(census.kpi.byHost).filter(([name]) => identity.remote(name)));
+  return planAskFleet({ ...common, byHost, routable: liveConductorRoutableHosts() });
 }
 
 /** The conductor's placement hosts (resource-facts route purpose) minus preemptible ones · null = the facts could not be read. */
@@ -72,14 +73,13 @@ const shortName = (host: string): string => host.trim().toLowerCase().split('.')
 export function planAskFleet(input: AskFleetPlanInput): AskFleetPlan {
   if (input.requested === 'pod') return { substrate: 'pod' };
   const short = (host: string) => host.trim().toLowerCase().split('.')[0];
+  if (input.requested === 'local' && input.policy.refuseLocalOnHq && (input.hqIdentity ?? 'unknown') === 'unknown') return { substrate: 'fleet', host: null, why: unknownHq };
   const slots = batchSlots(input.host, input.policy);
-  const overflow = input.requested === 'local' && input.policy.refuseLocalOnHq && input.hqHost !== null
-    && short(input.host.hostname) === short(input.hqHost) && slots.slots === 0;
+  const overflow = input.requested === 'local' && input.policy.refuseLocalOnHq && input.hqIdentity === 'hq' && slots.slots === 0;
   if (input.requested === 'local' && !overflow) return { substrate: 'local' };
   const remoteHosts = Object.fromEntries(Object.entries(input.byHost).filter(([name]) => (!input.hqHost || short(name) !== short(input.hqHost))
     && (!input.routable || input.routable.has(short(name)))));
-  const placement = placeBatch({ host: input.host, hqHost: input.host.hostname, byHost: remoteHosts,
-    policy: { ...input.policy, refuseLocalOnHq: true } });
+  const placement = placeRemoteBatch(short(input.host.hostname), input.host.hostname, remoteHosts);
   const reason = overflow ? `HQ ${slots.limitedBy}: 0 slots` : 'explicit fleet';
   if (placement.mode !== 'placed') return { substrate: 'fleet', host: null,
     why: `${reason} · ${overflow && placement.mode === 'refused' ? placement.reason : (input.routable ? 'worker census names no conductor-routable non-preemptible host' : 'worker census names no other host')} · check worker census and retry` };

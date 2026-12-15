@@ -232,7 +232,10 @@ export interface FleetGraphCollect {
   readonly outputs: Readonly<Record<string, unknown>>;
 }
 
+type CapsulePhaseTimings = NonNullable<ReturnType<typeof import('./child-harness-graph.js').readCapsulePhaseTimings>>;
+
 export interface FleetDriverCollect {
+  readonly phaseTimings?: CapsulePhaseTimings;
   readonly graph?: FleetGraphCollect;
   readonly tail?: string;
   readonly result?: { readonly ok: boolean; readonly summary: string; readonly outputPr?: string };
@@ -318,6 +321,7 @@ export interface FleetObservation {
 }
 
 export interface FleetCollect {
+  readonly phaseTimings?: CapsulePhaseTimings;
   readonly graph?: FleetGraphCollect;
   readonly workerId: string;
   readonly state: WorkerState;
@@ -674,7 +678,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
         minutes: Math.max(0, b.endedAtMs - b.startedAtMs) / 60_000,
         source: b.peakRss === null ? 'unmeasured' : `${b.driver.id} driver rss`,
       } : undefined;
-      return { workerId, state, final, result: b.result && got.result?.outputPr ? { ...b.result, outputPr: got.result.outputPr } : b.result, tail: got.tail ?? null, cleanup, ...(got.graph ? { graph: got.graph } : {}), ...(measurement ? { measurement } : {}) };
+      return { workerId, state, final, result: b.result && got.result?.outputPr ? { ...b.result, outputPr: got.result.outputPr } : b.result, tail: got.tail ?? null, cleanup, ...(got.graph ? { graph: got.graph } : {}), ...(got.phaseTimings ? { phaseTimings: got.phaseTimings } : {}), ...(measurement ? { measurement } : {}) };
     },
 
     async stop(workerId, reason) {

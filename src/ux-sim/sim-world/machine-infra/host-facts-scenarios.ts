@@ -7,6 +7,7 @@ import { writeHostFacts, type HostProbe } from '../../../guardian-agent/hosts.js
 import { readResourceLedger, recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { foldWorld } from '../../../resource-ledger/world-registry.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { liveHostSpreadPolicy } from '../../../kit/resource-facts/host-spread.js';
 import { hostsFor } from '../../../kit/resource-facts/route.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
@@ -15,7 +16,9 @@ const ledgerIn = (root: string) => { const dir = join(root, 'resource-ledger'); 
 const up = (host: string, load1: number, ncpu: number): HostProbe => ({ host, reachable: true, load1, ncpu });
 const down = (host: string): HostProbe => ({ host, reachable: false, load1: null, ncpu: null, why: 'ssh: connect timed out' });
 const pick = <T>(r: () => number, xs: readonly T[]): T => xs[Math.floor(r() * xs.length) % xs.length]!;
-const routed = (path: string | null, at: Date) => hostsFor('pregate', { facts: resolveFacts({ actors: path ? foldWorld(readResourceLedger(path), at).actors : null, policy: null, now: at }) });
+// Keep pregate's disk check inside the simulation. Reachability and maintenance come from the ledger.
+const diskProbe = (host: string): HostProbe => ({ ...up(host, 1, 4), diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb });
+const routed = (path: string | null, at: Date) => hostsFor('pregate', { probe: diskProbe, facts: resolveFacts({ actors: path ? foldWorld(readResourceLedger(path), at).actors : null, policy: null, now: at }) });
 
 /** normal — the pulse's facts route pregate: an unreachable host disappears from every caller, the rest keep policy order. */
 const routedByFacts: SimWorldScenario = {
@@ -72,7 +75,7 @@ const ledgerFault: SimWorldScenario = {
     try { rows = writeHostFacts([up('minim5', 1, 16)], new Date(), f === 'blocked' ? join(blocker, 'events.jsonl') : f === 'corrupt' ? path : join(blocker, 'x.jsonl')); } catch (e) { threw = (e as Error).message; }
     let actors: ReturnType<typeof foldWorld>['actors'] | null = null;
     try { actors = foldWorld(readResourceLedger(path), new Date()).actors; } catch { actors = null; }
-    const got = hostsFor('pregate', { facts: resolveFacts({ actors: f === 'missing' ? null : actors, policy: null }) });
+    const got = hostsFor('pregate', { probe: diskProbe, facts: resolveFacts({ actors: f === 'missing' ? null : actors, policy: null }) });
     ctx.recorder.event('hostfacts-fault', { fault: f, rows, threw, got });
     return threw === '' && rows === 0 && JSON.stringify(got) === JSON.stringify(['minim5', 'mbp', 'msb1', 'minih'])
       ? { ok: true } : fail('a ledger fault leaked into the pulse or routing', { fault: f, rows, threw, got });

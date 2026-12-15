@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from 'node:path';
 import type { ReviewFinding, ReviewProof } from '../kit/review-loop/proof.js';
+import { REVIEW_UNPARSED_FAIL_PLACEHOLDER } from '../kit/review-loop/unparsed-placeholder.js';
 // ── PR 리뷰어 substrate (C 작전 다음 컷 · PLAN-reviewer-substrate-unification 2026-07-20) ──
 //
 // DESIGN-cross-surface-autonomy-membrane §14 의 C1~C6(state-channels·progress-ledger·working-memory·
@@ -82,6 +83,10 @@ function hasReauthorFuRecommendation(classification: ReauthorClassification): bo
 }
 
 export interface ReviewResult extends ReviewProof {
+  /** UTF-8 bytes of the largest rendered turn (the transport limit is per turn). */
+  inputBytes?: number;
+  droppedParts?: string[];
+  inputTooLarge?: boolean;
   verdict: ReviewVerdict;
   mustFix: string[];
   securityClass?: SecurityClass;
@@ -208,6 +213,7 @@ export function capReviewImages(images: readonly ReviewImage[]): { kept: ReviewI
 }
 
 export interface ReviewerContextItem {
+  optionalContextPack?: boolean;
   label: string;
   body: string;
   /**
@@ -232,6 +238,7 @@ export interface ReviewerContextBudget {
 }
 
 export interface ReviewInput {
+  inputCapBytes?: number;
   prDiff: string;
   phaseIntent: string;
   /** Explicit PR scope boundary and evidence-closed findings, kept separate from intent and evidence provenance. */
@@ -975,18 +982,8 @@ interface MockFirstFindingClassification { category: MockFirstFindingCategory; f
 /** ⭐ `VERDICT: PASS|WARN|FAIL` 판정 줄 — `parseReviewResult` 와 `reviewedResultFromRaw` 가 «같은» 정규식을 쓴다(존재 판정이 갈리면 안 된다). */
 const VERDICT_LINE = /VERDICT:\s*(PASS|WARN|FAIL)/i;
 
-/**
- * REVIEW-DELTA-UNPARSED-CARRYOVER: the row a FAIL verdict gets when the reviewer named no concrete finding.
- * It is a parse outcome of that round (a reviewer-tool fault), not a claim about the code — a delta round never
- * carries it forward as a prior and never counts it as a new must (it would FAIL every later round with zero findings).
- */
-export const REVIEW_UNPARSED_FAIL_PLACEHOLDER = 'PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).';
-const UNPARSED_FAIL_PLACEHOLDER_ROW = /^\s*(?:(?:\[NEW-(?:CORRECTNESS|SAFETY|DATA-LOSS)\]\s*)?앞 지적\(직전 head must #\d+\):\s*)*(?:\[NEW-(?:CORRECTNESS|SAFETY|DATA-LOSS)\]\s*)?PR 리뷰 FAIL — 재작업 필요\(구체 지적 미파싱\)\.?\s*(?:— 근거:[\s\S]*)?$/u;
-
-/** True for the placeholder row itself or a carried form of it («앞 지적(직전 head must #n): <placeholder> — 근거: …»). */
-export function isUnparsedFailPlaceholder(finding: string): boolean {
-  return UNPARSED_FAIL_PLACEHOLDER_ROW.test(finding);
-}
+// REVIEW-DELTA-UNPARSED-CARRYOVER: the parse placeholder lives in one leaf (the land's review admission reads it without this door).
+export { REVIEW_UNPARSED_FAIL_PLACEHOLDER, isUnparsedFailPlaceholder } from '../kit/review-loop/unparsed-placeholder.js';
 
 export function parseReviewResult(text: string, round?: number): ReviewResult {
   const vm = VERDICT_LINE.exec(text);
@@ -1348,11 +1345,24 @@ export async function reviewPullRequest(
     return result; // 리뷰어 미주입=미검토.
   }
   try {
-    const diffBudget = budgetedDiff(input.prDiff);
+    // Self review must never substitute a head/tail excerpt for a complete file.
+    // Keep existing lossless multi-pass plans, otherwise size the whole diff.
+    const diffBudget = budgetedDiff(input.prDiff, input.inputCapBytes === undefined ? undefined : input.prDiff.length);
     // Existing caller: self-review-cli.ts runSelfReviewCliCommand → deps.reviewPullRequest(reviewInput, llmReview).
     const plan = planReviewChunks(input.prDiff);
-    const chunked = plan.passes.length > 1;
+    const chunked = plan.passes.length > 1 && (input.inputCapBytes === undefined
+      || (plan.coversAll && plan.coveredChars === input.prDiff.length));
     const contextItems = input.reviewerContext ?? [];
+    const preflight = async (inputBytes: number): Promise<ReviewResult | undefined> => {
+      if (input.inputCapBytes === undefined || inputBytes <= input.inputCapBytes) return;
+      const retained = contextItems.filter(item => !item.optionalContextPack);
+      if (retained.length !== contextItems.length) {
+        const retry = await reviewPullRequest({ ...input, reviewerContext: retained }, llmReview);
+        return { ...retry, droppedParts: ['context-pack'] };
+      }
+      return { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [], inputBytes, droppedParts: [],
+        inputTooLarge: true, failureReason: `input too large · ${inputBytes} bytes > ${input.inputCapBytes}` };
+    };
     const singlePaths = new Set(splitDiffByFile(input.prDiff).flatMap(chunk => (['a', 'b'] as const).flatMap(side => {
       const path = reviewerContextDiffPath(chunk, side);
       return path ? [path] : [];
@@ -1456,7 +1466,7 @@ export async function reviewPullRequest(
         });
       } catch { /* Observation must not prevent the review. */ }
       const passResults: ReviewResult[] = [];
-      for (const [index, passDiff] of plan.passes.entries()) {
+      const turns = plan.passes.map((passDiff, index) => {
         const passBudget: DiffBudgetResult = {
           text: passDiff,
           truncated: false,
@@ -1479,6 +1489,12 @@ export async function reviewPullRequest(
           ].filter(Boolean).join('\n'),
         };
         const passPrompt = buildReviewPrompt(passInput, passBudget, '', passContext[index]?.budget);
+        return { passPrompt, passDiff, passInput };
+      });
+      const inputBytes = Math.max(...turns.map(turn => Buffer.byteLength(turn.passPrompt)));
+      const refusal = await preflight(inputBytes);
+      if (refusal) return refusal;
+      for (const [index, { passPrompt, passDiff, passInput }] of turns.entries()) {
         const passImages = reviewImages.length > 0 && index === 0 ? reviewImages : undefined;
         const passRaw = await llmReview(passPrompt, passImages);
         logReviewPromptSize(passPrompt, passRaw, { pass: index + 1, chunked: true }, input.reviewContext?.runId);
@@ -1489,6 +1505,7 @@ export async function reviewPullRequest(
       observeReauthorClassification(input, folded);
       return {
         ...folded,
+        ...(input.inputCapBytes !== undefined ? { inputBytes, droppedParts: [] } : {}),
         ...(typeof input.referencedFilesAlreadyOpened === 'number' ? {
           referencedFilesOpened: input.referencedFilesAlreadyOpened > 0,
           referencedFilesRead: input.referencedFilesAlreadyOpened,
@@ -1514,12 +1531,16 @@ export async function reviewPullRequest(
       };
     }
     const prompt = buildReviewPrompt(input, diffBudget, referencedContext.text, singleContextBudget);
+    const inputBytes = Buffer.byteLength(prompt);
+    const refusal = await preflight(inputBytes);
+    if (refusal) return refusal;
     const raw = await llmReview(prompt, reviewImages.length > 0 ? reviewImages : undefined);
     logReviewPromptSize(prompt, raw, { pass: 1, chunked: false }, input.reviewContext?.runId);
     const result = reviewedResultFromRaw(raw, input.reviewContext?.runId, input.reviewContext?.round, undefined, fullyDeliveredDiffPaths(input.prDiff, diffBudget.text), [...singlePaths], fullyDeliveredSourcePaths(diffBudget.text, prompt, contextItems, [...singlePaths]));
     observeReauthorClassification(input, result);
     return {
       ...result,
+      ...(input.inputCapBytes !== undefined ? { inputBytes, droppedParts: [] } : {}),
       diffBudget: {
         truncated: diffBudget.truncated,
         shownChars: diffBudget.shownChars,

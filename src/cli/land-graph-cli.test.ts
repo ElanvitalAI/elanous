@@ -8,6 +8,7 @@ import { tickLand } from '../land-graph/land-graph.js';
 import { defaultLandDeps, ghInvocation, landToolPath, landTscFirstHost, ratchetEnv, repoSlugFromUrl, resolveLandPrNow, resolveLandRepo, spawnLand } from './land-graph-cli.js';
 import { invalidateOpenPrSnapshot } from '../kit/gh-governor/open-pr-snapshot.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
+import { runRepairLandingProof } from '../ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45695-PROOF.js';
 
 // The land-graph trigger runs `land graph tick` with cwd = the installed package dir (not a git repo);
 // a bare `gh pr list` there fails with «fatal: not a git repository». gh must never depend on the cwd.
@@ -54,7 +55,7 @@ describe('land graph gh target', () => {
     // GH-BUDGET-GOVERNOR: the list comes from the shared snapshot's one refresh — every page (limit 1000), no files field.
     expect(readFileSync(log, 'utf8')).toContain('pr list --state open --limit 1000 --json');
     expect(readFileSync(log, 'utf8')).not.toContain(',files,');
-  });
+  }, 20_000); // 출처: #46373 pregate light msb1 — one live tickLand (fake gh · snapshot refresh) measured 5.04 s under load; same bound as #43886 below
 });
 
 test('same-head label change from gh re-judges a refused PR on the next tick', async () => {
@@ -161,3 +162,8 @@ describe('land-time ratchet host rotates by the retry attempt (RATCHET-UNMEASURE
     expect(new Set(hosts).size).toBe(lane.length); // RATCHET-UNMEASURED: 8 same-head retries must not keep hammering lane-a
   });
 });
+
+test('repair CLI verifies the replacement and notices the exhausted original once', async () => {
+  const { checked, open, noticed, once, closed } = await runRepairLandingProof(nonRepo);
+  expect({ checked, open, noticed, once, closed }).toEqual({ checked: true, open: true, noticed: true, once: true, closed: true });
+}, 60_000);

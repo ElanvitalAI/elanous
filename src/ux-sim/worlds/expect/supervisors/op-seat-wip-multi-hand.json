@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-SEAT-WIP-MULTI-HAND": {
+      "expect": "green",
+      "reason": "OP can claim distinct work cells while its PR remains active, up to the shared seat capacity.",
+      "greenSince": "2026-12-13"
+    },
+    "supervisors/GOAL-LAND-REPAIR-45957-PROOF": {
+      "expect": "green",
+      "reason": "The landing tick admits a repaired head with its own green receipt after refusing the old head.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

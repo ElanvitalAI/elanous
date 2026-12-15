@@ -79,6 +79,7 @@ export function putPregateLedgerRow(laneDir: string, o: {
   readonly shape: { readonly kinds: readonly string[]; readonly rowFields: readonly string[] };
   readonly whitespaceCounts: boolean;
   readonly of?: (head: string) => OwnIdentity;
+  readonly put?: typeof putReceiptRow;
 }): PregateRowResult {
   try {
     const r = readPregateReceipt(laneDir);
@@ -93,7 +94,7 @@ export function putPregateLedgerRow(laneDir: string, o: {
     }
     if (odi === 'empty') odi = EMPTY_OWN_DIFF_ODI;
     if (!odi || !SHA40.test(odi)) return { put: false, why: 'no own-diff identity' };
-    const out = putReceiptRow(o.ledgerPath, {
+    const out = (o.put ?? putReceiptRow)(o.ledgerPath, {
       kind: 'pregate', goal: null, pr: r.pr, odi, head, status: PASS.has(r.status ?? '') ? 'GREEN' : 'RED', ref: join(laneDir, 'receipt.json'),
     }, o.shape);
     return { put: true, ...out };

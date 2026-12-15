@@ -1,0 +1,4 @@
+# Design-apply approval cards and rollback receipts are session-scoped.
+# Both expire after 15 minutes; each map retains at most 64 entries.
+cardTtlMs: 900000
+maxPending: 64

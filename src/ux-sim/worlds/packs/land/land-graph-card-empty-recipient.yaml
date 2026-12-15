@@ -1,0 +1,13 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-GRAPH-CARD-EMPTY-RECIPIENT
+    module: src/ux-sim/sim-world/land/land-graph-card-empty-recipient.ts
+fixture:
+  now: '2026-12-15T00:00:00Z'
+  host: sim
+  unknown: 99999
+  file: src/widgets.ts
+  refusals:
+    - { pr: 43049, body: '작성: UX', rc: 6, text: 'STOP preflight rc=1', cls: ratchet-preflight, writer: UX }
+    - { pr: 42939, body: '', rc: 10, text: 'STOP tsc-preflight rc=1', cls: tsc }

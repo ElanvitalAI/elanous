@@ -1,7 +1,7 @@
 import { CdpUnavailable, createCdpClientFromEndpoint, type CdpClient, type CdpNavigationResult } from '../browser-cdp/client.js';
 import { saveAttachmentBlob, type SaveAttachmentResult } from '../boot/attachment-store.js';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
 import { getHarnessRunId } from './harness-space.js';
 import { pageTargetIds, planTabReclaim } from './browser-act-tabs.js';
@@ -735,4 +735,45 @@ export async function performBrowserAction(request: BrowserActionRequest, deps: 
       try { await client.close(); } catch { /* closing an attached page is fail-soft */ }
     }
   }
+}
+
+/** Run the local toolbar page in the sim, with Electron's navigation boundary supplied by the caller. */
+export async function mountToolbarPage(htmlPath: string, navigate: (target: string) => void) {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM(readFileSync(htmlPath, 'utf8'), { runScripts: 'outside-only' });
+  const win = dom.window as unknown as Window & typeof globalThis;
+  // JSDOM has no layout. Keep the page's scroll calls callable.
+  win.HTMLElement.prototype.scrollIntoView = () => {};
+
+  // Drive the toolbar's debounces explicitly so scenes need no wall-clock waits.
+  const timers = new Map<number, () => void>();
+  let nextTimer = 0;
+  const setTimer = (callback: () => void) => {
+    timers.set(++nextTimer, callback);
+    return nextTimer;
+  };
+  const clearTimer = (id: number) => { timers.delete(id); };
+  try {
+    const scripts = Array.from(win.document.querySelectorAll('script[src]'), (script) =>
+      readFileSync(resolve(dirname(htmlPath), script.getAttribute('src')!), 'utf8'));
+    const start = win.eval(`(function (location, setTimeout, clearTimeout) {
+${scripts.join('\n')}
+})`);
+    start({ set href(target: string) { navigate(target); } }, setTimer, clearTimer);
+  } catch (error) {
+    dom.window.close();
+    throw error;
+  }
+  return {
+    window: win,
+    evaluate: (script: string): unknown => win.eval(script),
+    flushTimers() {
+      for (const id of [...timers.keys()]) {
+        const callback = timers.get(id);
+        timers.delete(id);
+        callback?.();
+      }
+    },
+    close() { timers.clear(); dom.window.close(); },
+  };
 }

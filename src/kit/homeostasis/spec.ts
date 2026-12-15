@@ -14,6 +14,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { readAgentYamlSection } from '../agent-yaml-section.js';
 
 export const HOMEOSTASIS_SCHEMA = 'homeostasis/1';
 const REPO = resolve(import.meta.dir, '../../..');
@@ -255,17 +256,20 @@ export function parseKitPolicy(raw: Obj): { policy: KitPolicy | null; errors: st
 /** Read graphs/loop-agents/<id>/agent.yaml and parse its homeostasis block (null spec = not adopted or refused — see errors). */
 export function loadAgentHomeostasis(id: string, opts: { repo?: string; policyPath?: string } = {}): { spec: HomeostasisSpec | null; adopted: boolean; errors: string[]; warnings: string[] } {
   const repo = opts.repo ?? REPO;
+  let adopted = false;
   try {
-    const doc = parse(readFileSync(join(repo, 'graphs', 'loop-agents', id, 'agent.yaml'), 'utf8')) as Obj | null;
+    const dir = join(repo, 'graphs', 'loop-agents', id);
+    const doc = parse(readFileSync(join(dir, 'agent.yaml'), 'utf8')) as Obj | null;
     const ident = isObj(doc?.identity) ? doc!.identity as Obj : {};
     const address = (typeof ident.address === 'string' ? ident.address : id).toUpperCase();
     const block = doc?.homeostasis;
     if (block === undefined) return { spec: null, adopted: false, errors: [], warnings: [] };
+    adopted = true;
     const wake = isObj(doc?.wake) ? doc!.wake as Obj : {};
     const trigger = typeof wake.registered_as === 'string' && wake.registered_as.trim() ? wake.registered_as.trim() : null;
-    const r = parseHomeostasis(id, address, block, readKitPolicyRaw(opts.policyPath ?? homeostasisPolicyPath(repo)), { repo, trigger });
+    const r = parseHomeostasis(id, address, readAgentYamlSection(block, dir, 'homeostasis'), readKitPolicyRaw(opts.policyPath ?? homeostasisPolicyPath(repo)), { repo, trigger });
     return { ...r, adopted: true };
-  } catch (e) { return { spec: null, adopted: false, errors: [`agent.yaml unreadable — ${e instanceof Error ? e.message : String(e)}`], warnings: [] }; }
+  } catch (e) { return { spec: null, adopted, errors: [`agent.yaml unreadable — ${e instanceof Error ? e.message : String(e)}`], warnings: [] }; }
 }
 
 /** Resolve an observe file: `{state}/x` → stateRoot/x · otherwise the agent home. */

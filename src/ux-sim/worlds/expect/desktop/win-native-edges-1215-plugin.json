@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215-PLUGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-EDGES-1215-B",
+      "reason": "Plugin activation menu and Turn dispatch respect installed hook trust"
+    }
+  }
+}

@@ -34,7 +34,7 @@ import { isRepairParkedNote, landTrainQueuePath, parseQueue } from '../../land-g
 import { liveThroughputTargets, stageSlotsSnapshotPath } from '../stage-slots/live.js';
 import { agentVoiceLlm, loopVoicePolicy } from '../../loop-agent/role-llm.js';
 import { loadBrainFamilies, liveRouteLookup } from '../elan-organ/brain.js';
-import { MINUTE, readyBinding, recovered, type Candidate, type DoctorPolicy, type Facts, type Probe } from './index.js';
+import { MINUTE, organStallMetric, readyBinding, recovered, type Candidate, type DoctorPolicy, type Facts, type Probe } from './index.js';
 import { acquireTickLock } from '../tick-lock/index.js';
 import { doctorHome, type Episode, type Ports } from './cycle.js';
 
@@ -62,6 +62,16 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
   const risk = parseRiskPolicy(read('risk-phase.yaml'));
   const map = read('liaison-map.yaml') as { rnr: { domains: Record<string, { A: string }> } };
   const owners = Object.fromEntries(Object.entries(map.rnr.domains).filter(([, row]) => typeof row.A === 'string').map(([key, row]) => [key, row.A]));
+  for (const [organ, receiver] of Object.entries(policy.receivers ?? {})) {
+    if (receiver.stalled_after_min === undefined) continue;
+    const { stalled_after_min: bound, stage, liaison } = receiver;
+    if (!Number.isFinite(bound) || bound <= receiver.fresh_min || !stage || !policy.order.includes(stage) ||
+      !liaison || owners[liaison] !== organ || !policy.organ_stall_action) {
+      throw new Error(`Invalid bottleneck doctor stall policy for ${organ}`);
+    }
+    policy.checks[organStallMetric(organ)] = { stage, max: bound, liaison,
+      action: `${organ}: ${policy.organ_stall_action}` };
+  }
   return { policy, risk, owners, targets: liveThroughputTargets(path('throughput-targets.yaml')) };
 }
 export type Config = ReturnType<typeof loadDoctor>;
@@ -70,15 +80,11 @@ function readJson<T>(path: string): T | null {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return null; }
 }
 
-export function reviewHealth(waiting: number | null, gapMin: number | null, backoff: number | null, policy: DoctorPolicy,
-  held: number | null = null, trainWaiting: number | null = null, distinctBlocked: number | null = null): number | null {
+export function reviewHealth(_waiting: number | null, gapMin: number | null, backoff: number | null, policy: DoctorPolicy): number | null {
   const gapMeasured = gapMin !== null && Number.isFinite(gapMin);
   const backoffMeasured = backoff !== null && Number.isFinite(backoff);
-  const stopped = (gapMeasured && gapMin >= policy.review.tick_gap_min) || (backoffMeasured && backoff >= policy.review.backoff_sec);
-  const hidden = waiting === 0 && trainWaiting !== null && trainWaiting >= (policy.selection?.review_train_waiting_min ?? Infinity);
-  if (stopped || hidden) return Math.max(1, waiting ?? 0, distinctBlocked ?? held ?? 0, trainWaiting ?? 0);
   if (!gapMeasured && !backoffMeasured) return null;
-  return 0;
+  return Number((gapMeasured && gapMin > policy.review.tick_gap_min) || (backoffMeasured && backoff >= policy.review.backoff_sec));
 }
 
 const unmeasuredTestRun = { test_run_queued: null, test_run_running: null,
@@ -222,7 +228,7 @@ function auditReviewHolds(root: string, now: number, policy: DoctorPolicy, audit
 function reviewBlocks(root: string, now: number, policy: DoctorPolicy, audit: AuditPolicy = loadAuditPolicy()) {
   const held = auditReviewHolds(root, now, policy, audit);
   const trainPath = join(root, 'land-graph', 'train.jsonl');
-  if (!existsSync(trainPath)) return { held: null, trainWaiting: null, distinctBlocked: null };
+  if (!existsSync(trainPath)) return { held: null, trainWaiting: null };
   const waiting = new Set<number>();
   // Standing holds can outlive both the refusal window and the audit's byte tail.
   for (const row of readTailRows(trainPath, Infinity)) {
@@ -234,17 +240,23 @@ function reviewBlocks(root: string, now: number, policy: DoctorPolicy, audit: Au
     }
     if (row.event === 'train.landed' || row.event === 'train.unpark' || row.event === 'train.unpark-drop') waiting.delete(row.pr);
   }
-  return { held: held?.size ?? null, trainWaiting: waiting.size,
-    distinctBlocked: new Set([...(held ?? []), ...waiting]).size };
+  return { held: held?.size ?? null, trainWaiting: waiting.size };
+}
+
+function receiverTickAge(root: string, tick: string, now: number): number | null {
+  try { return (now - statSync(join(root, 'loop-agents', tick)).mtimeMs) / MINUTE; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 /** The live receiver of a prescription: the owner when its tick is fresh, else the stand-in (ELAN-DETOUR-BY-ROLE minimum). */
 export function liveReceiver(root: string, owner: string, policy: DoctorPolicy, now: number): { to: string; detour: string | null } {
   const r = policy.receivers?.[owner];
   if (!r || !policy.stand_in) return { to: owner, detour: null };
-  const p = join(root, 'loop-agents', r.tick);
   let age: number | null = null;
-  try { age = (now - statSync(p).mtimeMs) / MINUTE; } catch { age = null; }
+  try { age = receiverTickAge(root, r.tick, now); } catch { /* detour when the source cannot be read */ }
   return age !== null && age <= r.fresh_min ? { to: owner, detour: null }
     : { to: policy.stand_in, detour: `${owner} tick ${age === null ? 'missing' : `${Math.round(age)} min old`} > ${r.fresh_min} min` };
 }
@@ -486,7 +498,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   const landQueueDepth = probe('land_queue', null, () => boardableQueue(root, io.env) ?? (typeof landQueue === 'number' && Number.isFinite(landQueue) ? landQueue : null));
   const landStage = probe('land_stage', landStageFacts(root, now, { ...policy, land_stage: undefined }, landQueueDepth, null),
     () => landStageFacts(root, now, policy, landQueueDepth, tp?.lands ?? null));
-  const review = probe('review_hold', { held: null, trainWaiting: null, distinctBlocked: null }, () => reviewBlocks(root, now, policy));
+  const review = probe('review_hold', { held: null, trainWaiting: null }, () => reviewBlocks(root, now, policy));
   const waiting = probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min));
   const testRunMaxAge = policy.checks.test_run_oldest_wait?.signal?.all[0]?.measure.freshness?.max_age_min ?? policy.max_fact_age_min;
   const capacity = probe('capacity_desk', null, () => readJson<ScaleTickReport>(join(deskRoot(root), 'last-scale.json')));
@@ -494,6 +506,12 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   const testRun = probe('test_run', unmeasuredTestRun, () => testRunFacts(root, now, testRunMaxAge, capacity));
   const claimWindow = policy.selection?.claim_window_min;
   const claimUnanswered = claimWindow === undefined ? null : probe('claim_requests', null, () => unansweredClaims(root, now, claimWindow));
+  const organAges: Facts['metrics'] = {};
+  for (const [organ, receiver] of Object.entries(policy.receivers ?? {})) {
+    if (receiver.stalled_after_min === undefined) continue;
+    const metric = organStallMetric(organ);
+    organAges[metric] = probe(metric, null, () => receiverTickAge(root, receiver.tick, now));
+  }
   const facts: Facts = {
     at: now, throughputAt: tp?.at ?? null, probes,
     overloadedHosts: hosts.filter(host => host.ratio > (policy.checks.host_load_per_cpu?.max ?? Infinity)).map(host => host.id),
@@ -509,7 +527,8 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       claim_requests_unanswered: claimUnanswered,
       ready_binding: readyBinding({ idle_with_work: idle?.idleWithWork.length ?? null,
         claim_requests_unanswered: claimUnanswered }, policy, now),
-      review_tick_health: reviewHealth(waiting, gap, backoff, policy, review.held, review.trainWaiting, review.distinctBlocked),
+      ...organAges,
+      review_tick_health: reviewHealth(waiting, gap, backoff, policy),
       review_held_prs: review.held, review_train_waiting: review.trainWaiting, review_waiting: waiting,
       review_tick_gap_min: gap, review_backoff_sec: backoff,
       ...testRun,
@@ -586,7 +605,7 @@ export function livePorts(root: string, now: number): Ports {
   const post = (key: string, to: string, body: string, intent: 'request' | 'info', priority?: number) => {
     mkdirSync(dirname(msgStoreOf(root)), { recursive: true });
     const store = openMsgStore(msgStoreOf(root));
-    try { appendOnce(store, key, () => ({ from: ADDRESS, to, body, intent, refs: [key], ...(priority === undefined ? {} : { priority }) })); }
+    try { return appendOnce(store, key, () => ({ from: ADDRESS, to, body, intent, refs: [key], ...(priority === undefined ? {} : { priority }) })).mail; }
     finally { store.close(); }
   };
   const writeOnce = (path: string, row: Record<string, unknown>, key: string) => {
@@ -619,9 +638,9 @@ export function livePorts(root: string, now: number): Ports {
       persist(row);
       const { to, detour } = liveReceiver(root, row.owner, policyOf(), now);
       const head = detour ? `[detour · ${detour} · stand-in for ${row.owner}]\n` : '';
-      post(`doctor:prescription:${row.id}`, to, `${head}${row.action}\nDue ${row.due_at}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, 'request', row.mail_priority);
-      if (detour) post(`doctor:detour:${row.id}`, 'COS', `Detour · ${row.cause_key} prescription for ${row.owner} went to ${to} — ${detour}`, 'info');
-      return to;
+      const mail = post(`doctor:prescription:${row.id}`, to, `${head}${row.action}\nDue ${row.due_at}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, 'request', row.mail_priority);
+      if (detour && mail.to === to) post(`doctor:detour:${row.id}`, 'COS', `Detour · ${row.cause_key} prescription for ${row.owner} went to ${to} — ${detour}`, 'info');
+      return mail.to;
     },
     settle: persist,
     succeed(row) {

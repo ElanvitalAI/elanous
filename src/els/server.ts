@@ -1,3 +1,5 @@
+import { popupShellCommand, sideShellCommand } from './cli-args.js';
+import type { ShellAdapterDeps } from '../platform/default-shell.js';
 import { elanWorkdirRefusalLine, loadElanWorkdirPolicy, validateElanWorkdirContract } from '../worker/workdir-contract.js';
 // els server — the one owner process of the journal (`els serve`). Clients (`els ls/new/read/send`) only send
 // requests over a Unix socket in the state dir; they never write the journal. Pane PTYs live in outside holder
@@ -16,10 +18,13 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, statSyn
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { homedir, hostname } from 'node:os';
 import { buildCommitTime, cliBuildIdentity } from '../version/build-stamp.js';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { dirname, basename, join } from 'node:path';
 import { appendAuditLine } from '../kit/audit-ledger/index.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { prodInstanceRoot } from '../instance/resolve.js';
+import { createOrphanIdleCheck, hasLiveServeChild, orphanScope } from './lifecycle.js';
+import { loadElsLifecyclePolicy } from './lifecycle-policy.js';
 import { elsHostName, elsSocketPath, elsSocketPathProblem, elsSocketTaken, elsToolSocketPath, type ElsRequest } from './protocol.js';
 import { stateDirSourceForChild } from '../instance/state-dir-source.js';
 import { dispatchRecordPtyOutput, dispatchStopPtyRecording } from '../capture/pty-recording.js';
@@ -45,6 +50,8 @@ import { readUnreadCount } from '../msg/msg-store.js';
 import { checkUniqueSeat } from './pane-seat-identity.js';
 import { createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core.js';
 import { createUnifiedWorkerRegistry, type UnifiedWorkerRegistry } from './worker-registry.js';
+import { openCliWorkerTab, type CliWorkerTab, type OpenCliWorker } from './cli-worker-tab.js';
+import type { CliEngine, CliWorkerSession, CliWorkerSource } from '../agent-mission/cli-worker-session.js';
 import { createLiveElsWorkerReporter, livePaneFacts } from './worker-ledger-live.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { PodTabStopHandler, PodWorkerRegistryMirror } from './pod-tab-worker.js';
@@ -87,6 +94,7 @@ import { clearRestoredSidechat, createSidechatHub, pushSidechat, sidechatPanes, 
 import { productModelCall, productWebSearch, searchSidechatStream, type SidechatToolDeps } from './sidechat-tools.js';
 import { createRemoteFiles, sshRunner, type RemoteRunner } from './files-remote.js';
 import { elsHostsPath, loadHostRegistry } from './hosts.js';
+import { popupLayoutPolicy } from './popup-layout-policy.js';
 import { operatePopupTerminal, popupPaneId } from './popup-terminal.js';
 import { POPUP_WS } from './elements/term.js';
 import { foregroundOf, parsePs, type Foreground } from './foreground.js';
@@ -131,15 +139,20 @@ function withRev(message: string, rev: string): string {
   return `${body.slice(0, -1)}${body.endsWith('{}') ? '' : ','}"rev":${JSON.stringify(rev)}}`;
 }
 
-function withServerBuild(message: string): string {
-  if (!message.trimEnd().endsWith('}')) return message;
+const refreshShaByServer = new WeakMap<ElsCore, string>();
+function serverBuildStamp(): string {
   if (serverBuildJson === undefined) {
     try { const build = cliBuildIdentity(); const builtAt = buildCommitTime(build); serverBuildJson = JSON.stringify({ sha: build.sha, ...(builtAt !== undefined ? { builtAt } : {}) }); }
     catch { serverBuildJson = ''; }
   }
-  if (!serverBuildJson) return message;
+  return serverBuildJson;
+}
+function withServerBuild(message: string, core: ElsCore): string {
+  const build = serverBuildStamp();
+  if (!build || !message.trimEnd().endsWith('}')) return message;
+  const refreshSha = refreshShaByServer.get(core);
   const body = message.trimEnd();
-  return `${body.slice(0, -1)}${body.endsWith('{}') ? '' : ','}"serverBuild":${serverBuildJson}}`;
+  return `${body.slice(0, -1)}${body.endsWith('{}') ? '' : ','}"serverBuild":${build}${refreshSha ? `,"clientRefreshSha":${JSON.stringify(refreshSha)}` : ''}}`;
 }
 
 // The socket paths, host name and request protocol live in src/els/protocol.ts (CHAIN-CUT-10) — clients import that
@@ -158,6 +171,14 @@ const MAX_PENDING_LINES = 4096;
 const RESULTS_MAX_BYTES = 256 * 1024;
 const childTabsOf = new WeakMap<ElsCore, ChildTabs>();
 const capsulesOf = new WeakMap<ElsCore, CapsuleSpectatorManager>();
+/** CLI-WORKER-ADAPTER-5 · CLI-WORKER-SOCKET-COMMANDS: the server's CLI worker tabs — `new {cli}` opens one (spawn the CLI child →
+ *  a registry worker tab) and `cli-worker` drives it through the tab handle the server keeps by pane (startElsServer). */
+interface CliWorkerDoor {
+  open(input: { engine: CliEngine; ws: string; cwd: string; title: string; owner: string }): Promise<ElsResult>;
+  owner(pane: string): string | undefined;
+  drive(request: Extract<ElsRequest, { op: 'cli-worker' }>, from: string): Promise<ElsResult>;
+}
+const cliWorkersOf = new WeakMap<ElsCore, CliWorkerDoor>();
 /** ELS-SIDECHAT-SEARCH: the search tools' facts — vault (config obsidian.vault), the journal lastFocus pane's folder, web. */
 function sidechatToolDeps(core: ElsCore): SidechatToolDeps {
   return {
@@ -204,10 +225,34 @@ function popupCommandApproval(core: ElsCore, stateRoot: string, pane: string, ca
   });
 }
 
+function requestPopupFocus(core: ElsCore, pane: string, awaitingEnter: boolean, manual = false): ElsResult | undefined {
+  const overlays = overlaysOf.get(core);
+  if (!overlays) return undefined;
+  const layers = overlays.stack().layers.filter(layer => layer.kind === 'term');
+  const existing = layers.filter(layer => (layer.props as { pane?: string } | undefined)?.pane === pane).at(-1);
+  // Keep another visible terminal's PTY bound to its layer while a viewer may be typing in it.
+  const key = existing?.key ?? (layers.length ? pane : undefined);
+  return overlays.apply({ action: 'open', kind: 'term', ...(key ? { key } : {}), props: { pane },
+    ...(existing?.ownerWorkspace ? { ws: existing.ownerWorkspace } : {}),
+    ...(existing?.ownerViewerId ? { viewerId: existing.ownerViewerId } : {}),
+  }, { awaitingEnter, takeFocus: manual || overlays.cliPopupAutofocus });
+}
+
+/** Publish the request for the desktop; its typing protection still decides when to take focus. */
+function focusPreparedPopup(core: ElsCore, pane: string, manual: boolean): ElsResult {
+  if (!manual && overlaysOf.get(core)?.cliPopupAutofocus === false) return { exitCode: 0, message: '' };
+  if (!core.paneIsLive(pane)) return { exitCode: 1, message: 'Popup terminal is no longer live.' };
+  try {
+    return requestPopupFocus(core, pane, true, manual) ?? { exitCode: 1, message: 'Popup terminal overlays are unavailable.' };
+  } catch {
+    return { exitCode: 1, message: 'Could not publish the popup focus request.' };
+  }
+}
+
 function showPopup(core: ElsCore, made: ElsResult): ElsResult {
   if (made.exitCode !== 0) return made;
   const { pane } = JSON.parse(made.message) as { pane: string };
-  const shown = overlaysOf.get(core)?.apply({ action: 'open', kind: 'term', props: { pane } });
+  const shown = requestPopupFocus(core, pane, false);
   if (shown?.exitCode === 0) return made;
   core.close(pane);
   return shown ?? { exitCode: 1, message: 'Could not show the popup terminal.' };
@@ -228,6 +273,7 @@ export interface SideShellSeams {
   readonly secret?: (name: string) => Promise<string | undefined>;
 }
 const sideShellSeams = new WeakMap<ElsCore, SideShellSeams>();
+const shellDepsOf = new WeakMap<ElsCore, ShellAdapterDeps>();
 /** PR2: the side shell's open approval cards (memory only) — `els ls` shows them (sideAsks) so the els owner view can answer. */
 const sideAskCards = new WeakMap<ElsCore, Map<string, { readonly title: string; readonly tab?: string; readonly shell: string; readonly expiresAt: number }>>();
 const sideAskMap = (core: ElsCore): Map<string, { readonly title: string; readonly tab?: string; readonly shell: string; readonly expiresAt: number }> => {
@@ -326,8 +372,7 @@ function sideShellPorts(core: ElsCore, stateRoot: string, policy: SideShellPolic
     now: Date.now,
     rows: () => listedRows(core),
     create: async (cwd, pair) => {
-      const shell = process.env.SHELL?.trim() || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
-      const made = core.newPane({ ws: SIDE_SHELL_WS, cwd, command: [shell], title: sideShellTitle(pair) });
+      const made = core.newPane({ ws: SIDE_SHELL_WS, cwd, command: sideShellCommand(shellDepsOf.get(core)), title: sideShellTitle(pair) });
       if (made.exitCode !== 0) return undefined;
       try { const pane = (JSON.parse(made.message) as { pane?: unknown }).pane; return typeof pane === 'string' ? pane : undefined; } catch { return undefined; }
     },
@@ -851,6 +896,9 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       allowed = seat?.seat === 'OP' || (!!own && sideShellCallerRunsEln(core, own));
     } else if (request.op === 'capsule') {
       allowed = seat?.seat === 'OP' || request.action === 'list' || (typeof request.pane === 'string' && ownPane(request.pane));
+    } else if (request.op === 'cli-worker') {
+      // The seat that opened the CLI worker (its registry owner) drives it; OP drives every one.
+      allowed = seat?.seat === 'OP' || (!!seat && seat.seat !== 'unknown' && typeof request.pane === 'string' && cliWorkersOf.get(core)?.owner(request.pane) === seat.seat);
     } else if (request.op === 'close-workspace') allowed = ownWorkspace(request.ws);
     else if (request.op === 'close-tab') allowed = ownTab(request.tab);
     // COORD-RIGHTS (11-27): reads (every coordinator, every pane) and interrupt (in scope) go through the same grant.
@@ -893,15 +941,15 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const capsuleRows = capsulesOf.get(core)?.sidebarRows() ?? [];
       // ELS-SIDEBAR-INCREMENTAL: the listing body's rev (sha256 of the pre-`serverBuild` JSON) — `serverBuild` is the caller's
       // staleness signal, not listing content, so it stays outside the rev. A poller that passes `sinceRev` and matches skips the body.
-      const listingRev = createHash('sha256').update(listed.message).digest('hex').slice(0, 16);
+      const listingRev = createHash('sha256').update(listed.message).update(refreshShaByServer.get(core) ?? '').digest('hex').slice(0, 16);
       if (request.sinceRev !== undefined && request.sinceRev === listingRev) {
         return { exitCode: 0, message: JSON.stringify({ unchanged: true, rev: listingRev }) };
       }
       // ELS-STALE-CLIENT: the server's own build rides every listing, so a client started before an update can see it is older.
       if (side.kind === 'absent' && !missions && !completed && !asks && capsuleRows.length === 0) {
-        return { ...listed, message: withRev(withServerBuild(listed.message), listingRev) };
+        return { ...listed, message: withRev(withServerBuild(listed.message, core), listingRev) };
       }
-      const payload = JSON.parse(withServerBuild(listed.message)) as Record<string, unknown>;
+      const payload = JSON.parse(withServerBuild(listed.message, core)) as Record<string, unknown>;
       if (side.kind !== 'absent') payload.ceoSide = side.kind === 'ok' ? { pendingRed: side.pendingRed } : { error: 'unavailable' };
       if (capsuleRows.length > 0) payload.capsules = capsuleRows;
       if (missions) payload.sideMissions = missions;
@@ -1014,6 +1062,15 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
         if (!verdict.ok) return { exitCode: 2, message: elanWorkdirRefusalLine(verdict) };
       }
       const cwd = childOf && !workdir ? workerChildCwd(stateRoot, request.cwd) : request.cwd;
+      if (request.cli !== undefined) {
+        const openCli = cliWorkersOf.get(core)?.open;
+        if (request.cli !== 'codex' && request.cli !== 'claude') return { exitCode: 2, message: 'els new: cli must be codex or claude' };
+        if (request.showPopup === true || request.uniqueSeat !== undefined || (Array.isArray(request.command) && request.command.length > 0)) {
+          return { exitCode: 2, message: 'els new: a CLI worker takes no command, seat or popup' };
+        }
+        if (!openCli) return { exitCode: 1, message: 'els new: this server has no CLI worker door' };
+        return openCli({ engine: request.cli, ws: request.ws, cwd, title: request.title ?? request.cli, owner: ownerSeat ?? 'operator' });
+      }
       if (request.showPopup === true && request.ws !== POPUP_WS) return { exitCode: 2, message: 'Invalid popup terminal workspace.' };
       const made = core.newPane({ ws: request.ws, cwd, command: request.command, ...(workdir ? { contractEnv: workdir.env } : {}), ...(request.title ? { title: request.title } : {}), ...(spawnParent ? { parent: spawnParent } : {}), ...(ownerSeat ? { ownerSeat } : {}), ...(request.uniqueSeat ? { seatIdentity: request.uniqueSeat } : {}), ...(childOf ? { parentPane: childOf } : {}) });
       return request.showPopup === true ? showPopup(core, made) : made;
@@ -1191,6 +1248,11 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       if (tabs && result.exitCode === 0) emitChildWebhook(core, request);
       return result;
     }
+    case 'cli-worker': {
+      const door = cliWorkersOf.get(core);
+      if (!door) return { exitCode: 1, message: 'els cli-worker: this server has no CLI worker door' };
+      return door.drive(request, callerPane ?? paneSeat ?? actorSeat ?? 'operator');
+    }
     case 'capsule': {
       const cap = capsulesOf.get(core);
       if (!cap) return { exitCode: 1, message: 'els capsule: not available' };
@@ -1236,7 +1298,10 @@ const SERVER_STOPPING_END = `${JSON.stringify({ type: 'end', exitCode: 1, messag
 /** D1a must-1(JUD-B #107693 · OP #107696): 이 서버의 살아 있는 attach 연결들 — close() 는 stopAll() «앞에» 이들을
  *  «the server is stopping» 으로 끝낸다. 홀더가 pane 을 살려 두는 정지에서 «pane exited» 를 보내면 클라가 자식이 죽은
  *  줄로 뷰를 끊으므로, 그 end 는 진짜 자식 종료만 뜻해야 한다. */
+type LifecycleRequest = Extract<ElsRequest, { op: 'lifecycle' }>;
 interface AttachState {
+  lifecycle?: (request: LifecycleRequest, socket: Socket) => ElsResult;
+  clientActivity?: () => void;
   readonly sockets: Set<Socket>;
   /** Only owner-authenticated full views opt into focus events. */
   readonly clientLayouts?: ReturnType<typeof createClientLayouts>;
@@ -1976,6 +2041,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
   const serveTail = (request: ElsRequest, guard: RequestGuard | undefined,
     authorizedActor?: ReturnType<typeof verifiedActor>): void => {
     if (closed || ending || socket.destroyed) return;
+    if (attachState.stopping) { answer({ exitCode: 1, message: 'els: the server is stopping' }); return; }
     if (!paneRoleValid()) {
       answer({ exitCode: 1, message: 'els: pane credential denied — socket peer is not a live descendant of that pane' });
       return;
@@ -2128,6 +2194,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
             return pinAllowList(stateDir, journalControl(loadJournal(elsJournalPath(stateRoot))).resolve);
           },
           hide: target => hidePopup(core, target),
+          focus: target => focusPreparedPopup(core, target, request.action === 'focus'),
         });
       }).catch((): ElsResult => ({ exitCode: 1, message: 'Could not complete the popup terminal request.' })).then(answer);
       return;
@@ -2176,6 +2243,21 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     // CLAUDE-OP-PROXY-IDENTITY — `proxyConfirmed` is set only here, from the kernel peer's ancestry (never a client field):
     // the verified CEO-proxy session closes a tab no seat owns without a person's prompt. The audit row ⊕ OP notice are
     // written by the close-tab authorization only when this flag is what allowed the close (recordProxyAction).
+    if (request.op === 'lifecycle') {
+      handled = true;
+      if (!toolDoor || !localOperatorAllowed(uid, process.getuid?.()) || !attachState.lifecycle) {
+        answer({ exitCode: 1, message: 'els: lifecycle requires the local control socket' });
+        return;
+      }
+      try { answer(attachState.lifecycle(request, socket)); }
+      catch { answer({ exitCode: 1, message: 'els: lifecycle check failed' }); }
+      return;
+    }
+    if (attachState.stopping) { handled = true; answer({ exitCode: 1, message: 'els: the server is stopping' }); return; }
+    if (attachState.clientActivity && (request.op === 'attach' || request.op === 'overlay-watch' || request.op === 'subscribe')) {
+      attachState.clientActivity();
+      socket.once('close', attachState.clientActivity);
+    }
     if ('proxyConfirmed' in request) delete (request as { proxyConfirmed?: unknown }).proxyConfirmed;
     if (request.op === 'close-tab' && request.confirmed !== true && !toolDoor
       && proxyPeerVerified({ pid, expectStart: runtimeBaseline?.start, stateRoot })) {
@@ -2705,6 +2787,11 @@ function listen(server: Server, socketPath: string): Promise<NodeJS.ErrnoExcepti
 
 export interface ElsServerOptions {
   readonly stateRoot?: string;
+  readonly cliPopupAutofocus?: boolean;
+  /** The CLI owns process exit. A caller embedding a server does not authorize a process signal. */
+  readonly retireOrphan?: () => void;
+  readonly launchWorktree?: string;
+  readonly testUniverse?: boolean;
   /** BATON-RETURN-NOT-TIED-TO-UPDATE-ALL: where the server sees «OP live on the desired build» (pty manifest · DESIRED.json).
    *  Default = the live host only for the default state root; an isolated stateRoot (tests · sims) has no probe unless given. */
   readonly batonOpProbe?: { readonly rows: () => readonly import('./baton.js').OpRowProbe[]; readonly desired: () => string | undefined } | null;
@@ -2725,6 +2812,8 @@ export interface ElsServerOptions {
   /** ELS-CLAUDE-OP-MASTER test seam: who is the verified Claude OP session (default: the live proof · none when seatLookup is injected or under bun test). */
   readonly claudeOpMasterPeer?: MasterPeerVerifier;
   readonly spawn?: (command: readonly string[], cwd: string, title: string, env: Readonly<Record<string, string>>) => ElsPty;
+  /** The CLI child behind `els new` with `cli` (external boundary) — default spawns the real codex app-server / claude CLI. */
+  readonly spawnCliWorker?: (engine: CliEngine, cwd: string) => CliWorkerSource;
   /** Open the read-only HTTP window for federated els (stage 2). */
   readonly http?: ElsHttpBind;
   /**
@@ -2739,6 +2828,8 @@ export interface ElsServerOptions {
   readonly ps?: () => Promise<string>;
   /** ELS-SIDE-SHELL-PTY-LOOP PR2: the mission work root · PATH lookup · secret store for the side shell (tests). */
   readonly sideShell?: SideShellSeams;
+  /** Isolated shell adapter seam for observing side-shell and popup spawn commands without mutating process env/platform. */
+  readonly shellDeps?: ShellAdapterDeps;
   /** Watch busy panes for stalls (mail + receipt). Overrides of the poller's own defaults for tests; `false` disables. */
   readonly stall?: StallAlertDeps | false;
   /** ELS-PTY-SNAPSHOT: per-pane raw byte disk cap (bytes; 0600 file under <state>/els/pty-bytes). */
@@ -2791,8 +2882,10 @@ function adoptedWorkspaceName(journalPath: string, tabId: string): string {
  *  `lost` resolves (after this owner has closed itself) when a bound socket disappears at runtime —
  *  a Unix socket file can be removed without any event reaching this process, so without the guard
  *  a serve that lost its socket lingered forever with every pane holder still attached. */
-export async function startElsServer(options: ElsServerOptions = {}): Promise<{ server: Server; core: ElsCore; close: () => Promise<void>; lost: Promise<string>; workerRegistry: UnifiedWorkerRegistry; capsules: CapsuleSpectatorManager; shellWorkerSession?: ShellWorkerSessionBridge; httpV1?: Server } | ElsResult> {
+export async function startElsServer(options: ElsServerOptions = {}): Promise<{ server: Server; core: ElsCore; close: () => Promise<void>; lost: Promise<string>; workerRegistry: UnifiedWorkerRegistry; openCliWorker: OpenCliWorker; capsules: CapsuleSpectatorManager; shellWorkerSession?: ShellWorkerSessionBridge; httpV1?: Server } | ElsResult> {
   const stateRoot = options.stateRoot ?? elanousStateRoot();
+  serverBuildStamp();
+  const lifecyclePolicy = options.retireOrphan ? loadElsLifecyclePolicy() : undefined;
   const socketPath = elsSocketPath(stateRoot);
   const toolSocketPath = elsToolSocketPath(stateRoot);
   const journalPath = elsJournalPath(stateRoot);
@@ -2891,6 +2984,37 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     ...(options.workerLedger ? { store: options.workerLedger, autoRegisterHosts: true } : {}),
     ...(options.now ? { now: () => new Date(options.now!()) } : {}),
   });
+  // CLI-WORKER-ADAPTER-5: codex app-server · claude stream-json workers join this server's one registry as virtual tabs.
+  // Ownership for teardown and the live tab handle (CLI-WORKER-SOCKET-COMMANDS) are tracked here; state and completion live in
+  // the registry. An ended worker leaves its handle and only its pane id stays, so a late command answers «worker gone».
+  const cliPanes = new Set<string>();
+  const cliTabs = new Map<string, CliWorkerTab>();
+  const cliGone = new Set<string>();
+  const cliCompletion = workerRegistry.onCompletion(event => {
+    if (event.kind !== 'cli') return;
+    cliPanes.delete(event.workerId);
+    if (cliTabs.delete(event.workerId)) cliGone.add(event.workerId);
+  });
+  let cliClosing = false;
+  const openingCodexClients = new Set<Extract<Parameters<OpenCliWorker>[0], { engine: 'codex' }>['client']>();
+  const openCliWorker: OpenCliWorker = async (opts) => {
+    const adapters = await import('../agent-mission/cli-worker-session.js'); // loaded on first use, not at every server start
+    if (cliClosing) throw new Error('ELS server is closing');
+    let session: CliWorkerSession;
+    if (opts.engine === 'codex') {
+      openingCodexClients.add(opts.client);
+      try { session = await adapters.openCodexWorkerSession(opts.client, { cwd: opts.cwd }); }
+      catch (error) { await opts.client.close(); throw error; }
+      finally { openingCodexClients.delete(opts.client); }
+    } else session = adapters.openClaudeStreamWorkerSession(opts.io);
+    if (cliClosing) { await session.close(); throw new Error('ELS server is closing'); }
+    const tab = await openCliWorkerTab({ core, registry: workerRegistry, session, owner: opts.owner, ws: opts.ws, cwd: opts.cwd, title: opts.title, ...(opts.host !== undefined ? { host: opts.host } : {}) });
+    if (tab.state() !== 'done' && tab.state() !== 'failed') {
+      if (cliClosing) tab.stop('ELS server shutdown');
+      else { cliPanes.add(tab.pane); cliTabs.set(tab.pane, tab); }
+    }
+    return tab;
+  };
   // ELS-WORKER-LEDGER-LIVE: pane spawn/state → the nexus worker registry (a failed write never blocks a pane · stderr once per pane·op).
   const ledgerReporter = options.workerLedger
     ? createLiveElsWorkerReporter(options.workerLedger, {
@@ -2909,7 +3033,10 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     },
   } : {};
   const core: ElsCore = createElsCore({ ...releaseHook, ...ledgerDeps, ...(options.now ? { now: options.now } : {}), workerRegistry, ...(options.workerRegistryMirror ? { workerRegistryMirror: options.workerRegistryMirror } : {}), ...(options.onPodStop ? { onPodStop: options.onPodStop } : {}),
-    onVirtualClosed: (paneId) => { childTabsOf.get(core)?.closed(paneId); capsulesOf.get(core)?.onVirtualPaneClosed(paneId); },
+    onVirtualClosed: (paneId) => {
+      if (cliPanes.has(paneId)) workerRegistry.stop(paneId, 'ELS tab closed');
+      childTabsOf.get(core)?.closed(paneId); capsulesOf.get(core)?.onVirtualPaneClosed(paneId);
+    },
     load: () => loadJournal(journalPath), save: (journal) => saveJournal(journalPath, journal),
     archiveExited: (pane) => { archiveExitedPane(stateRoot, pane); },
     holderStillLive: (paneId) => holderStillLive(stateRoot, paneId),
@@ -3001,6 +3128,36 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   childTabsOf.set(core, createChildTabs({ core, notifyParent, paneSize: (pane) => core.paneSize(pane), ...(options.childTabs ?? {}) }));
   const capsules = options.capsules ?? createCapsuleSpectatorManager({ core, ...(options.workerLedger ? { store: options.workerLedger } : {}), ...(options.now ? { now: options.now } : {}) });
   capsulesOf.set(core, capsules);
+  const cliGoneLine = 'els cli-worker: worker gone';
+  cliWorkersOf.set(core, {
+    async open({ engine, ...tab }) {
+      try {
+        const source = options.spawnCliWorker ? options.spawnCliWorker(engine, tab.cwd) : (await import('../agent-mission/cli-worker-session.js')).spawnCliWorkerSource(engine, tab.cwd);
+        const opened = await openCliWorker({ ...tab, ...source });
+        return { exitCode: 0, message: JSON.stringify({ pane: opened.pane, kind: 'cli', engine }) };
+      } catch (error) {
+        return { exitCode: 1, message: `els new: ${engine} worker did not start: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    },
+    owner: (pane) => cliTabs.get(pane)?.worker.owner,
+    // Every refusal happens before the CLI session is touched: no side effect on a gone, unknown or questionless worker.
+    async drive(request, from) {
+      const tab = cliTabs.get(request.pane);
+      if (!tab) return { exitCode: 1, message: cliGone.has(request.pane) ? cliGoneLine : `els cli-worker: ${request.pane} is not a CLI worker` };
+      if (tab.state() === 'done' || tab.state() === 'failed') return { exitCode: 1, message: cliGoneLine };
+      if (request.action === 'answer') {
+        if (typeof request.allow !== 'boolean') return { exitCode: 2, message: 'els cli-worker: answer needs allow true or false' };
+        if (tab.state() !== 'needs-approval') return { exitCode: 1, message: 'els cli-worker: no open question' };
+        try { await tab.answer(request.allow); } catch { return { exitCode: 1, message: 'els cli-worker: no open question' }; }
+        return { exitCode: 0, message: JSON.stringify({ ok: true, op: 'answer', pane: request.pane, allow: request.allow }) };
+      }
+      if (request.action !== 'send' && request.action !== 'steer') return { exitCode: 2, message: 'els cli-worker: action must be send, steer or answer' };
+      if (typeof request.text !== 'string' || !request.text.trim()) return { exitCode: 2, message: `els cli-worker: ${request.action} needs text` };
+      const receipt = await tab.deliver(request.action, { id: request.id || randomUUID(), from, to: request.pane, kind: 'request', priority: 'normal', body: request.text });
+      if (receipt.ok) return { exitCode: 0, message: JSON.stringify(receipt) };
+      return { exitCode: 1, message: receipt.code === 'terminal' ? cliGoneLine : `els cli-worker: ${request.action} refused (${receipt.code})` };
+    },
+  });
   // ELS-ZAXIS: the overlay registry — the Obsidian element's vault is the config key obsidian.vault (this universe's config).
   // ELS-SIDECHAT: the sidechat popup's session lives here (one per server, only while the popup is open).
   // ELS-SIDECHAT-SEARCH: the model may search the vault, the focused pane's folder and the web (read-only, bounded).
@@ -3031,11 +3188,12 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       const listed = JSON.parse(core.list().message) as { panes?: { pane?: string; workspace?: string; state?: string }[] };
       const live = listed.panes?.find((one) => one.workspace === POPUP_WS && one.state !== 'exited' && typeof one.pane === 'string');
       if (live?.pane) return live.pane;
-      const made = core.newPane({ ws: POPUP_WS, cwd: homedir(), command: [process.env.SHELL?.trim() || '/bin/sh'], title: 'popup' });
+      const made = core.newPane({ ws: POPUP_WS, cwd: homedir(), command: popupShellCommand(shellDepsOf.get(core)), title: 'popup' });
       return made.exitCode === 0 ? (JSON.parse(made.message) as { pane?: string }).pane : undefined;
     } catch { return undefined; }
   };
-  overlaysOf.set(core, createOverlayRegistry({ dir: dirname(journalPath), context: () => {
+  overlaysOf.set(core, createOverlayRegistry({ dir: dirname(journalPath),
+    cliPopupAutofocus: options.cliPopupAutofocus ?? popupLayoutPolicy().cliAutofocus, context: () => {
     try { return { sidechat, memo, noteEditor, ...takeout, popupPane, files, vault: (require('../user-config.js') as typeof import('../user-config.js')).getUserConfig().obsidian?.vault }; } catch { return { sidechat, memo, noteEditor, ...takeout, popupPane, files }; }
   },
   // ELS-ELEMENT-HOST: a layer in the tab frame is drawn by one host pane (`side element host <kind> <key>`), spawned here.
@@ -3047,6 +3205,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   clearRestoredSidechat(overlaysOf.get(core)!);              // ELS-SIDECHAT-EDGE A4: a restored layer shows no dead session
   if (options.ps) psOf.set(core, options.ps);
   if (options.sideShell) sideShellSeams.set(core, options.sideShell);
+  if (options.shellDeps) shellDepsOf.set(core, options.shellDeps);
   // JUD #39053 ⓒ1: every socket request is judged here in the server. The role comes from the
   // server-minted pane-token ledger; the CLI's env never decides anything.
   const elsDir = dirname(journalPath);
@@ -3271,7 +3430,42 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   foregroundTimer.unref();
   drainTimer.unref();
   reapTimer.unref();
+  const orphanIdle = lifecyclePolicy ? createOrphanIdleCheck(lifecyclePolicy.orphanIdleMs) : undefined;
+  attachState.clientActivity = orphanIdle?.activity;
+  const orphanWatch = orphanIdle ? core.onChange(orphanIdle.activity) : undefined;
+  attachState.lifecycle = (request, requester) => {
+    if (attachState.stopping) return { exitCode: 1, message: 'els: the server is stopping' };
+    if (request.action === 'refresh') {
+      const build = JSON.parse(serverBuildStamp() || '{}') as { sha?: string };
+      if (!build.sha || request.sha !== build.sha) return { exitCode: 1, message: 'els: the new server is not ready' };
+      refreshShaByServer.set(core, build.sha);
+      return { exitCode: 0, message: 'Screen update announced' };
+    }
+    if (request.action !== 'reap' || request.pid !== process.pid || !orphanIdle || !lifecyclePolicy)
+      return { exitCode: 1, message: 'els: no matching server to check' };
+    const scope = orphanScope(stateRoot, prodInstanceRoot(), options.launchWorktree, options.testUniverse);
+    const eligible = orphanIdle.eligible(scope, () => core.hasLivePanes() ||
+      [...liveSockets].some(socket => socket !== requester && !socket.destroyed) ||
+      hasLiveServeChild(stateRoot, process.pid, lifecyclePolicy.timeoutMs));
+    if (!scope || !eligible) return { exitCode: 1, message: 'els: server remains active or protected' };
+    // Close the admission path in the same turn as the final check. The response is sent before SIGTERM.
+    attachState.stopping = true;
+    const retire = (): void => {
+      requester.off('finish', retire);
+      requester.off('close', retire);
+      options.retireOrphan?.();
+    };
+    requester.once('finish', retire);
+    requester.once('close', retire);
+    return { exitCode: 0, message: scope };
+  };
+
   const close = async (): Promise<void> => {
+    cliClosing = true;
+    for (const client of openingCodexClients) void client.close();
+    for (const pane of cliPanes) workerRegistry.stop(pane, 'ELS server shutdown');
+    cliCompletion.dispose();
+    orphanWatch?.dispose();
     clearInterval(batonTimer);
     if (batonLeases.get(batonDir) === batonLease) { batonLeases.delete(batonDir); opReporters.delete(batonDir); autoExcluded.delete(batonDir); }
     ceoWiring?.stop();
@@ -3411,6 +3605,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
         principal: { id: `remote:${source.replace(/^::ffff:/, '')}`, kind: 'cli' },
         rules: () => pinAllowList(elsDir, journalControl(loadJournal(journalPath)).resolve),
         hide: pane => hidePopup(core, pane),
+        focus: pane => focusPreparedPopup(core, pane, request.action === 'focus'),
       }),
     }); trackSockets(httpServer); }
     catch (error) {
@@ -3469,5 +3664,5 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     return { exitCode: 1, message: lostReason };
   }
   markReady(core);
-  return { server, core, close, lost, workerRegistry, capsules, ...(shellWorkerSession ? { shellWorkerSession } : {}), ...(httpV1Server ? { httpV1: httpV1Server } : {}) };
+  return { server, core, close, lost, workerRegistry, openCliWorker, capsules, ...(shellWorkerSession ? { shellWorkerSession } : {}), ...(httpV1Server ? { httpV1: httpV1Server } : {}) };
 }

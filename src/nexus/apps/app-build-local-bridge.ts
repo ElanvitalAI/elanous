@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { openToOthers } from '../../platform/private-mode.js';
 import type { TuiMemberSession } from '../../tui/member-session-contract.js';
 import { createDynamicAppPublishRoute, type DynamicAppPublisher } from './dynamic-app-publish.js';
 import { publicAppAddress } from './console-address.js';
@@ -15,7 +16,7 @@ function refuse(): never { throw new Error('BUILD_LOCAL_ISSUER_REFUSED'); }
 function privateText(path: string): string {
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > MAX_CONTROL_BYTES
-    || (stat.mode & 0o077) !== 0 || realpathSync(path) !== path
+    || openToOthers(stat.mode) || realpathSync(path) !== path
     || process.getuid && stat.uid !== process.getuid()) refuse();
   return readFileSync(path, 'utf8');
 }

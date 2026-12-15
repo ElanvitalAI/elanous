@@ -1,9 +1,10 @@
 # Reachability prescription for a single host, confirmed against a fleet sweep.
+# On recovery, include clears this hold and records the confirmed host heartbeat.
 playbook_id: guardian-host-hold
 duty: hold-out-of-placement
 owner: guardian
 recipe: K-GUARDIAN-DUTY-HOSTS
-for_each: hosts
+for_each: placement-hosts
 inputs: { unreachable_runs: 1 }
 entry_node: reach
 nodes:

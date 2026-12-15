@@ -1,3 +1,4 @@
+import { tickTimeoutMs, TickBudgetExpired } from '../kit/tick-clock/index.js';
 // Federation reads for live loops, kits and the els CLI (CHAIN-CUT-9): the federated pane list across this host, the
 // registered hosts and herdr. Moved verbatim out of src/cli/els-cli.ts (which re-exports these) so nothing in the app
 // has to import the CLI entry to read the federation.
@@ -32,15 +33,23 @@ export function federation(registry?: HostRegistry, stateRoot = elanousStateRoot
   // Isolated custom stateRoots (sim/tests) must not probe the host's ambient herdr daemon even when HERDR_ENV=1.
   const isAmbientState = stateRoot === elanousStateRoot();
   const isolatedEnv: NodeJS.ProcessEnv = { ...process.env, HERDR_ENV: '' };
+  const timeout = (cap: number): number => {
+    const remaining = tickTimeoutMs(cap);
+    if (remaining <= 0) throw new TickBudgetExpired();
+    return remaining;
+  };
   const hosts = withHerdrHost({
     env: isAmbientState ? process.env : isolatedEnv,
     registry: resolvedRegistry,
-    fetchJson: (host, path) => fetchHostJson(host, path, loadRemoteLsPolicyForState(stateRoot).timeoutMs),
-    postJson: (host, path, payload) => fetchHostJson(host, path, DO_TIMEOUT_MS, payload),
+    fetchJson: (host, path) => fetchHostJson(host, path, timeout(loadRemoteLsPolicyForState(stateRoot).timeoutMs)),
+    postJson: (host, path, payload) => fetchHostJson(host, path, timeout(DO_TIMEOUT_MS), payload),
   });
   return createFederation({
     localHost,
-    askLocal: (request) => requestEls(elsSocketPath(stateRoot), request),
+    askLocal: (request) => {
+      const ms = timeout(Infinity);
+      return requestEls(elsSocketPath(stateRoot), request, Number.isFinite(ms) ? ms : undefined);
+    },
     ...hosts,
   });
 }
@@ -108,6 +117,32 @@ export async function federationReadScreen(address: string): Promise<string | nu
     const answer = await federation().read(address);
     return answer.exitCode === 0 ? answer.message : null;
   } catch { return null; }
+}
+
+/**
+ * DSP-OBSERVE-HOT-PATH — many panes' screens through ONE federation (one host-registry derivation for the whole batch).
+ * {@link federationReadScreen} builds a federation per pane, and each build re-derives the host registry from the world ledger
+ * (resource-ledger/events.jsonl · 150 MB): DSP's stuck-hands read paid that once per non-working hand pane (55 s of a 252 s
+ * observe at HQ load 60). Same answers per address (null = not readable) · at most `concurrency` reads in flight.
+ */
+export async function federationReadScreens(addresses: readonly string[], concurrency: number,
+  make: () => Pick<ReturnType<typeof federation>, 'read'> = () => federation()): Promise<ReadonlyMap<string, string | null>> {
+  const out = new Map<string, string | null>();
+  if (!addresses.length) return out;
+  let fed: Pick<ReturnType<typeof federation>, 'read'>;
+  try { fed = make(); } catch { for (const a of addresses) out.set(a, null); return out; }
+  const todo = [...new Set(addresses)];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, todo.length)) }, async () => {
+    while (next < todo.length) {
+      const address = todo[next++]!;
+      try {
+        const answer = await fed.read(address);
+        out.set(address, answer.exitCode === 0 ? answer.message : null);
+      } catch { out.set(address, null); }
+    }
+  }));
+  return out;
 }
 
 /** HAND-QUESTION-AUTO-CONTINUE — type one line into a pane through the federation (local owner or a registered host). */

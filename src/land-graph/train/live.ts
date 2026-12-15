@@ -13,10 +13,11 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { parse as parseYaml } from 'yaml';
 import { loadavg, cpus, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { defaultLandDeps } from '../../cli/land-graph-cli.js';
+import { defaultLandDeps, liveReviewHoldFor } from '../../cli/land-graph-cli.js';
+import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { assessLocalGitLatest, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
 import { liveGhGovernorPolicy, type GhGovernorPolicy } from '../../kit/gh-governor/index.js';
-import { appendLedger, graphLandingClaims, pidAlive, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
+import { appendLedger, graphLandingClaims, holdVerdict, pidAlive, readHolds, readLedger, reviewHoldOf, security4Hits, vetoFor, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
 import { launchKey, TERMINAL, type JobKind } from '../../kit/gate-desk/index.js';
 import { liveDeskStore, loadJobKinds } from '../../kit/gate-desk/live.js';
 import { LAND_DESK_BY, LAND_RUN_KIND } from '../land-desk.js';
@@ -43,6 +44,7 @@ import { stageLedgerPath } from '../../kit/stage-ledger/index.js';
 import { REVIEW_PLACEMENT_FAILED } from '../../agent-substrate/review-placement.js';
 import { LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
 import { landTrainQueuePath } from './queue.js';
+import { stackHeadInMain, type StackDeps } from './stacks.js';
 
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
 import { appendGoalContract, appendReceiptRow, indexPregateReceiptDirs, readPregateReceipt, readReceiptRows } from '../../kit/receipt/index.js';
@@ -53,6 +55,7 @@ import { loadInterRoundPolicy, readSavedRounds, triageRound, type RoundTriage } 
 import { greenReceiptIn, type GreenCarries, type GreenPr } from './green-intake.js';
 import type { classifyTrainPregateCarry } from '../../../scripts/release-loop/gate-train-receipts.js';
 import { rehomeCurrent, type ReceiptRehome } from '../receipt-rehome.js';
+import { eligibleOverride, liveKnobLookup, type KnobCarrier } from '../../kit/resource-facts/cap-knobs.js';
 import { liveTrainRepo, portableHostPathLive } from '../../kit/host-paths/live.js';
 
 function greenGitHub(paths: LivePaths, gitTimeoutMs: number) {
@@ -96,12 +99,18 @@ export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = 
     dir: liveGreenDir(paths.seatState, env),
     readCurrent,
     carries,
+    // GREEN-INTAKE-NO-STALE-OVERWRITE: commit times from the local objects already on this host (no fetch).
+    commitTimes: (shas: readonly string[]) => greenIntakeCommitTimes(paths.repo, shas, gitTimeoutMs),
     /** TRAIN-STALE-PR-EVICT: head ⊕ commit date (git fetch of refs/pull/N/head · only for PRs past min_refusals) */
     headAge: (pr: number) => livePrHeadAgeAsync(paths.repo, pr, gitTimeoutMs),
+    // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2 (#46773 r2): the intake reads the review FAIL again under the queue lock before it writes a row.
+    reviewFailNow: (pr: number, head: string) => greenIntakeReviewFail(paths, pr, head, {}),
     async facts(prs: readonly number[], checkRounds = true) {
       const open = new Set((await github.listPrs()).map(pr => pr.number));
       const heads = await github.heads(prs.filter(n => open.has(n)));
       const facts = new Map<number, GreenPr>();
+      // TRAIN-HONOR-LAND-HOLD: the binding land hold per PR — the same mark boardingBlock (vetoFor) parks a queued car on
+      const holds = readHolds(paths.stateRoot);
       for (const n of prs) {
         const listed = open.has(n);
         // Snapshot pagination can omit an open PR. A direct GitHub read supplies its state and head.
@@ -110,11 +119,27 @@ export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = 
         const head = listed && pr.state === 'OPEN' ? heads.get(n) ?? await github.head(n) : pr.head;
         if (!head) continue;
         const roundCap = checkRounds && pr.state === 'OPEN' && greenIntakeReviewOverCap(n, head, paths.stateRoot, roundCapFacts(paths, n));
-        facts.set(n, { ...pr, head, roundCap, ...(roundCap ? { roundVerdict: roundCapVerdict(paths, n) } : {}) });
+        const held = holdVerdict(holds[String(n)]).block;
+        // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2: the open-must review FAIL of this head as the land admission reads it (the train's verify
+        // and the single lane read the same gate) — the intake never queues it.
+        const reviewFail = pr.state === 'OPEN' ? greenIntakeReviewFail(paths, n, head, pr as Partial<PrInfo>) : null;
+        facts.set(n, { ...pr, head, roundCap, ...(roundCap ? { roundVerdict: roundCapVerdict(paths, n) } : {}), ...(held ? { held } : {}), ...(reviewFail ? { reviewFail } : {}) });
       }
       return facts;
     },
   };
+}
+
+/** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2: the review FAIL that blocks this head in the land admission (review-hold.ts · the live gate the
+ *  land graph and the train verify share · no receipt read) — its why names the open must and the review that raised it · null = none.
+ *  An unreadable gate fails closed (the train verify would refuse the head the same way). */
+export function greenIntakeReviewFail(paths: Pick<LivePaths, 'stateRoot' | 'repo'>, pr: number, head: string, info: Partial<PrInfo>,
+  gate: () => Pick<ReturnType<typeof liveReviewHoldFor>, 'admission'> = () => liveReviewHoldFor(paths.stateRoot, getElanousConfigDir(), paths.repo)): string | null {
+  try {
+    const a = gate()
+      .admission({ number: pr, head, title: info.title ?? '', labels: info.labels ?? [], files: info.files ?? [] }, null, null);
+    return !a.admit && a.cls === 'review-fail' ? a.why : null;
+  } catch (e) { return `review gate unreadable (${String(e).slice(0, 100)}) — fail closed`; }
 }
 
 /** REVIEW-ROUND-BY-DIFF: one identity door per train repo ⊕ state root (the shared disk store the intake and verifyReceipt read). */
@@ -283,7 +308,8 @@ function boardingEnvelope(d: LandDeps, paths: LivePaths, pr: PrInfo, selection =
   if (!review) return { ...measured, lane: 'held', why: 'Receipt review information could not be verified' };
   if (review.admit) return { ...measured, lane: 'board', reviewCleared: review.via === 'clear' || review.via === 'carried' };
   if (review.cls === 'review-required') return { ...measured, lane: 'review', reviewCleared: false, reviewWhy: review.why };
-  return { ...measured, lane: 'held', why: review.why };
+  // LAND-REVIEW-FAIL-BLOCKS-AT-MERGE: a review FAIL is named as such — the land verify parks the car with its own reason.
+  return { ...measured, lane: 'held', why: review.why, ...(review.cls === 'review-fail' ? { reviewFail: true as const } : {}) };
 }
 
 /** PR numbers → cars (same-head GREEN receipt = admission ticket · base main · not draft). Refusals come back with a reason. */
@@ -481,7 +507,7 @@ export function smartMergeCarried(d: { stateRoot: string; receipt(pr: number, he
 
 /** Live edges of the stack-release node: base landed = a squash commit `(#N)` on origin/main · retarget = gh pr edit · green = a
  *  same-head GREEN receipt for the freshly fetched child head. needsMerge goes to the ledger (smart-merge picks it up when wired). */
-export function liveStackEdges(paths: LivePaths = livePaths()): { baseLanded(pr: number): boolean | null; retarget(child: number): boolean; green(child: number): boolean | null; fetchMain(): boolean } {
+export function liveStackEdges(paths: LivePaths = livePaths()): Required<Pick<StackDeps, 'baseLanded' | 'retarget' | 'green' | 'closeSuperseded'>> & { fetchMain(): boolean } {
   const d = defaultLandDeps();
   return {
     // GIT-OCCAM-TRAIN-SERVE: origin/main is the shared snapshot's main, already in the checkout. No git fetch.
@@ -489,6 +515,21 @@ export function liveStackEdges(paths: LivePaths = livePaths()): { baseLanded(pr:
     baseLanded(pr) {
       const r = git(paths.repo, ['log', 'origin/main', '-n', '1', '--format=%H', '--fixed-strings', `--grep=(#${pr})`, '--since=30.days']);
       return r.ok ? r.out.length > 0 : null;
+    },
+    closeSuperseded(child, note) {
+      const head = readSharedPrHeads(paths, [child]).get(child);
+      const run = (args: string[]) => git(paths.repo, args);
+      const main = run(['rev-parse', 'origin/main']);
+      if (!head || !main.ok || !main.out || !stackHeadInMain(run, main.out, head)) return 'unchanged';
+      try {
+        const result = runGhCliWithResult(['pr', 'view', String(child), '--json', 'headRefOid,state'], { cwd: paths.repo });
+        if (result.exitCode !== 0) return 'retry';
+        const current = JSON.parse(result.stdout.toString()) as { headRefOid?: string; state?: string };
+        if (current.state !== 'OPEN' || current.headRefOid !== head || !sharedMainFresh(paths) ||
+            run(['rev-parse', 'origin/main']).out !== main.out) return 'retry';
+        const closed = runGhCliWithResult(['pr', 'close', String(child), '--comment', note], { cwd: paths.repo });
+        return closed.exitCode === 0 ? 'closed' : 'retry';
+      } catch { return 'retry'; }
     },
     retarget(child) {
       // Through the governed gh door (quota ledger · cooldown), never a direct gh child.
@@ -622,6 +663,27 @@ export async function fetchPrHeadAsync(repo: string, n: number, timeoutMs: numbe
   return r.ok && /^[0-9a-f]{40}$/.test(r.out) ? r.out : null;
 }
 
+/**
+ * Commit times (epoch ms) for green-intake's stale-overwrite check. Each asked name — a full sha, or the 12-char `head=` token a
+ * queue row carries — is resolved against the local objects (r1 core: a PR ref that moved H2 → H3 before the process started no
+ * longer names H2, but the fetched refs/pull · refs/land-train · origin/pr heads stay in the object store). cat-file answers one
+ * line per name: `<sha> commit`, or `<name> missing|ambiguous`. A name that resolves nowhere, or a failed read, stays out of the
+ * map — the intake keeps the row (unmeasured) and retries. No fetch.
+ */
+export async function greenIntakeCommitTimes(repo: string, shas: readonly string[], timeoutMs: number): Promise<Map<string, number>> {
+  const { commitTimesBatch, spawnGit } = await import('../../kit/feature-overlap/git.js');
+  const out = new Map<string, number>();
+  const names = [...new Set(shas.map(s => s.toLowerCase()).filter(s => /^[0-9a-f]{12,40}$/.test(s)))];
+  if (!names.length) return out;
+  // commitTimesBatch drops a whole chunk when cat-file sees a non-object — keep only names that resolve to a commit.
+  const objects = spawnGit(repo, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], timeoutMs, { input: `${names.join('\n')}\n`, noLazyFetch: true });
+  if (objects.status !== 0) return out;
+  const present = objects.out.split('\n').map(l => l.trim().toLowerCase().split(' '))
+    .filter(p => p[1] === 'commit' && /^[0-9a-f]{40}$/.test(p[0] ?? '')).map(p => p[0]!);
+  for (const [sha, at] of commitTimesBatch(spawnGit, repo, present, timeoutMs)) if (at !== null && at > 0) out.set(sha, at);
+  return out;
+}
+
 /** livePrHeadAge, awaited (TRAIN-STALE-PR-EVICT's head age read). */
 export async function livePrHeadAgeAsync(repo: string, n: number, timeoutMs: number): Promise<{ head: string; committedMs: number } | null> {
   const head = await fetchPrHeadAsync(repo, n, timeoutMs);
@@ -663,6 +725,10 @@ export function classifyCheck(r: { ratchet: { rc: number; out: string }; tsc: { 
  * command could not start, or the base lookup came back EMPTY (12-04 06:49 #42540 «REFUSE base=»: the open-PR snapshot was missing
  * and the gh fallback returned nothing — a PR whose base really is not main says its base name).
  */
+export function isOriginMainRefLock(out: string): boolean {
+  return /cannot lock ref ['"]refs\/remotes\/origin\/main['"]:\s*is at [0-9a-f]+ but expected [0-9a-f]+/i.test(out);
+}
+
 export function landHeld(out: string, rc: number): boolean {
   return /STOP merge rc/.test(out) // merge API (GitHub down · quota · head moved after the check → the next intake re-resolves it)
     || /^REFUSE base=\s*$/m.test(out) || /^HOLD /m.test(out) || rc === 75 // base lookup unavailable (empty · governor cooldown)
@@ -714,9 +780,10 @@ export function shardCommand(paths: LivePaths, kind: ShardKind, pr: string, comm
 export const NO_TSC_MEMORY = 'no host with tsc memory';
 export interface PretscPool { hosts: string[]; row: { event: 'train.pretsc-host-mem'; reason: string; floorGb: number; short: { host: string; availGb: number }[] } | null }
 export async function pretscHostsByMemory(pool: readonly string[], probe: (host: string) => Promise<{ status: number | null; stdout: string }>,
-  slots: NonNullable<LandChecksPolicy['slots']> | null = loadSlots(), kindOf?: (host: string) => ReserveKind): Promise<PretscPool> {
+  slots: NonNullable<LandChecksPolicy['slots']> | null = loadSlots(), kindOf?: (host: string) => ReserveKind,
+  knobs?: (host: string) => KnobCarrier | undefined): Promise<PretscPool> {
   if (!slots || !pool.length) return { hosts: [...pool], row: null };
-  const m = await orderByTscMemory(pool, probe, slots, kindOf);
+  const m = await orderByTscMemory(pool, probe, slots, kindOf, knobs);
   if (!m.short.length) return { hosts: m.ordered, row: null };
   const row = { event: 'train.pretsc-host-mem' as const, floorGb: m.floorGb, short: m.short };
   return m.ordered.length ? { hosts: m.ordered, row: { ...row, reason: 'tsc memory short' } } : { hosts: [...pool], row: { ...row, reason: NO_TSC_MEMORY } };
@@ -834,13 +901,18 @@ const LOADED_REVISION: string | null = (() => { try { return (require('../../ver
 /** LAND-REFUSAL-PATTERN: the guardian ledger's verdict on one host (receipt-rehome hostUnavailable · unreadable ledger = not ruled out). */
 function ledgerRulesOut(host: string): boolean {
   try {
-    const { hostUnavailable } = require('../receipt-rehome.js') as typeof import('../receipt-rehome.js');
     const rf = require('../../kit/resource-facts/index.js') as typeof import('../../kit/resource-facts/index.js');
-    const facts = rf.resourceFacts({ fresh: true });
-    const fact = facts.hosts.find((h) => h.host.toLowerCase() === host.toLowerCase());
-    return hostUnavailable(host, facts.hosts, { unknown: 'rule-out' }) !== null
-      || (fact?.registryHealth != null && fact.registryHealth !== 'ready');
+    return ledgerRulesOutIn(host, rf.resourceFacts({ fresh: true }).hosts);
   } catch { return true; }
+}
+/** The ledger verdict over given facts: unavailable · registry health not ready · GUARDIAN's `eligible.tsc=0` knob
+ *  (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER · terra #46009 r1: the pinned policy pool and the shard re-pick must honour it too). */
+export function ledgerRulesOutIn(host: string, hosts: readonly import('../../kit/resource-facts/types.js').HostFact[]): boolean {
+  const { hostUnavailable } = require('../receipt-rehome.js') as typeof import('../receipt-rehome.js');
+  const fact = hosts.find((h) => h.host.toLowerCase() === host.toLowerCase());
+  return hostUnavailable(host, hosts, { unknown: 'rule-out' }) !== null
+    || (fact?.registryHealth != null && fact.registryHealth !== 'ready')
+    || eligibleOverride(fact, 'tsc') === false;
 }
 
 /** LAND-REFUSAL-PATTERN — the supervisor's live doors (body.ts TrainPorts.supervise): the land body's ledger tail · one signal-board
@@ -1057,7 +1129,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
           const onAbort = () => { if (settled) return; settled = true; clearTimeout(timer); resolvePool('aborted'); };
           const timer = setTimeout(onAbort, leftMs);
           signal?.addEventListener('abort', onAbort, { once: true });
-          pretscHostsByMemory(base, liveSlotProbe(), undefined, liveReserveKind()).then(
+          pretscHostsByMemory(base, liveSlotProbe(), undefined, liveReserveKind(), liveKnobLookup()).then(
             (res) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolvePool(res); },
             () => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); resolvePool({ hosts: [...base], row: null }); },
           );
@@ -1165,7 +1237,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         timeoutMs: policy.check.timeoutSec * 1000, signal });
       const last = r.out.split('\n').filter((l) => /STOP|REFUSE|OK batch-preflight/.test(l)).slice(-1)[0] ?? r.out.split('\n').filter(Boolean).slice(-1)[0] ?? '';
       // The merge API failing (GitHub transport · rate limit) or our timeout is not a verdict on the car → HOLD and requeue.
-      if (r.rc !== 0) return { landed: false, held: landHeld(r.out, r.rc), detail: `rc=${r.rc} ${last}` };
+      if (r.rc !== 0) return { landed: false, held: landHeld(r.out, r.rc), refLock: isOriginMainRefLock(r.out), detail: `rc=${r.rc} ${last}` };
       // Recording is observational: a ledger failure must not turn a completed merge into a failure.
       try { recordBatchLandOrder(taskAgentStatePath(paths.stateRoot), { pr: car.pr, head: car.head, base: receipt.main, at: new Date().toISOString() }); }
       catch (error) { log(`LAND_TRAIN #${car.pr} land-order ledger write failed: ${String(error)}`); }
@@ -1241,7 +1313,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       }
       if ('why' in verdict) {
         if (verdict.lane === 'receipt') return { why: 'no GREEN receipt for current head', reboard: { to: head } };
-        return { why: verdict.why };
+        return { why: verdict.why, ...(verdict.lane === 'held' && verdict.reviewFail ? { reviewFail: true as const } : {}) };
       }
       if (patchId !== undefined) this.ledger({ event: 'train.car-follow', pr: car.pr, from: car.head, to: pr.head, patch_id: patchId });
       const contract = contractFromDocument(pr.body ?? '');

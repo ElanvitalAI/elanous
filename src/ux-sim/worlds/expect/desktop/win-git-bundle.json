@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-GIT-BUNDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-GIT-BUNDLE",
+      "reason": "The native daemon gets MinGit on PATH and resolves the bundled sh command."
+    },
+    "desktop/WIN-GIT-BUNDLE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-GIT-BUNDLE",
+      "reason": "System Git keeps priority, missing sh reports needs-sh and ZIP checksum failure stops packaging."
+    }
+  }
+}

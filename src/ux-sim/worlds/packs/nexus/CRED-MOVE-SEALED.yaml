@@ -1,0 +1,18 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: CRED-MOVE-SEALED
+    module: src/ux-sim/sim-world/nexus/CRED-MOVE-SEALED.ts
+proof:
+  machine: synthetic-receiver
+  unknownMachine: unknown-receiver
+  keyVersion: 1
+  sourceDir: source
+  targetDir: target
+  registryFile: secret-move-targets.yaml
+  publicFile: receiver.pub
+  legacyFile: legacy.bundle
+  bundleFile: transfer.bundle
+  privateFile: receiver.key
+  wrongPrivateFile: wrong.key
+  tamperedFile: tampered.bundle

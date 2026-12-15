@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: R1-EDGE-JUDGEMENT-HONORED
+    module: src/ux-sim/sim-world/enterprise/r1-edge-judgement-honored.ts

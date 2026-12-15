@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-NATIVE-EDGES-1215-A",
+      "reason": "Doctor Node LTS install produces literal argv on win32/darwin/linux and els side-shell/popup paths spawn userShell on win32 while keeping POSIX literals unchanged."
+    }
+  }
+}

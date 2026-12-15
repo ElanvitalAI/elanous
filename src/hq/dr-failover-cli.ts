@@ -67,8 +67,9 @@ async function main(): Promise<number> {
   const r = await runDrFailoverGraph({ ports, brains, runsRoot, dryRun: !apply, policy, ...(input ? { input } : {}), ...(resume ? { resumeRunId: resume } : { runId }) });
   if (has('--json')) console.log(JSON.stringify({ runId: r.runId, terminal: r.terminal, path: r.path, degraded: r.degraded, inserted: r.inserted, receipts: r.receipts, arg: r.argLedger, autopsy: r.autopsy, dir: r.dir }, null, 2));
   else {
-    console.log(`hq dr-failover (${apply ? 'apply' : 'dry-run'}) run=${r.runId} → ${r.terminal} · graph rev ${r.graphRevision} · heals ${r.autopsy?.heals ?? 0}${r.degraded.length ? ` · degraded ${r.degraded.join(',')}` : ''}`);
-    for (const x of r.receipts) console.log(`  ${x.status === 'ok' ? 'GREEN' : x.status === 'fail' ? 'RED  ' : x.status.toUpperCase().padEnd(5)} ${x.node.padEnd(16)} ${x.measurement}`);
+    console.log(`hq dr-failover (${apply ? 'apply' : 'dry-run'}) run=${r.runId} → ${r.terminal} · graph rev ${r.graphRevision} · heals ${r.autopsy?.heals ?? 0}${r.degraded.length ? ` · degraded ${r.degraded.join(',')}` : ''}${r.surveyRed.length ? ` · SURVEY RED ${r.surveyRed.length}: ${[...new Set(r.surveyRed)].join(',')}` : ''}`);
+    const label: Record<string, string> = { ok: 'GREEN', fail: 'RED  ', red: 'RED  ', deferred: 'DEFER' };
+    for (const x of r.receipts) console.log(`  ${label[x.status] ?? x.status.toUpperCase().padEnd(5)} ${x.node.padEnd(16)} ${x.measurement}`);
     for (const x of r.argLedger.filter((y) => y.verb !== 'brain')) console.log(`  ARG ${x.verb} ${x.node} ${x.signature ?? ''} ${x.recipe ?? ''} ${x.effect ?? x.action ?? ''} ${x.insertedNode ?? ''} ${x.to ? `→ ${x.to}` : ''}`.trimEnd());
     console.log(`  ledger ${r.dir}`);
   }

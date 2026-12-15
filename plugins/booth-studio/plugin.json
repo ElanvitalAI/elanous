@@ -1,6 +1,6 @@
 {
   "id": "booth-studio",
-  "name": "Booth Studio",
+  "name": "Atelier · Pavilion",
   "version": "0.1.0",
   "description": "Real-size exhibition booth studio in Elanous Desktop: put photos and logos on the walls, rotate, resize, export PNG renders.",
   "license": "UNLICENSED",
@@ -11,7 +11,7 @@
   ],
   "contributes": {
     "commands": [
-      { "name": "booth-studio.open", "description": "Open Booth Studio in its own Elanous Desktop window" }
+      { "name": "booth-studio.open", "description": "Open the studio in its own Elanous Desktop window" }
     ]
   },
   "extensions": {

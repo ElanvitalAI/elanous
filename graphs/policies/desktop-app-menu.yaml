@@ -13,6 +13,7 @@
 # A menu is `items:` or `role:` (editMenu: copy / paste / IME).
 # register_accelerator: false = the page owns the key; the menu only shows it.
 # platforms: [win32 | darwin | linux] = the action item shows only there (absent = everywhere).
+# cap: <id> = capability in desktop-win-native-caps.yaml for an action without a screen route.
 # Accelerators declared here are reserved: a route of the menu tree may not take one (menu-accelerators.ts drops it).
 version: 1
 menus:
@@ -26,7 +27,7 @@ menus:
       - { slot: utilities }
       - { slot: installed-apps }
       # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
-      - { action: booth-studio.open, label: Booth Studio }
+      - { action: booth-studio.open, label: "{atelier.display}" }
       - { action: credits.redeem, label: "Settings › Connections & codes…" }
       # DESKTOP-WIN-UPDATE-404-FIRSTRUN-MODAL — «Update check failed · Try again» after a failed update check, else nothing (features/updates).
       - { slot: update-status }
@@ -37,7 +38,7 @@ menus:
   - id: file
     label: File
     items:
-      - { action: project.open-folder, label: "Open Folder as Project…", accelerator: CmdOrCtrl+O }
+      - { action: project.open-folder, cap: open-project-folder, label: "Open Folder as Project…", accelerator: CmdOrCtrl+O }
       - { separator: true }
       # DESKTOP-ZERO-SETUP-DAEMON — add a subscription or sign in again later, in the same pane-based sign-in.
       - { action: first-run.connect-subscription, label: "Connect AI Subscription…" }
@@ -50,12 +51,12 @@ menus:
     label: Browser
     items:
       # Labels and keys come from the one browser keymap (apps/desktop/src/browser-keymap.ts).
-      - { action: browser.toggle }
-      - { action: browser.open-location }
+      - { action: browser.toggle, cap: browser }
+      - { action: browser.open-location, cap: browser }
       # ELANOUS-BROWSER-POPOUT — the browser in its own window (same session) · again = back beside the chat.
-      - { action: browser.popout }
+      - { action: browser.popout, cap: browser }
       - { separator: true }
-      - { action: browser.shortcuts, label: Keyboard Shortcuts }
+      - { action: browser.shortcuts, cap: browser, label: Keyboard Shortcuts }
   # DESKTOP-PANELS-LAYOUT — the right panel (Browser | Files | Work) and the center terminal shortcut.
   - id: view
     label: View
@@ -67,7 +68,7 @@ menus:
       - { action: panels.close-all, label: Close the Right Panel }
       - { separator: true }
       # The page owns Ctrl+` (it has the keys while the chat is focused); the menu item only shows the shortcut.
-      - { action: panels.switch-mode, label: Switch Chat or Terminal mode, accelerator: "Ctrl+`", register_accelerator: false }
+      - { action: panels.switch-mode, cap: terminal-workbench, label: Switch Chat or Terminal mode, accelerator: "Ctrl+`", register_accelerator: false }
       # DESKTOP-SIDE-HIDE — each mode (Chat · Terminal) hides / shows its own left list and right side; nothing closes.
       - { action: sides.toggle-left, label: Show or Hide the Left Side }
       - { action: sides.toggle-right, label: Show or Hide the Right Side }

@@ -3,9 +3,10 @@
  * 🔗 내부 문서 `HQ-CREDENTIAL-VAULT` §3.2 · 구현 = src/secret/static-lease.ts. 출력에 값 0(이름·leaseId·시각·지문 8자만).
  *
  * V2(OAuth mirror lease)와 «한 명령»을 나눠 쓴다: `<id>` 가 정적 키가 아니면(예: codex) `oauthLease` 처리기로 넘긴다.
- * V2 가 착지하면 그 처리기를 여기에 꽂는다 — 같은 `secret lease` 명령을 둘이 따로 등록하지 않는다.
+ * Codex uses the owner-side OAuth handler by default. The OAuth alias also exposes list and revoke.
  */
 import type { Command } from 'commander';
+import { runCodexOauthLease, type SecretOauthLeaseCliDeps } from './secret-oauth-lease-cli.js';
 import {
   issueStaticLease, leaseStaticKeysForCredPush, readStaticLeaseRecords, revokeStaticLeases, runStaticLeaseRenewUntil,
   staticLeaseStatus, STATIC_LEASE_DEFAULT_TTL_MS,
@@ -15,11 +16,12 @@ import {
 export interface SecretLeaseCliDeps extends StaticLeaseDeps {
   output?: { log: (line: string) => void; error: (line: string) => void };
   setExitCode?: (code: number) => void;
+  codexLeaseDeps?: SecretOauthLeaseCliDeps;
   /** V2 이음매 — 정적 키가 아닌 `<id>`(OAuth)를 맡는 처리기. 없으면 정적 경로가 `not-static` 으로 거절한다. */
   oauthLease?: (id: string, options: LeaseOptions) => Promise<boolean>;
 }
 
-export interface LeaseOptions { to: string; ttl?: string; renew?: boolean; until?: string; json?: boolean }
+export interface LeaseOptions { to: string; account?: string; ttl?: string; renew?: boolean; until?: string; json?: boolean }
 
 const DURATION = /^(\d+)\s*(s|m|h|d)$/i;
 const UNIT_MS: Readonly<Record<string, number>> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -58,9 +60,10 @@ export function registerSecretLeaseCommands(secret: Command, deps: SecretLeaseCl
   const now = deps.now ?? Date.now;
 
   const lease = secret.command('lease')
-    .description('Lease a static API key as a short-lived 0600 copy to an allow-listed tailnet host or a known config-dir (values never printed).')
+    .description('Lease a Codex access token or static API key as a short-lived 0600 copy to an allow-listed tailnet host or a known config-dir (values never printed).')
     .argument('[ids]', 'catalog id, env name or cred: slot; comma-separated for several (cred-push seam)')
     .option('--to <target>', 'tailnet host name or config-dir path')
+    .option('--account <name>', 'owner account for a Codex OAuth lease')
     .option('--ttl <duration>', `lease lifetime (e.g. 12h · default ${STATIC_LEASE_DEFAULT_TTL_MS / 3_600_000}h)`)
     .option('--renew', 'renew an active lease past 50% of its lifetime, or issue one if none')
     .option('--until <time>', 'with --renew: keep renewing until this duration/ISO time, then exit (no daemon)')
@@ -73,7 +76,17 @@ export function registerSecretLeaseCommands(secret: Command, deps: SecretLeaseCl
         if (options.ttl !== undefined && ttlMs === undefined) { out.error('invalid --ttl (e.g. 30m, 12h, 1d)'); exit(2); return; }
         if (options.until !== undefined && !options.renew) { out.error('--until requires --renew'); exit(2); return; }
         const keys = ids.split(',').map((s) => s.trim()).filter(Boolean);
-        if (keys.length === 1 && deps.oauthLease && ['codex', 'claude-code', 'google-workspace'].includes(keys[0]!)) {
+        if (keys.length === 1 && keys[0] === 'codex') {
+          const issue = deps.oauthLease
+            ? deps.oauthLease('codex', options)
+            : runCodexOauthLease(options, {
+              out: (line) => out.log(line), err: (line) => out.error(line), ...deps.codexLeaseDeps,
+            });
+          exit(await issue ? 0 : 1);
+          return;
+        }
+        if (options.account !== undefined) { out.error('--account requires a Codex OAuth lease'); exit(2); return; }
+        if (keys.length === 1 && deps.oauthLease && ['claude-code', 'google-workspace'].includes(keys[0]!)) {
           exit(await deps.oauthLease(keys[0]!, options) ? 0 : 1);
           return;
         }

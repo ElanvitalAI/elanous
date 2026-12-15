@@ -1,0 +1,15 @@
+# Keep the existing default and allow Guardian to double the finisher batch.
+concurrency:
+  default: 3
+  clamp: [1, 6]
+# LAND-FINISHER-RESOLVE-SPLIT (OP 12-15 02:3x · cell LAND-FINISHER-CONCURRENCY-KNOB): LLM merge capsules at once (finisher book
+# state «resolving») — their own cap, no longer the pregate count. 12-15 batches 01:59 · 02:14 KST: the 3 pregates a batch launched
+# filled the one shared count and every refresh that needed the capsule came back «busy finisher 3/3 running». The live value is
+# the GUARDIAN knob land.finisher.resolve (`eln elan knob set land.finisher.resolve <n> <reason>`) · this is the default and range.
+resolve:
+  default: 3
+  clamp: [0, 6]
+# The window the finisher's two KPIs are read over (finisher-kpi.ts · per hour = sum × 60 / window) — 관측 정의: one hour of
+# batches (a batch every 8–15 min at the 12-15 tick cadence = 4–7 samples).
+kpi:
+  window_min: 60

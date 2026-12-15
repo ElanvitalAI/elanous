@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-WIN-SIGNIN-DEAD-END
+    module: src/ux-sim/sim-world/desktop/desktop-win-signin-dead-end.ts
+  - id: DESKTOP-WIN-SIGNIN-DEAD-END-EDGES
+    module: src/ux-sim/sim-world/desktop/desktop-win-signin-dead-end.ts

@@ -12,6 +12,9 @@ export interface ProviderPickerEntry {
   readonly model: string;
   readonly current: boolean;
   readonly ready: boolean;
+  /** TUI-MODEL-SWITCH-EASY: a model-level row carries its own `/provider use` command and a «who answers» detail. */
+  readonly command?: string;
+  readonly detail?: string;
 }
 
 export interface ProviderPickerInput {
@@ -40,11 +43,11 @@ export function providerPickerEntries(input: ProviderPickerInput): ProviderPicke
 
 export type ProviderPickerAction =
   | { readonly kind: 'moved' | 'dismissed' | 'expanded' }
-  | { readonly kind: 'selected'; readonly provider: string };
+  | { readonly kind: 'selected'; readonly provider: string; readonly command?: string };
 
 const MORE = '더 보기';
 
-export function createProviderPickerPanel(entries: readonly ProviderPickerEntry[]) {
+export function createProviderPickerPanel(entries: readonly ProviderPickerEntry[], title = 'Provider') {
   let open = true;
   let expanded = !entries.some((entry) => !entry.ready);
   let selected = 0;
@@ -56,11 +59,11 @@ export function createProviderPickerPanel(entries: readonly ProviderPickerEntry[
     get panel(): InlinePanelSpec | null {
       if (!open) return null;
       return {
-        title: 'Provider',
+        title,
         rows: [
           ...visible().map((entry) => ({
             label: `${entry.current ? '●' : '○'} ${entry.provider}`,
-            description: `${entry.model}${entry.current ? ' · 현재' : entry.ready ? '' : ' · 자격 없음'}`,
+            description: `${entry.model}${entry.detail ? ` · ${entry.detail}` : ''}${entry.current ? ' · 현재' : entry.ready || entry.detail ? '' : ' · 자격 없음'}`,
           })),
           ...(hidden() > 0 ? [{ label: `${MORE} (${hidden()})`, description: '자격·구성 없는 provider' }] : []),
         ],
@@ -87,7 +90,7 @@ export function createProviderPickerPanel(entries: readonly ProviderPickerEntry[
           return { kind: 'expanded' };
         }
         open = false;
-        return { kind: 'selected', provider: entry.provider };
+        return { kind: 'selected', provider: entry.provider, ...(entry.command ? { command: entry.command } : {}) };
       }
       return null;
     },

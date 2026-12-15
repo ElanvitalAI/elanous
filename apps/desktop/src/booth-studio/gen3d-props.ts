@@ -1,0 +1,173 @@
+import pack from '../../../../graphs/policies/booth-studio-gen3d.yaml';
+
+export function parsePropPolicy(raw: unknown) {
+  const { props } = (raw ?? {}) as { props?: Record<string, unknown> };
+  const read = (key: string, integer = false): number => {
+    const value = props?.[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (integer && !Number.isSafeInteger(value))) {
+      throw new Error(`booth-studio-gen3d.yaml: invalid props.${key}`);
+    }
+    return value;
+  };
+  const minHeightM = read('min_height_m');
+  const defaultHeightM = read('default_height_m');
+  const maxHeightM = read('max_height_m');
+  if (minHeightM > defaultHeightM || defaultHeightM > maxHeightM) {
+    throw new Error('booth-studio-gen3d.yaml: prop heights must be ordered');
+  }
+  return {
+    minHeightM, defaultHeightM, maxHeightM,
+    maxBytes: read('max_glb_mb', true) * 1_000_000,
+    warnFaces: read('warn_faces', true),
+    maxCount: read('max_count', true),
+    rotationStepDeg: read('rotation_step_deg', true),
+  };
+}
+
+export const propPolicy = parsePropPolicy(pack);
+const fullTurnDeg = 360;
+const halfTurnDeg = fullTurnDeg / 2;
+const magic = new TextEncoder().encode('glTF');
+type Vec3 = readonly [number, number, number];
+export type PropBounds = { min: Vec3; max: Vec3 };
+type Floor = { widthM: number; depthM: number };
+type Position = { x: number; z: number };
+type FileError = 'error.propExtension' | 'error.propSize' | 'error.propMagic';
+type PropStatus = {
+  level: 'error' | 'info';
+  key: FileError | 'error.propLoad' | 'error.propCount' | 'error.propHeight' |
+    'status.propAdded' | 'status.propHeavy' | 'status.propClamped' | 'status.propHeightClamped' |
+    'status.propMoved' | 'status.propResized' | 'status.propRotated' | 'status.propRemoved';
+};
+
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
+
+export function checkGlb(name: string, size: number, signature?: Uint8Array): FileError | null {
+  if (!/\.glb$/iu.test(name)) return 'error.propExtension';
+  if (size > propPolicy.maxBytes) return 'error.propSize';
+  if (signature && !magic.every((byte, index) => signature[index] === byte)) return 'error.propMagic';
+  return null;
+}
+
+export async function readPropGlb(file: Pick<File, 'name' | 'size' | 'arrayBuffer'>): Promise<
+  { ok: true; bytes: ArrayBuffer } | { ok: false; status: PropStatus }
+> {
+  const metadataError = checkGlb(file.name, file.size);
+  if (metadataError) return { ok: false, status: { level: 'error', key: metadataError } };
+  const bytes = await file.arrayBuffer();
+  const key = checkGlb(file.name, bytes.byteLength, new Uint8Array(bytes));
+  return key ? { ok: false, status: { level: 'error', key } } : { ok: true, bytes };
+}
+
+export function placeProp(bounds: PropBounds, heightM: number, floor: Floor, position: Position, rotationDeg: number) {
+  const [minX, minY, minZ] = bounds.min;
+  const [maxX, maxY, maxZ] = bounds.max;
+  const scale = heightM / (maxY - minY);
+  const width = (maxX - minX) * scale;
+  const depth = (maxZ - minZ) * scale;
+  const rotationRad = rotationDeg * Math.PI / halfTurnDeg;
+  const cos = Math.abs(Math.cos(rotationRad));
+  const sin = Math.abs(Math.sin(rotationRad));
+  const limitX = Math.max(0, (floor.widthM - (width * cos + depth * sin)) / 2);
+  const limitZ = Math.max(0, (floor.depthM - (width * sin + depth * cos)) / 2);
+  const x = clamp(position.x, -limitX, limitX);
+  const z = clamp(position.z, -limitZ, limitZ);
+  return {
+    scale, x, y: -minY * scale, z, rotationRad,
+    centerX: (minX + maxX) / 2,
+    centerZ: (minZ + maxZ) / 2,
+    clamped: x !== position.x || z !== position.z,
+  };
+}
+
+type Prop = {
+  id: string;
+  name: string;
+  bounds: PropBounds;
+  heightM: number;
+  rotationDeg: number;
+  position: Position;
+};
+
+export type PropState = { props: readonly Prop[]; selectedId: string | null };
+export type PropAction =
+  | { type: 'add'; id: string; name: string; bounds: PropBounds; faces: number; heightM?: number }
+  | { type: 'select'; id: string | null }
+  | { type: 'move'; id: string; position: Position }
+  | { type: 'set-height'; id: string; heightM: number }
+  | { type: 'rotate' | 'remove'; id: string }
+  | { type: 'fit-floor' };
+type PropResult = { state: PropState; status: PropStatus | null };
+
+export const initialPropState = (): PropState => ({ props: [], selectedId: null });
+
+export function propReducer(state: PropState, action: PropAction, floor: Floor): PropResult {
+  const same = { state, status: null };
+  const info = (next: PropState, key: PropStatus['key']): PropResult => ({ state: next, status: { level: 'info', key } });
+  const error = (key: PropStatus['key']): PropResult => ({ state, status: { level: 'error', key } });
+  const height = (value: number): number => clamp(value, propPolicy.minHeightM, propPolicy.maxHeightM);
+  const fit = (prop: Prop) => placeProp(prop.bounds, prop.heightM, floor, prop.position, prop.rotationDeg);
+  if (action.type === 'fit-floor') {
+    const props = state.props.map(prop => {
+      const { x, z, clamped } = fit(prop);
+      return clamped ? { ...prop, position: { x, z } } : prop;
+    });
+    return props.some((prop, i) => prop !== state.props[i]) ? info({ ...state, props }, 'status.propClamped') : same;
+  }
+  const current = state.props.find(prop => prop.id === action.id);
+  if (action.type === 'select') {
+    return action.id === null || current ? { state: { ...state, selectedId: action.id }, status: null } : same;
+  }
+  if (action.type === 'add') {
+    if (current) return same;
+    if (state.props.length >= propPolicy.maxCount) return error('error.propCount');
+    const { min, max } = action.bounds;
+    if (![...min, ...max].every(Number.isFinite) || max.some((v, i) => !Number.isFinite(v - min[i]) || v < min[i]) || max[1] <= min[1]) {
+      return error('error.propLoad');
+    }
+    const requested = action.heightM ?? propPolicy.defaultHeightM;
+    if (!Number.isFinite(requested)) return error('error.propHeight');
+    const prop: Prop = { id: action.id, name: action.name, bounds: action.bounds, heightM: height(requested), rotationDeg: 0, position: { x: 0, z: 0 } };
+    if (!Number.isFinite(fit(prop).scale)) return error('error.propLoad');
+    const key = action.faces > propPolicy.warnFaces ? 'status.propHeavy' : prop.heightM !== requested ? 'status.propHeightClamped' : 'status.propAdded';
+    return info({ props: [...state.props, prop], selectedId: prop.id }, key);
+  }
+  if (!current) return same;
+  if (action.type === 'remove') {
+    return info({ props: state.props.filter(prop => prop !== current), selectedId: state.selectedId === current.id ? null : state.selectedId }, 'status.propRemoved');
+  }
+  let next = { ...current };
+  let key: PropStatus['key'];
+  switch (action.type) {
+    case 'move':
+      if (!Number.isFinite(action.position.x) || !Number.isFinite(action.position.z)) return same;
+      next.position = action.position;
+      key = 'status.propMoved';
+      break;
+    case 'set-height':
+      if (!Number.isFinite(action.heightM)) return error('error.propHeight');
+      next.heightM = height(action.heightM);
+      key = next.heightM === action.heightM ? 'status.propResized' : 'status.propHeightClamped';
+      break;
+    case 'rotate':
+      next.rotationDeg = (next.rotationDeg + propPolicy.rotationStepDeg) % fullTurnDeg;
+      key = 'status.propRotated';
+      break;
+  }
+  const { x, z, clamped, scale } = fit(next);
+  if (!Number.isFinite(scale)) return error('error.propLoad');
+  next = { ...next, position: { x, z } };
+  return info({ ...state, props: state.props.map(prop => prop === current ? next : prop) }, clamped ? 'status.propClamped' : key);
+}
+
+export function handlePropEvent(event: { type: 'booth.prop.requested'; action: PropAction }, state: PropState, floor: Floor): PropResult {
+  return propReducer(state, event.action, floor);
+}
+
+/** Both viewport and PNG renders draw these transforms in the shared scene. */
+export function propRenderPlan(state: PropState, floor: Floor) {
+  return state.props.map(prop => ({
+    id: prop.id,
+    ...placeProp(prop.bounds, prop.heightM, floor, prop.position, prop.rotationDeg),
+  }));
+}

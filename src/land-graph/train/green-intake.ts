@@ -1,10 +1,11 @@
 import { basename, join } from 'node:path';
 import { readFileSync, statSync, watch, watchFile, unwatchFile } from 'node:fs';
 import { indexPregateReceiptDirs, readPregateReceipt } from '../../kit/receipt/index.js';
-import { fileQueueStore, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
+import { fileQueueStore, isP0Line, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
 import type { RoundTriage } from '../../kit/review-loop/inter-round.js';
 import type { IdentityMatch, RecordedPatchId } from '../../kit/receipt-identity/index.js';
 import { evictedHeadOf } from './stale-evict.js';
+import { droppedHeadOf, type QueueDrop } from './queue-drop.js';
 
 /** `recorded` = the PR-own patch-id the pregate wrote into the receipt (`patchIdVerbatim`) — decides a carry when the old head is gone. */
 type Receipt = { pr: number; head: string; receipt: string; at: number; recorded?: RecordedPatchId };
@@ -15,9 +16,12 @@ type Receipt = { pr: number; head: string; receipt: string; at: number; recorded
  * with an unchanged own diff read «stale-head» at the door while the train would have carried it. Absent port = same-head only.
  */
 export type GreenCarries = (pr: number, receiptHead: string, head: string, recorded?: RecordedPatchId) => IdentityMatch;
-/** `roundVerdict` = REVIEW-INTER-ROUND-TRIAGE: what the capped PR's last round decided — the intake executes it instead of only skipping. */
-export type GreenPr = { head: string; state: string; draft: boolean; roundCap: boolean; roundVerdict?: RoundTriage | null };
-type Skip = 'draft' | 'landed' | 'stale-head' | 'round-cap' | 'in-queue' | 'repeat-cap' | 'stale-evicted';
+/** `roundVerdict` = REVIEW-INTER-ROUND-TRIAGE: what the capped PR's last round decided — the intake executes it instead of only skipping.
+ *  `held` = TRAIN-HONOR-LAND-HOLD: the binding land hold on this PR (holds.json · `eln land hold`) — the intake never queues it. */
+/** `reviewFail` = REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2: the land admission's review FAIL on this head (its why names the open must and
+ *  the review that raised it) — the intake never queues it; a new head (or a CROWN/OP waiver) is judged again. */
+export type GreenPr = { head: string; state: string; draft: boolean; roundCap: boolean; roundVerdict?: RoundTriage | null; held?: string | null; reviewFail?: string | null };
+type Skip = 'draft' | 'held' | 'landed' | 'stale-head' | 'round-cap' | 'in-queue' | 'repeat-cap' | 'stale-evicted' | 'dropped' | 'review-fail' | 'stale-overwrite' | 'stale-overwrite-unmeasured';
 /** `reserved` = an admission whose intent is in the ledger but whose commit is not (yet): its repeat is already counted. */
 type History = { departed?: number; departedHead?: string; admitted?: number; repeats?: number; card?: boolean; cardPending?: boolean; cardAttempt?: number;
   reserved?: { receipt: string; head: string; at: number; repeats: number; prior: number };
@@ -25,12 +29,21 @@ type History = { departed?: number; departedHead?: string; admitted?: number; re
   prescribedHead?: string };
 
 /** `carried` = the smart-receipt door said this older-head receipt stands for `pr.head` (identity equal) · `evicted` = TRAIN-STALE-PR-EVICT
- *  took this PR@head out of the queue (BRD disposes it) — the same head never re-enters by itself; a new head does. */
-export function decideGreenIntake(r: Receipt, pr: GreenPr, line: QueueLine | undefined, times: History, cap: number, carried = false, evicted = false): Skip | 'admit' | undefined {
+ *  took this PR@head out of the queue (BRD disposes it) — the same head never re-enters by itself; a new head does. `dropped` =
+ *  LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: an OP / shepherd took this receipt's head (or the head it carries to) off the lane with a recorded
+ *  reason (queue-drop.ts) — a skip for that head only, never final: a new head's receipt is judged on its own. */
+export function decideGreenIntake(r: Receipt, pr: GreenPr, line: QueueLine | undefined, times: History, cap: number, carried = false, evicted = false, dropped = false): Skip | 'admit' | undefined {
   if (pr.state === 'MERGED') return 'landed';
   if (pr.state !== 'OPEN') return;
   if (pr.draft) return 'draft';
+  // TRAIN-HONOR-LAND-HOLD (12-15 #46083: a reviewer took the held PR off hq-lane and the intake put it back as «p1 green-intake» 2 min
+  // later): a held PR is not queued · the receipt stays unseen, so the first sweep after the unhold admits it.
+  if (pr.held) return 'held';
   if (evicted) return 'stale-evicted';
+  if (dropped) return 'dropped';
+  // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2 (12-16 #46741 boarded 01:22:44 with 3 core musts open): an open-must review FAIL on the head
+  // is never queued — a skip for that head, read again every sweep (a waiver or a new head's receipt is judged on its own).
+  if (pr.reviewFail) return 'review-fail';
   if (r.head !== pr.head && !carried) return 'stale-head';
   if (pr.roundCap) return 'round-cap';
   const previous = line?.note.match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.slice(0, 12).toLowerCase();
@@ -44,9 +57,21 @@ type GreenIntakeDeps = Pick<ServeDeps, 'ledger' | 'card' | 'loopOwner'> & {
   dir: string;
   facts(prs: readonly number[], checkRounds?: boolean): Promise<ReadonlyMap<number, GreenPr>>;
   readCurrent(pr: number): Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined | Promise<Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined>;
+  /**
+   * GREEN-INTAKE-NO-STALE-OVERWRITE: commit time (epoch ms) keyed by full sha for each asked name — a full sha or a
+   * 12-char queue token, resolved against the repo's local objects (the PR ref may have moved on). A wired port that
+   * throws, or a map that cannot name both heads = unmeasured — the row is kept and the receipt is retried next sweep.
+   * No port = recency not asked.
+   */
+  commitTimes?(shas: readonly string[]): ReadonlyMap<string, number> | Promise<ReadonlyMap<string, number>>;
   carries?: GreenCarries;
   /** TRAIN-STALE-PR-EVICT: the last eviction per PR (train ledger `train.stale-evict`) · absent = none */
   evicted?(): ReadonlyMap<number, { head: string }>;
+  /** LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: the recorded queue drops (queue-drop.ts · `<queue>.drops.jsonl`) · absent = none */
+  dropped?(): ReadonlyMap<number, QueueDrop>;
+  /** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2 (#46773 r2): the land admission's review FAIL on this head, read again INSIDE the queue
+   *  transaction for every admit (a FAIL saved after the facts were read never boards) · absent = the facts' reading only. */
+  reviewFailNow?(pr: number, head: string): string | null;
   ledgerFile: string;
   now?: () => number;
 };
@@ -60,7 +85,54 @@ export function greenReceiptIn(path: string, pr: number): Receipt | null {
   return { pr, head: row.head, receipt, at: row.mtimeMs, ...(row.patchIdVerbatim ? { recorded: { patchId: row.patchIdVerbatim, whitespaceCounts: true } } : {}) };
 }
 
-/** One door call per (receipt head → PR head) in a sweep. Unmeasured results are provisional. */
+/** The `head=` token on a queue line (12 hex chars the intake writes, or a longer sha an operator wrote). */
+export function queueHeadToken(note: string | undefined): string | undefined {
+  return note?.match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.toLowerCase();
+}
+
+/** A full sha in `known` that `token` names. A 40-char token is that sha; a 12-char token needs exactly one ref that starts with it. */
+function resolveHeadSha(token: string | undefined, known: readonly string[]): string | undefined {
+  if (!token) return undefined;
+  const low = token.toLowerCase();
+  if (/^[a-f0-9]{40}$/.test(low)) return known.includes(low) ? low : undefined;
+  const hit = known.filter(sha => sha.startsWith(low));
+  return hit.length === 1 ? hit[0] : undefined;
+}
+
+/**
+ * GREEN-INTAKE-NO-STALE-OVERWRITE: whether writing `incoming` over `line` would board a staler or lower-priority car.
+ * `older` = a p0 row would be replaced by a p1 note, or the queued head commit is proven newer than the receipt head — keep, final.
+ * `unmeasured` = the heads differ and recency could not be read (git failed · empty map · a token no ref or local object names)
+ * — keep the row and retry next sweep (r1 core: a failed read must never overwrite, nor retire a fresh receipt for good).
+ * false = no existing row, a row with no head token, the same head, or `times` undefined (no git port wired: recency not asked).
+ */
+export type StaleOverwrite = false | 'older' | 'unmeasured';
+export function staleQueueOverwrite(
+  line: QueueLine | undefined,
+  incomingHead: string,
+  incomingP0: boolean,
+  times: ReadonlyMap<string, number> | undefined,
+): StaleOverwrite {
+  if (!line) return false;
+  // A p0 row is never replaced by a p1 note. The sweep passes incomingP0 false only for that downgrade check;
+  // a refresh of a p0 row passes true and is decided by head recency below.
+  if (isP0Line(line) && !incomingP0) return 'older';
+  const token = queueHeadToken(line.note);
+  if (!token) return false; // a row with no head token is what intake fills in — not a newer head to protect
+  const low = incomingHead.toLowerCase();
+  if (low.startsWith(token) || token.startsWith(low)) return false; // the same head
+  if (times === undefined) return false;
+  const known = [...times.keys()];
+  const queued = resolveHeadSha(token, known);
+  const incoming = resolveHeadSha(low, known);
+  if (queued && incoming && queued === incoming) return false;
+  if (!queued || !incoming) return 'unmeasured';
+  const queuedAt = times.get(queued);
+  const incomingAt = times.get(incoming);
+  if (queuedAt === undefined || incomingAt === undefined) return 'unmeasured';
+  return queuedAt > incomingAt ? 'older' : false;
+}
+
 function carryMemo(carries: GreenCarries | undefined) {
   const memo = new Map<string, IdentityMatch>();
   return (r: Receipt, head: string): IdentityMatch => {
@@ -116,7 +188,17 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
   const now = d.now ?? Date.now;
   const history = new Map<number, History>();
   const seen = new Map<string, number>();
+  // Full shas a short queue `head=` resolved to. A later sweep still names that commit after the PR ref moves.
+  const resolvedHeads = new Map<string, string>();
   const departureActions = new Set<string>();
+  /** TRAIN-HONOR-LAND-HOLD: pr → PR head (12) whose «held» skip is already in the ledger — one row per PR@head (not per sweep · not per
+   *  receipt · not again after a restart: replayed from the ledger below) */
+  const heldLogged = new Map<number, string>();
+  /** LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: pr → receipt head (12) whose «dropped» skip is already in the ledger this process. */
+  const droppedLogged = new Map<number, string>();
+  const reviewFailLogged = new Map<number, string>();
+  /** pr → the review FAIL read under the queue lock this sweep (the skip row names it) */
+  const lateReviewFail = new Map<number, string>();
   const state = (pr: number) => {
     if (!history.has(pr)) history.set(pr, {});
     return history.get(pr)!;
@@ -130,6 +212,8 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     let row: Record<string, unknown>;
     try { row = JSON.parse(line); } catch { continue; }
     if (typeof row.pr !== 'number') continue;
+    if (row.event === 'train.green-intake-skip' && row.why === 'held' && typeof row.head === 'string') heldLogged.set(row.pr, row.head);
+    if (row.event === 'train.green-intake') heldLogged.delete(row.pr);
     const h = state(row.pr);
     if (row.event === 'train.green-departure-action' && typeof row.departed === 'number') departureActions.add(`${row.pr}:${row.departed}`);
     // Two-phase admission: the intent (repeat counted) is appended before the queue rename, the commit after it.
@@ -212,21 +296,60 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     });
     const eligible = new Set(pending.map(r => r.receipt));
     const judged = new Set<string>();
+    /** TRAIN-HONOR-LAND-HOLD (#46526 r1): a receipt skipped as «held» is never marked seen — an out-of-window one too — so the first
+     *  sweep after the unhold reads it again */
+    const heldReceipts = new Set<string>();
     try {
     const carry = carryMemo(d.carries);
 
     let evictedBook: ReadonlyMap<number, { head: string }> = new Map();
     try { evictedBook = d.evicted?.() ?? new Map(); } catch (e) { d.ledger({ event: 'train.green-intake-evicted-unreadable', error: String(e).slice(0, 200) }); }
     const evictedFor = (pr: number, cur: GreenPr) => evictedHeadOf(evictedBook, pr, cur.head);
+    // LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: read before the snapshot pass and again inside the queue lock (a drop is written under it).
+    // An unreadable drop file admits nothing this sweep (fail closed · the receipts stay unjudged and are read again next sweep).
+    let droppedBook: ReadonlyMap<number, QueueDrop> = new Map();
+    let dropsUnreadable = false;
+    const readDrops = (): void => {
+      try { droppedBook = d.dropped?.() ?? new Map(); dropsUnreadable = false; } catch (e) {
+        dropsUnreadable = true;
+        d.ledger({ event: 'train.green-intake-drops-unreadable', error: String(e).slice(0, 200) });
+      }
+    };
+    readDrops();
+    // the receipt's own head was dropped · or it carries (same PR-own diff) to a current head that was dropped
+    const droppedFor = (r: Receipt, cur: GreenPr, carried: boolean) =>
+      droppedHeadOf(droppedBook, r.pr, r.head) || (carried && droppedHeadOf(droppedBook, r.pr, cur.head));
+    const gate = (why: ReturnType<typeof decideGreenIntake>) => (why === 'admit' && dropsUnreadable ? undefined : why);
     // The current-PR recheck (a GitHub read) runs before the queue lock, only for receipts the snapshot would admit.
     const snapshotQueue = new Map(parseQueue(d.queue.snapshot()).map(q => [q.pr, q]));
     const current = new Map<number, Pick<GreenPr, 'head' | 'state' | 'draft'> | undefined>();
     for (const r of pending) {
       const pr = facts.get(r.pr);
       if (!pr || current.has(r.pr) || seen.get(r.receipt) === r.at) continue;
-      if (decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carry(r, pr.head).same, evictedFor(r.pr, pr)) === 'admit') {
+      const carried = carry(r, pr.head).same;
+      if (gate(decideGreenIntake(r, pr, snapshotQueue.get(r.pr), counted(state(r.pr), r), policy.cap, carried, evictedFor(r.pr, pr), droppedFor(r, pr, carried))) === 'admit') {
         current.set(r.pr, await d.readCurrent(r.pr));
       }
+    }
+    // GREEN-INTAKE-NO-STALE-OVERWRITE: commit times of the receipt head and the queued head, before the queue lock.
+    // A 12-char queue token is resolved by the port against the local objects; the full sha is cached for later sweeps.
+    const timeShas = [...new Set(pending.flatMap(r => {
+      const queued = queueHeadToken(snapshotQueue.get(r.pr)?.note);
+      return [r.head.toLowerCase(), facts.get(r.pr)?.head.toLowerCase(), queued].filter((s): s is string => !!s && /^[a-f0-9]{12,40}$/.test(s));
+    }))];
+    // undefined = no port (recency not asked) · a wired port that throws leaves an empty map = unmeasured (the row is kept, retried).
+    let headTimes: Map<string, number> | undefined = d.commitTimes ? new Map() : undefined;
+    const asked = [...new Set([...timeShas, ...resolvedHeads.values()])];
+    if (asked.length && d.commitTimes) {
+      try {
+        const read = await d.commitTimes(asked);
+        headTimes = new Map([...read.entries()].map(([sha, at]) => [sha.toLowerCase(), at]));
+        for (const token of timeShas) {
+          if (token.length !== 12) continue;
+          const hit = [...headTimes.keys()].filter(sha => sha.startsWith(token));
+          if (hit.length === 1) resolvedHeads.set(token, hit[0]!);
+        }
+      } catch (e) { d.ledger({ event: 'train.green-intake-head-time-unreadable', error: String(e).slice(0, 200) }); }
     }
     // Precompute both snapshot and live comparisons before acquiring the queue lock (the gate can read git).
     const identities = new Map(pending.flatMap(r => {
@@ -235,8 +358,9 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       const live = current.get(r.pr);
       return [[r.receipt, { snapshot: carry(r, pr.head), live: live && carry(r, live.head) }] as const];
     }));
-    const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake>; identity: IdentityMatch; repeats?: number; final: boolean }[] = [];
+    const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake> | 'stale-overwrite' | 'stale-overwrite-unmeasured'; identity: IdentityMatch; repeats?: number; final: boolean }[] = [];
     if (!d.queue.transact(before => {
+      readDrops();
       const queue = new Map(parseQueue(before).map(q => [q.pr, q]));
       const changes = new Map<number, string>();
       for (const r of pending) {
@@ -247,9 +371,13 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         const line = queue.get(r.pr);
         const measured = identities.get(r.receipt)!;
         let identity = measured.snapshot;
-        let why = decideGreenIntake(r, pr, line, counted(h, r), policy.cap, identity.same, evictedFor(r.pr, pr));
+        let why = gate(decideGreenIntake(r, pr, line, counted(h, r), policy.cap, identity.same, evictedFor(r.pr, pr), droppedFor(r, pr, identity.same)));
+        // held · review-fail: the receipt stays unseen — the first sweep after the unhold / the FAIL is lifted (waiver) admits it.
+        if (why === 'held' || why === 'review-fail') heldReceipts.add(r.receipt);
         // A measured mismatch can be retired. A failed identity read or a live recheck race must be retried.
-        const final = (why === 'stale-head' && !identity.same && !identity.unmeasured) || why === 'stale-evicted';
+        // A stale-head read while the facts still name a dropped head is not final: the PR is moving off it (the new head's receipt
+        // can land before the facts do) — the next sweep judges it on the updated facts.
+        const final = (why === 'stale-head' && !identity.same && !identity.unmeasured && !droppedHeadOf(droppedBook, r.pr, pr.head)) || why === 'stale-evicted';
         if (why === 'admit') {
           if (!current.has(r.pr)) continue; // the queue changed since the snapshot — the next sweep rechecks it
           const live = current.get(r.pr);
@@ -258,15 +386,31 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
             identity = measured.live ?? { same: false, unmeasured: true, reason: 'Current PR unavailable' };
           }
         }
+        if (why === 'admit' && d.reviewFailNow) {
+          // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2 (#46773 r2 TOCTOU): the review FAIL is read again under the queue lock, right before
+          // the row is written — a FAIL stored after the facts were read is a skip, never a queued car (an unreadable gate fails closed).
+          let late: string | null;
+          try { late = d.reviewFailNow(r.pr, pr.head); } catch (e) { late = `review gate unreadable (${String(e).slice(0, 100)}) — fail closed`; }
+          if (late) { why = 'review-fail'; lateReviewFail.set(r.pr, late); heldReceipts.add(r.receipt); }
+        }
         let repeats: number | undefined;
-        if (why === 'admit') {
-          const note = `${/^p0\b/u.test(line?.note ?? '') ? 'p0' : 'p1'} green-intake head=${r.head.slice(0, 12)} receipt=${r.receipt}`;
+        // GREEN-INTAKE-NO-STALE-OVERWRITE: a receipt must not replace a newer head or a higher priority, whether or not
+        // decideGreenIntake would have admitted it (a stale-head receipt used to fall through only when facts lagged;
+        // the compare is the row write itself, against the PR's git refs).
+        const keepP0 = isP0Line(line ?? { pr: r.pr, note: '' });
+        const overwrite = line ? staleQueueOverwrite(line, r.head, true, headTimes) : false;
+        if (overwrite === 'older') {
+          if (why === 'admit' || why === 'stale-head' || why === undefined) why = 'stale-overwrite';
+        } else if (overwrite === 'unmeasured' && why === 'admit') {
+          why = 'stale-overwrite-unmeasured'; // keep the row · not judged, so the next sweep measures again
+        } else if (why === 'admit') {
+          const note = `${keepP0 ? 'p0' : 'p1'} green-intake head=${r.head.slice(0, 12)} receipt=${r.receipt}`;
           changes.set(r.pr, `${r.pr}|${note}`);
           queue.set(r.pr, { pr: r.pr, note });
           repeats = h.reserved?.receipt === r.receipt ? h.reserved.repeats : (h.repeats ?? 0) + (h.departed === undefined ? 0 : 1);
         }
         decisions.push({ r, h, why, identity, repeats, final });
-        if (why !== undefined && (identity.same || !identity.unmeasured)) judged.add(r.receipt);
+        if (why !== undefined && why !== 'stale-overwrite-unmeasured' && (identity.same || !identity.unmeasured)) judged.add(r.receipt);
       }
       if (!changes.size) return;
       // Phase 1 (before the rename): the intent counts the repeat, so a death after the rename cannot lose it.
@@ -291,9 +435,10 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     for (const { r, h, why, identity, repeats, final } of decisions) {
       // GREEN-INTAKE-STALE-SEEN (12-10 18:2x KST: 66 «stale-head» skips in 1 h = 2 PRs × 33 sweeps, each sweep a GitHub facts read for
       // a receipt that can never board): a final stale-head is seen once — one skip row, no further reads for that receipt.
-      if (judged.has(r.receipt) && (why === 'admit' || why === 'landed' || final)) seen.set(r.receipt, r.at);
+      if (judged.has(r.receipt) && (why === 'admit' || why === 'landed' || why === 'stale-overwrite' || final)) seen.set(r.receipt, r.at);
       if (why === 'admit' || why === 'repeat-cap') handled.add(r.pr);
       if (why === 'admit') {
+        heldLogged.delete(r.pr);
         // Phase 2 (after the rename): commit.
         h.admitted = r.at;
         h.repeats = repeats;
@@ -309,10 +454,25 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
             why: 'receipt predates departure', next: 'run pregate for this PR and publish a new GREEN receipt' });
           departureActions.add(key);
         }
+      } else if (why === 'held') {
+        const prHead = (facts.get(r.pr)?.head ?? r.head).slice(0, 12);
+        if (heldLogged.get(r.pr) === prHead) continue;
+        heldLogged.set(r.pr, prHead);
+        d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why, head: prHead, receipt: r.receipt, hold: facts.get(r.pr)?.held ?? null });
+      } else if (why === 'review-fail') {
+        // one row per PR@head (read again every sweep: a skip, not a verdict) · the row names the open must and its review
+        const prHead = (facts.get(r.pr)?.head ?? r.head).slice(0, 12);
+        if (reviewFailLogged.get(r.pr) === prHead) continue;
+        reviewFailLogged.set(r.pr, prHead);
+        d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why, head: prHead, receipt: r.receipt, review: (lateReviewFail.get(r.pr) ?? facts.get(r.pr)?.reviewFail ?? '').slice(0, 300) });
       } else if (why) {
+        const drop = why === 'dropped' ? droppedBook.get(r.pr) : undefined;
+        // one «dropped» row per PR@receipt head (the receipt is read again every sweep: a skip, not a verdict)
+        if (drop) { if (droppedLogged.get(r.pr) === r.head.slice(0, 12)) continue; droppedLogged.set(r.pr, r.head.slice(0, 12)); }
         d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why,
           identity: identity.same ? 'same' : identity.unmeasured ? 'unmeasured' : 'changed',
-          identityReason: identity.same ? identity.via : identity.reason });
+          identityReason: identity.same ? identity.via : identity.reason,
+          ...(drop ? { head: drop.head.slice(0, 12), drop: { by: drop.by, why: drop.why.slice(0, 160), at: drop.at } } : {}) });
         if (why === 'round-cap') prescribe(r, h, facts.get(r.pr)?.roundVerdict);
         if (why !== 'repeat-cap' || !d.card || (h.card && !h.cardPending)
           || at - (h.cardAttempt ?? -Infinity) < policy.tickMs) continue;
@@ -337,7 +497,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     } finally {
       // GREEN-ORPHAN-LOOKBACK: an out-of-window receipt is judged once per sweep budget — boarded or not, the next sweep reads the next ones
       // (an eligible orphan the queue lock never judged stays unseen and is read again next sweep)
-      for (const r of orphans) if (!seen.has(r.receipt) && (!eligible.has(r.receipt) || judged.has(r.receipt))) seen.set(r.receipt, r.at);
+      for (const r of orphans) if (!seen.has(r.receipt) && !heldReceipts.has(r.receipt) && (!eligible.has(r.receipt) || judged.has(r.receipt))) seen.set(r.receipt, r.at);
     }
   };
   return { sweep, departure };

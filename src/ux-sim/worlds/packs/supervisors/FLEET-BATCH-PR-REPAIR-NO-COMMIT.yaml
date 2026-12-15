@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FLEET-BATCH-PR-REPAIR-NO-COMMIT, module: src/ux-sim/sim-world/supervisors/FLEET-BATCH-PR-REPAIR-NO-COMMIT.ts }

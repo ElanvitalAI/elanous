@@ -3,6 +3,8 @@
 // Every source is fail-soft: an unreadable one contributes nothing, so the view degrades to «fewer facts», never a throw.
 
 import { loadSeatAssignPolicy } from './seat-assign-policy.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { readHqMailStreamHeartbeats } from '../kit/remote-hand/hq-mail-stream.js';
 import { spawnSync } from 'node:child_process';
 import { buildHandPool, type HandPoolEntry, type PoolPane } from './hand-pool.js';
 
@@ -117,10 +119,15 @@ export async function liveHandPool(input: { panes?: readonly { seat?: unknown; c
   let wipLeaseSeats: ReadonlySet<string> | undefined;
   try {
     const leaseMod = require('../nexus/cell-writer-lease.js') as typeof import('../nexus/cell-writer-lease.js');
-    const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
     wipLeaseSeats = leaseMod.activeWipSeats(leaseMod.fileLeaseStore(leaseMod.cellWriterLeasePath(effectiveInstanceRoot())).read(), now, leaseMod.writerLeaseSilenceMin());
   } catch { /* no readable lease ledger → the remaining pool facts decide */ }
-  const pool = buildHandPool({ now, seats, ladder, cells, history, landedPrs, aliases, ...(wipLeaseSeats ? { wipLeaseSeats } : {}),
+  const rawHeartbeats = readHqMailStreamHeartbeats(effectiveInstanceRoot(), now);
+  const streamHeartbeats = new Map(rawHeartbeats);
+  for (const [seat, at] of rawHeartbeats) {
+    const current = aliases.get(seat);
+    if (current) streamHeartbeats.set(current, Math.max(at, streamHeartbeats.get(current) ?? at));
+  }
+  const pool = buildHandPool({ now, seats, streamHeartbeats, ladder, cells, history, landedPrs, aliases, ...(wipLeaseSeats ? { wipLeaseSeats } : {}),
     ...(writerWindowMs !== undefined ? { writerWindowMs } : {}), ...(paneStates ? { panes: paneStates } : {}), ...(hours ? { idleCloseHours: hours } : {}) });
   // SEAT-AREA-GUARD — a seat whose role says pool: false (graphs/policies/seat-roles.yaml) is not a hand, whatever its depth.
   // Pool seats with areas (MK · UX) stay; which cells fit them is the area rule at every pairing site (kit/seat-area).

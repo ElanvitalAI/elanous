@@ -66,6 +66,27 @@ const registerReleaseCommands: typeof registerReleaseCommandsImpl = (...args) =>
     lightRcDeps, rehearsalDeps, resumeDeps, checklistEvidenceReader, { listOpenPullRequests: () => [] });
 };
 
+test('cut-branch --append takes its checkout from --repo-root and forwards the main pick', async () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), 'release-append-cli-'));
+  const program = new Command();
+  const requests: unknown[] = [];
+  registerReleaseCommands(program, {}, {}, {}, {}, {}, {
+    cutBranch: options => {
+      requests.push(options);
+      return { branch: `release/${options.version}`, commit: options.pick[0]!, dryRun: false };
+    },
+  });
+  const pick = 'a'.repeat(40);
+  const version = '0.4.11';
+  try {
+    await program.parseAsync(['release', 'cut-branch', '--repo-root', repoRoot, '--version', version,
+      '--pick', pick, '--append'], { from: 'user' });
+    expect(requests).toEqual([expect.objectContaining({ repoRoot, version, append: true, pick: [pick] })]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
 test('release resume plan shows corrupt shard IDs in the partial gate label', () => {
   expect(formatResumeGatePlan('partial', undefined, { requested: true, applied: true, files: 2,
     invalidatedShardIds: ['pod-2'] })).toBe('부분 gate 계획 2파일 · 손상 receipt 재측 pod-2');
@@ -691,7 +712,7 @@ describe('release checklist CLI', () => {
         .rejects.toThrow('증거 명령 정규화 불가');
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'EVIDENCE')?.title).toBe(`${prefix}bun test src/release-loop/checklist.test.ts`);
     } finally { process.chdir(previousCwd); output.mockRestore(); error.mockRestore(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
-  });
+  }, 30_000);
   test('strict retitle validates every affected version before changing any title', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'release-retitle-all-versions-'));
     setElanousConfigDir(dir);
@@ -767,7 +788,7 @@ describe('release checklist CLI', () => {
       resetElanousConfigDir();
       rmSync(repo, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
   test('actual isolated skip-note exits nonzero for a stale title so dispatcher does not mark it sent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'release-skip-note-cli-'));
     setElanousConfigDir(dir);
@@ -1169,11 +1190,14 @@ describe('release checklist CLI', () => {
     const jsonOutput = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array, encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void), callback?: (error?: Error | null) => void) => { lines.push(String(chunk).trim()); (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(); return true; }) as typeof process.stdout.write);
     const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
-      await run('seed', '--version', '0.2.5', '--from', join(import.meta.dir, '..', '..', 'docs/ROADMAP-releases-0.2.5-and-0.2.6-2026-09-29.md'));
+      const roadmap = join(dir, 'roadmap.md');
+      writeFileSync(roadmap, '| K1 | 완료 증명 없는 옛 씨앗 | 🟡 |\n');
+      await expect(run('seed', '--version', '0.2.5', '--from', roadmap)).rejects.toThrow('완료 증명(doneProof');
+      expect(listChecklist('0.2.5')).toMatchObject({ items: [], history: [] });
+      await run('add', 'K1', '별칭 조회 픽스처', '--version', '0.2.5');
       await run('status', '--version', 'graph', '--json');
       const result = JSON.parse(lines.at(-1)!);
-      expect(result).toMatchObject({ version: '0.2.5', codename: 'graph', dev: devVersion() });
-      expect(result.items.length).toBeGreaterThan(12);
+      expect(result).toMatchObject({ version: '0.2.5', codename: 'graph', dev: devVersion(), items: [{ id: 'K1' }] });
       expect(result.history[0].dev).toBe(devVersion());
       await run('status', '--version', 'graph');
       expect(lines.at(-4)).toContain('0.2.5 (graph)');

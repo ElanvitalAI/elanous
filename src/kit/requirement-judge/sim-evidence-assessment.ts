@@ -31,7 +31,7 @@ import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-bi
 import type { BoardEvidence } from './index.js';
 import { loadSimEvidencePolicy, type SimEvidencePolicy } from './sim-evidence-policy.js';
 import { mainBaselineHead, type SimSummaryIn } from './sim-evidence-receipts.js';
-import { scenesNamed, simSceneIndex } from './sim-evidence-scenes.js';
+import { sceneInjectedResultWhy, scenesNamed, simSceneIndex, type SceneSourceAt } from './sim-evidence-scenes.js';
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING: a scene red for this PR that main shows red the same way — not this cell's gap. `basis` =
  *  «expect-red» (registered red on main · xfail) or the main baseline commit(s) («main-<head12>»). */
@@ -65,7 +65,14 @@ export type SimCarry = (receiptHead: string, pr: number, head: string) => { read
 export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: readonly SimSummaryIn[]; index?: ReadonlyMap<string, string>; policy?: SimEvidencePolicy; carries?: SimCarry;
   /** JUDGE-MAIN-RED-NOT-BLOCKING: does main commit `main12` NOT carry PR `pr`@`head` (src/kit/smart-merge/delta.ts landedIn)? Only
    *  such a main run is a baseline for this PR · absent = no main baseline is read (registered xfail still is). */
-  mainIndependent?: (main12: string, pr: number, head: string) => boolean }): SimEvidenceResult {
+  mainIndependent?: (main12: string, pr: number, head: string) => boolean;
+  /** JUDGE-RULE-NO-INJECTED-RESULT: a named scene's refusal line when its source injects the measured KPI (default: the
+   *  registered module read under judging.yaml `sim_evidence.injected_result`) · null = no injection. `at` = the PR head a
+   *  receipt of that scene is bound to (null = no bound receipt and no PR head). */
+  injectedWhy?: (world: string | undefined, scene: string, at: { readonly pr: number; readonly head: string } | null) => string | null;
+  /** JUDGE-RULE-NO-INJECTED-RESULT r1 core 3: the scene module's source at a receipt's PR head (live: gitSceneSourceAt on the HQ
+   *  repo) · absent = a registered scene with a module is refused (its source at the receipt head cannot be read). */
+  sourceAt?: SceneSourceAt }): SimEvidenceResult {
   const policy = deps.policy ?? loadSimEvidencePolicy();
   const index = deps.index ?? simSceneIndex();
   if (input.requiredScenes?.length === 0) return { need: 'none' };
@@ -119,7 +126,24 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     for (const ref of named) {
       const { world, scene } = sceneScope(ref);
       const matches = (r: { scenario: string; world?: string }) => r.scenario === scene && (!input.requiredScenes || r.world === world);
-      const all = bound.flatMap(b => (b.summary.scenarios ?? []).filter(matches).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom })));
+      const all = bound.flatMap(b => (b.summary.scenarios ?? []).filter(matches).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom, pr: b.pr, head: b.head })));
+      // JUDGE-RULE-NO-INJECTED-RESULT: a scene that assigns its own KPI result proves nothing — whatever its receipts say.
+      // r1 core 3: judged at each PR head its receipts are bound to (and a carried receipt's own head), never the judge's checkout.
+      const ats = new Map<string, { pr: number; head: string }>();
+      for (const x of all) {
+        ats.set(x.head, { pr: x.pr, head: x.head });
+        if (x.carriedFrom) ats.set(x.carriedFrom, { pr: x.pr, head: x.carriedFrom });
+      }
+      if (!ats.size && first?.head) ats.set(first.head, { pr: first.pr, head: first.head });
+      // r2: no port or no receipt head = a refusal line (sceneInjectedResultWhy never falls back to the judge's checkout)
+      const judgeAt = deps.injectedWhy ?? ((w: string | undefined, s: string, at: { readonly pr: number; readonly head: string } | null) =>
+        sceneInjectedResultWhy(w, s, undefined, at ? { ...at, read: deps.sourceAt } : null));
+      let injected: string | null = null;
+      for (const at of ats.size ? [...ats.values()] : [null]) {
+        try { injected = judgeAt(world, scene, at); } catch { injected = null; }
+        if (injected) break;
+      }
+      if (injected) { gaps.push(injected); continue; }
       // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a runner failure measured nothing — it is set aside, never counted as the scene's regression
       const recs = all.filter(x => !policy.infra.verdicts.includes(x.r.verdict));
       const slot = (list: typeof recs, sd: number, e: string): boolean => list.some(x => x.r.seed === sd && x.r.engine === e);

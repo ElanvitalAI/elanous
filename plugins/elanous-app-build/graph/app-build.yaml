@@ -1,6 +1,8 @@
 apiVersion: elanous.dev/graph/v2
 graph: { id: app-build, version: 1.1.0, layer: flow, purpose: "출처 병렬 수집·성찰·원인별 수리·승인된 앱 게시" }
 entry: source-reserve
+allow:
+  capabilities: [source-build, source-planning, app-build, bookforge]
 nodes:
   - { id: source-reserve, type: capability, requires: source-build.reserve@1, with: { stage: reserve } }
   - { id: grounding, type: capability, requires: source-build.grounding@1, with: { stage: grounding } }

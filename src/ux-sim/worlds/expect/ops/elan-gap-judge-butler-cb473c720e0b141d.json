@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-GAP-JUDGE-BUTLER-CB473C720E0B141D": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "170 minute stale graph offers a refresh; the graph walk refreshes the receipt and the brain stops naming the missing action."
+    }
+  }
+}

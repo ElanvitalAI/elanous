@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { acquireLockSync } from '../storage/file-lock.js';
 
 export type ResAlertPriority = 'P0' | 'P1' | 'P2';
 
@@ -76,9 +77,9 @@ const DEFAULT_POLICY_PATH = resolve(
 
 export function loadResLoopAlertBatchPolicy(
   policyPath = DEFAULT_POLICY_PATH,
-): ResLoopAlertBatchPolicy {
+): ResLoopAlertBatchPolicy & { healLoopStatePath?: string } {
   const raw = readFileSync(policyPath, 'utf8');
-  const parsed = parseYaml(raw) as Partial<ResLoopAlertBatchPolicy> | null;
+  const parsed = parseYaml(raw) as (Partial<ResLoopAlertBatchPolicy> & { healLoopStatePath?: string }) | null;
   if (!parsed || typeof parsed !== 'object') {
     throw new Error(`Invalid res-loop-alert-batch policy at ${policyPath}`);
   }
@@ -92,7 +93,7 @@ export function loadResLoopAlertBatchPolicy(
   ) {
     throw new Error(`Malformed res-loop-alert-batch policy at ${policyPath}`);
   }
-  return parsed as ResLoopAlertBatchPolicy;
+  return parsed as ResLoopAlertBatchPolicy & { healLoopStatePath?: string };
 }
 
 export function createEmptyResAlertBatchState(
@@ -114,6 +115,53 @@ export function loadResAlertBatchState(
 export function saveResAlertBatchState(statePath: string, state: ResAlertBatchState): void {
   mkdirSync(dirname(statePath), { recursive: true });
   writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+}
+
+type HealLoopAlertBatchState = ResAlertBatchState & { expiredRepeats?: ResFlushedAlertBatchItem[] };
+
+function saveHealLoopAlertBatchState(statePath: string, state: HealLoopAlertBatchState): void {
+  const temporary = `${statePath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, statePath);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+/** Count repeats against the first delivered alert. A failed send leaves the window open for retry. */
+export function batchHealLoopAlert(
+  root: string,
+  alert: Omit<ResLoopRedAlertInput, 'atMs'>,
+  send: () => void,
+): ResAlertIngestDecision {
+  const policy = loadResLoopAlertBatchPolicy();
+  if (typeof policy.healLoopStatePath !== 'string' || !policy.healLoopStatePath || policy.batchWindowMs <= 0) {
+    throw new Error('Invalid heal-loop alert batch policy');
+  }
+  const path = resolve(root, policy.healLoopStatePath);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const release = acquireLockSync(`${path}.lock`, { breakDeadHolder: true });
+  try {
+    const state: HealLoopAlertBatchState = loadResAlertBatchState(path, policy);
+    const atMs = Date.now();
+    const expired = flushExpiredResAlertBatches(state, atMs, { policy });
+    const decision = ingestResLoopRedAlert(expired.nextState, { ...alert, atMs }, {
+      policy: { ...policy, emitFirstOccurrenceImmediately: true },
+    });
+    if (decision.action === 'emit_immediate') {
+      send();
+      const bucket = decision.nextState.buckets[decision.bucketKey];
+      if (bucket) bucket.windowStartedAtMs = Date.now();
+    }
+    saveHealLoopAlertBatchState(path, {
+      ...decision.nextState,
+      expiredRepeats: [...(state.expiredRepeats ?? []), ...expired.items],
+    });
+    return decision;
+  } finally {
+    release();
+  }
 }
 
 function makeBucketKey(loopId: string, alertKey: string): string {

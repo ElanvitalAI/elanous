@@ -7,14 +7,18 @@ import { blockedSeatsLine, blockedSeatsSummary, boardSpaceOf, filterPanesBySeatS
 import { isWaiting, seatMarks } from '../els/seat-marks.js';
 import { wordOfSeatState } from '../els/status-vocab.js';
 import { SEAT_STATES } from '../agent-events/protocol.js';
+import { findTreeRoot, getAppliedGlobalTestRoot } from './test-flag.js';
+import { treeFromScriptPath } from '../instance/leader.js';
+import { loadElsLifecyclePolicy } from '../els/lifecycle-policy.js';
+import { execInPlace } from '../tui/exec-in-place.js';
 import { buildCommitTime, cliBuildIdentity, versionLabel } from '../version/build-stamp.js';
 import { readWorkspaceFile, type WorkspaceConfig } from '../els/workspace-config.js';
 import { workspaceUp } from '../els/workspace-up.js';
 import { createHash } from 'node:crypto';
 import { elsSkillText, type SkillVerb } from '../els/skill.js';
 import { formatPaneStatus, UNRECOGNISED_PROMPT, type PaneStatus } from '../els/pane-status.js';
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { statSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
@@ -27,7 +31,7 @@ import { spawnElanous } from '../instance/spawn-elanous.js';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { Help, type Command } from 'commander';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
-import type { AttachAppDeps } from '../els/attach-app.js';
+import type { AttachAppDeps, RelaunchView } from '../els/attach-app.js';
 import { attachEls, isRestartAnnounced, isServerAway, noteAfterFrame, RECONNECT_NOTE, type AttachHandlers } from '../els/attach-client.js';
 import { createInputHold, createReconnectGate, giveUpMessage, loadReconnectPolicy } from '../els/reconnect.js';
 import type { WheelRoute } from '../pty-shell/registry.js';
@@ -99,7 +103,7 @@ import {
   type ProjectHandRuntime,
 } from '../els/project-space-onboard.js';
 import { emitCliHookState, type CliHookSource } from '../els/cli-hook-state.js';
-import { elsHostName, elsSocketPath, elsSocketTaken, type ElsRequest } from '../els/protocol.js';
+import { elsHostName, elsSocketPath, elsSocketTaken, elsToolSocketPath, type ElsRequest } from '../els/protocol.js';
 // CLI-LAZY-IMPORT — the server (`side serve` · ~2,000 modules), the ACP bridge, the attach app and the element renderers belong
 // to the screen and serve paths only. `els ls` · `side new` · `side send` are socket requests — they load none of these.
 const elsServer = () => require('../els/server.js') as typeof import('../els/server.js');
@@ -687,6 +691,11 @@ export function registerElsCommands(program: Command): void {
   seatGroup.allowExcessArguments(false).action(async (seat?: string, opts?: { verifyFirstTurn?: boolean }) => {
     if (!seat) { seatGroup.help(); return; }
     adoptOwnerCredential();
+    const resume = takeRelaunchView();
+    if (resume && process.stdin.isTTY && process.stdout.isTTY && !insideElsPane(process.env, elsSocketPath())) {
+      process.exitCode = await runAppView(undefined, undefined, undefined, resume);
+      return;
+    }
     const stateRoot = resolveSeatStateRoot();
     const sendEls = (request: Parameters<typeof requestEls>[1]) => requestEls(elsSocketPath(), request);
     const openedAtMs = Date.now();
@@ -790,6 +799,16 @@ export function registerElsCommands(program: Command): void {
     .action(async () => emit({ exitCode: 0, message: await supervisorOff(supervisorDeps()) }));
   supervisor.command('status').description('Is the agent installed, is the server answering')
     .action(async () => { const deps = supervisorDeps(); emit({ exitCode: 0, message: supervisorStatus(deps, await deps.serverState()) }); });
+  side.command('refresh', { hidden: true }).description('Announce a screen update and clean up unused background servers')
+    .action(async () => {
+      const { refreshElsClients, sweepElsOrphans } = await import('../els/lifecycle.js');
+      const signalled = await refreshElsClients(elsToolSocketPath(), cliBuildIdentity().sha);
+      try { await sweepElsOrphans(effectiveInstanceRoot(), 'els-refresh'); }
+      catch (error) { debug.log('els', 'orphan-serve-scan-failed', { error: String(error), entrance: 'els-refresh' }); }
+      emit(signalled
+        ? { exitCode: 0, message: 'Screen update announced' }
+        : { exitCode: 1, message: 'The updated screen server did not answer' });
+    });
   side.command('serve')
     .description('Run the els server: the one owner of the journal and the pane PTYs (run once, by a supervisor)')
     .option('--http <address:port>', 'also open the read-only window for federated els (loopback or tailnet address only)')
@@ -809,7 +828,16 @@ export function registerElsCommands(program: Command): void {
       }
       // ELS-WORKER-LEDGER-LIVE: the served els writes its panes into the ONE worker registry — the nexus file of this config dir.
       const workerLedger = await (await import('../els/worker-ledger-live.js')).openElsWorkerLedger();
-      const started = await elsServer().startElsServer({ ...(http ? { http } : {}), ...(workerLedger ? { workerLedger } : {}) });
+      const launchWorktree = [findTreeRoot(process.cwd()), process.argv[1] ? treeFromScriptPath(process.argv[1]) : null]
+        .find(root => {
+          if (!root) return false;
+          try { return statSync(join(root, '.git')).isFile(); } catch { return false; }
+        }) ?? undefined;
+      const started = await elsServer().startElsServer({
+        ...(http ? { http } : {}), ...(workerLedger ? { workerLedger } : {}),
+        launchWorktree, testUniverse: getAppliedGlobalTestRoot() === elanousStateRoot(),
+        retireOrphan: () => { process.kill(process.pid, 'SIGTERM'); },
+      });
       if ('exitCode' in started) { emit(started); return; }
       process.stdout.write(`els serve: listening on ${elsSocketPath()} (pid ${process.pid})\n`);
       // SIDETAB-LOOP-AGENTS-FU: loop-agent tabs come back with the server — one detached `loop trigger tabs` (idempotent) a few
@@ -2038,8 +2066,27 @@ function liveSeatDisplay(): Pick<AttachAppDeps, 'seatDisplay'> {
   } catch { return {}; }
 }
 
-async function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: AttachAppDeps['tile']): Promise<number> {
+const RELAUNCH_VIEW_ENV = 'ELANOUS_ELS_RELAUNCH_VIEW';
+
+function takeRelaunchView(): RelaunchView | undefined {
+  const value = process.env[RELAUNCH_VIEW_ENV];
+  delete process.env[RELAUNCH_VIEW_ENV];
+  if (!value) return undefined;
+  try { return JSON.parse(value) as RelaunchView; } catch { return undefined; }
+}
+
+async function runAppView(sidebar: boolean | undefined, initialPane?: string, tile?: AttachAppDeps['tile'], resume = takeRelaunchView()): Promise<number> {
   await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('els');
+  const policy = loadElsLifecyclePolicy();
+  const build = cliBuildIdentity();
+  const builtAt = buildCommitTime(build);
+  const command = elanousCommandFor({ prefixEnv: process.env.ELANOUS_INSTALL_PREFIX || process.env.ELANOUS_HOME, home: homedir(), exists: existsSync, execPath: process.execPath, entry: process.argv[1] });
+  const [executable, ...entryArgs] = command;
+  const prepare = (sha: string): Promise<boolean> => new Promise(resolve => {
+    if (!executable) { resolve(false); return; }
+    execFile(executable, [...entryArgs, '--version'], { timeout: policy.timeoutMs }, (error, stdout) =>
+      resolve(!error && stdout.trim().split(/\s+/u).at(-1) === sha));
+  });
   const decodeKeys = createKeyDecoder();
   // One identity per attach session; watch reconnects retain it, separate clients never share it.
   const overlayViewerId = crypto.randomUUID();
@@ -2089,7 +2136,8 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
     size: () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 }),
     cwd: process.cwd(),
     buildLabel: ownBuildLabel(),
-    ownBuild: (() => { const build = cliBuildIdentity(); const builtAt = buildCommitTime(build); return { sha: build.sha, ...(builtAt !== undefined ? { builtAt } : {}) }; })(),
+    ownBuild: { sha: build.sha, ...(builtAt !== undefined ? { builtAt } : {}) },
+    relaunch: { idleMs: policy.clientIdleMs, resume, prepare },
     env: process.env,
     setInterval: (callback, ms) => { const handle = setInterval(callback, ms); handle.unref?.(); return handle; },
     clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
@@ -2114,13 +2162,22 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
   process.stdin.on('data', onKey);
   process.stdout.on('resize', onResize);
   void app.start(initialPane);
-  return app.done.then(({ code, message }) => {
+  return app.done.then(({ code, message, relaunch }) => {
     process.stdin.off('data', onKey);
     process.stdout.off('resize', onResize);
     try { process.stdin.setRawMode(false); } catch { /* not a TTY any more */ }
     process.stdin.pause();
     leaveGuard.leave();
     try { debug.flush(); } catch { /* the log sink is best effort */ }
+    if (relaunch) {
+      try { workerRegistryReader?.close(); } catch { /* the replacement releases the handle */ }
+      const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+      env[RELAUNCH_VIEW_ENV] = JSON.stringify(relaunch);
+      env.ELANOUS_STATE_DIR = elanousStateRoot();
+      const why = execInPlace([...command, ...process.argv.slice(2)], env);
+      debug.log('els', 'client-relaunch-failed', { why });
+      return runAppView(sidebar, initialPane, tile, relaunch);
+    }
     if (message) process.stderr.write(`${message}\n`);
     return code;
   });

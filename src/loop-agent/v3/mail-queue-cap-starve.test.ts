@@ -140,6 +140,24 @@ describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick s
     }
   });
 
+  test('answered decisions are excluded, including door-held mail, without hiding unanswered or third-party replies', async () => {
+    const w = setupWorld();
+    try {
+      const answered = w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'decision', body: 'answered direct' });
+      const held = w.post({ from: 'HAND-40', to: 'COS', kind: 'request', intent: 'decision', refs: ['door-tier:held', 'forwarded-from:OP'], body: 'answered held' });
+      const pending = w.post({ from: 'HAND-41', to: 'OP', kind: 'request', intent: 'decision', body: 'still pending' });
+      w.post({ from: 'OP', to: 'HAND-40', kind: 'info', intent: 'info', replyTo: answered, body: 'decided' });
+      w.post({ from: 'OP', to: 'HAND-40', kind: 'info', intent: 'info', replyTo: held, body: 'decided held' });
+      w.post({ from: 'HAND-40', to: 'HAND-41', kind: 'info', intent: 'info', replyTo: pending, body: 'not the decision maker' });
+      await w.tick(40);
+      const briefs = w.opQueue().filter(m => m.from === 'COS' && (m.refs ?? []).includes('steward-mail:brief'));
+      expect(briefs.length).toBe(1);
+      expect(briefs[0]!.refs).toContain(`msg:${pending}`);
+      expect(briefs[0]!.refs).not.toContain(`msg:${answered}`);
+      expect(briefs[0]!.refs).not.toContain(`msg:${held}`);
+    } finally { w.close(); }
+  });
+
   test('same bundle digest re-emission inside 30m window is suppressed even when hourly cap has room', async () => {
     const w = setupWorld({ refuseClose: true });
     try {

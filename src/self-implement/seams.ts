@@ -84,7 +84,9 @@ import { fetchAppliedReviewItemsForBranch } from '../agent-mission/review-loop.j
 import { GoalRunStore, type GoalPriorRuns } from './goal-run-store.js';
 import { CLEAN_BUILD_ANCHOR } from './build-discipline.js';
 import { addedExportedFunctionParameters, removedExportedSymbols, requiredExportFieldsAdded } from '../../scripts/ci-typecheck-changed.js';
-import { tscEnv, assessTypecheckExecution, classifyTypecheckErrors, diffTypecheckDiagnostics, promotedConsumersFromDiff, readTestTypecheckBaseline, resolveTypecheckConfig, type MissingTypecheckGateConfig, type ResolvedTypecheckConfig, type TypecheckError, type TypecheckExecutionResult, type TypecheckNoInspectionReason } from '../typecheck-ratchet.js';
+import { assessTypecheckExecution, classifyTypecheckErrors, diffTypecheckDiagnostics, promotedConsumersFromDiff, readTestTypecheckBaseline, resolveTypecheckConfig, type MissingTypecheckGateConfig, type ResolvedTypecheckConfig, type TypecheckError, type TypecheckExecutionResult, type TypecheckNoInspectionReason } from '../typecheck-ratchet.js';
+import { loadFleetPoolPolicy } from '../worker/fleet-pool.js';
+import { withTscSlot } from '../kit/tsc-radius/live.js';
 import { nestCapReached, childNestEnv, nestInfo } from '../agent/nest-depth.js';
 import { harnessBoundaryEnv, harnessBoundaryRequestsEnv, harnessBoundaryResponsesEnv, harnessSpaceEnv, getHarnessSpace, normalizeSpaceId, getHarnessRunId, resolveRunIdentity } from '../harness/harness-space.js';
 import { debug } from '../debug/log.js';
@@ -718,6 +720,21 @@ export function gitChangedFiles(cwd: string): string[] {
 type ChangedFileTypecheckRunner = (cmd: string, args: string[]) => TypecheckExecutionResult;
 type BaseDiagnostics = (cwd: string, config: string, files?: readonly string[]) => TypecheckError[] | null;
 
+function runChildTypecheck(cwd: string, cmd: string, args: string[]): TypecheckExecutionResult {
+  const startedAt = Date.now();
+  const budgetMb = loadFleetPoolPolicy().bodies['child-harness'].rssMb;
+  const nodeOptions = (process.env.NODE_OPTIONS ?? '').replace(/--max[-_]old[-_]space[-_]size(?:=|\s+)\d+/g, '').trim();
+  const env = { ...process.env, NODE_OPTIONS: `${nodeOptions} --max-old-space-size=${budgetMb}`.trim() };
+  const log = (line: string) => debug.log('typecheck.gate', 'slot', { line });
+  const result = withTscSlot('affected', 'child-harness', () => {
+    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 32 * 1024 * 1024, env });
+    return { out: `${r.stdout ?? ''}${r.stderr ?? ''}`, status: r.status, signal: r.signal, error: r.error, durationMs: Date.now() - startedAt };
+  }, log, 'tsc', 'required', { reservationGb: budgetMb / 1024 });
+  return 'refused' in result
+    ? { out: '', status: null, signal: null, error: new Error(`TSC slot refused: ${result.refused}`), durationMs: Date.now() - startedAt }
+    : result;
+}
+
 /** Run the same project against the fork point in an isolated, dependency-linked worktree. */
 export function mergeBaseDiagnostics(cwd: string, config: string, files: readonly string[] = []): TypecheckError[] | null {
   const base = defaultBranchRef(cwd);
@@ -737,14 +754,7 @@ export function mergeBaseDiagnostics(cwd: string, config: string, files: readonl
     if (!existsSync(join(dir, config))) return null;
     scopedConfig = writeScopedTypecheckConfig(dir, config, files);
     debug.log('typecheck.gate', 'base-diagnostics', { config, scopedConfigUsed: scopedConfig !== null });
-    const startedAt = Date.now();
-    const result = spawnSync('bunx', ['tsc', '--noEmit', '-p', scopedConfig?.config ?? config], {
-      cwd: dir, encoding: 'utf8', timeout: 180_000, maxBuffer: 32 * 1024 * 1024, env: tscEnv(),
-    });
-    const assessment = assessTypecheckExecution({
-      out: `${result.stdout ?? ''}${result.stderr ?? ''}`, status: result.status,
-      signal: result.signal, error: result.error, durationMs: Date.now() - startedAt,
-    });
+    const assessment = assessTypecheckExecution(runChildTypecheck(dir, 'bunx', ['tsc', '--noEmit', '-p', scopedConfig?.config ?? config]));
     return assessment.executed ? assessment.diagnostics : null;
   } catch {
     return null;
@@ -761,11 +771,7 @@ export function mergeBaseDiagnostics(cwd: string, config: string, files: readonl
 export function changedFileTypecheck(
   cwd: string,
   changedTsFiles: readonly string[],
-  run: ChangedFileTypecheckRunner = Object.assign((cmd: string, args: string[]) => {
-    const startedAt = Date.now();
-    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 32 * 1024 * 1024, env: tscEnv() });
-    return { out: `${r.stdout ?? ''}${r.stderr ?? ''}`, status: r.status, signal: r.signal, error: r.error, durationMs: Date.now() - startedAt };
-  }),
+  run: ChangedFileTypecheckRunner = (cmd, args) => runChildTypecheck(cwd, cmd, args),
   gateConfig: ResolvedTypecheckConfig | MissingTypecheckGateConfig | null = resolveTypecheckConfig(cwd),
   baseDiagnostics: BaseDiagnostics = mergeBaseDiagnostics,
 ): { passed: boolean; executed: boolean; checked: number; errors: number; exempted: number; noInspectionReason: TypecheckNoInspectionReason | null; log: string } {

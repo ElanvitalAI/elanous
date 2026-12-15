@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openToOthers } from '../../platform/private-mode.js';
 import { listWebSearchProviders, searchWeb } from '../../web-search/index.js';
 import { readFirecrawlKey, runFirecrawl } from '../../agent/firecrawl-plugin.js';
 import { apiSurfaceLines, type DeploymentEnvironment } from './deployment-environment.js';
@@ -186,7 +187,7 @@ export function readGroundingReceipt(root: string, runId: string, receipt: { pat
   if (!/^[A-Za-z0-9-]{1,128}$/u.test(runId) || receipt.path !== join(realpathSync(root), `${runId}.json`)
     || !/^[0-9a-f]{64}$/u.test(receipt.sha256)) throw new Error('BUILD_GROUNDING_RECEIPT_INVALID');
   const stat = lstatSync(receipt.path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || openToOthers(stat.mode)
     || stat.size > 16_384 || process.getuid && stat.uid !== process.getuid() || realpathSync(receipt.path) !== receipt.path) {
     throw new Error('BUILD_GROUNDING_RECEIPT_INVALID');
   }

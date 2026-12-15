@@ -1355,6 +1355,24 @@ describe('repo design-system from-url extract root', () => {
 });
 
 describe('repo design-system from-palette', () => {
+  test('creates a design system from a public bundle through the CLI', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-palette-bundle-'));
+    const errors: string[] = [];
+    try {
+      const program = new Command();
+      registerRepoCommands(program, {
+        designLibraryDirectory: () => root,
+        out: { log: () => {}, error: (line) => errors.push(line) },
+        setExitCode: (code) => { throw new Error(`CLI exited with ${code}`); },
+      });
+      await program.parseAsync(['node', 'test', 'repo', 'design-system', 'from-palette', '--bundle', 'open-color', '--id', 'bundle-proof']);
+      expect(errors).toEqual([]);
+      expect(listDesignSystems(root).map((system) => system.id)).toEqual(['bundle-proof']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('저장하고 토큰 표와 못 읽은 칸 수와 경로를 낸다', async () => {
     const root = mkdtempSync(join(tmpdir(), 'repo-palette-'));
     const library = join(root, 'library');

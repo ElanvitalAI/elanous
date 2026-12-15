@@ -18,7 +18,7 @@ loop:
     jobs by priority · min_share · age on hosts with room (kit/stage-slots liveLaneHosts ⊕ hostRoom · HQ never) as detached
     `eln job run <key>` runners, removes collected jobs after keep_done_min, and writes {stateRoot}/gate-desk/last-dispatch.json.
     Live from registration: the sim world scenes GATE-DESK-E1..E10 are the evidence before landing.
-  owner: OP # failure cards → OP; the desk's write owner is loop:guardian
+  cadence_policy: graphs/release/gate-desk-dispatch-cadence.yaml
   trigger:
     condition:
       predicate: { kind: state-changed, parts: [{ file: '{stateRoot}/gate-desk/events.jsonl' }] }
@@ -29,8 +29,6 @@ loop:
     kind: file-mtime
     path: '{stateRoot}/gate-desk/last-dispatch.json'
   failure:
-    goal_deadline_min: 5
-    max_attempts: 2
     backoff_sec: [30]
 entry_node: tick
 terminal_nodes: [done, failed]

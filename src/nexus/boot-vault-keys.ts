@@ -62,14 +62,14 @@ export async function liveVaultKeyDeps(): Promise<VaultKeyDeps> {
 
 /** The daemon's boot step for its brain (nexus/index.ts calls exactly this, before its setup check): provider keys from the key
  *  cache, then the vault keys of «Connect your AI» ⊕ the brain route — the same loadBrainKeys the CLI's `eln ai|setup|doctor` run. */
-export async function nexusBrainBoot(env: NodeJS.ProcessEnv = process.env): Promise<{ cache: string[]; vault: string[]; healed: { changed: boolean; provider: string } | null }> {
+export async function nexusBrainBoot(env: NodeJS.ProcessEnv = process.env, deps?: { vault: VaultKeyDeps; route: import('../onboarding/brain-route.js').BrainRouteDeps }): Promise<{ cache: string[]; vault: string[]; healed: { changed: boolean; provider: string } | null }> {
   const { hydrateEnvFromKeyCache } = await import('../config.js');
   const cache = hydrateEnvFromKeyCache(undefined, env);
   let vault: string[] = [];
   let healed: { changed: boolean; provider: string } | null = null;
   try {
     const { loadBrainKeys } = await import('../onboarding/brain-route.js');
-    const brain = await loadBrainKeys(env);
+    const brain = await loadBrainKeys(env, deps);
     vault = brain.filled;
     healed = brain.healed ? { changed: brain.healed.changed, provider: brain.healed.provider } : null;
   } catch { /* the boot goes on — the setup check says what is missing */ }

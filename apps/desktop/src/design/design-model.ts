@@ -10,6 +10,7 @@ export {
   type DesignBounds,
   type DesignLayerStyle,
   DESIGN_HEX_RE,
+  DESIGN_LAYER_TEXT_MAX,
   validateDesignLayerStyle,
   type DesignSourceAnchor,
   type DesignSourceMapEntry,

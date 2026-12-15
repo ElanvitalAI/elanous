@@ -50,7 +50,8 @@ export interface OverlayRegistry {
   readonly stack: () => OverlayStack;
   readonly connectViewer: (viewerId: string) => () => void;
   readonly viewerConnected: (viewerId: string) => boolean;
-  readonly apply: (request: OverlayRequest) => ElsResult;
+  readonly cliPopupAutofocus: boolean;
+  readonly apply: (request: OverlayRequest, cliPopup?: { readonly awaitingEnter: boolean; readonly takeFocus?: boolean }) => ElsResult;
   /** The owner workspace of a layer (by id), for the door's own-workspace check. */
   readonly workspaceOfLayer: (id: string) => string | undefined;
   /** The workspace a request acts on: open → its `ws`; any other act → the owner workspace of the layer it targets
@@ -63,6 +64,7 @@ export interface OverlayRegistry {
 
 export interface OverlayRegistryOptions {
   readonly dir: string;
+  readonly cliPopupAutofocus?: boolean;
   readonly viewerGraceMs?: number;
   readonly now?: () => number;
   readonly setTimer?: (callback: () => void, ms: number) => unknown;
@@ -169,6 +171,7 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
   }, options.viewerGraceMs ?? 30_000);
   const registry: OverlayRegistry = {
     stack: () => current,
+    cliPopupAutofocus: options.cliPopupAutofocus !== false,
     connectViewer: viewers.connect,
     viewerConnected: viewers.isConnected,
     workspaceOfLayer: (id) => current.layers.find((layer) => layer.id === id)?.ownerWorkspace,
@@ -176,7 +179,7 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
     closeWorkspace: (ws) => commit(layoutTiles(closeWorkspace(current, ws))),
     onChange: (listener) => { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
     dispose: () => { if (timer !== undefined) clearTimer(timer); timer = undefined; viewers.dispose(); listeners.clear(); },
-    apply(request) {
+    apply(request, cliPopup) {
       if (!(OVERLAY_ACTIONS as readonly string[]).includes(request.action)) return bad(`unknown action ${JSON.stringify(request.action)} — ${OVERLAY_ACTIONS.join(' · ')}`);
       if (request.action === 'list') return ok(current);
       if (request.action === 'open') {
@@ -187,7 +190,11 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
         if (checked === undefined) return bad(`${def.kind}: props refused`);
         const frame = openFrame(def, request.frame, request.view);
         if (!(ELEMENT_FRAMES as readonly string[]).includes(frame)) return bad(frame);
-        const props = hydrate(def, checked);
+        const hydrated = hydrate(def, checked);
+        // Only the server's CLI popup path can stamp a focus request.
+        const props = cliPopup && cliPopup.takeFocus !== false ? { ...hydrated as object, cliFocus: {
+          generation: current.rev + 1, awaitingEnter: cliPopup.awaitingEnter,
+        } } : hydrated;
         if (request.ttlMs !== undefined && (!Number.isInteger(request.ttlMs) || request.ttlMs < 1 || request.ttlMs > MAX_TTL_MS)) return bad(`ttlMs must be 1..${MAX_TTL_MS}`);
         if (request.pin !== undefined && request.pin !== 'space' && request.pin !== 'all') return bad('pin must be space|all');
         const key = request.key ?? (def.defaults.multi ? `${def.kind}-${now().toString(36)}-${++unique}` : 'default');
@@ -201,7 +208,8 @@ export function createOverlayRegistry(options: OverlayRegistryOptions): OverlayR
         saveElement(def.kind, key, props);
         const placed = opened.stack.layers.find((one) => one.id === opened.id)!;
         lastHosts = undefined;
-        commit(setFrame(opened.stack, placed, def, frame as ElementFrame));
+        const stack = cliPopup?.takeFocus === false ? { ...opened.stack, focus: current.focus } : opened.stack;
+        commit(setFrame(stack, placed, def, frame as ElementFrame));
         const pane = frame === 'tab' ? hostOf(opened.id) : undefined;
         return ok({ id: opened.id, kind: def.kind, key, raised: opened.raised, frame, ...(pane ? { pane } : {}) });
       }

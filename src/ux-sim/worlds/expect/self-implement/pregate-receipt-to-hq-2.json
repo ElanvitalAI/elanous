@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/PREGATE-RECEIPT-TO-HQ-2": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "C1: current SHA at the lease owner after transfer. E1: unreadable receipt skipped. U1: isolated lease and receipt ledgers."
+    }
+  }
+}

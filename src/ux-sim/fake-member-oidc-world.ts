@@ -10,6 +10,7 @@ const CLIENT_ID = 'fake-member-oidc-world-client';
 const REDIRECT_URI = 'https://members.example.test/v1/members/oauth/google/callback';
 
 export interface FakeMemberOidcWorldOptions {
+  readonly redirectUri?: string;
   readonly memberDbPath?: string;
   readonly now?: () => number;
   readonly identity?: FakeGoogleIdentity | ((authorizationUrl: URL, sequence: number) => FakeGoogleIdentity);
@@ -42,6 +43,7 @@ export interface FakeMemberOidcWorld {
 
 /** Fake only the Google/network edge; signup, member keys, app slots and lifecycle use production stores and handlers. */
 export function createFakeMemberOidcWorld(options: FakeMemberOidcWorldOptions = {}): FakeMemberOidcWorld {
+  const redirectUri = options.redirectUri ?? REDIRECT_URI;
   const now = options.now ?? Date.now;
   const memberStore = createMemberStore({ path: options.memberDbPath ?? ':memory:', now,
     ...(options.reservedJoosungGoogleEmailSha256 ? { reservedJoosungGoogleEmailSha256: options.reservedJoosungGoogleEmailSha256 } : {}) });
@@ -52,12 +54,12 @@ export function createFakeMemberOidcWorld(options: FakeMemberOidcWorldOptions = 
     emailVerified: true,
     name: `Fake Member ${sequence}`,
   }));
-  const googleWorld = createFakeGoogleOAuthWorld({ clientId: CLIENT_ID, redirectUri: REDIRECT_URI, identity });
+  const googleWorld = createFakeGoogleOAuthWorld({ clientId: CLIENT_ID, redirectUri, identity });
   const google = createGoogleSignin({
     clientId: async () => CLIENT_ID,
     clientSecret: async () => 'fake-google-client-secret',
     stateEncryptionKey: async () => 'fake-member-oidc-world-state-key-at-least-32-bytes',
-    redirectUri: REDIRECT_URI,
+    redirectUri,
     store: memberStore,
     now,
     fetch: googleWorld.fetch,

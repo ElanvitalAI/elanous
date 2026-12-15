@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-PATH-BRIDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-PATH-BRIDGE",
+      "reason": "The real project route, ledger and chat context preserve the native drive folder or WSL mount through the Windows OS seam."
+    },
+    "desktop/WIN-NATIVE-PATH-BRIDGE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-PATH-BRIDGE",
+      "reason": "The native host accepts Korean names, spaces and long local drive paths and refuses traversal, NUL, drive-relative paths and UNC shares."
+    }
+  }
+}

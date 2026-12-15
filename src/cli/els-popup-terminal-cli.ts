@@ -41,10 +41,17 @@ export function registerPopupTerminalCommands(side: Command, deps: PopupTerminal
     .option('--no-enter', 'Prepare text without pressing Enter')
     .action(async (pane: string, text: string, opts: { enter: boolean }) => {
       const open = { op: 'popup-terminal', action: 'send', pane, text, enter: opts.enter } as const;
+      const fed = getFederation();
+      if (!open.enter) {
+        emit(await fed.popup(open));
+        return;
+      }
       const { loadSideShellPolicy } = await import('../els/side-shell-policy.js');
-      const timeout = opts.enter ? loadSideShellPolicy().cardTtlMs + deps.hitlTimeoutMs : undefined;
-      emit(await getFederation().popup(open, request => requestEls(elsSocketPath(), request, timeout)));
+      const timeout = loadSideShellPolicy().cardTtlMs + deps.hitlTimeoutMs;
+      emit(await fed.popup(open, request => requestEls(elsSocketPath(), request, timeout)));
     });
+  term.command('focus <id>').description('Retry focus for a prepared popup without sending text or Enter')
+    .action(async (pane: string) => emit(await getFederation().popup({ op: 'popup-terminal', action: 'focus', pane })));
   term.command('keys <id> <keys...>').description('Send editing keys to a popup terminal')
     .action(async (pane: string, keys: string[]) =>
       emit(await getFederation().popup({ op: 'popup-terminal', action: 'keys', pane, keys })));

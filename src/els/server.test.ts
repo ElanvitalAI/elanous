@@ -4,6 +4,7 @@ import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentRegistry } from '../agent/registry.js';
+import { probePopupAutofocusDisabled, probePopupSendFailure } from '../ux-sim/sim-world/els/els-popup-term-focus.js';
 import { requestEls } from './client.js';
 import { wireElsChildProducer } from './child-producer.js';
 import type { ElsPty } from './core.js';
@@ -12,6 +13,12 @@ import { connectHolderElsPty, spawnHolderDetached } from './holder.js';
 import { AUTH_PANE_TOKEN_ENV } from './server-auth.js';
 import { processIdentity } from './peer-seat.js';
 import { elsSocketPath, serveConnection, startElsServer } from './server.js';
+
+/** Host hygiene (12-14 · Linux gate hosts): BSD `script -q /dev/null cmd…` vs util-linux `script -qec "cmd" /dev/null` — a private TTY either way. */
+const privateTtyArgv = (argv: readonly string[]): string[] => process.platform === 'linux'
+  ? ['script', '-qec', argv.map(a => `'${a.replace(/'/g, `'\\''`)}'`).join(' '), '/dev/null']
+  : ['/usr/bin/script', '-q', '/dev/null', ...argv];
+
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -280,7 +287,7 @@ test('server automatically archives and reaps only an exited pane after 30 minut
 
 test.skipIf(process.platform !== 'darwin')('seat pane can close its confirmed own tab but not a foreign tab in the same workspace', async () => {
   if (process.env.ELS_CLOSE_PRIVATE_TTY !== '1') {
-    const child = Bun.spawn(['/usr/bin/script', '-q', '/dev/null', process.execPath, 'test', import.meta.path, '-t', 'seat pane can close its confirmed own tab'], {
+    const child = Bun.spawn(privateTtyArgv([process.execPath, 'test', import.meta.path, '-t', 'seat pane can close its confirmed own tab']), {
       env: { ...process.env, ELS_CLOSE_PRIVATE_TTY: '1', NO_COLOR: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
     });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -529,7 +536,7 @@ test('tab rename socket resolves id and unique label, rejects ambiguous labels a
 
 test('assigned coordinator renames tabs only in the assigned workspace', async () => {
   if (!process.env.ELS_RENAME_PRIVATE_TTY) {
-    const child = Bun.spawn(['/usr/bin/script', '-q', '/dev/null', process.execPath, 'test', import.meta.path, '-t', 'assigned coordinator renames'], { env: { ...process.env, ELS_RENAME_PRIVATE_TTY: '1', NO_COLOR: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn(privateTtyArgv([process.execPath, 'test', import.meta.path, '-t', 'assigned coordinator renames']), { env: { ...process.env, ELS_RENAME_PRIVATE_TTY: '1', NO_COLOR: '1' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect({ code, output: out + err }).toMatchObject({ code: 0, output: expect.stringContaining('1 pass') });
     return;
@@ -562,4 +569,22 @@ test('assigned coordinator renames tabs only in the assigned workspace', async (
   expect(denied.message).toBe('els: tab rename denied — only OP or the workspace coordinator may rename tabs');
   const listed = JSON.parse((await askRaw(root, { op: 'ls' })).message) as { tabs: { label: string }[] };
   expect(listed.tabs.map(tab => tab.label)).toEqual(['Leader', 'Team renamed', 'Other']);
+});
+
+test('a prepared popup send reports a refused layer open and can retry focus without writing again', async () => {
+  const seen = await probePopupSendFailure(state());
+  expect(seen.sent).toMatchObject({ exitCode: 0, sent: true, focus: 'failed',
+    reason: 'els overlay: key must be 1-64 of A-Z a-z 0-9 . _ -' });
+  expect(seen.sent.message).toContain('els term focus');
+  expect(seen.retry.exitCode).toBe(0);
+  expect(seen.writes).toEqual(['echo prepared']);
+  expect(seen.focused).toBe(true);
+  expect(seen.awaitingEnter).toBe(true);
+});
+
+
+test('disabling CLI popup autofocus preserves focus on open and prepared send', async () => {
+  expect(await probePopupAutofocusDisabled(state())).toEqual({
+    initialFocus: 'pane:x', openFocus: 'pane:x', popupVisible: true, sendFocus: 'pane:x', manualFocus: 'ov1', writes: ['echo prepared'],
+  });
 });

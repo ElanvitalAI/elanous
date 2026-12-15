@@ -28,6 +28,8 @@ describe('redVerdict', () => {
     expect(redVerdict({ red: { failed: [step('rules-and-ratchets', 1)] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['rules-and-ratchets=1'] });
     expect(redVerdict({ red: { failed: [] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['no failed step recorded'] });
     expect(redVerdict({ red: { failed: [step('merge-main', 1), step('focused', 1)] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: true, other: ['merge-main=1'] });
+    expect(redVerdict({ red: { failed: [step('no-focused-stage', 1)] } })).toEqual({ kind: 'no-focused-stage', tscTimeout: false, focusedRed: false, other: [] });
+    expect(redVerdict({ red: { failed: [step('no-focused-stage', 1), step('rules-and-ratchets', 1)] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['no-focused-stage=1', 'rules-and-ratchets=1'] });
     expect(redVerdict({})).toBeNull();
   });
   test('merge-main errors other than conflict are not classified as merge conflicts', () => {

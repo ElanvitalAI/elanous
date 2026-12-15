@@ -1,3 +1,4 @@
+import { budget, tickTimeoutMs, withTickBudget } from '../kit/tick-clock/index.js';
 // `eln loop agent list` · `eln loop agent <id> card|status|tick|voice|memory|knowhow|lesson|level|policy` — the generic doors of
 // every LOOP-AGENT v2 agent (내부 문서 `LOOP-AGENT`). memory/knowhow/lesson also work for the bespoke agents
 // (judge-butler) because they share the home <stateRoot>/loop-agents/<id>/.
@@ -172,11 +173,12 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           const compiled = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
           if (!compiled) { const r = await run({ stateRoot, agentId: id }); print(r.summary, o.json, r.text); return { at: new Date().toISOString() }; }
           const startedMs = Date.now();
+          const listedWall = budget('tick_wall_budget_sec', compiled.policies, { startedMs: now.getTime() });
           // Consume the resident's queued recovery pick through the same real graph walk as a normal tick.
           // A queued pick is effective only when the graph writes a fresh organ receipt.
           const dec = compiled.elan?.contract ? await import('../kit/elan-resident/declared.js') : null;
           const queued = dec ? (await import('../kit/elan-resident/pulse.js')).takePulseElanPicks(stateRoot, id, startedMs, 60) : [];
-          const walk = () => runAgentBody({ agentId: id, stateRoot, body: compiled.body });
+          const walk = () => withTickBudget(listedWall, () => runAgentBody({ agentId: id, stateRoot, body: compiled.body }));
           const recovery = dec ? await dec.runListedGraphRefresh({ picks: queued, agentId: id,
             graphOrgans: compiled.elan!.contract!.graphOrgans,
             home: agentHome(stateRoot, id), nowMs: startedMs,
@@ -187,7 +189,8 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           // ELAN-JUDGE-REVIEW (대표 12-06 13:3x): a listed body with agent.yaml `elan:` (judge-butler) is a resident Elan — one organ pass after
           // the walk (kit/elan-resident/declared runListedElan → runPulseElan: contract file · self-check · brain · missing organs) · fail-open.
           let elanPass: unknown = null;
-          if (compiled.elan?.contract) {
+          const elan = compiled.elan;
+          if (elan?.contract && listedWall.hasTime()) {
             try {
               const dec = await import('../kit/elan-resident/declared.js');
               const { liveElanOrganDeps } = await import('../kit/elan-resident/live.js');
@@ -207,9 +210,9 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
               const actedMap = didSignOrHandle && actionIds.includes('yellow-green-sign')
                 ? { 'yellow-green-sign:self': tickNow.toISOString() }
                 : undefined;
-              elanPass = await dec.runListedElan({
+              elanPass = await withTickBudget(listedWall, () => dec.runListedElan({
                 agentId: id, address: compiled.address, supervisor: seat, stateRoot, home: agentHome(stateRoot, id), now: tickNow,
-                spec: compiled.elan, kpis: compiled.kpis, actions: actionIds, ran: walked.runs,
+                spec: elan, kpis: compiled.kpis, actions: actionIds, ran: walked.runs,
                 ...(actedMap ? { acted: actedMap } : {}),
                 maxAgeMin: compiled.policies.elan_kpi_max_age_min ?? 60, // not-policy: fallback = guardian's elan_kpi_max_age_min
                 deps: liveElanOrganDeps(id, stateRoot, existence, compiled.address),
@@ -219,7 +222,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
                   const store = m.openMsgStore(m.defaultMsgStorePath());
                   try { appendOnce(store, key, () => ({ from: compiled.address, to, kind: 'request', intent: 'request', refs: [`loop:${id}`, key], body })); } finally { store.close(); }
                 },
-              });
+              }));
             } catch (e) { elanPass = { error: e instanceof Error ? e.message : String(e) }; }
           }
           const entry = walked.runs.find(x => x.node === compiled.body.entry);
@@ -228,10 +231,13 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
             ...Object.fromEntries(others.map(x => [x.node, x.summary ?? { error: x.error }])), ...(elanPass ? { elanOrgans: elanPass } : {}) }, o.json,
             [entry?.text ?? (entry?.error ? `${id} ${entry.node} error: ${entry.error}` : ''), ...others.map(x => x.text ?? `${x.node} error: ${x.error}`)].filter(Boolean).join('\n'));
           if (walked.failed) throw walked.failed;
-          return { at: new Date().toISOString() };
+          return { ...(compiled.policies.tick_wall_budget_sec !== undefined && entry?.summary && typeof entry.summary === 'object' ? entry.summary : {}), at: new Date().toISOString() };
         }
       }
       const c = needCard();
+      const wall = budget('tick_wall_budget_sec', c.policies ?? {}, { startedMs: now.getTime() });
+      const finishMs = (c.policies?.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
+      const mail = wall.slice(Infinity, finishMs);
       const run = async () => {
         const ports = livePorts(c, { stateRoot, speak: (await import('./speak.js')).channelSpeaker(c.id) });
         try {
@@ -267,7 +273,8 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           'risk-report.respond': async (agentId: string) => { const { liveRiskReportRespond } = await import('../kit/risk-phase/live.js'); liveRiskReportRespond(stateRoot, agentId); return 'ok' as const; },
           };
           const { cardsRoot: cr } = await import('./card.js');
-          const { def, report: r } = await (await import('./v3/supervisor.js')).supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners);
+          const { supervisorTick } = await import('./v3/supervisor.js');
+          const { def, report: r } = await withTickBudget(wall, () => supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners));
           if (id === 'dsp' && def.refused) return r;
           // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
           // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤ max (12) bundled replies per tick → seen (= ack) → decision / commitment on the
@@ -276,14 +283,15 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
           // tab while it is live — one address, one reader; the loop's pass starts when the tab is closed.
           const tabLive = (await import('./v3/rights-turn-kind.js')).liveReplacedTab(id);
           if (tabLive) Object.assign(r, { inbox: { skipped: `tab-live:${tabLive}` } });
+          else if (!mail.hasTime()) Object.assign(r, { partial: true, inbox: { skipped: 'no-wall-room' } });
           else try {
             const { voiceAgent } = await import('./runtime.js');
             const { liveOwnInboxPass } = await import('./own-inbox-pass.js');
-            const inbox = await liveOwnInboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
-              voice: (m) => voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) });
+            const inbox = await withTickBudget(mail, () => liveOwnInboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
+              voice: (m) => voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) }));
             if (inbox && (inbox.read || inbox.hands.open || inbox.fold.scanned || inbox.busRead)) Object.assign(r, { mailed: inbox.answered, inbox });
           } catch { /* mail is best-effort; the tick already counted */ }
-          await (await import('./speak.js')).flushSpeakers(); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
+          if (wall.hasTime()) await withTickBudget(wall, async () => (await import('./speak.js')).flushSpeakers(tickTimeoutMs(5_000))); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
           const { coordinatorKpiLine } = await import('./v3/tick-kpi.js');
           const flowLine = coordinatorKpiLine(id, c.address, stateRoot, now);
           const tick = flowLine ? { ...r, kpiLine: flowLine, controlKpiLine: r.kpiLine } : r;

@@ -548,9 +548,31 @@ function refreshLocalGitLatestLocked(
     return { ok: false, reason: clean, state: next };
   };
 
-  const fetch = (specs: readonly string[], timeout: number) =>
-    git(d.repo, ['fetch', '--atomic', '--quiet', '--no-tags', remote, ...specs], timeout);
-  const batch = fetch([mainSpec, ...prSpecs], timeoutMs);
+  // LOCAL-GIT-SKIP-MISSING-PR-REF (12-15 00:08–00:44 KST): one open PR whose `refs/pull/<N>/head` GitHub no longer serves (#46436 ·
+  // a fleet-proposal draft whose head branch was deleted) made every batch fetch die «fatal: couldn't find remote ref
+  // refs/pull/46436/head» — git aborts the WHOLE fetch on the first missing ref, the retry died the same way, the heads froze at
+  // 00:08:37, and past the 1200 s wall every train read failed closed («pr unreadable» 24/24 queue lines · 0 lands · 36 min).
+  // A PR ref the remote reports missing is dropped from this refresh (that PR alone is missing · one warning row) and the same
+  // fetch re-runs for the rest inside the same timeout budget (no new number: the drop loop shares the fetch's own deadline).
+  const gone = new Set<number>();
+  const fetch = (specs: readonly string[], deadline: number, atomic = true): LocalGitRun => {
+    let left = specs.filter(s => !gone.has(pullRefPr(s) ?? -1));
+    for (;;) {
+      if (left.length === 0) return { status: 0, stdout: '', stderr: '' };
+      const remaining = deadline - d.now();
+      if (remaining <= 0) return { status: null, stdout: '', stderr: 'PR fetch deadline elapsed' };
+      const r = git(d.repo, ['fetch', ...(atomic ? ['--atomic'] : []), '--quiet', '--no-tags', remote, ...left], remaining);
+      if (r.status === 0) return r;
+      const missing = missingPullRefs(r.stderr).filter(n => left.some(s => pullRefPr(s) === n));
+      if (missing.length === 0) return r;
+      for (const n of missing) gone.add(n);
+      debug.log('gh.governor', 'latest-refresh-missing-pr-ref', { slug: t.slug, prs: missing, reason: r.stderr.trim().slice(0, 240) }, { level: 'warn' });
+      left = left.filter(s => !missing.includes(pullRefPr(s) ?? -1));
+    }
+  };
+  const batchDeadline = d.now() + timeoutMs;
+  const batch = fetch([mainSpec, ...prSpecs], batchDeadline);
+  if (batch.status !== 0 && gone.size > 0 && d.now() >= batchDeadline) return recordFail(batch.stderr);
   if (batch.status !== 0 && prSpecs.length > 0 && /\bETIMEDOUT\b/.test(batch.stderr)) {
     const { retryBatchSize, retryTimeoutSec, staleMaxSec } = d.policy.localGitLatest;
     // This attempt retains the heads (a retained timeout), so it keeps them as long as readers may read them (staleLimitSec).
@@ -561,7 +583,7 @@ function refreshLocalGitLatestLocked(
       const remaining = deadline - d.now();
       const specs = prSpecs.slice(offset, offset + size);
       if (offset === 0) specs.unshift(mainSpec);
-      const retry = remaining > 0 ? fetch(specs, remaining) : null;
+      const retry = remaining > 0 ? fetch(specs, deadline) : null;
       if (retry?.status === 0) continue;
       const detail = retry?.stderr.trim() || 'retry failed or deadline elapsed';
       // LAND-LOCAL-GIT-REFRESH-TIMEOUT (review r2): only a slow fetch keeps the heads. A retry that FAILED (DNS · auth · refused —
@@ -589,7 +611,7 @@ function refreshLocalGitLatestLocked(
     // GIT-OCCAM ②: one batch retry (a ref-lock race clears), never a per-PR fetch of the whole open set. Still failing →
     // origin/main is fresh, the PR heads stay as the last good refresh left them (lastOkAt not advanced: readers judge them by
     // stale_max_sec), the reason is recorded, and a reader that needs one PR not held fetches that one PR itself.
-    const retry = git(d.repo, ['fetch', '--quiet', '--no-tags', remote, mainSpec, ...prSpecs], timeoutMs);
+    const retry = fetch([mainSpec, ...prSpecs], d.now() + timeoutMs, false);
     if (retry.status !== 0) {
       const rev = git(d.repo, ['rev-parse', '--verify', mainRef], timeoutMs);
       const sha = rev.status === 0 ? rev.stdout.trim() : '';
@@ -617,9 +639,14 @@ function refreshLocalGitLatestLocked(
   const synced = readPrRefHeads(git, d.repo, prRefPrefix, timeoutMs);
   if (!synced) return recordFail('git for-each-ref failed while reading PR heads');
   for (const n of uniqPrs) {
-    const sha = synced.get(n);
+    // LOCAL-GIT-SKIP-MISSING-PR-REF: a ref the remote no longer serves keeps its old local tip — never published as current.
+    const sha = gone.has(n) ? undefined : synced.get(n);
     if (sha) prHeads[String(n)] = sha;
     else missingPrs.push(n);
+    // r1 edge (밤 목자): a dropped PR's old local ref would still answer readLocalPrHead with its stale tip — remove it
+    // (compare-and-swap on the tip read above · numeric PR refs only · a failed delete leaves the PR missing from prHeads anyway).
+    const stale = gone.has(n) ? synced.get(n) : undefined;
+    if (stale) git(d.repo, ['update-ref', '-d', localPrRef(n, prRefPrefix), stale], timeoutMs);
   }
 
   const recovered = prev !== null && prev.lastFailure !== null && (prev.lastError !== null || retainedAfterTimeout(prev));
@@ -644,6 +671,17 @@ function refreshLocalGitLatestLocked(
   };
   writeAtomic(localGitLatestPath(d.stateRoot, t), `${JSON.stringify(next)}\n`);
   return { ok: true, recovered, missingPrs, state: next };
+}
+
+/** `+refs/pull/<N>/head:…` → N (any other refspec → null). */
+function pullRefPr(spec: string): number | null {
+  const m = /^\+?refs\/pull\/([1-9]\d*)\/head(?::|$)/.exec(spec);
+  return m ? Number(m[1]) : null;
+}
+
+/** PR numbers git reported as «couldn't find remote ref refs/pull/<N>/head» (git stops at the first; the loop re-runs). */
+export function missingPullRefs(stderr: string): number[] {
+  return [...new Set([...stderr.matchAll(/^fatal: couldn't find remote ref refs\/pull\/([1-9]\d*)\/head\r?$/gm)].map(m => Number(m[1])))];
 }
 
 /** `<prRefPrefix>/<N>` → sha for every numeric PR ref, in one `git for-each-ref` (non-numeric/nested names ignored). */

@@ -25,6 +25,9 @@ claude_op_session:
   runtime_names: [claude]
   seat_dir: OP
 
+# Maximum age of a signed, single-use Claude OP SSH invocation.
+claude_op_ssh_proof_ms: 30000
+
 # What still needs a person's yes (or stays refused for an agent). Everything else is allowed by default.
 never_auto:
   money:

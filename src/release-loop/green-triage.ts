@@ -130,10 +130,10 @@ export function parseMergeLog(text: string): Map<number, string> {
   return merged;
 }
 
-const PR_TOKEN = /(?<![A-Za-z0-9_&#/])#(\d{3,7})(?![0-9])|\bpull\/(\d{1,7})\b/gu;
+const PR_TOKEN = /(?<![A-Za-z0-9_&#/])#(\d{3,7})(?![0-9])|\bpull\/(\d{1,7})\b|(?<![\w:-])(?:pr|merged):(\d{1,7})\b/giu;
 /** Every PR-shaped ref in the evidence (`#N`, `PR #N`, `(#N)`, `pull/N`). A ref that is not a merged PR (e.g. a mail id) simply never matches the merge log. */
 export function evidencePrRefs(evidence: string): number[] {
-  return [...new Set([...evidence.matchAll(PR_TOKEN)].map((match) => Number(match[1] ?? match[2])))];
+  return [...new Set([...evidence.matchAll(PR_TOKEN)].map((match) => Number(match[1] ?? match[2] ?? match[3])))];
 }
 
 const RECEIPT_PATH = /[\w~./-]*(?:PREGATE-GREEN\/\d+-[0-9a-f]{12}-[\w.-]+|receipt[\w.-]*\.json|headTestRun[\w.-]*\.json)/giu;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REF-LOCK-TRANSIENT": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Ref-lock retry and bounded requeue are exercised through the train graph."
+    }
+  }
+}

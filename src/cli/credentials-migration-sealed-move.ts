@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import type { Command } from 'commander';
+import { readRegisteredSecretMoveTarget } from '../nexus/config/secrets/transfer.js';
 import { createVaultStore, type VaultStore } from '../nexus/config/secrets/vault/store.js';
 import { getSecretAsync, listSecretIdsAsync, selectBackendFromConfig } from '../nexus/config/secrets/index.js';
 import { assertDistinctMigrationStaticIds, isExportableMigrationStaticId } from './credentials-migration-bundle.js';
@@ -65,7 +66,7 @@ async function askTerminal(prompt: string): Promise<string> {
 }
 
 interface MoveOptions {
-  /** Exact source IDs to seal. Omission preserves legacy catalog export. */
+  /** Exact source IDs to seal. Omission selects catalog and transferable typed slots. */
   only?: string[];
   fromHq?: boolean;
   to: string;
@@ -91,35 +92,47 @@ export function registerSealedMoveCommand(secret: Command, deps: SealedMoveCliDe
   const readPrivateKey = deps.readPrivateKey ?? ((path: string) => decodeKey(path, true));
   const readBundle = deps.readBundle ?? ((path: string) => readBounded(path, MAX_BUNDLE_BYTES, true));
   const writeBundle = deps.writeBundle ?? writeBundleNoReplace;
-  const move = secret.command('move').description('Manually approved sealed static-key move; no automatic source deletion.');
+  const move = secret.command('move').description('Manually approve a sealed static-key move using secret-move-targets.yaml in the config directory.');
+  move.addHelpText('after', '\nRegistered pins use machines.<machine-id>.publicKey (base64 raw 32 bytes) and machines.<machine-id>.keyVersion (positive integer). Install the owner-controlled YAML through a trusted channel on both machines.');
   move.error = (_message, options) => secret.error('secret move failed', options);
   move.requiredOption('--to <machine-id>')
     .option('--out <private-file>', 'Seal to a new private file')
     .option('--only <id...>', 'Seal only these exact source secret IDs (export only)')
     .option('--from-hq', 'Read from the HQ vault and enforce its host allowlist (requires --only)')
     .option('--in <private-file>', 'Import a sealed private file')
-    .requiredOption('--public-key <file>', 'Pinned target public key (base64 raw 32 bytes)')
-    .requiredOption('--fingerprint <sha256>', 'Out-of-band SHA256 of target public key')
-    .requiredOption('--key-version <integer>', 'Target key version')
+    .option('--public-key <file>', 'Manual pin for an unregistered target (base64 raw 32 bytes)')
+    .option('--fingerprint <sha256>', 'Out-of-band SHA256 for a manual pin')
+    .option('--key-version <integer>', 'Key version for a manual pin')
     .option('--private-key <file>', 'Receiver private key for import (0600)')
     .option('--approve-sha256 <sha256>', 'Out-of-band envelope digest for import')
     .allowExcessArguments(false)
     .action(async (options: MoveOptions) => {
       try {
         if (!interactive() || Boolean(options.out) === Boolean(options.in)
-          || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(options.to)
-          || !/^[1-9][0-9]*$/.test(options.keyVersion ?? '')) refuse();
-        const keyVersion = Number(options.keyVersion);
-        if (!Number.isSafeInteger(keyVersion)) refuse();
-        const publicKey = readPublicKey(options.publicKey!);
-        const fingerprint = options.fingerprint ?? '';
-        if (!equalFingerprint(sha256(publicKey), fingerprint)) refuse();
+          || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(options.to)) refuse();
+        const registered = readRegisteredSecretMoveTarget(options.to);
+        const manual = options.publicKey !== undefined || options.fingerprint !== undefined || options.keyVersion !== undefined;
+        if (registered ? manual : !manual) refuse();
+        let publicKey: Uint8Array;
+        let keyVersion: number;
+        let fingerprint: string;
+        if (registered) {
+          ({ publicKey, keyVersion } = registered);
+          fingerprint = sha256(publicKey);
+        } else {
+          if (!options.publicKey || !options.fingerprint || !/^[1-9][0-9]*$/.test(options.keyVersion ?? '')) refuse();
+          keyVersion = Number(options.keyVersion);
+          if (!Number.isSafeInteger(keyVersion)) refuse();
+          publicKey = readPublicKey(options.publicKey);
+          fingerprint = options.fingerprint;
+          if (!equalFingerprint(sha256(publicKey), fingerprint)) refuse();
+        }
         if (options.out) {
           if (options.privateKey || options.approveSha256) refuse();
           if (options.fromHq && !options.only) refuse();
           const vault = options.fromHq ? (deps.hqVault ?? createVaultStore)() : undefined;
           if (!vault) initialize();
-          const ids = options.only ?? (await list()).filter((id) => isExportableMigrationStaticId(id) && sealedMoveSlots(id));
+          const ids = options.only ?? (await list()).filter((id) => (id.startsWith('cred:') || isExportableMigrationStaticId(id)) && sealedMoveSlots(id));
           if (ids.length === 0 || ids.length > 128) refuse();
           assertDistinctMigrationStaticIds(ids, sealedMoveSlots);
           const selection = options.only ? ids.join(', ') : `${ids.length} static slots`;

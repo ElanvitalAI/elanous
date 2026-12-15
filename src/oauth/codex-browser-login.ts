@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { spawn } from 'node:child_process';
+import { parseOAuthPasteBack } from './paste-back.js';
 import { debug } from '../debug/log.js';
 import { CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL } from './codex.js';
 import { expiresAtFromSeconds, saveTokens, type ProviderAuthState } from './store.js';
@@ -16,6 +17,9 @@ export interface CodexBrowserLoginOpts {
   timeoutMs?: number;
   preferredPort?: number;
   mirrorCodex?: boolean;
+  signal?: AbortSignal;
+  /** Remote clients submit the redirect through their authenticated setup session. */
+  preparePasteBack?: (submit: (value: unknown) => boolean) => void;
 }
 
 export function browserLaunchCommand(url: string, platform: NodeJS.Platform = process.platform): { command: string; args: string[] } {
@@ -73,29 +77,22 @@ export async function loginWithCodexBrowser(opts: CodexBrowserLoginOpts = {}): P
   let settled = false;
   let handling = false;
   const tokenAbort = new AbortController();
-  const server = createServer((req, res) => {
-    const url = new URL(req.url ?? '/', `http://localhost:${port}`);
-    if (req.method !== 'GET' || url.pathname !== '/auth/callback') {
-      res.writeHead(404).end();
-      return;
-    }
-    debug.log('oauth.codex-browser', 'callback', { port });
-    if (handling || settled) { res.writeHead(409).end(); return; }
-    if (url.searchParams.get('state') !== state) {
-      res.writeHead(400).end('Invalid login state.');
-      return;
-    }
+  const redirectUri = () => new URL(`http://localhost:${port}/auth/callback`);
+  const accept = (url: URL, reply: (status: number, body?: string) => void): boolean => {
+    if (handling || settled) { reply(409); return false; }
+    if (url.searchParams.getAll('state').length !== 1 || url.searchParams.get('state') !== state) { reply(400, 'Invalid login state.'); return false; }
     const code = url.searchParams.get('code');
     if (!code || url.searchParams.has('error')) {
-      res.writeHead(400).end('Login failed. Return to the terminal.');
+      reply(400, 'Login failed. Return to the terminal.');
+      handling = true;
       rejectCallback(new Error('authorization-denied'));
-      return;
+      return true;
     }
     handling = true;
     void (async () => {
       try {
         const response = await (opts.fetchImpl ?? fetch)(CODEX_OAUTH_TOKEN_URL, {
-          method: 'POST',
+          method: 'POST', redirect: 'error',
           signal: tokenAbort.signal,
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
           body: new URLSearchParams({
@@ -109,7 +106,7 @@ export async function loginWithCodexBrowser(opts: CodexBrowserLoginOpts = {}): P
           expires_in?: number; scope?: string; token_type?: string;
         };
         if (!token.access_token || !token.refresh_token) throw new Error('token-exchange');
-        if (settled) { res.writeHead(410).end(); return; }
+        if (settled || opts.signal?.aborted) { reply(410); return; }
         const saved = saveTokens('openai-codex', {
           accessToken: token.access_token,
           refreshToken: token.refresh_token,
@@ -119,33 +116,58 @@ export async function loginWithCodexBrowser(opts: CodexBrowserLoginOpts = {}): P
           tokenType: token.token_type ?? 'Bearer',
         }, { authMode: 'chatgpt', mirrorCodex: opts.mirrorCodex });
         debug.log('oauth.codex-browser', 'exchanged', { port });
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-          .end('<!doctype html><html lang="ko"><meta charset="utf-8"><body>로그인됨 — 터미널로 돌아가세요</body></html>');
+        reply(200, '로그인됨 — 터미널로 돌아가세요');
         resolveCallback(saved);
       } catch {
-        res.writeHead(400).end('Login failed. Return to the terminal.');
+        reply(400, 'Login failed. Return to the terminal.');
         rejectCallback(new Error('token-exchange'));
       }
     })();
+    return true;
+  };
+  const server = opts.preparePasteBack ? undefined : createServer((req, res) => {
+    let url: URL;
+    try { url = new URL(req.url ?? '/', redirectUri()); }
+    catch { res.writeHead(400).end(); return; }
+    if (req.method !== 'GET' || url.pathname !== '/auth/callback') {
+      res.writeHead(404).end();
+      return;
+    }
+    debug.log('oauth.codex-browser', 'callback', { port });
+    accept(url, (status, body) => res.writeHead(status, {
+      'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+    }).end(body));
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cancel = () => rejectCallback(new Error('cancelled'));
-  const onExit = () => server.close();
+  const onExit = () => server?.close();
   const onServerError = () => rejectCallback(new Error('port-unavailable'));
   let listening = false;
   try {
-    try { await listen(server, port); }
-    catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE' || port === 0) throw err;
-      await listen(server, 0);
+    if (server) {
+      try { await listen(server, port); }
+      catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE' || port === 0) throw err;
+        await listen(server, 0);
+      }
+      listening = true;
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('port-unavailable');
+      port = address.port;
+      server.on('error', onServerError);
+      process.once('SIGINT', cancel);
+      process.once('exit', onExit);
+    } else {
+      // Use the provider's registered redirect. No daemon-side listener is needed.
+      port = DEFAULT_PORT;
+      opts.preparePasteBack?.(value => {
+        const url = parseOAuthPasteBack(value, redirectUri());
+        return !!url && (!!url.searchParams.get('code') || url.searchParams.has('error')) &&
+          accept(url, () => {});
+      });
     }
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('port-unavailable');
-    listening = true;
-    port = address.port;
-    server.on('error', onServerError);
-    process.once('SIGINT', cancel);
-    process.once('exit', onExit);
+    if (opts.signal?.aborted) throw new Error('cancelled');
+    opts.signal?.addEventListener('abort', cancel, { once: true });
     timer = setTimeout(() => rejectCallback(new Error('timeout')), opts.timeoutMs ?? TIMEOUT_MS);
     const authorize = new URL(AUTHORIZE_URL);
     for (const [key, value] of Object.entries({
@@ -155,7 +177,10 @@ export async function loginWithCodexBrowser(opts: CodexBrowserLoginOpts = {}): P
       codex_cli_simplified_flow: 'true', originator: 'codex_cli_rs',
     })) authorize.searchParams.set(key, value);
     debug.log('oauth.codex-browser', 'started', { port });
-    if (!await (opts.openBrowser ?? openBrowser)(authorize.toString())) throw new Error('browser-unavailable');
+    const launch = opts.openBrowser ?? (opts.preparePasteBack ? () => false : openBrowser);
+    if (!await Promise.race([Promise.resolve(launch(authorize.toString())), callback.then(() => true)])) {
+      throw new Error('browser-unavailable');
+    }
     return await callback;
   } catch (err) {
     const reason = err instanceof Error && ['timeout', 'cancelled', 'browser-unavailable', 'authorization-denied', 'token-exchange'].includes(err.message)
@@ -166,10 +191,11 @@ export async function loginWithCodexBrowser(opts: CodexBrowserLoginOpts = {}): P
     settled = true;
     tokenAbort.abort();
     if (timer) clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', cancel);
     process.off('SIGINT', cancel);
     process.off('exit', onExit);
-    if (listening) server.close();
-    server.off('error', onServerError);
+    if (listening) server?.close();
+    server?.off('error', onServerError);
   }
 }
 

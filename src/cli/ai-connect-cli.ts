@@ -2,7 +2,7 @@
 // your AI» screen share. 🔗 src/onboarding/ai-connect.ts (engine) · graphs/policies/ai-connect.yaml (providers · no-AI choices)
 //   eln ai [--json]               the list: a row per provider — ✓ found here (presence only) or its sign-in / key commands
 //   eln ai login <codex|claude|agy>  the vendor's official sign-in (existing `eln login chatgpt|claude|google`), then re-detect
-//   eln ai code <CODE>                 the last row: a class · company · event code — redeemed here, the rows it gives turn ✓
+//   eln ai code <CODE>                 the last row: a class · company · event code — redeemed here, the rows it gives show «via code»
 //   eln ai key [--provider <id>]  one hidden paste → provider from the prefix → one tiny real call → vault → its CLI
 // Every probe is a dependency: the scenes run the real command on synthetic machines.
 import type { Command } from 'commander';
@@ -154,7 +154,7 @@ export function registerAiConnectCommand(program: Command, deps: ConnectCliDeps 
       show(r, o);
     });
 
-  connect.command('code <code>').description('The last row: a class · company · event code — redeemed on this device; the rows it gives turn ✓')
+  connect.command('code <code>').description('The last row: a class · company · event code — redeemed on this device; the rows it gives show «via code» (✓ only for what Elanous AI can use)')
     .option('--json')
     .action(async (code: string, _o: { json?: boolean }, cmd: Command) => {
       const o = cmd.optsWithGlobals() as { json?: boolean };

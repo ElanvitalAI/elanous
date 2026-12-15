@@ -2,6 +2,8 @@
 // LTS from the official index (never a number in code), compares the machine's `node`, and names a one-step official install.
 // elanous's own brain path does not need Node (it runs on elanous's runtime); the tools around it do (vendor installers, MCP servers).
 // The minimum and the index URL live in graphs/policies/subscription-sign-in.yaml (`node:`).
+import type { ShellAdapterDeps } from '../platform/default-shell.js';
+import { scriptInvocation } from '../plugin-hooks/shell-hook.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { debug } from '../debug/log.js';
@@ -43,9 +45,14 @@ export function latestLtsFromIndex(index: unknown): NodeLtsCheck['latestLts'] {
   return null;
 }
 
-/** The official install for a Node major: NodeSource packages on Debian/Fedora-family Linux (WSL included), Homebrew or the
- *  official .pkg on macOS. Each needs an admin password once (sudo) — the command says so by its own `sudo`. */
+/** The official install for a Node major: winget on Windows, NodeSource packages on Debian/Fedora-family Linux (WSL included),
+ *  Homebrew or the official .pkg on macOS. */
 export function nodeInstallCommand(nodeMajor: number, platform: NodeJS.Platform, distro: DistroFamily, hasBrew: boolean, version?: string, hasNode = false): string | null {
+  if (platform === 'win32') {
+    return hasNode
+      ? 'winget upgrade --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements'
+      : 'winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements';
+  }
   if (platform === 'darwin') {
     // An older Homebrew node is upgraded in place (`brew install` would leave it as is).
     if (hasBrew) return hasNode ? 'brew upgrade node' : 'brew install node';
@@ -82,7 +89,9 @@ export async function checkNodeLts(deps: NodeLtsDeps = {}): Promise<NodeLtsCheck
   const want = latestLts?.major ?? policy.node.minimumMajor;
   const outdated = installed === null || !(major(installed) >= want);
   const platform = deps.platform ?? process.platform;
-  const hasBrew = (deps.hasBrew ?? (() => spawnSync('brew', ['--version'], { stdio: 'ignore' }).status === 0))();
+  const hasBrew = platform === 'darwin'
+    ? (deps.hasBrew ?? (() => spawnSync('brew', ['--version'], { stdio: 'ignore' }).status === 0))()
+    : false;
   const install = outdated ? nodeInstallCommand(want, platform, (deps.distro ?? defaultDistro)(), hasBrew, latestLts?.version, installed !== null) : null;
   return { installed, latestLts, minimumMajor: policy.node.minimumMajor, outdated, install };
 }
@@ -96,15 +105,20 @@ export function formatNodeLts(c: NodeLtsCheck): string[] {
   return [`Node.js: ${now} · needed by some tools (installers, MCP servers) · ${fix}`];
 }
 
+type InstallExit = number | null | { exit: 127; reason: 'needs-sh'; error: string };
+
 /** The line after an install: done, or the failure with the command to run by hand. */
-export function nodeInstallResultLine(command: string, code: number | null): string {
+export function nodeInstallResultLine(command: string, code: InstallExit): string {
+  if (code !== null && typeof code === 'object') return code.error;
   return code === 0 ? 'Node.js install finished — open a new terminal so it is on PATH.' : `Node.js install did not finish (exit ${code ?? 'none'}). Run it yourself: ${command}`;
 }
 
 /** Run the install attached to the terminal (it may ask for the admin password once). */
-export function runNodeInstall(command: string): Promise<number | null> {
+export function runNodeInstall(command: string, deps: ShellAdapterDeps & { spawn?: typeof spawn } = {}): Promise<InstallExit> {
+  const shell = scriptInvocation(command, deps, 'bash');
+  if (!shell.found) return Promise.resolve({ exit: 127, reason: shell.reason, error: shell.error });
   return new Promise((resolve) => {
-    const child = spawn('bash', ['-c', command], { stdio: 'inherit' });
+    const child = (deps.spawn ?? spawn)(shell.path, shell.args, { stdio: 'inherit' });
     child.once('error', () => resolve(null));
     child.once('close', (code) => resolve(code));
   });

@@ -10,6 +10,16 @@
       "expect": "green",
       "greenSince": "2026-12-07",
       "reason": "Tagged census fallback skips an unreachable worker, then exactly one redispatch follows lease expiry."
+    },
+    "fleet/CHILD-HARNESS-BATCH-REMOTE-SPAWN-4": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "The production SSH adapter returns a remote CHILD_RESULT, skips an unreachable worker, redispatches once after lease expiry and spills an oversized receipt to an HQ artifact."
+    },
+    "fleet/CHILD-HARNESS-BATCH-REMOTE-SPAWN-6": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A remote receipt over the 16 MiB inline limit arrives through HQ as a byte-exact artifact path (0700/0600) with CHILD_RESULT as the summary's last line."
     }
   }
 }

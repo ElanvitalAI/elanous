@@ -154,3 +154,58 @@ export async function classifyLanes(cards: ReadonlyMap<string, LaneInput>, polic
   for (const { id, verdict } of rows) debug.log('lane', 'classify', { item: id, stage, ...verdict, p: probabilities.get(id) });
   return new Map(rows.map(({ id, verdict }) => [id, verdict]));
 }
+
+export type LaneWakeKind = 'receipt' | 'review' | 'author' | 'prereq' | 'door' | 'hold' | 'ready';
+export interface LaneWakeEvent { id: string; item: string; kind: LaneWakeKind; ref?: string }
+export interface LaneWakeReturn { id: string; event: LaneWakeEvent | { kind: 'clock' }; verdict: LaneVerdict }
+
+/** One ledger owns blocked inputs and consumes each wake event at most once. */
+export class LaneWakeLedger {
+  private readonly blocked = new Map<string, { input: LaneInput; due: number }>();
+  private readonly pending = new Map<string, { event: LaneWakeEvent; due: number }>();
+  private readonly seen = new Set<string>();
+
+  constructor(private readonly policy: LanePolicy, private readonly random: () => number = Math.random) {}
+
+  block(id: string, input: LaneInput, now: number): LaneVerdict {
+    const verdict = classifyLane(input, this.policy);
+    if (verdict.lane === 'blocked') {
+      this.blocked.set(id, { input, due: now + Math.max(1, Math.floor(this.random() * this.policy.jitterMs)) });
+    } else {
+      this.blocked.delete(id);
+      this.pending.delete(id);
+    }
+    return verdict;
+  }
+
+  event(event: LaneWakeEvent, now = Date.now()): boolean {
+    if (this.seen.has(event.id)) return false;
+    this.seen.add(event.id);
+    const entry = this.blocked.get(event.item);
+    if (!entry) return false;
+    const wake = classifyLane(entry.input, this.policy).wake ?? [];
+    const matches = wake.some(w => (w.kind === event.kind || (w.kind === 'door' && event.kind === 'receipt'))
+      && ((w.kind === 'door' && event.kind === 'receipt') || w.ref === undefined || w.ref === event.ref));
+    if (!matches || this.pending.has(event.item)) return false;
+    this.pending.set(event.item, { event, due: event.kind === 'receipt' ? now : now + Math.floor(this.random() * this.policy.jitterMs) });
+    return true;
+  }
+
+  tick(now: number): LaneWakeReturn[] {
+    const returned: LaneWakeReturn[] = [];
+    for (const [id, pending] of this.pending) {
+      if (returned.length >= this.policy.releaseMax) break;
+      const entry = this.blocked.get(id);
+      if (!entry) { this.pending.delete(id); continue; }
+      if (now < pending.due) continue;
+      this.pending.delete(id);
+      returned.push({ id, event: pending.event, verdict: this.block(id, entry.input, now) });
+    }
+    for (const [id, entry] of this.blocked) {
+      if (returned.length >= this.policy.releaseMax) break;
+      if (this.pending.has(id) || now < entry.due || returned.some(row => row.id === id)) continue;
+      returned.push({ id, event: { kind: 'clock' }, verdict: this.block(id, entry.input, now) });
+    }
+    return returned;
+  }
+}

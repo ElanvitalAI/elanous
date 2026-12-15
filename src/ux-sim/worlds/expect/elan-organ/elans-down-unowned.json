@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELANS-DOWN-UNOWNED": {
+      "expect": "green",
+      "greenSince": "2026-12-14 ELANS-DOWN-UNOWNED",
+      "reason": "The supervisor contract scenes exercise owned deviations, doctor checkpoints, and judge admission against literal expectations."
+    }
+  }
+}

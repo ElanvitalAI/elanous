@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/WORKER-HOST-SSH-MESH-5-3": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The shipped guardian baseline YAML runs through the generic converge program, its sanitized argv reaches the shared res-ops mesh-check op (GUARDIAN receipt), and malformed YAML argv is refused with no receipt."
+    }
+  }
+}

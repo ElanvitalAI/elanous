@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-APPEND-WHEN-PUSH-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The PR lands before the release append picks the repair from main."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-SHELL-MIGRATE-CLI
+    module: src/ux-sim/sim-world/desktop/win-shell-migrate-cli.ts
+  - id: WIN-SHELL-MIGRATE-CLI-EDGES
+    module: src/ux-sim/sim-world/desktop/win-shell-migrate-cli.ts

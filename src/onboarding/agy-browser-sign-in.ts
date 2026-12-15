@@ -125,8 +125,12 @@ export async function agyBrowserSignIn(
       recentLines.length = 0;
       terminal.write('\r');
     }
-    const url = googleOAuthUrl(text);
-    if (url && !openedUrls.has(url)) {
+    // A quiet PTY is not proof that a URL has ended: require a line break or
+    // an explicit URL delimiter before opening it, even after a long pause.
+    const rawText = stripVTControlCharacters(line);
+    const url = googleOAuthUrl(rawText);
+    const urlTerminated = url && (!settled || rawText.indexOf(url) + url.length < rawText.length);
+    if (url && urlTerminated && !openedUrls.has(url)) {
       openedUrls.add(url);
       openUrl(url);
     }

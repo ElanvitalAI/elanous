@@ -12,11 +12,19 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { newId, newSeatToken, newShareCode, sha256 } from './policy.js';
 
+interface RecoveryRow {
+  entry_id: string; job: string; job_ref: string; created_at: string;
+  recover_state: 'open' | 'polling' | 'failed' | 'recovered';
+  recover_attempts: number; recover_until: number | null; recover_output: string | null;
+}
+
 export type GrantStatus = 'active' | 'paused' | 'revoked';
 export interface GrantRow {
   id: string; label: string; provider: string; secret_ref: string;
   budget_micros: number; per_seat_micros: number; expires_at: string; allow_json: string;
   runs_per_hour: number; concurrent: number; status: GrantStatus; created_at: string; revoked_at: string | null; valid_from?: string | null; key_prefix?: string | null; workspace?: string | null;
+  /** CLASS-MODEL-LUNA-TERRA — the class model the instructor picked (a model id from the policy's choices) · null = the policy default */
+  model?: string | null;
 }
 export interface CodeRow { code: string; grant_id: string; seats: number; expires_at: string | null; created_at: string; revoked_at: string | null }
 export interface SeatRow { id: string; grant_id: string; code: string; install_hash: string; name: string; token_sha256: string; redeemed_at: string; revoked_at: string | null; redeem_key_sha256: string | null; released_at?: string | null }
@@ -68,17 +76,46 @@ export class GrantStore {
     try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN valid_from TEXT'); } catch { /* already there */ }
     try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN key_prefix TEXT'); } catch { /* already there */ }
     try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN workspace TEXT'); } catch { /* already there */ }
+    try { this.db.exec('ALTER TABLE compute_grants ADD COLUMN model TEXT'); } catch { /* already there */ }
     // a seat its holder gave back (a paid account of their own) frees its place on the code
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN released_at TEXT'); } catch { /* already there */ }
     // the redeemer's retry key (sha256) — a lost redeem answer can be asked again by the same device, never by another
     try { this.db.exec('ALTER TABLE compute_grant_seats ADD COLUMN redeem_key_sha256 TEXT'); } catch { /* already there */ }
+    this.db.transaction(() => {
+      const columns = new Set(this.db.query<{ name: string }, []>('PRAGMA table_info(compute_grant_ledger)').all().map(c => c.name));
+      for (const field of ['request_id TEXT', 'recover_state TEXT', 'recover_attempts INTEGER', 'recover_until INTEGER', 'recover_output TEXT']) {
+        if (!columns.has(field.split(' ')[0]!)) this.db.exec(`ALTER TABLE compute_grant_ledger ADD COLUMN ${field}`);
+      }
+      this.db.exec('CREATE INDEX IF NOT EXISTS compute_grant_recovery ON compute_grant_ledger(seat_id, request_id) WHERE request_id IS NOT NULL');
+    }).immediate();
   }
+
+  recovery(seat: string, requestId: string) {
+    return this.db.query<RecoveryRow, [string, string]>(`SELECT entry_id, job, job_ref, created_at,
+      recover_state, recover_attempts, recover_until, recover_output FROM compute_grant_ledger
+      WHERE seat_id=? AND request_id=? AND kind='settle' AND delta_micros<0 ORDER BY rowid DESC LIMIT 1`).get(seat, requestId);
+  }
+
+  // Fence a stalled worker by attempt number. A crashed relay can be replaced once its polling lease expires.
+  claimRecovery(row: RecoveryRow, now: number, until: number) {
+    return this.db.query(`UPDATE compute_grant_ledger SET recover_state='polling', recover_attempts=recover_attempts+1, recover_until=?
+      WHERE entry_id=? AND recover_attempts=? AND (recover_state='open' OR (recover_state='polling' AND (recover_until IS NULL OR recover_until<=?)))`)
+      .run(until, row.entry_id, row.recover_attempts, now).changes === 1;
+  }
+
+  finishRecovery(row: RecoveryRow, state: 'open' | 'failed' | 'recovered', output?: Record<string, unknown>) {
+    const changed = this.db.query(`UPDATE compute_grant_ledger SET recover_state=?, recover_output=?, recover_until=NULL
+      WHERE entry_id=? AND recover_state='polling' AND recover_attempts=?`)
+      .run(state, output ? JSON.stringify(output) : null, row.entry_id, row.recover_attempts + 1).changes;
+    if (changed !== 1) throw new Error('recovery ownership lost');
+  }
+
   private iso(): string { return this.now().toISOString(); }
 
-  createGrant(g: { label: string; provider: string; secretRef: string; budgetMicros: number; perSeatMicros: number; expiresAt: string; allow: string[]; runsPerHour: number; concurrent: number; validFrom?: string | null; keyPrefix?: string | null; workspace?: string | null }): GrantRow {
+  createGrant(g: { label: string; provider: string; secretRef: string; budgetMicros: number; perSeatMicros: number; expiresAt: string; allow: string[]; runsPerHour: number; concurrent: number; validFrom?: string | null; keyPrefix?: string | null; workspace?: string | null; model?: string | null }): GrantRow {
     const id = newId('grant');
-    this.db.query(`INSERT INTO compute_grants (id, label, provider, secret_ref, budget_micros, per_seat_micros, expires_at, allow_json, runs_per_hour, concurrent, status, created_at, revoked_at, valid_from, key_prefix, workspace) VALUES (?,?,?,?,?,?,?,?,?,?,'active',?,NULL,?,?,?)`).run(
-      id, g.label, g.provider, g.secretRef, g.budgetMicros, g.perSeatMicros, g.expiresAt, JSON.stringify(g.allow), g.runsPerHour, g.concurrent, this.iso(), g.validFrom ?? null, g.keyPrefix ?? null, g.workspace ?? null);
+    this.db.query(`INSERT INTO compute_grants (id, label, provider, secret_ref, budget_micros, per_seat_micros, expires_at, allow_json, runs_per_hour, concurrent, status, created_at, revoked_at, valid_from, key_prefix, workspace, model) VALUES (?,?,?,?,?,?,?,?,?,?,'active',?,NULL,?,?,?,?)`).run(
+      id, g.label, g.provider, g.secretRef, g.budgetMicros, g.perSeatMicros, g.expiresAt, JSON.stringify(g.allow), g.runsPerHour, g.concurrent, this.iso(), g.validFrom ?? null, g.keyPrefix ?? null, g.workspace ?? null, g.model ?? null);
     return this.grant(id)!;
   }
   grant(id: string): GrantRow | null { return this.db.query<GrantRow, [string]>('SELECT * FROM compute_grants WHERE id = ?').get(id) ?? null; }
@@ -198,7 +235,7 @@ export class GrantStore {
   }
 
   /** The one admission door: every check and the hold in one write transaction (two seats cannot both take the last dollar). */
-  admitRun(token: string, job: { id: string; runnable: boolean; holdMicros: number }):
+  admitRun(token: string, job: { id: string; runnable: boolean; holdMicros: number; maxRunsPerSeat?: number }):
     { ok: true; grant: GrantRow; seat: SeatRow; jobRef: string } | { ok: false; refusal: RefusalCode; grant?: GrantRow; seat?: SeatRow } {
     return this.db.transaction(() => {
       const seat = this.seatByToken(token);
@@ -216,15 +253,25 @@ export class GrantStore {
       if (this.committed(grant.id, seat.id) + job.holdMicros > grant.per_seat_micros) return no('seat-cap-reached');
       if (this.openHolds(seat.id) >= grant.concurrent) return no('busy');
       if (this.runsSince(seat.id, new Date(now.getTime() - 3600_000).toISOString()) >= grant.runs_per_hour) return no('rate-limited');
+      if (job.maxRunsPerSeat !== undefined) {
+        // Each hold counts until a zero-cost settlement returns it in full.
+        const live = this.db.query<{ n: number }, [string, string]>(
+          `SELECT COUNT(*) n FROM compute_grant_ledger h
+           LEFT JOIN compute_grant_ledger s ON s.grant_id=h.grant_id AND s.job_ref=h.job_ref AND s.kind='settle'
+           WHERE h.seat_id=? AND h.job=? AND h.kind='hold' AND (s.delta_micros IS NULL OR s.delta_micros<0)`
+        ).get(seat.id, job.id)!.n;
+        const cap = Math.max(1, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(job.maxRunsPerSeat)));
+        if (live >= cap) return no('seat-cap-reached');
+      }
       const jobRef = newId('run');
-      this.db.query(`INSERT INTO compute_grant_ledger VALUES (?,?,?,?,?,'hold',?,NULL,?)`).run(newId('led'), grant.id, seat.id, jobRef, job.id, -job.holdMicros, now.toISOString());
+      this.db.query(`INSERT INTO compute_grant_ledger (entry_id,grant_id,seat_id,job_ref,job,kind,delta_micros,seconds,created_at) VALUES (?,?,?,?,?,'hold',?,NULL,?)`).run(newId('led'), grant.id, seat.id, jobRef, job.id, -job.holdMicros, now.toISOString());
       return { ok: true as const, grant, seat, jobRef };
     }).immediate();
   }
 
   /** Close a run: settle the real cost — an overrun past the hold is kept in the ledger (it counts against the budget, so the
    *  next admission sees it) — and release what the run did not use. Idempotent. */
-  settle(grantId: string, jobRef: string, costMicros: number, seconds: number): { settled: number; released: number; overrun: number } {
+  settle(grantId: string, jobRef: string, costMicros: number, seconds: number, requestId?: string): { settled: number; released: number; overrun: number } {
     return this.db.transaction(() => {
       const hold = this.db.query<{ seat_id: string; job: string; delta_micros: number }, [string, string]>(`SELECT seat_id, job, delta_micros FROM compute_grant_ledger WHERE grant_id=? AND job_ref=? AND kind='hold'`).get(grantId, jobRef);
       if (!hold) throw new Error(`no hold ${jobRef}`);
@@ -232,8 +279,9 @@ export class GrantStore {
       const settled = Math.max(0, Math.round(costMicros));
       const released = Math.max(0, held - settled);
       const iso = this.iso();
-      this.db.query(`INSERT OR IGNORE INTO compute_grant_ledger VALUES (?,?,?,?,?,'settle',?,?,?)`).run(newId('led'), grantId, hold.seat_id, jobRef, hold.job, -settled, seconds, iso);
-      this.db.query(`INSERT OR IGNORE INTO compute_grant_ledger VALUES (?,?,?,?,?,'release',?,NULL,?)`).run(newId('led'), grantId, hold.seat_id, jobRef, hold.job, released, iso);
+      this.db.query(`INSERT OR IGNORE INTO compute_grant_ledger (entry_id,grant_id,seat_id,job_ref,job,kind,delta_micros,seconds,created_at,request_id,recover_state,recover_attempts) VALUES (?,?,?,?,?,'settle',?,?,?,?,?,?)`).run(newId('led'), grantId, hold.seat_id, jobRef, hold.job, -settled, seconds, iso,
+        settled && requestId ? requestId : null, settled && requestId ? 'open' : null, settled && requestId ? 0 : null);
+      this.db.query(`INSERT OR IGNORE INTO compute_grant_ledger (entry_id,grant_id,seat_id,job_ref,job,kind,delta_micros,seconds,created_at) VALUES (?,?,?,?,?,'release',?,NULL,?)`).run(newId('led'), grantId, hold.seat_id, jobRef, hold.job, released, iso);
       return { settled, released, overrun: Math.max(0, settled - held) };
     }).immediate();
   }

@@ -66,6 +66,26 @@ test('in a browser tab (no desktop frame guard) the app is never framed: it open
   expect([link?.getAttribute('href'), link?.getAttribute('target'), link?.getAttribute('rel')]).toEqual(['https://photo-booth--kd.elanous.app/', '_blank', 'noopener noreferrer']);
 });
 
+test('a browser shell with the app frame guard embeds a hosted app with consented camera', async () => {
+  Object.assign(globalThis, { navigator: { userAgent: 'Mozilla/5.0 Chrome/131' } });
+  Object.assign(window, { isSecureContext: true });
+  const guard = document.createElement('meta');
+  guard.name = 'elanous-app-frame-guard';
+  document.head.append(guard);
+  requestOpenApp(storage, cellLayoutPolicy(), null, {
+    id: 'photo-booth', name: 'Photo Booth', entry: 'https://photo-booth--alice.elanous.app/', allow: ['camera'],
+  });
+
+  await mount();
+
+  const frame = host.querySelector('iframe[data-elanous-app-cell="photo-booth"]');
+  expect(frame?.getAttribute('src')).toBe('https://photo-booth--alice.elanous.app/');
+  expect(frame?.getAttribute('allow')).toBe("camera; microphone 'none'");
+  const sandbox = frame?.getAttribute('sandbox')?.split(' ');
+  expect(sandbox).toContain('allow-same-origin');
+  expect(sandbox).not.toContain('allow-top-navigation');
+});
+
 test('an app on the page origin runs without allow-same-origin', async () => {
   Object.assign(globalThis, { navigator: { userAgent: 'Mozilla/5.0 Electron/45.6.1' } });
   requestOpenApp(storage, cellLayoutPolicy(), null, { id: 'inside', name: 'Inside', entry: 'https://app.elanous.local/x/', allow: [] });

@@ -1,5 +1,6 @@
 // self-implement seam — worktreeHasChanges(버그A·self-commit 감지) + featurePrompt(버그B·PR 금지).
 import { setDefaultTimeout, test, expect, describe, beforeEach, afterEach, spyOn } from 'bun:test';
+import { withTestEnv } from '../../test/helpers/with-test-home.js';
 import { debug } from '../debug/log.js';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -1803,7 +1804,7 @@ describe('changedFileTypecheck — #2 변경파일 스코프 tsc 게이트', () 
     }
   });
 
-  test('base scopes only paths present at the fork, falls back for exclusively new paths, and keeps ambient declarations', () => {
+  test('base scopes only paths present at the fork, falls back for exclusively new paths, and keeps ambient declarations', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'typecheck-base-new-file-'));
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
@@ -1819,10 +1820,12 @@ describe('changedFileTypecheck — #2 변경파일 스코프 tsc 게이트', () 
       git(cwd, 'commit', '-m', 'base');
       writeFileSync(join(cwd, 'src/new.ts'), 'export const added: number = PROJECT_GLOBAL;\n');
 
-      expect(mergeBaseDiagnostics(cwd, 'tsconfig.gate.json', ['src/existing.ts', 'src/new.ts'])).toEqual([]);
-      expect(log).toHaveBeenCalledWith('typecheck.gate', 'base-diagnostics', { config: 'tsconfig.gate.json', scopedConfigUsed: true });
-      expect(mergeBaseDiagnostics(cwd, 'tsconfig.gate.json', ['src/new.ts'])).toEqual([]);
-      expect(log).toHaveBeenCalledWith('typecheck.gate', 'base-diagnostics', { config: 'tsconfig.gate.json', scopedConfigUsed: false });
+      await withTestEnv({ ELANOUS_TSC_SLOT_DIR: join(cwd, '.git', 'tsc-slots'), ELANOUS_TSC_SLOTS: '1' }, () => {
+        expect(mergeBaseDiagnostics(cwd, 'tsconfig.gate.json', ['src/existing.ts', 'src/new.ts'])).toEqual([]);
+        expect(log).toHaveBeenCalledWith('typecheck.gate', 'base-diagnostics', { config: 'tsconfig.gate.json', scopedConfigUsed: true });
+        expect(mergeBaseDiagnostics(cwd, 'tsconfig.gate.json', ['src/new.ts'])).toEqual([]);
+        expect(log).toHaveBeenCalledWith('typecheck.gate', 'base-diagnostics', { config: 'tsconfig.gate.json', scopedConfigUsed: false });
+      });
       expect(git(cwd, 'worktree', 'list', '--porcelain').stdout.match(/^worktree /gm)).toHaveLength(1);
     } finally {
       log.mockRestore();
@@ -1830,7 +1833,7 @@ describe('changedFileTypecheck — #2 변경파일 스코프 tsc 게이트', () 
     }
   }, 30_000);
 
-  test('default base diagnostics uses a dependency-linked merge-base worktree and cleans it up', () => {
+  test('default base diagnostics uses a dependency-linked merge-base worktree and cleans it up', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'typecheck-base-worktree-'));
     try {
       mkdirSync(join(cwd, 'src'), { recursive: true });
@@ -1847,7 +1850,8 @@ describe('changedFileTypecheck — #2 변경파일 스코프 tsc 게이트', () 
       const line = "src/consumer.ts(2,14): error TS2741: Property 'required' is missing in type '{ stable: string; }' but required in type 'Model'.";
       const baseLog = spyOn(debug, 'log').mockImplementation(() => {});
       try {
-        const result = changedFileTypecheck(cwd, ['src/model.ts'], () => completed(line));
+        const result = await withTestEnv({ ELANOUS_TSC_SLOT_DIR: join(cwd, '.git', 'tsc-slots'), ELANOUS_TSC_SLOTS: '1' },
+          () => changedFileTypecheck(cwd, ['src/model.ts'], () => completed(line)));
         expect(result).toMatchObject({ passed: false, checked: 2, errors: 1 });
         expect(baseLog).toHaveBeenCalledWith('typecheck.gate', 'base-diagnostics', { config: 'tsconfig.gate.json', scopedConfigUsed: true });
       } finally {

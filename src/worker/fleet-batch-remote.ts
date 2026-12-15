@@ -1,15 +1,58 @@
 // The HQ batch owns the cell claim. The selected worker owns capsule execution and cleanup.
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { remoteHomePath, shellQuote } from '../kit/fleet-conductor/index.js';
-import type { BatchEnvelope, BatchRemoteDispatch } from './fleet-batch.js';
+import { batchHostFromFact, loadFleetConductorPolicy, readLedger } from '../kit/fleet-conductor/graph-nodes.js';
+import { hostsByTag, newWorkHold, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { batchSlots, type BatchEnvelope, type BatchRemoteDispatch, type BatchRemoteRoom, type FleetBatchPolicy } from './fleet-batch.js';
+import { liveFleetIdentity } from './fleet-hq.js';
 import { loadFleetPoolPolicy } from './fleet-pool.js';
 import { loadRemoteUniversePolicy } from './remote-universe.js';
 import type { FleetCollect, FleetSpawnRequest } from './fleet.js';
 import { runFleetBatch, liveBatchHost, loadFleetBatchPolicy, type BatchFleet, type RunFleetBatchInput } from './fleet-batch.js';
 import { collectChild, createLiveSubagentOverflow, type LiveOverflowOptions } from './subagent-overflow.js';
+import { createResultSpill, defaultArtifactRoot, spilledEnvelope } from './fleet-batch-remote-result.js';
+import { batchDispatchEnv } from './fleet-batch-run-record.js';
+import { debug } from '../debug/log.js';
 
 const capsuleCommand = 'run-capsule';
+
+/** Size remote room with the same CPU/RAM policy used by the batch on the worker. */
+export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options: {
+  readonly facts?: ResourceFacts;
+  readonly stateRoot?: string;
+  readonly now?: Date;
+  /** HQ-IDENTITY-ALIAS-HOSTNAME: admit only hosts verified distinct from the HQ (fleetIdentity.remote). Absent: every ledger hand. */
+  readonly admit?: (host: string) => boolean;
+} = {}): BatchRemoteRoom {
+  const now = options.now ?? new Date();
+  const facts = options.facts ?? resourceFacts({ fresh: true, now });
+  const root = options.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot();
+  const holds = readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }).hostHolds ?? {};
+  const cap = loadFleetConductorPolicy().placement.hostLoadPerCpuMax;
+  const hands = new Set(hostsByTag('role:hand', { facts }));
+  const slots: Record<string, number> = Object.create(null);
+  const skipped: string[] = [];
+  for (const fact of facts.hosts) {
+    const host = fact.host;
+    if (!hands.has(host) || fact.source !== 'ledger' || fact.hq
+      || host.toLowerCase().split('.')[0] === local.toLowerCase().split('.')[0]) continue;
+    if (options.admit && !options.admit(host)) { skipped.push(`${host}: identity not verified distinct from HQ`); continue; }
+    const hold = holds[host];
+    const unavailable = hold && Date.parse(hold.until) > now.getTime() ? `quarantined (${hold.why})`
+      : newWorkHold(host, facts) ?? (fact.health !== 'healthy' ? `health ${fact.health}` : null);
+    const capacity = batchHostFromFact(fact);
+    const reason = unavailable ?? (!capacity ? 'CPU/RAM measurements unavailable'
+      : capacity.load1! / capacity.cpus >= cap ? `load per core at or above ${cap}` : null);
+    if (reason || !capacity) { skipped.push(`${host}: ${reason}`); continue; }
+    const room = batchSlots(capacity, policy);
+    if (room.slots > 0) slots[host] = room.slots;
+    else skipped.push(`${host}: no ${room.limitedBy.toUpperCase()} slots`);
+  }
+  return { slots, skipped };
+}
 
 export function createRemoteBatchFleet(host: string, options: LiveOverflowOptions): BatchFleet {
   const port = createLiveSubagentOverflow(options);
@@ -64,10 +107,16 @@ export function createRemoteBatchFleet(host: string, options: LiveOverflowOption
   };
 }
 
+function liveCapsuleCapacity() {
+  const host = liveBatchHost();
+  const { hqHost, hqIdentity } = liveFleetIdentity(host.hostname);
+  return { host, policy: loadFleetBatchPolicy(), hqHost, hqIdentity };
+}
+
 /** EOF means the caller disconnected. A stop frame carries the caller's reason into capsule cleanup. */
 export async function runRemoteFleetCapsule(
   request: FleetSpawnRequest, fleet: BatchFleet, control: NodeJS.ReadableStream,
-  capacity: Pick<RunFleetBatchInput, 'host' | 'policy'> = { host: liveBatchHost(), policy: loadFleetBatchPolicy() },
+  capacity: Pick<RunFleetBatchInput, 'host' | 'policy' | 'hqHost' | 'hqIdentity'> = liveCapsuleCapacity(),
 ): Promise<FleetCollect> {
   if (request.target !== 'child-harness' || typeof request.goal !== 'string' || !request.goal.trim()) {
     throw new Error('Invalid remote child-harness envelope');
@@ -118,9 +167,28 @@ export async function runRemoteFleetCapsule(
   }
 }
 
-export function liveBatchRemote(origin: string, timeoutMs: number): BatchRemoteDispatch {
+/** Sim seams — absent = the ssh binary · `<nexus root>/<batch_result.artifact_dir>` · remote-universe.yaml batch_result. */
+export interface LiveBatchRemoteSeams {
+  readonly exec?: (argv: readonly string[], signal?: AbortSignal) => ChildProcessWithoutNullStreams;
+  readonly artifactRoot?: string;
+  readonly inlineMaxBytes?: number;
+  readonly artifactMaxBytes?: number;
+}
+
+const MIB = 1024 * 1024; // not-policy: unit conversion
+const HOUR_MS = 3_600_000;
+
+const spawnSsh = (argv: readonly string[], signal?: AbortSignal): ChildProcessWithoutNullStreams =>
+  spawn('ssh', [...argv], { stdio: ['pipe', 'pipe', 'pipe'], signal });
+
+/** `dispatch.runId` = the HQ batch run id (fleet-cli `contract.run`) — carried to the worker with a fresh attempt id per run;
+ *  the worker runs a dispatched batch here only with both signal and run id (FLEET-BATCH-REMOTE-PLACEMENT r2). */
+export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBatchRemoteSeams = {},
+  dispatch: { readonly runId?: string } = {}): BatchRemoteDispatch {
   const { leaseTtlS, tickS } = loadFleetPoolPolicy();
-  const { repoDir, meshProbeTimeoutS } = loadRemoteUniversePolicy();
+  const { repoDir, meshProbeTimeoutS, batchResult } = loadRemoteUniversePolicy();
+  const inlineMaxBytes = seams.inlineMaxBytes ?? batchResult.inlineMaxMb * MIB;
+  const artifactMaxBytes = seams.artifactMaxBytes ?? batchResult.artifactMaxMb * MIB;
   const leaseMs = leaseTtlS * 1000;
   const probeMs = meshProbeTimeoutS * 1000;
   // Compare the Git blob identity so an origin containing credentials stays on HQ.
@@ -129,9 +197,9 @@ export function liveBatchRemote(origin: string, timeoutMs: number): BatchRemoteD
   const enterRepo = `cd ${remoteHomePath(repoDir)} && test "$(git config --get remote.origin.url | git hash-object --stdin)" = ${identity}`;
   const ssh = (host: string, script: string, signal?: AbortSignal) => {
     if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host)) throw new Error('Invalid batch host name');
-    return spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${meshProbeTimeoutS}`,
+    return (seams.exec ?? spawnSsh)(['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${meshProbeTimeoutS}`,
       '-o', `ServerAliveInterval=${Math.min(tickS, meshProbeTimeoutS)}`, '-o', 'ServerAliveCountMax=1',
-      host, `bash -lc ${shellQuote(script)}`], { stdio: ['pipe', 'pipe', 'pipe'], signal });
+      host, `bash -lc ${shellQuote(script)}`], signal);
   };
 
   return {
@@ -143,13 +211,18 @@ export function liveBatchRemote(origin: string, timeoutMs: number): BatchRemoteD
     async run(host, goal, signal, renewClaim) {
       // HQ owns the cell claim. The worker gets the goal without a second cell claim.
       const { cellId: _cellId, ...payload } = goal;
+      const lease = randomUUID();
+      const dispatchEnv = [`${batchDispatchEnv.dispatched}=1`, `${batchDispatchEnv.lease}=${lease}`,
+        ...(dispatch.runId ? [`${batchDispatchEnv.run}=${shellQuote(dispatch.runId)}`] : [])].join(' ');
+      debug.log('fleet-batch', 'dispatch-attempt', { runId: dispatch.runId ?? null, lease, executionHost: host, goalId: goal.id ?? null });
       // Enable job control so the background CLI handles SIGINT for stop/cleanup.
       // Keep the SSH stdin open as an attempt lease. EOF or a missed renewal ends it.
       const script = [
         `${enterRepo} || exit 1`,
         `IFS= read -r -t ${leaseTtlS} goal || exit 255`,
         'set -m',
-        'eln fleet batch --goals-file - --json <<< "$goal" &',
+        // This worker owns the attempt even if its measured room disappears after placement.
+        `${dispatchEnv} eln fleet batch --goals-file - --json <<< "$goal" &`,
         'batch=$!',
         `while kill -0 "$batch" 2>/dev/null; do
           if ! IFS= read -r -t ${leaseTtlS} renewal; then
@@ -162,9 +235,12 @@ export function liveBatchRemote(origin: string, timeoutMs: number): BatchRemoteD
       ].join('\n');
 
       const child = ssh(host, script, signal);
+      // CHILD-HARNESS-BATCH-REMOTE-SPAWN-6: a receipt past the inline limit is kept whole as an HQ artifact, never truncated.
+      const spill = createResultSpill({ inlineMaxBytes, artifactMaxBytes, artifactKeepMs: batchResult.artifactKeepH * HOUR_MS,
+        artifactRoot: seams.artifactRoot ?? defaultArtifactRoot(batchResult.artifactDir) });
       const output = collectChild(child, null,
         { keepStdin: true,
-         timeoutMs: timeoutMs + leaseMs, capBytes: 16 * 1024 * 1024 });
+         timeoutMs: timeoutMs + leaseMs, capBytes: inlineMaxBytes, onStdout: (chunk) => spill.write(chunk) });
       const beat = () => { if (!child.stdin.writableNeedDrain) child.stdin.write('\n'); };
       child.stdin.write(JSON.stringify([payload]) + '\n');
       let timer: ReturnType<typeof setTimeout>;
@@ -174,18 +250,29 @@ export function liveBatchRemote(origin: string, timeoutMs: number): BatchRemoteD
         timer = setTimeout(renew, tickS * 1000);
       };
       timer = setTimeout(renew, tickS * 1000);
-      const result = await output.finally(() => clearTimeout(timer));
-      if (result.code === null || result.code === 255) return { state: 'lost', detail: 'worker connection closed' };
+      const failed = (summary: string) => ({ state: 'finished' as const, envelope: {
+        id: goal.id!, goal: goal.goal, lane: '', workerId: null, state: 'failed' as const, left: [], summary,
+      } });
+      const result = await output.catch((error: unknown) => {
+        spill.discard();
+        // The worker answered, too much: the same goal elsewhere answers the same way — fail it, never redispatch.
+        if (spill.refused) return null;
+        throw error;
+      }).finally(() => clearTimeout(timer));
+      if (result === null) return failed(`remote receipt exceeded the ${artifactMaxBytes}-byte artifact cap — refused`);
+      let kept = false;
       try {
-        const envelope = (JSON.parse(result.stdout) as { envelopes?: BatchEnvelope[] }).envelopes?.[0];
+        if (result.code === null || result.code === 255) return { state: 'lost', detail: 'worker connection closed' };
+        const envelope = (JSON.parse(spill.text()) as { envelopes?: BatchEnvelope[] }).envelopes?.[0];
         if (envelope && envelope.id === goal.id && typeof envelope.summary === 'string' && Array.isArray(envelope.left)) {
-          return { state: 'finished', envelope };
+          if (!spill.path) return { state: 'finished', envelope };
+          kept = true;
+          return { state: 'finished', envelope: spilledEnvelope(envelope, spill, inlineMaxBytes, batchResult.summaryTailChars) };
         }
-      } catch { /* missing or invalid worker receipt */ }
-      return { state: 'finished', envelope: {
-        id: goal.id!, goal: goal.goal, lane: '', workerId: null, state: 'failed', left: [],
-        summary: `worker batch exited ${result.code} without a valid receipt${result.stderr.trim() ? `: ${result.stderr.trim().slice(-500)}` : ''}`,
-      } };
+      } catch { /* missing or invalid worker receipt */ } finally {
+        if (!kept) spill.discard();
+      }
+      return failed(`worker batch exited ${result.code} without a valid receipt${result.stderr.trim() ? `: ${result.stderr.trim().slice(-500)}` : ''}`);
     },
   };
 }

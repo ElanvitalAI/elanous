@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUP-WORKER-STALL-RECOVERED": {
+      "expect": "green",
+      "greenSince": "2026-12-15 SUPERVISE-VIA-WORKER-REGISTRY-8",
+      "reason": "run-doctor plans one restart for a stalled hand worker, the worker recovers before the act, and the census recheck refuses the restart with zero seat-control calls."
+    }
+  }
+}

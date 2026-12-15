@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-DYNAMIC-APP-PERMISSIONS
+    module: src/ux-sim/sim-world/desktop/win-native-dynamic-app-permissions.ts
+  - id: WIN-NATIVE-DYNAMIC-APP-PERMISSIONS-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-dynamic-app-permissions.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-DEMOTED-CORE-COUNTS-OPEN": {
+      "expect": "green",
+      "reason": "Demoted model core stays open through the cap and delta retains the failure reason.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-BRAIN-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-BRAIN-SCENE",
+      "reason": "Native setup verifies Codex over stdio through the win32 codex.cmd launch seam and restarts Nexus. Desktop ACP chat sends hello and reads the completed assistant message from the daemon session store."
+    },
+    "desktop/WIN-NATIVE-BRAIN-SCENE-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-BRAIN-SCENE",
+      "reason": "The missing Codex row offers the official installation guide and refresh. Cancelled OAuth leaves the AI list ready for retry."
+    }
+  }
+}

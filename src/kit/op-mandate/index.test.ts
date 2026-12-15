@@ -1,4 +1,4 @@
-import { exerciseOrganFlap } from '../../ux-sim/sim-world/supervisors/elans-down-unowned.js';
+import { exerciseOrganFlap, exerciseStoppedOrgans } from '../../ux-sim/sim-world/supervisors/elans-down-unowned.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +42,10 @@ test('live: revive acts start detached (every dead Elan in roll-call order) — 
     // no tick files under this root → every roll-call Elan is down → one revive per Elan, all detached
     expect(row.heal?.door).toBe('revive');
     expect(waited).toEqual([]);
-    expect(started[0]).toBe('loop agent guardian tick');
+    expect(started.slice(0, 3)).toEqual([
+      'loop agent guardian tick', 'loop agent steward-mail tick', 'loop agent run-doctor tick',
+    ]);
+    expect(row.deviations).toContainEqual(expect.objectContaining({ key: 'elans-down:RUN-DOCTOR', severity: 1, owner: 'RUN-DOCTOR' }));
     expect(started.length).toBe(loadMandate().revival.roll_call.length);
     expect((row as { rc?: number | null }).rc).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -192,5 +195,18 @@ for (const downAfterMin of [16, 30]) test(`RUN-DOCTOR down again ${downAfterMin}
       expect(row).not.toHaveProperty('flap');
       expect(cards).toHaveLength(0);
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('CEO tick reports the first observed stop cause for both R&R organs', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'op-ceo-stopped-'));
+  try {
+    const rows = await exerciseStoppedOrgans(root);
+    expect(rows.find(row => row.key === 'elans-down:RUN-DOCTOR')).toMatchObject({
+      severity: 1, owner: 'RUN-DOCTOR', cause: 'tick timeout 600000ms SIGTERM',
+    });
+    expect(rows.find(row => row.key === 'elans-down:JUDGE-BUTLER')).toMatchObject({
+      severity: 1, owner: 'JUDGE-BUTLER', cause: 'worker exited with code 1',
+    });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

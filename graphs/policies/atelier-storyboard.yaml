@@ -1,0 +1,69 @@
+seconds: [6, 15, 30]
+default_seconds: 15
+aspects: ['9:16', '1:1', '16:9']
+step: 0.5
+fps: 24
+regen_max: 2
+confirm_over_usd: 1
+concurrency: 1
+long_edge: 1280
+preview_bytes: 67108864
+window: { width: 1380, height: 900 }
+output_folder: storyboards
+files: { board: shotlist.yaml, photo: product.png, edl: storyboard.edl, latest: latest }
+shot_sources: [own-key, subscription]
+pending: [seat, code]
+camera:
+  move: [push-in, orbit, pan, pull-back, locked]
+  lens: [24mm, 35mm, 50mm, 85mm]
+  framing: [wide, medium, close-up, macro]
+dialects:
+  higgsfield: 'Preserve the reference product and its lettering. {action}. Camera: {move}, {lens}, {framing}. {colors} {fix}'
+colors: 'Brand palette: {palette}.'
+fix: 'Correction: {note}'
+template:
+  - - { weight: 4, action: reveal, prompt: 'Reveal the product in a shaft of light', move: push-in, lens: 35mm, framing: wide }
+    - { weight: 5, action: turn, prompt: 'Rotate the product to reveal its logo', move: orbit, lens: 50mm, framing: medium }
+  - - { weight: 5, action: detail, prompt: 'Trace the surface texture in soft light', move: pan, lens: 85mm, framing: macro }
+    - { weight: 6, action: feature, prompt: 'Highlight the signature feature', move: push-in, lens: 50mm, framing: close-up }
+  - - { weight: 4, action: hero, prompt: 'Frame the entire product against a clean backdrop', move: pull-back, lens: 35mm, framing: medium }
+    - { weight: 6, action: logo, prompt: 'Hold on the centered product with the logo in focus', move: locked, lens: 50mm, framing: close-up }
+director:
+  brains: [codex-subscription]
+  codex_route: terra
+  forbidden_families: [claude, glm]
+  scenes: 3
+  shots: 6
+  duration_tolerance_s: 0
+  max_attempts: 2
+  timeout_s: 90
+  max_output_bytes: 262144
+  max_error_lines: 6
+  codex_args: [-a, never, exec, --json, --sandbox, read-only, --skip-git-repo-check]
+  codex_flags:
+    schema: --output-schema
+    output: --output-last-message
+    model: -m
+    image: --image
+  brand_format: 'colors={primary},{secondary},{highlight}; fonts={titleFont}/{bodyFont}'
+  brand_none: 'none'
+  provider_format: '{provider} (durations: {durations}s)'
+  prompt_template: |
+    You are Director Elan for Atelier Storyboard.
+    Write a strict JSON storyboard matching the provided schema with exactly {scenes} scenes and {shots} total shots.
+    Goal: {goal}
+    Target duration: {seconds} seconds (each shot dur_s > 0 in {step}s increments; sum of dur_s must equal {seconds}).
+    Aspect ratio: {aspect}
+    Language for action and vo: {locale}
+    Brand kit: {brand}
+    Allowed camera vocabulary:
+    - move: {moves}
+    - lens: {lenses}
+    - framing: {framings}
+    Available video providers and engine lengths:
+    {providers}
+    For every shot return id, dur_s, camera, action, vo, a model-dialect prompt tailored to pick.provider, and pick.provider from the available providers above.
+    Return ONLY JSON matching the schema.
+  retry_template: |
+    Your previous JSON was rejected. Fix every issue below and return valid JSON:
+    {errors}

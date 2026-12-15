@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: READBACK-SKIP-DEAD-MISSION-ADDRESS
+    module: src/ux-sim/sim-world/supervisors/READBACK-SKIP-DEAD-MISSION-ADDRESS.ts

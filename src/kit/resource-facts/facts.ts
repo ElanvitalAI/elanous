@@ -17,6 +17,21 @@ export function policyPath(): string {
   return process.env.RESOURCE_FACTS_POLICY?.trim() || join(elanousStateRoot(), 'resource-facts', 'policy.json');
 }
 
+/**
+ * TEST-RUN-DESK-ZERO-RUN (OP 12-15 04:5x): the note prefix that marks a guardian spot row in the policy file's `hosts` map
+ * (spot-workers.ts registerSpotRow writes it · retag / retire touch only such rows). Its `tags` are the guardian's own declaration
+ * for its own fleet — onboard.register_tags ⊕ billing (graphs/policies/guardian-spot-workers.yaml), kept equal to the YAML by
+ * syncSpotRowTags every watch tick. «Ledger over policy» replaced them with the registry row's tags, and that row carries `tags: []`
+ * (or only cloud tags) after the onboard «set ready» write: 10 ready spots read without capability:userns · 101 sim-scene ⊕
+ * e4-evidence jobs capability-waited 77 min with test-run room 26 (12-13 17:05 the same, closed by a hand tag proposal). A guardian
+ * spot row's tags are now unioned with the registry row's; a person's policy row keeps the old order (the registry row wins).
+ */
+export const GUARDIAN_SPOT_NOTE = 'guardian-spot';
+const isGuardianSpotRow = (p: unknown): boolean => {
+  const note = (p as Record<string, unknown> | null)?.note;
+  return typeof note === 'string' && note.startsWith(GUARDIAN_SPOT_NOTE);
+};
+
 /** Minimal view of a folded world actor (world-registry.ts WorldActor) — only what facts need. */
 export interface ActorLike {
   readonly id: string;
@@ -112,11 +127,14 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   const policyHealth = new Map<string, { health: HostHealth; note: string | null }>();
   // HOSTS-FROM-REGISTRY-TAGS: declared tags · lifecycle state · registry health · GUARDIAN-only fields, per host (ledger over policy).
   const declaredTags = new Map<string, string[]>();
+  // TEST-RUN-DESK-ZERO-RUN: a guardian spot row's policy tags — unioned with its registry row's below (never replaced by them).
+  const spotTags = new Map<string, string[]>();
   const regState = new Map<string, RegistryState>();
   const guardianFields = new Map<string, Record<string, unknown>>();
   const isState = (v: unknown): v is RegistryState => typeof v === 'string' && (REGISTRY_STATES as readonly string[]).includes(v);
   for (const [name, p] of Object.entries(polHosts)) {
     const t = strList((p as Record<string, unknown>).tags); if (t) declaredTags.set(name, t);
+    if (t && isGuardianSpotRow(p)) spotTags.set(name, t);
     const st = (p as Record<string, unknown>).state; if (isState(st)) regState.set(name, st);
     const rh = (p as Record<string, unknown>).registryHealth; if (typeof rh === 'string' && rh) regHealth.set(name, rh);
     if (isHealth(p.health)) policyHealth.set(name, { health: p.health, note: typeof p.note === 'string' ? p.note : null });
@@ -153,7 +171,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const m = a.meta;
     const roles = strList(m.roles)?.filter(isRole);
     if (rowActor.get(name) === a) {
-      { const t = strList(m.tags); if (t) declaredTags.set(name, t); }
+      { const t = strList(m.tags); if (t) declaredTags.set(name, [...new Set([...t, ...(spotTags.get(name) ?? [])])]); }
       if (isState(m.registryState)) regState.set(name, m.registryState);
       if (typeof m.registryHealth === 'string' && m.registryHealth) regHealth.set(name, m.registryHealth);
     }

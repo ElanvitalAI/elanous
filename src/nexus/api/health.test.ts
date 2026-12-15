@@ -16,6 +16,8 @@ import {
   resetDaemonShaForTesting,
   setHealthIdentityResolversForTesting,
 } from './health.js';
+import { winNativeCaps } from '../../platform/win-native-caps.js';
+import { limitedModeOf } from '../../ui/windows-limited-mode.js';
 
 function healthBody(response: Response): Promise<Record<string, unknown>> {
   return response.json() as Promise<Record<string, unknown>>;
@@ -325,5 +327,30 @@ describe('/v1/health workflow run modes', () => {
     const state = createNexusState({ nexusVersion: 'test', phase: 'health' });
     const body = await healthBody(handleHealth(state, new TabRegistry(state)));
     expect(body.workflowRunModes).toBe(true);
+  });
+});
+
+describe('WIN-NATIVE-FALLBACK · limited mode', () => {
+  test('a daemon on Windows itself reports limitedMode with the desktop\'s reasons; macOS, Linux and WSL report none', async () => {
+    const state = createNexusState({ nexusVersion: 'test', phase: 'health' });
+    const registry = new TabRegistry(state);
+    setHealthIdentityResolversForTesting({ limitedMode: () => limitedModeOf('win32', { NODE_ENV: 'test', ELANOUS_WINDOWS_LIMITED_REASONS: 'virtualization' }) });
+    expect((await healthBody(handleHealth(state, registry))).limitedMode).toMatchObject({
+      reasons: ['virtualization'],
+      needsWslRoutes: [],
+      winNativeCaps: expect.arrayContaining([
+        expect.objectContaining({ id: 'daemon', status: 'ok' }),
+        expect.objectContaining({ id: 'vault', status: 'ok' }),
+        expect.objectContaining({ id: 'harness', status: 'ok' }),
+        expect.objectContaining({ id: 'dynamic-app-permissions', status: 'ok' }),
+        expect.objectContaining({ id: 'browser', status: 'ok' }),
+        ...winNativeCaps().filter(row => row.status === 'needs-wsl')
+          .map(({ id, status }) => expect.objectContaining({ id, status })),
+      ]),
+    });
+    setHealthIdentityResolversForTesting({ limitedMode: () => limitedModeOf('linux', { NODE_ENV: 'test', ELANOUS_WINDOWS_LIMITED_REASONS: 'virtualization' }) });
+    const body = await healthBody(handleHealth(state, registry));
+    expect(body).not.toHaveProperty('limitedMode');
+    expectLegacyPayload(body, state);
   });
 });

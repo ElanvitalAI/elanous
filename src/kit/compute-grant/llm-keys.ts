@@ -101,9 +101,16 @@ export function openRouterKeysClient(managementKey: string, opts: { apiBase: str
 export interface IssuedKey { key: string; keyId: string; name: string; limitMicros: number; expiresAt: string; waitingUntil?: string | null }
 export type IssueResult = { ok: true; issued: IssuedKey } | { ok: false; refusal: RefusalCode | 'provider-error'; detail?: string };
 
-/** What a seat holder's tools need besides the key (Codex desktop provider block · Elanous chat). No secret here. */
-export function llmSetup(spec: LlmKeyProviderSpec) {
-  return { provider: spec.id, apiBase: spec.apiBase, providerId: spec.codex.providerId, profile: spec.codex.profile, envKey: spec.codex.envKey, model: spec.codex.model, wireApi: spec.codex.wireApi };
+/** What a seat holder's tools need besides the key (Codex desktop provider block · Elanous chat). No secret here.
+ *  The model is the grant's class model when the instructor picked one (CLASS-MODEL-LUNA-TERRA), else the policy default. */
+export function llmSetup(spec: LlmKeyProviderSpec, grant?: Pick<GrantRow, 'model'> | null) {
+  return { provider: spec.id, apiBase: spec.apiBase, providerId: spec.codex.providerId, profile: spec.codex.profile, envKey: spec.codex.envKey, model: classModelOf(spec, grant), wireApi: spec.codex.wireApi };
+}
+
+/** The grant's class model if it is still one of the policy's choices, else the policy default (a choice removed later never sticks). */
+export function classModelOf(spec: LlmKeyProviderSpec, grant?: Pick<GrantRow, 'model'> | null): string {
+  const m = grant?.model;
+  return m && Object.values(spec.codex.choices).includes(m) ? m : spec.codex.model;
 }
 
 /** How long a mint in flight blocks its seat from a new mint (one mint per seat at a time). A mint whose answer was lost stays
@@ -248,7 +255,7 @@ export async function withdrawKeys(store: GrantStore, client: LlmKeysClient, gra
 /** Mint `count` keys on sheet seats (no app · no code) → CSV rows and a printable HTML page with one QR per key. Stops at the
  *  first refusal (budget · day over). The caller writes the files 0600 and never prints a key. */
 export async function mintSheet(store: GrantStore, client: LlmKeysClient, spec: LlmKeyProviderSpec, grant: GrantRow, count: number, seatPrefix: string, qrPngOf: (text: string) => Buffer) {
-  const setup = llmSetup(spec);
+  const setup = llmSetup(spec, grant);
   const csv = ['seat,key_name,key,limit_usd,valid_from,expires_at,codex_base_url,codex_env_key,codex_model'];
   const cards: string[] = [];
   let stopped: string | null = null;

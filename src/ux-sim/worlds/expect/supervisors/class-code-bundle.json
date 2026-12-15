@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASS-CODE-BUNDLE": {
+      "expect": "green",
+      "reason": "One class code issues three device seats, identifies unavailable benefits, and ends every member grant together.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

@@ -2,9 +2,13 @@
 // tick (≤ 2 min · trigger guardian-pulse) that only aggregates the world (host load/ncpu · supervisor heartbeats), keeps the
 // sub-agent KPI table, decides which sub-agent to spawn (event or cadence — one spawn line each, the parent reaps) and makes
 // the final load-switch decision (writes the route the 임대관 proposed). The heavy work runs inside the sub-agents.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { readResourceLedgerShared, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { foldWorld } from '../resource-ledger/world-registry.js';
+import { hostRowOf } from '../resource-ledger/host-registry.js';
+import { effectiveTags, tryHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import type { ButlerMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, planGuardian, runGuardian, type GuardianPorts, type GuardianView } from './body.js';
 import { pickHost, probeHost, type HostProbe } from './hosts.js';
@@ -134,6 +138,7 @@ export interface PulseDeps {
   parentOf?(): ((seat: string) => string) | null;
   /** GUARDIAN-FULL-ELAN — the RES lease ledger dir (res-graphs resRoot) · absent = no vm organs (sims without RES). */
   resRoot?(): string;
+  fireExec?(argv: readonly string[]): { ok: boolean; line: string };
   /** GUARDIAN-FULL-ELAN — the providers' live state of these cloud hosts (kit/res-organs/live) · null = unknown (never «absent»). */
   cloudStates?(hosts: readonly string[]): ReadonlyMap<string, import('../kit/res-organs/index.js').CloudState> | null;
   /** GUARDIAN-FULL-ELAN · WORKER-UNIFY: idle = the census — the ONE worker census (src/worker/census.ts liveWorkerCensus, read
@@ -342,6 +347,35 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   let heavy: ReturnType<PulseDeps['heavy']> | null = null;
   const H = () => (heavy ??= d.heavy());
   let proposedRoute: ReturnType<typeof pickHost> | null = null;
+  let awayRoute: ReturnType<typeof pickHost> | null = null;
+  type HostLedger = { status: 'read'; actors: ReturnType<typeof foldWorld>['actors'] }
+    | { status: 'ledger-absent' | 'ledger-unobservable' };
+  let hostLedgerRead: HostLedger | undefined;
+  const hostLedger = (): HostLedger => {
+    if (hostLedgerRead) return hostLedgerRead;
+    const path = resourceLedgerPath(d.stateRoot);
+    try {
+      if (!statSync(path).isFile()) return hostLedgerRead = { status: 'ledger-unobservable' };
+    } catch (error) {
+      return hostLedgerRead = { status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'ledger-absent' : 'ledger-unobservable' };
+    }
+    try { return hostLedgerRead = { status: 'read', actors: foldWorld(readResourceLedgerShared(path), d.now).actors }; }
+    catch { return hostLedgerRead = { status: 'ledger-unobservable' }; }
+  };
+  const laneHosts = () => {
+    const source = hostLedger();
+    if (source.status !== 'read') return null;
+    const { actors } = source;
+    const schema = tryHostTagSchema();
+    return [...new Set(actors.flatMap(a => a.host ? [a.host] : []))].flatMap(host => {
+      const row = hostRowOf(actors, host);
+      const actor = row && actors.find(a => a.id === `${row.kind}:${host}`);
+      if (!row?.registered || row.state !== 'active' || actor?.declaredState === 'off') return [];
+      const roles = Array.isArray(actor?.meta.roles) ? actor.meta.roles.map(String) : [];
+      const tags = effectiveTags(row.tags, roles, schema);
+      return tags.some(tag => ['role:gate', 'role:test', 'role:review', 'role:hand'].includes(tag)) ? [row] : [];
+    });
+  };
   const mine: Record<string, string> = {}; // sub-agents write their own state; the body merges only its marks at the end
   // GUARDIAN-SUBS: every detector of a sub reconciles what it saw (kit/case-ledger) · GUARDIAN-V3-SMART: plan ⊕ outcome rows
   const smart = (() => { try { return openGuardianSmart({ stateRoot: d.stateRoot, now: d.now, def, l0, address: GUARDIAN_SEAT }); } catch { return null; } })();
@@ -652,8 +686,21 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       return { ok: r.ok, line: r.line, log: `register-graph ${row.id} ${r.ok ? 'ok' : 'failed'}` };
     } } : {}),
     'route-away': (row) => {
-      const routeTo = (proposedRoute ??= planGuardian(H().view).route).host;
-      return { ok: !!routeTo && routeTo !== row.id, line: routeTo && routeTo !== row.id ? `new work → ${routeTo}` : 'no other host to route to' };
+      const source = hostLedger();
+      if (source.status === 'ledger-unobservable') return { ok: false, line: source.status, log: `route-away ${row.id} · ${source.status}` };
+      awayRoute = pickHost(H().view.probes.filter(probe => {
+        if (probe.host === row.id) return false;
+        if (source.status !== 'read') return source.status === 'ledger-absent';
+        const host = hostRowOf(source.actors, probe.host);
+        return !!host?.registered && host.health === 'ready' && host.state === 'active'
+          && !source.actors.some(actor => actor.id === `${host.kind}:${host.host}` && actor.declaredState === 'off');
+      }));
+      const absent = source.status === 'ledger-absent';
+      if (absent) awayRoute.why += ' · ledger-absent';
+      H().ports.writeRoute({ ...awayRoute, at });
+      const routeTo = awayRoute.host;
+      const line = routeTo ? `new work → ${routeTo}` : 'no other host to route to';
+      return { ok: !!routeTo, line: absent ? `${line} · ledger-absent` : line, ...(absent ? { log: `route-away ${row.id} · ledger-absent` } : {}) };
     },
     'refresh-fuel': () => {
       let refreshed: { ok: boolean; line: string };
@@ -875,7 +922,19 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     // GUARDIAN-TO-ELAN: the shared fire kind (kit/fire) on the world rows ⊕ this body's action ports (route-away …)
     if (s.kind === 'fire' && s.fire) {
       const f = (require('../kit/fire/index.js') as typeof import('../kit/fire/index.js')).runFire(s.fire, {
-        stateRoot: d.stateRoot, agent: GUARDIAN_ID, sub: s.id, now: d.now, rows: (k) => rows(k), post: (k, to, b) => d.post(k, to, b),
+        stateRoot: d.stateRoot, agent: GUARDIAN_ID, sub: s.id, now: d.now, post: (k, to, b) => d.post(k, to, b),
+        exec: d.fireExec,
+        rows: (kind) => {
+          if (kind === 'lane-host') return laneHosts()?.map(host => ({ id: host.host, facts: { health: host.health } })) ?? null;
+          if (kind === 'spot-worker') {
+            const root = d.resRoot?.();
+            if (!root) return null;
+            const fleet = JSON.parse(readFileSync(join(root, 'spot-workers', 'fleet.json'), 'utf8')) as import('../res-graphs/spot-workers.js').SpotFleet;
+            if (!Array.isArray(fleet?.workers)) return null;
+            return fleet.workers.map(worker => ({ id: worker.host, facts: { state: worker.state, stateAt: worker.stateAt } }));
+          }
+          return rows(kind);
+        },
         act: (port, t, args) => firePorts[port]?.(t, args ?? {}) ?? actPorts[port]?.({ kind: t.region, id: t.key, owner: null, status: 'fired', facts: {} }),
       });
       return { kpi: f.kpi, actions: [...f.actions] };
@@ -934,7 +993,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     finally { (heavy as { close(): void } | null)?.close(); }
     const fresh = mem.readState(); fresh.sent = { ...fresh.sent, ...mine, ...phaseMarks }; mem.writeState(fresh);
     if (smart) smart.finish(null);
-    return { ...report([d.onlySub], [], null), kpi: [], cases: mergeLadder(ladders), subResult, def: def.source };
+    return { ...report([d.onlySub], [], (awayRoute as ReturnType<typeof pickHost> | null)?.host ?? null), kpi: [], cases: mergeLadder(ladders), subResult, def: def.source };
   }
   const launch = (() => { try { return d.subLaunch?.() ?? null; } catch { return null; } })();
   const localLedger = memorySpawnLedger(mem);
@@ -1077,8 +1136,8 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     for (const [organ, why] of Object.entries(g.declined)) declined[organ] ??= why;
   } catch (e) { declined['contract-organs'] = `organ pass threw ${String(e).slice(0, 120)}`; }
   // ④ final load-switch decision: the body writes the route the 임대관 proposed (RES policy = thresholds; money = OP)
-  const route = proposedRoute as ReturnType<typeof pickHost> | null;
-  if (route && heavy) (heavy as { ports: GuardianPorts }).ports.writeRoute({ ...route, at });
+  const route = (awayRoute ?? proposedRoute) as ReturnType<typeof pickHost> | null;
+  if (route && !awayRoute && heavy) (heavy as { ports: GuardianPorts }).ports.writeRoute({ ...route, at });
   const fresh = mem.readState(); fresh.sent = { ...fresh.sent, ...mine, ...phaseMarks }; mem.writeState(fresh);
   const hqLoadPolicy = d.hqLoadSample ? liveHqLoadPolicy() : null;
   const hqSample = (() => {
@@ -1368,6 +1427,11 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     },
     // GUARDIAN-FULL-ELAN — the RES lease ledger · the live cloud lists (eln secret creds, bounded) · child Elans · the
     // consumer-read stage caps (the worker census comes from the pulse CLI, read once before the pulse — els is async)
+    fireExec: (argv) => {
+      const { liveDoorExec } = require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js');
+      const result = liveDoorExec(argv, { timeoutSec: 0, detach: true });
+      return { ok: result.status === 0, line: result.out };
+    },
     resRoot: () => { const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js'); const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js'); return resRoot(seatStateRoot()); },
     cloudStates: (hosts) => { const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js'); return (require('../kit/res-organs/live.js') as typeof import('../kit/res-organs/live.js')).liveCloudStates(seatStateRoot(), hosts, gp('vm_cloud_list_timeout_sec') * 1000); },
     spawnElan: (template, goal) => {

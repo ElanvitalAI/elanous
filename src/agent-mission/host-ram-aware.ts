@@ -45,7 +45,7 @@ export interface RamAwareChoice {
   readonly maxConcurrent: number;
   /** Why the RAM decision was what it is — one human line (the observability contract). */
   readonly reason: string;
-  /** A desktop (Windows 16GB · Partner Education PC) baseline profile: feathers + subagents, no pods/harness. */
+  /** A desktop (Windows 16GB · Customer C Education PC) baseline profile: feathers + subagents, no pods/harness. */
   readonly desktopProfile: boolean;
   /** Big work does not run here — hand it to the guardian (another host). */
   readonly delegateToGuardian: boolean;

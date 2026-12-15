@@ -1,5 +1,6 @@
 // els CLI argument rules (pure, tested without a process): defaults for `new`, and the «options go before --» hint.
 
+import { userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { basename } from 'node:path';
 
 export interface NewArgs {
@@ -29,10 +30,28 @@ export function misplacedOptionHint(args: NewArgs): string | undefined {
     : undefined;
 }
 
+export function newShellCommand(deps: ShellAdapterDeps = {}): string[] {
+  if ((deps.platform ?? process.platform) === 'win32') {
+    const shell = userShell(deps);
+    return [shell.path, ...shell.args];
+  }
+  return [(deps.env ?? process.env).SHELL?.trim() || '/bin/sh'];
+}
+
+export function sideShellCommand(deps: ShellAdapterDeps = {}): string[] {
+  const platform = deps.platform ?? process.platform;
+  if (platform === 'win32') return newShellCommand(deps);
+  return [(deps.env ?? process.env).SHELL?.trim() || (platform === 'darwin' ? '/bin/zsh' : '/bin/sh')];
+}
+
+export function popupShellCommand(deps: ShellAdapterDeps = {}): string[] {
+  return newShellCommand(deps);
+}
+
 /** No command → the user's shell · no --cwd → the current folder · no --ws → the folder's name. */
-export function withNewDefaults(args: NewArgs, env: Record<string, string | undefined>, pwd: string): { ws: string; cwd: string; command: string[]; title?: string } {
+export function withNewDefaults(args: NewArgs, env: Record<string, string | undefined>, pwd: string, deps: ShellAdapterDeps = {}): { ws: string; cwd: string; command: string[]; title?: string } {
   const cwd = args.cwd?.trim() || pwd;
-  const command = args.command.length > 0 ? [...args.command] : [env.SHELL?.trim() || '/bin/sh'];
+  const command = args.command.length > 0 ? [...args.command] : newShellCommand({ ...deps, env });
   const ws = args.ws?.trim() || basename(cwd) || 'els';
   return { ws, cwd, command, ...(args.title ? { title: args.title } : {}) };
 }

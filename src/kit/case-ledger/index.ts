@@ -50,21 +50,40 @@ export function casePath(stateRoot: string, domain: string): string {
   return join(stateRoot, 'cases', `${domain}.jsonl`);
 }
 
-/** Fold the ledger rows into the latest case per id (the last `detected` row carries subject · owner · SLA). */
+/** A case while the fold builds it: the fold owns `history` and `meta` (never shared with a row or another case). */
+type CaseAcc = { -readonly [K in keyof Case]: K extends 'history' ? Array<Case['history'][number]> : K extends 'meta' ? Record<string, unknown> : Case[K] };
+/** `{ ...target, ...src }` into target itself: the same keys, order and values — a `__proto__` key stays an own data property. */
+function mergeMeta(target: Record<string, unknown>, src: Readonly<Record<string, unknown>> | undefined): void {
+  if (!src) return;
+  for (const k of Object.keys(src)) {
+    if (k === '__proto__') Object.defineProperty(target, k, { value: src[k], writable: true, enumerable: true, configurable: true });
+    else target[k] = src[k];
+  }
+}
+
+/** Fold the ledger rows into the latest case per id (the last `detected` row carries subject · owner · SLA).
+ *  DSP-ACT-HOT-PATH (12-15): linear — a row appends to its case's own history and merges into its own meta. The copy-per-row
+ *  fold was O(n²) in one case's rows: `flood:WORK-STIMULUS-PULL` carried 57,913 merge notes, so every incident read (raise ·
+ *  tick · readback failure — 6+ per loop-agent act) re-copied ~1.7e9 history entries: 4–13 s each at HQ load 58. */
 export function foldCases(rows: readonly CaseRow[]): Case[] {
-  const by = new Map<string, Case>();
+  const by = new Map<string, CaseAcc>();
   for (const r of rows) {
     if (!r || typeof r.id !== 'string' || !r.state) continue;
     const prev = by.get(r.id);
     if (r.note) {
-      if (prev) by.set(r.id, { ...prev, updatedAt: r.at, meta: { ...prev.meta, ...(r.meta ?? {}) }, history: [...prev.history, { state: prev.state, at: r.at, by: r.by, why: r.why, note: true }] });
+      if (prev) { prev.updatedAt = r.at; mergeMeta(prev.meta, r.meta); prev.history.push({ state: prev.state, at: r.at, by: r.by, why: r.why, note: true }); }
       continue;
     }
     if (r.state === 'detected') {
+      // a new episode keeps the earlier episodes' history (the previous accumulator is replaced, so its array is reused)
+      const history = prev?.history ?? [];
+      history.push({ state: r.state, at: r.at, by: r.by, why: r.why });
+      const meta: Record<string, unknown> = {}; mergeMeta(meta, r.meta);
       by.set(r.id, { id: r.id, domain: r.domain, subject: r.subject ?? prev?.subject ?? r.id, owner: r.owner ?? prev?.owner ?? '?', slaMin: r.slaMin ?? prev?.slaMin ?? 60,
-        state: 'detected', detectedAt: r.at, updatedAt: r.at, meta: { ...(r.meta ?? {}) }, history: [...(prev?.history ?? []), { state: r.state, at: r.at, by: r.by, why: r.why }] });
+        state: 'detected', detectedAt: r.at, updatedAt: r.at, meta, history });
     } else if (prev) {
-      by.set(r.id, { ...prev, state: r.state, updatedAt: r.at, meta: { ...prev.meta, ...(r.meta ?? {}) }, history: [...prev.history, { state: r.state, at: r.at, by: r.by, why: r.why }] });
+      prev.state = r.state; prev.updatedAt = r.at; mergeMeta(prev.meta, r.meta);
+      prev.history.push({ state: r.state, at: r.at, by: r.by, why: r.why });
     }
   }
   return [...by.values()];

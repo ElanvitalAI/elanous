@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { openToOthers } from '../platform/private-mode.js';
 
 /** The app-auth handoff stores its private session beside the local config. */
 export function tuiMemberSessionPath(configDir: string, explicitPath?: string): string {
@@ -19,7 +20,7 @@ function readEnvelope(path: string): Envelope | undefined {
   try {
     const stat = lstatSync(path);
     // 출처: #5257 — 작은 단일 세션 봉투만 읽고 임의의 큰 파일은 거부한다.
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > 4_096
+    if (!stat.isFile() || openToOthers(stat.mode) || stat.size > 4_096
       || (process.getuid && stat.uid !== process.getuid())) return undefined;
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;

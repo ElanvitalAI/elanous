@@ -1402,6 +1402,82 @@ describe('makePrManager.upsertPr — 기존 PR 재활용(대표 2026-07-12)', ()
     expect(calls.filter((c) => c[1] === 'pr' && c[2] === 'create')).toHaveLength(1);
   });
 
+  it('missing seat label with denied label creation still returns a draft PR number', () => {
+    const { run, calls } = sequentialStubRunner({
+      'pr list': { ok: true, out: '' },
+      'label create': { ok: false, out: '', err: 'HTTP 403' },
+      'pr create': [
+        { ok: false, out: '', err: "could not add label: 'seat:TC' not found" },
+        { ok: false, out: '', err: "could not add label: 'seat:TC' not found" },
+        { ok: true, out: 'https://github.com/o/r/pull/123' },
+      ],
+    });
+    const result = makePrManager(run).upsertPr({ ...input, seat: 'TC', draft: true });
+    expect(result).toEqual({ ok: true, url: 'https://github.com/o/r/pull/123', reused: false, labelsOmitted: true });
+    if (result.ok) expect(extractPrNumber(result.url)).toBe(123);
+    const creates = calls.filter(c => c[1] === 'pr' && c[2] === 'create');
+    expect(creates).toHaveLength(3);
+    expect(creates[2]).toContain('--draft');
+    expect(creates[2]).not.toContain('--label');
+  });
+
+  it('records label read failure and opens a draft without labels', () => {
+    const log = spyOn(debug, 'log').mockImplementation(() => {});
+    try {
+      const error = 'failed to read repository labels: HTTP 403';
+      const { run, calls } = sequentialStubRunner({ 'pr list': { ok: true, out: '' }, 'pr create': [
+        { ok: false, out: '', err: error }, { ok: true, out: 'https://github.com/o/r/pull/124' },
+      ] });
+      const result = makePrManager(run).upsertPr({ ...input, seat: 'TC', draft: true });
+      expect(result).toEqual({ ok: true, url: 'https://github.com/o/r/pull/124', reused: false, labelsOmitted: true, labelFailureDetail: error });
+      const creates = calls.filter(c => c[1] === 'pr' && c[2] === 'create');
+      expect(creates).toHaveLength(2);
+      expect(creates[1]).toContain('--draft');
+      expect(creates[1]).not.toContain('--label');
+      expect(log).toHaveBeenCalledWith('autopilot.pr-manager', 'create.labels-omitted', { branch: input.branch, labels: ['seat:TC'], detail: error, url: 'https://github.com/o/r/pull/124' });
+    } finally { log.mockRestore(); }
+  });
+
+  it('preserves label read diagnostics after preceding lines and across streams', () => {
+    const error = 'failed to read repository labels: HTTP 403';
+    for (const failure of [
+      { ok: false, out: '', err: `warning: diagnostic\n${error}` },
+      { ok: false, out: `notice\n${error}`, err: 'warning: another stream' },
+    ]) {
+      const { run } = sequentialStubRunner({ 'pr list': { ok: true, out: '' }, 'pr create': [
+        failure, { ok: true, out: 'https://github.com/o/r/pull/124' },
+      ] });
+      const result = makePrManager(run).upsertPr({ ...input, seat: 'TC', draft: true });
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.labelFailureDetail).toBe(error);
+    }
+  });
+
+  it('propagates actual creation failure after label read failure', () => {
+    const { run } = sequentialStubRunner({ 'pr list': { ok: true, out: '' }, 'pr create': [
+      { ok: false, out: '', err: 'failed to read repository labels: HTTP 403' },
+      { ok: false, out: '', err: 'repository permission denied' },
+    ] });
+    const result = makePrManager(run).upsertPr({ ...input, seat: 'TC', draft: true });
+    expect(result.ok).toBe(false);
+    if (!result.ok) { expect(result.reason).toBe('gh'); expect(result.detail).toContain('repository permission denied'); }
+  });
+
+  it('label-free retry surfaces a real subsequent creation failure', () => {
+    const { run, calls } = sequentialStubRunner({
+      'pr list': { ok: true, out: '' },
+      'label create': { ok: false, out: '', err: 'HTTP 403' },
+      'pr create': [
+        { ok: false, out: '', err: "could not add label: 'seat:TC' not found" },
+        { ok: false, out: '', err: "could not add label: 'seat:TC' not found" },
+        { ok: false, out: '', err: 'repository permission denied' },
+      ],
+    });
+    expect(makePrManager(run).upsertPr({ ...input, seat: 'TC', draft: true }))
+      .toEqual({ ok: false, reason: 'gh', detail: 'repository permission denied' });
+    expect(calls.filter(c => c[1] === 'pr' && c[2] === 'create')).toHaveLength(3);
+  });
+
   it('라벨 없는 호출은 성공 메타데이터 없이 종전 형태를 유지한다', () => {
     const { run, calls } = stubRunner({ 'pr list': { ok: true, out: '' }, 'pr create': { ok: true, out: 'https://github.com/o/r/pull/10' } });
     const r = makePrManager(run).upsertPr(input);

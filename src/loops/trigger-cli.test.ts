@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { loopCronLogPath } from './loop-log.js';
 import { Command } from 'commander';
-import { registerTriggerCommands, triggerTickCommand, TRIGGER_DECLARATION_DRIFT_LOG } from './trigger-cli.js';
+import { registerTriggerCommands, tickDeps, triggerTickCommand, TRIGGER_DECLARATION_DRIFT_LOG } from './trigger-cli.js';
+import { openMsgStore } from '../msg/msg-store.js';
 import { openTriggerRegistry, registerTrigger, requestFire, triggerDeclDefaults, type TriggerDecl } from './trigger-registry.js';
 
 let dir: string;
@@ -224,4 +225,19 @@ test('rail registration refreshes a trigger declared outside graphs/triggers', a
     })]);
     expect(listTriggers(db)).toEqual([updated]);
   } finally { db.close(); }
+});
+
+// LAND-TICK-FAIL-REASON-VISIBLE r2 (OP 12-15 05:1x): the live card door stores every graph-trigger card as an explicit request the
+// owner must answer — intent request (the COS door and steward route read the raw envelope intent) ⊕ needsAck (the ack net).
+test('live graph-trigger card = intent request ⊕ needsAck, addressed to the trigger owner', async () => {
+  const live = tickDeps({ isolate: null, launcher: null, hqGate: null, runGraph: async () => { throw new Error('no run in this test'); },
+    cutoverAfterOverride: () => undefined }, dir, dir);
+  const posted = await live.postCard('TRAIN-MANAGER', '[graph-outcome alarm] land-graph: same failure across 2 launches · fingerprint f0 · why: tick: exit 3: ledger locked');
+  expect(posted).toStartWith('msg#');
+  const store = openMsgStore(join(dir, 'msg', 'messages.db'));
+  try {
+    const message = store.getMessage(Number(posted.slice('msg#'.length)));
+    expect({ from: message?.from, to: message?.to, kind: message?.kind, intent: message?.intent, needsAck: message?.needsAck })
+      .toEqual({ from: 'GRAPH-TRIGGER', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true }); // the store keeps addresses upper-case
+  } finally { store.close(); }
 });

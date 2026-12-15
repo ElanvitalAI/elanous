@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLI-WORKER-SOCKET-COMMANDS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A codex worker opened with the ELS socket new {cli} is driven over the same socket — send, approval answer, mid-turn steer, done — and each step is a row on the shared worker event stream; after done every command answers worker gone with no device side effect, an answer with no open question is refused, and a PTY pane is refused by cli-worker while its own send still types."
+    }
+  }
+}

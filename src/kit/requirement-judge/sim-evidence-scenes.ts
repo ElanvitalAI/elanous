@@ -1,14 +1,19 @@
+import { spawnSync } from 'node:child_process';
+import { injectedResultHits, injectedResultWhy, loadInjectedResultPolicy, type InjectedResultPolicy } from './injected-result.js';
 import type { SimEvidencePolicy } from './sim-evidence-policy.js';
 
 let sceneIndexMemo: {
   byId: ReadonlyMap<string, string>;
   byWorld: ReadonlyMap<string, ReadonlySet<string>>;
+  /** «world/scene» → the pack row's repo-relative `module` (JUDGE-RULE-NO-INJECTED-RESULT reads the scene source). */
+  moduleOf: ReadonlyMap<string, string>;
 } | undefined;
 
 function registeredScenes() {
   if (sceneIndexMemo) return sceneIndexMemo;
   const byId = new Map<string, string>();
   const byWorld = new Map<string, ReadonlySet<string>>();
+  const moduleOf = new Map<string, string>();
   try {
     // Deferred: only the kernel's pack loader can establish registration.
     const loader = require('../../ux-sim/sim-world/pack-loader.js') as typeof import('../../ux-sim/sim-world/pack-loader.js');
@@ -16,13 +21,55 @@ function registeredScenes() {
     const { SIM_WORLD_IDS } = require('../../ux-sim/sim-world/types.js') as typeof import('../../ux-sim/sim-world/types.js');
     for (const world of SIM_WORLD_IDS) {
       try {
-        const ids = loader.loadSimWorldPack(world, DEFAULT_SIM_WORLD_PACK_ROOT).scenarios.map(row => row.id);
+        const rows = loader.loadSimWorldPack(world, DEFAULT_SIM_WORLD_PACK_ROOT).scenarios;
+        const ids = rows.map(row => row.id);
+        for (const row of rows) if (typeof row.module === 'string') moduleOf.set(`${world}/${row.id}`, row.module);
         byWorld.set(world, new Set(ids));
         for (const id of ids) byId.set(id, world);
       } catch { /* absent or unreadable pack */ }
     }
   } catch { /* no kernel → no registered scenes */ }
-  return sceneIndexMemo = { byId, byWorld };
+  return sceneIndexMemo = { byId, byWorld, moduleOf };
+}
+
+/** JUDGE-RULE-NO-INJECTED-RESULT r1: repo-relative `path` as committed at `head` (the PR head a receipt is bound to) · null =
+ *  unreadable. Live: gitSceneSourceAt(<repo>). */
+export type SceneSourceAt = (head: string, path: string, pr: number) => string | null;
+
+/** The live reader: `git cat-file blob <head>:<path>` in `repo` · a head object the repo lacks is fetched once (`pull/<pr>/head`) ·
+ *  blobs are immutable → a bounded memo. A failed read is null (the gate refuses). */
+export function gitSceneSourceAt(repo: string, timeoutMs = 60_000): SceneSourceAt {
+  const memo = new Map<string, string>();
+  const git = (args: readonly string[]) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+  return (head, path, pr) => {
+    const key = `${head}:${path}`;
+    const hit = memo.get(key);
+    if (hit !== undefined) return hit;
+    if (git(['cat-file', '-e', `${head}^{commit}`]).status !== 0 && pr > 0) git(['fetch', '-q', 'origin', `pull/${pr}/head`]);
+    const r = git(['cat-file', 'blob', `${head}:${path}`]);
+    if (r.status !== 0 || typeof r.stdout !== 'string') return null;
+    if (memo.size >= 512) memo.clear();
+    memo.set(key, r.stdout);
+    return r.stdout;
+  };
+}
+
+/** JUDGE-RULE-NO-INJECTED-RESULT: the refusal line when a registered scene's source assigns its measured KPI through a fake
+ *  brain / port (judging.yaml `sim_evidence.injected_result`) · null = it computes the KPI from inputs (or the scene has no module).
+ *  r1 core 3 (r2): the module is judged ONLY as committed at the receipt's PR head (`at`) — no head, no reader, or a blob it cannot
+ *  read is a refusal line; the judge's own checkout is never read. */
+export function sceneInjectedResultWhy(world: string | undefined, scene: string, policy: InjectedResultPolicy = loadInjectedResultPolicy(),
+  at?: { readonly pr: number; readonly head: string; readonly read?: SceneSourceAt } | null): string | null {
+  if (!world || !policy.kpiTokens.length) return null;
+  const module = registeredScenes().moduleOf.get(`${world}/${scene}`);
+  if (!module) return null;
+  const why = (what: string) => `Scene ${scene}: ${module} ${what} — the injected-KPI check reads the receipt head's source only (JUDGE-RULE-NO-INJECTED-RESULT).`;
+  if (!at?.head) return why('has no receipt head to be read at');
+  if (!at.read) return why(`at receipt head ${at.head.slice(0, 12)} (PR #${at.pr}) has no source reader`);
+  let source: string | null = null;
+  try { source = at.read(at.head, module, at.pr); } catch { source = null; }
+  if (source === null) return why(`at receipt head ${at.head.slice(0, 12)} (PR #${at.pr}) is unreadable — fetch the PR head and judge again`);
+  return injectedResultWhy(scene, module, injectedResultHits(source, policy), policy);
 }
 
 /** Bare scene names used by legacy free-text evidence discovery. */

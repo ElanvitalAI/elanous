@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-DECIDE-SLOW-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-DECIDE-SLOW-PR",
+      "reason": "The first tick pays one connect timeout per gone host (focused raw · receipt source); the next tick, a new process on the same state root, makes no ssh call."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CELL-CLAIM-BLOCKS-FLEET-PICK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 CELL-CLAIM-BLOCKS-FLEET-PICK",
+      "reason": "The real claim door records a claim of a cell its owner already holds (one claim row ⊕ one writer lease); the real fleet conductor read node and a hand's work next skip that cell (claimed by OP) and a cell a hand holds by lease alone (leased by HAND-12), naming why; an expired lease, a closed-only PR and an unowned unclaimed cell stay pickable."
+    }
+  }
+}

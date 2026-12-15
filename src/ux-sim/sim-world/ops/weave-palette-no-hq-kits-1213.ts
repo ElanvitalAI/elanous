@@ -17,14 +17,14 @@ const expectedHqCards = [
   'bottleneck-doctor', 'dsp', 'fed-auditor', 'guardian', 'judge-butler', 'review-loop', 'run-doctor',
 ];
 
-async function readPalette(stateRoot: string, advanced: boolean) {
+export async function readPalette(stateRoot: string, advanced: boolean, failList = false) {
   mkdirSync(stateRoot, { recursive: true });
   const request = (path: string) => new Request(`http://sim.invalid${path}`, {
     headers: { authorization: 'Bearer sim-owner' },
   });
   const kinds: GraphKindEntry[] = [];
   for (const graph of ['workflow', 'harness']) {
-    const response = handleGraphKindsGet(request(`/v1/graph/kinds?graph=${graph}`), {
+    const response = failList ? new Response('injected list failure', { status: 503 }) : handleGraphKindsGet(request(`/v1/graph/kinds?graph=${graph}`), {
       bearerToken: 'sim-owner',
       noAuth: false,
     }, stateRoot);
@@ -67,11 +67,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       hq: { kits: { workflow: expectedHqKits, harness: expectedHqKits }, hqCards: expectedHqCards, retainsCatalog: true },
     };
     const observed = { fresh, hq };
-    if (JSON.stringify(observed) === JSON.stringify(expected)) return { ok: true };
+    let failure = 'not thrown';
+    try {
+      await readPalette(join(ctx.universeRoot, 'fresh'), false, true);
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    ctx.recorder.event('graph.palette-list-failure', { injected: true, failure });
+
+    // Restart the reader in a new process against the same isolated roots, not a cached result.
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, 'weave-palette-restart-child.ts'), ctx.universeRoot], {
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    let restarted: unknown = null;
+    if (exitCode === 0) {
+      try { restarted = JSON.parse(stdout); } catch { /* fail the comparison below */ }
+    }
+    ctx.recorder.event('graph.palette-restart', { exitCode, restarted, stderr });
+    if (JSON.stringify(observed) === JSON.stringify(expected)
+      && failure === 'Graph kinds (workflow): HTTP 503'
+      && exitCode === 0 && JSON.stringify(restarted) === JSON.stringify(expected)) return { ok: true };
     return {
       ok: false,
       reason: 'Weave palette audience differs from the fresh and HQ expectations',
-      diff: `Expected ${JSON.stringify(expected)}; observed ${JSON.stringify(observed)}`,
+      diff: `Expected ${JSON.stringify(expected)}; observed ${JSON.stringify(observed)}; failure ${failure}; restart exit ${exitCode}, result ${JSON.stringify(restarted)}, stderr ${stderr}`,
     };
   },
 }];

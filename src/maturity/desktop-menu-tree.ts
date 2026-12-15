@@ -3,6 +3,9 @@
 // hidden). The lists live in graphs/policies/desktop-menu-tree.yaml; this file only checks their shape and answers
 // «is this shown». No React, no Electron: the PWA shell and the Electron menu both call it.
 
+import { parse } from 'yaml';
+import homePolicy from '../../graphs/policies/desktop-home.yaml';
+
 export type DesktopMenuRequirement = 'advanced' | 'enterprise' | 'project.deploys_to';
 const REQUIREMENTS: ReadonlySet<string> = new Set<DesktopMenuRequirement>(['advanced', 'enterprise', 'project.deploys_to']);
 /** Words that bring a hidden entry back — any one is enough (ROOMS-PWA-VIEW: Rooms = enterprise member or advanced). */
@@ -72,6 +75,8 @@ const fail = (field: string, why: string): never => {
 };
 const record = (value: unknown, field: string): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : fail(field, 'must be a mapping');
+const bundledHome = record(typeof homePolicy === 'string' ? parse(homePolicy) : homePolicy, 'home policy').home;
+
 const text = (value: unknown, field: string): string =>
   typeof value === 'string' && value.trim() !== '' ? value : fail(field, 'must be a non-empty string');
 const route = (value: unknown, field: string): `/${string}` => {
@@ -150,7 +155,7 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
     const source = text(pattern, `chats.operational.patterns[${index}]`);
     try { return new RegExp(source); } catch { return fail(`chats.operational.patterns[${index}]`, 'is not a valid pattern'); }
   });
-  const home = record(doc.home, 'home');
+  const home = record(doc.home === 'bundled' ? bundledHome : doc.home, 'home');
   const count = (key: string): number => {
     const value = home[key];
     return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fail(`home.${key}`, 'must be a positive whole number');

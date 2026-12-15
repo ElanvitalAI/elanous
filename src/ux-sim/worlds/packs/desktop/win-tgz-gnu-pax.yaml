@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-TGZ-GNU-PAX
+    module: src/ux-sim/sim-world/desktop/win-tgz-gnu-pax.ts
+  - id: WIN-TGZ-GNU-PAX-EDGES
+    module: src/ux-sim/sim-world/desktop/win-tgz-gnu-pax.ts

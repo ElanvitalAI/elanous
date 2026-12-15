@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TRAIN-INTAKE-PR-READ-CANARY
+    module: src/ux-sim/sim-world/ops/train-intake-pr-read-canary.ts

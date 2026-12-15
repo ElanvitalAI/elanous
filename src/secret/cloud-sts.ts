@@ -7,8 +7,8 @@
 //   zero-secret supply ledger audit trail, and lease revocation.
 
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify, type KeyObject } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   appendSupplyLedger,
   checkSupplyAllowed,
@@ -219,6 +219,9 @@ export class NexusOidcIssuer {
 
 export class CloudStsBroker {
   readonly #leases = new Map<string, IssuedStsLease>();
+  // File identity, rather than path spelling or process-local ownership, prevents
+  // an older lease from deleting a newer replacement, even across brokers.
+  readonly #files = new Map<string, { path: string; dev: number; ino: number }>();
   readonly #maxDurationSeconds: number;
 
   constructor(opts: { readonly maxDurationSeconds: number }) {
@@ -313,7 +316,13 @@ export class CloudStsBroker {
           durationSeconds: opts.durationSeconds,
         });
       }
-    } catch (err) {
+      // A provider may ignore the requested duration; never distribute a credential
+      // whose real expiration exceeds it (local lease expiry cannot revoke cloud credentials).
+      if (!Number.isFinite(creds.expiresAtMs) || creds.expiresAtMs <= opts.nowMs ||
+          creds.expiresAtMs > opts.nowMs + opts.durationSeconds * 1000) {
+        throw new Error('invalid STS expiration');
+      }
+    } catch {
       appendSupplyLedger(opts.configDir, {
         at: new Date(opts.nowMs).toISOString(),
         who: opts.actor,
@@ -325,7 +334,7 @@ export class CloudStsBroker {
       return {
         ok: false,
         reason: 'sts-exchange-failed',
-        detail: err instanceof Error ? err.message : String(err),
+        detail: 'STS credential exchange failed',
       };
     }
 
@@ -342,19 +351,32 @@ export class CloudStsBroker {
     };
 
     if (opts.credFilePath) {
-      mkdirSync(dirname(opts.credFilePath), { recursive: true, mode: 0o700 });
-      writeFileSync(
-        opts.credFilePath,
-        JSON.stringify({
+      // The containing directory and its ancestors must be trusted against concurrent
+      // mutation. Atomic replacement never follows a final-component symlink; it also
+      // keeps an old lease's inode distinct from the newly published credential.
+      const requested = resolve(opts.credFilePath);
+      mkdirSync(dirname(requested), { recursive: true, mode: 0o700 });
+      const dir = realpathSync(dirname(requested));
+      const path = join(dir, basename(requested));
+      const temp = join(dir, `.sts-${randomUUID()}.tmp`);
+      const fd = openSync(temp, 'wx', 0o600);
+      let published = false;
+      try {
+        writeFileSync(fd, JSON.stringify({
           provider: creds.provider,
           accessKeyId: creds.accessKeyId,
           secretAccessKey: creds.secretAccessKey,
           sessionToken: creds.sessionToken,
           expiresAt: new Date(creds.expiresAtMs).toISOString(),
-        }),
-        { mode: 0o600 },
-      );
-      chmodSync(opts.credFilePath, 0o600);
+        }));
+        const { dev, ino } = fstatSync(fd);
+        renameSync(temp, path);
+        published = true;
+        this.#files.set(leaseId, { path, dev, ino });
+      } finally {
+        closeSync(fd);
+        if (!published) unlinkSync(temp);
+      }
     }
 
     this.#leases.set(leaseId, lease);
@@ -391,8 +413,15 @@ export class CloudStsBroker {
   }): boolean {
     const existing = this.#leases.get(opts.leaseId);
     if (!existing || existing.revoked) return false;
-    if (existing.credFilePath && existsSync(existing.credFilePath)) {
-      unlinkSync(existing.credFilePath);
+    const file = this.#files.get(opts.leaseId);
+    if (file) {
+      try {
+        const current = lstatSync(file.path);
+        if (current.isFile() && current.dev === file.dev && current.ino === file.ino) unlinkSync(file.path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      this.#files.delete(opts.leaseId);
     }
     this.#leases.set(opts.leaseId, { ...existing, revoked: true });
     appendSupplyLedger(opts.configDir, {

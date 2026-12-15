@@ -395,3 +395,26 @@ describe('signed market fetch', () => {
     expect(JSON.parse(readFileSync(join(directory, 'cache-state.json'), 'utf8')).lastSequence).toBe(9);
   });
 });
+
+test('denied OneDrive settings never allow writes or mask corrupt JSON', () => {
+  const configPath = join(setup().root, 'OneDrive', '문서', 'config.json');
+  const opts = { configPath, platform: 'win32' as const, readConfig() { throw Object.assign(new Error(), { code: 'EPERM' }); } };
+  expect(() => addMarket('demo', 'https://demo.invalid/', opts)).toThrow('invalid user market configuration');
+  expect(existsSync(configPath)).toBe(false);
+  expect(() => listMarkets({ ...opts, readConfig: () => '{' })).toThrow('invalid user market configuration');
+});
+
+test('only OneDrive open EUNKNOWN falls back, and only for reads', () => {
+  const configPath = join(setup().root, 'OneDrive', '문서', 'config.json');
+  const denied = (code = 'EUNKNOWN', syscall = 'open') => () => { throw Object.assign(new Error(), { code, syscall, errno: -4094 }); };
+  const warnings: string[] = [];
+  const opts = { configPath, platform: 'win32' as const, readConfig: denied(), warn: (line: string) => warnings.push(line) };
+  expect(listMarkets(opts).map(m => m.name)).toEqual(['elanous']);
+  expect(warnings).toHaveLength(1);
+  for (const change of [{ configPath: join(setup().root, 'config.json') }, { readConfig: denied('EIO') }, { readConfig: denied('EUNKNOWN', 'stat') }]) {
+    expect(() => listMarkets({ ...opts, ...change })).toThrow('invalid user market configuration');
+  }
+  expect(() => addMarket('demo', 'https://demo.invalid/', opts)).toThrow('invalid user market configuration');
+  expect(warnings).toHaveLength(1);
+  expect(existsSync(configPath)).toBe(false);
+});

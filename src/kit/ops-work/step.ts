@@ -18,6 +18,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
+import { childFailureLine } from '../../graph-runner/failure-reason.js';
 import { loadOpsWorkPolicy, readOpsHeader, type OpsHeader, type OpsWorkPolicy } from './index.js';
 
 export type StepOutcome = 'ok' | 'fail' | 'partial' | 'denied';
@@ -247,7 +248,7 @@ export function failedNodes(outputs: Record<string, unknown>): string[] {
   for (const [id, raw] of Object.entries(outputs)) {
     let o: Record<string, unknown> = rec(raw);
     if (typeof raw === 'string') { const line = raw.trim().split('\n').at(-1) ?? ''; try { o = rec(JSON.parse(line)); } catch { o = {}; } }
-    if (typeof o.outcome === 'string' && o.outcome !== 'ok') out.push(`${id}(${o.outcome}${o.rc !== undefined ? ` rc=${String(o.rc)}` : ''})`);
+    if (typeof o.outcome === 'string' && o.outcome !== 'ok') out.push(`${id}(${o.outcome}${o.rc !== undefined ? ` rc=${String(o.rc)}` : ''})${typeof o.why === 'string' && o.why ? `: ${o.why}` : ''}`);
   }
   return out;
 }
@@ -414,7 +415,13 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   const r: StepResult = { outcome, rc: res.rc, ...(res.timedOut ? { timedOut: true } : {}), ms: deps.now().getTime() - started, ...guardMeta,
     ...(lockName ? { lock: lockName, lockWaitMs } : {}), ...(runDir && runDir.visit > 1 ? { visit: runDir.visit } : {}) };
   ledgerRow(deps, ctx, { ...r, stdout: tail(res.stdout, max), stderr: tail(res.stderr, max) });
-  return { ...r, stdoutTail: tail(res.stdout, 2000) };
+  // WORLD-PHASE-PRODUCER-MISSING: a failing step says why in its run output — the last stderr (else stdout) line becomes `why`
+  // (graph-runner failure-reason reads it: «install: rail run: refused — …» instead of «outcome fail (no reason given)») and the
+  // stderr tail rides along; before, stderr reached only the ops ledger and 59 rail incidents read «install(fail rc=78)».
+  // LAND-TICK-FAIL-REASON-VISIBLE: the line comes from the shared graph-runner helper (secrets masked · a JSON summary on stdout
+  // is not a reason) — the same words the tick recipe wrapper uses.
+  const why = outcome === 'ok' ? '' : childFailureLine(res);
+  return { ...r, stdoutTail: tail(res.stdout, 2000), ...(why ? { why, stderrTail: tail(res.stderr, max) } : {}) };
 }
 
 /** Live shell: /bin/bash -c in its own process group, killed as a group on timeout. */

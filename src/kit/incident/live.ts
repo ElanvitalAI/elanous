@@ -1,7 +1,6 @@
 // kit/incident live ports — the shared incident ledger in the instance root, ladder mails through the caller's deduped mail
-// port (or the msg store, `from` = the detector), the 대표 rung as one `elanous decisions raise` card (detached · the case row
-// is the record). Every port fails soft: a broken policy file returns null (the caller keeps its pre-incident behavior and
-// says so), a failed mail is retried by the next tick only if the clock climbs again (the case row keeps the step).
+// port (or the msg store, `from` = the detector) and the 대표 rung through `elanous decisions raise`.
+// Failed delivery leaves the pending notice in the case ledger for the next tick.
 import type { IncidentIo, IncidentMailKind, IncidentNotice } from './index.js';
 import { recordIntake } from '../cos-capacity/live.js';
 import { loadIncidentPolicy } from './index.js';
@@ -41,13 +40,17 @@ export function findIncidentThreadRoot(
 }
 
 /** The 대표 rung: one decision card (category scope · options resolve / reassign / other). */
-export function spawnIncidentCard(n: IncidentNotice): void {
-  const { spawn } = require('node:child_process') as typeof import('node:child_process');
-  const args = ['decisions', 'raise', '--title', `Incident ${n.key}`.slice(0, 120), '--category', 'scope', '--s', n.body.slice(0, 600), '--c', `incident ${n.key} · ladder exhausted`,
-    '--pending-question', `Why: every holder on the incident ladder let the clock run out\nWhat changes: a decision names who fixes it now\nDefault: it stays escalated`,
-    '--option', 'reassign=Reassign:name a new owner', '--option', 'close=Close:the fault is accepted or gone', '--option', 'other=Another way:the CEO directs',
-    '--skip-recommend', 'ladder exhausted', '--no-xcheck', 'incident ladder', '--agent', 'incident-kit'];
-  try { const child = spawn('elanous', args, { stdio: 'ignore', detached: true }); child.on('error', () => { /* the case row is the record */ }); child.unref(); } catch { /* fail-soft */ }
+function sendIncidentCard(n: IncidentNotice, stateRoot: string, timeout: number): boolean {
+  const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+  const args = ['--config-dir', stateRoot, 'decisions', 'raise', '--title', `사건 ${n.key} 조치 결정`.slice(0, 120), '--category', 'scope', '--s', n.body.slice(0, 600), '--c', `사건 ${n.key}의 모든 조치 기한이 지났습니다.`,
+    '--pending-question', `근거: 조치 기한 안에 사건이 해결되지 않았습니다.\n무엇이 바뀌나: 새 담당자를 정하거나 사건을 종결합니다.\n기본값 시 결과: 사건은 상향된 상태로 남습니다.`,
+    '--option', 'a=재배정:새 담당자에게 조치를 맡깁니다', '--option', 'b=종결:원인 해소 또는 현 상태 수용을 기록합니다', '--option', 'c=별도 지시:대표가 다음 조치를 정합니다',
+    '--skip-recommend', '단계별 기한 만료만 확인되어 조치 방향은 대표 판단이 필요합니다.', '--no-xcheck', '사건 원장의 기한 만료로 자동 상향했습니다.', '--agent', 'incident-kit', '--once-ref', n.dedupeKey, '--json'];
+  const result = spawnSync('elanous', args, { timeout, killSignal: 'SIGKILL', encoding: 'utf8' });
+  // A fenced CLI can exit successfully without accepting a card.
+  if (result.status !== 0) return false;
+  const response = JSON.parse(result.stdout) as { id?: string; messageId?: number };
+  return Boolean(response.id || response.messageId);
 }
 
 /** Write one deduped incident mail onto an open MsgStore: `event` by default, `request` + deadline only when actionRequired,
@@ -81,32 +84,36 @@ export function postIncidentMail(
 /** Mail through the msg store from `from` (deduped by the notice key) — defaults to informational `event` (auto-consumed on
  *  delivery); uses `request` + deadline only when `meta.actionRequired` / `meta.mailKind === 'request'`. Re-notifications for
  *  the same incident share one thread (`correlationId` + `replyTo` root). */
-export function msgStoreMail(from: string): (key: string, to: string, body: string, meta?: IncidentMailMeta) => number | null {
-  return (key, to, body, meta) => {
+type IncidentMail = (key: string, to: string, body: string, meta?: IncidentMailMeta) => unknown;
+export function msgStoreMail(from: string): ((...args: Parameters<IncidentMail>) => number | null) & { accept: IncidentMail } {
+  const post = (acceptExisting: boolean, ...[key, to, body, meta]: Parameters<IncidentMail>): number | null => {
     try {
       const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
       const store = m.openMsgStore(m.defaultMsgStorePath());
       try {
         const res = postIncidentMail(store, { from, key, to, body, ...(meta ? { meta } : {}) });
-        return res.fresh ? res.id : null;
+        return res.fresh || acceptExisting ? res.id : null;
       } finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
     } catch { return null; }
   };
+  return Object.assign(post.bind(null, false), { accept: post.bind(null, true) });
 }
 
 /** The live incident io: policy.yaml ⊕ the instance state root ⊕ mail / card ports. Null when the policy does not parse. */
 export function liveIncidentIo(
   stateRoot: string,
-  mail: (key: string, to: string, body: string, meta?: IncidentMailMeta) => unknown,
-  opts: { domain?: string; card?: (n: IncidentNotice) => void; intakeSender?: string; intake?: boolean } = {},
+  mail: IncidentMail & { accept?: IncidentMail },
+  opts: { domain?: string; card?: IncidentIo['notify']; intakeSender?: string; intake?: boolean } = {},
 ): IncidentIo | null {
   const { policy } = loadIncidentPolicy();
   if (!policy) return null;
   return { stateRoot, policy, ...(opts.domain ? { domain: opts.domain } : {}),
     notify(n) {
       try {
-        if (n.kind === 'card') (opts.card ?? spawnIncidentCard)(n);
-        else {
+        if (n.kind === 'card') {
+          const accepted = opts.card ? opts.card(n) : sendIncidentCard(n, stateRoot, policy.cardTimeoutMs ?? policy.lockWaitMs);
+          if (accepted === false) return false;
+        } else {
           const row = n.to === 'OP' && n.role === 'owner' && opts.intake !== false ? recordIntake(stateRoot, {
             id: n.dedupeKey, at: Date.now(), source: 'incident', sender: opts.intakeSender ?? 'INCIDENT',
             kind: n.key, incident_key: n.key, body: n.body,
@@ -117,15 +124,16 @@ export function liveIncidentIo(
           const owner = row && row.decision !== 'op' && row.reason !== 'ownerless' && row.owner && row.owner !== n.to ? row.owner : null;
           const to = owner ?? n.to;
           const related = row?.decision === 'fold' && row.related ? ` (related: ${row.related})` : '';
-          mail(n.dedupeKey, to, to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`, {
+          const accepted = (mail.accept ?? mail)(n.dedupeKey, to, to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`, {
             mailKind: n.mailKind,
             actionRequired: n.actionRequired,
             ...(n.deadlineAt ? { deadlineAt: n.deadlineAt } : {}),
             threadRef: n.threadRef,
             incidentKey: n.key,
           });
+          if (accepted === false || accepted === null) return false;
         }
-      } catch { /* fail-soft */ }
+      } catch { return false; }
     },
     fanout(e) { liaisonBusFanout(stateRoot, e); },
     // INCIDENT-CASE-RESOLVE-VERB: every live tick sweeps closed causes before it climbs (policy.auto_resolve · absent = off)

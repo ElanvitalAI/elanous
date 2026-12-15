@@ -4,6 +4,8 @@
 //   try     (spot)     one tool-using turn through the relay: the brain is HQ's, the RunShell tool runs on THIS host in --cwd —
 //                      the live proof of «brain home, hands here» (prints where the tool ran and the brain's answer)
 //   close   (spot)     end this capsule's parked turns on HQ now
+import type { ShellAdapterDeps } from '../../platform/default-shell.js';
+import { scriptInvocation } from '../../plugin-hooks/shell-hook.js';
 import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
 import type { Command } from 'commander';
@@ -59,8 +61,10 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
   return { ok: false, turns: maxTurns, toolRuns, answer: '', provider: resolved, ms: Date.now() - started, error: 'max turns' };
 }
 
-function runHere(command: string, cwd: string): { exit: number | null; out: string } {
-  const r = spawnSync('sh', ['-c', command], { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+export function runHere(command: string, cwd: string, deps: ShellAdapterDeps & { spawnSync?: typeof spawnSync } = {}): { exit: number | null; out: string } {
+  const shell = scriptInvocation(command, deps, 'sh');
+  if (!shell.found) return { exit: 127, out: shell.error };
+  const r = (deps.spawnSync ?? spawnSync)(shell.path, shell.args, { cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
   return { exit: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
 

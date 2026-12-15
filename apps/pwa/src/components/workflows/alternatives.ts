@@ -1,7 +1,8 @@
 // CANVAS-ALTERNATIVES (0.4.12 · WORKFLOW-CANVAS §7) — side-by-side cards for the author's N drafts (no DOM).
 // Each card: label · node count · estimated cost · the five check rows · enabled / disabled with its reason.
 // Picking sends one label to the server (pickAlternative) — the other drafts are never sent back to be stored.
-import type { AlternativeSet } from '../../../../../src/graph-v2/author/alternatives';
+import type { AlternativeSet, DraftAlternative } from '../../../../../src/graph-v2/author/alternatives';
+import type { SimKitAbReceipt } from '../../../../../src/ux-sim/simkit/ab';
 
 export const FIVE_CHECKS = ['schema', 'lint', 'cap', 'scope', 'dryRun'] as const;
 export type FiveCheck = (typeof FIVE_CHECKS)[number];
@@ -42,14 +43,12 @@ export function pickRequest(cards: readonly AlternativeCard[], label: string): {
   return { label };
 }
 
-import type { DraftAlternative } from '../../../../../src/graph-v2/author/alternatives';
-import type { SimKitAbReceipt } from '../../../../../src/ux-sim/simkit/ab';
-
 /** One comparison, not one badge per draft. Failed measurements must not block selection. */
 export function designComparisonCard<T>(drafts: readonly DraftAlternative<T>[], measurement: Pick<SimKitAbReceipt, 'verdict'> | null) {
   return {
     alternatives: drafts,
     badge: !measurement || measurement.verdict === 'error' ? '미측정' : measurement.verdict,
+    pick: (label: string) => pickDesignAlternative(drafts, label),
   };
 }
 

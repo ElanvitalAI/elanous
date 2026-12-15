@@ -108,6 +108,26 @@ describe('facts carry tags · state · registry health', () => {
     const fOnboard = facts({}, [vmOnboard]);
     expect(fOnboard.hosts.find(h => h.host === 'spot-new')?.registryHealth).toBe('onboarding');
   });
+  test('a guardian spot row keeps its policy tags over its registry row · a person\'s row does not (TEST-RUN-DESK-ZERO-RUN)', () => {
+    const reg = (host: string, tags: string[]) => [
+      { id: `vm:${host}`, kind: 'vm', host, declaredState: 'live', state: 'live', reason: null, meta: { registryState: 'active', registryHealth: 'onboarding', tags: [] } },
+      { id: `host:${host}`, kind: 'host', host, declaredState: 'live', state: 'live', reason: null, meta: { health: 'healthy', registryState: 'active', registryHealth: 'ready', tags } },
+    ];
+    const spotRow = { roles: ['gate', 'test', 'hand'], paid: true, paidApproved: true, health: 'healthy', tags: ['capability:userns', 'billing:spot'], note: 'guardian-spot spot aws-spot-m7g-2xl-c i-0 · $0.2/h' };
+    // 12-15 04:5x: the registry row says `tags: []` after the onboard «set ready» write — the declared capability stays
+    const empty = facts({ 'spot-a': spotRow }, reg('spot-a', []));
+    expect(empty.hosts.find(h => h.host === 'spot-a')!.tags).toEqual(expect.arrayContaining(['capability:userns', 'billing:spot', 'role:test']));
+    expect(hostsByTag('capability:userns', { facts: empty, schema })).toEqual(['spot-a']);
+    // 12-13: the registry row carries cloud tags only — union, not replace
+    const cloud = facts({ 'spot-b': spotRow }, reg('spot-b', ['cloud:aws']));
+    expect(cloud.hosts.find(h => h.host === 'spot-b')!.tags).toEqual(expect.arrayContaining(['capability:userns', 'billing:spot', 'cloud:aws']));
+    // a person's policy row: the registry row still wins (no widening of owned hosts)
+    const person = facts({ owned: { ...spotRow, tags: ['capability:userns', 'role:release-host'], note: 'OP hand row' } }, reg('owned', ['os:linux']));
+    const ownedTags = person.hosts.find(h => h.host === 'owned')!.tags!;
+    expect(ownedTags).toContain('os:linux');
+    expect(ownedTags).not.toContain('capability:userns');
+    expect(ownedTags).not.toContain('role:release-host');
+  });
   test('no registry health yet: healthy reads as ready · unknown as onboarding · an unapproved paid VM is never picked', () => {
     const f = facts({ vmD: { roles: ['review'], health: 'healthy', tags: ['role:codex-mirror'] },
       seedOnly: { roles: ['gate'], tags: ['role:codex-mirror'] },

@@ -1,10 +1,17 @@
 // ── DESIGN.md 토큰 어휘 시험 — ⛔ 「없다」와 「틀렸다」가 갈리는가 ────────────────
 
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as designTokens from './design-tokens.js';
+import { mapPaletteRoles } from './system-schema.js';
+
 
 import {
   measureDeclaredContrasts, measureDeclaredPairs, readContrastPairs, readTokenSection,
-  reportDesignTokens, PALETTE_HEADING, TYPOGRAPHY_HEADING,
+  parsePaletteHex, paletteBodyContrastWarning, reportDesignTokens, PALETTE_HEADING, TYPOGRAPHY_HEADING,
 } from './design-tokens.js';
 
 const DOC = `# Design
@@ -146,5 +153,67 @@ describe('contrast pairs — 🩸 전 조합은 «소음»이다', () => {
     const r = reportDesignTokens('## Palette\n\n- --a: #111\n');
     expect(r.contrastPairs.pairs).toEqual([]);
     expect(measureDeclaredPairs(r.palette.tokens, r.contrastPairs.pairs)).toEqual([]);
+  });
+});
+
+describe('palette authoring colors', () => {
+  test('canonicalizes opaque shorthand and rejects alpha and CSS names', () => {
+    expect(parsePaletteHex(' #AbC ')?.hex).toBe('#aabbcc');
+    expect(parsePaletteHex('#abcd')).toBeNull();
+    expect(parsePaletteHex('#aabbccff')).toBeNull();
+    expect(parsePaletteHex('red')).toBeNull();
+  });
+
+  test('reports the measured pair only below the normal text threshold', () => {
+    expect(paletteBodyContrastWarning('#000', '#fff')).toBeUndefined();
+    expect(paletteBodyContrastWarning('#777', '#888')).toBe('fg on surface: 1.26:1 < 4.5:1 (WCAG AA)');
+  });
+});
+
+describe('ED4 public palette bundles', () => {
+  test('loads four upstream palettes with individual license notices', () => {
+    expect(designTokens.loadPublicPaletteBundles().map(({ id, license, notice }) => {
+      expect(notice).toContain('Copyright');
+      return [id, license];
+    })).toEqual([
+      ['open-color', 'MIT'],
+      ['radix', 'MIT'],
+      ['tailwind', 'MIT'],
+      ['material-3', 'Apache-2.0'],
+    ]);
+  });
+
+  test('converts a selected bundle into the existing role mapper input', () => {
+    const upstreamSwatches = [
+      ['open-color', '#228be6'],
+      ['radix', '#0090ff'],
+      ['tailwind', '#4f46e5'],
+      ['material-3', '#6750a4'],
+    ] as const;
+    for (const [id, swatch] of upstreamSwatches) {
+      const hexes = designTokens.publicPaletteHexes(id);
+      expect(hexes).toContain(swatch);
+      const { roles } = mapPaletteRoles(hexes);
+      expect(Object.values(roles).every((hex) => hexes.includes(hex))).toBe(true);
+    }
+    expect(() => designTokens.publicPaletteHexes('unknown')).toThrow('Unknown public palette bundle');
+  });
+
+  test('rejects a declared bundle whose notice is unavailable', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'palette-notice-'));
+    const manifest = pathToFileURL(join(directory, 'plugin.json'));
+    try {
+      writeFileSync(manifest, JSON.stringify({
+        extensions: {
+          'ai.elanous': {
+            paletteBundles: [{ id: 'open-color', license: 'MIT', notice: 'missing.txt', colors: ['#fff'] }],
+          },
+        },
+      }));
+      expect(() => designTokens.loadPublicPaletteBundles(manifest))
+        .toThrow('Missing license notice for palette bundle open-color');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

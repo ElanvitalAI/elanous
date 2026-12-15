@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-STICKY-REVIEWER-STRANDED": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Unavailable sticky reviewers are reassigned and recorded."
+    },
+    "supervisors/REVIEW-STICKY-REVIEWER-STRANDED-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Explicit requests preserve the caller choice. Healthy and reassigned pins persist with independence and GLM exclusion. After SSH refusal, the reviewer that starts becomes the pin and the handoff preserves the refusal."
+    },
+    "supervisors/REVIEW-STICKY-REVIEWER-STRANDED-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A REVIEW-LOOP request with a stale Claude pin dispatches once and leaves one assignment and one handoff in the review ledger."
+    }
+  }
+}

@@ -180,7 +180,7 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
   // state). Sim: two hosts, each running the janitor on its own listing (its panes local · the other host's panes reach «up»).
   test('two hosts: only the active HQ opens the organ tab · a non-HQ host closes the one its janitor opened · an HQ change moves it', async () => {
     const organCmd = ['eln', 'loop', 'view', 'op-organ'];
-    type Pane = { tab: string; title: string; workspace: string; address: string; command: string[]; reach?: string };
+    type Pane = { tab: string; title: string; workspace: string; address: string; command: string[]; reach?: string; state?: string };
     const host = (hqHere: boolean, panes: Pane[]) => {
       const calls: string[][] = [];
       const els = (args: string[]) => { calls.push(args); return args[0] === 'ls' ? { status: 0, stdout: JSON.stringify({ workspaces: [{ id: 'wop', name: 'OP' }, { id: 'wsup', name: 'SUP' }], panes }), stderr: '' } : { status: 0, stdout: '', stderr: '' }; };
@@ -194,9 +194,10 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     expect(closes(hq.calls)).toEqual([]);                          // a remote pane is never closed from here
     // peer (not the HQ): no organ tab opened · the ghost its janitor opened earlier (local · unrecorded) is closed · the HQ's pane (up) is left alone
     const peer = host(false, [{ tab: 'tg', title: 'OP', workspace: 'OP', address: 'els:wop/tg/p2', command: organCmd },
+      { tab: 'te', title: 'OP', workspace: 'OP', address: 'els:wop/te/p5', command: organCmd, state: 'exited' },
       { tab: 'th', title: 'OP', workspace: 'OP', address: 'hq:wop/th/p3', command: organCmd, reach: 'up' }]);
     expect(organOpens(await peer.run())).toEqual([]);
-    expect(closes(peer.calls)).toEqual(['tg']);
+    expect(closes(peer.calls)).toEqual(['tg', 'te']);
     // HQ change: the old HQ is now a peer → its tab closes · the new HQ opens one
     const oldHq = host(false, [{ tab: 'to', title: 'OP', workspace: 'OP', address: 'els:wop/to/p4', command: organCmd }]);
     expect(organOpens(await oldHq.run())).toEqual([]);

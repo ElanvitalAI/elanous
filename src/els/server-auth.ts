@@ -461,6 +461,9 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
   // ELS-SIDE-SHELL-PTY-LOOP: every pane role reaches the side-shell op; the server then lets only an eln tab (its pane runs
   // eln now) or the OP seat drive it, and every typed line walks the control door (danger → one approval card).
   if (request.op === 'side-shell' || request.op === 'eln-input') return { allow: true };   // ELN-INPUT-API: judged in dispatch
+  // CLI-WORKER-SOCKET-COMMANDS: every pane role reaches `cli-worker`; dispatch lets only the seat that opened the CLI worker
+  // (its registry owner) or the OP seat drive it — the same «judged in dispatch» shape as side-shell · eln-input above.
+  if (request.op === 'cli-worker') return { allow: true };
   // (11-23 완화) outsider/owner are allowed above — the old outsider/owner new·attach·typing branches are gone.
   // `reorder` changes tab/workspace order in the owner UI: a workspace-less mutation any pane role may do.
   if (request.op === 'reorder') return { allow: true };

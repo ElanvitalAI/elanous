@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-BROWSER-SPLIT-TOGGLE": {
+      "expect": "green",
+      "reason": "ED5 mounts the native Browser cell in all three layouts, restores each board layout, links source selectors and picked elements, clears unmapped layers, and hands the native browser back without network requests.",
+      "greenSince": "2026-12-14 DESIGN-BROWSER-SPLIT-TOGGLE"
+    },
+    "desktop/DESIGN-BROWSER-SPLIT-ROUNDTRIP": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Per-board layout persistence, layer and page selection round trips, unmapped selections, and native browser handback with zero network requests."
+    }
+  }
+}

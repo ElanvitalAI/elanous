@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { assistCodexBrowserLogin, browserLaunchCommand, loginWithCodexBrowser } from './codex-browser-login.js';
 import { CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL } from './codex.js';
+import { createCodexLoginHandlers } from '../nexus/api/setup-codex-login.js';
 import { loadTokens, saveTokens } from './store.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 
@@ -229,4 +230,53 @@ test('browser failure and timeout fail cleanly without tokens', async () => {
   await expect(loginWithCodexBrowser({ preferredPort: 0, openBrowser: () => false })).rejects.toThrow('browser-unavailable');
   await expect(loginWithCodexBrowser({ preferredPort: 0, openBrowser: () => true, timeoutMs: 10 })).rejects.toThrow('timeout');
   expect(loadTokens('openai-codex')).toBeNull();
+});
+
+test('remote Codex setup exchanges one validated paste-back through the setup handler without a callback listener', async () => {
+  let exchanges = 0;
+  let savedProvider!: () => void;
+  const saved = new Promise<void>(resolve => { savedProvider = resolve; });
+  let challenge = '';
+  const handlers = createCodexLoginHandlers({
+    browser: (openBrowser, signal, preparePasteBack) => loginWithCodexBrowser({
+      preferredPort: 0, openBrowser, signal, preparePasteBack, mirrorCodex: false,
+      fetchImpl: (async (url, init) => {
+        exchanges++;
+        expect(String(url)).toBe(CODEX_OAUTH_TOKEN_URL);
+        const body = new URLSearchParams(String(init?.body));
+        expect(body.get('code')).toBe('fixture-code');
+        expect(body.get('redirect_uri')).toBe('http://localhost:1455/auth/callback');
+        expect(createHash('sha256').update(body.get('code_verifier')!).digest('base64url')).toBe(challenge);
+        return Response.json({ access_token: 'fixture-private-access', refresh_token: 'fixture-private-refresh' });
+      }) as typeof fetch,
+    }),
+    device: async () => { throw new Error('unexpected-device-flow'); },
+    saveProvider: savedProvider,
+    observe: () => {},
+  });
+  const send = (body: object) => handlers.post(new Request('http://localhost/v1/setup/codex-login', {
+    method: 'POST', body: JSON.stringify(body),
+  }));
+  const started = await send({ mode: 'paste' });
+  const { authorizeUrl } = await started.json() as { authorizeUrl: string };
+  const authorize = new URL(authorizeUrl);
+  challenge = authorize.searchParams.get('code_challenge')!;
+  const url = new URL(authorize.searchParams.get('redirect_uri')!);
+  expect(url.href).toBe('http://localhost:1455/auth/callback');
+  url.searchParams.set('code', 'fixture-code');
+  url.searchParams.set('state', 'wrong-state');
+  expect((await send({ callbackUrl: url.href })).status).toBe(400);
+  url.searchParams.set('state', authorize.searchParams.get('state')!);
+  expect((await send({ callbackUrl: url.href.replace('localhost', 'other.example') })).status).toBe(400);
+  expect(exchanges).toBe(0);
+  const completed = await send({ callbackUrl: url.href });
+  expect(completed.status).toBe(202);
+  expect(await completed.text()).not.toContain('fixture-code');
+  expect((await send({ callbackUrl: url.href })).status).toBe(400);
+  await saved;
+  const status = handlers.get();
+  expect(status.headers.get('cache-control')).toBe('no-store');
+  expect(await status.json()).toEqual({ state: 'ok', mode: 'paste' });
+  expect(loadTokens('openai-codex')?.tokens.accessToken).toBe('fixture-private-access');
+  expect(exchanges).toBe(1);
 });

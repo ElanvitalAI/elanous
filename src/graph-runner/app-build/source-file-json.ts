@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { openToOthers } from '../../platform/private-mode.js';
 
 export interface SourceFileRawReceipt { readonly path: string; readonly sha256: string }
 
@@ -11,12 +12,12 @@ export function writeSourceFileRaw(root: string, runId: string, text: string): S
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const canonical = realpathSync(root);
   const directory = lstatSync(canonical);
-  if (!directory.isDirectory() || directory.isSymbolicLink() || directory.mode & 0o077
+  if (!directory.isDirectory() || directory.isSymbolicLink() || openToOthers(directory.mode)
     || process.getuid && directory.uid !== process.getuid()) throw new Error('BUILD_MODEL_RAW_INVALID');
   const path = join(canonical, `${runId}-${randomUUID()}.raw`);
   writeFileSync(path, text, { flag: 'wx', mode: 0o600 });
   const file = lstatSync(path);
-  if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || file.mode & 0o077
+  if (!file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || openToOthers(file.mode)
     || process.getuid && file.uid !== process.getuid()) throw new Error('BUILD_MODEL_RAW_INVALID');
   return { path, sha256: createHash('sha256').update(text).digest('hex') };
 }

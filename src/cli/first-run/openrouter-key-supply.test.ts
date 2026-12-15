@@ -66,16 +66,20 @@ test('headless OpenRouter PKCE exchanges one-use code with S256 and never prints
   expect(output.join('\n')).not.toContain(key);
 });
 
-test('OpenRouter first run offers OAuth then phone QR before hidden paste and saves OAuth to canonical slot', async () => {
+test('SSH first run selects headless OAuth before phone QR and saves to the canonical slot', async () => {
   const output: string[] = [];
   const saved: Array<Readonly<Record<string, string>>> = [];
   const answers = ['6', '1', '1'];
   let oauthCalls = 0;
   const result = await runFirstRunProviderSetup({ ask: async () => answers.shift() ?? '', print: line => output.push(line) }, {
-    config: buildUserConfig(), env: {}, homeDir: '/nonexistent-home-for-openrouter-test', cwd: '/nonexistent-project-for-openrouter-test',
+    config: buildUserConfig(), env: { SSH_TTY: '/dev/pts/1', DISPLAY: ':10' }, homeDir: '/nonexistent-home-for-openrouter-test', cwd: '/nonexistent-project-for-openrouter-test',
     configPath: '/nonexistent-config-for-openrouter-test', loginWithCodex,
     readOpenRouterSecret: async () => undefined,
-    openRouterPkce: async () => { oauthCalls++; return 'oauth-secret-never-print'; },
+    openRouterPkce: async (_io, options) => {
+      expect(options.headless).toBe(true);
+      oauthCalls++;
+      return 'oauth-secret-never-print';
+    },
     verifier: async () => ({ success: true, verification: 'verified' }),
     saveCredentialSlotBatch: async values => { saved.push(values); },
   });

@@ -163,7 +163,12 @@ test('parallel failure checkpoints only a verified plan prefix and resumes with 
   } });
   expect(resumed.ok).toBe(true);
   expect(called).not.toContain('ARCHITECTURE.md');
-  expect(resumed.files.map(file => file.path)).toEqual(input.plan.map(file => file.path));
+  expect(resumed.files.map(file => file.path)).toEqual([
+    'ARCHITECTURE.md', 'database/main.ts', 'backend/main.ts', 'frontend/main.ts', 'test/main.ts', 'ARCHITECTURE.html',
+  ]);
+  expect(resumed.resume?.files.map(file => file.path)).toEqual([
+    'ARCHITECTURE.md', 'database/main.ts', 'backend/main.ts', 'frontend/main.ts', 'test/main.ts',
+  ]);
 });
 
 test('a terminal file failure cancels pending siblings without replacing the initiating error', async () => {

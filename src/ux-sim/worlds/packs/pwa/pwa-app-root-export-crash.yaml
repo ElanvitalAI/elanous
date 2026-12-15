@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: PWA-APP-ROOT-EXPORT-CRASH
+    module: src/ux-sim/sim-world/pwa/pwa-app-root-export-crash.ts

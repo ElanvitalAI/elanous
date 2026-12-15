@@ -52,6 +52,16 @@ describe('self review — identity carry before the model', () => {
     expect(String(c?.row.verdict)).toBe('fail');
   });
 
+  // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ②): a FAIL whose findings did not parse is read again, never carried.
+  test('main merged → a saved FAIL whose only must is the parse placeholder is NOT carried (the head is read again)', () => {
+    const s = scene();
+    writeFileSync(join(s.state, 'review-results', `pr-77-${s.h0.slice(0, 12)}.json`), JSON.stringify({
+      pr: '77', headCommit: s.h0, reviewed: true, verdict: 'fail', mustFix: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'], reviewInputChars: 100,
+      reviewDurationMs: 1000, model: 'gpt-6.1-terra', respondedModel: 'gpt-6.1-terra', reviewedAt: 1,
+    }));
+    expect(identityCarriedReview('77', s.h1, { reviewGitRun: s.git }, s.state)).toBeNull();
+  });
+
   test('own hunk edited → nothing carried (the normal review path runs)', () => {
     const s = scene();
     s.save(s.h0, 'pass', 1);

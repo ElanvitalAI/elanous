@@ -8,14 +8,22 @@
 //   late    — a boot past the wall: 0 signs, signWindowSec 0 (never negative), the tick still reports
 // Each world prints one `JUDGE-PRESIGN {json}` line.
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { budget, TickBudgetExpired, withTickBudget } from '../../kit/tick-clock/index.js';
 import { join } from 'node:path';
 import type { PrCellBinding } from '../../land-graph/cell-link.js';
 import type { ButlerPorts, ButlerView } from '../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../judge-butler/done-when.js';
 import { butlerHome, fileMemory } from '../../judge-butler/memory.js';
+import { MsgStore } from '../../msg/msg-store.js';
+import { cardsDir } from '../../judge-butler/cards.js';
+import { lintAgentDir } from './agent-yaml.js';
+import { readInboxCursor, writeInboxCursor } from '../own-inbox.js';
+import { runOwnInboxPass } from '../own-inbox-pass.js';
 import { judgeButlerTickWith, type JudgeButlerTickIo } from './kind-runners.js';
+
+import { runLeaseTickFixture, runPackTickFixture } from '../../ux-sim/sim-world/supervisors/judge-butler-tick-over-wall-2.js';
 
 const SEC = 1000; // ms per second
 const T0 = Date.parse('2026-12-07T00:00:00.000Z'); // the tick process start (any fixed instant)
@@ -26,7 +34,7 @@ const out = (event: string, data: Record<string, unknown>): void => console.log(
 const head = (n: number): string => n.toString(16).padStart(2, '0').repeat(20);
 const declares = (id: string): PrCellBinding => ({ declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] });
 
-function world(o: { cells: number; preBodySec: number; rollupSec: number }) {
+function world(o: { cells: number; preBodySec: number; rollupSec: number; progress?: boolean; expireSimLink?: 'read' | 'line' }) {
   const root = mkdtempSync(join(tmpdir(), 'judge-presign-'));
   const cells = new Map<string, CellIn>(); const facts = new Map<number, PrFacts>();
   for (let i = 1; i <= o.cells; i++) {
@@ -37,6 +45,9 @@ function world(o: { cells: number; preBodySec: number; rollupSec: number }) {
   }
   let now = T0;
   const calls = { inbox: 0, rollup: 0, collectHardSec: null as number | null };
+  let expire = o.expireSimLink;
+  const linked: string[] = [];
+  const linkReads: string[] = [];
   const ports: ButlerPorts = {
     memory: fileMemory(root), merged: new Set(facts.keys()), clockMs: () => now,
     sign(id, evidence, expected, attribution) {
@@ -44,7 +55,25 @@ function world(o: { cells: number; preBodySec: number; rollupSec: number }) {
       if (c.status !== expected.status || c.evidence !== expected.evidence) throw new Error('snapshot moved');
       cells.set(id, { ...c, status: 'green', evidence, updatedBy: attribution.decidedBy });
     },
-    readCell: id => cells.get(id) ?? null,
+    readCell: id => {
+      if (expire === 'read' && id === 'PS-2') {
+        expire = undefined;
+        throw new TickBudgetExpired();
+      }
+      return cells.get(id) ?? null;
+    },
+    ...(o.expireSimLink ? { simLinks: {
+      cells: () => [...cells.keys()],
+      line: (cell: CellIn) => {
+        linkReads.push(cell.id);
+        if (expire === 'line' && cell.id === 'PS-2') {
+          expire = undefined;
+          throw new TickBudgetExpired();
+        }
+        return linked.includes(cell.id) ? null : 'sim receipt';
+      },
+      append: (cell: CellIn) => { linked.push(cell.id); },
+    } } : {}),
     freshFacts: c => new Map([...facts].filter(([pr]) => (c.evidence ?? '').includes(`#${pr}`))),
     decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
     judgeCriterion: async input => { now += SIGN_SEC * SEC; return { trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }; },
@@ -53,7 +82,7 @@ function world(o: { cells: number; preBodySec: number; rollupSec: number }) {
   const io: JudgeButlerTickIo = {
     nowMs: () => now,
     processStartMs: () => T0,
-    early: () => ({ ...POLICIES }),
+    early: () => ({ ...POLICIES, ...(o.progress ? { tick_progress_interval_sec: 5, tick_inbox_budget_sec: 180, tick_inbox_reply_max: 10 } : {}) }),
     compiled: () => null,
     lock: () => ({ held: false, release() {} }) as never,
     liveContext: (_d, opts) => {
@@ -75,9 +104,9 @@ function world(o: { cells: number; preBodySec: number; rollupSec: number }) {
   };
   const tick = async () => {
     await judgeButlerTickWith(io)({ stateRoot: root });
-    return JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8')) as { signed: string[]; budget: Record<string, unknown> & { phases: Record<string, number> } };
+    return JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8')) as { partial?: true; signed: string[]; budget: Record<string, unknown> & { phases: Record<string, number> } };
   };
-  return { root, cells, calls, tick, now: () => now };
+  return { root, cells, calls, tick, linked, linkReads, now: () => now };
 }
 
 describe('JUDGE-BUTLER-PRESIGN-TIME runner scene — the real tick runner over a swapped clock and I/O', () => {
@@ -95,7 +124,8 @@ describe('JUDGE-BUTLER-PRESIGN-TIME runner scene — the real tick runner over a
     expect(r.budget.phases.body).toBe(600); // 출처: #43868 5 signs × 120 s
     expect(r.budget.phases['port.judgeCriterion']).toBe(600); // 출처: #43868 the body's inner phase: 5 judgments × 120 s
     expect(r.budget.tickSec).toBe(1440); // 출처: #43323 agent.yaml tick_wall_budget_sec 1440 — the tick ends at the wall, not past it
-    expect(r.budget.measuredTo).toBe('journal-rollup');
+    expect(r.budget.measuredTo).toBe('pre-report');
+    expect(w.calls.rollup).toBe(0);
     expect(fileMemory(w.root).readState().signCarry).toEqual(['PS-6', 'PS-7', 'PS-8']); // carried to the next tick
   });
 
@@ -125,4 +155,125 @@ describe('JUDGE-BUTLER-PRESIGN-TIME runner scene — the real tick runner over a
     await w.tick();
     expect(w.calls.collectHardSec).toBe(1440 - 300 - 600 - 90); // 출처: #43868 wall − tail − sign share − one brain turn (boot 0)
   });
+});
+
+test.each(['read', 'line'] as const)('sim-link %s expiry saves a partial tick and resumes from the interrupted cell', async expireSimLink => {
+  const w = world({ cells: 3, preBodySec: 0, rollupSec: 0, expireSimLink });
+  try {
+    const mem = fileMemory(w.root);
+    expect((await w.tick()).partial).toBe(true);
+    expect(w.linked).toEqual(['PS-1']);
+    expect(mem.readState().simLinkCursor).toBe('PS-2');
+    expect(mem.cases(20).filter(c => c.kind === 'verify-failed')).toEqual([]);
+    w.linkReads.length = 0;
+    expect((await w.tick()).partial).toBeUndefined();
+    expect(w.linkReads[0]).toBe('PS-2');
+    expect(w.linked).toEqual(['PS-1', 'PS-2', 'PS-3']);
+    expect(mem.readState().simLinkCursor).toBeUndefined();
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('a blocked synchronous collect leaves a watchdog report before the caller cuts the process', () => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-sync-busy-'));
+  try {
+    const child = spawnSync(process.execPath, ['-e', `
+      import { judgeButlerTickWith } from './src/loop-agent/v3/kind-runners.ts';
+      const start = Date.now();
+      await judgeButlerTickWith({
+        nowMs: Date.now, processStartMs: () => start,
+        early: () => ({ tick_wall_budget_sec: 1, tick_progress_interval_sec: 0 }),
+        lock: () => ({ held: false, release() {} }),
+        liveContext: () => { for (;;) {} },
+      })({ stateRoot: process.argv[1] });
+    `, root], { cwd: join(import.meta.dir, '../../..'), timeout: 2500, killSignal: 'SIGKILL' });
+    const path = join(butlerHome(root), 'last-tick.json');
+    if (child.stderr.length) console.error(child.stderr.toString());
+
+    expect(existsSync(path)).toBe(true);
+    expect(child.signal).toBe('SIGKILL');
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
+      partial: true, deferred: ['collect'], killedBy: 'wall-watchdog',
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an on-time tick with a watchdog completes without a partial report or a stale progress file', async () => {
+  const w = world({ cells: 1, preBodySec: 0, rollupSec: 0, progress: true });
+  try {
+    const r = await w.tick();
+    expect(r.partial).toBeUndefined();
+    expect(r.signed).toEqual(['PS-1']);
+    expect(existsSync(join(butlerHome(w.root), 'tick-progress.json'))).toBe(false);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test.each(['persisted', 'missing'] as const)('mail answer and fold pages handle a %s answer cursor in a large mailbox', async cursor => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-mail-cursor-'));
+  const store = new MsgStore(join(root, 'messages.db'), { addressBook: null, cosDoor: null, readers: null });
+  const historyRows = 250_000; // fixture cardinality
+  const answerCursor = join(root, 'answer.cursor');
+  const foldCursor = join(root, 'fold.cursor');
+  const seat = 'SIM-JUDGE';
+  const now = new Date(T0);
+  const answered: number[] = [];
+  try {
+    store.db.query(`WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < ?)
+      INSERT INTO msg_messages (sender,recipient,body,kind,created_at, intent)
+      SELECT 'SIM-OLD', ?, 'historical row', 'info', ?, 'info' FROM ids`).run(historyRows, seat, '2026-12-06T00:00:00.000Z');
+    const insert = store.db.query('INSERT INTO msg_messages (sender,recipient,body,kind,created_at,intent) VALUES (?,?,?,?,?,?)');
+    const fresh = Number(insert.run('SIM-ASK', seat, 'new question', 'question', now.toISOString(), 'request').lastInsertRowid);
+    const aged = Number(insert.run('SIM-INFO', seat, 'expired info', 'info', '2026-12-06T00:00:00.000Z', 'info').lastInsertRowid);
+    if (cursor === 'persisted') writeInboxCursor(answerCursor, historyRows);
+    writeInboxCursor(foldCursor, historyRows);
+    const [{ detail }] = store.db.query(`EXPLAIN QUERY PLAN SELECT id FROM msg_messages INDEXED BY idx_msg_messages_recipient_id
+      WHERE recipient = ? AND id > ? ORDER BY id ASC LIMIT ?`).all(seat, historyRows, 2) as Array<{ detail: string }>;
+    expect(detail).toContain('idx_msg_messages_recipient_id (recipient=? AND id>?)');
+    const limitSec = lintAgentDir(cardsDir()).compiled?.policies.tick_inbox_budget_sec;
+    if (typeof limitSec !== 'number') throw new Error('Missing inbox budget policy');
+    const started = performance.now();
+    const pass = () => withTickBudget(budget('inbox', { inbox: limitSec }), () => runOwnInboxPass({
+      stateRoot: root, address: seat, l0: seat, store, now,
+      answerAfterId: true, answerCursorFile: answerCursor, foldCursorFile: foldCursor, disposeMode: 'off',
+      voice: async m => { answered.push(Number(m.id)); return { reply: 'Answered', refs: [], folded: false }; },
+    }));
+    const inbox = await pass();
+    const elapsedMs = performance.now() - started;
+    out('cursor', { historyRows, elapsedMs, limitSec });
+    expect(answered).toEqual([fresh]);
+    expect(readInboxCursor(answerCursor)).toBe(aged);
+    expect(inbox.fold.scanned).toBe(1); // acked questions are already excluded
+    expect(inbox.fold.seen).toBe(1); // only the aged info is folded
+    expect(elapsedMs).toBeLessThan(limitSec * SEC);
+    // An eligible row below the cursor must stay out of the next answer pass.
+    store.db.query("UPDATE msg_messages SET created_at = ?, kind = 'question' WHERE id = ?").run(now.toISOString(), historyRows);
+    const next = Number(insert.run('SIM-NEXT', seat, 'next question', 'question', now.toISOString(), 'request').lastInsertRowid);
+    await pass();
+    expect(answered).toEqual([fresh, next]);
+    expect(readInboxCursor(answerCursor)).toBe(next);
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('live judge tick folds the writer lease ledger once and refreshes only after a change', () => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-lease-read-'));
+  try {
+    const result = runLeaseTickFixture(root);
+    expect(result?.collectReads).toBe(1);
+    expect(result).toMatchObject({
+      cells: 4_000, leaseRows: 40_000, seats: ['SIM-LATEST', 'OP', null, 'SIM-RENEWED'],
+      unchanged: 'SIM-LATEST', unchangedReads: 1,
+      changed: 'SIM-CHANGED', changedReads: 2,
+      missing: 'OP', removedSeat: null, partial: false,
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('4,000 evidence commands in a judge tick share one pack read per world', () => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-pack-read-'));
+  try {
+    const result = runPackTickFixture(root);
+    expect(result).toMatchObject({
+      cells: 4_000, classified: 4_000, noCommand: 0, packReads: [1, 1], registryReads: 1, partial: false,
+    });
+    expect(result.bodySec).toBeLessThan(result.bodyBudgetSec);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

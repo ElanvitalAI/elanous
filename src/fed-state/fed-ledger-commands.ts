@@ -16,6 +16,13 @@ export function registerFedLedgerCommands(fedCmd: Command): void {
     .action(async (opts: { window?: string; json?: boolean; advanced?: boolean }) => { process.exitCode = await (await import('./fed-cli.js')).runFedKpiCli(opts); });
   fedCmd.command('show <id>').description('Latest facts for a cell or seat').option('--limit <n>', 'rows', '20').option('--json', 'JSON output')
     .action(async (id: string, opts: { limit?: string; json?: boolean }) => { process.exitCode = (await import('./fed-cli.js')).runFedShowCli(id, opts); });
+  // WORLD-PHASE-PRODUCER-MISSING: the producer door for the world.phase fact the rail gate reads (src/world-phase/phase-cli.ts)
+  const phaseCmd = fedCmd.command('phase').description('World phase fact (world.phase · graphs/policies/world-phase.yaml) — the rail gate reads it');
+  phaseCmd.command('set [phase]').description('Write the world.phase fact (land-flood|dev-normal|hard-rehearsal|gate-window|publish) · --default = default_phase')
+    .option('--default', 'write world-phase.yaml default_phase').option('--source <who>', 'writer (default ELANOUS_ACTOR · ELANOUS_TRACK)').option('--ref <ref>', 'reference (release · run id)')
+    .action(async (phase: string | undefined, opts: { default?: boolean; source?: string; ref?: string }) => { process.exitCode = (await import('../world-phase/phase-cli.js')).runFedPhaseSet(phase, opts); });
+  phaseCmd.command('show').description('The world.phase fact and the rail verdict it gives').option('--json', 'JSON output')
+    .action(async (opts: { json?: boolean }) => { process.exitCode = (await import('../world-phase/phase-cli.js')).runFedPhaseShow(opts); });
   fedCmd.command('backfill').description('Backfill mail posts (msg store) and lands (origin/main «(#N)») for a window — idempotent').option('--window <w>', 'lookback', '24h').option('--repo <dir>', 'git repo for lands').option('--dry-run')
     .action(async (opts: { window?: string; repo?: string; dryRun?: boolean }) => { process.exitCode = await (await import('./fed-cli.js')).runFedBackfillCli(opts); });
 }

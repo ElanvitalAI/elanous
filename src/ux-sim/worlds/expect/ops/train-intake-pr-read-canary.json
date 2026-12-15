@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-INTAKE-PR-READ-CANARY": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Rail-watch warns once at half age after failure, escalates with cause, clears on refresh and probes one queued PR per rail."
+    }
+  }
+}

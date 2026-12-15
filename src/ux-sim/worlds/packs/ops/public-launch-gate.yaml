@@ -5,3 +5,10 @@ scenarios:
     module: src/ux-sim/sim-world/ops/public-launch-gate.ts
   - id: PUBLIC-LAUNCH-GATE-047
     module: src/ux-sim/sim-world/ops/public-launch-gate.ts
+
+  - id: PUBLIC-LAUNCH-GATE-047-GREEN
+    module: src/ux-sim/sim-world/ops/public-launch-gate.ts
+  - id: PUBLIC-LAUNCH-GATE-047-FAILED
+    module: src/ux-sim/sim-world/ops/public-launch-gate.ts
+  - id: PUBLIC-LAUNCH-GATE-047-MISMATCH
+    module: src/ux-sim/sim-world/ops/public-launch-gate.ts

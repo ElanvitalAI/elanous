@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-CAPS": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-CAPS",
+      "reason": "The real doctor command reports the capability ledger when a synthetic native Windows marker is active."
+    },
+    "desktop/WIN-NATIVE-CAPS-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-14 WIN-NATIVE-CAPS",
+      "reason": "Doctor reports invalid ledgers and each policy limit breach, health fails closed for WSL routes, and unmeasured capabilities need WSL."
+    }
+  }
+}

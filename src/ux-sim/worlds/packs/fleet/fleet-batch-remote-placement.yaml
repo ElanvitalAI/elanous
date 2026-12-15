@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-FLEET-BATCH-REMOTE-PLACEMENT-PROOF
+    module: src/ux-sim/sim-world/fleet/fleet-batch-remote-placement.ts
+  - id: FLEET-BATCH-DISPATCHED-WORKER-LOCAL
+    module: src/ux-sim/sim-world/fleet/fleet-batch-remote-placement.ts

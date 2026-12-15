@@ -42,6 +42,7 @@ export { liveRightPanelDeps } from './right-views/live.js';
 import { SIDE_SHELL_TITLE, SIDE_SHELL_WS } from './right-views/shell.js';
 import { missionLine, type MissionSummary } from './side-mission.js';
 import { createPopupTerm, isPopupRow } from './popup-term-client.js';
+import { popupLayoutPolicy } from './popup-layout-policy.js';
 import { POPUP_WS } from './elements/term.js';
 import { canSplit, treeMinCols, dividerAt, dragDivider, equalize, leafAt, leavesOf, parseSplitTree, pruneTree, removeLeaf, splitGeometry, splitLeaf, SPLIT_WS, type DividerRect, type PaneSplitPolicy, type SplitGeometry, type SplitSide, type SplitTree } from './pane-split.js';
 import { loadPaneSplitPolicy } from './pane-split-policy.js';
@@ -56,7 +57,7 @@ import { boundTileScreen, createTileFpsTuner } from './tile-fps.js';
 import { createRemoteTilePoller } from './tile-remote-live.js';
 
 /** ELS-STALE-CLIENT: the one-line hint while this client is older than the server it talks to. */
-export const STALE_CLIENT_HINT = '새 빌드 있음 · q 로 나갔다 다시 els';
+export const STALE_CLIENT_HINT = 'Update ready · restarting when idle';
 /** REMOTE-PANE-SIZE: a terminal drag fires many SIGWINCHes; the remote holder gets the size once it settles. */
 export const REMOTE_RESIZE_DEBOUNCE_MS = 150;
 
@@ -87,6 +88,17 @@ export function clientIsStale(own: { readonly sha: string; readonly builtAt?: nu
   return typeof server.builtAt === 'number' && typeof own.builtAt === 'number' && server.builtAt > own.builtAt;
 }
 
+export interface RelaunchView {
+  readonly pane?: string;
+  readonly sidebar?: boolean;
+  readonly remote?: boolean;
+  readonly emptyWorkspace?: string;
+  readonly splitPane?: string;
+  readonly back?: number;
+  readonly right?: { readonly view?: string; readonly cols: number; readonly focused: boolean };
+  readonly tile?: { level: TileScopeLevel; workspace?: string; page: number; focus: number; active: boolean; remote: boolean };
+}
+
 export interface AttachAppDeps {
   readonly request: (request: ElsRequest) => Promise<ElsResult>;
   readonly attach: (pane: string, size: { cols: number; rows: number }, handlers: AttachHandlers) => Attached;
@@ -95,6 +107,11 @@ export interface AttachAppDeps {
   readonly cwd: string;
   readonly buildLabel?: string;
   /** ELS-STALE-CLIENT: this client's own build (fixed for the life of the process — a running client never updates). */
+  readonly relaunch?: {
+    readonly idleMs: number;
+    readonly resume?: RelaunchView;
+    readonly prepare: (sha: string) => Promise<boolean>;
+  };
   readonly ownBuild?: { readonly sha: string; readonly builtAt?: number };
   /** Override the local active baton lookup for isolated view tests. */
   readonly actingSeat?: () => string | undefined;
@@ -103,6 +120,7 @@ export interface AttachAppDeps {
   readonly copy?: (text: string) => void;
   readonly setInterval: (callback: () => void, ms: number) => unknown;
   readonly clearInterval: (handle: unknown) => void;
+  readonly schedulePopupHint?: (callback: () => void, ms: number) => () => void;
   readonly pollMs: number;
   /** What a chat pane runs: this install's `elanous` (the same program `eln` is). */
   readonly chatCommand: readonly string[];
@@ -185,7 +203,7 @@ export interface OverlayDeps {
 
 export interface AttachApp {
   /** Resolves with the process exit code and an optional line for stderr when the app ends. */
-  readonly done: Promise<{ code: number; message: string }>;
+  readonly done: Promise<{ code: number; message: string; relaunch?: RelaunchView }>;
   readonly start: (pane?: string) => Promise<void>;
   /** Decoded key text from the terminal. */
   readonly key: (text: string) => void;
@@ -217,6 +235,13 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let selectedEmpty: string | undefined;
   let emptyHits: readonly { readonly y: number; readonly ws: string }[] = [];
   let wrapped = false;                                           // ELS-ONE-SPACE: `w` wrapped this space's tab cycle — the next `w` steps to the next space
+  let staleSha: string | undefined;
+  let refreshSha: string | undefined;
+  let lastInputAt = (deps.now ?? Date.now)();
+  let staleSince = lastInputAt;
+  let checkingInstall = false;
+  let nextInstallCheck = lastInputAt;
+  let resume = deps.relaunch?.resume;
   let staleClient = false;                                       // ELS-STALE-CLIENT: the server runs a newer build than this client
   let lsAnswer = '';                                             // the last `els ls` answer (each pane's command → its tab emoji)
   let ceoPendingRed = 0;                                         // authoritative els owner count; never infer 👀 from queue arrival
@@ -224,7 +249,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   let ceoBadgePane: string | undefined;
   let ceoSideUnavailable = false;
   const remembered = deps.memory.load();
-  let sidebarOpen = deps.sidebar ?? remembered.sidebar ?? true;
+  let sidebarOpen = resume?.sidebar ?? deps.sidebar ?? remembered.sidebar ?? true;
   // ELS-RIGHT-SIDETAB (대표 12-02): the right slot — collapsed at start, its width remembered for the session, focus = keys go to it.
   let rightPolicy: RightPanelPolicy | undefined;
   let rightPolicyError = '';
@@ -318,8 +343,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     }, wait);
     (retryTimer as { unref?: () => void }).unref?.();
   };
-  let resolveDone: (result: { code: number; message: string }) => void = () => {};
-  const done = new Promise<{ code: number; message: string }>((resolve) => { resolveDone = resolve; });
+  let resolveDone: (result: { code: number; message: string; relaunch?: RelaunchView }) => void = () => {};
+  const done = new Promise<{ code: number; message: string; relaunch?: RelaunchView }>((resolve) => { resolveDone = resolve; });
 
   /** The whole pane area (the tab's own pane when there is no split). */
   const areaSize = (): { cols: number; rows: number } => {
@@ -488,7 +513,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     // layer's (asked of the server: raise + focus); outside a blocking layer it is swallowed; otherwise it falls through to
     // the tabs, the side list and the pane exactly as before. focus:'none' layers (toasts) are always clicked through.
     if (overlay.layers.length) {
-      const hit = overlayMouse(overlay, { cols: mouseLayout.cols, rows: mouseLayout.rows - 1 }, report.x, report.y, overlayWs());
+      const hit = overlayMouse(popupPaintStack(), { cols: mouseLayout.cols, rows: mouseLayout.rows - 1 }, report.x, report.y, overlayWs());
       // A wheel over a layer belongs to the layer: three rows up/down for the focused one, swallowed otherwise (it never
       // scrolls the pane under the popup).
       if (hit && wheel) {
@@ -503,6 +528,9 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         pressConsumed = true;
         if (hit.kind === 'layer') {
           baseFocus = false;
+          setDeferredPopup(undefined);
+          overlay = focusLayer(overlay, hit.layer.id);
+          render();
           deps.overlays?.act?.({ action: 'raise', id: hit.layer.id }); deps.overlays?.act?.({ action: 'focus', id: hit.layer.id });
           if (report.button === 0 && hit.local.y === 0) layerDrag = { id: hit.layer.id, mode: 'move', x: report.x, y: report.y };
           else if (report.button === 0 && hit.local.x === hit.box.w - 1 && hit.local.y === hit.box.h - 1) layerDrag = { id: hit.layer.id, mode: 'resize', x: report.x, y: report.y };
@@ -640,7 +668,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (voice.isOpen()) return voice.line();
     // ELS-STALE-CLIENT: a client started before the last update keeps its old code (live 11-24: a 11-23 client missed the
     // wheel fix) — say so on the one line every screen keeps, until the person restarts it.
-    if (staleClient && !confirm && scroll === 0) return ` ${STALE_CLIENT_HINT}${deps.buildLabel ? ` · ${deps.buildLabel}` : ''} `;
+    if (staleClient && !confirm && !awaitingServer) return ` ${STALE_CLIENT_HINT}${deps.buildLabel ? ` · ${deps.buildLabel}` : ''} `;
     if (confirm) return ` ${confirm.prompt} · y confirm · any other key cancels `;
     // PR2 (대표 «els 토스트에서 y/n 으로 같은 승인 카드에 답»): a held side shell line waits for a person — say so on the one line
     // every screen keeps until someone answers (here, the Agents row or Telegram).
@@ -675,10 +703,39 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   // ELS-ZAXIS S2: the last pushed overlay stack (the server is its only author) and its painter (render cache by layer).
   let overlay: OverlayStack = emptyStack();
   let allViewerOverlays: OverlayStack = emptyStack();
+  let popupTyping: { id: string; at: number } | undefined;
+  let deferredPopup: { target: string; owner: string; since: number } | undefined;
+  let cancelPopupHint: (() => void) | undefined;
+  const schedulePopupHint = deps.schedulePopupHint ?? ((callback, ms) => {
+    const timer = setTimeout(callback, ms);
+    return () => clearTimeout(timer);
+  });
+  const repaintPopupHint = (): void => {
+    if (!deferredPopup) return;
+    const ms = popupLayoutPolicy().waitingHintBlinkMs;
+    cancelPopupHint = schedulePopupHint(() => {
+      render(true);
+      repaintPopupHint();
+    }, ms - (now() - deferredPopup.since) % ms);
+  };
+  const setDeferredPopup = (popup: { target: string; owner: string } | undefined): void => {
+    cancelPopupHint?.();
+    cancelPopupHint = undefined;
+    deferredPopup = popup && { ...popup, since: now() };
+    repaintPopupHint();
+  };
+  const submittedPopupFocus = new Map<string, number>();
+  let pendingPopupKeysFor: string | undefined;
+  const pendingPopupKeys = createInputHold(reconnectPolicy.inputHoldMaxBytes);
+  const popupWaitingHint = (): string => {
+    if (!deferredPopup) return '';
+    const phase = Math.floor((now() - deferredPopup.since) / popupLayoutPolicy().waitingHintBlinkMs);
+    return phase % 2 === 0 ? '엔터 대기 · ctrl+b Tab · ' : '';
+  };
   const statusWithViewerHint = (): string => {
     const hint = otherViewerOverlayHint(allViewerOverlays, deps.overlays?.viewerId, overlayWs());
     // ELS-SIDE-COLLAPSE (대표 12-02): a hidden side list says so (and how to bring it back) at the head of the status line.
-    const hidden = `${!sidebarOpen && !narrow() ? `${SIDE_HIDDEN_HINT} · ` : ''}${rightHint()}`;
+    const hidden = `${popupWaitingHint()}${!sidebarOpen && !narrow() ? `${SIDE_HIDDEN_HINT} · ` : ''}${rightHint()}`;
     return hint ? `${hidden}${hint} · ${statusText()}` : `${hidden}${statusText()}`;
   };
   /** The runtime els recorded for a pane (`els ls` kind: eln · codex · claude …), '' when unknown. */
@@ -852,7 +909,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       return true;
     }
     if (report.release || motion || !selected || report.y >= mouseLayout.rows) return false;
-    if (overlay.layers.length && overlayMouse(overlay, { cols: mouseLayout.cols, rows: mouseLayout.rows - 1 }, report.x, report.y, overlayWs())) return false;
+    if (overlay.layers.length && overlayMouse(popupPaintStack(), { cols: mouseLayout.cols, rows: mouseLayout.rows - 1 }, report.x, report.y, overlayWs())) return false;
     const area = areaSize();
     const ax = report.x - 1 - splitLeft(), ay = report.y - 1 - paneTop;
     if (ax < 0 || ay < 0 || ax >= area.cols || ay >= area.rows) return false;
@@ -969,7 +1026,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         try { const pane = (JSON.parse(made.message) as { pane?: unknown }).pane; return typeof pane === 'string' ? pane : undefined; } catch { return undefined; }
       },
     },
-  }, deps.rightView);
+  }, resume?.right?.view ?? deps.rightView);
   /** The PTY sizes follow the slot: the tab's pane (and a remote tab's holder) get the room left. */
   const relayout = (): void => { const size = paneSize(); attached?.resize(size.cols, size.rows); pushRemoteSize(); render(); };
   const rightVisible = (): boolean => rightOpen && rightLayout(deps.size().cols).width > 0;
@@ -1181,11 +1238,11 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const filterTags = tileFilterTags({ activeOnly: tileActiveOnly, includeRemote: tileIncludeRemote });
     const filterSuffix = filterTags.length > 0 ? ` · ${filterTags.join(' · ')}` : '';
     const nav = tileLevel === 'spaces' ? 'Enter open space · Esc all' : `Enter zoom${tileLevel === 'space' ? ' · Esc spaces' : ''}`;
-    const status = live === 0
+    const status = staleClient ? STALE_CLIENT_HINT : live === 0
       ? `${label}${filterSuffix} · ${tileWs && tileLevel === 'space' ? `no panes in «${tileWs}»` : 'no panes'} · a active · r remote · s scope · waiting · ctrl+b q quit`
       : `${label} · ${live} ${tileLevel === 'spaces' ? 'spaces' : 'panes'}${filterSuffix} · arrows/hjkl focus · ${nav} · a active · r remote · s scope · ctrl+b ? shortcuts · ctrl+b q quit${note ? ` · ${note}` : ''}`;
     const stage = stageView();
-    return { cols, rows: height, tiles, focus: tileFocus, grid: tileGridSpec, status, page: tilePage, fold: stageCfg !== undefined && tileLevel !== 'spaces', ...(stage ? { stage } : {}) };
+    return { cols, rows: height, tiles, focus: tileFocus, grid: tileGridSpec, status: `${popupWaitingHint()}${status}`, page: tilePage, fold: stageCfg !== undefined && tileLevel !== 'spaces', ...(stage ? { stage } : {}) };
   };
   const frameLayout = (view: TileFrameInput) => tileLayout(view, view.rows - [view.stage?.ribbon, view.stage?.header, view.stage?.lane, view.stage?.receipt].filter((x) => x !== undefined).length);
   const renderTile = (): void => {
@@ -1424,19 +1481,41 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (answer.exitCode !== 0 && !finished) { note = answer.message; render(); }
     }, () => { if (!finished) { note = 'Shortcuts did not open (els server unreachable)'; render(); } });
   };
-  /** ELS-POPUP-TERM: the visible term layer (if any) and its box for this view size. */
+  const visibleTerm = (): OverlayLayer | undefined => {
+    const top = focusTop(overlay, overlayWs());
+    if (top.kind === 'layer' && top.layer.kind === 'term') return top.layer;
+    return overlay.layers.filter(layer => layer.kind === 'term' && layer.id !== deferredPopup?.target && shownIn(layer, overlayWs())).at(-1);
+  };
+  const popupPaintStack = (): OverlayStack => {
+    const term = visibleTerm();
+    return { ...overlay, layers: overlay.layers.filter(layer => layer.kind !== 'term' || layer.id === term?.id),
+      focus: baseFocus ? overlay.focus.slice(0, 1) : overlay.focus };
+  };
   const termLayer = (cols: number, height: number) => {
-    const layer = overlay.layers.find((one) => one.kind === 'term' && shownIn(one, overlayWs()));
+    const layer = visibleTerm();
     return layer ? { layer, box: resolveLayerRect(layer, { cols, rows: height - 1 }) } : undefined;
   };
   const layerBoxes = (cols: number, height: number) => {
-    if (!overlay.layers.length) { popupTerm.sync(undefined, undefined); return []; }
     const shownTerm = termLayer(cols, height);
     popupTerm.sync(shownTerm?.layer, shownTerm?.box);
-    if (shownTerm && !(shownTerm.layer.props as { pane?: string } | undefined)?.pane) popupTerm.materialize(shownTerm.layer);
-    // The paint cache keys on props: a new PTY frame must repaint the term box (local copy only — never sent).
-    const stack = shownTerm ? updateLayer(overlay, shownTerm.layer.id, { props: { ...(shownTerm.layer.props as object ?? {}), frame: popupTerm.frameSeq(), inputHolder: popupRows.find(row => row.pane === (shownTerm.layer.props as { pane?: string })?.pane)?.inputHolder } }) : overlay;
-    return composeLayers(stack, { cols, rows: height - 1 }, overlayWs(), paintLayer);
+    const pane = (shownTerm?.layer.props as { pane?: string } | undefined)?.pane;
+    const deliverHeld = pane !== undefined && pane === pendingPopupKeysFor && popupTerm.pane() === pane && termFocused();
+    if (pendingPopupKeysFor && (pane !== pendingPopupKeysFor || popupTerm.pane() === pane)) {
+      const bytes = pendingPopupKeys.drain();
+      pendingPopupKeysFor = undefined;
+      if (deliverHeld && bytes) popupTerm.input(bytes);
+    }
+    if (shownTerm && !pane) popupTerm.materialize(shownTerm.layer);
+    // A new PTY frame must repaint the term box. These props stay in this view.
+    const stack = popupPaintStack();
+    const props = shownTerm?.layer.props as { cliFocus?: { generation: number; awaitingEnter: boolean } } | undefined;
+    const cliFocus = props?.cliFocus;
+    const painted = shownTerm ? updateLayer(stack, shownTerm.layer.id, { props: {
+      ...props, ...(cliFocus && submittedPopupFocus.get(shownTerm.layer.id) === cliFocus.generation
+        ? { cliFocus: { ...cliFocus, awaitingEnter: false } } : {}), frame: popupTerm.frameSeq(),
+      inputHolder: popupRows.find(row => row.pane === pane)?.inputHolder,
+    } }) : stack;
+    return composeLayers(painted, { cols, rows: height - 1 }, overlayWs(), paintLayer);
   };
   /** ELS-POPUP-TERM: is the popup terminal the focus owner? (then keys, Esc and ctrl-c go to its PTY) */
   const termFocused = (): boolean => { if (baseFocus || !overlay.layers.length) return false; const top = focusTop(overlay, overlayWs()); return top.kind === 'layer' && top.layer.kind === 'term'; };
@@ -1467,7 +1546,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   };
   /** ctrl+b ` : show the popup terminal (reuse the live one, else a new shell) or hide it (the process keeps running). */
   const toggleTerm = (): void => {
-    const shown = overlay.layers.find((one) => one.kind === 'term' && shownIn(one, overlayWs()));
+    const shown = visibleTerm();
     if (shown) { hideTerm(); return; }
     const live = popupRows.find((row) => row.state !== 'exited');
     const ws = overlayWs();
@@ -1475,17 +1554,25 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (answer.exitCode !== 0 && !finished) { note = answer.message; render(); }
     }, () => undefined);
   };
+  const closePopupLocally = (id: string): void => {
+    if (id === deferredPopup?.owner) {
+      baseFocus = true;
+      setDeferredPopup(undefined);
+    }
+    overlay = closeLayer(overlay, id);
+    deps.overlays?.act?.({ action: 'close', id });
+  };
   const hideTerm = (): void => {
-    const layer = overlay.layers.find((one) => one.kind === 'term');
+    const layer = visibleTerm();
     if (!layer) return;
-    overlay = closeLayer(overlay, layer.id); deps.overlays?.act?.({ action: 'close', id: layer.id });
+    closePopupLocally(layer.id);
     note = 'Terminal hidden — ctrl+b ` brings it back'; render();
   };
   /** ctrl+b x on the popup terminal: close it — the server kills that pane's process (exact pid, through its holder). */
   const killTerm = (): void => {
-    const layer = overlay.layers.find((one) => one.kind === 'term');
+    const layer = visibleTerm();
     const pane = (layer?.props as { pane?: string } | undefined)?.pane;
-    if (layer) { overlay = closeLayer(overlay, layer.id); deps.overlays?.act?.({ action: 'close', id: layer.id }); }
+    if (layer) { closePopupLocally(layer.id); }
     // Only that pane — never the els-popup workspace (another `els term` may be running there).
     if (pane && popupRows.some((row) => row.pane === pane)) {
       void deps.request({ op: 'close', pane, confirmed: true }).then(async (answer) => {
@@ -1497,11 +1584,11 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
   };
   /** ctrl+b m on the popup terminal: move it into this space as an ordinary tab (z > 0 → z = 0). */
   const dockTerm = (): void => {
-    const layer = overlay.layers.find((one) => one.kind === 'term');
+    const layer = visibleTerm();
     const row = popupRows.find((one) => one.pane === (layer?.props as { pane?: string } | undefined)?.pane);
     const target = tileMode ? tileRows().find((one) => !one.remote)?.wsId : current() && !current()!.remote ? current()!.wsId : undefined;
     if (!layer || !row?.tabId || !target) { note = 'Nothing to move'; render(); return; }
-    overlay = closeLayer(overlay, layer.id); deps.overlays?.act?.({ action: 'close', id: layer.id });
+    closePopupLocally(layer.id);
     void deps.request({ op: 'move-tab', tab: row.tabId, ws: target }).then(async (answer) => {
       note = answer.exitCode === 0 ? 'Terminal moved to a tab' : answer.message;
       await refresh();
@@ -1532,6 +1619,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     const slots = ring.some((layer) => layer.blocking) ? ring.length : ring.length + 1;   // a blocking layer keeps the keys: no pane slot
     const at = baseFocus || top.kind !== 'layer' ? slots - 1 : ring.findIndex((layer) => layer.id === top.layer.id);
     const next = ring[(at + 1) % slots];
+    setDeferredPopup(undefined);
+    popupTyping = undefined;
     if (!next) { baseFocus = true; note = 'keys → pane · ctrl+b Tab back to the layers'; render(); return; }
     baseFocus = false;
     note = '';
@@ -1548,7 +1637,21 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     if (!overlay.layers.length || baseFocus) return undefined;
     const top = focusTop(overlay, overlayWs());
     if (top.kind !== 'layer') return undefined;
-    if (top.layer.kind === 'term') { popupTerm.input(bytes); return ''; }   // ELS-POPUP-TERM: every key (Esc, ctrl-c) to the PTY
+    if (top.layer.kind === 'term') {
+      popupTyping = { id: top.layer.id, at: now() };
+      const props = top.layer.props as { pane?: string; cliFocus?: { generation: number; awaitingEnter: boolean } } | undefined;
+      const pane = props?.pane;
+      if (pane && popupTerm.pane() !== pane) {
+        if (pendingPopupKeysFor !== pane) pendingPopupKeys.drain();
+        pendingPopupKeysFor = pane;
+        pendingPopupKeys.push(bytes);
+      } else popupTerm.input(bytes);
+      if (props?.cliFocus?.awaitingEnter && /[\r\n]/.test(bytes)) {
+        submittedPopupFocus.set(top.layer.id, props.cliFocus.generation);
+        render();
+      }
+      return '';
+    }
     let layer = top.layer;
     let passed = '';
     let changed = false;
@@ -1556,13 +1659,14 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       if (key === '\u0014') { followTab(deps.overlays?.act?.({ action: 'frame', id: layer.id, frame: 'next' })); return passed; }   // ELS-ELEMENT-HOST ctrl+t: popup → tile → tab
       const handled = deps.overlays?.keys?.[layer.kind]?.(layer, key) ?? 'pass';
       if (typeof handled === 'object' && 'open' in handled) {        // ELS-FILES: the element asks to open something elsewhere
-        overlay = closeLayer(overlay, layer.id); deps.overlays?.act?.({ action: 'close', id: layer.id }); render();
+        closePopupLocally(layer.id); render();
         void openFromElement(handled.open);
         return passed;
       }
       // Esc closes the layer — unless the element uses it itself (an `update`: e.g. leaving the Obsidian search line) or the
       // layer holds Esc (ELS-TAKEOUT: props.holdEsc, server-set — a chooser/confirm row cancels instead).
-      if (key === '\u001b' && typeof handled !== 'object' && (layer.props as { holdEsc?: unknown } | undefined)?.holdEsc !== true) { overlay = closeLayer(overlay, layer.id); deps.overlays?.act?.({ action: 'close', id: layer.id }); render(); return passed; }
+      if (key === '\u001b' && typeof handled !== 'object' && (layer.props as { holdEsc?: unknown } | undefined)?.holdEsc !== true) { closePopupLocally(layer.id); render(); return passed; }
+      if (handled !== 'pass' || layer.focus === 'owns' || layer.blocking) popupTyping = { id: layer.id, at: now() };
       if (typeof handled === 'object') {
         // Optimistic first, then the act: a server that answers at once (its push lands inside the act) wins over the
         // local guess instead of being overwritten by it.
@@ -1766,13 +1870,14 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     deps.write(screen);
     reportLayout(cols, height);
   };
-  const finish = (code: number, message: string): void => {
+  const finish = (code: number, message: string, relaunch?: RelaunchView): void => {
     if (finished) return;
     finished = true;
     if (escapeTimer) clearTimeout(escapeTimer);
     if (retryTimer !== undefined) { clearTimeout(retryTimer); retryTimer = undefined; }
     escapePending = '';
     deps.clearInterval(timer);
+    setDeferredPopup(undefined);
     if (tileTimer !== undefined) { deps.clearInterval(tileTimer); tileTimer = undefined; }
     remoteTiles.dispose();
     overlayWatch?.close(); overlayWatch = undefined;
@@ -1781,7 +1886,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     rightViews.dispose();                                         // the side shell keeps running (the next els reuses it)
     generation++;
     attached?.detach();
-    resolveDone({ code, message });
+    resolveDone({ code, message, ...(relaunch ? { relaunch } : {}) });
   };
 
   /** One attach wiring for one selection generation. D1a(ELS-SERVER-RESTART-SURVIVE): a server-away end keeps the
@@ -1871,7 +1976,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     render();
   };
 
-  const select = (pane: string | undefined): void => {
+  const select = (pane: string | undefined, back = 0): void => {
     if (finished || (pane === selected && attached)) return;      // after the app ended nothing attaches or is remembered
     if (pane && pane.startsWith('capsule:')) {
       const workerId = pane.slice('capsule:'.length);
@@ -1891,7 +1996,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     emptyFocusPending = undefined;
     splitFocus = undefined; paneMenu = undefined; dividerDrag = undefined;   // ELS-RIGHTCLICK-SPLIT: the keys go to the new tab's own pane
     wrapped = false;                                             // any move other than the wrap itself ends the wrap
-    if (pane !== selected) { inputHold.drain(); restoreBack = 0; }   // keys held for one pane never go to another
+    if (pane !== selected) { inputHold.drain(); restoreBack = back; }   // keys held for one pane never go to another
     generation++;
     const mine = generation;
     sizeReassert.reset();
@@ -2061,7 +2166,20 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     }
     activeIdleGrace.observe([...rows, ...remoteRows]);
     lsAnswer = answer.message;
-    staleClient = deps.ownBuild ? clientIsStale(deps.ownBuild, answer.message) : false;
+    staleClient = Boolean(deps.relaunch && deps.ownBuild && clientIsStale(deps.ownBuild, answer.message));
+    const offer = staleClient
+      ? JSON.parse(answer.message) as { serverBuild: { sha: string }; clientRefreshSha?: string }
+      : undefined;
+    const offeredSha = offer?.serverBuild.sha;
+    if (offer?.clientRefreshSha !== refreshSha) {
+      refreshSha = offer?.clientRefreshSha;
+      if (refreshSha === offeredSha) nextInstallCheck = (deps.now ?? Date.now)();
+    }
+    if (offeredSha !== staleSha) {
+      staleSha = offeredSha;
+      staleSince = (deps.now ?? Date.now)();
+      nextInstallCheck = staleSince;
+    }
     try {
       const listed = JSON.parse(answer.message) as { sideMissions?: unknown; sideAsks?: unknown };
       sideMissions = listed.sideMissions && typeof listed.sideMissions === 'object' && !Array.isArray(listed.sideMissions) ? listed.sideMissions as Record<string, MissionSummary> : {};
@@ -2094,6 +2212,14 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       const next = everyRow().find((row) => row.wsId === selectedEmpty && row.state !== 'exited');
       if (next) { select(next.pane); return true; }
       selectedEmpty = undefined;
+    }
+    if (resume?.emptyWorkspace && [...emptyCoordinatorSpaces(lsAnswer, rows), ...remoteEmpty].some(space => space.wsId === resume?.emptyWorkspace)) {
+      selectEmpty(resume.emptyWorkspace);
+    }
+    if (resume?.pane && everyRow().some(row => row.pane === resume?.pane && row.state !== 'exited')) {
+      const saved = resume;
+      select(saved.pane, saved.back);
+      if (saved.splitPane && saved.pane && splits.has(saved.pane) && leavesOf(splits.get(saved.pane)!).includes(saved.splitPane)) splitFocus = saved.splitPane;
     }
     if (!selected && !selectedEmpty && !initialPane) {
       let workspaceId: string | undefined;
@@ -2606,6 +2732,33 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     }
   };
 
+  const maybeRelaunch = async (): Promise<void> => {
+    const config = deps.relaunch;
+    const sha = staleSha;
+    const now = deps.now ?? Date.now;
+    const idle = (): boolean => !finished && !awaitingServer && !reconnectGate.isAway() &&
+      // newTab also owns the rename and capsule-steer editors; their targets may outlive cancellation.
+      !router.hasPendingInput() && !newTab.isOpen() && !paneMenu && !movePicker && !confirm && !escapePending &&
+      !voice.isOpen() && !layerMoving && !dividerDrag && !rightDrag && !rightSel &&
+      now() - Math.max(lastInputAt, staleSince) >= (config?.idleMs ?? Infinity);
+    if (!config || !sha || !idle() || checkingInstall || now() < nextInstallCheck) return;
+    checkingInstall = true;
+    try {
+      const ready = await config.prepare(sha);
+      if (!ready || staleSha !== sha || !idle()) return;
+      log('client-relaunch', { sha, pane: selected, workspace: selectedEmpty });
+      finish(0, '', {
+        pane: selected, emptyWorkspace: selectedEmpty, splitPane: splitFocus, back: restoreBack || scroll,
+        sidebar: sidebarOpen, remote: Boolean(current()?.remote || selectedEmptySpace()?.remote),
+        ...(rightOpen ? { right: { view: rightViews.currentId(), cols: rightWant, focused: rightFocus } } : {}),
+        ...(tileMode ? { tile: { level: tileLevel, workspace: tileWs, page: tilePage, focus: tileFocus, active: tileActiveOnly, remote: tileIncludeRemote } } : {}),
+      });
+    } finally {
+      checkingInstall = false;
+      nextInstallCheck = now() + config.idleMs;
+    }
+  };
+
   return {
     done,
     async start(pane) {
@@ -2628,6 +2781,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
           }
           if (reconnectGate.isAway() && !reconnectGate.due()) return;   // ELS-CLIENT-RECONNECT: the server is away — wait out this backoff step
           refresh().then(async (listed) => {
+            if (listed) await maybeRelaunch();
             if (listed && !finished && !selected && !selectedEmpty && rows.length === 0 && !automaticCreateAttempted) {
               automaticCreateAttempted = true;
               await create(undefined, undefined, true);
@@ -2640,20 +2794,66 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
         overlayWatch = deps.overlays?.watch((stack) => {
           if (finished || stack.rev === overlayServerRev) return;
           overlayServerRev = stack.rev;
+          const previous = overlaysForViewer(allViewerOverlays, deps.overlays?.viewerId);
           allViewerOverlays = stack;
           const visible = overlaysForViewer(stack, deps.overlays?.viewerId);
-          if (visible.focus.at(-1) !== overlay.focus.at(-1)) baseFocus = false;
-          overlay = visible;
+          const target = focusTop(visible, overlayWs());
+          const request = target.kind === 'layer' && target.layer.kind === 'term'
+            ? (target.layer.props as { cliFocus?: { generation: number }; pane?: string } | undefined) : undefined;
+          const generation = request?.cliFocus?.generation;
+          const previousLayer = target.kind === 'layer' ? previous.layers.find(layer => layer.id === target.layer.id) : undefined;
+          const earlier = (previousLayer?.props as { cliFocus?: { generation: number } } | undefined)?.cliFocus?.generation;
+          const cliFocus = generation !== undefined && generation !== earlier;
+          const oldTop = focusTop(overlay, overlayWs());
+          const typingWindow = cliFocus ? popupLayoutPolicy().otherPopupInputIdleMs : undefined;
+          if (cliFocus && target.kind === 'layer') {
+            const protect = !baseFocus && oldTop.kind === 'layer' && oldTop.layer.id !== target.layer.id
+              && popupTyping?.id === oldTop.layer.id && typingWindow !== undefined && now() - popupTyping.at < typingWindow
+              && visible.layers.some(layer => layer.id === oldTop.layer.id && shownIn(layer, overlayWs()));
+            setDeferredPopup(protect ? { target: target.layer.id, owner: oldTop.layer.id } : undefined);
+            if (!protect) baseFocus = false;
+            if (request?.pane && !popupRows.some(row => row.pane === request.pane)) void refresh(true);
+          } else if (visible.focus.at(-1) !== previous.focus.at(-1)) {
+            setDeferredPopup(undefined);
+            baseFocus = false;
+          }
+          if (deferredPopup && !visible.layers.some(layer => layer.id === deferredPopup?.owner && shownIn(layer, overlayWs()))) {
+            // Closing the typing popup gives the keys back to the base. The prepared popup is still selectable.
+            setDeferredPopup(undefined);
+            baseFocus = true;
+          }
+          for (const id of submittedPopupFocus.keys()) if (!visible.layers.some(layer => layer.id === id)) submittedPopupFocus.delete(id);
+          overlay = deferredPopup ? focusLayer(visible, deferredPopup.owner) : visible;
           render();
         }, side);   // A2: only this viewer's newly focused layer takes the keys back
-        await refresh(false, pane);
+        if (resume?.remote && deps.remote) await refreshRemote();
+        await refresh(false, resume?.pane ?? pane);
+        const savedTile = resume?.tile;
+        const savedRight = resume?.right;
+        const resumed = resume !== undefined;
+        resume = undefined;
         // A run already active when this window opened is not «new»: remember it once the workspaces are listed.
         if (deps.stageWatch) { try { stageWatchKey = deps.stageWatch(myWorkspaces())?.key; } catch { /* no runs dir */ } }
         stageBaseline = true;
         void refreshRemote();                                      // the other hosts join the list when they answer
         if (finished) return;
-        if (pane) select(pane);
-        if (deps.tile) { enterTile(); return; }
+        if (!resumed && pane) select(pane);
+        if (savedRight && rightPolicy) {
+          rightWant = resizedWant(savedRight.cols, 0, rightPolicy);
+          rightOpen = true;
+          rightFocus = savedRight.focused && rightVisible();
+          if (rightFocus) rightViews.current()?.focus?.();
+          relayout();
+        }
+        if (savedTile) {
+          tileLevel = savedTile.level; tileWs = savedTile.workspace;
+          tileActiveOnly = savedTile.active; tileIncludeRemote = savedTile.remote;
+          enterTile();
+          tilePage = savedTile.page; tileFocus = savedTile.focus;
+          renderTile();
+          return;
+        }
+        if (deps.tile && !resumed) { enterTile(); return; }
         if (pane) { /* attached above */ }
         else if (rows.length === 0 && !selectedEmpty && !automaticCreateAttempted) {
           automaticCreateAttempted = true;
@@ -2663,6 +2863,7 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     },
     key(text) {
       if (finished) return;
+      lastInputAt = (deps.now ?? Date.now)();
       if (tileMode) { tileKey(text); return; }
       frameModalInput(text);
     },

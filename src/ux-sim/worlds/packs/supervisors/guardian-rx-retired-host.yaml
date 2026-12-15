@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: GOAL-GUARDIAN-RX-RETIRED-HOST-PROOF
     module: src/ux-sim/sim-world/supervisors/guardian-rx-retired-host.ts
+  - id: GOAL-LAND-REPAIR-46047-PROOF
+    module: src/ux-sim/sim-world/supervisors/guardian-rx-retired-host.ts

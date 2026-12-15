@@ -221,6 +221,11 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
 });
 
 describe('GUARDIAN-HOST-ONBOARD-DOOR · parseDetection', () => {
+  test('rejects unmeasured Darwin version and non-finite memory', () => {
+    expect(parseDetection('{"os":"darwin-unknown","cpus":8,"ramGiB":16,"container":"none","wsl":false}')).toBeNull();
+    expect(parseDetection('{"os":"darwin-15.2","cpus":8,"ramGiB":"Infinity","container":"none","wsl":false}')).toBeNull();
+  });
+
   test('reads the last JSON line · refuses garbage · accepts docker/wsl', () => {
     expect(parseDetection('boot log\n{"os":"linux-ubuntu","cpus":8,"ramGiB":32,"container":"none","wsl":false}\n')).toEqual({ os: 'linux-ubuntu', cpus: 8, ramGiB: 32, container: 'none', wsl: false });
     expect(parseDetection('{"os":"linux-ubuntu","cpus":8,"ramGiB":32,"container":"docker","wsl":true,"ramBytes":34359738368}\n')?.container).toBe('docker');

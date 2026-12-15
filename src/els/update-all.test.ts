@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSeatControl, SEAT_STOP_OWNER_WINDOW_MS } from '../cli/seat-control-cli.js';
 import { loadIncidentPolicy, raise, readIncidents, resolve, type IncidentIo, type IncidentNotice } from '../kit/incident/index.js';
+import { listPtyManifestRowsStrict, setPtyManifestDbPathForTesting } from '../pty-shell/pty-manifest.js';
 import { createSeatStopDriver } from '../tui/seat-stop-port.js';
 import {
   buildLagIncidentKey,
@@ -95,6 +96,47 @@ test('another pane in the same seat directory cannot migrate or claim the TUI', 
   expect(result.rows[0]).toMatchObject({ result: 'failed', detail: 'live TUI missing' });
   expect(updateResultsTable(result.rows)).toBe('| Tab | Seat | Runtime | Result | Detail |\n|---|---|---|---|---|\n| msb1:w/t/TC | TC | unknown | failed | live TUI missing |');
   expect(migrated).toBe(0);
+});
+
+test('OP triggers monitor is skipped before baton handoff; missing OP TUI still fails', async () => {
+  const configDir = mkdtempSync(join(tmpdir(), 'update-all-triggers-'));
+  setPtyManifestDbPathForTesting(join(configDir, 'pty', 'manifest.db'));
+  try {
+    const batonCalls: string[] = [];
+    const op = { ...pane('OP'), kind: 'eln', cwd: configDir };
+    const monitor = {
+      ...op, address: 'msb1:w8bfc943b/t/p7138a9cc', title: '⏱ triggers',
+      command: ['bun', 'bin/elanous.mjs', 'loop', 'trigger', 'triggers', 'OP', '--state-root', configDir],
+    };
+    const deps: UpdateAllDeps = {
+      sender: () => 'OP', target: () => ({ desired, installed: desired }),
+      list: async () => ({ hosts: [{ name: op.host, reach: 'local' }], panes: [monitor] }),
+      seatRuntime: () => 'eln', seats: listPtyManifestRowsStrict,
+      migrate: async () => { throw new Error('unexpected migration'); },
+      sleep: async () => {}, now: () => 0,
+      baton: {
+        acting: 'TC',
+        hand: async () => { batonCalls.push('hand'); return { ok: false }; },
+        giveBack: async () => { batonCalls.push('giveBack'); return true; },
+        skip: async () => { batonCalls.push('skip'); },
+      },
+    };
+    const result = await updateAllElsTabs(deps);
+    expect(result).toMatchObject({ ok: true, requested: 0, rows: [
+      { tab: monitor.address, seat: 'OP', result: 'skipped', cause: 'triggers-monitor' },
+    ] });
+    expect(batonCalls).toEqual([]);
+    const missing = { ...monitor, address: 'msb1:w/t/missing', fgCommand: ['eln'] };
+    const control = await updateAllElsTabs({ ...deps, baton: undefined,
+      list: async () => ({ hosts: [{ name: op.host, reach: 'local' }], panes: [missing] }),
+    });
+    expect(control).toMatchObject({ ok: false, requested: 0, rows: [
+      { tab: missing.address, result: 'failed', detail: 'live TUI missing', cause: 'live-tui-missing' },
+    ] });
+  } finally {
+    setPtyManifestDbPathForTesting(null);
+    rmSync(configDir, { recursive: true, force: true });
+  }
 });
 
 test('second run after a migration still finds the eln seat when the live TUI is a descendant of the pane (OP #134152)', async () => {
@@ -597,7 +639,7 @@ test('synthetic E4: unidentified stale eln tab raises unidentified-tab-stale to 
 
     const { policy } = loadIncidentPolicy();
     expect(policy).not.toBeNull();
-    const io: IncidentIo = { stateRoot: root, policy: policy!, notify: notice => notices.push(notice) };
+    const io: IncidentIo = { stateRoot: root, policy: policy!, notify: notice => { notices.push(notice); } };
     const door = {
       raise: (input: Parameters<typeof raise>[1], now: Date) => raise(io, input, now),
       resolve: (key: string, meta: { by: string; why: string }, now: Date) => resolve(io, key, meta, now),
@@ -1135,7 +1177,7 @@ test('synthetic E4 (UPDATEALL-PIN-TARGET ③ msg:253443): idle remote eln replac
     const { policy } = loadIncidentPolicy();
     expect(policy).not.toBeNull();
     const notices: IncidentNotice[] = [];
-    const io: IncidentIo = { stateRoot: root, policy: policy!, notify: (n) => notices.push(n) };
+    const io: IncidentIo = { stateRoot: root, policy: policy!, notify: (n) => { notices.push(n); } };
     const door = {
       raise: (input: Parameters<typeof raise>[1], now: Date) => raise(io, input, now),
       resolve: (key: string, meta: { by: string; why: string }, now: Date) => resolve(io, key, meta, now),

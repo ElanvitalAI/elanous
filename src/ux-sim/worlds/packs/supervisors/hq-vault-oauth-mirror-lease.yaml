@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HQ-VAULT-OAUTH-MIRROR-LEASE
+    module: src/ux-sim/sim-world/supervisors/hq-vault-oauth-mirror-lease.ts

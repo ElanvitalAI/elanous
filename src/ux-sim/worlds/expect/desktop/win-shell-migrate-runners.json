@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SHELL-MIGRATE-RUNNERS": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SHELL-MIGRATE-RUNNERS",
+      "reason": "A graph command returns Git Bash stdout and exit code. Stop terminates its Windows tree once."
+    },
+    "desktop/WIN-SHELL-MIGRATE-RUNNERS-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-SHELL-MIGRATE-RUNNERS",
+      "reason": "Missing sh fails graph and schedule. POSIX retains Bash, sh and process group signals."
+    }
+  }
+}

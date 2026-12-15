@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOCAL-GIT-SKIP-MISSING-PR-REF": {
+      "expect": "green",
+      "greenSince": "LOCAL-GIT-SKIP-MISSING-PR-REF",
+      "reason": "One open PR whose refs/pull/<N>/head the remote no longer serves is dropped from the batch fetch with one warning; the other PR heads refresh and train intake reads them (12-15 #46436 froze every head for 36 min)."
+    }
+  }
+}

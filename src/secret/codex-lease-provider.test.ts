@@ -4,7 +4,6 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { issueCodexLease, type CodexLeaseDeps } from './codex-lease.js';
 import { podCodexLeaseCredential } from '../task-orchestrator/surfaces/pod-codex-lease.js';
@@ -53,7 +52,8 @@ const countingFetch = () => {
 };
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'vault-v2-prov-'));
+  // Mission TMPDIR can be inside the protected owner tree, which rejects lease targets.
+  root = mkdtempSync(join('/tmp', 'vault-v2-prov-'));
   for (const key of ENV_KEYS) saved[key] = process.env[key];
   process.env.HOME = join(root, 'home');
   process.env.XDG_CONFIG_HOME = join(root, 'home', '.config');

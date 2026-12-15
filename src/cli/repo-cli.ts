@@ -9,6 +9,7 @@ import { debug } from '../debug/log.js';
 import { spawnWithOwnedStderr } from '../surface/child-process.js';
 import { applyDesignDirection } from '../design/apply-direction.js';
 import { createCustomSystemFromPalette, createCustomSystemFromUrl, unreadTokenCount } from '../design/custom-system-create.js';
+import { publicPaletteHexes } from '../design/design-tokens.js';
 import { libraryDir } from '../design/design-library.js';
 import type { PromotedSystem } from '../design/system-from-extract.js';
 import { formatDesignGate, runDesignGate, type DesignGateDeps, type DesignGateResult } from '../design/design-gate.js';
@@ -465,8 +466,8 @@ export async function runRepositoryDesignSystemFromUrl(
 
 /** 색만 주면 밝기·채도로 핵심 토큰을 정하고 나머지는 base 에서 채운다. */
 export async function runRepositoryDesignSystemFromPalette(
-  hexes: string,
-  options: { id?: string; name?: string; base?: string; json?: boolean },
+  hexes: string | undefined,
+  options: { id?: string; name?: string; base?: string; json?: boolean; bundle?: string },
   overrides: RepoCliDeps = {},
 ): Promise<number> {
   const deps = { ...liveDeps, ...overrides };
@@ -475,7 +476,19 @@ export async function runRepositoryDesignSystemFromPalette(
     deps.out.error('design-system from-palette 는 --id 가 필요하다.');
     return 2;
   }
-  const colors = hexes.split(',').map((hex) => hex.trim()).filter(Boolean);
+  if ((hexes === undefined) === (options.bundle === undefined)) {
+    deps.out.error('Provide exactly one of a HEX list or --bundle.');
+    return 2;
+  }
+  let colors: string[];
+  try {
+    colors = options.bundle === undefined
+      ? (hexes?.trim() ? hexes.split(',') : [])
+      : publicPaletteHexes(options.bundle);
+  } catch (error) {
+    deps.out.error(`✗ ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
   const library = (overrides.designLibraryDirectory ?? libraryDir)();
   const created = await createCustomSystemFromPalette(
     { colors, id, name: options.name, base: options.base },
@@ -495,9 +508,11 @@ export async function runRepositoryDesignSystemFromPalette(
       saved: created.dir,
       provenance: system.provenance,
       tokensCss: system.tokensCss,
+      warnings: system.warnings,
     }, null, 2));
   } else {
     for (const line of formatPromotedSystem(system, created.dir)) deps.out.log(line);
+    for (const warning of system.warnings) deps.out.error(warning);
   }
   return 0;
 }
@@ -653,13 +668,14 @@ export function registerRepoCommands(program: Command, overrides: RepoCliDeps = 
       const code = await runRepositoryDesignSystemFromUrl(url, opts, deps);
       if (code !== 0) deps.setExitCode(code);
     });
-  designSystem.command('from-palette <hexes>')
-    .description('쉼표로 구분한 색만으로 시스템을 만든다 — 나머지는 --base 에서')
+  designSystem.command('from-palette [hexes]')
+    .description('Create a design system from a comma-separated HEX list or a public palette bundle')
+    .option('--bundle <bundle-id>', 'Public palette (open-color, radix, tailwind, material-3)')
     .requiredOption('--id <id>', '시스템 id')
     .option('--name <name>', '표시 이름 (기본: id)')
     .option('--base <system-id>', '색으로 정하지 못한 칸을 이 시스템에서 채운다', 'minimal')
     .option('--json', '기계용 JSON')
-    .action(async (hexes: string, opts: { id?: string; name?: string; base?: string; json?: boolean }) => {
+    .action(async (hexes: string | undefined, opts: { id?: string; name?: string; base?: string; json?: boolean; bundle?: string }) => {
       try {
         const { registerStandaloneLogSink } = await import('../domains/standalone-log-sink.js');
         await registerStandaloneLogSink('repo-design-system');

@@ -164,8 +164,8 @@ export interface CeoFacts {
   readonly topGoals?: string;
 }
 
-interface Flap { readonly flap: true; readonly revived_at: string; readonly down_again_at: string; readonly cause: string | null }
-export interface Deviation extends Partial<Flap> { readonly symptom: string; readonly key: string; readonly severity: number; readonly detail: string; readonly owner?: string }
+interface Flap { readonly flap: true; readonly revived_at: string; readonly down_again_at: string }
+export interface Deviation extends Partial<Flap> { readonly symptom: string; readonly key: string; readonly severity: number; readonly detail: string; readonly owner?: string; readonly cause?: string | null }
 export interface CeoTickRow {
   readonly at: string; readonly accountable: string;
   readonly organRevivals?: Readonly<Record<string, string>>;
@@ -189,8 +189,8 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
   /** key = the symptom ⊕ its subject (a KPI · an Elan · a pattern) — a repeat is the same key, not the same symptom */
   const organRevivals: Record<string, string> = {};
   const flapCards: NonNullable<CeoTickRow['flapCards']>[number][] = [];
-  const add = (id: string, detail: string, owner?: string, subject?: string, severity = sym(id).severity, flap?: Flap) =>
-    dev.push({ symptom: id, key: subject ? `${id}:${subject}` : id, severity, detail, ...(owner ? { owner } : {}), ...flap });
+  const add = (id: string, detail: string, owner?: string, subject?: string, severity = sym(id).severity, flap?: Flap, cause?: string | null) =>
+    dev.push({ symptom: id, key: subject ? `${id}:${subject}` : id, severity, detail, ...(owner ? { owner } : {}), ...flap, ...(cause !== undefined ? { cause } : {}) });
 
   // ── observe ──
   const missing: string[] = [];
@@ -227,7 +227,7 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
       continue;
     }
     const accountable = domains.find(d => d.A.includes(address)) ?? domains.find(d => d.R.includes(address));
-    if (!policy || (!accountable && liaison)) {
+    if (!policy || (!accountable && liaison) || (address === 'GUARDIAN' && guardianDown)) {
       ordinary.push(address);
       continue;
     }
@@ -235,14 +235,15 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     const flapWindowMs = (policy.flap_window_min ?? 0) * 60_000; // not-policy: unit conversion
     const revivedAt = revived ?? priorDown?.revived_at;
     const downAgainAt = newBeat ? at : priorDown?.down_again_at ?? at;
-    const failure = revivedAt && e.failure && Date.parse(e.failure.at) >= Date.parse(revivedAt) ? e.failure.error : null;
+    const failure = e.failure && (beatMs === null || Date.parse(e.failure.at) >= Math.round(beatMs)) ? e.failure.error : null;
     const flap: Flap | undefined = revivedAt && Date.parse(downAgainAt) - Date.parse(revivedAt) < flapWindowMs
-      ? { flap: true, revived_at: revivedAt, down_again_at: downAgainAt, cause: failure ?? (newBeat ? null : priorDown?.cause ?? null) }
+      ? { flap: true, revived_at: revivedAt, down_again_at: downAgainAt }
       : undefined;
-    add('elans-down', `down: ${address}`, owner, address, Math.max(sym('elans-down').severity, policy.severity_min), flap);
+    const cause = failure ?? (flap && !newBeat ? priorDown?.cause ?? null : null);
+    add('elans-down', `down: ${address}`, owner, address, Math.max(sym('elans-down').severity, policy.severity_min), flap, cause);
     if (flap && m.doors['flap-card'] && i.nowMs - Date.parse(flap.revived_at) < flapWindowMs
       && !i.prev.some(r => r.at >= flap.revived_at && r.flapCards?.some(c => c.key === key && c.revived_at === flap.revived_at && c.sent))) {
-      const body = `${address} · revived_at ${flap.revived_at} · down_again_at ${flap.down_again_at} · ${flap.cause ?? 'trigger error unavailable'}`;
+      const body = `${address} · revived_at ${flap.revived_at} · down_again_at ${flap.down_again_at} · ${cause ?? 'trigger error unavailable'}`;
       flapCards.push({ key, revived_at: flap.revived_at, argv: fill(m.doors['flap-card'], { from: m.from, to: owner, body }) });
     }
   }

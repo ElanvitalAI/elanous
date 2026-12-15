@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OWN-DIFF-CARRY-AND-HUNK-GUARD": {
+      "expect": "green",
+      "reason": "Real Git changes carry classified reviews across context-only merges and the pre-push guard rejects dropped PR lines.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

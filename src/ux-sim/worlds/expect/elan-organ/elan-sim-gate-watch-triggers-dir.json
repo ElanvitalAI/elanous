@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-GATE-WATCH-TRIGGERS-DIR": {
+      "expect": "green",
+      "reason": "Pregate forwards trigger-only diffs, runs the BRD scene for its mapped trigger, and runs zero scenes for an unrelated trigger.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

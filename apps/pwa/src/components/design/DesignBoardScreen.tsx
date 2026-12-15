@@ -4,10 +4,11 @@
 // `DesignBoardView`, save edits back. An unknown id (or none) says «board not found» with a way back to /design.
 // The page (`app/design/board/page.tsx`) only reads `?id=` and owns navigation.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { DESIGN_BOARDS_API, applyDesignSystem, getDesignBoard, saveDesignBoard, type DesignBoard } from '@/lib/design/design-boards-client';
+import { DesignComparison } from './DesignComparison';
 import { DesignBoardView } from './DesignBoardView';
 
 type LoadState =
@@ -29,6 +30,7 @@ export function DesignBoardScreen({ id, client, onOpenFrame }: DesignBoardScreen
   const [boardBusy, setBoardBusy] = useState(false);
   const [simulationStatus, setSimulationStatus] = useState('');
   const [applyError, setApplyError] = useState('');
+  const comparisonWrite = useRef(false);
 
   const load = useCallback(async () => {
     if (!id) { setState({ kind: 'not-found' }); return; }
@@ -44,6 +46,7 @@ export function DesignBoardScreen({ id, client, onOpenFrame }: DesignBoardScreen
   const onSave = useCallback(async (board: DesignBoard) => {
     const res = await saveDesignBoard(client, board);
     if (!res.ok) throw new Error([res.reason, ...(res.errors ?? [])].join(' · '));
+    setState({ kind: 'ready', board: res.board });
     return res.board;
   }, [client]);
 
@@ -80,7 +83,7 @@ export function DesignBoardScreen({ id, client, onOpenFrame }: DesignBoardScreen
       </div>
       <form onSubmit={async (event) => {
         event.preventDefault();
-        if (applying || boardBusy) return;
+        if (applying || boardBusy || comparisonWrite.current) return;
         setApplying(true); setApplyError('');
         const result = await applyDesignSystem(client, board.id, system);
         if (result.ok) setState({ kind: 'ready', board: result.board });
@@ -96,7 +99,7 @@ export function DesignBoardScreen({ id, client, onOpenFrame }: DesignBoardScreen
         <button type="button" data-el="design.board.simulate-personas" disabled={applying || boardBusy}
           className="rounded border px-3 py-1 text-sm disabled:opacity-50"
           onClick={async () => {
-            if (applying || boardBusy) return;
+            if (applying || boardBusy || comparisonWrite.current) return;
             setApplying(true); setApplyError(''); setSimulationStatus('');
             try {
               const response = await client.fetchResponse(`${DESIGN_BOARDS_API}/${encodeURIComponent(board.id)}`, {
@@ -122,6 +125,23 @@ export function DesignBoardScreen({ id, client, onOpenFrame }: DesignBoardScreen
         {simulationStatus && <span role="status" className="text-sm">{simulationStatus}</span>}
         {applyError && <span role="alert" className="text-sm text-destructive">{applyError}</span>}
       </form>
+      <DesignComparison
+        board={board}
+        busy={applying || boardBusy}
+        onChoose={async (draft) => {
+          if (applying || boardBusy || comparisonWrite.current) throw new Error('보드 저장이 진행 중입니다.');
+          comparisonWrite.current = true;
+          setApplying(true);
+          setApplyError('');
+          setSimulationStatus('');
+          try {
+            await onSave({ ...draft, updatedAt: new Date().toISOString(), ...('revision' in board ? { revision: board.revision } : {}) });
+          } finally {
+            comparisonWrite.current = false;
+            setApplying(false);
+          }
+        }}
+      />
       <DesignBoardView board={board} locked={applying} onBusyChange={setBoardBusy} onSave={onSave} onOpenFrame={(frameId) => onOpenFrame(board.id, frameId)} />
     </div>
   );

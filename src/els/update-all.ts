@@ -1,11 +1,12 @@
 /** Gracefully move ELS seat tabs on this host and explicitly pinned remote hosts. */
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { authorizeSeatControl } from '../seat/seat-control.js';
 import type { SeatControlExpected } from '../cli/seat-control-cli.js';
 import { seatOfFolder } from '../seat/seat-identity.js';
 import { HERDR_HOST_NAME } from './herdr-host.js';
+import { detectRuntime, executableOf } from './runtime-adapters/index.js';
 
 export interface UpdateAllPolicy {
   readonly nonElnRuntimes: readonly string[];
@@ -73,6 +74,7 @@ export interface UpdatePane {
   readonly kind?: string;
   readonly build?: { readonly sha?: string | null; readonly desired?: string | null; readonly age?: string };
   readonly command?: readonly string[] | null;
+  readonly fgCommand?: readonly string[] | null;
   readonly pane?: string;
   readonly tab?: string;
   readonly workspace?: string;
@@ -237,7 +239,18 @@ export function updateResultsTable(rows: readonly UpdateResultRow[]): string {
     ...rows.map(row => `| ${safe(row.tab)} | ${safe(row.seat)} | ${safe(row.runtime ?? 'unknown')} | ${row.result} | ${safe(row.detail)} |`)].join('\n');
 }
 
+/** The read-only trigger list can inherit a seat label without running that seat's TUI. */
+export function isTriggersMonitor(pane: UpdatePane): boolean {
+  const command = pane.fgCommand ?? pane.command ?? [];
+  const loop = command.indexOf('loop');
+  const space = command[loop + 3];
+  return loop > 0 && command[loop + 1] === 'trigger' && command[loop + 2] === 'triggers'
+    && !!space && !space.startsWith('-') && detectRuntime({ cmdline: command }) === 'eln'
+    && basename(command[loop - 1]!) === executableOf(command);
+}
+
 function isNonElnPreviewPane(pane: UpdatePane, nonEln: readonly string[]): boolean {
+  if (isTriggersMonitor(pane)) return true;
   const kind = (pane.kind ?? '').trim().toLowerCase();
   if (kind && (nonEln.includes(kind) || (kind !== 'eln' && kind !== 'pty'))) return true;
   // Seatless plain utility shells (e.g. watch · board · loops) without eln kind are not eln TUI build targets.
@@ -967,10 +980,16 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
   // OP and its acting seat are never down together: OP waits until the acting seat's own migration is verified.
   const deferredOp: UpdatePane[] = [];
   for (const pane of listing.panes) {
-    if (deps.baton && pane.seat === 'OP' && pane.reach === 'local' && pane.state !== 'exited'
-      && !nonElnRuntimes.includes(pane.kind ?? '')) { deferredOp.push(pane); continue; }
     const before = rows.length;
-    await requestPane(pane);
+    if (pane.reach === 'local' && pane.state !== 'exited' && isTriggersMonitor(pane)) {
+      rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'skipped',
+        detail: 'read-only triggers monitor', cause: 'triggers-monitor' });
+    } else if (deps.baton && pane.seat === 'OP' && pane.reach === 'local' && pane.state !== 'exited'
+      && !nonElnRuntimes.includes(pane.kind ?? '')) {
+      deferredOp.push(pane);
+    } else {
+      await requestPane(pane);
+    }
     for (const row of rows.slice(before)) if (row.result === 'failed' || row.result === 'skipped')
       deps.progress?.(`Seat ${row.result === 'failed' ? 'fail' : 'skipped'}: ${safe(row.seat || '-')} · ${safe(row.tab)} (${safe(row.detail)})`);
   }

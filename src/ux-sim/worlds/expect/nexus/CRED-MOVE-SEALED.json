@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CRED-MOVE-SEALED": {
+      "expect": "green",
+      "reason": "The registered recipient imports an authentic sealed bundle and rejects key overrides, mismatched keys and modified ciphertext.",
+      "greenSince": "2026-12-14 CRED-MOVE-SEALED"
+    }
+  }
+}

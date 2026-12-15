@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46508-PROOF": {
+      "expect": "green",
+      "reason": "Stale and same-head land waits yield to the train ask. A green receipt for the repaired head admits it, while stale, conflicting, and red evidence hold it.",
+      "greenSince": "LAND-REPAIR-46508"
+    }
+  }
+}

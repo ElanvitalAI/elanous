@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPERVISE-VIA-WORKER-REGISTRY-3": {
+      "expect": "green",
+      "greenSince": "2026-12-15 SUPERVISE-VIA-WORKER-REGISTRY-3",
+      "reason": "The admin worker-watch target reads after_min from its agent.yaml (one minute over the worker's age = no subject, equal = one approval card) and a v3 rights.disable of its act holds the card as a planned case."
+    }
+  }
+}

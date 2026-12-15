@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WORKTREE-REF-DELETE-GUARD
+    module: src/ux-sim/sim-world/ops/worktree-ref-delete-guard.ts

@@ -9,8 +9,10 @@ The Elanous Design plugin references and adapts design-tooling concepts from per
 | OpenPencil | Skia/CanvasKit canvas engine concepts, Taffy layout, headless export/import contract | MIT |
 | Open Design (`nexu-io`) | Conversational design workflow and agent CLI auto-detection shape | Apache-2.0 |
 | Excalidraw / Drawnix | Whiteboard, flow board, and step-to-frame diagramming interaction patterns | MIT |
-| Open Color / Radix Colors / Tailwind Palette | Built-in starter color palette token collections | MIT |
-| Material 3 Color System | Built-in accessible surface and semantic role token collections | Apache-2.0 |
+| Open Color | Built-in starter swatches | [MIT](notices/open-color.txt) |
+| Radix Colors | Built-in starter swatches | [MIT](notices/radix.txt) |
+| Tailwind CSS | Built-in starter swatches | [MIT](notices/tailwind.txt) |
+| Material 3 | Built-in starter swatches | [Apache-2.0](notices/material-3.txt) |
 
 ## License Summaries
 

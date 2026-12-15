@@ -92,6 +92,13 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
   if (r.bearerToken !== undefined && (typeof r.bearerToken !== 'string' || !/^ref:secret:[A-Za-z0-9_.:-]+$/.test(r.bearerToken))) return undefined;
   const bearerToken = r.bearerToken as string | undefined;
   const command = parseMcpCommand(r.command);
+  let env: Record<string, string> | undefined;
+  if (r.env !== undefined) {
+    if (!command || !r.env || typeof r.env !== 'object' || Array.isArray(r.env)) return undefined;
+    const entries = Object.entries(r.env);
+    if (entries.some(([key, value]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof value !== 'string')) return undefined;
+    env = Object.fromEntries(entries);
+  }
 
   // 1. Field combination validity — before transport inference.
   // `{ id, command, url }` is mixed malformed whether or not transport is
@@ -110,6 +117,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
       id,
       transport: 'stdio',
       command,
+      ...spreadIfDefined('env', env),
       ...spreadIfDefined('os', os),
       ...spreadIfDefined('enabled', enabled),
       ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),
@@ -148,6 +156,7 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
     id,
     transport: 'stdio',
     command,
+    ...spreadIfDefined('env', env),
     ...spreadIfDefined('os', os),
     ...spreadIfDefined('enabled', enabled),
     ...spreadIfDefined('handshakeTimeoutMs', handshakeTimeoutMs),

@@ -10,6 +10,7 @@
 //   block       `eln release checklist set <PARENT> --disposition block` ⊕ `skip-note` (the autopsy, appended — never overwrites evidence)
 // The eln argv is the batch's own (workdir contract eln.argv) so a tree universe never calls the installed eln.
 import { contractFromGoal } from '../kit/goal-contract/index.js';
+import { loadCellDoorPolicy, planSplitProofs } from '../kit/cell-door/index.js';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -100,6 +101,12 @@ export interface LiveDecomposeOptions {
   readonly batchArgs?: readonly string[];
   /** The batch's stop signal — nested sub-cell batches get SIGINT. */
   readonly signal?: AbortSignal;
+  /** Optional ledger-process boundary for isolated simulations. */
+  readonly ledger?: (args: readonly string[], stdin?: string) => Promise<{ ok: boolean; out: string }>;
+  /** Optional `eln fleet batch` process boundary for isolated simulations (argv after `eln` · default = the contract's eln). */
+  readonly batch?: (args: readonly string[]) => Promise<{ ok: boolean; out: string }>;
+  /** Optional host-slot boundary (the guardian's host-claims ledger) for isolated simulations. */
+  readonly hostClaim?: Parameters<typeof waitHostClaim>[3];
 }
 
 export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<FleetDecomposePorts> {
@@ -109,7 +116,7 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
   const eln = (args: readonly string[], timeoutMs = 0) => run([...o.eln, ...args], repo, timeoutMs, o.signal);
   // board · decision writes belong to the HQ (a worker host's ledger CLI is fenced, exit 4): when this host may not write, the same
   // command runs on the lease holder over ssh with its installed eln (12-04 live: 6/6 «원장 쓰기는 지금 본부로 보내라» on gcp4).
-  const ledger = async (args: readonly string[], stdin?: string): Promise<{ ok: boolean; out: string }> => {
+  const ledger = o.ledger ?? (async (args: readonly string[], stdin?: string): Promise<{ ok: boolean; out: string }> => {
     let holder: string | null = null;
     try {
       const { hqFenceDecision } = await import('../hq/hq.js');
@@ -119,7 +126,7 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
     if (!holder) return run([...o.eln, ...args], repo, 0, o.signal, stdin);
     const q = (a: string): string => `'${a.replaceAll("'", `'\\''`)}'`;
     return run(['ssh', '-o', 'BatchMode=yes', holder, ['eln', ...args].map(q).join(' ')], repo, 0, o.signal, stdin);
-  };
+  });
   const ls = await run(['git', 'ls-files', '--', ...policy.scout.roots], repo);
   const scoutFiles = ls.ok ? ls.out.split('\n').filter((f) => f.trim()) : [];
   return {
@@ -151,9 +158,12 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
     register: async (sub: SubCell, parent: DecomposeGoal) => {
       const contract = subcellContractFor(parent, sub);
       if (!contract) return { ok: false, detail: 'Sub-cell is missing its parent contract selection (or, for a parent without a contract, a usable «eln sim new <world>/<SCENE>» line)' };
+      let proofFiles: string[];
+      try { proofFiles = planSplitProofs(contract, repo, loadCellDoorPolicy()).files; }
+      catch (error) { return { ok: false, detail: error instanceof Error ? error.message : String(error) }; }
       const r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
         '--source', `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`,
-        '--body', `sub-cell of ${parent.cellId ?? parent.id} · files ${sub.files.join(', ')} · sim: ${sub.sim}`,
+        '--body', `sub-cell of ${parent.cellId ?? parent.id} · files ${[...new Set([...sub.files, ...proofFiles])].join(', ')} · sim: ${sub.sim}`,
         ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : []), '--contract', '-'], JSON.stringify(contract));
       // a rerun finds its row already on the board — that row is registered
       return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '' };
@@ -163,18 +173,23 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       try {
         const file = join(dir, 'goals.json');
         const contract = subcellContractFor(parent, sub);
-        writeFileSync(file, JSON.stringify([{ contract, id: `${sub.id}#${attempt}`, goal: subcellGoalText(parent, sub, plan), files: sub.files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
+        if (!contract) return { ok: false, pr: null, summary: 'sub-cell contract missing — replan the split' };
+        const proofFiles = planSplitProofs(contract, repo, loadCellDoorPolicy()).files;
+        const files = [...new Set([...sub.files, ...proofFiles])];
+        const goal = `${subcellGoalText(parent, sub, plan)}\n\nThe cell door scaffolds these proof files in your checkout; the implementing PR must include them: ${proofFiles.join(', ') || '(none)'}.`;
+        writeFileSync(file, JSON.stringify([{ contract, id: `${sub.id}#${attempt}`, goal, files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
         const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000; // not-policy: minutes → ms
         let r: { ok: boolean; out: string };
         let env: { state?: string; summary?: string } | undefined;
         // HOST-CLAIM-DOOR (12-06 msb1 load 124 · 16 sub-cell batches at once): the guardian grants this host's slot first — every
         // parent and lane in every process share one count (graphs/policies/host-claims.yaml kinds.decompose-sub) · refused = wait
         // and ask again inside the same bounded wait; never granted = this try is «no slot», not a failure of the cell
-        const claim = await waitHostClaim(until, o.signal, policy.fanOut.noSlotWaitSec * 1000); // not-policy: s → ms
+        const claim = await waitHostClaim(until, o.signal, policy.fanOut.noSlotWaitSec * 1000, o.hostClaim); // not-policy: s → ms
         if (!claim.granted) return { ok: false, pr: null, summary: `no slot on this host: ${claim.why}` };
         try {
         for (;;) {
-          r = await eln(['fleet', 'batch', '--goals-file', file, '--json', ...(o.batchArgs ?? [])]);
+          const batchArgv = ['fleet', 'batch', '--goals-file', file, '--json', ...(o.batchArgs ?? [])];
+          r = o.batch ? await o.batch(batchArgv) : await eln(batchArgv);
           try { env = (JSON.parse(r.out.slice(r.out.indexOf('{'))) as { envelopes?: { state?: string; summary?: string }[] }).envelopes?.[0]; } catch { env = undefined; }
           // no free slot is capacity, not a try: wait and ask again (bounded)
           if (env?.state !== 'refused' || !/^no slot on /.test(env.summary ?? '') || Date.now() > until || o.signal?.aborted) break;

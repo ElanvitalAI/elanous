@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { OAuthPasteBack } from '@/components/ui/oauth-paste-back';
 import Link from 'next/link';
 import type { CredentialSlotWire } from '@/nexus/client';
 
@@ -8,14 +9,16 @@ type Inventory = { credentials: CredentialSlotWire[] };
 type ImportCandidate = { id: string; name: string; source: string; lastFour: string };
 type ViewState = { state: 'loading' | 'error' } | { state: 'ready'; rows: CredentialSlotWire[] };
 
-export function CredentialVaultView({ load, startOpenRouter, listOpenRouterImports, importOpenRouterCandidate }: {
+export function CredentialVaultView({ load, startOpenRouter, completeOpenRouter, listOpenRouterImports, importOpenRouterCandidate }: {
   load: () => Promise<Inventory>;
-  startOpenRouter?: () => Promise<string>;
+  startOpenRouter?: (remote?: boolean) => Promise<{ authorizationUrl: string; flowId?: string }>;
+  completeOpenRouter?: (flowId: string, code: string) => Promise<{ connected: true }>;
   listOpenRouterImports?: () => Promise<{ candidates: ImportCandidate[] }>;
   importOpenRouterCandidate?: (id: string) => Promise<unknown>;
 }): React.ReactNode {
   const [view, setView] = useState<ViewState>({ state: 'loading' });
   const [oauthState, setOauthState] = useState<'idle' | 'starting' | 'error'>('idle');
+  const [remoteFlow, setRemoteFlow] = useState<{ authorizationUrl: string; flowId: string }>();
   const [oauthResult, setOauthResult] = useState<'connected' | 'failed' | null>(null);
   const [importResult, setImportResult] = useState<'saved' | null>(null);
   const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
@@ -51,6 +54,22 @@ export function CredentialVaultView({ load, startOpenRouter, listOpenRouterImpor
   useEffect(() => { void refreshCandidates(); }, [refreshCandidates]);
   const openRouterRow = view.state === 'ready' ? view.rows.find(row => row.id === 'cred:openrouter.api_key') : undefined;
 
+  const start = (pasteBack: boolean) => {
+    if (!startOpenRouter) return;
+    setOauthResult(null);
+    setRemoteFlow(undefined);
+    setOauthState('starting');
+    void startOpenRouter(pasteBack).then(({ authorizationUrl, flowId }) => {
+      if (pasteBack) {
+        if (!flowId) throw new Error('missing-flow');
+        setRemoteFlow({ authorizationUrl, flowId });
+        setOauthState('idle');
+      } else {
+        window.location.assign(authorizationUrl);
+      }
+    }).catch(() => setOauthState('error'));
+  };
+
   return <main className="mx-auto max-w-3xl space-y-6 px-4 py-8" data-testid="credential-vault">
     <header className="flex items-start justify-between gap-4">
       <div>
@@ -78,15 +97,27 @@ export function CredentialVaultView({ load, startOpenRouter, listOpenRouterImpor
         <div className="text-right text-sm"><div>{row.present ? '있음' : '없음'}</div>
           {row.healthLabel && <div className="text-xs text-muted-foreground">상태: {row.healthLabel}</div>}
           <div className="text-xs text-muted-foreground">마지막 확인: {row.lastCheckedAt ? new Date(row.lastCheckedAt).toLocaleString('ko-KR') : '확인 기록 없음'}</div>
-          {row.id === 'cred:openrouter.api_key' && startOpenRouter && <button type="button" className="mt-2 inline-block rounded-lg border px-3 py-1"
-            disabled={oauthState === 'starting'} onClick={() => {
-              setOauthState('starting');
-              void startOpenRouter().then(url => { window.location.assign(url); }).catch(() => setOauthState('error'));
-            }}>{oauthState === 'starting' ? 'OpenRouter로 이동합니다…' : 'OpenRouter 계정 연결'}</button>}
+          {row.id === 'cred:openrouter.api_key' && startOpenRouter && <>
+            <button type="button" className="mt-2 inline-block rounded-lg border px-3 py-1"
+              disabled={oauthState === 'starting'} onClick={() => {
+                start(!!completeOpenRouter && new URLSearchParams(window.location.search).get('remote') === '1');
+              }}>OpenRouter 계정 연결</button>
+            {completeOpenRouter && <button type="button" className="mt-2 ml-2 rounded-lg border px-3 py-1"
+              disabled={oauthState === 'starting'} onClick={() => start(true)}>원격 연결 · 코드 붙여넣기</button>}
+          </>}
           {row.registerable && row.registrationPath && <Link className="mt-2 ml-2 inline-block rounded-lg border px-3 py-1" href={`${row.registrationPath}?slot=${encodeURIComponent(row.id)}`}>QR·키 등록</Link>}
         </div>
       </li>)}
     </ul>}
+    {remoteFlow && completeOpenRouter && <section className="space-y-3 rounded-xl border p-4">
+      <a href={remoteFlow.authorizationUrl} target="_blank" rel="noopener noreferrer" className="underline">OpenRouter 로그인 열기</a>
+      <OAuthPasteBack key={remoteFlow.flowId} codeOnly submit={async code => {
+        await completeOpenRouter(remoteFlow.flowId, code);
+        setRemoteFlow(undefined);
+        setOauthResult('connected');
+        void refresh();
+      }} />
+    </section>}
     {candidates.map(candidate => <section key={candidate.id} className="rounded-xl border p-4" aria-label="감지한 OpenRouter 키">
       <p>{candidate.name} · {candidate.source} · 끝자리 {candidate.lastFour}</p>
       <p>이 키를 Nexus 자격 금고에 가져올까요? 값 전체는 표시되지 않습니다.</p>

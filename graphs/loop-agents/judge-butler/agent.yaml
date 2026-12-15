@@ -61,6 +61,11 @@ policies:
   cost_rights_voice: 1              # JUDGE-BUTLER-RIGHTS: the declared rights are voice commands — never the plan's pick for a HOLD proposal
   e4_runs_per_tick: 3               # SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler's own evidence runs per tick (E4 ⊕ named sim scenes · serial)
   e4_retry_min: 60                  # the same cell's own run at most once in this window
+  # JUDGE-SIGN-BUDGET-REFUSAL-CACHE (12-16 00:52 tick: refused 169 · 413 «틱 서명 예산 소진» · signed 0 · greens 1/h): a refusal on
+  # unchanged inputs (PR heads · receipts · scene summaries · contract · build) is carried with its reason, no judgment; a carried
+  # refusal older than this is judged again after the cells whose inputs moved (a fix outside the tracked inputs is still seen).
+  # 0 = off (every candidate judged every tick). Ledger: <home>/refusal-cache.jsonl (src/kit/judge-refusal-cache).
+  refusal_cache_max_age_min: 120
   # JUDGE-TICK-BUDGET (대표 12-01 19:2x): the tick ends inside this wall clock (the recipe kills it at 600 s) — own runs start only with
   # self_run_floor_sec left, each capped at the room left · the retry mark is written before the run (a killed tick never loops)
   tick_budget_sec: 240
@@ -83,6 +88,23 @@ policies:
   # the sign pass's share measured from the body start. Collect's hard budget shrinks so the body starts with this ⊕ tail left;
   # the sign deadline = body start + this (≥ wall − tail · ≤ wall). budget.phases in last-tick.json names the slow phase.
   tick_sign_min_sec: 600
+  tick_finish_reserve_sec: 15   # heartbeat and atomic report write
+  tick_other_reserve_sec: 45    # HOLD and hand maintenance after signing
+  tick_prelude_budget_sec: 60   # receipt linking and repair discovery before signing
+  tick_report_reserve_sec: 60   # queue bookkeeping after the sign pass
+  tick_wake_reserve_sec: 15     # judge wake delivery even when case logging consumes its slice
+  tick_inbox_budget_sec: 180    # urgent and regular inbox work combined
+  tick_inbox_fold_max: 80       # unread fold rows per tick
+  tick_inbox_reply_max: 10      # voice bundles per tick
+  tick_inbox_db_busy_ms: 1000   # SQLite lock wait per attempt for the inbox connection
+  tick_progress_interval_sec: 5
+  tick_watchdog_grace_sec: 0    # no extension past the wall
+  tick_watchdog_write_reserve_sec: 1  # leave time for the watchdog atomic report
+  tick_collect_stage_min_sec: 2
+  tick_setup_min_sec: 5
+  tick_body_min_sec: 30
+  tick_inbox_min_sec: 2
+  tick_recovery_sign_max_sec: 120
   # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
   # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
   desk_submit_per_tick: 40
@@ -146,19 +168,7 @@ elan:
       yellow-green-judge: { graph: judge-butler, file: organs/yellow-green-judge.json }
     silence_bus_every_min: $policies.contract_silence_bus_every_min
     activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
-scale:
-  queue_age_target_min: $policies.scale_queue_age_target_min
-  max_parallel: $policies.scale_max_parallel
-  per_host: $policies.scale_per_host
-  shard_by: cell+head
-  lease_ttl_min: $policies.scale_lease_ttl_min
-  retry_max: $policies.scale_retry_max
-  retry_backoff_min: $policies.scale_retry_backoff_min
-  park_min: $policies.scale_park_min
-  # ELAN-CAPSULE-TASK (대표 12-06 «캡슐은 엘란이긴 한 거죠?»): each leased capsule of these kinds is a task Elan (_templates/scale-capsule-task ·
-  # startElan through the one assignment door · its own lease · body · memory) · outcome = the door's same-head evidence · signing ·
-  # retry · park · reap stay the executor's (kit/loop-scale-out/elan-runner) · a PR-less E4 cell run stays the plain door. No shadow mode.
-  elan: { template: scale-capsule-task, kinds: [judge-candidate, e4-run] }
+scale: scale.yaml
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 # kpis[0] 은 몸(body)이 직접 재는 카드 KPI 라 그대로 둔다 — 몸이 흐름 KPI 를 재게 되면(측정 칸 착지) primary 를 첫 줄로 올린다.
@@ -196,6 +206,19 @@ supervises:
   - { graph: supervisor-auditor-agent, kpis: [watch_only_agents] }
   - { graph: dev-review-post-impl, kpis: [greens_per_hour] }   # KPI-OWNERS · 구현 후 검토 — 판정 줄
   - { graph: org-change-notify, kpis: [org_change_unseen] }   # ORG-CHANGE-ALWAYS-TO-OP · 보직·배치 변경 → OP (body speaks as AUD · the same owner as AUD's audit graph)
+# LOOP-V4-WAVE2-JUDGE-BUTLER: the main tick decides within a bounded budget; heavy work is a separate run. classify = the in-tick
+# decision slice (observe → judge vs done-when → sign/refuse) · calibrate = its own trigger tick (capsule scale-out), the main
+# tick only watches its lag. The KPIs above (greens_per_hour · judge_queue_median_wait …) stay the visible per-thread numbers —
+# the shared kind writes them into last-tick.json (kpis[].from). stall_after_min without a tick → one RUN-DOCTOR incident (the
+# same agent-agnostic watcher as the GUARDIAN wave2 precedent — no butler-specific TS).
+threads:
+  incident_owner: RUN-DOCTOR
+  stall_after_min: 15            # JUDGE-BUTLER-E4-NOCOMMAND-STALL: a restart must tick again within 15 min
+  backlog_ticks: 3
+  list:
+    - { id: classify, mode: in-tick, budget_sec: 30, lag_target_min: 5, what: 'observe → judge vs done-when → sign/refuse/propose' }
+    - { id: calibrate, mode: trigger, trigger: judge-butler, budget_sec: 90, lag_target_min: 10, what: 'capsule scale-out calibration (dev-review-post-impl line)' }
+    - { id: voice, mode: in-tick, budget_sec: 20, lag_target_min: 5, what: 'waiting-mail voice turns (one tick at a time)' }
 wake:
   registered_as: judge-butler
   owner: TC                         # PIPELINE-RNR-ONE-STREAM: the trigger's exception card (this loop did not tick) = contract exceptions.agent_down loop-exception → TC
@@ -253,12 +276,7 @@ actions:                            # for one HOLD-narrowing proposal (security-
   - { id: yellow-green-sign, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice }
   - { id: yellow-green-judge, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait], cost: $policies.cost_rights_voice }
   - { id: yellow-hold-observer, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice }
-execution_authority:                          # SUPERVISORS-EXECUTE-NOT-PROPOSE (대표 11-28 17:3x) — signs and runs evidence itself; JUD keeps security-4 · its own verdicts · HOLD-named cells
-  executes: [sign-green, yellow-green-sign, yellow-green-judge, run-evidence, run-sim, accept-handoff, take-cell, cell-note, hold-add, hold-lift, request-review, return-rework, dispose]
-  undo: { sign-green: veto, yellow-green-sign: veto, yellow-green-judge: veto, run-evidence: observe-only, run-sim: observe-only, accept-handoff: observe-only, take-cell: observe-only, cell-note: observe-only,
-          hold-add: hold-lift, hold-lift: observe-only, request-review: observe-only, return-rework: observe-only, dispose: observe-only }
-  limits: [e4_runs_per_tick, e4_retry_min, tick_budget_sec, self_run_floor_sec, desk_submit_per_tick, sign_every_min]
-  respect_hold: true                # a registered HOLD naming the cell → not signed (JUD's)
+execution_authority: execution-authority.yaml
 voice:
   channel: loop:judge-butler
   speak_on: [kpi-breach]

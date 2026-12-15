@@ -75,7 +75,7 @@ export function peekDeps(deps: WorkNextDeps): WorkNextDeps {
  * naming every board. Each board uses the hand-pull contract of {@link workNext}.
  * `peek` = the same walk without a single write.
  */
-export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, opts: { scope?: string; peek?: boolean } = {}): BoardWorkNextResult {
+export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, opts: { scope?: string; peek?: boolean; wipOnly?: boolean } = {}): BoardWorkNextResult {
   const versions = [...new Set(boards.versions)];
   if (!versions.length) throw new Error('work next: no board to pull from');
   const made = new Map<string, WorkNextDeps>();
@@ -93,7 +93,8 @@ export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, op
     }
     return d;
   };
-  const pullOptions = { ...(opts.scope ? { scope: opts.scope } : {}), handPull: true };
+  // DSP-OBSERVE-HOT-PATH: `wipOnly` rides a peek only — the walk answers 4 (own active cell on a walked board) or 3, no pool walk.
+  const pullOptions = { ...(opts.scope ? { scope: opts.scope } : {}), handPull: true, ...(opts.peek && opts.wipOnly ? { wipOnly: true } : {}) };
   const tag = (r: WorkNextResult, i: number): BoardWorkNextResult => {
     const d = depsAt(i);
     return { ...r, version: versions[i]!, ...(d.versionReason ? { versionReason: d.versionReason } : {}), ...(i === 0 && d.versionLine ? { versionLine: d.versionLine } : {}), tried: versions.slice(0, i + 1) };

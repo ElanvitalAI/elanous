@@ -16,6 +16,7 @@ version: 1
 # Writers. A write by anyone else is recorded as a proposal row (`world-host-proposal`) and changes nothing.
 writers: [GUARDIAN, CROWN, 'loop:guardian']
 # Fields only GUARDIAN (or loop:guardian) writes — CROWN included would let a hand-typed «ready» hide a dead host.
+# `capacity` holds both GUARDIAN's measured facts (capacity_fields) and its capacity knobs (capacity_knobs below).
 guardian_only_fields: [health, lastHeartbeatAt, lastHeartbeatSource, lastSanitizeAt, sanitizeVerdict, goldenImage, capacity]
 guardian_writers: [GUARDIAN, 'loop:guardian']
 
@@ -41,6 +42,40 @@ route_to_health:
   unhealthy: down
 # capacity facts GUARDIAN writes (numbers · each optional)
 capacity_fields: [cores, memGb, memAvailGb, diskFreeGb, load1]
+
+# GUARDIAN-CAPACITY-KNOBS-IN-LEDGER (0.4.14 P0 · 대표 12-13 16:4x «로컬 msb1 을 검사 후보로 — 이렇게 리터럴을 쓰는 구조가 문제 · DB 로
+# 컨트롤 · YAML 로 관리해도 결국 PR 이 생긴다»). This block is the RULE (which knobs exist · their allowed range · what reads them);
+# the VALUE per host lives in the host's world-registry row (meta.capacity.<knob>) and GUARDIAN writes it through the one door:
+#   eln world host set <host> --cap <knob>=<value> --by GUARDIAN --reason "…"      (`--cap <knob>=-` = back to the YAML default)
+# A write outside [min, max] is refused whole (named knob · range) — never clamped silently. Every applied write is one audited
+# `world-actor` row (by · at · reason · the knob). Readers resolve «ledger value → else the owning policy's YAML default»
+# (src/kit/resource-facts/cap-knobs.ts) — no PR to move a host in or out of a pool, or to give it its own load line.
+capacity_knobs:
+  load_line:
+    min: 0.3
+    max: 1.5
+    default: land-checks-remote.yaml capacity.max_load_per_cpu (land tsc · heavy hostsFor) · stage-slots overload line (desk)
+    means: load1 ÷ ncpu above this = the host is busy for capacity ranking (routed last / out). Raise it for a host whose load
+      average counts disk-bound work (macOS) while its CPU is idle.
+  min_free_cores:
+    min: 0
+    max: 32
+    integer: true
+    default: land-checks-remote.yaml capacity.min_free_cores
+    means: ncpu − load1 below this = busy for capacity ranking.
+  mem_reserve_gb:
+    min: 2
+    max: 128
+    default: land-checks-remote.yaml slots.mem_reserve_gb
+    means: RAM the host keeps for itself (OS ⊕ its own seats / hands) — never handed to land checks. A gate-only spot needs less.
+  # eligible.<purpose> (route purposes · src/kit/resource-facts/route.ts ROUTE_PURPOSES): 1 = the host takes this purpose even without
+  # the role/tag · 0 = never (health · state · HQ · paid approval still apply on top). Absent = the role/tag decides (as before).
+  eligible:
+    min: 0
+    max: 1
+    per_purpose: true             # a switch: 0 or 1 only (a fraction is refused)
+    default: the role / purpose tag (role:gate · role:test-shard …)
+    means: per-purpose admission override.
 
 # Tag axes: `<axis>:<value>`. A closed axis lists its values; an open axis gives a value pattern.
 axes:
@@ -170,6 +205,15 @@ reconcile:
     providers: [aws, gcp, azure, runpod]
     cloud_only_deadline_min: 30
     cost_report_every_h: 24
+  # GUARDIAN-GCP-SA (0.4.13 · 대표 12-12 승인 5번 «수호자 전용 GCP 서비스 계정»). The GCP census reads every project below as
+  # GUARDIAN's own read-only identity (guardian-sa@<project> · roles/compute.viewer only · no key — impersonation through the
+  # caller accounts' roles/iam.serviceAccountTokenCreator on that SA). Callers are tried in order per project, so one expired user
+  # login no longer blinds the census (12-11: «gcp unavailable · drift []»). A project no caller can read = GCP unavailable.
+  # No `gcp_census` = the old single-project gcloud default (the CLI's active account and project).
+  gcp_census:
+    projects: [pearlplaygroud, elanous-ops, elanous-user-ops]
+    impersonate: 'guardian-sa@{project}.iam.gserviceaccount.com'
+    callers: [joosung@elanvital.ai, user-email]
 
 # HOST-CHANGE-RECORD (대표 12-06 18:0x «aws2 를 멈춘 기록이 수호자를 통해 원장에 남지 않았을 텐데 · 기록을 업데이트하는 CLI» · 18:1x
 # «외부에서도 머신 변경사항을 기록하게끔» · 18:2x «저 경로를 통할 때에는 수호자도 해당 사실을 인지하게끔»).

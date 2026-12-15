@@ -1,9 +1,10 @@
 // BOOTH-STUDIO-GPU-SOURCE focused tests — one photo → one 3D asset through the real route code:
-// own key → granted seat → local CPU, each within the $0.10 ceiling, checked against independent literals.
-import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// own key → granted seat, with independent checks for the own-key ceiling and the relay hold.
+import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import boothPolicy from '../../../graphs/policies/booth-studio-gen3d.yaml';
 import { convertPhotoTo3d, glbBytes, type RouteEvent } from './convert.js';
 import type { SeatEntry } from '../compute-grant/client.js';
 import { loadGrantPolicy, holdMicros, parseUsd } from '../compute-grant/policy.js';
@@ -42,7 +43,7 @@ function fakeRemote(glb: Buffer, cost: string): typeof globalThis.fetch {
   return Object.assign(async (url: string | URL | Request) => {
     const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
     if (href.includes('/v1/grant/run')) {
-      return new Response(JSON.stringify({ ok: true, job: 'image-to-3d', output: { modelUrl: 'https://models.example.test/prop.glb', format: 'glb' }, cost, left: '$0.97', seconds: 36 }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ ok: true, job: 'image-to-3d', output: { modelUrl: 'http://relay.test/v1/grant/files/run_1', format: 'glb' }, cost, left: '$0.97', seconds: 36 }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response(new Uint8Array(glb), { status: 200, headers: { 'content-type': 'model/gltf-binary' } });
   }, { preconnect: () => {} });
@@ -88,7 +89,7 @@ describe('BOOTH-STUDIO-GPU-SOURCE — granted seat route', () => {
     expect(events).toContainEqual({ kind: 'converted', source: 'seat', path: out, costMicros: 30_000 });
   });
 
-  test('a seat run over the $0.10 ceiling is refused, the CPU fallback still writes one GLB, and the 0.42 USD spend is reported', async () => {
+  test('a seat run over the relay hold is refused, no unrelated GLB is written, and the 0.42 USD spend is reported', async () => {
     writeSeats(seatsPath('seat-over'), [seatEntry('2027-01-05T23:59:59Z')]);
     const events: RouteEvent[] = [];
     const out = outPath('seat-over');
@@ -96,17 +97,15 @@ describe('BOOTH-STUDIO-GPU-SOURCE — granted seat route', () => {
       outPath: out, seatsPath: seatsPath('seat-over'), policy: POLICY, approval: APPROVAL,
       fetch: fakeRemote(remoteGlb(), '$0.42'), onEvent: (e) => events.push(e),
     });
-    expect(result.ok).toBe(true);
-    expect(result.source).toBe('cpu');
-    // the failed paid attempt is still reported: the conversion spent $0.42 even though the GLB came from the CPU
+    expect(result.ok).toBe(false);
+    // the failed paid attempt is still reported: the conversion spent $0.42 even though no GLB was written
     expect(result.costMicros).toBe(420_000);
     expect(result.attempts).toEqual([{ source: 'seat', ok: true, costMicros: 420_000 }]);
-    expect(glbBytes(readFileSync(out))).toBe(true);
+    expect(existsSync(out)).toBe(false);
     expect(events.some((e) => e.kind === 'fallback' && e.from === 'seat' && e.reason === 'budget')).toBe(true);
-    expect(events).toContainEqual({ kind: 'converted', source: 'cpu', path: out, costMicros: 420_000 });
   });
 
-  test('an expired seat is not a seat: the CPU fallback produces the one 3D asset', async () => {
+  test('an expired seat is not a seat: no synthetic GLB is written', async () => {
     writeSeats(seatsPath('seat-expired'), [seatEntry('2026-12-01T00:00:00Z')]);
     const events: RouteEvent[] = [];
     const out = outPath('seat-expired');
@@ -114,17 +113,19 @@ describe('BOOTH-STUDIO-GPU-SOURCE — granted seat route', () => {
       outPath: out, seatsPath: seatsPath('seat-expired'), policy: POLICY, approval: APPROVAL,
       fetch: fakeRemote(remoteGlb(), '$0.03'), onEvent: (e) => events.push(e),
     });
-    expect(result.ok).toBe(true);
-    expect(result.source).toBe('cpu');
+    expect(result.ok).toBe(false);
     expect(result.costMicros).toBe(0);
-    expect(glbBytes(readFileSync(out))).toBe(true);
+    expect(existsSync(out)).toBe(false);
     expect(events.some((e) => e.kind === 'fallback' && e.reason === 'no-seat')).toBe(true);
   });
 
-  test('the real compute-grant policy declares image-to-3d with a hold equal to the $0.10 ceiling', () => {
+  test('the real compute-grant policy declares the serverless image-to-3d models and hold', () => {
     const job = loadGrantPolicy().jobs['image-to-3d']!;
-    expect(job.image).toBe('booth-trellis2:v1-eval');
-    expect(holdMicros(job)).toBe(100_000);
+    expect(job.provider).toBe('runpod-serverless');
+    expect(job.serverless?.models).toEqual({ preview: 'triposr', quality: 'trellis2' });
+    expect(job.serverless?.defaultModel).toBe('quality');
+    expect(holdMicros(job)).toBe(166_667); // Source: compute-grant.yaml, 600 s at $1/h rounded up to micro-USD.
+    expect(boothPolicy.gen3d.max_conversion_micros).toBe(parseUsd('$0.10'));
     expect(parseUsd('$0.10')).toBe(100_000);
   });
 });
@@ -155,7 +156,7 @@ describe('BOOTH-STUDIO-GPU-SOURCE — own key route (review must-fix: the call\'
     expect(p.refs).toEqual(['person-key']);
     expect(p.bearers.length).toBeGreaterThan(0);
     expect(p.bearers.every((b) => b === 'value-of-person-key')).toBe(true);
-    expect(result.source).toBe('cpu');
+    expect(result.ok).toBe(false);
     expect(JSON.stringify(result)).not.toContain('value-of-');
   });
 
@@ -174,17 +175,50 @@ describe('BOOTH-STUDIO-GPU-SOURCE — own key route (review must-fix: the call\'
 
   test('the approval ceiling is capped to the budget left BEFORE the run: an approval above $0.10 is refused with no network call', async () => {
     const p = probe();
+    const fetchImpl = Object.assign(mock(p.fetchImpl), { preconnect: p.fetchImpl.preconnect });
     writeSeats(seatsPath('own-budget'), []);
     const recorded: unknown[] = [];
     const result = await convertPhotoTo3d(PHOTO, {
       outPath: outPath('own-budget'), seatsPath: seatsPath('own-budget'), policy: POLICY,
+      limitMicros: boothPolicy.gen3d.max_conversion_micros,
       // worst case (60 + 60 + 5) s × 1000 µ$/s = $0.125 > $0.10 — its own maxMicros ($1) would have let it run
       approval: { ...APPROVAL, maxMicros: 1_000_000, microsPerSecond: 1_000 },
-      ownSecretRef: 'person-key', readSecret: p.readSecret, fetch: p.fetchImpl, record: (e) => recorded.push(e),
+      ownSecretRef: 'person-key', readSecret: p.readSecret, fetch: fetchImpl, record: (e) => recorded.push(e),
     });
     expect(recorded).toContainEqual({ kind: 'failed', reason: 'budget' });
+    expect(fetchImpl).not.toHaveBeenCalled();
     expect(p.bearers).toEqual([]);
     expect(result.costMicros).toBe(0);
     expect(result.attempts).toEqual([{ source: 'own-key', ok: false, costMicros: 0 }]);
   });
+});
+
+test('progressive conversion leaves the photo in place when no GPU route is available', async () => {
+  const fetchImpl = Object.assign(async () => { throw new Error('unexpected network request'); }, { preconnect: () => {} });
+  const result = await convertPhotoTo3d(PHOTO, {
+    outPath: outPath('photo-fallback'),
+    seatsPath: seatsPath('photo-fallback'),
+    policy: POLICY,
+    approval: APPROVAL,
+    ownSecretRef: POLICY.secretRef,
+    readSecret: async () => null,
+    fetch: fetchImpl,
+    worker: { model: 'triposr', texture_size: 1024, decimation: 100000, seed: 42 }, // Source: graphs/policies/booth-studio-gen3d.yaml worker input defaults
+  });
+  expect(result.ok).toBe(false);
+  expect(result.path).toBeUndefined();
+  expect(result.costMicros).toBe(0); // Source: own-key pre-submission failure fixture reserves no cost
+  expect(result.attempts).toEqual([{ source: 'own-key', ok: false, costMicros: 0 }]); // Source: own-key pre-submission failure fixture reserves no cost
+});
+
+test.each(['budget-exhausted', 'seat-cap-reached'])('relay %s maps to the budget notice', async code => {
+  writeSeats(seatsPath(code), [seatEntry('2027-01-05T23:59:59Z')]);
+  const events: RouteEvent[] = [];
+  const fetchImpl = Object.assign(async () => Response.json({ error: { code } }, { status: 402 }), { preconnect() {} });
+  const result = await convertPhotoTo3d(PHOTO, {
+    outPath: outPath(code), seatsPath: seatsPath(code), policy: POLICY, approval: APPROVAL,
+    fetch: fetchImpl, onEvent: event => events.push(event),
+  });
+  expect(result.reason).toBe('budget');
+  expect(events).toContainEqual({ kind: 'fallback', from: 'seat', reason: 'budget', detail: 'budget' });
 });

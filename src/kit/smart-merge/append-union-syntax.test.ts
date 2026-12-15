@@ -119,7 +119,7 @@ describe('append-union by block still merges real appends', () => {
     expect(r.result).toBe('merged');
     expect(w.show('t', 'src/x.test.ts')).toBe("import { expect, test } from 'bun:test';\n\ntest('first', () => {\n  expect(1).toBe(1);\n});\n\ntest('main adds', () => {\n  expect(3).toBe(3);\n});\n\ntest('pr adds', () => {\n  expect(2).toBe(2);\n});");
   });
-  test('YAML: different top-level keys → both · the same key written differently → no union (needs-llm)', () => {
+  test('YAML: different top-level keys → both · the same key written differently → structured conflict', () => {
     const w = world({ 'cfg/a.yaml': 'schema: 1\n' });
     const h = w.onBranch('y', { 'cfg/a.yaml': 'schema: 1\npr:\n  on: true\n' }, 'pr', 'main');
     w.onMain({ 'cfg/a.yaml': 'schema: 1\nmain:\n  on: false\n' });
@@ -128,7 +128,8 @@ describe('append-union by block still merges real appends', () => {
     const v = world({ 'cfg/b.yaml': 'schema: 1\n' });
     const hv = v.onBranch('k', { 'cfg/b.yaml': 'schema: 1\nlimit:\n  max: 3\n' }, 'pr', 'main');
     v.onMain({ 'cfg/b.yaml': 'schema: 1\nlimit:\n  max: 5\n' });
-    expect(refreshSync(req(v, 8, hv, 'k')).result).toBe('needs-llm');
+    const conflict = refreshSync(req(v, 8, hv, 'k'));
+    expect(conflict).toMatchObject({ result: 'conflict', remaining: [{ path: 'cfg/b.yaml' }] });
     expect(v.remoteHead('k')).toBe(hv);
   });
   test('a block union that still does not parse (the same name imported from two modules) → not pushed', () => {

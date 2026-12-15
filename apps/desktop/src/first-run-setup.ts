@@ -1,0 +1,1792 @@
+// DESKTOP-ZERO-SETUP-DAEMON (0.4.5 P0 UX · 대표 12-03 22:17 «eln doctor 처럼 대부분 자동화» · 22:36 «설치까지 자동으로 하는 준비 단계»):
+// the first-run «Setting up Elanous» flow on macOS/Linux. It replaces the copy-paste page (not-running.html), which is kept
+// only as the fallback when every automatic step failed.
+//
+//   detect: not installed · installed but daemon not registered · registered but not healthy · healthy (maybe without a brain)
+//   steps:  install (official installer, checksum-verified, no sudo) → shell keys (one consent) → register (launchd/systemd)
+//           → health (/v1/health) → brain (subscription sign-in in the app's browser pane, #42234) → open the app
+//
+// No Electron import: every side effect is a dependency, so the state machine runs under `bun test`.
+// Values (URLs, arguments, timeouts) live in graphs/policies/desktop-first-run.yaml.
+import { createHash } from 'node:crypto';
+import firstRunPolicyPack from '../../../graphs/policies/desktop-first-run.yaml';
+import { sanitizeLine } from '../../../src/onboarding/sign-in-sanitize.js';
+import { cliReleasePolicy, latestInstalledLine, needsCliUpgrade, pickCliSource, type CliReleaseDeps, type CliSource } from './first-run-cli-release.js';
+
+// ── policy ─────────────────────────────────────────────────────────────────────────
+
+export interface FirstRunPolicy {
+  readonly installer: {
+    readonly url: string;
+    readonly checksumsName: string;
+    readonly args: readonly string[];
+    readonly downloadTimeoutMs: number;
+    readonly runTimeoutMs: number;
+    readonly progress: ReadonlyArray<{ readonly match: RegExp; readonly percent: number }>;
+  };
+  readonly register: { readonly darwin: readonly string[]; readonly linux: readonly string[]; readonly timeoutMs: number };
+  /** win32: run inside the daemon's WSL distro. */
+  readonly restart: { readonly darwin: readonly string[]; readonly linux: readonly string[]; readonly win32: readonly string[]; readonly timeoutMs: number };
+  readonly health: { readonly waitMs: number; readonly pollMs: number };
+  readonly shellKeys: { readonly listArgs: readonly string[]; readonly importArgs: readonly string[]; readonly timeoutMs: number; readonly consentFile: string };
+  readonly signIn: { readonly args: readonly string[]; readonly againArgs: readonly string[]; readonly timeoutMs: number };
+  /** «Sign in to Elanous» (member account) in the built-in browser · restore / back up keys (DESKTOP-MEMBER-RESTORE). */
+  readonly member: {
+    readonly signInUrl: string; readonly sessionCookieUrl: string; readonly sessionCookie: string;
+    readonly pollMs: number; readonly timeoutMs: number; readonly cliTimeoutMs: number;
+    /** DESKTOP-SIGNUP-SOON-IN-APP: pages a sign-up link on the member page goes to while sign-up is not open yet (https · the
+     *  hash is ignored) — held back in the built-in browser, the setup page explains in the app. Empty = sign-up is open. */
+    readonly signupNotReady: readonly string[];
+  };
+  /** DESKTOP-FIRST-RUN-ORDER-VAULT: the vault step after the account question — the `eln secret` store this computer already has
+   *  (`status_args` lists its key names, never values). Absent = the flow has no vault step. */
+  readonly vault?: { readonly statusArgs: readonly string[]; readonly timeoutMs: number };
+  /** Typical seconds per step (the «about N min left» line); measured values in the YAML. */
+  readonly etaSec: Readonly<Partial<Record<StepId, number>>>;
+  readonly retries: { readonly automatic: number };
+  readonly log: { readonly maxLines: number };
+  readonly fallbackCommands: { readonly darwin: readonly string[]; readonly linux: readonly string[]; readonly win32: readonly string[] };
+  /** Windows: the WSL setup kit (scripts/windows-setup.ps1), which also resumes itself after the WSL restart. */
+  readonly windowsKit: {
+    readonly logFile: string; readonly resumeTask: string; readonly pollMs: number; readonly timeoutMs: number;
+    readonly progress: ReadonlyArray<{ readonly match: RegExp; readonly percent: number; readonly label?: string }>;
+    readonly restartMatch: RegExp; readonly failMatch: RegExp; readonly doneMatch: RegExp; readonly resumedCheckMatch?: RegExp;
+  };
+}
+
+function obj(v: unknown, where: string): Record<string, unknown> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`desktop-first-run policy: ${where} missing`);
+  return v as Record<string, unknown>;
+}
+function str(v: unknown, where: string): string {
+  if (typeof v !== 'string' || !v.trim()) throw new Error(`desktop-first-run policy: ${where} must be a string`);
+  return v;
+}
+function num(v: unknown, where: string): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`desktop-first-run policy: ${where} must be a number`);
+  return v;
+}
+function list(v: unknown, where: string): string[] {
+  if (!Array.isArray(v) || !v.length || !v.every((x) => typeof x === 'string' && x.trim())) {
+    throw new Error(`desktop-first-run policy: ${where} must be a non-empty list of strings`);
+  }
+  return v as string[];
+}
+
+/** Parse the policy pack; throws on any missing or malformed value (no silent defaults). */
+export function parseFirstRunPolicy(raw: unknown): FirstRunPolicy {
+  const root = obj(obj(raw, 'root').desktop_first_run, 'desktop_first_run');
+  if (root.version !== 1) throw new Error('desktop-first-run policy: desktop_first_run.version must be 1');
+  const inst = obj(root.installer, 'installer');
+  const url = str(inst.url, 'installer.url');
+  if (!url.startsWith('https://')) throw new Error('desktop-first-run policy: installer.url must be https');
+  const progress = (Array.isArray(inst.progress) ? inst.progress : []).map((p, i) => {
+    const o = obj(p, `installer.progress[${i}]`);
+    return { match: new RegExp(str(o.match, `installer.progress[${i}].match`), 'i'), percent: num(o.percent, `installer.progress[${i}].percent`) };
+  });
+  const reg = obj(root.register, 'register');
+  const rst = obj(root.restart, 'restart');
+  const health = obj(root.health, 'health');
+  const keys = obj(root.shell_keys, 'shell_keys');
+  const sign = obj(root.sign_in, 'sign_in');
+  const member = obj(root.member, 'member');
+  const memberUrl = (key: string) => {
+    const value = str(member[key], `member.${key}`);
+    if (!value.startsWith('https://')) throw new Error(`desktop-first-run policy: member.${key} must be https`);
+    return value;
+  };
+  const signInUrl = memberUrl('sign_in_url');
+  // DESKTOP-MEMBER-SIGNIN-URL: an API path answers JSON (the bare /v1/members is the profile → 401 in the pane);
+  // the person needs the member sign-in page.
+  if (/^\/v\d+(?:\/|$)/.test(new URL(signInUrl).pathname)) {
+    throw new Error('desktop-first-run policy: member.sign_in_url must be the member sign-in page, not an API path (/v1/…, /v2/…)');
+  }
+  const signupNotReady = member.signup_not_ready === undefined ? [] : list(member.signup_not_ready, 'member.signup_not_ready');
+  for (const u of signupNotReady) {
+    if (!u.startsWith('https://')) throw new Error('desktop-first-run policy: member.signup_not_ready entries must be https');
+  }
+  const vault = root.vault === undefined ? null : obj(root.vault, 'vault');
+  const fb = obj(root.fallback_commands, 'fallback_commands');
+  const kit = obj(root.windows_kit, 'windows_kit');
+  return {
+    installer: {
+      url,
+      checksumsName: str(inst.checksums_name, 'installer.checksums_name'),
+      args: list(inst.args, 'installer.args'),
+      downloadTimeoutMs: num(inst.download_timeout_ms, 'installer.download_timeout_ms'),
+      runTimeoutMs: num(inst.run_timeout_ms, 'installer.run_timeout_ms'),
+      progress,
+    },
+    register: { darwin: list(reg.darwin, 'register.darwin'), linux: list(reg.linux, 'register.linux'), timeoutMs: num(reg.timeout_ms, 'register.timeout_ms') },
+    restart: { darwin: list(rst.darwin, 'restart.darwin'), linux: list(rst.linux, 'restart.linux'), win32: list(rst.win32, 'restart.win32'), timeoutMs: num(rst.timeout_ms, 'restart.timeout_ms') },
+    health: { waitMs: num(health.wait_ms, 'health.wait_ms'), pollMs: num(health.poll_ms, 'health.poll_ms') },
+    shellKeys: {
+      listArgs: list(keys.list_args, 'shell_keys.list_args'),
+      importArgs: list(keys.import_args, 'shell_keys.import_args'),
+      timeoutMs: num(keys.timeout_ms, 'shell_keys.timeout_ms'),
+      consentFile: str(keys.consent_file, 'shell_keys.consent_file'),
+    },
+    signIn: { args: list(sign.args, 'sign_in.args'), againArgs: list(sign.again_args, 'sign_in.again_args'), timeoutMs: num(sign.timeout_ms, 'sign_in.timeout_ms') },
+    member: {
+      signInUrl, sessionCookieUrl: memberUrl('session_cookie_url'),
+      sessionCookie: str(member.session_cookie, 'member.session_cookie'),
+      pollMs: num(member.poll_ms, 'member.poll_ms'), timeoutMs: num(member.timeout_ms, 'member.timeout_ms'),
+      cliTimeoutMs: num(member.cli_timeout_ms, 'member.cli_timeout_ms'),
+      signupNotReady,
+    },
+    ...(vault ? { vault: { statusArgs: list(vault.status_args, 'vault.status_args'), timeoutMs: num(vault.timeout_ms, 'vault.timeout_ms') } } : {}),
+    etaSec: Object.fromEntries(Object.entries(obj(root.eta_sec, 'eta_sec')).map(([k, v]) => [k, num(v, `eta_sec.${k}`)])),
+    retries: { automatic: num(obj(root.retries, 'retries').automatic, 'retries.automatic') },
+    log: { maxLines: num(obj(root.log, 'log').max_lines, 'log.max_lines') },
+    fallbackCommands: { darwin: list(fb.darwin, 'fallback_commands.darwin'), linux: list(fb.linux, 'fallback_commands.linux'), win32: list(fb.win32, 'fallback_commands.win32') },
+    windowsKit: {
+      logFile: str(kit.log_file, 'windows_kit.log_file'),
+      resumeTask: str(kit.resume_task, 'windows_kit.resume_task'),
+      pollMs: num(kit.poll_ms, 'windows_kit.poll_ms'),
+      timeoutMs: num(kit.timeout_ms, 'windows_kit.timeout_ms'),
+      progress: (Array.isArray(kit.progress) ? kit.progress : []).map((p, i) => {
+        const o = obj(p, `windows_kit.progress[${i}]`);
+        return {
+          match: new RegExp(str(o.match, `windows_kit.progress[${i}].match`), 'i'),
+          percent: num(o.percent, `windows_kit.progress[${i}].percent`),
+          ...(typeof o.label === 'string' && o.label.trim() ? { label: o.label } : {}),
+        };
+      }),
+      restartMatch: new RegExp(str(kit.restart_match, 'windows_kit.restart_match'), 'i'),
+      failMatch: new RegExp(str(kit.fail_match, 'windows_kit.fail_match'), 'i'),
+      doneMatch: new RegExp(str(kit.done_match, 'windows_kit.done_match'), 'i'),
+      ...(kit.resumed_check_match === undefined ? {} : { resumedCheckMatch: new RegExp(str(kit.resumed_check_match, 'windows_kit.resumed_check_match'), 'i') }),
+    },
+  };
+}
+
+let cachedPolicy: FirstRunPolicy | null = null;
+export function firstRunPolicy(): FirstRunPolicy {
+  cachedPolicy ??= parseFirstRunPolicy(firstRunPolicyPack);
+  return cachedPolicy;
+}
+
+// ── state ──────────────────────────────────────────────────────────────────────────
+
+export type SetupState = 'not-installed' | 'not-registered' | 'unhealthy' | 'healthy' | 'needs-brain';
+export type StepId = 'account' | 'wsl' | 'install' | 'kit' | 'keys' | 'restore' | 'vault' | 'register' | 'health' | 'brain' | 'backup' | 'open';
+/** `waiting` = paused for something outside the app (Windows restarting to finish WSL); the run resumes on its own. */
+export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'waiting';
+
+export const STEP_LABEL: Readonly<Record<StepId, string>> = {
+  account: 'Sign in to Elanous',
+  wsl: 'Check this PC for WSL',
+  restore: 'Restore your keys',
+  vault: 'Your vault',
+  backup: 'Back up your keys',
+  install: 'Install Elanous',
+  kit: 'Install WSL, Ubuntu and Elanous',
+  keys: 'Bring in your API keys',
+  register: 'Start Elanous in the background',
+  health: 'Wait for Elanous to answer',
+  brain: 'Connect your AI subscription',
+  open: 'Open Elanous',
+};
+
+export interface Detected {
+  state: SetupState;
+  bin: string | null;
+  baseUrl?: string;
+  /** Windows: run the setup kit elevated (WSL missing: one UAC prompt), as the person, or follow a kit already running (resume after the restart). */
+  kitMode?: KitMode;
+  /** The daemon runs in setup mode (no brain): a sign-in is followed by one restart. Default: state === 'needs-brain'. */
+  setupMode?: boolean;
+  /** Windows: the CLI version installed inside WSL (install.json), or null when unknown. */
+  cliVersion?: string | null;
+}
+
+export type KitMode = 'elevate' | 'user' | 'attach';
+
+export interface DetectDeps {
+  resolveBin: () => string | null;
+  isRegistered: () => boolean;
+  health: () => Promise<HealthAnswer>;
+}
+
+export type HealthAnswer = { up: true; baseUrl: string; setupMode: boolean } | { up: false; reason: string };
+
+/** Which of the four states the machine is in (a healthy daemon still in setup mode has no brain yet). */
+export async function detectSetupState(deps: DetectDeps): Promise<Detected> {
+  const bin = deps.resolveBin();
+  const health = await deps.health();
+  if (health.up) return { state: health.setupMode ? 'needs-brain' : 'healthy', bin, baseUrl: health.baseUrl };
+  if (!bin) return { state: 'not-installed', bin };
+  if (!deps.isRegistered()) return { state: 'not-registered', bin };
+  return { state: 'unhealthy', bin };
+}
+
+/** The steps each state needs, in order. Windows: the WSL setup kit does install + register inside WSL. */
+export function stepsFor(state: SetupState, platform: 'darwin' | 'linux' | 'win32' = 'darwin'): StepId[] {
+  if (platform === 'win32') {
+    switch (state) {
+      case 'not-installed': case 'not-registered': return ['kit', 'keys', 'health', 'brain', 'open'];
+      case 'unhealthy': return ['health', 'keys', 'brain', 'open'];
+      case 'needs-brain': return ['brain', 'open'];
+      case 'healthy': return ['open'];
+    }
+  }
+  switch (state) {
+    case 'not-installed': return ['install', 'keys', 'register', 'health', 'brain', 'open'];
+    case 'not-registered': return ['keys', 'register', 'health', 'brain', 'open'];
+    case 'unhealthy': return ['register', 'health', 'brain', 'open'];
+    case 'needs-brain': return ['brain', 'open'];
+    case 'healthy': return ['open'];
+  }
+}
+
+// ── installer ──────────────────────────────────────────────────────────────────────
+
+export interface HttpAnswer { status: number; location: string | null; body: Uint8Array }
+export type HttpGet = (url: string, opts: { manualRedirect: boolean; timeoutMs: number }) => Promise<HttpAnswer>;
+
+/** `latest/download/install.sh` → the tag's directory, from the first redirect (never a moving target for the checksum). */
+export function releaseDirFromRedirect(location: string, base: string): string | null {
+  let url: URL;
+  let source: URL;
+  try { source = new URL(base); url = new URL(location, source); } catch { return null; }
+  const repo = /^(\/[^/]+\/[^/]+)\/releases\/latest\/download\/[^/]+$/.exec(source.pathname);
+  const m = /^(\/[^/]+\/[^/]+)\/releases\/download\/[^/]+\/[^/]+$/.exec(url.pathname);
+  if (source.protocol !== 'https:' || url.origin !== source.origin || !repo || !m || m[1] !== repo[1]) return null;
+  return `${url.origin}${url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1)}`;
+}
+
+/** The SHA-256 listed for `name` in a SHA256SUMS file (lowercase hex), or null. */
+export function checksumFor(sums: string, name: string): string | null {
+  for (const line of sums.split(/\r?\n/)) {
+    const m = /^([0-9a-fA-F]{64})\s+\*?(\S+)$/.exec(line.trim());
+    if (m && m[2] === name) return m[1]!.toLowerCase();
+  }
+  return null;
+}
+
+export function sha256Hex(body: Uint8Array): string {
+  return createHash('sha256').update(body).digest('hex');
+}
+
+/** Download the installer from one release tag and verify it against that tag's SHA256SUMS. Throws a person-readable reason. */
+export async function fetchVerifiedInstaller(policy: FirstRunPolicy, get: HttpGet): Promise<{ script: Uint8Array; releaseDir: string }> {
+  const { url, checksumsName, downloadTimeoutMs } = policy.installer;
+  const name = url.slice(url.lastIndexOf('/') + 1);
+  const first = await get(url, { manualRedirect: true, timeoutMs: downloadTimeoutMs });
+  const releaseDir = first.status >= 300 && first.status < 400 && first.location ? releaseDirFromRedirect(first.location, url) : null;
+  if (!releaseDir) throw new Error(`Could not find the latest Elanous release (HTTP ${first.status} from ${url}).`);
+  const [script, sums] = await Promise.all([
+    get(`${releaseDir}${name}`, { manualRedirect: false, timeoutMs: downloadTimeoutMs }),
+    get(`${releaseDir}${checksumsName}`, { manualRedirect: false, timeoutMs: downloadTimeoutMs }),
+  ]);
+  if (script.status !== 200) throw new Error(`Downloading the installer failed (HTTP ${script.status}).`);
+  if (sums.status !== 200) throw new Error(`Downloading the release checksums failed (HTTP ${sums.status}).`);
+  const expected = checksumFor(new TextDecoder().decode(sums.body), name);
+  if (!expected) throw new Error(`The release checksums do not list ${name}.`);
+  const actual = sha256Hex(script.body);
+  if (actual !== expected) throw new Error(`The installer failed its checksum (expected ${expected.slice(0, 12)}…, got ${actual.slice(0, 12)}…). Nothing was run.`);
+  return { script: script.body, releaseDir };
+}
+
+/** Monotonic progress: the highest mark whose pattern matches a line seen so far. */
+export function installerProgress(policy: FirstRunPolicy, current: number, line: string): number {
+  let next = current;
+  for (const mark of policy.installer.progress) if (mark.percent > next && mark.match.test(line)) next = mark.percent;
+  return next;
+}
+
+// ── log ────────────────────────────────────────────────────────────────────────────
+
+/** A log line safe to show: the sign-in sanitizer plus `NAME=value` assignments. */
+export function sanitizeLogLine(line: string): string {
+  return sanitizeLine(line).replace(/\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*)=\S+/g, '$1=[hidden]');
+}
+
+/** The account question was never answered on this machine (대표 12-10 20:1x: asked first, even when the daemon and an AI already
+ *  work) — the app opens the account flow before its own page. A remembered answer (signed in · not now) is never asked again. */
+export function accountQuestionPending(consent: SetupConsent | null | undefined): boolean {
+  return consent?.account !== 'signed-in' && consent?.account !== 'not-now';
+}
+
+/** DESKTOP-FIRSTRUN-NO-AI-LOOP — the person pressed «Continue» with no AI: a daemon still in setup mode (no brain yet) opens the app
+ *  (terminal · browser · vault · doctor work without an AI) instead of the setup again. 12-14 a clean Windows 11: Continue → «Open
+ *  Elanous» → the setup came back to «Connect your AI» every time (state=needs-brain) — no way into the app. Connecting an AI clears the
+ *  answer; File › Connect AI Subscription… opens the hub whatever it says. */
+export function setupModeOpensApp(consent: SetupConsent | null | undefined): boolean {
+  return consent?.ai === 'none';
+}
+
+// ── sign-in protocol (the CLI side is src/onboarding/subscription-sign-in-events.ts) ─
+
+export type SignInQuestion =
+  | { t: 'confirm'; id: string; question: string; defaultYes: boolean }
+  | { t: 'choose'; id: string; options: Array<{ vendor: string; label: string; state: string; ready: boolean }>; preselected: string | null; nothingFound: boolean }
+  | { t: 'ask'; id: string; prompt: string }
+  | { t: 'secret'; id: string; prompt: string };
+
+export type SignInEventIn =
+  | { t: 'brain'; usable: boolean }
+  | { t: 'line'; text: string }
+  | SignInQuestion
+  | { t: 'open-url'; url: string }
+  | { t: 'done'; ok: boolean; vendor?: string; model?: string; reason?: string };
+
+/** One stdout line of the sign-in → an event. Anything that is not our JSON is a plain progress line. */
+export function parseSignInLine(line: string): SignInEventIn | null {
+  const text = line.trim();
+  if (!text) return null;
+  if (text.startsWith('{')) {
+    try {
+      const e = JSON.parse(text) as { t?: unknown };
+      if (typeof e.t === 'string' && ['brain', 'line', 'confirm', 'choose', 'ask', 'secret', 'open-url', 'done'].includes(e.t)) return e as SignInEventIn;
+    } catch { /* not ours */ }
+  }
+  return { t: 'line', text };
+}
+
+export interface SignInProcess {
+  answer(id: string, answer: unknown): void;
+  /** Close stdin (the CLI resolves open questions as «stopped») and stop the process. */
+  stop(): void;
+  done: Promise<number | null>;
+}
+
+// ── the runner ─────────────────────────────────────────────────────────────────────
+
+export interface StepView { id: StepId; label: string; status: StepStatus; detail?: string; progress?: number; etaSec?: number }
+
+export interface SetupView {
+  state: SetupState | 'detecting';
+  steps: StepView[];
+  /** The one consent question about shell keys (names only). */
+  keysDialog?: { names: string[] };
+  signIn?: { canCancel?: boolean; question?: SignInQuestion; context?: string; lines: string[]; openedInPane: boolean; openedExternally?: boolean; deviceUrl?: string; deviceCode?: string; vendor?: string };
+  /** «Connect your AI» also takes an invitation / event code (COMPUTE-GRANT §9h): one more way to connect in the same step —
+   *  `offered` = this build can redeem one · `result` = the server-named benefit line · `error` = why the last code did not apply. */
+  code?: { offered: boolean; busy?: boolean; result?: string; error?: string };
+  /** ONBOARD-ELEVATE-ONCE: the big approval guide while Windows asks once (Figma 78-2 F2) — `assets` = where the exported
+   *  illustrations live (file URL) · waiting → approved (hidden) · declined → «Nothing changed — try again». */
+  approval?: { phase: 'waiting' | 'declined'; assets?: string };
+  /** DESKTOP-AI-CONNECT-HUB: the provider list (one screen for 0, 1 or several AIs). */
+  aiList?: AiListView;
+  /** Settings › Environment › WSL (Figma 78-2 R4/R5): the checklist · Add WSL when every precondition holds · the Windows Update
+   *  guide when the build is too old. */
+  wsl?: { precheck: WslPrecheckView; assets?: string; busy?: boolean };
+  /** «Sign in to Elanous to restore your keys and settings?» (asked once) · then waiting for the sign-in in the browser. */
+  /** `signup-soon` (DESKTOP-SIGNUP-SOON-IN-APP): the person pressed a sign-up link while sign-up is not open — the app says so
+   *  and offers «Continue without an account» (codes · keys work now) or «Back to sign in». */
+  account?: { phase: 'ask' | 'signing-in' | 'signup-soon'; later?: boolean };
+  /** The recovery-key card (a member backup exists for this account). `error` = why the last key did not open it. */
+  restore?: { error?: string; busy?: boolean };
+  /** No account (or «Later»): one line about the vault this computer keeps, then [Continue]. */
+  vault?: { phase: 'create' };
+  /** «Back up these keys to your Elanous account?» · then the recovery key, shown once. */
+  backup?: { phase: 'offer' | 'working' } | { phase: 'saved-key'; recoveryKey: string };
+  /** Shown only when a step failed after its automatic retry. */
+  fallback?: string[];
+  /** Paused for Windows to restart (the setup kit resumes after sign-in). */
+  waiting?: string;
+  finished: boolean;
+  logLines: number;
+}
+
+export interface RunResult { code: number | null; stdout: string }
+
+export interface KitRun {
+  mode: KitMode;
+  onLine: (line: string) => void;
+  /** `activity` = what the kit is doing now, in plain words (policy progress mark `label`). */
+  onProgress: (percent: number, activity?: string) => void;
+  /** The app's own CLI release for step 6 (Windows paths); absent → the kit installs the latest public release. */
+  cliPackage?: KitCliPackage;
+}
+
+/** DESKTOP-WIN-BUNDLED-CLI: the package inside the app (or a verified feed package saved by the app). */
+export interface KitCliPackage { readonly version: string; readonly installer: string; readonly tarball: string }
+
+/** `native` (WIN-NATIVE-FALLBACK): WSL could not run, so Elanous was installed and started on Windows itself — `detail` is the line. */
+export interface KitResult { ok: boolean; restartPending: boolean; declined?: boolean; detail?: string; native?: boolean }
+
+/** Remembered answers (under the app's userData folder): asked once, never again. */
+export interface SetupConsent { keys?: 'yes' | 'no'; account?: 'signed-in' | 'not-now'; vault?: 'local'; ai?: 'none' }
+
+/** The member side of the app (main.ts): the built-in browser pane and its cookie jar. */
+export interface MemberDeps {
+  /** Open the member sign-in page in the built-in browser (never the system browser). */
+  open: (url: string) => void;
+  /** The member session the sign-in left in the pane's cookie jar, or null. Never logged. */
+  readSession: () => Promise<string | null>;
+  /** DESKTOP-SIGNUP-SOON-IN-APP: hold back links on the person's tab that `match` (onHit instead) · returns the remover. */
+  watchNavigation?: (match: (url: string) => boolean, onHit: (url: string) => void) => () => void;
+}
+
+/** DESKTOP-SIGNUP-SOON-IN-APP — does `url` go to one of the «sign-up not open yet» pages? Same origin and path, and every query
+ *  parameter the policy names (more parameters are fine); the hash is ignored (the member page links `/?from=members#next`).
+ *  A malformed URL never matches. */
+export function signupNotReadyMatch(pages: readonly string[]): (url: string) => boolean {
+  const parse = (u: string) => { try { return new URL(u); } catch { return null; } };
+  const wanted = pages.map(parse).filter((u): u is URL => !!u);
+  return (url) => {
+    const t = parse(url);
+    return !!t && wanted.some((w) => t.origin === w.origin && t.pathname === w.pathname
+      && [...w.searchParams].every(([k, v]) => t.searchParams.getAll(k).includes(v)));
+  };
+}
+
+export type CliOpts = { timeoutMs: number; onLine?: (line: string) => void; input?: string };
+
+export interface SetupDeps {
+  policy?: FirstRunPolicy;
+  /** «Sign in to Elanous» (member restore / backup); absent = the flow has no account step. */
+  member?: MemberDeps;
+  /** `account` = Settings › Account later: sign in → restore → back up, then the app. */
+  flow?: 'first-run' | 'account' | 'wsl';
+  /** ONBOARD-WSL-PRECHECK-ADD-LATER (flow `wsl` · Settings › Environment › WSL): the preconditions, read-only — the same engine
+   *  as `eln doctor --onboarding` (src/cli/onboarding-wsl.ts). */
+  wslPrecheck?: () => Promise<WslPrecheckView>;
+  /** Open a system page (ms-settings:windowsupdate). */
+  openSystem?: (uri: string) => void;
+  platform: 'darwin' | 'linux' | 'win32';
+  /** Platform detection (Windows: WSL / distro / eln / daemon); default = detectSetupState. */
+  detect?: () => Promise<Detected>;
+  /** Windows: run (or follow) the WSL setup kit. */
+  runKit?: (run: KitRun) => Promise<KitResult>;
+  /** The elanous CLI (Windows: inside WSL); default = `run(resolveBin(), args)`. */
+  runCli?: (args: readonly string[], opts: CliOpts) => Promise<RunResult>;
+  /** Sign-in arguments instead of policy sign_in.args (the «Connect AI Subscription…» menu asks even when a brain is set). */
+  signInArgs?: readonly string[];
+  /** A command where the daemon runs (Windows: inside WSL); default = `run`. */
+  runDaemonHost?: (command: string, args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void }) => Promise<RunResult>;
+  uid: number;
+  resolveBin: () => string | null;
+  isRegistered: () => boolean;
+  health: () => Promise<HealthAnswer>;
+  httpGet: HttpGet;
+  /** Write the verified installer somewhere private; returns its path. */
+  saveInstaller: (script: Uint8Array) => string;
+  /** Run a command, streaming each output line; env = the minimal child environment (HOME, PATH with the install bin). */
+  run: (command: string, args: readonly string[], opts: CliOpts) => Promise<RunResult>;
+  spawnSignIn: (bin: string, args: readonly string[], onLine: (line: string) => void) => SignInProcess;
+  openInPane: (url: string) => void;
+  readConsent: () => SetupConsent | null;
+  /** The whole remembered value (the runner merges before writing). */
+  writeConsent: (value: SetupConsent) => void;
+  sleep: (ms: number) => Promise<void>;
+  /** The flow finished: load the app from this daemon. */
+  openApp: (baseUrl: string) => void;
+  /** Redeem an invitation / event code (credit-redeem/code-benefits.ts): the benefit is applied by its handler; `line` is the
+   *  result line built from what the server named (grant · until). Absent = the «connect your AI» step offers no code. */
+  redeemCode?: (input: string) => Promise<{ ok: true; line: string } | { ok: false; message: string }>;
+  /** File URL of the approval-guide illustrations (src/onboarding/setup-guide · packaged as a resource). */
+  approvalAssets?: string;
+  /** DESKTOP-CLI-SAME-RELEASE: install (or raise an older installed CLI to) the app's own release; absent = latest release. */
+  cliRelease?: CliReleaseDeps;
+  /** DESKTOP-AI-CONNECT-HUB: the «Connect your AI» step is ONE provider list read from `eln ai --json` (sign in · enter a key · a
+   *  special code · Continue with any number). A CLI without `eln ai` falls back to the single subscription sign-in. */
+  aiList?: boolean;
+}
+
+/** One row of the provider list (`eln ai --json` · src/onboarding/ai-connect.ts) — where it was found, never a value. */
+export interface AiListRow { id: string; label: string; connected: boolean; where: string; actions: string[]; installUrl?: string }
+export interface AiListView {
+  rows: AiListRow[];
+  /** The last row: a special code (class · company · event). */
+  code: { connected: boolean; where: string };
+  found: number;
+  /** what `eln ai` calls this computer («Mac» on macOS · «PC» elsewhere) — 12-12 run: «2 found on this PC» on a Mac */
+  device?: 'Mac' | 'PC';
+  continueTo: 'ready' | 'no-ai';
+  /** found = 0: the ways in (Gemini free tier first) · what works without AI. */
+  options?: { id: string; title: string; how: string; facts?: string; url?: string; cli?: string }[];
+  /** The row a sign-in / key / code is working on. */
+  busy?: string;
+  /** What the busy row is waiting for, in plain words · whether [Cancel] stops waiting (a key check). */
+  busyNote?: string;
+  busyCancel?: boolean;
+  /** Why the last key or code did not connect (plain words, never the key). */
+  error?: { id: string; message: string };
+}
+
+/** `eln ai --json` output (noise lines before the JSON are skipped) → the list view; null when it is not that JSON. */
+export function aiListFromJson(stdout: string): AiListView | null {
+  const lines = stdout.split(/\r?\n/);
+  const start = lines.findIndex((l) => l.trim().startsWith('{'));
+  if (start < 0) return null;
+  let doc: { providers?: Array<{ id: string; label: string; connected: boolean; sources?: Array<{ where: string }>; actions?: string[]; installUrl?: string }>;
+    code?: { connected?: boolean; sources?: Array<{ where: string }> }; device?: string; plan?: { found?: number; continueTo?: string; options?: AiListView['options'] } };
+  try { doc = JSON.parse(lines.slice(start).join('\n')) as typeof doc; } catch { return null; }
+  if (!Array.isArray(doc.providers) || !doc.plan) return null;
+  return {
+    rows: doc.providers.map((p) => ({ id: p.id, label: p.label, connected: !!p.connected, where: (p.sources ?? []).map((x) => x.where).join(' · '), actions: p.actions ?? [], ...(p.installUrl ? { installUrl: p.installUrl } : {}) })),
+    code: { connected: !!doc.code?.connected, where: (doc.code?.sources ?? []).map((x) => x.where).join(' · ') },
+    found: doc.plan.found ?? 0,
+    ...(doc.device === 'Mac' || doc.device === 'PC' ? { device: doc.device } : {}),
+    continueTo: doc.plan.continueTo === 'no-ai' ? 'no-ai' : 'ready',
+    ...(doc.plan.options ? { options: doc.plan.options.map((o) => ({ ...o, ...desktopHow(o.how) })) } : {}),
+  };
+}
+
+/** DESKTOP-ONBOARDING-POLISH-1211 #9: a person's screen shows no command line. A CLI command in a way-in («eln ai key …»,
+ *  «eln ai login <codex|claude|agy>») moves to `cli` (shown only under «Details»); the plain words left stay as `how`. */
+export function desktopHow(how: string): { how: string; cli?: string } {
+  // only our own subcommands are a command line — a plain sentence starting «elanous could not reach …» keeps its words
+  const cmd = /`?\b(?:eln|elanous)\s+(?:ai|login|grant|onboarding|secret)\b[^()`·—,]*[^()`·—,\s]`?/.exec(how);
+  if (!cmd) return { how };
+  const rest = (how.slice(0, cmd.index) + how.slice(cmd.index + cmd[0].length))
+    .replace(/[()]/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,·—-]+|[\s,·—-]+$/g, '').replace(/(?:,\s*)?\bthen$/i, '').trim();
+  return { how: rest ? rest[0]!.toUpperCase() + rest.slice(1) : '', cli: cmd[0].replace(/`/g, '').trim() };
+}
+
+/** Plain words while a row waits. NUMGUARD 출처: «usually under a minute» = the key check measured ~50 s on the Windows
+ *  zero-base run (seat-state/OP/evidence/20261211/win-zero-onboarding/RUN-LOG.md 22:45 · DESKTOP-ONBOARDING-POLISH-1211). */
+export const AI_BUSY_NOTE = { key: 'Checking the key · usually under a minute', 'sign-in': 'Finish signing in in the browser', code: 'Checking the code…' } as const;
+
+/** Which provider words a line names (the «None of these» question must not borrow another provider's words — #12). */
+const PROVIDER_WORDS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['openrouter', /openrouter/i], ['glm', /\bGLM\b|z\.ai/i], ['codex', /chatgpt|codex/i], ['claude', /claude/i],
+  ['agy', /gemini|google ai|antigravity/i], ['grok', /grok|x premium/i],
+];
+const providersIn = (line: string) => new Set(PROVIDER_WORDS.filter(([, re]) => re.test(line)).map(([id]) => id));
+
+/** The words shown under a sign-in yes/no question. A question that names a provider («Use an OpenRouter API key instead?»)
+ *  keeps only lines about that provider — the plan list printed just before it (… GLM Coding Lite …) is not its context
+ *  (Windows zero-base run 12-11 #12). A question naming none keeps the last two lines, as before. */
+export function confirmContext(question: string, lines: readonly string[]): string {
+  const asked = providersIn(question);
+  if (!asked.size) return lines.slice(-2).join(' ');
+  return lines.filter((l) => { const named = providersIn(l); return named.size > 0 && [...named].every((id) => asked.has(id)); }).slice(-2).join(' ').trim();
+}
+
+/** The vendor's own sign-in for a row (the existing `onboarding sign-in --events <service>`). */
+const ROW_SIGN_IN: Readonly<Record<string, string>> = { codex: 'chatgpt', claude: 'claude', agy: 'google', grok: 'grok' };
+
+/** The WSL preconditions as the screen draws them (src/cli/onboarding-wsl.ts WslPrecheck). */
+export interface WslPrecheckView {
+  ok: boolean;
+  items: Array<{ id: string; label: string; ok: boolean | null; value: string; how?: string; open?: string }>;
+  windows: { build: number; displayVersion: string | null; edition: string | null; arch: string } | null;
+  /** The build `wsl --install` needs (policy). */
+  minBuild: number;
+}
+
+export class FirstRunSetup {
+  private readonly policy: FirstRunPolicy;
+  private view: SetupView = { state: 'detecting', steps: [], finished: false, logLines: 0 };
+  private log: string[] = [];
+  private bin: string | null = null;
+  private baseUrl: string | null = null;
+  private setupMode = false;
+  private keysAnswer: ((yes: boolean) => void) | null = null;
+  private approvedKeys: string[] | null = null;
+  private signIn: SignInProcess | null = null;
+  private accountAnswer: ((yes: boolean) => void) | null = null;
+  /** DESKTOP-ONBOARDING-D-E-1211 (e): the account sign-in File › Sign in started beside the running step (see joinAccount). */
+  private accountSide: Promise<{ detail?: string; skipped?: boolean }> | null = null;
+  private restoreAnswer: ((key: string | null) => void) | null = null;
+  private backupAnswer: ((answer: 'yes' | 'no' | 'saved') => void) | null = null;
+  private vaultAnswer: (() => void) | null = null;
+  /** Held in memory only, until the CLI exists to store it (0600) — never in the view or the log. */
+  private memberSession: string | null = null;
+  /** The person said no (or cancelled) this run: restore and back up do nothing, even with an old pane cookie. */
+  private accountDeclined = false;
+  /** What the restore step learned: the remote backup state for this account. */
+  private remoteBackup: 'absent' | 'present' | 'unknown' | 'restored' | null = null;
+  private running = false;
+  /** DESKTOP-CLI-SAME-RELEASE: the installed CLI is older than the app — the install step raises it (never lowers). */
+  private cliUpgradeFrom: string | null = null;
+  private kitMode: KitMode = 'user';
+  private disposed = false;
+  private listeners = new Set<(v: SetupView) => void>();
+
+  constructor(private readonly deps: SetupDeps) {
+    this.policy = deps.policy ?? firstRunPolicy();
+  }
+
+  onChange(listener: (view: SetupView) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot());
+    return () => this.listeners.delete(listener);
+  }
+
+  snapshot(): SetupView { return JSON.parse(JSON.stringify(this.view)) as SetupView; }
+  logText(): string[] { return [...this.log]; }
+
+  private changed(): void {
+    this.view.logLines = this.log.length;
+    const v = this.snapshot();
+    for (const l of this.listeners) l(v);
+  }
+
+  private addLog(line: string): void {
+    const clean = sanitizeLogLine(line).trimEnd();
+    if (!clean) return;
+    this.log.push(clean);
+    if (this.log.length > this.policy.log.maxLines) this.log.splice(0, this.log.length - this.policy.log.maxLines);
+  }
+
+  private step(id: StepId): StepView {
+    return this.view.steps.find((s) => s.id === id)!;
+  }
+
+  private set(id: StepId, patch: Partial<StepView>): void {
+    Object.assign(this.step(id), patch);
+    this.changed();
+  }
+
+  /** Detect, then run every step in order. */
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const detected = await (this.deps.detect ?? (() => detectSetupState(this.deps)))();
+      this.kitMode = this.deps.flow === 'wsl' ? 'elevate' : detected.kitMode ?? 'user';
+      this.bin = detected.bin;
+      if (detected.baseUrl) this.baseUrl = detected.baseUrl;
+      this.setupMode = detected.setupMode ?? detected.state === 'needs-brain';
+      this.addLog(`[setup] state=${detected.state}`);
+      this.view = {
+        state: detected.state,
+        steps: this.initialSteps(detected.state).map((id) => this.stepView(id)),
+        ...(this.deps.redeemCode ? { code: { offered: true } } : {}),
+        finished: false,
+        logLines: this.log.length,
+      };
+      this.withCliUpgrade(detected);
+      this.changed();
+      await this.runFrom(0);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** An installed CLI older than this app (macOS/Linux first run): an install step raises it to the app's release. */
+  private withCliUpgrade(detected: Detected): void {
+    const rel = this.deps.cliRelease;
+    if (!rel || this.deps.flow === 'account' || this.deps.signInArgs || !detected.bin) return;
+    // Windows: the CLI lives inside WSL; the setup kit raises it (DESKTOP-WIN-BUNDLED-CLI).
+    const win = this.deps.platform === 'win32';
+    if (this.view.steps.some((s) => s.id === (win ? 'kit' : 'install'))) return;
+    const installed = win ? detected.cliVersion ?? null : rel.installedVersion();
+    if (!needsCliUpgrade(installed, rel.appVersion)) return;
+    this.cliUpgradeFrom = installed;
+    this.addLog(`[setup] installed CLI ${installed} is older than this app ${rel.appVersion} — raising it`);
+    const at = this.view.steps[0]?.id === 'account' ? 1 : 0;
+    if (!win) { this.view.steps.splice(at, 0, this.stepView('install')); return; }
+    this.kitMode = 'user';
+    const add: StepId[] = this.view.steps.some((s) => s.id === 'health') ? ['kit'] : ['kit', 'health'];
+    this.view.steps.splice(at, 0, ...add.map((id) => this.stepView(id)));
+  }
+
+  private stepView(id: StepId): StepView {
+    return { id, label: STEP_LABEL[id], status: 'pending' as StepStatus, etaSec: this.policy.etaSec[id] };
+  }
+
+  /**
+   * The steps for this run. The account question is asked only once (대표 12-06 13:5x «처음에 한 번만 묻고 No 하면 바로 다음
+   * 구성으로»): a remembered «Not now» leaves no row; a remembered sign-in goes straight to the vault (restore) / back up.
+   * 대표 12-10 20:1x «AI 가 감지돼도 항상 회원 질문 먼저»: a machine that already works (healthy) is asked too, once; later sign-ins
+   * live in Settings › Account (flow = account). DESKTOP-FIRST-RUN-ORDER-VAULT (12-10 clean macOS first run): the automatic part
+   * (install · keys · register · health) runs first, then the screens a person answers — account → vault → AI → open.
+   */
+  private initialSteps(state: SetupState): StepId[] {
+    if (this.deps.flow === 'account') return ['account', 'restore', 'backup', 'open'];
+    if (this.deps.flow === 'wsl') return ['wsl', 'kit', 'open'];
+    const base = stepsFor(state, this.deps.platform);
+    if (!this.deps.member || this.deps.signInArgs) return base;
+    const answer = this.deps.readConsent()?.account;
+    if (answer === 'signed-in') return this.withMemberSteps(base);
+    const out = this.withVault(base);
+    // the account question opens the person's screens: before the shell-keys question and the vault (review #45141)
+    const first = (['keys', 'vault'] as const).map((id) => out.indexOf(id)).filter((i) => i >= 0);
+    if (answer !== 'not-now') out.splice(first.length ? Math.min(...first) : FirstRunSetup.personAt(out), 0, 'account');
+    return out;
+  }
+
+  /** Where the person's screens start: just before the AI step (or the app, when an AI already works). */
+  private static personAt(steps: readonly StepId[]): number {
+    const brain = steps.indexOf('brain');
+    return brain >= 0 ? brain : steps.indexOf('open');
+  }
+
+  /** The vault step right before the AI step — only when this build's policy has one. The shell-keys question (a person card) moves
+   *  out of the automatic part to the person's screens, after the account question (with or without a vault step): a key brought
+   *  in after the checks reaches the brain the same way a restored key does (review #45141 — no person card before the checks end
+   *  or before the account question). */
+  private withVault(steps: StepId[]): StepId[] {
+    const keys = steps.includes('keys');
+    const out: StepId[] = steps.filter((id) => id !== 'vault' && id !== 'keys');
+    // account → vault, then the shell-keys consent (its scan already ran before the checks) — review #45141 r6
+    const person: StepId[] = [...(this.policy.vault ? ['vault' as const] : []), ...(keys ? ['keys' as const] : [])];
+    out.splice(FirstRunSetup.personAt(out), 0, ...person);
+    return out;
+  }
+
+  /** the vault (restore) before the subscription step (a restored key makes it «Already connected») · back up after it.
+   *  A policy without a vault step keeps the plain restore step. */
+  private withMemberSteps(steps: StepId[]): StepId[] {
+    const keys = steps.includes('keys');
+    const out: StepId[] = steps.filter((id) => id !== 'restore' && id !== 'backup' && id !== 'vault' && id !== 'keys');
+    out.splice(FirstRunSetup.personAt(out), 0, this.policy.vault ? 'vault' : 'restore', ...(keys ? ['keys' as const] : []));
+    const after = out.indexOf('brain') >= 0 ? out.indexOf('brain') + 1 : out.indexOf('open');
+    out.splice(after, 0, 'backup');
+    return out;
+  }
+
+  private rememberConsent(patch: SetupConsent): void {
+    this.deps.writeConsent({ ...(this.deps.readConsent() ?? {}), ...patch });
+  }
+
+  /** An AI is connected now: the «no AI yet» answer no longer holds (DESKTOP-FIRSTRUN-NO-AI-LOOP). */
+  private forgetNoAi(): void {
+    const { ai, ...rest } = this.deps.readConsent() ?? {};
+    if (ai) this.deps.writeConsent(rest);
+  }
+
+  /** «Retry» on a failed step: run again from it. */
+  async retry(id: StepId): Promise<void> {
+    const list = this.view.aiList;
+    if (id === 'brain' && list && !list.busy && list.rows.some((row) => row.installUrl)) {
+      const ticket = this.aiKeyTicket;
+      await this.refreshAiList({}, () => this.view.aiList === list && !list.busy && this.aiKeyTicket === ticket);
+      return;
+    }
+    if (this.running) return;
+    const index = this.view.steps.findIndex((s) => s.id === id);
+    if (index < 0 || this.view.steps[index]!.status !== 'failed') return;
+    this.running = true;
+    delete this.view.fallback;
+    try { await this.runFrom(index); } finally { this.running = false; }
+  }
+
+  answerKeys(yes: boolean): void {
+    const resolve = this.keysAnswer;
+    this.keysAnswer = null;
+    resolve?.(yes);
+  }
+
+  /** DESKTOP-SIGNUP-SOON-IN-APP «Back to sign in»: the member sign-in page again, the same wait goes on. */
+  answerAccountBack(): void {
+    if (this.view.account?.phase !== 'signup-soon') return;
+    this.view.account = { ...this.view.account, phase: 'signing-in' };
+    this.addLog('[setup] account: back to the sign-in page');
+    this.memberDeps().open(this.policy.member.signInUrl);
+    this.changed();
+  }
+
+  /** «Sign in with Google» (true) or «Not now» / «Cancel» (false). */
+  answerAccount(yes: boolean): void {
+    const resolve = this.accountAnswer;
+    this.accountAnswer = null;
+    resolve?.(yes);
+  }
+
+  /**
+   * DESKTOP-ONBOARDING-D-E-1211 (e) — File › Sign in to Elanous while this setup is still going (Windows zero-base run 12-11
+   * 01:41: the menu restarted the setup and the AI step showed «Stopped»). The sign-in joins this run instead: the account
+   * row is asked now, beside the step that is running (its sign-in, code or key keeps going), and a sign-in adds restore /
+   * back up after it as usual. False when there is no run to join (finished, the account flow itself, no member build) —
+   * the caller then opens the account flow as before.
+   */
+  joinAccount(): boolean {
+    if (this.disposed || this.deps.flow === 'account' || this.deps.signInArgs || !this.deps.member) return false;
+    if (this.view.finished || !this.view.steps.length) return false;
+    const row = this.view.steps.find((s) => s.id === 'account');
+    if (this.accountSide || row?.status === 'running') return true;
+    if (!row) {
+      const busy = this.view.steps.findIndex((s) => s.status === 'running' || s.status === 'waiting' || s.status === 'failed');
+      const next = this.view.steps.findIndex((s) => s.status === 'pending');
+      const at = busy >= 0 ? busy + 1 : next >= 0 ? next : this.view.steps.length;
+      this.view.steps.splice(at, 0, this.stepView('account'));
+    }
+    this.accountDeclined = false;
+    this.addLog('[setup] account: File › Sign in — joined the running setup');
+    this.set('account', { status: 'running', detail: undefined });
+    const side = this.account().catch((error: unknown) => ({ skipped: true, detail: sanitizeLogLine(error instanceof Error ? error.message : String(error)) }));
+    this.accountSide = side;
+    void side.then((outcome) => {
+      if (this.accountSide === side) this.accountSide = null;
+      if (this.disposed) return;
+      this.set('account', { status: outcome.skipped ? 'skipped' : 'done', detail: outcome.detail });
+    });
+    return true;
+  }
+
+  /** An invitation / event code typed into «Connect your AI» — another way through the same step: applied → the sign-in
+   *  question closes and the step is done with the benefit's line · refused → the message under the field, the step goes on. */
+  async answerCode(input: string): Promise<void> {
+    if (!this.deps.redeemCode || this.codeOutcome || this.view.code?.busy) return;
+    this.view.code = { offered: true, busy: true };
+    this.changed();
+    let r: { ok: true; line: string } | { ok: false; message: string };
+    try { r = await this.deps.redeemCode(input); } catch (e) { r = { ok: false, message: String((e as Error)?.message ?? e) }; }
+    if (!r.ok) { this.view.code = { offered: true, error: r.message }; this.changed(); return; }
+    this.view.code = { offered: true, result: r.line };
+    this.addLog(`[setup] connected with a code: ${r.line}`);
+    this.codeOutcome = { ok: true, viaCode: true, line: r.line };
+    if (this.signIn) this.signIn.stop();
+    else if (this.view.steps.some((st) => st.id === 'brain' && (st.status === 'pending' || st.status === 'failed'))) {
+      // the code came before (or after a stopped) sign-in: the step completes with it
+      const failed = this.view.steps.findIndex((st) => st.id === 'brain' && st.status === 'failed');
+      if (failed >= 0) void this.retry('brain');
+    }
+    this.changed();
+  }
+
+  private codeOutcome: SignInOutcome = null;
+
+  /** A recovery key typed into the card, or null for «Skip». */
+  answerRecoveryKey(key: string | null): void {
+    const resolve = this.restoreAnswer;
+    this.restoreAnswer = null;
+    resolve?.(key);
+  }
+
+  /** [Continue] on the vault card (no account: the vault on this computer). */
+  answerVault(): void {
+    const resolve = this.vaultAnswer;
+    this.vaultAnswer = null;
+    resolve?.();
+  }
+
+  answerBackup(answer: 'yes' | 'no' | 'saved'): void {
+    const resolve = this.backupAnswer;
+    this.backupAnswer = null;
+    resolve?.(answer);
+  }
+
+  answerSignIn(id: string, answer: unknown): void {
+    const view = this.view.signIn;
+    if (id === 'cancel-signin') {
+      if (answer === null && view?.canCancel && !view.question && !this.disposed) this.cancelSignIn?.();
+      return;
+    }
+    if (view?.question?.id === id) {
+      if (view.question.t === 'choose' && this.cancelSignIn) {
+        view.canCancel = answer !== 'none';
+        this.step('brain').status = 'running';
+      }
+      delete view.question;
+    }
+    this.signIn?.answer(id, answer);
+    this.changed();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.signIn?.stop();
+    this.answerKeys(false);
+    this.answerAccount(false);
+    this.answerRecoveryKey(null);
+    this.answerBackup('no');
+    this.answerVault();
+    this.aiContinue?.();
+    this.wslAnswer?.('close');
+  }
+
+  private async runFrom(index: number): Promise<void> {
+    for (let i = index; i < this.view.steps.length; i += 1) {
+      const step = this.view.steps[i]!;
+      if (step.status === 'done' || step.status === 'skipped') continue;
+      if ((step.id === 'register' || step.id === 'health') && this.bin) {
+        this.startSignInEarly();
+        await this.scanShellKeysEarly();
+      }
+      let ok = false;
+      for (let attempt = 0; attempt <= this.policy.retries.automatic && !ok && !this.disposed; attempt += 1) {
+        const choosingAgain = step.id === 'brain' && this.signInRun && step.status === 'pending';
+        this.set(step.id, { status: choosingAgain ? 'pending' : 'running', detail: attempt > 0 ? 'Trying again…' : step.id === 'brain' && this.signInRun ? this.step('brain').detail : undefined });
+        try {
+          const outcome = await this.runStep(step.id);
+          this.set(step.id, { status: outcome.skipped ? 'skipped' : 'done', detail: outcome.detail, progress: undefined });
+          ok = true;
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          this.addLog(`[setup] ${step.id} failed: ${reason}`);
+          this.set(step.id, { status: 'failed', detail: sanitizeLogLine(reason), progress: undefined });
+          // A person's «no» (sign-in stopped) is not retried automatically.
+          if (error instanceof StoppedByPerson) break;
+          if (error instanceof RestartPending) {
+            this.set(step.id, { status: 'waiting', detail: error.message, progress: undefined });
+            this.view.waiting = error.message;
+            this.changed();
+            return;
+          }
+        }
+      }
+      if (!ok) {
+        if (step.id === 'install' || step.id === 'kit' || step.id === 'register' || step.id === 'health') this.view.fallback = [...this.policy.fallbackCommands[this.deps.platform]];
+        this.changed();
+        return;
+      }
+    }
+    this.view.finished = true;
+    this.changed();
+  }
+
+  private async runStep(id: StepId): Promise<{ detail?: string; skipped?: boolean }> {
+    switch (id) {
+      case 'install': return this.install();
+      case 'kit': return this.wslClosed ? { skipped: true, detail: 'WSL can be added later — Settings › Environment › WSL' } : this.kit();
+      case 'wsl': return this.wslCheck();
+      case 'keys': return this.keys();
+      case 'register': return this.register();
+      case 'health': return this.waitHealthy();
+      case 'brain': return this.brain();
+      case 'account': return this.accountSide ?? this.account();
+      case 'restore': return this.restore();
+      case 'vault': return this.vault();
+      case 'backup': return this.backup();
+      case 'open': {
+        if (!this.baseUrl) await this.waitHealthy();
+        this.deps.openApp(this.baseUrl!);
+        return {};
+      }
+    }
+  }
+
+  private requireBin(): string {
+    this.bin ??= this.deps.resolveBin();
+    if (!this.bin) throw new Error('The elanous program was not found after installing.');
+    return this.bin;
+  }
+
+  private cli(bin: string, args: readonly string[], opts: CliOpts): Promise<RunResult> {
+    return this.deps.runCli ? this.deps.runCli(args, opts) : this.deps.run(bin, args, opts);
+  }
+
+  // ── ONBOARD-WSL-PRECHECK-ADD-LATER: Settings › Environment › WSL ─────────────────────────────────
+
+  private wslClosed = false;
+  private wslAnswer: ((op: 'recheck' | 'add' | 'close') => void) | null = null;
+
+  /** The checklist: re-checks until every precondition holds and the person presses Add WSL (→ the kit, one approval), or closes it. */
+  private async wslCheck(): Promise<{ detail?: string; skipped?: boolean }> {
+    if (!this.deps.wslPrecheck) throw new Error('The WSL check is not available in this build.');
+    for (;;) {
+      if (this.view.wsl) this.view.wsl.busy = true; this.changed();
+      const precheck = await this.deps.wslPrecheck();
+      this.view.wsl = { precheck, ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
+      this.addLog(`[setup] wsl preconditions: ${precheck.items.map((i) => `${i.id}=${i.ok === null ? '?' : i.ok ? 'ok' : 'no'}`).join(' ')}`);
+      this.changed();
+      const op = await new Promise<'recheck' | 'add' | 'close'>((resolve) => { this.wslAnswer = resolve; });
+      this.wslAnswer = null;
+      if (this.disposed || op === 'close') { delete this.view.wsl; this.wslClosed = true; this.changed(); return { skipped: true, detail: 'WSL can be added later — Settings › Environment › WSL' }; }
+      if (op === 'add' && precheck.ok) { delete this.view.wsl; this.changed(); return { detail: 'Every precondition holds — adding WSL' }; }
+    }
+  }
+
+  /** Settings › Environment › WSL buttons: re-check · add (only when every precondition holds) · Windows Update · close. */
+  answerWsl(op: 'recheck' | 'add' | 'update' | 'close'): void {
+    if (op === 'update') {
+      const uri = this.view.wsl?.precheck.items.find((i) => i.open)?.open ?? 'ms-settings:windowsupdate';
+      this.addLog('[setup] wsl: Windows Update opened');
+      this.deps.openSystem?.(uri);
+      return;
+    }
+    if (op === 'add' && !this.view.wsl?.precheck.ok) return;
+    this.wslAnswer?.(op);
+  }
+
+  /** Windows: WSL + Ubuntu + Elanous through the setup kit (UAC once when WSL is missing; resumes itself after the restart). */
+  private async kit(): Promise<{ detail?: string; skipped?: boolean }> {
+    if (!this.deps.runKit) throw new Error('The Windows setup kit is not available in this build.');
+    const first = this.kitMode === 'elevate' ? 'Windows asks once for permission to install WSL…'
+      : this.kitMode === 'attach' ? 'Continuing after the restart…' : 'Setting up Ubuntu and Elanous…';
+    const cliPackage = await this.kitCliPackage();
+    // Raising an installed CLI: only to the app's own release — never a whole kit run for «latest».
+    if (this.cliUpgradeFrom && !cliPackage) return { skipped: true, detail: `Elanous ${this.cliUpgradeFrom} kept — the ${this.deps.cliRelease?.appVersion ?? 'app\'s'} package was not found` };
+    // «This app's release» in the step itself (12-11 Windows: the kit had quietly installed the older public release).
+    const release = cliPackage ? ` · this app's release: Elanous ${cliPackage.version}` : '';
+    this.set('kit', { detail: `${first}${release}`, progress: 3 });
+    let progress = 3;
+    // the approval guide fills the screen while Windows asks — it goes once the elevated part runs (approved)
+    if (this.kitMode === 'elevate') { this.view.approval = { phase: 'waiting', ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) }; this.changed(); }
+    const approved = () => { if (this.view.approval) { delete this.view.approval; this.addLog('[setup] approval given — installing'); this.changed(); } };
+    let kept: string | null = null;
+    let r: KitResult;
+    try {
+      r = await this.deps.runKit({
+        mode: this.kitMode,
+        ...(cliPackage ? { cliPackage } : {}),
+        onLine: (line) => {
+          this.addLog(line);
+          kept = /elanous-cli-kept (\S+)/.exec(line)?.[1] ?? kept;
+          if (this.view.approval && /Installing WSL|WSL is ready|== 2\/7|PowerShell 7/.test(line)) approved();
+          // Sign-in may start while the kit finishes; the kit step still waits for its outcome.
+          if (this.policy.windowsKit.doneMatch.test(line.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+/, ''))) { this.bin = this.deps.resolveBin() ?? 'wsl'; this.startSignInEarly(); }
+        },
+        onProgress: (percent, activity) => {
+          if (percent > progress || activity) {
+            progress = Math.max(progress, percent);
+            this.set('kit', { progress, ...(activity ? { detail: activity } : {}) });
+          }
+        },
+      });
+    } catch (e) {
+      // the kit could not run at all: the guide must not keep covering the failure and its Fix button
+      approved();
+      throw e;
+    }
+    // A declined UAC prompt is the person's answer: no automatic re-prompt; «Fix» asks again (the mode stays elevated).
+    if (r.declined) { this.view.approval = { phase: 'declined', ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) }; this.changed(); }
+    else approved();
+    if (r.declined) throw new StoppedByPerson(r.detail ?? 'Windows did not get permission to install WSL. Press Fix to ask again.');
+    if (r.restartPending) { this.kitMode = 'attach'; throw new RestartPending(r.detail ?? 'Windows restarts in about a minute to finish WSL. Setup continues by itself after you sign in.'); }
+    if (!r.ok) throw new Error(r.detail ?? 'The setup kit stopped. See the log for its last lines.');
+    this.kitMode = 'user';
+    // WIN-NATIVE-FALLBACK: WSL could not run here — Elanous runs on Windows itself (first-run-win-native.ts) and says so.
+    if (r.native) { this.bin = this.deps.resolveBin(); this.baseUrl = null; return { detail: r.detail ?? 'Ready (on Windows)' }; }
+    this.bin = this.deps.resolveBin() ?? 'wsl';
+    if (cliPackage && kept) return { detail: `Elanous ${kept} kept — newer than this app's release ${cliPackage.version}` };
+    if (cliPackage && this.cliUpgradeFrom) {
+      this.baseUrl = null;
+      return { detail: `Elanous ${this.cliUpgradeFrom} → ${cliPackage.version} (this app's release)` };
+    }
+    if (cliPackage) return { detail: `WSL, Ubuntu and Elanous ${cliPackage.version} (this app's release) are installed` };
+    return { detail: 'WSL, Ubuntu and Elanous are installed' };
+  }
+
+  /** Windows: the app's own CLI release for the kit — the package inside the app → the verified feed package → none (latest). */
+  private async kitCliPackage(): Promise<KitCliPackage | undefined> {
+    const rel = this.deps.cliRelease;
+    // A resumed kit reads the package the app staged before the WSL restart.
+    if (!rel || this.kitMode === 'attach') return undefined;
+    const source = await pickCliSource(rel.policy ?? cliReleasePolicy(), rel, this.deps.httpGet);
+    if (source.kind === 'latest') {
+      this.addLog(`[setup] Elanous ${rel.appVersion} package not found: ${source.why} — the kit installs the latest public release`);
+      return undefined;
+    }
+    const from = source.kind === 'bundled' ? 'the package inside the app' : `the update feed (${source.channel})`;
+    this.addLog(`[setup] this app's release: Elanous ${source.version} from ${from}`);
+    if (source.kind === 'bundled') return { version: source.version, installer: source.installer, tarball: source.tarball };
+    return { version: source.version, installer: this.deps.saveInstaller(source.installer), tarball: rel.savePackage(source.tarball) };
+  }
+
+  private async install(): Promise<{ detail?: string; skipped?: boolean }> {
+    const rel = this.deps.cliRelease;
+    if (rel) {
+      this.set('install', { detail: `Looking for Elanous ${rel.appVersion} (this app's release)…`, progress: 2 });
+      const source = await pickCliSource(rel.policy ?? cliReleasePolicy(), rel, this.deps.httpGet);
+      if (source.kind !== 'latest') return this.installSameRelease(source, rel);
+      this.addLog(`[setup] Elanous ${rel.appVersion} package not found: ${source.why}`);
+      // Raising an installed CLI: only to the app's own release — «latest» could be the same old one (or lower it).
+      if (this.cliUpgradeFrom) return { skipped: true, detail: `Elanous ${this.cliUpgradeFrom} kept — the ${rel.appVersion} package was not found` };
+    }
+    this.set('install', { detail: 'Downloading the official installer…', progress: 3 });
+    const { script, releaseDir } = await fetchVerifiedInstaller(this.policy, this.deps.httpGet);
+    const tag = /\/download\/([^/]+)\/$/.exec(releaseDir)?.[1] ?? 'latest';
+    this.addLog(`[setup] installer ${tag} verified (sha256)`);
+    this.set('install', { detail: `Installing Elanous ${tag}…`, progress: 8 });
+    const path = this.deps.saveInstaller(script);
+    await this.runInstaller(path, [], 8);
+    return { detail: latestInstalledLine(tag, rel?.appVersion ?? null) };
+  }
+
+  /** The app's own release: the package inside the app or the verified feed package, through its own installer (--source). */
+  private async installSameRelease(source: Exclude<CliSource, { kind: 'latest' }>, rel: CliReleaseDeps): Promise<{ detail?: string }> {
+    const from = source.kind === 'bundled' ? 'the package inside the app' : `the update feed (${source.channel})`;
+    this.addLog(`[setup] Elanous ${source.version} from ${from}`);
+    this.set('install', { detail: `Installing Elanous ${source.version} from ${from}…`, progress: 8 });
+    const installer = source.kind === 'bundled' ? source.installer : this.deps.saveInstaller(source.installer);
+    const tarball = source.kind === 'bundled' ? source.tarball : rel.savePackage(source.tarball);
+    await this.runInstaller(installer, ['--source', tarball], 8);
+    if (this.cliUpgradeFrom) {
+      // The daemon still runs the old release: one restart (same command as after a sign-in) moves it to the new one.
+      if (this.deps.isRegistered()) {
+        const [cmd, ...args] = this.policy.restart[this.deps.platform].map((a) => a.replace('{uid}', String(this.deps.uid)));
+        await (this.deps.runDaemonHost ?? this.deps.run)(cmd!, args, { timeoutMs: this.policy.restart.timeoutMs, onLine: (line) => this.addLog(line) });
+        this.baseUrl = null;
+      }
+      return { detail: `Elanous ${this.cliUpgradeFrom} → ${source.version} (this app's release)` };
+    }
+    return { detail: `Elanous ${source.version} installed (this app's release)` };
+  }
+
+  private async runInstaller(path: string, extra: readonly string[], start: number): Promise<void> {
+    let progress = start;
+    const r = await this.deps.run('bash', [path, ...extra, ...this.policy.installer.args], {
+      timeoutMs: this.policy.installer.runTimeoutMs,
+      onLine: (line) => {
+        this.addLog(line);
+        const next = installerProgress(this.policy, progress, line);
+        if (next !== progress) { progress = next; this.set('install', { progress }); }
+      },
+    });
+    if (r.code !== 0) throw new Error(`The installer stopped (exit ${r.code ?? 'timeout'}). See the log for its last lines.`);
+    this.bin = this.deps.resolveBin();
+    if (!this.bin) throw new Error('The installer finished, but the elanous program was not found.');
+  }
+
+  /** The shell-key scan (names only · automatic) — once, before the checks: only the consent card waits for the person's screens
+   *  (review #45141). `null` = the scan could not read the shell. */
+  private shellKeysScan: Promise<string[] | null> | null = null;
+
+  private scanShellKeys(): Promise<string[] | null> {
+    this.shellKeysScan ??= (async () => {
+      const listed = await this.cli(this.requireBin(), this.policy.shellKeys.listArgs, { timeoutMs: this.policy.shellKeys.timeoutMs });
+      if (listed.code !== 0) {
+        this.addLog(`[setup] reading shell keys failed (exit ${listed.code ?? 'timeout'})`);
+        return null;
+      }
+      let names: string[] = [];
+      try { names = (JSON.parse(listed.stdout.trim().split('\n').pop() ?? '{}') as { found?: string[] }).found ?? []; } catch { names = []; }
+      return names.filter((n) => /^[A-Z][A-Z0-9_]*$/.test(n));
+    })();
+    return this.shellKeysScan;
+  }
+
+  /** Before register/health: scan the shell keys while nobody is asked; the keys row says what was found and that the question comes
+   *  after the account. */
+  private async scanShellKeysEarly(): Promise<void> {
+    if (this.shellKeysScan || this.deps.readConsent()?.keys) return;
+    const row = this.view.steps.find((s) => s.id === 'keys');
+    if (!row || row.status !== 'pending') return;
+    const names = await this.scanShellKeys().catch(() => null);
+    if (names?.length) {
+      this.addLog(`[setup] shell keys found: ${names.length} — asked after the account question`);
+      this.set('keys', { detail: `${names.length} API key${names.length === 1 ? '' : 's'} found in your shell — you'll be asked after sign-in` });
+    }
+  }
+
+  private async keys(): Promise<{ detail?: string; skipped?: boolean }> {
+    const bin = this.requireBin();
+    const consent = this.deps.readConsent();
+    if (consent?.keys) return { skipped: true, detail: consent.keys === 'yes' ? 'Already brought in' : 'You chose not to' };
+    let names = await this.scanShellKeys().catch(() => null);
+    if (names === null) {
+      this.shellKeysScan = null; // a retry reads the shell again
+      return { skipped: true, detail: 'Could not read your shell keys (you can add keys later in Settings)' };
+    }
+    if (!names.length) return { skipped: true, detail: 'No API keys in your shell' };
+    if (!this.approvedKeys) {
+      this.view.keysDialog = { names };
+      this.changed();
+      const yes = await new Promise<boolean>((resolve) => { this.keysAnswer = resolve; });
+      delete this.view.keysDialog;
+      if (!yes) {
+        this.rememberConsent({ keys: 'no' });
+        return { skipped: true, detail: 'Not imported (you can add keys later in Settings)' };
+      }
+      this.approvedKeys = names;
+    }
+    names = this.approvedKeys;
+    const imported = await this.cli(bin, [...this.policy.shellKeys.importArgs, names.join(',')], { timeoutMs: this.policy.shellKeys.timeoutMs });
+    if (imported.code !== 0) throw new Error('Importing the keys failed. Check Settings before retrying.');
+    this.rememberConsent({ keys: 'yes' });
+    this.addLog(`[setup] imported keys: ${names.join(', ')}`);
+    return { detail: `${names.length} key${names.length === 1 ? '' : 's'} imported` };
+  }
+
+  private async register(): Promise<{ detail?: string }> {
+    const bin = this.requireBin();
+    if (this.deps.platform === 'win32') throw new Error('Windows registers the daemon inside WSL through the setup kit.');
+    const r = await this.deps.run(bin, this.policy.register[this.deps.platform], {
+      timeoutMs: this.policy.register.timeoutMs,
+      onLine: (line) => this.addLog(line),
+    });
+    if (r.code !== 0) throw new Error(`Registering the background service failed (exit ${r.code ?? 'timeout'}).`);
+    return { detail: this.deps.platform === 'darwin' ? 'Starts at login (launchd)' : 'Starts at login (systemd)' };
+  }
+
+  private async waitHealthy(): Promise<{ detail?: string }> {
+    const deadline = this.policy.health.waitMs;
+    let waited = 0;
+    let last = 'no answer yet';
+    for (;;) {
+      const h = await this.deps.health();
+      if (h.up) {
+        this.baseUrl = h.baseUrl;
+        this.setupMode = h.setupMode;
+        return { detail: `Answering at ${h.baseUrl}` };
+      }
+      last = h.reason;
+      if (waited >= deadline) break;
+      await this.deps.sleep(this.policy.health.pollMs);
+      waited += this.policy.health.pollMs;
+      if (this.view.steps.some((s) => s.id === 'health')) this.set('health', { detail: `Starting… ${Math.round(waited / 1000)}s` });
+    }
+    throw new Error(`Elanous did not answer within ${Math.round(deadline / 1000)}s (${last}).`);
+  }
+
+  /**
+   * Start the subscription sign-in now, beside the steps still running (대표 12-03 23:44 «중간중간 로그인도»): as soon as the
+   * elanous CLI exists, the person can sign in in the pane while Elanous finishes installing. Idempotent.
+   */
+  startSignInEarly(): void {
+    if (this.deps.aiList) return; // the list asks nothing until a row is pressed
+    if (this.signInRun || this.disposed || !this.view.steps.some((s) => s.id === 'brain' && s.status === 'pending')) return;
+    // Keys may still come back from the member backup: the subscription question waits for the restore.
+    if (this.view.steps.some((s) => (s.id === 'account' || s.id === 'restore' || s.id === 'vault') && (s.status === 'pending' || s.status === 'running'))) return;
+    this.addLog('[setup] sign-in offered now, beside the remaining setup steps');
+    this.set('brain', { status: 'running', detail: 'You can sign in now — Elanous keeps installing meanwhile' });
+    this.signInRun = this.signInOnce();
+    // A failure surfaces when the run reaches the brain step; here it only must not be unhandled.
+    this.signInRun.catch(() => undefined);
+  }
+
+  private cancelSignIn?: () => void;
+  private signInRun: Promise<SignInOutcome> | null = null;
+
+  // ── member: sign in · restore · back up (DESKTOP-MEMBER-RESTORE) ──────────────────────
+
+  private memberDeps(): MemberDeps {
+    if (!this.deps.member) throw new Error('Signing in to Elanous is not available in this build.');
+    return this.deps.member;
+  }
+
+  private async account(): Promise<{ detail?: string; skipped?: boolean }> {
+    const member = this.memberDeps();
+    const later = this.deps.flow === 'account';
+    this.view.account = { phase: 'ask', ...(later ? { later: true } : {}) };
+    this.changed();
+    const yes = await new Promise<boolean>((resolve) => { this.accountAnswer = resolve; });
+    if (!yes || this.disposed) {
+      delete this.view.account;
+      this.accountDeclined = true;
+      if (!later) this.rememberConsent({ account: 'not-now' });
+      this.addLog('[setup] account: not now');
+      return { skipped: true, detail: 'Skipped — you can sign in later from File › Sign in to Elanous' };
+    }
+    this.view.account = { phase: 'signing-in', ...(later ? { later: true } : {}) };
+    this.changed();
+    this.addLog('[setup] account: sign-in page opened in the built-in browser');
+    member.open(this.policy.member.signInUrl);
+    const stopWatch = this.policy.member.signupNotReady.length && member.watchNavigation
+      ? member.watchNavigation(signupNotReadyMatch(this.policy.member.signupNotReady), () => {
+        if (this.view.account?.phase !== 'signing-in') return;
+        this.view.account = { ...this.view.account, phase: 'signup-soon' };
+        this.addLog('[setup] account: sign-up is not open yet — explained in the app (no page that leads nowhere)');
+        this.changed();
+      })
+      : () => {};
+    let cancelled = false;
+    this.accountAnswer = (again) => { if (!again) cancelled = true; };
+    let session: string | null = null;
+    for (let waited = 0; !this.disposed && !cancelled; waited += this.policy.member.pollMs) {
+      session = await member.readSession().catch(() => null);
+      if (session || waited >= this.policy.member.timeoutMs) break;
+      await this.deps.sleep(this.policy.member.pollMs);
+    }
+    this.accountAnswer = null;
+    stopWatch();
+    delete this.view.account;
+    if (!session) {
+      // Cancel or a sign-in that never finished: remembered like «Not now» (the question is asked once; a finished
+      // setup opens straight into the app, so there is no «next time» to ask in) — the menu item stays.
+      if (!later) this.rememberConsent({ account: 'not-now' });
+      this.accountDeclined = true;
+      this.addLog(`[setup] account: ${cancelled ? 'cancelled' : 'sign-in not finished'}`);
+      return { skipped: true, detail: 'Not signed in — you can sign in later from File › Sign in to Elanous' };
+    }
+    this.memberSession = session;
+    this.rememberConsent({ account: 'signed-in' });
+    this.addLog('[setup] account: signed in');
+    if (!later) {
+      const done = this.view.steps.filter((s) => s.status === 'done' || s.status === 'skipped' || s.status === 'running');
+      const rest = this.withMemberSteps(this.view.steps.map((s) => s.id)).filter((id) => !done.some((s) => s.id === id));
+      this.view.steps = [...done, ...rest.map((id) => this.view.steps.find((s) => s.id === id) ?? this.stepView(id))];
+    }
+    return { detail: 'Signed in' };
+  }
+
+  /** The last JSON line of a `--json` CLI answer (other lines may be progress noise). */
+  private static jsonAnswer(r: RunResult): { ok: boolean; code?: string; [key: string]: unknown } {
+    const line = r.stdout.trim().split('\n').reverse().find((l) => l.trim().startsWith('{'));
+    try {
+      const value = line ? JSON.parse(line) as { ok?: unknown; code?: unknown } : null;
+      if (value && typeof value.ok === 'boolean') {
+        return { ...value, ok: value.ok, ...(typeof value.code === 'string' && /^BACKUP_[A-Z_]+$/.test(value.code) ? { code: value.code } : { code: undefined }) };
+      }
+    } catch { /* not ours */ }
+    return { ok: false, code: r.code === null ? 'BACKUP_OFFLINE' : 'BACKUP_FAILED' };
+  }
+
+  private backupCli(args: readonly string[], input?: string): Promise<{ ok: boolean; code?: string; [key: string]: unknown }> {
+    const bin = this.requireBin();
+    // No onLine: these answers (a recovery key above all) never enter the setup log.
+    return this.cli(bin, ['secret', 'backup', ...args, '--json'], { timeoutMs: this.policy.member.cliTimeoutMs, ...(input !== undefined ? { input } : {}) })
+      .then((r) => FirstRunSetup.jsonAnswer(r));
+  }
+
+  /** A backup code → the plain sentence for a skipped step (no step ever fails on the member path). */
+  private static unavailable(code: string | undefined, what: 'restore' | 'backup'): string {
+    const later = `${what === 'restore' ? 'restore' : 'back up'} later from File › Sign in to Elanous`;
+    switch (code) {
+      case 'BACKUP_OFFLINE': return `You're offline — ${later}`;
+      case 'BACKUP_SESSION_EXPIRED': case 'BACKUP_SESSION_MISSING': case 'BACKUP_SESSION_INVALID': return `Your sign-in expired — sign in again and ${later}`;
+      case 'BACKUP_PLAN_REQUIRED': return 'Key backup is not included in your plan yet';
+      case 'BACKUP_EMPTY': return 'No keys to back up yet';
+      default: return `Not available right now — ${later}`;
+    }
+  }
+
+  private async restore(): Promise<{ detail?: string; skipped?: boolean }> {
+    const member = this.memberDeps();
+    if (this.accountDeclined) return { skipped: true, detail: 'Not signed in — you can sign in later from File › Sign in to Elanous' };
+    const session = this.memberSession ?? await member.readSession().catch(() => null);
+    this.memberSession = null;
+    if (!session) {
+      this.remoteBackup = null;
+      return { skipped: true, detail: 'Not signed in — you can sign in later from File › Sign in to Elanous' };
+    }
+    const saved = await this.backupCli(['session', 'save'], session);
+    if (!saved.ok) { this.addLog(`[setup] restore: session not saved (${saved.code ?? 'unknown'})`); return { skipped: true, detail: FirstRunSetup.unavailable(saved.code, 'restore') }; }
+    const status = await this.backupCli(['status']);
+    this.addLog(`[setup] restore: status ${status.ok ? String(status.remote) : status.code ?? 'unknown'}`);
+    if (!status.ok) { this.remoteBackup = null; return { skipped: true, detail: FirstRunSetup.unavailable(status.code, 'restore') }; }
+    if (status.remote === 'absent') { this.remoteBackup = 'absent'; return { skipped: true, detail: 'No backup on your account yet' }; }
+    if (status.remote === 'present') {
+      // This machine already holds the backup identity: no key needed.
+      const r = await this.backupCli(['restore']);
+      this.remoteBackup = 'present';
+      if (r.ok) { this.remoteBackup = 'restored'; return { detail: `${Number(r.count) || 0} keys restored` }; }
+      return { skipped: true, detail: r.code === 'BACKUP_IMPORT_CONFLICT' ? 'Your keys are already on this computer' : FirstRunSetup.unavailable(r.code, 'restore') };
+    }
+    this.remoteBackup = 'unknown';
+    let error: string | undefined;
+    for (;;) {
+      this.view.restore = error ? { error } : {};
+      this.changed();
+      const key = await new Promise<string | null>((resolve) => { this.restoreAnswer = resolve; });
+      if (key === null || this.disposed) { delete this.view.restore; this.addLog('[setup] restore: skipped'); return { skipped: true, detail: 'Skipped — restore later from File › Sign in to Elanous' }; }
+      this.view.restore = { busy: true };
+      this.changed();
+      const r = await this.backupCli(['restore', '--recovery-key-stdin'], key);
+      this.addLog(`[setup] restore: ${r.ok ? 'restored' : r.code ?? 'failed'}`);
+      if (r.ok) { delete this.view.restore; this.remoteBackup = 'restored'; return { detail: `${Number(r.count) || 0} keys restored` }; }
+      // No lockout: a wrong key is checked locally (checksum · backup id), so the person simply tries again.
+      if (r.code === 'BACKUP_RECOVERY_KEY_INVALID') error = 'That does not look like a recovery key. Check it and try again.';
+      else if (r.code === 'BACKUP_NOT_FOUND' || r.code === 'BACKUP_RECOVERY_KEY_MISMATCH') error = 'This key does not match a backup on your account. Try another key.';
+      else if (r.code === 'BACKUP_IMPORT_CONFLICT') { delete this.view.restore; return { skipped: true, detail: 'Keys with the same names are already on this computer — nothing was replaced' }; }
+      else { delete this.view.restore; return { skipped: true, detail: FirstRunSetup.unavailable(r.code, 'restore') }; }
+    }
+  }
+
+  /**
+   * DESKTOP-FIRST-RUN-ORDER-VAULT — the vault step (after the account question, before the AI list):
+   *   signed in      → restore / sync from the member backup (the restore step above, unchanged)
+   *   keys already on this computer, or the vault was set up before → «Vault ready», no question
+   *   no account · «Later» → one line about the vault this computer keeps + [Continue] (asked once, remembered)
+   * The vault is the `eln secret` store the AI list, the browser and Settings already write to — no other store is made here.
+   */
+  private async vault(): Promise<{ detail?: string; skipped?: boolean }> {
+    if (!this.accountDeclined && this.deps.readConsent()?.account === 'signed-in') return this.restore();
+    const vault = this.policy.vault;
+    if (!vault) return { skipped: true };
+    const listed = await this.cli(this.requireBin(), vault.statusArgs, { timeoutMs: vault.timeoutMs }).catch(() => null);
+    if (!listed || listed.code !== 0) {
+      this.addLog(`[setup] vault: not readable (exit ${listed?.code ?? 'error'})`);
+      return { skipped: true, detail: 'Could not open the vault now — keys can be added later in Settings' };
+    }
+    // `secret list`: a header line, then one line per key name (never a value) · «no secrets» when empty.
+    const keys = listed.stdout.split('\n').map((l) => l.trim()).filter((l) => l && !/^no secrets$/i.test(l) && !/^id\t/.test(l)).length;
+    if (keys > 0 || this.deps.readConsent()?.vault === 'local') {
+      this.rememberConsent({ vault: 'local' });
+      this.addLog(`[setup] vault: ready (${keys} keys)`);
+      return { detail: `Vault ready — ${keys} key${keys === 1 ? '' : 's'} on this computer` }; // the count even at 0 (a vault set up before)
+    }
+    this.view.vault = { phase: 'create' };
+    this.changed();
+    await new Promise<void>((resolve) => { this.vaultAnswer = resolve; });
+    delete this.view.vault;
+    if (this.disposed) return { skipped: true };
+    this.rememberConsent({ vault: 'local' });
+    this.addLog('[setup] vault: local vault on this computer');
+    return { detail: 'Vault ready on this computer — sign in later to back it up' };
+  }
+
+  private async backup(): Promise<{ detail?: string; skipped?: boolean }> {
+    if (this.accountDeclined) return { skipped: true, detail: 'Not signed in' };
+    // This machine holds the backup identity (it made the backup): the menu flow shows the recovery key again.
+    if (this.remoteBackup === 'present' && this.deps.flow === 'account') {
+      const key = await this.recoveryKey();
+      if (!key) return { skipped: true, detail: 'Your keys are backed up — the recovery key could not be read right now' };
+      await this.showRecoveryKey(key);
+      return { detail: 'Your keys are backed up — recovery key shown' };
+    }
+    // Only a signed-in person whose account has no backup yet is asked (a member with a backup restored it above).
+    if (this.remoteBackup === 'restored' || this.remoteBackup === 'present') return { skipped: true, detail: 'Your keys are backed up' };
+    if (this.remoteBackup !== 'absent') return { skipped: true, detail: 'Not offered — you can back up later from File › Sign in to Elanous' };
+    this.view.backup = { phase: 'offer' };
+    this.changed();
+    const answer = await new Promise<'yes' | 'no' | 'saved'>((resolve) => { this.backupAnswer = resolve; });
+    if (answer !== 'yes' || this.disposed) { delete this.view.backup; this.addLog('[setup] backup: not now'); return { skipped: true, detail: 'Not backed up — you can do it later from File › Sign in to Elanous' }; }
+    this.view.backup = { phase: 'working' };
+    this.changed();
+    const pushed = await this.backupCli(['push']);
+    this.addLog(`[setup] backup: ${pushed.ok ? 'pushed' : pushed.code ?? 'failed'}`);
+    if (!pushed.ok) { delete this.view.backup; return { skipped: true, detail: FirstRunSetup.unavailable(pushed.code, 'backup') }; }
+    const key = await this.recoveryKey();
+    if (!key) { delete this.view.backup; return { detail: 'Backed up — see your recovery key from File › Sign in to Elanous' }; }
+    await this.showRecoveryKey(key);
+    return { detail: 'Backed up — keep your recovery key somewhere safe' };
+  }
+
+  /** The local recovery key (two tries: it is a local file read, a retry covers a busy lock). */
+  private async recoveryKey(): Promise<string | null> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const r = await this.backupCli(['recovery-key']);
+      if (r.ok && typeof r.recoveryKey === 'string') return r.recoveryKey;
+    }
+    return null;
+  }
+
+  /** Shown once; only «I saved it» closes it; never logged. */
+  private async showRecoveryKey(recoveryKey: string): Promise<void> {
+    this.view.backup = { phase: 'saved-key', recoveryKey };
+    this.changed();
+    while (await new Promise<'yes' | 'no' | 'saved'>((resolve) => { this.backupAnswer = resolve; }) !== 'saved' && !this.disposed) { /* only «I saved it» closes the key */ }
+    delete this.view.backup;
+    this.changed();
+  }
+
+  /** The daemon booted in setup mode (no brain): one restart leaves it once a brain is connected. */
+  private async restartIfSetupMode(): Promise<void> {
+    if (!this.setupMode) return;
+    const [cmd, ...args] = this.policy.restart[this.deps.platform].map((a) => a.replace('{uid}', String(this.deps.uid)));
+    await (this.deps.runDaemonHost ?? this.deps.run)(cmd!, args, { timeoutMs: this.policy.restart.timeoutMs, onLine: (line) => this.addLog(line) });
+    this.baseUrl = null;
+    await this.waitHealthy();
+  }
+
+  private async brain(): Promise<{ detail?: string; skipped?: boolean }> {
+    // DESKTOP-WIN-CODE-BRAIN-WSL — a code now connects the brain where the daemon runs too (code-brain.ts): restart out of setup mode
+    if (this.codeOutcome) { await this.restartIfSetupMode(); return { detail: this.codeOutcome.line }; }
+    if (this.deps.aiList && !this.signInRun) {
+      const list = await this.readAiList();
+      if (list) return this.aiListStep(list);
+      this.addLog('[setup] `eln ai` not available in this CLI — the single sign-in instead');
+    }
+    const run = this.signInRun ?? this.signInOnce();
+    this.signInRun = null;
+    const r = await run;
+    // a code applied while the sign-in was asking: the step is done with the benefit (its key reached the brain — code-brain.ts)
+    if (r?.viaCode) { await this.restartIfSetupMode(); return { detail: r.line }; }
+    if (!r || !r.ok) {
+      const reason = r?.reason ?? 'the sign-in stopped';
+      if (reason === 'no-subscription' && this.deps.platform === 'win32' && !this.deps.signInArgs) {
+        // Same choice as Continue with no AI in the hub. Leave the daemon in setup mode.
+        this.rememberConsent({ ai: 'none' });
+        return { skipped: true, detail: 'needs-brain' };
+      }
+      if (reason === 'no-subscription' || reason === 'stopped' || reason === 'declined-paid') throw new StoppedByPerson(`Not connected (${reason}). Press Retry to choose again.`);
+      throw new Error(`Sign-in did not finish (${reason}).`);
+    }
+    if (this.setupMode) {
+      // The daemon booted in setup mode (no brain): one restart leaves it.
+      const [cmd, ...args] = this.policy.restart[this.deps.platform].map((a) => a.replace('{uid}', String(this.deps.uid)));
+      await (this.deps.runDaemonHost ?? this.deps.run)(cmd!, args, { timeoutMs: this.policy.restart.timeoutMs, onLine: (line) => this.addLog(line) });
+      this.baseUrl = null;
+      await this.waitHealthy();
+    }
+    if (this.deps.platform === 'win32') this.forgetNoAi();
+    if (r.already) return { skipped: true, detail: 'Already connected' };
+    return { detail: r.vendor ? `Connected: ${r.vendor}${r.model ? ` (${r.model})` : ''}` : 'Connected' };
+  }
+
+  // ── DESKTOP-AI-CONNECT-HUB: one provider list ────────────────────────────────────────
+
+  private aiContinue: (() => void) | null = null;
+
+  private async readAiList(): Promise<AiListView | null> {
+    try {
+      const r = await this.cli(this.requireBin(), ['ai', '--json'], { timeoutMs: this.policy.signIn.timeoutMs });
+      return r.code === 0 ? aiListFromJson(r.stdout) : null;
+    } catch { return null; }
+  }
+
+  private async refreshAiList(extra: Partial<AiListView> | (() => Partial<AiListView>) = {}, stillCurrent: () => boolean = () => true): Promise<void> {
+    const list = await this.readAiList();
+    if (!stillCurrent()) return;
+    const additions = typeof extra === 'function' ? extra() : extra;
+    if (list && this.view.aiList) this.view.aiList = { ...list, ...additions };
+    else if (this.view.aiList) { delete this.view.aiList.busy; delete this.view.aiList.busyNote; delete this.view.aiList.busyCancel; Object.assign(this.view.aiList, additions); }
+    this.changed();
+  }
+
+  private async aiListStep(list: AiListView): Promise<{ detail?: string; skipped?: boolean }> {
+    this.view.aiList = list;
+    this.addLog(`[setup] connect your AI: ${list.found} found on this ${list.device ?? 'computer'} (${list.rows.filter((r) => r.connected).map((r) => r.id).join(', ') || 'none'})`);
+    this.set('brain', { status: 'running', detail: list.found ? `${list.found} found on this ${list.device ?? 'computer'}` : 'Pick any you have — or continue without' });
+    this.changed();
+    await new Promise<void>((resolve) => { this.aiContinue = resolve; });
+    this.aiContinue = null;
+    const final = this.view.aiList ?? list;
+    delete this.view.aiList;
+    this.changed();
+    if (this.disposed) throw new StoppedByPerson('Stopped.');
+    if (!final.found) {
+      this.addLog('[setup] connect your AI: continued with none');
+      // DESKTOP-FIRSTRUN-NO-AI-LOOP: remembered — the next start in setup mode opens the app, not this step again
+      this.rememberConsent({ ai: 'none' });
+      return { skipped: true, detail: 'No AI yet — the terminal, browser, vault and doctor work now · add one any time' };
+    }
+    this.forgetNoAi();
+    await this.restartIfSetupMode();
+    return { detail: `Connected: ${final.rows.filter((r) => r.connected).map((r) => r.label).join(' · ')}` };
+  }
+
+  /** A row's [Sign in]: the vendor's own sign-in in the built-in browser, then the list is read again (that row turns ✓). */
+  async answerAiSignIn(id: string): Promise<void> {
+    const list = this.view.aiList;
+    const service = ROW_SIGN_IN[id];
+    if (!list || list.busy || this.signIn || !service || list.rows.some((row) => row.id === id && row.installUrl)) return;
+    this.aiKeyTicket += 1; // invalidate any cancelled-key refresh started before this operation
+    list.busy = id; list.busyNote = AI_BUSY_NOTE['sign-in']; delete list.error;
+    this.changed();
+    this.addLog(`[setup] connect your AI: sign in · ${id}`);
+    await this.signInOnce([...this.policy.signIn.args, service]).catch(() => null);
+    await this.refreshAiList();
+  }
+
+  /** A row's [Enter key]: one field → `eln ai key --provider <id>` (key on stdin, checked with one tiny call, saved to the vault). */
+  async answerAiKey(id: string, key: string): Promise<void> {
+    const list = this.view.aiList;
+    if (!list || list.busy || !key.trim()) return;
+    list.busy = id; list.busyNote = AI_BUSY_NOTE.key; list.busyCancel = true; delete list.error;
+    const ticket = ++this.aiKeyTicket;
+    this.changed();
+    this.addLog(`[setup] connect your AI: key · ${id}`); // never the key
+    let r: RunResult;
+    try { r = await this.cli(this.requireBin(), ['ai', 'key', '--provider', id], { timeoutMs: this.policy.signIn.timeoutMs, input: `${key.trim()}\n` }); }
+    catch (e) { r = { code: 1, stdout: String((e as Error)?.message ?? e) }; }
+    if (ticket !== this.aiKeyTicket) {
+      // [Cancel] already let the person go on: only refresh if no newer operation superseded this cancellation (`ticket + 1`),
+      // so a late key finish after a subsequent code/sign-in completion (or failure) never overwrites that later state.
+      const current = this.view.aiList;
+      if (current && !current.busy && this.aiKeyTicket === ticket + 1) {
+        await this.refreshAiList({}, () => this.view.aiList === current && !current.busy && this.aiKeyTicket === ticket + 1);
+      }
+      return;
+    }
+    const said = (r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? '').split(key.trim()).join('[key]');
+    await this.refreshAiList(
+      () => ticket !== this.aiKeyTicket || r.code === 0 ? {} : { error: { id, message: desktopHow(sanitizeLine(said)).how || 'The key did not connect.' } },
+      () => this.view.aiList === list && (ticket === this.aiKeyTicket || (this.aiKeyTicket === ticket + 1 && !list.busy)),
+    );
+  }
+
+  private aiKeyTicket = 0;
+
+  /** [Cancel] on a key check: stop waiting (the row is free again · Continue works) — the late answer is only read, never shown as an error. */
+  answerAiCancel(): void {
+    const list = this.view.aiList;
+    if (!list?.busy || !list.busyCancel) return;
+    this.aiKeyTicket += 1;
+    delete list.busy; delete list.busyNote; delete list.busyCancel;
+    this.addLog('[setup] connect your AI: key check cancelled');
+    this.changed();
+  }
+
+  /** The last row: a special code → `eln ai code <code> --json` (the rows the code gives turn ✓ «via code»). */
+  async answerAiCode(code: string): Promise<void> {
+    const list = this.view.aiList;
+    if (!list || list.busy || !code.trim()) return;
+    this.aiKeyTicket += 1; // a later code operation also supersedes cancelled-key refreshes
+    list.busy = 'code'; list.busyNote = AI_BUSY_NOTE.code; delete list.error;
+    this.changed();
+    this.addLog('[setup] connect your AI: special code');
+    // The desktop redeems (this PC's one seat · Codex where the desktop runs) and hands it to the eln where the daemon runs
+    // (code-brain.ts: inside WSL on Windows · the local CLI elsewhere) — never a second redeem by the CLI with another device id
+    // (DESKTOP-WIN-CODE-BRAIN-WSL «Every seat on this code is taken» · review #45155 same-pc-cli-after-desktop-redeem)
+    if (this.deps.redeemCode) {
+      let w: { ok: true; line: string } | { ok: false; message: string };
+      try { w = await this.deps.redeemCode(code.trim()); } catch (e) { w = { ok: false, message: String((e as Error)?.message ?? e) }; }
+      if (w.ok) this.addLog(`[setup] connected with a code: ${w.line}`);
+      await this.refreshAiList(w.ok ? {} : { error: { id: 'code', message: sanitizeLine(w.message) || 'The code was not accepted.' } });
+      return;
+    }
+    let r: RunResult;
+    try { r = await this.cli(this.requireBin(), ['ai', 'code', code.trim(), '--json'], { timeoutMs: this.policy.signIn.timeoutMs }); }
+    catch (e) { r = { code: 1, stdout: String((e as Error)?.message ?? e) }; }
+    const next = r.code === 0 ? aiListFromJson(r.stdout) : null;
+    if (next) { this.view.aiList = next; this.changed(); return; }
+    await this.refreshAiList({ error: { id: 'code', message: desktopHow(sanitizeLine(r.stdout.split(/\r?\n/).filter(Boolean).pop() ?? '')).how || 'The code was not accepted.' } });
+  }
+
+  /** [Continue] — with any number found. */
+  answerAiContinue(): void {
+    if (this.view.aiList?.busy) return;
+    this.aiContinue?.();
+  }
+
+  private async signInOnce(argsOverride?: readonly string[]): Promise<SignInOutcome> {
+    const bin = this.requireBin();
+    this.view.signIn = { lines: [], openedInPane: false };
+    this.changed();
+    let result: SignInOutcome = null;
+    let cancelled = false;
+    const proc = this.deps.spawnSignIn(bin, argsOverride ?? this.deps.signInArgs ?? this.policy.signIn.args, (raw) => {
+      if (cancelled || result || this.disposed) return;
+      const e = parseSignInLine(raw);
+      if (!e) return;
+      const view = this.view.signIn!;
+      switch (e.t) {
+        case 'line': {
+          // The CLI emits the device instructions as separate, already-sanitized lines.
+          // Only accept OpenAI's exact device endpoint, never an arbitrary URL from output.
+          if (this.deps.platform === 'win32') {
+            // The desktop supplies its own localized next step instead of the terminal instruction.
+            if (/\b(?:eln|elanous)\s+onboarding\s+sign-in\b/.test(e.text)) break;
+            const urlMatch = /^\s*1\) Open in any browser:\s*(\S+)\s*$/.exec(e.text);
+            if (urlMatch) {
+              view.deviceCode = undefined;
+              view.deviceUrl = undefined;
+              try {
+                const url = new URL(urlMatch[1]!);
+                if (url.protocol === 'https:' && url.hostname === 'auth.openai.com' && !url.port && !url.username && !url.password && url.pathname === '/codex/device') {
+                  view.deviceUrl = 'https://auth.openai.com/codex/device';
+                  view.openedExternally = true;
+                  this.deps.openInPane(view.deviceUrl);
+                }
+              } catch { /* malformed output is not a link */ }
+              break;
+            }
+            const codeMatch = /^\s*2\) Enter the code:\s*([A-Z0-9]{4,8}(?:-[A-Z0-9]{4,8})?)\s*$/.exec(e.text);
+            if (codeMatch) {
+              if (view.deviceUrl) view.deviceCode = codeMatch[1];
+              break; // A device code is transient and must not enter the setup log.
+            }
+          }
+          this.addLog(e.text);
+          view.lines = [...view.lines, sanitizeLogLine(e.text)].slice(-6);
+          break;
+        }
+        case 'brain':
+          if (e.usable) this.addLog('[setup] a brain is already set');
+          break;
+        case 'open-url':
+          this.addLog('[setup] sign-in page requested');
+          if (this.deps.platform === 'win32') view.openedExternally = true;
+          else view.openedInPane = true;
+          this.deps.openInPane(e.url);
+          break;
+        case 'done':
+          delete view.canCancel;
+          result = { ok: e.ok, ...(e.vendor ? { vendor: e.vendor } : {}), ...(e.model ? { model: e.model } : {}), ...(e.reason ? { reason: e.reason } : {}), already: e.reason === 'already-set' };
+          proc.stop();
+          break;
+        default:
+          view.question = e;
+          if (e.t === 'confirm') view.context = confirmContext(e.question, view.lines);
+          else delete view.context;
+          if (e.t === 'choose') this.addLog(`[setup] sign-in options: ${e.options.map((o) => o.vendor).join(', ')}`);
+          break;
+      }
+      this.changed();
+    });
+    this.signIn = proc;
+    // Keep the same brain step (including an early run) waiting for the next CLI choice.
+    if (this.deps.platform === 'win32') {
+      // Provider rows start directly. Their caller refreshes the list after the process stops.
+      this.cancelSignIn = () => {
+        cancelled = true;
+        this.cancelSignIn = undefined;
+        this.signIn = null;
+        delete this.view.signIn;
+        proc.stop();
+        this.addLog('[setup] sign-in cancelled');
+        if (argsOverride) this.changed();
+        else this.set('brain', { status: 'pending', detail: undefined });
+      };
+      if (argsOverride) {
+        this.view.signIn.canCancel = true;
+        this.changed();
+      }
+    }
+    await proc.done;
+    this.cancelSignIn = undefined;
+    if (cancelled && !argsOverride && !this.disposed && !this.codeOutcome) return this.signInOnce();
+    if (this.codeOutcome) result = this.codeOutcome;
+    this.signIn = null;
+    delete this.view.signIn;
+    this.changed();
+    return result;
+  }
+}
+
+type SignInOutcome = { ok: boolean; vendor?: string; model?: string; reason?: string; already?: boolean; viaCode?: boolean; line?: string } | null;
+
+export class StoppedByPerson extends Error {}
+
+/** Windows has to restart (WSL): not a failure. The kit's resume task continues after sign-in. */
+export class RestartPending extends Error {}
+
+// ── page → shell actions (setup.html sends window.open('elanous-setup://<action>?…')) ─
+
+export type SetupAction =
+  | { action: 'ready' }
+  | { action: 'account-back' }
+  | { action: 'retry'; step: StepId }
+  | { action: 'keys'; yes: boolean }
+  | { action: 'answer'; id: string; answer: unknown }
+  | { action: 'log' }
+  | { action: 'restart' }
+  | { action: 'account'; yes: boolean }
+  | { action: 'recovery-key'; key: string | null }
+  | { action: 'backup'; answer: 'yes' | 'no' | 'saved' }
+  | { action: 'vault' }
+  | { action: 'code'; code: string }
+  | { action: 'ai'; op: 'signin' | 'key' | 'code' | 'continue'; id?: string; value?: string }
+  | { action: 'wsl'; op: 'recheck' | 'add' | 'update' | 'close' }
+  | { action: 'ai'; op: 'cancel' };
+
+const STEP_IDS: readonly StepId[] = ['account', 'wsl', 'install', 'kit', 'keys', 'restore', 'vault', 'register', 'health', 'brain', 'backup', 'open'];
+
+/** Parse one action URL; anything else (another scheme, an unknown action, a malformed answer) is null. */
+export function parseSetupAction(target: string): SetupAction | null {
+  let url: URL;
+  try { url = new URL(target); } catch { return null; }
+  if (url.protocol !== 'elanous-setup:') return null;
+  const action = url.hostname || url.pathname.replace(/^\/+/, '');
+  const q = url.searchParams;
+  switch (action) {
+    case 'ready': case 'log': case 'restart': return { action };
+    case 'vault': return q.get('answer') === 'continue' ? { action } : null;
+    case 'retry': {
+      const step = q.get('step') as StepId | null;
+      return step && STEP_IDS.includes(step) ? { action, step } : null;
+    }
+    case 'account-back': return { action };
+    case 'keys': case 'account': {
+      const a = q.get('answer');
+      return a === 'yes' || a === 'no' ? { action, yes: a === 'yes' } : null;
+    }
+    case 'recovery-key': {
+      if (q.get('skip') === '1') return { action, key: null };
+      const key = q.get('key');
+      return key && key.length <= 400 ? { action, key } : null;
+    }
+    case 'code': {
+      const code = q.get('value')?.trim();
+      return code && code.length <= 400 ? { action, code } : null;
+    }
+    case 'backup': {
+      const a = q.get('answer');
+      return a === 'yes' || a === 'no' || a === 'saved' ? { action, answer: a } : null;
+    }
+    case 'ai': {
+      const op = q.get('op');
+      const id = q.get('id') ?? undefined;
+      const value = q.get('value') ?? undefined;
+      if (op === 'continue') return { action, op };
+      if (op === 'cancel') return { action, op };
+      if ((op === 'signin' || op === 'key') && (!id || !/^[a-z0-9-]{1,32}$/.test(id))) return null;
+      if (op === 'signin') return { action, op, id: id! };
+      if ((op === 'key' || op === 'code') && value && value.length <= 400) return op === 'key' ? { action, op, id: id!, value } : { action, op, value };
+      return null;
+    }
+    case 'wsl': {
+      const op = q.get('op');
+      return op === 'recheck' || op === 'add' || op === 'update' || op === 'close' ? { action, op } : null;
+    }
+    case 'answer': {
+      const id = q.get('id');
+      const raw = q.get('answer');
+      if (id === 'cancel-signin' && raw === 'null') return { action, id, answer: null };
+      if (!id || !/^q\d{1,6}$/.test(id) || raw === null) return null;
+      try { return { action, id, answer: JSON.parse(raw) as unknown }; } catch { return null; }
+    }
+    default: return null;
+  }
+}

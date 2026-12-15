@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIM-RECEIPT-INFRA-ERROR-BLOCKS-SIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-06",
+      "reason": "SimKit runs both legacy and graph receipt scenes without infra-error; infra-error receipts retry without refusal and judge-butler signs green once passing 5-seed both-engine receipts arrive."
+    }
+  }
+}

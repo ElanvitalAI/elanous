@@ -1,10 +1,11 @@
 // RAIL-ACTOR-LEDGER — kit/stage-ledger/rail unit facts (on the shared stage-ledger kit). Expectations are literals (rule 11): the row shapes, the refusal text
 // fragments and the KPI numbers are written out, never rebuilt from the kit's own helpers.
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { loadLiaisonMap } from '../liaison/index.js';
 import { readStage } from './index.js';
 import { railServicePark, railServiceSnapshot } from '../../cli/rail-park-service-cli.js';
 import { liveRailDoor } from './rail-live.js';
@@ -28,11 +29,10 @@ test('the real rail.yaml parses: owner RELEASE-ROCKET · seven kinds · actor en
 });
 
 test('rail.yaml owner and subscribers match the liaison-map event rail-actor-missing (one owner · one subscriber list)', () => {
-  const map = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/liaison-map.yaml'), 'utf8')) as { events: Record<string, { match: string; owner: string; subscribers: string[] }> };
-  const ev = map.events['rail-actor-missing']!;
+  const ev = loadLiaisonMap()!.events.find(event => event.kind === 'rail-actor-missing')!;
   expect(ev.owner).toBe('RELEASE-ROCKET');
   expect(ev.subscribers).toEqual(['RAIL-CANARY', 'OP']);
-  expect(new RegExp(ev.match).test('rail-actor-missing:host-a:rollback')).toBe(true);
+  expect(ev.match.test('rail-actor-missing:host-a:rollback')).toBe(true);
   expect(rail().subscribers).toEqual(['RAIL-CANARY', 'OP']);
 });
 

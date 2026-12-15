@@ -1,0 +1,767 @@
+[linux/amd64 image ID]
+sha256:49ef066f102687cc3bdcb6f425636348fb66921aa03193020a2a4b27afeca514
+[pip freeze --all]
+agent-detector==2.0.0
+aiodns==4.0.4
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiohttp-retry==2.9.1
+aiosignal==1.4.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+backoff==2.2.1
+backports.zstd==1.8.1
+bcrypt==5.1.0
+boto3==1.44.19
+botocore==1.44.19
+brotli==1.2.1
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+colorama==0.4.6
+cryptography==44.0.3
+cumesh @ git+https://github.com/JeffreyXiang/CuMesh.git@12289e1062f0603f2f0d0771b02e1395d247f26f
+detect-installer==0.2.1
+dnspython==2.9.2
+easydict==1.15
+einops==0.8.2
+email-validator==2.4.0
+fastapi==0.165.2
+fastapi-cli==0.0.34
+fastapi-cloud-cli==0.29.0
+fastar==0.12.0
+filelock==4.2.4
+flash_attn @ https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.4.post1/flash_attn-2.7.4.post1+cu12torch2.6cxx11abiFALSE-cp311-cp311-linux_x86_64.whl
+flex_gemm @ git+https://github.com/JeffreyXiang/FlexGEMM.git@6dd94a859c26ee8246888502eada3dd8ad85532e
+frozenlist==1.8.0
+fsspec==2026.9.0
+glcontext==3.2.0
+googleapis-common-protos==1.76.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore==1.0.9
+httpcore2==2.18.0
+httptools==0.9.0
+httpx==0.29.0
+httpx2==2.18.0
+huggingface_hub==0.36.2
+idna==3.21
+ImageIO==2.38.2
+inquirerpy==0.3.4
+invoke==3.0.3
+itsdangerous==2.2.0
+Jinja2==3.1.6
+jmespath==1.1.0
+kornia==0.9.2
+kornia_rs==0.2.0
+lazy-loader==0.6
+markdown-it-py==4.3.0
+MarkupSafe==3.0.3
+mdurl==0.1.2
+moderngl==5.13.0
+mpmath==1.3.0
+multidict==7.2.1
+networkx==3.6.1
+ninja==1.13.2
+numpy==2.4.6
+nvidia-cublas-cu12==12.4.5.8
+nvidia-cuda-cupti-cu12==12.4.127
+nvidia-cuda-nvrtc-cu12==12.4.127
+nvidia-cuda-runtime-cu12==12.4.127
+nvidia-cudnn-cu12==9.1.0.70
+nvidia-cufft-cu12==11.2.1.3
+nvidia-curand-cu12==10.3.5.147
+nvidia-cusolver-cu12==11.6.1.9
+nvidia-cusparse-cu12==12.3.1.170
+nvidia-cusparselt-cu12==0.6.2
+nvidia-nccl-cu12==2.21.5
+nvidia-nvjitlink-cu12==12.4.127
+nvidia-nvtx-cu12==12.4.127
+o_voxel @ file:///src/ext/o-voxel
+omegaconf==2.4.0
+opencv-python-headless==5.1.0.95
+opentelemetry-api==1.46.1
+opentelemetry-exporter-http-transport==0.67b1
+opentelemetry-exporter-otlp-common==0.67b1
+opentelemetry-exporter-otlp-proto-common==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1
+opentelemetry-proto==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-semantic-conventions==0.67b1
+packaging==26.4
+paramiko==5.1.0
+pfzy==0.3.4
+pillow==13.0.0
+pip==24.0
+plyfile==1.1.5
+prettytable==3.19.0
+prompt_toolkit==3.0.53
+propcache==0.5.4
+protobuf==7.36.2
+py-cpuinfo==9.0.0
+pycares==5.2.1
+pycparser==3.12
+pydantic==2.14.4
+pydantic-extra-types==2.11.1
+pydantic-settings==2.16.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+PyNaCl==1.6.2
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.4
+python-multipart==0.0.34
+PyYAML==6.0.4
+regex==2026.12.2
+requests==2.34.2
+rich==15.0.0
+rich-toolkit==0.20.6
+rignore==0.8.1
+runpod==1.7.9
+s3transfer==0.19.3
+safetensors==0.8.0
+scikit-image==0.26.0
+scipy==1.17.1
+sentry-sdk==3.0.2
+setuptools==84.2.1
+shellingham==1.5.4
+six==1.17.0
+starlette==1.10.0
+sympy==1.13.1
+tifffile==2026.3.3
+timm==1.0.31
+tokenizers==0.22.2
+tomli==2.5.0
+tomlkit==0.15.3
+torch==2.6.0+cu124
+torchvision==0.21.0+cu124
+tqdm==4.70.1
+tqdm-loggable==0.4.1
+transformers==4.56.2
+trimesh==5.2.2
+triton==3.2.0
+truststore==0.10.5
+typer==0.29.3
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+urllib3==2.8.0
+utils3d @ git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8
+uvicorn==0.55.0
+uvloop==0.23.0
+watchdog==7.1.1
+watchfiles==1.3.0
+wcwidth==0.9.6
+websockets==17.4
+wheel==0.48.0
+yarl==1.25.1
+zstandard==0.26.0
+[dpkg-query -W]
+adduser	3.118ubuntu5
+apt	2.4.12
+base-files	12ubuntu4.6
+base-passwd	3.5.52build1
+bash	5.1-6ubuntu1.1
+binutils	2.38-4ubuntu2.14
+binutils-common:amd64	2.38-4ubuntu2.14
+binutils-x86-64-linux-gnu	2.38-4ubuntu2.14
+bsdutils	1:2.37.2-4ubuntu3.4
+ca-certificates	20261130ubuntu0.22.04.1
+coreutils	8.32-4.1ubuntu1.2
+cpp	4:11.2.0-1ubuntu1
+cpp-11	11.4.0-1ubuntu1~22.04.4
+cuda-compat-12-4	550.54.15-1
+cuda-cudart-12-4	12.4.127-1
+cuda-keyring	1.1-1
+cuda-libraries-12-4	12.4.1-1
+cuda-nvrtc-12-4	12.4.127-1
+cuda-nvtx-12-4	12.4.127-1
+cuda-opencl-12-4	12.4.127-1
+cuda-toolkit-12-4-config-common	12.4.127-1
+cuda-toolkit-12-config-common	12.4.127-1
+cuda-toolkit-config-common	12.4.127-1
+dash	0.5.11+git20210903+057cd650a4ed-3build1
+debconf	1.5.79ubuntu1
+debianutils	5.5-1ubuntu2
+diffutils	1:3.8-0ubuntu2
+dirmngr	2.2.27-3ubuntu2.1
+dpkg	1.21.1ubuntu2.3
+e2fsprogs	1.46.5-2ubuntu1.1
+findutils	4.8.0-1ubuntu3
+gcc	4:11.2.0-1ubuntu1
+gcc-11	11.4.0-1ubuntu1~22.04.4
+gcc-11-base:amd64	11.4.0-1ubuntu1~22.04.4
+gcc-12-base:amd64	12.3.0-1ubuntu1~22.04.4
+gnupg	2.2.27-3ubuntu2.1
+gnupg-l10n	2.2.27-3ubuntu2.1
+gnupg-utils	2.2.27-3ubuntu2.1
+gnupg2	2.2.27-3ubuntu2.1
+gpg	2.2.27-3ubuntu2.1
+gpg-agent	2.2.27-3ubuntu2.1
+gpg-wks-client	2.2.27-3ubuntu2.1
+gpg-wks-server	2.2.27-3ubuntu2.1
+gpgconf	2.2.27-3ubuntu2.1
+gpgsm	2.2.27-3ubuntu2.1
+gpgv	2.2.27-3ubuntu2.1
+grep	3.7-1build1
+gzip	1.10-4ubuntu4.1
+hostname	3.23ubuntu2
+init-system-helpers	1.62
+libacl1:amd64	2.3.1-1
+libapt-pkg6.0:amd64	2.4.12
+libasan6:amd64	11.4.0-1ubuntu1~22.04.4
+libassuan0:amd64	2.5.5-1build1
+libatomic1:amd64	12.3.0-1ubuntu1~22.04.4
+libattr1:amd64	1:2.5.1-1build1
+libaudit-common	1:3.0.7-1build1
+libaudit1:amd64	1:3.0.7-1build1
+libbinutils:amd64	2.38-4ubuntu2.14
+libblkid1:amd64	2.37.2-4ubuntu3.4
+libbz2-1.0:amd64	1.0.8-5build1
+libc-bin	2.35-0ubuntu3.6
+libc-dev-bin	2.35-0ubuntu3.19
+libc6:amd64	2.35-0ubuntu3.19
+libc6-dev:amd64	2.35-0ubuntu3.19
+libcap-ng0:amd64	0.7.9-2.2build3
+libcap2:amd64	1:2.44-1ubuntu0.22.04.1
+libcc1-0:amd64	12.3.0-1ubuntu1~22.04.4
+libcom-err2:amd64	1.46.5-2ubuntu1.1
+libcrypt-dev:amd64	1:4.4.27-1
+libcrypt1:amd64	1:4.4.27-1
+libctf-nobfd0:amd64	2.38-4ubuntu2.14
+libctf0:amd64	2.38-4ubuntu2.14
+libcublas-12-4	12.4.5.8-1
+libcufft-12-4	11.2.1.3-1
+libcufile-12-4	1.9.1.3-1
+libcurand-12-4	10.3.5.147-1
+libcusolver-12-4	11.6.1.9-1
+libcusparse-12-4	12.3.1.170-1
+libdb5.3:amd64	5.3.28+dfsg1-0.8ubuntu3
+libdebconfclient0:amd64	0.261ubuntu1
+libexpat1:amd64	2.4.7-1ubuntu0.13
+libexpat1-dev:amd64	2.4.7-1ubuntu0.13
+libext2fs2:amd64	1.46.5-2ubuntu1.1
+libffi8:amd64	3.4.2-4
+libgcc-11-dev:amd64	11.4.0-1ubuntu1~22.04.4
+libgcc-s1:amd64	12.3.0-1ubuntu1~22.04.4
+libgcrypt20:amd64	1.9.4-3ubuntu3
+libgdbm-compat4:amd64	1.23-1
+libgdbm6:amd64	1.23-1
+libglib2.0-0:amd64	2.72.4-0ubuntu2.11
+libgmp10:amd64	2:6.2.1+dfsg-3ubuntu1
+libgnutls30:amd64	3.7.3-4ubuntu1.4
+libgomp1:amd64	12.3.0-1ubuntu1~22.04.4
+libgpg-error0:amd64	1.43-3
+libgssapi-krb5-2:amd64	1.19.2-2ubuntu0.3
+libhogweed6:amd64	3.7.3-1build2
+libidn2-0:amd64	2.3.2-2build1
+libisl23:amd64	0.24-2build1
+libitm1:amd64	12.3.0-1ubuntu1~22.04.4
+libk5crypto3:amd64	1.19.2-2ubuntu0.3
+libkeyutils1:amd64	1.6.1-2ubuntu3
+libkrb5-3:amd64	1.19.2-2ubuntu0.3
+libkrb5support0:amd64	1.19.2-2ubuntu0.3
+libksba8:amd64	1.6.0-2ubuntu0.2
+libldap-2.5-0:amd64	2.5.17+dfsg-0ubuntu0.22.04.1
+liblsan0:amd64	12.3.0-1ubuntu1~22.04.4
+liblz4-1:amd64	1.9.3-2build2
+liblzma5:amd64	5.2.5-2ubuntu1
+libmount1:amd64	2.37.2-4ubuntu3.4
+libmpc3:amd64	1.2.1-2build1
+libmpdec3:amd64	2.5.1-2build2
+libmpfr6:amd64	4.1.0-3build3
+libnccl2	2.21.5-1+cuda12.4
+libncurses6:amd64	6.3-2ubuntu0.1
+libncursesw6:amd64	6.3-2ubuntu0.1
+libnettle8:amd64	3.7.3-1build2
+libnpp-12-4	12.2.5.30-1
+libnpth0:amd64	1.6-3build2
+libnsl-dev:amd64	1.3.0-2build2
+libnsl2:amd64	1.3.0-2build2
+libnvfatbin-12-4	12.4.127-1
+libnvjitlink-12-4	12.4.127-1
+libnvjpeg-12-4	12.3.1.117-1
+libp11-kit0:amd64	0.24.0-6build1
+libpam-modules:amd64	1.4.0-11ubuntu2.4
+libpam-modules-bin	1.4.0-11ubuntu2.4
+libpam-runtime	1.4.0-11ubuntu2.4
+libpam0g:amd64	1.4.0-11ubuntu2.4
+libpcre2-8-0:amd64	10.39-3ubuntu0.1
+libpcre3:amd64	2:8.39-13ubuntu0.22.04.1
+libperl5.34:amd64	5.34.0-3ubuntu1.11
+libprocps8:amd64	2:3.3.17-6ubuntu2.1
+libpython3-stdlib:amd64	3.10.6-1~22.04.1
+libpython3.10-minimal:amd64	3.10.12-1~22.04.19
+libpython3.10-stdlib:amd64	3.10.12-1~22.04.19
+libpython3.11:amd64	3.11.18-1+jammy1
+libpython3.11-dev:amd64	3.11.18-1+jammy1
+libpython3.11-minimal:amd64	3.11.18-1+jammy1
+libpython3.11-stdlib:amd64	3.11.18-1+jammy1
+libquadmath0:amd64	12.3.0-1ubuntu1~22.04.4
+libreadline8:amd64	8.1.2-1
+libsasl2-2:amd64	2.1.27+dfsg2-3ubuntu1.2
+libsasl2-modules-db:amd64	2.1.27+dfsg2-3ubuntu1.2
+libseccomp2:amd64	2.5.3-2ubuntu2
+libselinux1:amd64	3.3-1build2
+libsemanage-common	3.3-1build2
+libsemanage2:amd64	3.3-1build2
+libsepol2:amd64	3.3-1build1
+libsmartcols1:amd64	2.37.2-4ubuntu3.4
+libsqlite3-0:amd64	3.37.2-2ubuntu0.3
+libss2:amd64	1.46.5-2ubuntu1.1
+libssl3:amd64	3.0.2-0ubuntu1.15
+libstdc++6:amd64	12.3.0-1ubuntu1~22.04.4
+libsystemd0:amd64	249.11-0ubuntu3.12
+libtasn1-6:amd64	4.18.0-4build1
+libtinfo6:amd64	6.3-2ubuntu0.1
+libtirpc-common	1.3.2-2ubuntu0.1
+libtirpc-dev:amd64	1.3.2-2ubuntu0.1
+libtirpc3:amd64	1.3.2-2ubuntu0.1
+libtsan0:amd64	11.4.0-1ubuntu1~22.04.4
+libubsan1:amd64	12.3.0-1ubuntu1~22.04.4
+libudev1:amd64	249.11-0ubuntu3.12
+libunistring2:amd64	1.0-1
+libuuid1:amd64	2.37.2-4ubuntu3.4
+libxxhash0:amd64	0.8.1-1
+libzstd1:amd64	1.4.8+dfsg-3build1
+linux-libc-dev:amd64	5.15.0-208.218
+login	1:4.8.1-2ubuntu2.2
+logsave	1.46.5-2ubuntu1.1
+lsb-base	11.1.0ubuntu4
+mailcap	3.70+nmu1ubuntu1.22.04.1
+mawk	1.3.4.20200120-3
+media-types	7.0.0
+mime-support	3.66
+mount	2.37.2-4ubuntu3.4
+ncurses-base	6.3-2ubuntu0.1
+ncurses-bin	6.3-2ubuntu0.1
+openssl	3.0.2-0ubuntu1.15
+passwd	1:4.8.1-2ubuntu2.2
+perl	5.34.0-3ubuntu1.11
+perl-base	5.34.0-3ubuntu1.11
+perl-modules-5.34	5.34.0-3ubuntu1.11
+pinentry-curses	1.1.1-1build2
+procps	2:3.3.17-6ubuntu2.1
+python3	3.10.6-1~22.04.1
+python3-distutils	3.10.8-1~22.04
+python3-lib2to3	3.10.8-1~22.04
+python3-minimal	3.10.6-1~22.04.1
+python3-pip-whl	22.0.2+dfsg-1ubuntu0.7
+python3-setuptools-whl	59.6.0-1.2ubuntu0.22.04.3
+python3.10	3.10.12-1~22.04.19
+python3.10-minimal	3.10.12-1~22.04.19
+python3.11	3.11.18-1+jammy1
+python3.11-dev	3.11.18-1+jammy1
+python3.11-minimal	3.11.18-1+jammy1
+python3.11-venv	3.11.18-1+jammy1
+readline-common	8.1.2-1
+rpcsvc-proto	1.4.2-0ubuntu6
+sed	4.8-1ubuntu2
+sensible-utils	0.0.17
+sysvinit-utils	3.01-1ubuntu1
+tar	1.34+dfsg-1ubuntu0.1.22.04.2
+tzdata	2026f-0ubuntu0.22.04.1
+ubuntu-keyring	2021.03.26
+usrmerge	25ubuntu2
+util-linux	2.37.2-4ubuntu3.4
+zlib1g:amd64	1:1.2.11.dfsg-2ubuntu9.2
+zlib1g-dev:amd64	1:1.2.11.dfsg-2ubuntu9.2
+[model file SHA-256 and normalized audit keys]
+deb:adduser:all=3.118ubuntu5
+deb:apt:amd64=2.4.12
+deb:base-files:amd64=12ubuntu4.6
+deb:base-passwd:amd64=3.5.52build1
+deb:bash:amd64=5.1-6ubuntu1.1
+deb:binutils-common:amd64=2.38-4ubuntu2.14
+deb:binutils-x86-64-linux-gnu:amd64=2.38-4ubuntu2.14
+deb:binutils:amd64=2.38-4ubuntu2.14
+deb:bsdutils:amd64=1:2.37.2-4ubuntu3.4
+deb:ca-certificates:all=20261130ubuntu0.22.04.1
+deb:coreutils:amd64=8.32-4.1ubuntu1.2
+deb:cpp-11:amd64=11.4.0-1ubuntu1~22.04.4
+deb:cpp:amd64=4:11.2.0-1ubuntu1
+deb:cuda-compat-12-4:amd64=550.54.15-1
+deb:cuda-cudart-12-4:amd64=12.4.127-1
+deb:cuda-keyring:all=1.1-1
+deb:cuda-libraries-12-4:amd64=12.4.1-1
+deb:cuda-nvrtc-12-4:amd64=12.4.127-1
+deb:cuda-nvtx-12-4:amd64=12.4.127-1
+deb:cuda-opencl-12-4:amd64=12.4.127-1
+deb:cuda-toolkit-12-4-config-common:all=12.4.127-1
+deb:cuda-toolkit-12-config-common:all=12.4.127-1
+deb:cuda-toolkit-config-common:all=12.4.127-1
+deb:dash:amd64=0.5.11+git20210903+057cd650a4ed-3build1
+deb:debconf:all=1.5.79ubuntu1
+deb:debianutils:amd64=5.5-1ubuntu2
+deb:diffutils:amd64=1:3.8-0ubuntu2
+deb:dirmngr:amd64=2.2.27-3ubuntu2.1
+deb:dpkg:amd64=1.21.1ubuntu2.3
+deb:e2fsprogs:amd64=1.46.5-2ubuntu1.1
+deb:findutils:amd64=4.8.0-1ubuntu3
+deb:gcc-11-base:amd64=11.4.0-1ubuntu1~22.04.4
+deb:gcc-11:amd64=11.4.0-1ubuntu1~22.04.4
+deb:gcc-12-base:amd64=12.3.0-1ubuntu1~22.04.4
+deb:gcc:amd64=4:11.2.0-1ubuntu1
+deb:gnupg-l10n:all=2.2.27-3ubuntu2.1
+deb:gnupg-utils:amd64=2.2.27-3ubuntu2.1
+deb:gnupg2:all=2.2.27-3ubuntu2.1
+deb:gnupg:all=2.2.27-3ubuntu2.1
+deb:gpg-agent:amd64=2.2.27-3ubuntu2.1
+deb:gpg-wks-client:amd64=2.2.27-3ubuntu2.1
+deb:gpg-wks-server:amd64=2.2.27-3ubuntu2.1
+deb:gpg:amd64=2.2.27-3ubuntu2.1
+deb:gpgconf:amd64=2.2.27-3ubuntu2.1
+deb:gpgsm:amd64=2.2.27-3ubuntu2.1
+deb:gpgv:amd64=2.2.27-3ubuntu2.1
+deb:grep:amd64=3.7-1build1
+deb:gzip:amd64=1.10-4ubuntu4.1
+deb:hostname:amd64=3.23ubuntu2
+deb:init-system-helpers:all=1.62
+deb:libacl1:amd64=2.3.1-1
+deb:libapt-pkg6.0:amd64=2.4.12
+deb:libasan6:amd64=11.4.0-1ubuntu1~22.04.4
+deb:libassuan0:amd64=2.5.5-1build1
+deb:libatomic1:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libattr1:amd64=1:2.5.1-1build1
+deb:libaudit-common:all=1:3.0.7-1build1
+deb:libaudit1:amd64=1:3.0.7-1build1
+deb:libbinutils:amd64=2.38-4ubuntu2.14
+deb:libblkid1:amd64=2.37.2-4ubuntu3.4
+deb:libbz2-1.0:amd64=1.0.8-5build1
+deb:libc-bin:amd64=2.35-0ubuntu3.6
+deb:libc-dev-bin:amd64=2.35-0ubuntu3.19
+deb:libc6-dev:amd64=2.35-0ubuntu3.19
+deb:libc6:amd64=2.35-0ubuntu3.19
+deb:libcap-ng0:amd64=0.7.9-2.2build3
+deb:libcap2:amd64=1:2.44-1ubuntu0.22.04.1
+deb:libcc1-0:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libcom-err2:amd64=1.46.5-2ubuntu1.1
+deb:libcrypt-dev:amd64=1:4.4.27-1
+deb:libcrypt1:amd64=1:4.4.27-1
+deb:libctf-nobfd0:amd64=2.38-4ubuntu2.14
+deb:libctf0:amd64=2.38-4ubuntu2.14
+deb:libcublas-12-4:amd64=12.4.5.8-1
+deb:libcufft-12-4:amd64=11.2.1.3-1
+deb:libcufile-12-4:amd64=1.9.1.3-1
+deb:libcurand-12-4:amd64=10.3.5.147-1
+deb:libcusolver-12-4:amd64=11.6.1.9-1
+deb:libcusparse-12-4:amd64=12.3.1.170-1
+deb:libdb5.3:amd64=5.3.28+dfsg1-0.8ubuntu3
+deb:libdebconfclient0:amd64=0.261ubuntu1
+deb:libexpat1-dev:amd64=2.4.7-1ubuntu0.13
+deb:libexpat1:amd64=2.4.7-1ubuntu0.13
+deb:libext2fs2:amd64=1.46.5-2ubuntu1.1
+deb:libffi8:amd64=3.4.2-4
+deb:libgcc-11-dev:amd64=11.4.0-1ubuntu1~22.04.4
+deb:libgcc-s1:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libgcrypt20:amd64=1.9.4-3ubuntu3
+deb:libgdbm-compat4:amd64=1.23-1
+deb:libgdbm6:amd64=1.23-1
+deb:libglib2.0-0:amd64=2.72.4-0ubuntu2.11
+deb:libgmp10:amd64=2:6.2.1+dfsg-3ubuntu1
+deb:libgnutls30:amd64=3.7.3-4ubuntu1.4
+deb:libgomp1:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libgpg-error0:amd64=1.43-3
+deb:libgssapi-krb5-2:amd64=1.19.2-2ubuntu0.3
+deb:libhogweed6:amd64=3.7.3-1build2
+deb:libidn2-0:amd64=2.3.2-2build1
+deb:libisl23:amd64=0.24-2build1
+deb:libitm1:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libk5crypto3:amd64=1.19.2-2ubuntu0.3
+deb:libkeyutils1:amd64=1.6.1-2ubuntu3
+deb:libkrb5-3:amd64=1.19.2-2ubuntu0.3
+deb:libkrb5support0:amd64=1.19.2-2ubuntu0.3
+deb:libksba8:amd64=1.6.0-2ubuntu0.2
+deb:libldap-2.5-0:amd64=2.5.17+dfsg-0ubuntu0.22.04.1
+deb:liblsan0:amd64=12.3.0-1ubuntu1~22.04.4
+deb:liblz4-1:amd64=1.9.3-2build2
+deb:liblzma5:amd64=5.2.5-2ubuntu1
+deb:libmount1:amd64=2.37.2-4ubuntu3.4
+deb:libmpc3:amd64=1.2.1-2build1
+deb:libmpdec3:amd64=2.5.1-2build2
+deb:libmpfr6:amd64=4.1.0-3build3
+deb:libnccl2:amd64=2.21.5-1+cuda12.4
+deb:libncurses6:amd64=6.3-2ubuntu0.1
+deb:libncursesw6:amd64=6.3-2ubuntu0.1
+deb:libnettle8:amd64=3.7.3-1build2
+deb:libnpp-12-4:amd64=12.2.5.30-1
+deb:libnpth0:amd64=1.6-3build2
+deb:libnsl-dev:amd64=1.3.0-2build2
+deb:libnsl2:amd64=1.3.0-2build2
+deb:libnvfatbin-12-4:amd64=12.4.127-1
+deb:libnvjitlink-12-4:amd64=12.4.127-1
+deb:libnvjpeg-12-4:amd64=12.3.1.117-1
+deb:libp11-kit0:amd64=0.24.0-6build1
+deb:libpam-modules-bin:amd64=1.4.0-11ubuntu2.4
+deb:libpam-modules:amd64=1.4.0-11ubuntu2.4
+deb:libpam-runtime:all=1.4.0-11ubuntu2.4
+deb:libpam0g:amd64=1.4.0-11ubuntu2.4
+deb:libpcre2-8-0:amd64=10.39-3ubuntu0.1
+deb:libpcre3:amd64=2:8.39-13ubuntu0.22.04.1
+deb:libperl5.34:amd64=5.34.0-3ubuntu1.11
+deb:libprocps8:amd64=2:3.3.17-6ubuntu2.1
+deb:libpython3-stdlib:amd64=3.10.6-1~22.04.1
+deb:libpython3.10-minimal:amd64=3.10.12-1~22.04.19
+deb:libpython3.10-stdlib:amd64=3.10.12-1~22.04.19
+deb:libpython3.11-dev:amd64=3.11.18-1+jammy1
+deb:libpython3.11-minimal:amd64=3.11.18-1+jammy1
+deb:libpython3.11-stdlib:amd64=3.11.18-1+jammy1
+deb:libpython3.11:amd64=3.11.18-1+jammy1
+deb:libquadmath0:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libreadline8:amd64=8.1.2-1
+deb:libsasl2-2:amd64=2.1.27+dfsg2-3ubuntu1.2
+deb:libsasl2-modules-db:amd64=2.1.27+dfsg2-3ubuntu1.2
+deb:libseccomp2:amd64=2.5.3-2ubuntu2
+deb:libselinux1:amd64=3.3-1build2
+deb:libsemanage-common:all=3.3-1build2
+deb:libsemanage2:amd64=3.3-1build2
+deb:libsepol2:amd64=3.3-1build1
+deb:libsmartcols1:amd64=2.37.2-4ubuntu3.4
+deb:libsqlite3-0:amd64=3.37.2-2ubuntu0.3
+deb:libss2:amd64=1.46.5-2ubuntu1.1
+deb:libssl3:amd64=3.0.2-0ubuntu1.15
+deb:libstdc++6:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libsystemd0:amd64=249.11-0ubuntu3.12
+deb:libtasn1-6:amd64=4.18.0-4build1
+deb:libtinfo6:amd64=6.3-2ubuntu0.1
+deb:libtirpc-common:all=1.3.2-2ubuntu0.1
+deb:libtirpc-dev:amd64=1.3.2-2ubuntu0.1
+deb:libtirpc3:amd64=1.3.2-2ubuntu0.1
+deb:libtsan0:amd64=11.4.0-1ubuntu1~22.04.4
+deb:libubsan1:amd64=12.3.0-1ubuntu1~22.04.4
+deb:libudev1:amd64=249.11-0ubuntu3.12
+deb:libunistring2:amd64=1.0-1
+deb:libuuid1:amd64=2.37.2-4ubuntu3.4
+deb:libxxhash0:amd64=0.8.1-1
+deb:libzstd1:amd64=1.4.8+dfsg-3build1
+deb:linux-libc-dev:amd64=5.15.0-208.218
+deb:login:amd64=1:4.8.1-2ubuntu2.2
+deb:logsave:amd64=1.46.5-2ubuntu1.1
+deb:lsb-base:all=11.1.0ubuntu4
+deb:mailcap:all=3.70+nmu1ubuntu1.22.04.1
+deb:mawk:amd64=1.3.4.20200120-3
+deb:media-types:all=7.0.0
+deb:mime-support:all=3.66
+deb:mount:amd64=2.37.2-4ubuntu3.4
+deb:ncurses-base:all=6.3-2ubuntu0.1
+deb:ncurses-bin:amd64=6.3-2ubuntu0.1
+deb:openssl:amd64=3.0.2-0ubuntu1.15
+deb:passwd:amd64=1:4.8.1-2ubuntu2.2
+deb:perl-base:amd64=5.34.0-3ubuntu1.11
+deb:perl-modules-5.34:all=5.34.0-3ubuntu1.11
+deb:perl:amd64=5.34.0-3ubuntu1.11
+deb:pinentry-curses:amd64=1.1.1-1build2
+deb:procps:amd64=2:3.3.17-6ubuntu2.1
+deb:python3-distutils:all=3.10.8-1~22.04
+deb:python3-lib2to3:all=3.10.8-1~22.04
+deb:python3-minimal:amd64=3.10.6-1~22.04.1
+deb:python3-pip-whl:all=22.0.2+dfsg-1ubuntu0.7
+deb:python3-setuptools-whl:all=59.6.0-1.2ubuntu0.22.04.3
+deb:python3.10-minimal:amd64=3.10.12-1~22.04.19
+deb:python3.10:amd64=3.10.12-1~22.04.19
+deb:python3.11-dev:amd64=3.11.18-1+jammy1
+deb:python3.11-minimal:amd64=3.11.18-1+jammy1
+deb:python3.11-venv:amd64=3.11.18-1+jammy1
+deb:python3.11:amd64=3.11.18-1+jammy1
+deb:python3:amd64=3.10.6-1~22.04.1
+deb:readline-common:all=8.1.2-1
+deb:rpcsvc-proto:amd64=1.4.2-0ubuntu6
+deb:sed:amd64=4.8-1ubuntu2
+deb:sensible-utils:all=0.0.17
+deb:sysvinit-utils:amd64=3.01-1ubuntu1
+deb:tar:amd64=1.34+dfsg-1ubuntu0.1.22.04.2
+deb:tzdata:all=2026f-0ubuntu0.22.04.1
+deb:ubuntu-keyring:all=2021.03.26
+deb:usrmerge:all=25ubuntu2
+deb:util-linux:amd64=2.37.2-4ubuntu3.4
+deb:zlib1g-dev:amd64=1:1.2.11.dfsg-2ubuntu9.2
+deb:zlib1g:amd64=1:1.2.11.dfsg-2ubuntu9.2
+snapshot:ZhengPeng7/BiRefNet@e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/BiRefNet_config.py#sha256:e7b8c2a74f6cea6a59553d517f71d47f2c1d90e670a13416af17c25fe2f3dc52
+snapshot:ZhengPeng7/BiRefNet@e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/README.md#sha256:ceac4a1bb69b807eac5510bff80ff5599f606ef7458bee3b54b68d866e868532
+snapshot:ZhengPeng7/BiRefNet@e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/birefnet.py#sha256:208771ae626f653d64128fbf2d6ac9f8e645c5cc5e286258a73ec3322bbfe5ef
+snapshot:ZhengPeng7/BiRefNet@e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/config.json#sha256:c97ea21569daf66b205491a4635147dd3bc42c7c168b89d7d75b53f67ef548ae
+snapshot:ZhengPeng7/BiRefNet@e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/model.safetensors#sha256:9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154
+snapshot:facebook/dino-vitb16@f205d5d8e640a89a2b8ef0369670dfc37cc07fc2/config.json#sha256:b87c0270b97db085fd82cf114a761fd0f62ae7914fbd407c752a2260646b689c
+snapshot:facebook/dinov3-vitl16-pretrain-lvd1689m@ea8dc2863c51be0a264bab82070e3e8836b02d51/LICENSE.md#sha256:25d122eb8f5b880fd23c736fb6ea8018ee45c12237e00b8a86d14c653904999e
+snapshot:facebook/dinov3-vitl16-pretrain-lvd1689m@ea8dc2863c51be0a264bab82070e3e8836b02d51/config.json#sha256:135ecd23e34a70b6fbed8b083fdecb319b7e3a54e3d849258bbe4ddcf1783bb5
+snapshot:facebook/dinov3-vitl16-pretrain-lvd1689m@ea8dc2863c51be0a264bab82070e3e8836b02d51/model.safetensors#sha256:dcb2e45127cccbf1601e5f42fef165eea275c8e5213197e8dcf3f48822718179
+snapshot:facebook/dinov3-vitl16-pretrain-lvd1689m@ea8dc2863c51be0a264bab82070e3e8836b02d51/preprocessor_config.json#sha256:960c41d1f3a7778b936365769a2d90550b318a6c0a53a0296957adacfe5e0dd7
+snapshot:microsoft/TRELLIS-image-large@25e0d31ffbebe4b5a97464dd851910efc3002d96/README.md#sha256:9b64b43ea1d58635f14f2ebe5664c22be6fee8943943ece39a14e98b1da4378c
+snapshot:microsoft/TRELLIS-image-large@25e0d31ffbebe4b5a97464dd851910efc3002d96/ckpts/ss_dec_conv3d_16l8_fp16.json#sha256:646781293f1cda74720de85d1cef50a957fb4aebd9a4bd014e454e32f2330ac5
+snapshot:microsoft/TRELLIS-image-large@25e0d31ffbebe4b5a97464dd851910efc3002d96/ckpts/ss_dec_conv3d_16l8_fp16.safetensors#sha256:1c76d4a40519aa2d711cc263a8404105231ac26db31d946bed48b84fee79009a
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/README.md#sha256:ab08bd7f555372317d166220dbd2c17c73b5a238d45da018ef301c1e32aec8a8
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/shape_dec_next_dc_f16c32_fp16.json#sha256:5f1b856dffce79466fb18f5f0eefc08f08c673b24b3c05b20359c0b6d318a209
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/shape_dec_next_dc_f16c32_fp16.safetensors#sha256:e3b718d3e43e4f8780e9a24ac6fff231811a67e3b058e336e10fe654c911d581
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.json#sha256:7ebd6d367393f52fee9e92c2b3d727a9026a338549c6a6fa84c7ea122140ffdd
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16.safetensors#sha256:07cd0596f634c5adc1890023d16023afc5eed02fb84b22bb23aff5bf0030fbbd
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_img2shape_dit_1_3B_512_bf16.json#sha256:ddbd7a1d34ce9a8e7af2f6ef9ae686d9ab49f69e62dacb98d8409b511cdbd5e2
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_img2shape_dit_1_3B_512_bf16.safetensors#sha256:ec5e0917ef9b7e25ad51dffc7d19687a42019871f94239f2fa7f86264c55b70f
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.json#sha256:31f4fdad9974930e5e9324ac9dfb6ef7de6b30cea51854ba515ef827a8d353b2
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors#sha256:580401269059a339b8318ab9ced459a13ba63391721c83a6c383198c29e77686
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_imgshape2tex_dit_1_3B_512_bf16.json#sha256:3093796257a62f838d2e5578ac4580ca3b7d88d10b87d348065d3fdfcc4c2077
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/slat_flow_imgshape2tex_dit_1_3B_512_bf16.safetensors#sha256:8371aa1c5d13be79dcd5ddfd2cf3835e902e204dc34427169a1c702828e1a94d
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/ss_flow_img_dit_1_3B_64_bf16.json#sha256:6cdfb636854f60ffcadd8c49244169cd449f34c5ccdb55b5ff7c04678f9c399e
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/ss_flow_img_dit_1_3B_64_bf16.safetensors#sha256:ca01377c485bec418076d38ee80166d32dc776d744f2553b835cba1e97a7abf6
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/tex_dec_next_dc_f16c32_fp16.json#sha256:22074e4ab5b28e2b72d33a3fe61bf416134b89e12d0fc5c729f37da75da0c4d1
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/ckpts/tex_dec_next_dc_f16c32_fp16.safetensors#sha256:97ea69addea2ecd9312910f5f548234665eef51c088386180b7cd5b258645e3c
+snapshot:microsoft/TRELLIS.2-4B@af44b45f2e35a493886929c6d786e563ec68364d/pipeline.json#sha256:222c359ab1ed9bc6735a640a34f95d47f8681b9bc4aaa101bfb80274676253c6
+snapshot:stabilityai/TripoSR@5b521936b01fbe1890f6f9baed0254ab6351c04a/README.md#sha256:5c12ef5b850c6ee2aa7454b1a264f6f8dfa95164384dbb1ab374acd917aa558b
+snapshot:stabilityai/TripoSR@5b521936b01fbe1890f6f9baed0254ab6351c04a/config.yaml#sha256:74ca708ce086bf68e97709ea6b3d91f14717921c04691e84043f0eb8fcc68e62
+snapshot:stabilityai/TripoSR@5b521936b01fbe1890f6f9baed0254ab6351c04a/model.ckpt#sha256:429e2c6b22a0923967459de24d67f05962b235f79cde6b032aa7ed2ffcd970ee
+wheel:agent-detector==2.0.0
+wheel:aiodns==4.0.4
+wheel:aiohappyeyeballs==2.7.1
+wheel:aiohttp-retry==2.9.1
+wheel:aiohttp==3.14.5
+wheel:aiosignal==1.4.0
+wheel:annotated-doc==0.0.7
+wheel:annotated-types==0.8.0
+wheel:anyio==4.16.0
+wheel:attrs==26.1.0
+wheel:backoff==2.2.1
+wheel:backports-zstd==1.8.1
+wheel:bcrypt==5.1.0
+wheel:boto3==1.44.19
+wheel:botocore==1.44.19
+wheel:brotli==1.2.1
+wheel:certifi==2026.11.20
+wheel:cffi==2.1.1
+wheel:charset-normalizer==3.5.3
+wheel:click==8.5.1
+wheel:colorama==0.4.6
+wheel:cryptography==44.0.3
+wheel:cumesh==0.0.1
+wheel:detect-installer==0.2.1
+wheel:dnspython==2.9.2
+wheel:easydict==1.15
+wheel:einops==0.8.2
+wheel:email-validator==2.4.0
+wheel:fastapi-cli==0.0.34
+wheel:fastapi-cloud-cli==0.29.0
+wheel:fastapi==0.165.2
+wheel:fastar==0.12.0
+wheel:filelock==4.2.4
+wheel:flash-attn==2.7.4.post1
+wheel:flex-gemm==1.0.0
+wheel:frozenlist==1.8.0
+wheel:fsspec==2026.9.0
+wheel:glcontext==3.2.0
+wheel:googleapis-common-protos==1.76.0
+wheel:h11==0.16.0
+wheel:hf-xet==1.8.0
+wheel:httpcore2==2.18.0
+wheel:httpcore==1.0.9
+wheel:httptools==0.9.0
+wheel:httpx2==2.18.0
+wheel:httpx==0.29.0
+wheel:huggingface-hub==0.36.2
+wheel:idna==3.21
+wheel:imageio==2.38.2
+wheel:inquirerpy==0.3.4
+wheel:invoke==3.0.3
+wheel:itsdangerous==2.2.0
+wheel:jinja2==3.1.6
+wheel:jmespath==1.1.0
+wheel:kornia-rs==0.2.0
+wheel:kornia==0.9.2
+wheel:lazy-loader==0.6
+wheel:markdown-it-py==4.3.0
+wheel:markupsafe==3.0.3
+wheel:mdurl==0.1.2
+wheel:moderngl==5.13.0
+wheel:mpmath==1.3.0
+wheel:multidict==7.2.1
+wheel:networkx==3.6.1
+wheel:ninja==1.13.2
+wheel:numpy==2.4.6
+wheel:nvidia-cublas-cu12==12.4.5.8
+wheel:nvidia-cuda-cupti-cu12==12.4.127
+wheel:nvidia-cuda-nvrtc-cu12==12.4.127
+wheel:nvidia-cuda-runtime-cu12==12.4.127
+wheel:nvidia-cudnn-cu12==9.1.0.70
+wheel:nvidia-cufft-cu12==11.2.1.3
+wheel:nvidia-curand-cu12==10.3.5.147
+wheel:nvidia-cusolver-cu12==11.6.1.9
+wheel:nvidia-cusparse-cu12==12.3.1.170
+wheel:nvidia-cusparselt-cu12==0.6.2
+wheel:nvidia-nccl-cu12==2.21.5
+wheel:nvidia-nvjitlink-cu12==12.4.127
+wheel:nvidia-nvtx-cu12==12.4.127
+wheel:o-voxel==0.0.1
+wheel:omegaconf==2.4.0
+wheel:opencv-python-headless==5.1.0.95
+wheel:opentelemetry-api==1.46.1
+wheel:opentelemetry-exporter-http-transport==0.67b1
+wheel:opentelemetry-exporter-otlp-common==0.67b1
+wheel:opentelemetry-exporter-otlp-proto-common==1.46.1
+wheel:opentelemetry-exporter-otlp-proto-http==1.46.1
+wheel:opentelemetry-proto==1.46.1
+wheel:opentelemetry-sdk==1.46.1
+wheel:opentelemetry-semantic-conventions==0.67b1
+wheel:packaging==26.4
+wheel:paramiko==5.1.0
+wheel:pfzy==0.3.4
+wheel:pillow==13.0.0
+wheel:pip==24.0
+wheel:plyfile==1.1.5
+wheel:prettytable==3.19.0
+wheel:prompt-toolkit==3.0.53
+wheel:propcache==0.5.4
+wheel:protobuf==7.36.2
+wheel:py-cpuinfo==9.0.0
+wheel:pycares==5.2.1
+wheel:pycparser==3.12
+wheel:pydantic-core==2.50.5
+wheel:pydantic-extra-types==2.11.1
+wheel:pydantic-settings==2.16.4
+wheel:pydantic==2.14.4
+wheel:pygments==2.21.0
+wheel:pynacl==1.6.2
+wheel:python-dateutil==2.9.0.post0
+wheel:python-dotenv==1.2.4
+wheel:python-multipart==0.0.34
+wheel:pyyaml==6.0.4
+wheel:regex==2026.12.2
+wheel:requests==2.34.2
+wheel:rich-toolkit==0.20.6
+wheel:rich==15.0.0
+wheel:rignore==0.8.1
+wheel:runpod==1.7.9
+wheel:s3transfer==0.19.3
+wheel:safetensors==0.8.0
+wheel:scikit-image==0.26.0
+wheel:scipy==1.17.1
+wheel:sentry-sdk==3.0.2
+wheel:setuptools==84.2.1
+wheel:shellingham==1.5.4
+wheel:six==1.17.0
+wheel:starlette==1.10.0
+wheel:sympy==1.13.1
+wheel:tifffile==2026.3.3
+wheel:timm==1.0.31
+wheel:tokenizers==0.22.2
+wheel:tomli==2.5.0
+wheel:tomlkit==0.15.3
+wheel:torch==2.6.0+cu124
+wheel:torchvision==0.21.0+cu124
+wheel:tqdm-loggable==0.4.1
+wheel:tqdm==4.70.1
+wheel:transformers==4.56.2
+wheel:trimesh==5.2.2
+wheel:triton==3.2.0
+wheel:truststore==0.10.5
+wheel:typer==0.29.3
+wheel:typing-extensions==4.16.0
+wheel:typing-inspection==0.4.5
+wheel:urllib3==2.8.0
+wheel:utils3d==0.0.2
+wheel:uvicorn==0.55.0
+wheel:uvloop==0.23.0
+wheel:watchdog==7.1.1
+wheel:watchfiles==1.3.0
+wheel:wcwidth==0.9.6
+wheel:websockets==17.4
+wheel:wheel==0.48.0
+wheel:yarl==1.25.1
+wheel:zstandard==0.26.0

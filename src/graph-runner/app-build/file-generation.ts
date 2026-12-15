@@ -106,10 +106,19 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
   const accept = (file: File): void => { files.push(file); totalBytes += bytes(file.path) + bytes(file.content); };
   if (input.resume) {
     const resume = input.resume;
-    if (resume.planDigest !== planDigest || !Array.isArray(resume.files) || resume.files.length > plan.length) return fail('INVALID_RESUME');
+    if (resume.planDigest !== planDigest || !Array.isArray(resume.files)) return fail('INVALID_RESUME');
+    let checkpointFiles = resume.files;
+    const last = checkpointFiles.at(-1);
+    // Older writers appended the derived HTML to an otherwise complete checkpoint.
+    if (checkpointFiles.length === plan.length + 1 && last?.path === 'ARCHITECTURE.html') {
+      const rendered = renderArchitectureDocument({ markdown: architecture.markdown });
+      if (last.content !== rendered.html || last.sha256 !== rendered.htmlSha256) return fail('INVALID_RESUME');
+      checkpointFiles = checkpointFiles.slice(0, -1);
+    }
+    if (checkpointFiles.length > plan.length) return fail('INVALID_RESUME');
     const checked: File[] = [];
     let size = 0;
-    for (const [index, file] of resume.files.entries()) {
+    for (const [index, file] of checkpointFiles.entries()) {
       if (!file || file.path !== plan[index]?.path || !validSourceContent(file.content) || file.sha256 !== digest(file.content)
         || (file.path === 'ARCHITECTURE.md' && file.content !== architecture.markdown)) return fail('INVALID_RESUME');
       size += bytes(file.path) + bytes(file.content);
@@ -213,7 +222,12 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
     }
     if (batch.failure) return fail(signal?.aborted ? 'CANCELLED' : batch.failure.code, batch.failure.path, batch.failure.attempt);
   }
-  const html = completed.get('ARCHITECTURE.html');
+  // Checkpoints contain planned files only. A resumed build still materializes
+  // the derived document from the validated architecture.
+  const rendered = !completed.has('ARCHITECTURE.html') && completed.has('ARCHITECTURE.md')
+    ? renderArchitectureDocument({ markdown: architecture.markdown }) : undefined;
+  const html = completed.get('ARCHITECTURE.html') ?? (rendered
+    ? { path: rendered.htmlPath, content: rendered.html, sha256: rendered.htmlSha256 } : undefined);
   const planned = files.filter(file => plan.some(item => item.path === file.path)).slice(0, plan.length);
   if (html && !files.some(item => item.path === html.path)) {
     if (totalBytes + bytes(html.path) + bytes(html.content) > maxBytes) return fail('ARTIFACT_BUDGET', html.path);

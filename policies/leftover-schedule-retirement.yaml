@@ -1,0 +1,6 @@
+# SCHED-LEFTOVER-RETIRE-1129 — required coverage and successful retirement receipts.
+- { source: launchd, id: aws1-gate-stop-0425, count: 1 }
+- { source: launchd, id: mbp-personal-card-2130, count: 1 }
+- { source: crontab, command: 'demo-live-smoke-(qr|watch)\.sh', count: 4 }
+- { source: crontab, command: 'fed-chatlog-collect-1126\.sh', count: 1, migratedTriggerId: cron-fed-chatlog-collect-1126-25b8 }
+- { source: reservation, id: res.claude-parent-a196, count: 1 }

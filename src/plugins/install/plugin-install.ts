@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { nativeFilePath, platformPaths } from '../../platform/win-path.js';
+import { readMarketTgz } from '../../market/tgz.js';
 import { spawnSync } from 'node:child_process';
 import { closeSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -321,7 +323,7 @@ function inside(root: string, rel: string): string {
 }
 
 function safeTree(root: string): void {
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
+  for (const entry of readdirSync(nativeFilePath(root), { withFileTypes: true })) {
     if (entry.name === '.git') continue;
     const path = join(root, entry.name);
     if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory())) fail('scan', `unsafe plugin entry: ${entry.name}`);
@@ -339,6 +341,8 @@ function packPathExists(path: string): boolean {
 
 /** Never follow a linked installation root or parent while reusing, moving or rolling back a package. */
 function assertInstallParents(root: string, destination: string): void {
+  // Keep both operands in the same namespace when only the child crosses MAX_PATH.
+  if (destination.startsWith('\\\\?\\')) root = platformPaths().toNamespacedPath(root);
   const parts = relative(root, dirname(destination)).split(sep).filter(Boolean);
   if (parts.some(part => part === '..') || isAbsolute(relative(root, destination))) fail('io', `unsafe installation path: ${destination}`);
   // macOS exposes system aliases such as /var -> /private/var; inspect the
@@ -354,7 +358,7 @@ function assertInstallParents(root: string, destination: string): void {
   }
   for (const path of parents) {
     try {
-      const stat = lstatSync(path);
+      const stat = lstatSync(nativeFilePath(path));
       if (!stat.isDirectory() || stat.isSymbolicLink()) fail('io', `unsafe installation parent: ${path}`);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -388,7 +392,7 @@ function copyPlugin(source: string, destination: string): void {
 }
 
 function indexPath(market: string, opts: InstallOptions): string {
-  const base = resolve(opts.marketDir ?? join(opts.root ?? elanousStateRoot(), 'markets'));
+  const base = nativeFilePath(resolve(opts.marketDir ?? join(opts.root ?? elanousStateRoot(), 'markets')));
   const candidates = [join(base, market, 'marketplace.json'), join(base, market, '.agents', 'plugins', 'marketplace.json')];
   const path = candidates.find(existsSync);
   if (!path) fail('io', `market index not found: ${market}`);
@@ -453,11 +457,26 @@ function localMarketSource(spec: string, target: string, opts: InstallOptions): 
 }
 
 function hasLocalMarketIndex(market: string, opts: InstallOptions): boolean {
-  const base = resolve(opts.marketDir ?? join(opts.root ?? elanousStateRoot(), 'markets'));
+  const base = nativeFilePath(resolve(opts.marketDir ?? join(opts.root ?? elanousStateRoot(), 'markets')));
   return [join(base, market, 'marketplace.json'), join(base, market, '.agents', 'plugins', 'marketplace.json')].some(existsSync);
 }
 
 function unpackArchive(bytes: Uint8Array, target: string): void {
+  if (platformPaths().sep === '\\') {
+    // System32 tar rejects UTF-8 entry names. Use the same unpack budget as gift bundles.
+    const { MAX_UNPACKED_BYTES } = require('../../skills/gift-install.js') as typeof import('../../skills/gift-install.js');
+    let entries;
+    try { entries = readMarketTgz(bytes, MAX_UNPACKED_BYTES); }
+    catch (error) { fail('scan', error instanceof Error ? error.message : 'invalid artifact'); }
+    const checked = entries.map(entry => ({ ...entry, file: inside(target, entry.path) }));
+    mkdirSync(nativeFilePath(target));
+    for (const { file, directory, data } of checked) {
+      mkdirSync(nativeFilePath(directory ? file : dirname(file)), { recursive: true });
+      if (!directory) writeFileSync(nativeFilePath(file), data, { flag: 'wx' });
+    }
+    safeTree(target);
+    return;
+  }
   const archive = join(dirname(target), 'artifact.tgz');
   writeFileSync(archive, bytes);
   try {
@@ -931,7 +950,7 @@ function rollbackDependencyInstall(context: DependencyInstallContext, root: stri
 }
 
 export async function installPlugin(spec: string, opts: InstallOptions = {}): Promise<InstalledPlugin> {
-  const root = resolve(opts.root ?? elanousStateRoot());
+  const root = nativeFilePath(resolve(opts.root ?? elanousStateRoot()));
   type ExclusionPlan = Map<string, Set<string>>;
   const pending: ExclusionPlan[] = [new Map()];
   const seen = new Set<string>(['[]']);
@@ -969,7 +988,7 @@ export async function installPlugin(spec: string, opts: InstallOptions = {}): Pr
 }
 
 async function installPluginInternal(spec: string, opts: InstallOptions, context: DependencyInstallContext): Promise<InstalledPlugin> {
-  const root = resolve(opts.root ?? elanousStateRoot());
+  const root = nativeFilePath(resolve(opts.root ?? elanousStateRoot()));
   // Only this distribution's bundled absorb handler imports host APIs outside
   // its package. Author-supplied trust metadata cannot grant this exception.
   const bundledAbsorb = (() => {
@@ -979,9 +998,11 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
   })();
   const stageRoot = join(root, 'plugins', '.staging');
   assertInstallParents(root, join(stageRoot, 'plugin'));
-  mkdirSync(stageRoot, { recursive: true });
+  mkdirSync(nativeFilePath(stageRoot), { recursive: true });
   assertInstallParents(root, join(stageRoot, 'plugin'));
-  const stage = mkdtempSync(join(stageRoot, 'plugin-'));
+  // mkdtemp appends six characters before touching the filesystem.
+  const stagePrefix = join(stageRoot, 'plugin-');
+  const stage = nativeFilePath(mkdtempSync(nativeFilePath(stagePrefix + 'XXXXXX').slice(0, -'XXXXXX'.length)));
   let stackPushed = false;
   try {
     const isMarketSpec = marketSpec(spec, opts);
@@ -1020,7 +1041,7 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     // [wiring] installPlugin is the caller: the PluginManifest normalized above by
     // loadPluginManifestFromDir (present manifest or the loader's manifest-absent
     // fallback) is handed into the install path here, past the NAME/VERSION gates.
-    const destination = pluginInstallPath(root, source.market, manifest);
+    const destination = nativeFilePath(pluginInstallPath(root, source.market, manifest));
     const packageRoot = join(stage, 'package');
     const mainPath = inside(packageRoot, manifest.main);
     // A skills/graphs-only pack (official `elanous-basics`) declares no `main` — the default `./plugin.ts` is not a promise.
@@ -1106,14 +1127,14 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
         for (const pack of packs) {
           assertInstallParents(root, pack.destination);
           if (packPathExists(pack.destination)) continue;
-          mkdirSync(dirname(pack.destination), { recursive: true });
+          mkdirSync(nativeFilePath(dirname(pack.destination)), { recursive: true });
           assertInstallParents(root, pack.destination);
-          renameSync(pack.staged, pack.destination);
+          renameSync(nativeFilePath(pack.staged), nativeFilePath(pack.destination));
           moved.push(pack.destination);
         }
-        mkdirSync(dirname(destination), { recursive: true });
+        mkdirSync(nativeFilePath(dirname(destination)), { recursive: true });
         assertInstallParents(root, destination);
-        renameSync(join(stage, 'package'), destination);
+        renameSync(nativeFilePath(join(stage, 'package')), destination);
         moved.push(destination);
         const item = { name, version, market: source.market, path: destination, sha256: source.sha256,
           installedAt: new Date().toISOString(), ...(context.bundleId ? { installBundleId: context.bundleId } : {}) };

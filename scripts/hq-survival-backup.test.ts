@@ -1,9 +1,10 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createHqConfigVaultFixture, missingVaultTools, vaultTestSkipReason } from './hq-config-vault.test-fixture.js';
 import { runSimWorldPackInProcess } from '../src/ux-sim/sim-world/kernel.js';
 
 import { runMirrorProducer } from '../src/ux-sim/sim-world/ops/promote-mirror-symlink.js';
@@ -25,6 +26,108 @@ afterEach(() => {
     const dir = cleanupDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('t1 reports a skipped vault bundle when age is missing and mirrors redacted config', () => {
+  const root = scratch('mirror-no-age-');
+  const bin = join(root, 'bin');
+  const src = join(root, 'state');
+  const graph = join(root, 'graph.json');
+  const mirror = join(root, 'mirror');
+  const standby = join(root, 'standby');
+  mkdirSync(bin);
+  mkdirSync(src);
+  for (const tool of ['bun', 'dirname', 'date', 'mkdir', 'find', 'sort', 'xargs', 'shasum', 'sha1sum', 'cut', 'cat', 'rsync', 'ln', 'cp', 'mv', 'rm']) {
+    const executable = Bun.which(tool);
+    if (executable) symlinkSync(executable, join(bin, tool));
+  }
+  writeFileSync(graph, JSON.stringify([{ host: 'host-a', path: 'config.json', tags: ['backup', 't1', 'path'] }]));
+  writeFileSync(join(src, 'config.json'), JSON.stringify({ telegram: { enabled: true, botToken: 'fixture-token' } }));
+  const run = spawnSync(Bun.which('bash')!, [SCRIPT, 't1'], { encoding: 'utf8', env: {
+    ...process.env,
+    HOME: root,
+    PATH: bin,
+    HQ_BACKUP_SRC: src,
+    HQ_BACKUP_GRAPH_FILE: graph,
+    HQ_BACKUP_LOCAL_MODE: '1',
+    HQ_BACKUP_WORK: join(root, 'work'),
+    HQ_BACKUP_STANDBY_ROOT: standby,
+    HQ_BACKUP_MIRROR: mirror,
+  } });
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stdout).toContain('vault bundle skipped: age missing');
+  expect(JSON.parse(readFileSync(join(mirror, 'config.redacted.json'), 'utf8'))).toEqual({
+    telegram: { enabled: true, botToken: '<redacted>' },
+  });
+  expect(existsSync(join(standby, 't1/latest/config-secrets.json.age'))).toBe(false);
+});
+
+test.skipIf(Boolean(missingVaultTools))('t1 mirrors sanitized config and keeps Telegram routing and vault references' + vaultTestSkipReason, () => {
+  const root = scratch('mirror-config-');
+  const src = join(root, 'state');
+  const mirror = join(root, 'mirror');
+  const graph = join(root, 'graph.json');
+  mkdirSync(src);
+  writeFileSync(graph, JSON.stringify([{ host: 'host-a', path: 'config.json', tags: ['backup', 't1', 'path'] }]));
+  const vault = createHqConfigVaultFixture(root, src);
+  const fixtureSecret = 'fixture-inline-secret';
+  const tabs = { 'telegram:1': { tokenRef: 'ref:secret:telegram:fixture' } };
+  writeFileSync(join(src, 'config.json'), JSON.stringify({
+    telegram: { enabled: true, channels: [{ name: 'ops', chatId: 42, botToken: fixtureSecret }] },
+    tabs,
+    workspaceKey: 'route-key',
+    repoPath: join(root, 'repo'),
+    llm: { apiKey: fixtureSecret },
+    password: fixtureSecret,
+  }));
+
+  const backup = () => vault.backup({
+    ...process.env,
+    HOME: root,
+    HQ_BACKUP_SRC: src,
+    HQ_BACKUP_GRAPH_FILE: graph,
+    HQ_BACKUP_LOCAL_MODE: '1',
+    HQ_BACKUP_WORK: join(root, 'work'),
+    HQ_BACKUP_STANDBY_ROOT: join(root, 'standby'),
+    HQ_BACKUP_MIRROR: mirror,
+  });
+
+  const run = backup();
+  expect(run.status, run.stderr).toBe(0);
+  expect(existsSync(join(mirror, 'config.redacted.json'))).toBe(true);
+  expect(existsSync(join(mirror, 'config.json'))).toBe(false);
+  const vaultArchive = join(root, 'standby/t1/latest/config-secrets.json.age');
+  expect(existsSync(vaultArchive)).toBe(true);
+  expect(existsSync(join(mirror, 'config-secrets.json.age'))).toBe(false);
+  expect(readFileSync(vaultArchive).includes(fixtureSecret)).toBe(false);
+  const redacted = readFileSync(join(mirror, 'config.redacted.json'), 'utf8');
+  expect(redacted.includes(fixtureSecret)).toBe(false);
+  expect(JSON.parse(redacted)).toEqual({
+    telegram: { enabled: true, channels: [{ name: 'ops', chatId: 42, botToken: '<redacted>' }] },
+    tabs,
+    workspaceKey: 'route-key',
+    repoPath: join(root, 'repo'),
+    llm: { apiKey: '<redacted>' },
+    password: '<redacted>',
+  });
+
+  expect(JSON.parse(readFileSync(join(mirror, 'config.redacted.json.home'), 'utf8'))).toBe(root);
+
+  const firstCiphertext = readFileSync(vaultArchive);
+  const changed = readFileSync(join(src, 'config.json'), 'utf8').replaceAll(fixtureSecret, 'rotated-fixture-secret');
+  writeFileSync(join(src, 'config.json'), changed);
+  const rotation = backup();
+  expect(rotation.status, rotation.stderr).toBe(0);
+  expect(rotation.stdout).toContain('mirror=applied');
+  expect(readFileSync(vaultArchive).equals(firstCiphertext)).toBe(false);
+  expect(readFileSync(join(mirror, 'config.redacted.json'), 'utf8')).toBe(redacted);
+
+  writeFileSync(join(src, 'config.json'), '{}');
+  const update = backup();
+  expect(update.status, update.stderr).toBe(0);
+  expect(update.stdout).toContain('mirror=applied');
+  expect(JSON.parse(readFileSync(join(mirror, 'config.redacted.json'), 'utf8'))).toEqual({});
+  expect(existsSync(vaultArchive)).toBe(false);
 });
 
 test('the production mirror excludes source and legacy-tier symlinks', () => {

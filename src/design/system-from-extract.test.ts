@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { contrastRatio, promoteExtractToSystem, promotePaletteToSystem } from './system-from-extract.js';
+import { canvasFromWebclone, contrastRatio, promoteExtractToSystem, promotePaletteToSystem } from './system-from-extract.js';
 import { BUNDLED_TOKEN_SCHEMA } from './system-schema.js';
 
 const withVars = {
@@ -493,4 +493,31 @@ describe('promotePaletteToSystem', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+test('canvas import keeps measured geometry and inert tokens without styling from a base', () => {
+  const url = 'about:blank';
+  const canvas = canvasFromWebclone({
+    spec: {
+      url, slug: 'blank', title: null, description: null, lang: null,
+      colors: [], fontStacks: [], typeScale: [], sections: [], breakpoints: [],
+      motion: { keyframes: [], honoursReducedMotion: false }, assetRefs: [], unresolved: [],
+    },
+    tokens: {
+      url, viewport: { w: 640, h: 480 },
+      customProperties: {
+        '--primary': '#2255cc', '--font-sans': 'System, sans-serif',
+        '--image': 'url(file:///image.png)', '--escaped': 'u\\72l(file:///image.png)',
+      },
+      roles: { h1: { __box: { x: -10, y: 20, w: 100, h: 30 }, 'font-size': '24px' } },
+    },
+  });
+  expect(canvas.frames[0]).toMatchObject({
+    width: 640, height: 480,
+    layers: [{ id: 'h1', kind: 'text', bounds: { x: -10, y: 20, width: 100, height: 30 } }],
+  });
+  expect(canvas.themeTokens).toMatchObject({ '--accent': '#2255cc', '--font-body': 'System, sans-serif' });
+  expect(canvas.themeTokens).not.toHaveProperty('--space-1');
+  expect(canvas.themeTokens).not.toHaveProperty('--image');
+  expect(canvas.themeTokens).not.toHaveProperty('--escaped');
 });

@@ -50,7 +50,9 @@ nodes:
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
-  - { from: rubric, on: outcome, map: { ok: measure, error: measure } }
+  # knob-refused (GUARDIAN-CAPACITY-KNOBS-IN-LEDGER): a knob write the registry door refused — the prescription card names it and the
+  # door kept a refusal row (`eln world host proposals`); the KPI hour still runs.
+  - { from: rubric, on: outcome, map: { ok: measure, knob-refused: measure, error: measure } }
   - { from: measure, on: outcome, map: { ok: verify, stale: report, error: failed } }
   - { from: verify, on: outcome, map: { ok: decide, autopsy: autopsy, error: decide } }
   - { from: autopsy, on: outcome, map: { ok: decide, error: decide } }

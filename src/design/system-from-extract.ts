@@ -3,8 +3,9 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { DesignFrame, DesignLayer } from '../../apps/desktop/src/design/design-model.js';
 import { defaultDesignSystemsDir } from './design-systems.js';
-import { BUNDLED_TOKEN_SCHEMA, DEFAULT_BASE_SYSTEM } from './system-schema.js';
+import { BUNDLED_TOKEN_SCHEMA, DEFAULT_BASE_SYSTEM, mapPaletteRoles } from './system-schema.js';
 
 export interface ExtractColorCount {
   readonly value: string;
@@ -727,18 +728,11 @@ export function promoteExtractToSystem(tokensJson: ExtractTokensJson, options: P
 }
 
 export function promotePaletteToSystem(hexes: readonly string[], options: PromotePaletteOptions): PromotedSystem {
-  const parsed = hexes.map((hex) => ({ hex: hex.trim(), color: parseColor(hex.trim()) })).filter((entry) => entry.color !== null) as Array<{ hex: string; color: Rgb }>;
-  const byLight = [...parsed].sort((a, b) => luminance(b.color) - luminance(a.color));
-  const bySat = [...parsed].sort((a, b) => saturation(b.color) - saturation(a.color) || luminance(b.color) - luminance(a.color));
-  const measured = new Map<string, { value: string; from: string }>();
-  if (byLight[0]) measured.set('bg', { value: byLight[0].hex, from: 'palette · 가장 밝음' });
-  if (byLight.length > 1) measured.set('fg', { value: byLight[byLight.length - 1]!.hex, from: 'palette · 가장 어두움' });
-  const accent = bySat.find((entry) => saturation(entry.color) > 0 && entry.hex !== measured.get('bg')?.value);
-  if (accent) measured.set('accent', { value: accent.hex, from: 'palette · 채도 최고' });
-
-  const slots: Map<string, SlotFill> = new Map(
-    [...measured.entries()].map(([token, got]) => [token, { ...got, kind: 'measured' as const }]),
-  );
+  const { roles, tokens, warnings } = mapPaletteRoles(hexes);
+  const slots = new Map<string, SlotFill>(tokens.map(({ token, value, from }) => [
+    token, { value, from, kind: 'measured' },
+  ]));
+  slots.set('bg', { value: roles.surface, from: 'palette · 가장 밝음', kind: 'measured' });
   const accentOn = pickAccentOn(slots.get('accent')?.value);
   if (accentOn) slots.set('accent-on', accentOn);
   const baseId = options.base ?? DEFAULT_BASE_SYSTEM;
@@ -756,12 +750,168 @@ export function promotePaletteToSystem(hexes: readonly string[], options: Promot
       provenance.filter((row) => paletteNames.has(row.token)),
       provenance.filter((row) => !paletteNames.has(row.token)),
       unread,
-      [],
+      warnings,
       { counts: assembled.coverage, baseId },
     ),
-    tokensCss: renderTokens(rows),
+    tokensCss: renderTokens(rows, warnings),
     provenance,
-    warnings: [],
+    warnings,
     coverage: assembled.coverage,
   };
+}
+
+function extractRecord(value: unknown, field: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${field}: expected an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+const canvasStyleRefs = new Map([
+  ['background-color', 'fill'], ['color', 'foreground'], ['font-family', 'font'],
+  ['font-size', 'fontSize'], ['border-radius', 'radius'],
+]);
+
+const nullableText = (value: unknown) => value === null || typeof value === 'string';
+
+function readCanvasSpec(raw: unknown) {
+  const spec = extractRecord(raw, 'spec');
+  const url = typeof spec.url === 'string' ? URL.parse(spec.url)?.href : undefined;
+  if (!url) throw new Error('spec.url: expected a valid URL');
+  if (typeof spec.slug !== 'string' || !spec.slug.trim()) throw new Error('spec.slug: expected text');
+  for (const key of ['title', 'description', 'lang']) {
+    if (!nullableText(spec[key])) throw new Error(`spec.${key}: expected text or null`);
+  }
+  const motion = extractRecord(spec.motion, 'spec.motion');
+  const textList = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === 'string');
+  for (const key of ['fontStacks', 'breakpoints', 'assetRefs', 'unresolved']) {
+    if (!textList(spec[key])) throw new Error(`spec.${key}: expected a list of text values`);
+  }
+  if (!textList(motion.keyframes) || typeof motion.honoursReducedMotion !== 'boolean') {
+    throw new Error('spec.motion: invalid keyframes or reduced-motion measurement');
+  }
+  for (const [key, required, nullable] of [
+    ['colors', ['name', 'value'], ['source']],
+    ['typeScale', ['role'], ['fontSize', 'letterSpacing', 'fontWeight', 'lineHeight']],
+    ['sections', ['id', 'selector'], ['display', 'columns', 'gap', 'padding', 'background']],
+  ] as const) {
+    const entries = spec[key];
+    if (!Array.isArray(entries)) throw new Error(`spec.${key}: expected an array`);
+    for (const rawEntry of entries) {
+      const entry = extractRecord(rawEntry, `spec.${key}`);
+      if (!required.every(field => typeof entry[field] === 'string') || !nullable.every(field => nullableText(entry[field]))) {
+        throw new Error(`spec.${key}: invalid entry`);
+      }
+    }
+  }
+  return { url, title: typeof spec.title === 'string' ? spec.title.trim() : '' };
+}
+
+// Limit imported CSS to inert colours, dimensions and font names. In particular,
+// site custom properties can contain images, URLs or escaped CSS functions.
+function inertToken(value: string): boolean {
+  return /^[\p{L}\p{N}\s#.,%/+_'"-]+$/u.test(value)
+    || /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([\w\s.,%/+\-]+\)$/i.test(value);
+}
+
+/** Read the derived WebClone JSON pair without opening captured HTML or assets. */
+export function canvasFromWebclone(raw: unknown) {
+  const pack = extractRecord(raw, 'pack');
+  const spec = readCanvasSpec(pack.spec);
+  const tokens = extractRecord(pack.tokens, 'tokens');
+  // The archive spec records the requested URL. Token geometry belongs to the
+  // final browser URL, which can legitimately differ after a redirect.
+  const measuredUrl = typeof tokens.url === 'string' ? URL.parse(tokens.url)?.href : undefined;
+  if (!measuredUrl) throw new Error('tokens.url: expected a valid URL');
+  const requestedUrl = tokens.requestedUrl === undefined
+    ? measuredUrl
+    : typeof tokens.requestedUrl === 'string' ? URL.parse(tokens.requestedUrl)?.href : undefined;
+  if (requestedUrl !== spec.url) {
+    throw new Error('tokens.requestedUrl: the files must come from the same WebClone capture. Re-export redirected captures with the current WebClone version.');
+  }
+  const title = spec.title || 'Site analysis';
+  const viewport = extractRecord(tokens.viewport, 'tokens.viewport');
+  const { w, h } = viewport;
+  if (!finite(w) || !finite(h) || w <= 0 || h <= 0) {
+    throw new Error('tokens.viewport: expected positive dimensions');
+  }
+
+  const layers: DesignLayer[] = [];
+  const layerTokens: Array<readonly [string, string]> = [];
+  const roleStyles = Object.entries(extractRecord(tokens.roles, 'tokens.roles')).map(([name, rawRole]) => {
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error('tokens.roles: invalid role name');
+    const { __box, ...style } = extractRecord(rawRole, `tokens.roles.${name}`);
+    const { x, y, w: width, h: height } = extractRecord(__box, `tokens.roles.${name}.__box`);
+    if (!finite(x) || !finite(y) || !finite(width) || !finite(height) || width < 0 || height < 0) {
+      throw new Error(`tokens.roles.${name}.__box: invalid bounds`);
+    }
+    const values = Object.entries(style).map(([key, value]) => {
+      if (value !== null && typeof value !== 'string') throw new Error(`tokens.roles.${name}.${key}: expected text or null`);
+      return [key, value] as const;
+    });
+    if (width > 0 && height > 0) {
+      const kind = name === 'button' ? 'button' : /^h[1-6]$|^(?:p|link)$/.test(name) ? 'text' : 'container';
+      const refs: Array<readonly [string, string]> = [];
+      for (const [property, rawValue] of values) {
+        const value = rawValue?.trim();
+        if (!/^[a-z]+(?:-[a-z]+)*$/.test(property) || !value || !inertToken(value)) continue;
+        const token = `--site-role-${name}--${property}`;
+        layerTokens.push([token, value]);
+        refs.push([canvasStyleRefs.get(property) ?? property, token]);
+      }
+      layers.push({ id: name, name, kind, bounds: { x, y, width, height }, tokenRefs: Object.fromEntries(refs) });
+    }
+    return [name, Object.fromEntries(values)] as const;
+  });
+  if (!layers.length) throw new Error('tokens.roles: no measured layers');
+
+  const properties = Object.entries(extractRecord(tokens.customProperties, 'tokens.customProperties'))
+    .map(([name, value]) => {
+      if (typeof value !== 'string') throw new Error(`tokens.customProperties.${name}: expected text`);
+      return [name, value.trim()] as const;
+    });
+  const extract: ExtractTokensJson = {
+    roles: Object.fromEntries(roleStyles),
+    customProperties: Object.fromEntries(properties),
+    paintedColors: readCanvasPaint(tokens.paintedColors),
+    typeScale: readCanvasTypeScale(tokens.typeScale),
+  };
+  const promoted = promoteExtractToSystem(extract, { id: 'site-analysis', name: title, sourceUrl: measuredUrl, base: '' });
+  const themeTokens = Object.fromEntries([
+    ...properties.filter(([key, value]) => /^--[\w-]+$/.test(key) && value && inertToken(value)),
+    ...promoted.provenance.filter(({ value }) => inertToken(value)).map(({ token, value }) => [`--${token}`, value]),
+    ...layerTokens,
+  ]);
+  const frame: DesignFrame = { id: 'site-analysis', title, stepId: null, device: 'web', width: w, height: h, layers };
+  return { title, frames: [frame], themeTokens };
+}
+
+function readCanvasPaint(raw: unknown): ExtractTokensJson['paintedColors'] {
+  if (raw == null) return null;
+  const paint = extractRecord(raw, 'tokens.paintedColors');
+  const read = (key: string): ExtractColorCount[] | undefined => {
+    const entries = paint[key];
+    if (entries === undefined) return undefined;
+    if (!Array.isArray(entries)) throw new Error(`tokens.paintedColors.${key}: expected an array`);
+    return entries.map((entry) => {
+      const { value, count } = extractRecord(entry, `tokens.paintedColors.${key}`);
+      if (typeof value !== 'string' || !finite(count) || count < 0) throw new Error(`tokens.paintedColors.${key}: invalid colour count`);
+      return { value, count };
+    });
+  };
+  return { backgrounds: read('backgrounds'), text: read('text'), strokes: read('strokes') };
+}
+
+function readCanvasTypeScale(raw: unknown): ExtractTokensJson['typeScale'] {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new Error('tokens.typeScale: expected an array');
+  return raw.map((entry) => {
+    const { size, count } = extractRecord(entry, 'tokens.typeScale');
+    if (!finite(size) || size <= 0 || (count !== undefined && (!finite(count) || count < 0))) {
+      throw new Error('tokens.typeScale: invalid step');
+    }
+    return { size, count };
+  });
 }

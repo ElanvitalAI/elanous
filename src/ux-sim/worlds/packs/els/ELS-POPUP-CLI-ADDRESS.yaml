@@ -14,3 +14,4 @@ fixture:
   overlayId: popup-test
   cols: 60
   rows: 20
+  hitlTimeoutMs: 0

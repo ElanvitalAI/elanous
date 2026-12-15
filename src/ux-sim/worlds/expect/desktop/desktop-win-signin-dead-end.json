@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-SIGNIN-DEAD-END": {
+      "expect": "green",
+      "greenSince": "2026-12-15 DESKTOP-WIN-SIGNIN-DEAD-END",
+      "reason": "Windows first run opens once without an AI and shows localized Settings guidance."
+    },
+    "desktop/DESKTOP-WIN-SIGNIN-DEAD-END-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 DESKTOP-WIN-SIGNIN-DEAD-END",
+      "reason": "Stops still offer retry, existing connections work and a later sign-in clears the no-AI choice."
+    }
+  }
+}

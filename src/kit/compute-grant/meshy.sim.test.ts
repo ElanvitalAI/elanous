@@ -5,51 +5,20 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { FAKE_MESHY_KEY, fakeMeshy } from '../../ux-sim/sim-world/simkit/atelier-gen3d-recover.js';
 import { readSeats, redeemCode, runOnSeat, seatBadge } from './client.js';
 import { holdMicros, parseGrantPolicy } from './policy.js';
 import { meshyAdapter } from './providers.js';
 import { makeGrantRelay, type GrantAuditRow } from './relay.js';
 import { GrantStore } from './store.js';
 
-const KEY = 'msy_SIMKEY0123456789abcdefINSTRUCTORSECRET';
+const KEY = FAKE_MESHY_KEY;
 const RELAY = 'http://relay.test';
 const policy = parseGrantPolicy({
   relay: { redeem_per_peer_per_min: 50 },
   // 출처: 내부 문서 `COMPUTE-GRANT` §9e sim fixture — one preview task = $0.40 (20 credits × $0.02)
-  jobs: { 'text-to-3d': { provider: 'meshy', image: 'meshy-7.5', max_seconds: 120, usd_per_run: 0.4, output_fields: ['taskId', 'modelUrl', 'thumbnailUrl', 'format', 'apiKey'] } },
+  jobs: { 'text-to-3d': { provider: 'meshy', image: 'meshy-7.5', max_seconds: 120, usd_per_run: 0.4, output_fields: ['taskId', 'requestId', 'modelUrl', 'thumbnailUrl', 'format', 'apiKey'] } },
 });
-
-function fakeMeshy(opts: { create?: 'ok' | 'refuse' | 'lost' | 'echo'; finish?: 'SUCCEEDED' | 'FAILED' | 'never'; busyOnce?: boolean } = {}) {
-  let busy = !!opts.busyOnce;
-  let running = 0; let peak = 0;
-  const tasks = new Map<string, { prompt: string; polls: number }>();
-  const auths = new Set<string>();
-  let n = 0;
-  const fetch = async (url: string, init: RequestInit): Promise<Response> => {
-    auths.add(new Headers(init.headers).get('authorization') ?? '');
-    const u = new URL(url);
-    if (init.method === 'POST' && u.pathname === '/openapi/v2/text-to-3d') {
-      if (opts.create === 'refuse') return Response.json({ message: 'Insufficient credits' }, { status: 402 });
-      if (opts.create === 'lost') throw new Error('socket hang up');
-      if (busy) { busy = false; return Response.json({ message: 'NoMorePendingTasks' }, { status: 429 }); }
-      if (opts.create === 'echo') return new Response(`bad gateway for Bearer ${KEY} (${KEY.slice(4, 30)})`, { status: 502 });
-      const id = `0193a1b2-task-${String(++n).padStart(4, '0')}`;
-      tasks.set(id, { prompt: JSON.parse(String(init.body)).prompt, polls: 0 });
-      running++; peak = Math.max(peak, running);
-      return Response.json({ result: id }, { status: 202 });
-    }
-    const m = /^\/openapi\/v2\/text-to-3d\/(.+)$/.exec(u.pathname);
-    const t = m ? tasks.get(m[1]!) : undefined;
-    if (!t) return Response.json({ message: 'not found' }, { status: 404 });
-    t.polls++;
-    if (opts.finish === 'never' || t.polls < 2) return Response.json({ id: m![1], status: 'IN_PROGRESS', progress: 40 });
-    if (opts.finish === 'FAILED') return Response.json({ id: m![1], status: 'FAILED', task_error: { message: `server error near ${KEY}` } });
-    running--;
-    const signed = `https://assets.meshy.test/${m![1]}/model.glb?Expires=1799999999&Signature=${'s'.repeat(700)}&Key-Pair-Id=K2ABCDEF`;
-    return Response.json({ id: m![1], status: 'SUCCEEDED', progress: 100, model_urls: { glb: signed, fbx: 'x' }, thumbnail_url: `https://assets.meshy.test/${m![1]}/preview.png`, api_key: KEY });
-  };
-  return { fetch, tasks, auths, peak: () => peak };
-}
 
 function world(meshy = fakeMeshy(), perSeat = 800_000, maxConcurrent = 8) {
   let clock = Date.parse('2027-01-04T01:00:00Z');
@@ -141,11 +110,11 @@ describe('GRANT-PROVIDER-MESHY — text → 3D through the relay, the key stays 
     for (const x of [refused, lost, echo, failed]) expect(x.leaked()).toBe(false);
   });
 
-  test('a task that does not finish before the deadline ends the run (charged — Meshy already took the task) · nothing is left polling', async () => {
+  test('a task that does not finish before the deadline ends the run (charged — Meshy already took the task) · keeps request_id for recovery', async () => {
     const w = world(fakeMeshy({ finish: 'never' }));
     const r = await w.run(await w.join('a'));
-    expect(r).toMatchObject({ ok: false, code: 'run-failed', left: '$0.40' });
-    expect(w.audit.at(-1)).toMatchObject({ event: 'run', outcome: 'error' });
+    expect(r).toMatchObject({ ok: false, code: 'run-failed', message: 'poll-timeout', left: '$0.40', requestId: '0193a1b2-task-0001' });
+    expect(w.audit.at(-1)).toMatchObject({ event: 'run', outcome: 'error', detail: 'poll-timeout', request_id: '0193a1b2-task-0001' });
   });
 
   test('a full class queues at the relay (never more open tasks than the cap) · Meshy\'s 429 = nothing created → asked again, charged once', async () => {
@@ -179,4 +148,18 @@ describe('GRANT-PROVIDER-MESHY — text → 3D through the relay, the key stays 
     // the queue still moves for the next run
     expect((await adapter.run(job, ctx('next', clock + 60_000))).ok).toBe(true); // 출처: 내부 문서 `COMPUTE-GRANT` §9i sim fixture
   });
+});
+
+test('Meshy create 429 at deadline is free and never posts again after waiting', async () => {
+  const job = policy.jobs['text-to-3d']!;
+  const deadlineMs = job.maxSeconds * 1000;
+  let clock = 0;
+  let posts = 0;
+  const adapter = meshyAdapter({
+    now: () => clock, sleep: async () => { clock = deadlineMs; },
+    fetch: async () => { posts++; return Response.json({ message: KEY }, { status: 429 }); },
+  });
+  const result = await adapter.run(job, { key: KEY, jobRef: 'fixture', deadlineMs, input: { prompt: 'chair' } });
+  expect(result).toMatchObject({ ok: false, detail: 'rate-limited', costMicros: 0, output: {} });
+  expect(posts).toBe(1);
 });

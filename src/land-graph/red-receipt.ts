@@ -29,7 +29,7 @@ export const MERGE_MAIN_STEP = 'merge-main';
 export const TSC_STEP = 'changed-tsc';
 export const TIMEOUT_EXIT = 124;
 
-export type RedKind = 'focused-only' | 'tsc-timeout' | 'merge-conflict' | 'launcher-infra' | 'infra-only' | 'other';
+export type RedKind = 'focused-only' | 'tsc-timeout' | 'merge-conflict' | 'launcher-infra' | 'infra-only' | 'no-focused-stage' | 'other';
 export interface RedVerdict { kind: RedKind; tscTimeout: boolean; focusedRed: boolean; other: string[] }
 
 /** Zero-step pregate launcher/infra failures (no stage ran on the PR — retryable infra, not an author pregate-red). */
@@ -57,11 +57,20 @@ export function isHealablePregateMergeMain(why: string | undefined): boolean {
   return (why ?? '').trim() === 'pregate RED: merge-main=1';
 }
 
+/** Only measured content failures may block pregate for another head. */
+export function contentRed(r: Pick<Receipt, 'red' | 'focusedBaseline'>): boolean {
+  const failed = r.red?.failed ?? [];
+  return failed.some(({ name, exit }) =>
+    exit !== TIMEOUT_EXIT && (name === TSC_STEP || name === 'rules-and-ratchets'
+      || (name === 'focused' && (!r.focusedBaseline || r.focusedBaseline.newFailures.length > 0))));
+}
+
 /** RED receipt → which red it is. Fail closed: an unknown empty-step RED is `other`. */
 export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
   if (!r.red) return null;
   const failed = r.red.failed;
-  if (!failed.length && isTransientPregateInfraFailure(r.red.failure)) {
+  if ((!failed.length && isTransientPregateInfraFailure(r.red.failure))
+    || (failed.length > 0 && failed.every(s => s.name === 'checkout' || s.name === 'install'))) {
     return { kind: 'launcher-infra', tscTimeout: false, focusedRed: false, other: [] };
   }
   const measuredFailures = failed.filter(s => s.name !== 'infra-error');
@@ -70,6 +79,11 @@ export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
   }
   if (measuredFailures.length > 0 && measuredFailures.every(s => s.name === MERGE_MAIN_STEP && s.exit === 1)) {
     return { kind: 'merge-conflict', tscTimeout: false, focusedRed: false, other: [] };
+  }
+  // AUTOPSY-LAND-NO-FOCUSED-STAGE: the light pregate records the missing focused stage as its own failed step
+  // (code diff, zero runnable tests). That is the focused-stage refusal, not a generic pregate-red.
+  if (measuredFailures.length > 0 && measuredFailures.every(s => s.name === 'no-focused-stage')) {
+    return { kind: 'no-focused-stage', tscTimeout: false, focusedRed: false, other: [] };
   }
   const tscTimeout = measuredFailures.some(s => s.name === TSC_STEP && s.exit === TIMEOUT_EXIT);
   const focusedRed = measuredFailures.some(s => FOCUSED_STEPS.has(s.name));

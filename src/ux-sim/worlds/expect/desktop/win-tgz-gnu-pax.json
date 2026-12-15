@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-TGZ-GNU-PAX": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-TGZ-GNU-PAX",
+      "reason": "Signed ustar, GNU and PAX archives install identical Korean paths and file bytes on Windows."
+    },
+    "desktop/WIN-TGZ-GNU-PAX-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15 WIN-TGZ-GNU-PAX",
+      "reason": "Links, devices, FIFO, escaping PAX paths and excess decompression are rejected."
+    }
+  }
+}

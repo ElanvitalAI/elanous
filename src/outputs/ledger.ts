@@ -2,6 +2,7 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSy
 import { dlopen, FFIType } from 'bun:ffi';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { acquireLockSync } from '../storage/file-lock.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { OUTPUT_KINDS, type OutputKind } from '../exec-requests/default-outputs.js';
 
@@ -57,27 +58,38 @@ function readEntries(file: string): { entries: OutputEntry[]; newline: boolean }
 }
 
 // Keep the lock inode in place: unlinking it lets a second writer lock a new inode while the first still holds the old one.
-const flock = dlopen(process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6',
-  { flock: { args: [FFIType.int, FFIType.int], returns: FFIType.int } }).symbols.flock;
-function acquireLock(file: string): () => void {
+// WIN-NATIVE-FALLBACK (12-14 elangram): libc is opened on first use, not at import — a module-level dlopen of libc.so.6
+// killed `eln nexus run` on Windows (error code 126) before the daemon could answer. Windows has no libc flock: its writers
+// take an exclusive-create lock file instead (src/storage/file-lock.ts · a holder that died is broken by its pid).
+let flockSymbol: ((fd: number, op: number) => number) | undefined;
+function flock(): (fd: number, op: number) => number {
+  if (flockSymbol) return flockSymbol;
+  const lib = dlopen(process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6',
+    { flock: { args: [FFIType.int, FFIType.int], returns: FFIType.int } });
+  return (flockSymbol = (fd, op) => lib.symbols.flock(fd, op) as number);
+}
+function acquireLock(file: string, platform: NodeJS.Platform): () => void {
+  if (platform === 'win32') return acquireLockSync(`${file}.xlock`, { breakDeadHolder: true, retryBusyMs: 10, maxTries: 500 });
+  const lock = flock();
   const fd = openSync(`${file}.lock`, 'a+', 0o600);
   const deadline = Date.now() + 5_000;
   try {
-    while (flock(fd, 2 | 4) !== 0) {
+    while (lock(fd, 2 | 4) !== 0) {
       if (Date.now() >= deadline) throw new Error('outputs ledger lock timed out');
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     }
   } catch (error) { closeSync(fd); throw error; }
-  return () => { try { flock(fd, 8); } finally { closeSync(fd); } };
+  return () => { try { lock(fd, 8); } finally { closeSync(fd); } };
 }
 
-/** The optional root keeps writers with an explicitly selected instance in the same universe. */
-export function recordOutput(output: NewOutput, root?: string): void {
+/** The optional root keeps writers with an explicitly selected instance in the same universe. `lockPlatform` = which writers'
+ *  lock to take (this platform's own; a test takes the Windows one anywhere). */
+export function recordOutput(output: NewOutput, root?: string, lockPlatform: NodeJS.Platform = process.platform): void {
   try {
     const instanceRoot = root ?? effectiveInstanceRoot();
     const file = ledgerPath(instanceRoot, kstMonth(new Date()));
     mkdirSync(join(instanceRoot, 'outputs'), { recursive: true, mode: 0o700 });
-    const release = acquireLock(file);
+    const release = acquireLock(file, lockPlatform);
     try {
       const { entries, newline } = readEntries(file);
       if (entries.some(entry => entry.source === output.source && entry.sourceId === output.sourceId

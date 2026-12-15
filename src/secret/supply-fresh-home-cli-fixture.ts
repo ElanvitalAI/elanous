@@ -17,7 +17,7 @@ registerSecretSupplyCommand(secret, {
         const lease = await issueStaticLease({ id, to, ...(ttlMs === undefined ? {} : { ttlMs }) }, {
           configDir: () => issuer,
           knownConfigRoots: () => [home],
-          readSourceValue: async () => canary,
+          readSourceValue: async () => { if (process.env.FIXTURE_READ_FAILURE === '1') throw new Error(canary); return canary; },
           log: () => {},
         });
         return lease.ok ? { ok: true, leaseId: lease.record.leaseId, expiresAt: Date.parse(lease.record.expiresAt) } : { ok: false, reason: lease.reason };

@@ -44,6 +44,8 @@ export interface RemoteUniversePolicy {
   readonly captureCacheS: number;
   readonly meshProbeTimeoutS: number;
   readonly ledgerMaxLines: number;
+  /** CHILD-HARNESS-BATCH-REMOTE-SPAWN-6 — a placed worker batch's receipt over ssh: inline limit · artifact cap · sweep · summary tail. */
+  readonly batchResult: { readonly inlineMaxMb: number; readonly artifactMaxMb: number; readonly artifactKeepH: number; readonly summaryTailChars: number; readonly artifactDir: string };
   readonly exit: { readonly fetchFailed: number; readonly patchHashMismatch: number; readonly patchApplyFailed: number; readonly prodRootRefused: number };
 }
 
@@ -58,6 +60,7 @@ export function parseRemoteUniversePolicy(doc: unknown, layout?: HostLayout): Re
   const patch = isObj(doc.patch) ? doc.patch : {};
   const t = isObj(doc.timeouts) ? doc.timeouts : {};
   const x = isObj(doc.exit_codes) ? doc.exit_codes : {};
+  const br = isObj(doc.batch_result) ? doc.batch_result : {};
   return {
     repoUrl: str(doc.repo_url, 'repo_url'), repoDir: resolveHostRef(doc.repo_dir, 'remote-universe.yaml: repo_dir', layout), cacheDir: resolveHostRef(doc.cache_dir, 'remote-universe.yaml: cache_dir', layout),
     stateRootDir: resolveHostRef(doc.state_root_dir, 'remote-universe.yaml: state_root_dir', layout),
@@ -67,6 +70,11 @@ export function parseRemoteUniversePolicy(doc: unknown, layout?: HostLayout): Re
     staleStateMin: pos(doc.stale_state_min, 'stale_state_min'), captureCacheS: pos(doc.capture_cache_s, 'capture_cache_s'),
     meshProbeTimeoutS: pos(isObj(doc.mesh) ? doc.mesh.probe_timeout_s : undefined, 'mesh.probe_timeout_s'),
     ledgerMaxLines: pos(doc.ledger_max_lines, 'ledger_max_lines'),
+    batchResult: {
+      inlineMaxMb: pos(br.inline_max_mb, 'batch_result.inline_max_mb'), artifactMaxMb: pos(br.artifact_max_mb, 'batch_result.artifact_max_mb'),
+      artifactKeepH: pos(br.artifact_keep_h, 'batch_result.artifact_keep_h'), summaryTailChars: pos(br.summary_tail_chars, 'batch_result.summary_tail_chars'),
+      artifactDir: ((d) => { if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(d)) throw new Error('remote-universe.yaml: batch_result.artifact_dir must be one plain directory name'); return d; })(str(br.artifact_dir, 'batch_result.artifact_dir')),
+    },
     exit: {
       fetchFailed: pos(x.fetch_failed, 'exit_codes.fetch_failed'), patchHashMismatch: pos(x.patch_hash_mismatch, 'exit_codes.patch_hash_mismatch'),
       patchApplyFailed: pos(x.patch_apply_failed, 'exit_codes.patch_apply_failed'), prodRootRefused: pos(x.prod_root_refused, 'exit_codes.prod_root_refused'),

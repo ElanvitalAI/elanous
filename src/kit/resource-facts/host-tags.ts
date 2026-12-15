@@ -20,6 +20,9 @@ export type RegistryState = typeof REGISTRY_STATES[number];
 export const REGISTRY_HEALTH = ['ready', 'degraded', 'down', 'sanitizing', 'onboarding', 'retired'] as const;
 export type RegistryHealth = typeof REGISTRY_HEALTH[number];
 
+/** GUARDIAN-GCP-SA: which GCP projects the census reads, as which service account, through which caller accounts. */
+export interface GcpCensusDoor { readonly projects: readonly string[]; readonly impersonate: string | null; readonly callers: readonly string[] }
+
 export interface HostTagSchema {
   readonly writers: readonly string[];
   readonly guardianWriters: readonly string[];
@@ -30,6 +33,9 @@ export interface HostTagSchema {
   readonly healthToRoute: Readonly<Record<string, HostHealth>>;
   readonly routeToHealth: Readonly<Record<string, string>>;
   readonly capacityFields: readonly string[];
+  /** GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: knob name → allowed range (`per_purpose` = written as `<name>.<route purpose>`) · the values
+   *  live in the registry row (meta.capacity) · optional so hand-built schemas (tests · sims) stay valid. */
+  readonly capacityKnobs?: Readonly<Record<string, CapacityKnobRule>>;
   readonly axes: Readonly<Record<string, { values?: readonly string[]; pattern?: RegExp }>>;
   readonly implies: Readonly<Record<string, readonly string[]>>;
   readonly purposeTags: Readonly<Record<string, string>>;
@@ -40,8 +46,12 @@ export interface HostTagSchema {
     /** a still-billing retired VM's estimated cost per day by provider (`default` for the rest) — the remnant_cost KPI. */
     readonly remnantUsdPerDay: Readonly<Record<string, number>>;
     /** CLOUD-INVENTORY-RECONCILE: every provider the full census must measure · the cloud-only deadline · the cost table cadence. */
-    readonly inventory?: { readonly providers: readonly string[]; readonly cloudOnlyDeadlineMin: number; readonly costReportEveryH: number } };
+    readonly inventory?: { readonly providers: readonly string[]; readonly cloudOnlyDeadlineMin: number; readonly costReportEveryH: number };
+    /** GUARDIAN-GCP-SA: the GCP census door — projects read as GUARDIAN's own SA (`{project}` in impersonate) through the callers in order. */
+    readonly gcpCensus?: GcpCensusDoor };
 }
+
+export interface CapacityKnobRule { readonly min: number; readonly max: number; readonly perPurpose: boolean; readonly integer?: boolean; readonly means: string }
 
 const positive = (v: unknown, key: string): number => {
   if (typeof v !== 'number' || !(v > 0)) throw new Error(`host-registry policy: ${key} must be a number > 0`);
@@ -93,6 +103,13 @@ export function parseHostTagSchema(text: string): HostTagSchema {
     healthToRoute: htr,
     routeToHealth: rec(d.route_to_health, 'route_to_health') as Record<string, string>,
     capacityFields: strs(d.capacity_fields ?? [], 'capacity_fields'),
+    capacityKnobs: Object.fromEntries(Object.entries(rec(d.capacity_knobs ?? {}, 'capacity_knobs')).map(([k, v]) => {
+      const r = rec(v, `capacity_knobs.${k}`);
+      if (typeof r.min !== 'number' || typeof r.max !== 'number' || !Number.isFinite(r.min) || !Number.isFinite(r.max) || r.min < 0 || r.max < r.min) {
+        throw new Error(`host-registry policy: capacity_knobs.${k} needs numbers 0 ≤ min ≤ max`);
+      }
+      return [k, { min: r.min, max: r.max, perPurpose: r.per_purpose === true, integer: r.integer === true, means: typeof r.means === 'string' ? r.means : '' }];
+    })),
     axes, implies, purposeTags, topics,
     reconcile: {
       providers: strs(r.providers ?? [], 'reconcile.providers'),
@@ -116,6 +133,14 @@ export function parseHostTagSchema(text: string): HostTagSchema {
           cloudOnlyDeadlineMin: positive(inv.cloud_only_deadline_min, 'reconcile.inventory.cloud_only_deadline_min'),
           costReportEveryH: positive(inv.cost_report_every_h, 'reconcile.inventory.cost_report_every_h'),
         } };
+      })()),
+      ...(r.gcp_census === undefined ? {} : (() => {
+        const g = rec(r.gcp_census, 'reconcile.gcp_census');
+        const projects = strs(g.projects, 'reconcile.gcp_census.projects');
+        if (!projects.length) throw new Error('host-registry policy: reconcile.gcp_census.projects must name a project');
+        const imp = g.impersonate;
+        if (imp !== undefined && imp !== null && (typeof imp !== 'string' || !/^[\w.{}-]+@[\w.{}-]+$/.test(imp))) throw new Error('host-registry policy: reconcile.gcp_census.impersonate must be a service account email');
+        return { gcpCensus: { projects, impersonate: typeof imp === 'string' ? imp : null, callers: strs(g.callers ?? [], 'reconcile.gcp_census.callers') } };
       })()),
     },
   };

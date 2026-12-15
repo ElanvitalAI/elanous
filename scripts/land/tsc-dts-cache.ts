@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { join } from 'node:path';
 import { compilerCrashed, type TscRadiusPolicy } from '../../src/kit/tsc-radius/index.js';
 import { chooseDtsSource, dtsToPrune, type DtsCache } from '../../src/kit/tsc-radius/dts.js';
-import { expandHome, withTscSlot } from '../../src/kit/tsc-radius/live.js';
+import { expandHome, withTscSlot, type WithTscSlotDeps } from '../../src/kit/tsc-radius/live.js';
 import { compilerLabel, git, withFileLock, type Judge } from './tsc-radius-process.js';
 
 export type Dts = { dir: string; main: string; kind: 'hit' | 'reuse' | 'emit'; extraRoots: string[]; ms: number };
@@ -32,7 +32,7 @@ function validDtsCaches(root: string): DtsCache[] {
 }
 
 /** The declaration cache for `main` (hit · reuse of an ancestor · single-flight emit). null = no overlay this run (logged). */
-export function ensureDts(main: string, tree: string, src: string, judge: Judge, policy: TscRadiusPolicy, say: (l: string) => void): Dts | null {
+export function ensureDts(main: string, tree: string, src: string, judge: Judge, policy: TscRadiusPolicy, say: (l: string) => void, slotDeps?: WithTscSlotDeps): Dts | null {
   const t0 = Date.now();
   const root = expandHome(policy.dts.dir);
   mkdirSync(root, { recursive: true });
@@ -62,7 +62,7 @@ export function ensureDts(main: string, tree: string, src: string, judge: Judge,
         const r = withTscSlot('land-full', `dts-emit:${main.slice(0, 12)}`, () => spawnSync(process.execPath, [judge.script, '--declaration', '--emitDeclarationOnly', '--noEmit', 'false', '--pretty', 'false', '--outDir', tmp, '-p', policy.radius.landConfig], {
           cwd: bt, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
           env: { ...process.env, NODE_OPTIONS: `--max-old-space-size=${Math.round(gb * 1024 * 1.5)}` },
-        }), undefined, judge.compiler.name, 'optional');
+        }), undefined, judge.compiler.name, 'optional', { ...slotDeps, policy });
         if ('refused' in r) { say(`TSC_DTS emit-refused no-free-slot (${r.refused.slice(0, 100)})`); return null; }
         if (compilerCrashed(r.status, `${r.stdout}${r.stderr}`) || !existsSync(tmp)) { say(`TSC_DTS emit-failed rc=${r.status}`); rmSync(tmp, { recursive: true, force: true }); return null; }
         rmSync(join(root, main), { recursive: true, force: true });

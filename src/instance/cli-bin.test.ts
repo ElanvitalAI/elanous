@@ -2,11 +2,11 @@
 // a bare `eln` there reads null and fails every write (release-traffic 11-27 22:21). These tests run the REAL release-traffic
 // reader in that environment.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { elnArgv, liveTrafficDeps, runTrafficNode } from '../res-graphs/release-traffic.js';
-import { elanousCliArgv, installedBin } from './cli-bin.js';
+import { cleanupWindowsOldUpdateFiles, elanousCliArgv, installedBin } from './cli-bin.js';
 import { effectiveInstanceRoot } from './resolve.js';
 
 const saved = { path: process.env.PATH, cwd: process.cwd(), state: process.env.ELANOUS_STATE_DIR, eln: process.env.ELANOUS_TRAFFIC_ELN, nodeEnv: process.env.NODE_ENV };
@@ -53,5 +53,131 @@ describe('cli-bin — a node never spawns a bare eln (cron PATH)', () => {
     } as never);
     expect(out.stateRoot).toBe(effectiveInstanceRoot());
     expect(out.stateRoot).not.toBe(dir);
+  });
+});
+
+describe('cleanupWindowsOldUpdateFiles — installer-owned scope (WIN-UPDATE-FILE-LOCK)', () => {
+  test('removes only installer-created bun.exe/shim .old-<pid> backups and preserves unrelated foo.old-123', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cli-bin-old-scope-'));
+    try {
+      const bunOld = join(dir, 'bun.exe.old-4242');
+      const elanousOld = join(dir, 'elanous.cmd.old-4242');
+      const elnOld = join(dir, 'eln.cmd.old-4242');
+      const unrelated = join(dir, 'foo.old-123');
+      const unrelatedExe = join(dir, 'other.exe.old-999');
+      const activeBun = join(dir, 'bun.exe');
+      for (const file of [bunOld, elanousOld, elnOld, unrelated, unrelatedExe, activeBun]) {
+        writeFileSync(file, 'data');
+      }
+      const res = cleanupWindowsOldUpdateFiles({ ...process.env, NODE_ENV: 'test' }, {
+        platform: 'win32',
+        cleanupDirs: [dir],
+      });
+      expect([...res.removed].sort()).toEqual([bunOld, elanousOld, elnOld].sort());
+      expect(res.skipped).toEqual([]);
+      expect(existsSync(bunOld)).toBe(false);
+      expect(existsSync(elanousOld)).toBe(false);
+      expect(existsSync(elnOld)).toBe(false);
+      expect(existsSync(unrelated)).toBe(true);
+      expect(existsSync(unrelatedExe)).toBe(true);
+      expect(existsSync(activeBun)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('honors installer aside manifest, keeps locked entries in manifest, and leaves unlisted files alone', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cli-bin-old-manifest-'));
+    try {
+      const prefix = join(root, 'prefix');
+      const binDir = join(prefix, 'bin');
+      const bunDir = join(root, 'LocalAppData', 'Elanous', 'runtime', 'bun', '1.4.2');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(bunDir, { recursive: true });
+
+      const lockedBunOld = join(bunDir, 'bun.exe.old-5001');
+      const freeShimOld = join(binDir, 'elanous.cmd.old-5001');
+      const unlistedBunOld = join(bunDir, 'bun.exe.old-7777');
+      const unrelated = join(binDir, 'foo.old-123');
+      for (const file of [lockedBunOld, freeShimOld, unlistedBunOld, unrelated]) {
+        writeFileSync(file, 'data');
+      }
+      const manifestPath = join(prefix, 'update-aside-cleanup.json');
+      writeFileSync(manifestPath, JSON.stringify({ version: 1, files: [lockedBunOld, freeShimOld, unrelated] }));
+
+      const env = {
+        ...process.env,
+        NODE_ENV: 'test',
+        ELANOUS_INSTALL_PREFIX: prefix,
+        ELANOUS_HOME: prefix,
+        LOCALAPPDATA: join(root, 'LocalAppData'),
+        HOME: root,
+      };
+      const first = cleanupWindowsOldUpdateFiles(env, {
+        platform: 'win32',
+        home: root,
+        unlink: (target) => {
+          if (target === lockedBunOld) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+          rmSync(target);
+        },
+      });
+      expect(first.removed).toEqual([freeShimOld]);
+      expect(first.skipped).toEqual([lockedBunOld]);
+      expect(existsSync(freeShimOld)).toBe(false);
+      expect(existsSync(lockedBunOld)).toBe(true);
+      expect(existsSync(unlistedBunOld)).toBe(true);
+      expect(existsSync(unrelated)).toBe(true);
+      expect(existsSync(manifestPath)).toBe(true);
+
+      // Next startup once the locked file is released removes it and deletes the empty manifest.
+      const second = cleanupWindowsOldUpdateFiles(env, { platform: 'win32', home: root });
+      expect(second.removed).toEqual([lockedBunOld]);
+      expect(second.skipped).toEqual([]);
+      expect(existsSync(lockedBunOld)).toBe(false);
+      expect(existsSync(manifestPath)).toBe(false);
+      expect(existsSync(unrelated)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('manifest in one prefix does not block fallback .old-* cleanup in another prefix without a manifest', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cli-bin-old-per-prefix-'));
+    try {
+      const prefixA = join(root, 'prefix-a');
+      const prefixB = join(root, 'prefix-b');
+      const binA = join(prefixA, 'bin');
+      const binB = join(prefixB, 'bin');
+      mkdirSync(binA, { recursive: true });
+      mkdirSync(binB, { recursive: true });
+
+      const listedA = join(binA, 'elanous.cmd.old-1001');
+      const unlistedA = join(binA, 'eln.cmd.old-1002');
+      const fallbackB = join(binB, 'elanous.cmd.old-2001');
+      const unrelatedB = join(binB, 'foo.old-123');
+      for (const file of [listedA, unlistedA, fallbackB, unrelatedB]) {
+        writeFileSync(file, 'data');
+      }
+      const manifestA = join(prefixA, 'update-aside-cleanup.json');
+      writeFileSync(manifestA, JSON.stringify({ version: 1, files: [listedA] }));
+
+      const env = {
+        ...process.env,
+        NODE_ENV: 'test',
+        ELANOUS_INSTALL_PREFIX: prefixA,
+        ELANOUS_HOME: prefixB,
+        HOME: root,
+      };
+      const res = cleanupWindowsOldUpdateFiles(env, { platform: 'win32', home: root });
+      expect([...res.removed].sort()).toEqual([listedA, fallbackB].sort());
+      expect(res.skipped).toEqual([]);
+      expect(existsSync(listedA)).toBe(false);
+      expect(existsSync(manifestA)).toBe(false);
+      expect(existsSync(unlistedA)).toBe(true);
+      expect(existsSync(fallbackB)).toBe(false);
+      expect(existsSync(unrelatedB)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

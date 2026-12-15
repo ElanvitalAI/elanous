@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-DEPUTY-EXEC-FAIL": {
+      "expect": "green",
+      "reason": "Guardian skips the dispatching duty for its own prescription. Another agent retains its duties, a repeat is covered only by completion under the current lease, and a failed command leaves the duty available for retry.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

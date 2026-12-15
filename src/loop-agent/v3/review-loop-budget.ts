@@ -84,7 +84,7 @@ export function identityMemo(file: string, live: IdentityDoors & {
     // Always yield the tick after a failed lookup, even if a delayed wake exceeded the miss TTL.
     return hit && (freshKey(hit, now) || (hit.v === null && hit.tickId === o.previousTickId)) ? hit.v : undefined;
   };
-  const warmAuthor = (w: ReviewWait, timeoutMs: number) => {
+  const warmAuthor = (w: Pick<ReviewWait, 'pr' | 'head' | 'trainRepo'>, timeoutMs: number) => {
     if (!live.authorFamilies || families(w) !== undefined) return;
     let v: readonly string[] | null;
     try { v = live.authorFamilies(w.pr, w.head, w.trainRepo, timeoutMs); } catch { v = null; }
@@ -119,6 +119,7 @@ export async function budgetWaits(o: {
   readonly policy?: TickBudgetPolicy;
   readonly startedMs: number;
   readonly needsAuthor?: (w: ReviewWait) => boolean;
+  readonly allowColdAuthor?: boolean;
 }): Promise<BudgetedWaits> {
   let policy: TickBudgetPolicy;
   try {
@@ -133,7 +134,8 @@ export async function budgetWaits(o: {
   // fingerprint never changed, so the incremental tick never measured them again · review running 0): a wait done with this very
   // fingerprint whose memo is incomplete now is dirty again (one re-measure per expiry · a new wait is dirty anyway).
   const doneBefore = readTickProgress(join(o.home, 'tick-progress.json'))?.done ?? {};
-  const complete = (w: ReviewWait) => o.memo.complete(w, pairsOf.get(w)!)
+  const identityComplete = (w: ReviewWait) => o.memo.complete(w, pairsOf.get(w)!);
+  const complete = (w: ReviewWait) => identityComplete(w)
     && (!o.needsAuthor?.(w) || o.memo.families(w) !== undefined);
   const items = o.waits.map(w => {
     const key = `${w.pr}@${w.head.toLowerCase()}|${w.trainRepo ?? ''}`;
@@ -154,7 +156,7 @@ export async function budgetWaits(o: {
     },
   });
   const ready: ReviewWait[] = []; const deferred: ReviewWait[] = [];
-  for (const w of o.waits) (complete(w) ? ready : deferred).push(w);
+  for (const w of o.waits) ((o.allowColdAuthor ? identityComplete(w) : complete(w)) ? ready : deferred).push(w);
   const line = `틱 예산 ${Math.round(policy.budgetMs / 1000)}s · 변경 ${outcome.dirty}/${o.waits.length} · 이번 틱 측정 ${outcome.processed.length} · 미측정 이월 ${deferred.length}`;
   return { deadlineMs, ready, deferred, outcome, line, backPressure: backPressureLine(o.agent, outcome) };
 }

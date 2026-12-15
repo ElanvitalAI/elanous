@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "13 land-train asks on a head whose PR-own diff carries an older settled classified FAIL are planned as 13 exact-head reviews (was 0); 2 r5-capped stay on the over-cap route; with 4 free slots the other 9 count as waiting."
+    },
+    "supervisors/REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "An exact-head settle answers the ask, a land-only wait keeps the identity carry, an in-flight equal-identity review blocks a second start, and a new own diff is reviewed."
+    },
+    "supervisors/REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD-EVENT": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "One ask through the train's real door is deduped inside the hold backoff and planned on the exact asked head and checkout."
+    },
+    "supervisors/REVIEW-LOOP-CANDIDATES-MATCH-TRAIN-HOLD-STALE-LAND": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A land row on the equal-identity older head next to the train's ask: merged, the wait keeps the asked head; unmerged, the old-head wait yields in either order; a different own diff is still reviewed."
+    }
+  }
+}

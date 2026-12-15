@@ -11,6 +11,8 @@ import type { NexusState } from '../state/state.js';
 import type { TabRegistry } from '../state/tab-registry.js';
 import { getTestStateRoot, nexusRootDir } from '../paths.js';
 import { jsonResponse } from './json-response.js';
+import { capsRows, detectWinNativeMode, needsWslRoutes, winNativeCaps } from '../../platform/win-native-caps.js';
+import type { LimitedMode } from '../../ui/windows-limited-mode.js';
 
 const UNKNOWN = 'unknown' as const;
 
@@ -36,6 +38,9 @@ interface HealthIdentityResolvers {
   universeRoot?: () => string;
   testStateRoot?: () => string | undefined;
   currentInstance?: () => { kind: string };
+  /** WIN-NATIVE-FALLBACK: the limited mode (a daemon on Windows itself) — default = this process's platform and env. */
+  limitedMode?: () => LimitedMode | null;
+  readCapsFile?: (path: string) => string;
 }
 
 let identityResolversForTesting: HealthIdentityResolvers | undefined;
@@ -114,6 +119,19 @@ export function handleHealth(
     byStatus[t.status] = (byStatus[t.status] ?? 0) + 1;
   }
   const setup = bind?.setup;
+  // WIN-NATIVE-FALLBACK (대표 12-14 17:0x): a daemon on Windows itself is the limited mode — the PWA shows its banner and
+  // the «Needs WSL» card from this (src/ui/windows-limited-mode.ts).
+  let limitedMode: LimitedMode | null = null;
+  try { limitedMode = (identityResolversForTesting?.limitedMode ?? detectWinNativeMode)(); } catch { limitedMode = null; }
+  let limitedModeCaps: { winNativeCaps?: ReturnType<typeof capsRows>; needsWslRoutes: string[] | null; winNativeCapsError?: 'unavailable' } | undefined;
+  if (limitedMode) {
+    try {
+      const caps = winNativeCaps({ readFile: identityResolversForTesting?.readCapsFile });
+      limitedModeCaps = { winNativeCaps: capsRows(caps), needsWslRoutes: needsWslRoutes(caps) };
+    } catch {
+      limitedModeCaps = { needsWslRoutes: null, winNativeCapsError: 'unavailable' };
+    }
+  }
   return jsonResponse({
     ok: true,
     nexusVersion: state.nexusVersion,
@@ -133,5 +151,6 @@ export function handleHealth(
     ...(setup?.mode === true
       ? { setupMode: true as const, setupMissing: setup.missing }
       : {}),
+    ...(limitedMode ? { limitedMode: { ...limitedMode, ...limitedModeCaps } } : {}),
   });
 }

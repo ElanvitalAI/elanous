@@ -1,0 +1,28 @@
+Copyright 2026 Elanvital
+Worker code is licensed under Apache License 2.0 (/licenses/LICENSE).
+
+MIT components include Microsoft TRELLIS.2/o-voxel, CuMesh, FlexGEMM,
+TripoSR and BiRefNet. The accompanying license files retain their upstream
+copyright and permission notices. Model cards accompany the public checkpoints.
+
+The v3 o-voxel build omits the upstream postprocess module. The worker
+uses BiRefNet for cutout and inherits the v3 torchmcubes compatibility module.
+See /licenses/README.md for attribution still under review.
+Eigen may be compiled into extensions. See /licenses/README.md for the
+corresponding source and notice review.
+
+FlashAttention uses BSD-3-Clause. PyTorch, torchvision and other wheel
+distributions retain license and notice files in their .dist-info directories.
+Apache-licensed distributions retain applicable bundled NOTICE files.
+Ubuntu package notices are under /usr/share/doc.
+
+The DINOv3 checkpoint is distributed subject to the Meta DINOv3 License.
+The contract accompanying the checkpoint is /licenses/DINOv3-License.md.
+
+This product includes NVIDIA CUDA runtime components. NVIDIA retains rights
+in its software. Distribution is subject to the CUDA 12.4.1 SDK agreement,
+including the applicable supplement and Attachment A, and any separately
+applicable NVIDIA library agreements (including cuDNN). Retain the NVIDIA
+notices and apply the applicable redistribution terms to recipients.
+https://docs.nvidia.com/cuda/archive/12.4.1/eula/index.html
+https://docs.nvidia.com/cudnn/reference/eula/

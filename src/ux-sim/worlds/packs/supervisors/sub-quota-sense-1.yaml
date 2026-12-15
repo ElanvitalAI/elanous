@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUB-QUOTA-SENSE-1
+    module: src/ux-sim/sim-world/supervisors/sub-quota-sense-1.ts

@@ -1,0 +1,7 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-DECIDE-CACHE-REPAIR-LANE
+    module: src/ux-sim/sim-world/land/LAND-DECIDE-CACHE-REPAIR-LANE.ts
+fixture:
+  staleLandCount: 104

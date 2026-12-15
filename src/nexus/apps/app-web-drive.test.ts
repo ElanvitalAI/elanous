@@ -5,6 +5,16 @@
 
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { personalSpaceFor } from '../../members/personal-space.js';
+import { createDevProxyRuntimeRef } from '../api/admin-dev-proxy.js';
+import { NexusEventBus } from '../api/event-bus.js';
+import { routeRequest } from '../api/http-server.js';
+import { createNexusState } from '../state/state.js';
+import { TabRegistry } from '../state/tab-registry.js';
+import { createAppCatalogStore, loadDesktopAppsPolicy } from './app-catalog.js';
 import { AppWebDriveStore, WebDriveError } from './app-web-drive.js';
 
 describe('APP-WEB-DRIVE (0.4.19): tenant-isolated file/folder object drive with quotas & revocable shares', () => {
@@ -91,4 +101,62 @@ describe('APP-WEB-DRIVE (0.4.19): tenant-isolated file/folder object drive with 
       db.close();
     }
   });
+});
+
+test('web Run keeps the deployed app origin and consented camera behind the shell frame guard', async () => {
+  const space = personalSpaceFor('alice');
+  const root = mkdtempSync(join(tmpdir(), 'app-web-cell-'));
+  try {
+    mkdirSync(join(root, 'chat'));
+    writeFileSync(join(root, 'chat', 'index.html'), '<html><head></head><body>Shell</body></html>');
+    const state = createNexusState({ nexusVersion: 'test', phase: 'test' });
+    const eventBus = new NexusEventBus();
+    const opts = {
+      state, eventBus, registry: new TabRegistry(state), staticDir: root, appCatalogRoot: root,
+      metaApi: { bearerToken: 'test-owner', noAuth: false },
+    };
+    const origin = 'https://shell.example.invalid';
+    const proxy = createDevProxyRuntimeRef();
+    const dispatch = (path: string, init?: RequestInit) =>
+      routeRequest(new Request(new URL(path, origin), init), opts, { upgrade: () => false }, null, proxy);
+    const shell = await dispatch('/app/chat/');
+    expect(shell?.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const shellHtml = await shell!.text();
+    expect(shellHtml).toContain('name="elanous-app-frame-guard"');
+    const framed = await dispatch('/app/chat/', {
+      headers: { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-site' },
+    });
+    expect(framed?.status).toBe(403);
+    const firstParty = await dispatch('/app/chat/', {
+      headers: { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin' },
+    });
+    expect(firstParty?.status).toBe(200);
+    expect(firstParty?.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
+
+    const manifest = {
+      id: 'photo-booth', name: 'Photo Booth', icon: '📸', publisher: 'Instructor',
+      description: 'Take a photo', permissions: ['camera'], entry: space.appOrigin('photo-booth'),
+    };
+    expect(createAppCatalogStore(root, loadDesktopAppsPolicy()).listInMarket({ manifest }).ok).toBe(true);
+    const run = (accept: string | null) => dispatch('/v1/apps/catalog/photo-booth/run', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-owner', 'content-type': 'application/json' },
+      body: JSON.stringify({ accept }),
+    });
+    const consent = await run(null);
+    expect(consent?.status).toBe(409);
+    const ask = await consent!.json();
+    expect([ask.error, ask.permissions, ask.consentKey]).toEqual([
+      'consent-required', ['camera'], '1.0.0|https://photo-booth--alice.elanous.app/|camera|',
+    ]);
+
+    const opened = await run(ask.consentKey);
+    expect(opened?.status).toBe(200);
+    expect(await opened!.json()).toMatchObject({
+      app: { permissions: ['camera'] },
+      open: { id: 'photo-booth', entry: 'https://photo-booth--alice.elanous.app/' },
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

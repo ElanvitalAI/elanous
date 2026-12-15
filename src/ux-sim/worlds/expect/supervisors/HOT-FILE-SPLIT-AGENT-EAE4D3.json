@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-AGENT-EAE4D3": {
+      "expect": "green",
+      "reason": "The shipped scale and execution safeguards compile identically to inline declarations, and a self-reference is refused.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

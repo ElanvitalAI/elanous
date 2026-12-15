@@ -108,7 +108,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         review.metrics.review_tick_health, prescriptions[0]?.stage, prescriptions[0]?.cause_key,
         testRun.metrics.test_run_queued, testRun.metrics.test_run_oldest_wait, testRun.metrics.test_run_running,
         testRun.metrics.test_run_queued_not_running, prescriptions[1]?.stage, prescriptions[1]?.cause_key];
-      const expected = [0, 4, 43, 43, 'review', 'review_tick_health', 148, 44, 0, 21, 'judge', 'test_run_oldest_wait'];
+      const expected = [0, 4, 43, 1, 'review', 'review_tick_health', 148, 44, 0, 21, 'judge', 'test_run_oldest_wait'];
       ctx.recorder.event('doctor-ledger-replay', { actual, prescriptions });
       return JSON.stringify(actual) === JSON.stringify(expected)
         && prescriptions[1]?.cause_reason?.includes('ready_to_claim_per_hour is not binding')
@@ -152,7 +152,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const common = { ready_to_claim_per_hour: 4, 'target:lands_per_hour': 50, idle_with_work: 0,
         claim_requests_unanswered: 0, lands_per_hour: 1 };
       const facts = [
-        eventFacts(replayAt, { ...common, review_tick_health: 43, review_waiting: 0, review_held_prs: 4, review_tick_gap_min: 11 }),
+        eventFacts(replayAt, { ...common, review_tick_health: 1, review_waiting: 0, review_held_prs: 4, review_tick_gap_min: 11 }),
         eventFacts(testRunAt, { ...common, review_tick_health: 0, test_run_queued: 148, test_run_oldest_wait: 44, test_run_queued_not_running: 21 }),
       ];
       const actual = await Promise.all(facts.map(async (observation, index) => {

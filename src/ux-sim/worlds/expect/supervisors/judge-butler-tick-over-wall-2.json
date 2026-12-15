@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-BUTLER-TICK-OVER-WALL-2": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The live tick hits a blocked file read in an isolated universe and the next live tick carries PR facts. A separate large-ledger tick reads the lease file once, completes collect prep within policy, and writes a fresh report. The tick with 4,000 sim evidence commands discovers worlds once, reads both packs once each, and completes its body within policy."
+    }
+  }
+}

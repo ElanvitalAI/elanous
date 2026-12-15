@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-STUDIO-MCP-VIDEO": { "expect": "green", "reason": "Studio stdio and the tour screen use class video seats, enforce the cap and submit ten seconds.", "greenSince": "2026-12-15" }
+  }
+}

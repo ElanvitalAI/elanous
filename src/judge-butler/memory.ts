@@ -69,6 +69,12 @@ export interface ButlerState {
   lastSignPassAt?: string;
   /** JUDGE-TICK-COMPLETE: cells whose sign the last tick deferred past its deadline — their actions run first next tick. */
   signCarry?: string[];
+  workCarry?: string[];
+  reportCarry?: string[];
+  queueReadCarry?: string[];
+  wakeCarry?: string[];
+  simLinkCursor?: string;
+  greenEvidenceCursor?: string;
 }
 export const emptyState = (): ButlerState => ({ version: null, signed: {}, reversed: {}, sent: {}, frozenLast: {}, voiceTurns: [], lastDigestAt: null, lastTickAt: null });
 

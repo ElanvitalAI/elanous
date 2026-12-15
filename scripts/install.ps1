@@ -2,6 +2,7 @@
 param(
   [string] $Prefix,
   [string] $Source,
+  [switch] $Yes, # Already non-interactive; accepted for release updates.
   [switch] $NoModifyPath,
   [switch] $NoBootstrapBun,
   [switch] $Help,
@@ -21,8 +22,8 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
   @'
-Usage: powershell -File scripts/install.ps1 [-Prefix PATH] [-Source PATH.tgz|URL] [-NoModifyPath] [-NoBootstrapBun] [-Help]
-       powershell -File scripts/install.ps1 [--prefix PATH] [--source PATH.tgz|URL] [--no-modify-path] [--no-bootstrap-bun] [--help]
+Usage: powershell -File scripts/install.ps1 [-Prefix PATH] [-Source PATH.tgz|URL] [-Yes] [-NoModifyPath] [-NoBootstrapBun] [-Help]
+       powershell -File scripts/install.ps1 [--prefix PATH] [--source PATH.tgz|URL] [--yes] [--no-modify-path] [--no-bootstrap-bun] [--help]
 
 Install elanous into a versioned layout.
   Prefix / --prefix               installation root (default: $ELANOUS_INSTALL_PREFIX or %LOCALAPPDATA%\elanous)
@@ -35,9 +36,94 @@ Install elanous into a versioned layout.
 '@ | Write-Output
 }
 
+$script:installTxCommitted = $false
+$script:installTxRolledBack = $false
+$script:bunSwap = $null
+$script:elanousShimSwap = $null
+$script:elnShimSwap = $null
+$script:currentLink = $null
+$script:previousCurrentTarget = $null
+$script:profileModifiedPath = $null
+$script:profileContentBefore = $null
+$script:userPathModified = $false
+$script:previousUserPath = $null
+$script:prefixInstallJsonPath = $null
+$script:prefixInstallJsonExistedBefore = $false
+$script:prefixInstallJsonContentBefore = $null
+$script:prefixInstallJsonModified = $false
+
+function Write-LockStep([string] $Step, [string] $Status, [string] $Target) {
+  [Console]::Out.WriteLine("WIN-LOCK-STEP: $Step $Status $Target")
+}
+
+function Invoke-InstallRollback {
+  if ($script:installTxCommitted -or $script:installTxRolledBack) { return }
+  $needsJunctionRestore = $false
+  if ($script:currentLink -and $script:previousCurrentTarget) {
+    $currentAfter = Get-JunctionTarget $script:currentLink
+    $needsJunctionRestore = ($currentAfter -ne $script:previousCurrentTarget)
+  }
+  $hasMutation = ($null -ne $script:bunSwap) -or ($null -ne $script:elanousShimSwap) -or ($null -ne $script:elnShimSwap) -or $needsJunctionRestore -or ($null -ne $script:profileModifiedPath) -or $script:userPathModified -or $script:prefixInstallJsonModified
+  if (-not $hasMutation) { return }
+  $script:installTxRolledBack = $true
+  $failedPaths = New-Object 'System.Collections.Generic.List[string]'
+  if ($script:prefixInstallJsonModified -and $script:prefixInstallJsonPath) {
+    try {
+      if ($script:prefixInstallJsonExistedBefore) {
+        [IO.File]::WriteAllText($script:prefixInstallJsonPath, $script:prefixInstallJsonContentBefore)
+      } else {
+        if (Test-Path -LiteralPath $script:prefixInstallJsonPath) {
+          Remove-Item -LiteralPath $script:prefixInstallJsonPath -Force -ErrorAction Stop
+        }
+      }
+    } catch {
+      $failedPaths.Add($script:prefixInstallJsonPath)
+    }
+  }
+  if ($script:userPathModified) {
+    try { [Environment]::SetEnvironmentVariable('Path', $script:previousUserPath, 'User') } catch { $failedPaths.Add('User:PATH') }
+  }
+  if ($script:profileModifiedPath -and (Test-Path -LiteralPath $script:profileModifiedPath)) {
+    try { [IO.File]::WriteAllText($script:profileModifiedPath, $script:profileContentBefore) } catch { $failedPaths.Add($script:profileModifiedPath) }
+  }
+  if ($needsJunctionRestore) {
+    try { Set-Junction $script:currentLink $script:previousCurrentTarget -IsRollback } catch { $failedPaths.Add($script:currentLink) }
+  }
+  if ($script:elnShimSwap) {
+    Restore-ReplacedFile $script:elnShimSwap.path $script:elnShimSwap.aside $script:elnShimSwap.existedBefore
+    if ($script:elnShimSwap.aside -and (Test-Path -LiteralPath $script:elnShimSwap.aside)) { $failedPaths.Add([string]$script:elnShimSwap.path) }
+  }
+  if ($script:elanousShimSwap) {
+    Restore-ReplacedFile $script:elanousShimSwap.path $script:elanousShimSwap.aside $script:elanousShimSwap.existedBefore
+    if ($script:elanousShimSwap.aside -and (Test-Path -LiteralPath $script:elanousShimSwap.aside)) { $failedPaths.Add([string]$script:elanousShimSwap.path) }
+  }
+  if ($script:bunSwap) {
+    Restore-ReplacedFile $script:bunSwap.path $script:bunSwap.aside $script:bunSwap.existedBefore
+    if ($script:bunSwap.aside -and (Test-Path -LiteralPath $script:bunSwap.aside)) { $failedPaths.Add([string]$script:bunSwap.path) }
+    if ($env:OS -ne 'Windows_NT') {
+      $unixBun = Join-Path (Split-Path -Parent $script:bunSwap.path) 'bun'
+      if (Test-Path -LiteralPath $script:bunSwap.path) {
+        Copy-Item -LiteralPath $script:bunSwap.path -Destination $unixBun -Force -ErrorAction SilentlyContinue
+        try { & chmod +x $unixBun 2>$null } catch { }
+      } elseif (-not $script:bunSwap.existedBefore) {
+        Remove-Item -LiteralPath $unixBun -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+  if ($failedPaths.Count -gt 0) {
+    foreach ($failedPath in $failedPaths) {
+      Write-LockStep 'rollback' 'partial' $failedPath
+    }
+    return
+  }
+  $rollbackTarget = if ($Prefix) { $Prefix } else { 'install-prefix' }
+  Write-LockStep 'rollback' 'rolled-back' $rollbackTarget
+}
+
 function Fail([string] $Message, [int] $Code) {
+  Invoke-InstallRollback
   [Console]::Error.WriteLine("ERROR: $Message")
-  exit $Code
+  exit $(if ($Code -ne 0) { $Code } else { 1 })
 }
 
 # PowerShell 5.1 parses BOM-less scripts as ANSI. Keep translated messages ASCII in source and decode at runtime.
@@ -126,26 +212,145 @@ function Test-Sha512Integrity([string] $Path, [string] $Integrity) {
   return $actual -ceq $Integrity
 }
 
-function Set-Junction([string] $Link, [string] $Target) {
+function Set-Junction([string] $Link, [string] $Target, [switch] $IsRollback) {
+  $previousTarget = Get-JunctionTarget $Link
+  $removedExisting = $false
   if ($env:OS -ne 'Windows_NT') {
     if (Test-Path -LiteralPath $Link) {
       $item = Get-Item -LiteralPath $Link -Force
       if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail "$Link exists and is not a symbolic link - refusing to replace it" 1 }
       Remove-Item -LiteralPath $Link -Force
+      $removedExisting = $true
     }
-    New-Item -ItemType SymbolicLink -Path $Link -Target $Target | Out-Null
+    try {
+      if (-not $IsRollback -and $env:ELANOUS_TEST_FAIL_STEP -eq 'junction-create') { throw 'injected junction-create failure' }
+      New-Item -ItemType SymbolicLink -Path $Link -Target $Target | Out-Null
+    } catch {
+      $createError = $_.Exception.Message
+      if ($removedExisting -and $previousTarget -and -not (Test-Path -LiteralPath $Link)) {
+        try { New-Item -ItemType SymbolicLink -Path $Link -Target $previousTarget | Out-Null } catch { }
+      }
+      throw $createError
+    }
     return
   }
   if (Test-Path -LiteralPath $Link) {
     $item = Get-Item -LiteralPath $Link -Force
     if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail "$Link exists and is not a junction - refusing to replace it" 1 }
     & cmd.exe /d /c rmdir "$Link" | Out-Null
+    $removedExisting = $true
   }
-  New-Item -ItemType Junction -Path $Link -Target $Target | Out-Null
+  try {
+    if (-not $IsRollback -and $env:ELANOUS_TEST_FAIL_STEP -eq 'junction-create') { throw 'injected junction-create failure' }
+    New-Item -ItemType Junction -Path $Link -Target $Target | Out-Null
+  } catch {
+    $createError = $_.Exception.Message
+    if ($removedExisting -and $previousTarget -and -not (Test-Path -LiteralPath $Link)) {
+      try { New-Item -ItemType Junction -Path $Link -Target $previousTarget | Out-Null } catch { }
+    }
+    throw $createError
+  }
+}
+
+function Restore-ReplacedFile([string] $Path, [string] $AsidePath, [bool] $ExistedBefore) {
+  if ($AsidePath -and (Test-Path -LiteralPath $AsidePath)) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    Move-Item -LiteralPath $AsidePath -Destination $Path -Force -ErrorAction SilentlyContinue
+  } elseif (-not $ExistedBefore) {
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Install-BinaryWithRenameAside([string] $SourcePath, [string] $Destination) {
+  $existedBefore = Test-Path -LiteralPath $Destination
+  $aside = $null
+  if ($existedBefore) {
+    $aside = "$Destination.old-$PID"
+    Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+    try {
+      Move-Item -LiteralPath $Destination -Destination $aside -Force
+      Write-LockStep 'bun-rename-aside' 'ok' $aside
+    } catch {
+      throw "file lock prevented renaming $Destination ($($_.Exception.Message)). Next: stop running elanous processes (eln nexus stop) and retry."
+    }
+  }
+  try {
+    Copy-Item -LiteralPath $SourcePath -Destination $Destination -Force
+    Write-LockStep 'bun-copy' 'ok' $Destination
+  } catch {
+    $copyError = $_.Exception.Message
+    if ($aside -and (Test-Path -LiteralPath $aside)) {
+      Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+      Move-Item -LiteralPath $aside -Destination $Destination -Force -ErrorAction SilentlyContinue
+    }
+    throw "file lock prevented updating $Destination ($copyError). Next: stop running elanous processes (eln nexus stop) and retry."
+  }
+  return @{ path = $Destination; aside = $aside; existedBefore = $existedBefore }
+}
+
+function Set-ShimAtomic([string] $Path, [string] $Content) {
+  $existedBefore = Test-Path -LiteralPath $Path
+  $tmp = "$Path.tmp-$PID"
+  $aside = $null
+  try {
+    Set-Content -LiteralPath $tmp -Value $Content -NoNewline -Encoding ascii
+    Write-LockStep 'shim-stage' 'ok' $tmp
+    if ($existedBefore) {
+      $aside = "$Path.old-$PID"
+      Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+      Move-Item -LiteralPath $Path -Destination $aside -Force
+    }
+    if ($env:ELANOUS_TEST_FAIL_STEP -eq 'eln-shim-swap' -and (Split-Path -Leaf $Path) -eq 'eln.cmd') {
+      throw 'EPERM: injected eln-shim-swap failure'
+    }
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+    Write-LockStep 'shim-swap' 'ok' $Path
+    return @{ path = $Path; aside = $aside; existedBefore = $existedBefore }
+  } catch {
+    $shimError = $_.Exception.Message
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    Restore-ReplacedFile $Path $aside $existedBefore
+    throw "file lock prevented updating $Path ($shimError). Next: stop running elanous processes (eln nexus stop) and retry."
+  }
+}
+
+function Get-JunctionTarget([string] $Link) {
+  if (-not (Test-Path -LiteralPath $Link)) { return $null }
+  $item = Get-Item -LiteralPath $Link -Force
+  if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+  $resolvedTarget = $null
+  if ($item.PSObject.Properties['LinkTarget'] -and $item.LinkTarget) { $resolvedTarget = [string]$item.LinkTarget }
+  elseif ($item.Target) { $resolvedTarget = [string](@($item.Target)[0]) }
+  if ($resolvedTarget -and $resolvedTarget -match '^(?:\\\\\?\\|\\\?\?\\)([A-Za-z]:\\.*)$') { $resolvedTarget = $Matches[1] }
+  return $resolvedTarget
+}
+
+function Write-AsideCleanupManifest([string] $InstallPrefix, [string[]] $NewAsidePaths) {
+  $validNew = @($NewAsidePaths | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+  if ($validNew.Count -eq 0) { return }
+  $manifestPath = Join-Path $InstallPrefix 'update-aside-cleanup.json'
+  $existing = @()
+  if (Test-Path -LiteralPath $manifestPath) {
+    try {
+      $parsed = Read-Text $manifestPath | ConvertFrom-Json
+      if ($parsed -and $parsed.files) { $existing = @($parsed.files | Where-Object { $_ -is [string] -and $_ }) }
+    } catch { $existing = @() }
+  }
+  $merged = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($entry in ($existing + $validNew)) {
+    $value = [string]$entry
+    if ($value -and -not $merged.Contains($value)) { $merged.Add($value) }
+  }
+  $payload = [ordered]@{ version = 1; files = [string[]]$merged.ToArray() }
+  if ($env:ELANOUS_TEST_FAIL_STEP -eq 'cleanup-manifest') {
+    throw 'injected cleanup-manifest failure'
+  }
+  ($payload | ConvertTo-Json -Compress) | Set-Content -LiteralPath $manifestPath -NoNewline -Encoding ascii
 }
 
 for ($index = 0; $index -lt $RemainingArgs.Count; $index++) {
   switch ($RemainingArgs[$index]) {
+    '--yes' { $Yes = $true }
     '--help' { $Help = $true }
     '--prefix' {
       if ($index + 1 -ge $RemainingArgs.Count) { Fail '--prefix needs a path' 2 }
@@ -162,6 +367,12 @@ for ($index = 0; $index -lt $RemainingArgs.Count; $index++) {
 }
 
 if ($Help) { Show-Usage; exit 0 }
+
+# Stay unattended by default. Tests trap the confirmation boundary before any download.
+function Confirm-Installation {
+  if ($env:ELANOUS_INSTALL_TEST_FAIL_PROMPT -eq '1') { Fail 'unexpected confirmation prompt' 1 }
+}
+if (-not $Yes) { Confirm-Installation }
 $installLang = if ($env:ELANOUS_INSTALL_LANG) { $env:ELANOUS_INSTALL_LANG } else { [Globalization.CultureInfo]::CurrentUICulture.Name }
 $installLang = if ($installLang -match '^ko(?:-|$)') { 'ko' } else { 'en' }
 
@@ -200,6 +411,7 @@ $installerPath = if ($scriptDir) { Join-Path $scriptDir 'install.sh' } else { $n
 $requiredCommands = Get-RequiredCommands $installerPath
 $missingGit = -not (Get-Command git -ErrorAction SilentlyContinue)
 $bootstrappedBun = $false
+$script:bunSwap = $null
 $installerUserHome = Resolve-InstallerUserHome
 $bunUserBin = if ($installerUserHome) { Join-Path (Join-Path $installerUserHome '.bun') 'bin' } else { $null }
 if (-not (Get-Command bun -ErrorAction SilentlyContinue) -and $bunUserBin -and (Test-Path -LiteralPath (Join-Path $bunUserBin 'bun.exe') -PathType Leaf)) {
@@ -235,6 +447,8 @@ if (Get-Command bun -ErrorAction SilentlyContinue) {
     $pinnedBunAvailable = ($LASTEXITCODE -eq 0 -and $installedBunVersion -eq $bunVersion)
   } catch { $pinnedBunAvailable = $false }
 }
+$tempDirectory = $null
+try {
 if (-not $pinnedBunAvailable) {
   if ($NoBootstrapBun) { Fail "$(Say 'install pinned Bun version:' '\uc9c0\uc815\ub41c Bun \ubc84\uc804\uc744 \uc124\uce58\ud558\uc138\uc694:') $bunVersion" 127 }
   # Keep the installer-pinned runtime isolated; never replace a user's shared ~/.bun/bin/bun.exe.
@@ -292,7 +506,8 @@ if (-not $pinnedBunAvailable) {
     $downloadedBunVersion = (& $bunExecutable --version 2>$null | Select-Object -Last 1).Trim()
     if ($LASTEXITCODE -ne 0 -or $downloadedBunVersion -ne $bunVersion) { Fail "downloaded bun version mismatch: expected $bunVersion actual $downloadedBunVersion" 1 }
     New-Item -ItemType Directory -Force -Path $bunBin | Out-Null
-    Copy-Item -LiteralPath $bunExecutable -Destination (Join-Path $bunBin 'bun.exe') -Force
+    $bunDest = Join-Path $bunBin 'bun.exe'
+    $script:bunSwap = [hashtable](Install-BinaryWithRenameAside $bunExecutable $bunDest)
     # Keep the test universe executable on Unix PowerShell; Windows resolves bun.exe as bun.
     if ($env:OS -ne 'Windows_NT') {
       Copy-Item -LiteralPath (Join-Path $bunBin 'bun.exe') -Destination (Join-Path $bunBin 'bun') -Force
@@ -320,6 +535,14 @@ $markerStart = '# >>> elanous installer PATH >>>'
 $markerEnd = '# <<< elanous installer PATH <<<'
 New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
 $Prefix = (Resolve-Path -LiteralPath $Prefix).Path
+$script:prefixInstallJsonPath = Join-Path -Path $Prefix -ChildPath 'install.json'
+if (Test-Path -LiteralPath $script:prefixInstallJsonPath -PathType Leaf) {
+  $script:prefixInstallJsonExistedBefore = $true
+  $script:prefixInstallJsonContentBefore = Read-Text $script:prefixInstallJsonPath
+} else {
+  $script:prefixInstallJsonExistedBefore = $false
+  $script:prefixInstallJsonContentBefore = $null
+}
 $pathLiteral = (Join-Path $Prefix 'bin').Replace("'", "''")
 $pathLine = '$env:PATH = ''' + $pathLiteral + ''' + [IO.Path]::PathSeparator + $env:PATH'
 if (-not $NoModifyPath) {
@@ -338,7 +561,6 @@ if (-not $NoModifyPath) {
 $tempDirectory = Join-Path ([IO.Path]::GetTempPath()) ("elanous-install-" + [guid]::NewGuid().ToString('N'))
 $metadataCommit = $null
 $versionSuffix = ''
-try {
   New-Item -ItemType Directory -Force -Path $tempDirectory | Out-Null
   $installTarball = Join-Path $tempDirectory 'package.tgz'
   if ($releaseDirectory) {
@@ -455,20 +677,39 @@ try {
 
   $installedEntrypoint = Join-Path $versionDirectory 'node_modules\elanous\bin\elanous.mjs'
   if (-not (Test-Path -LiteralPath $installedEntrypoint -PathType Leaf)) { Fail "installed elanous entrypoint missing: $installedEntrypoint" 1 }
-  Set-Junction (Join-Path $Prefix 'current') $versionDirectory
+  $currentLink = Join-Path $Prefix 'current'
+  $script:currentLink = $currentLink
+  if (Test-Path -LiteralPath $currentLink) {
+    $currentItem = Get-Item -LiteralPath $currentLink -Force
+    if (-not ($currentItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Fail "$currentLink exists and is not a junction - refusing to replace it" 1 }
+  }
+  $previousCurrentTarget = Get-JunctionTarget $currentLink
+  $script:previousCurrentTarget = $previousCurrentTarget
 
   $binDirectory = Join-Path $Prefix 'bin'
   New-Item -ItemType Directory -Force -Path $binDirectory | Out-Null
   $shimPath = Join-Path $binDirectory 'elanous.cmd'
   # The shim names bun by its absolute path so `elanous` works in a shell whose PATH lacks ~\.bun\bin.
   $shimContent = "@echo off`r`nrem elanous-wrapper`r`n`"$bunPath`" `"%~dp0..\current\node_modules\elanous\bin\elanous.mjs`" %*`r`n"
-  Set-Content -LiteralPath $shimPath -Value $shimContent -NoNewline -Encoding ascii
   $elnShim = Join-Path $binDirectory 'eln.cmd'
   if ((Test-Path -LiteralPath $elnShim) -and ((Get-Item -LiteralPath $elnShim -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
       (Read-Text $elnShim) -notmatch '(?m)^rem elanous-wrapper\r?$')) {
     Fail "eln shim exists and is not installer-owned; refusing to overwrite or claim it: $elnShim" 1
   }
-  Set-Content -LiteralPath $elnShim -Value $shimContent -NoNewline -Encoding ascii
+  $script:elanousShimSwap = $null
+  $script:elnShimSwap = $null
+  try {
+    $script:elanousShimSwap = [hashtable](Set-ShimAtomic $shimPath $shimContent)
+    # Stage to a temp file and swap instead of direct Set-Content -LiteralPath $elnShim -Value $shimContent so readers never see a half-written shim.
+    $script:elnShimSwap = [hashtable](Set-ShimAtomic $elnShim $shimContent)
+    # Switch the current junction only after bun.exe and both shims succeeded so failures never leave a half-switched install.
+    Set-Junction (Join-Path $Prefix 'current') $versionDirectory
+    Write-LockStep 'junction-switch' 'ok' $currentLink
+  } catch {
+    $swapError = $_.Exception.Message
+    Invoke-InstallRollback
+    Fail $swapError 1
+  }
 
   $processPathEntries = @(($env:PATH -split [regex]::Escape([string][IO.Path]::PathSeparator)) | Where-Object {
     $_ -and -not [string]::Equals([string]$_, $binDirectory, [StringComparison]::OrdinalIgnoreCase)
@@ -496,23 +737,55 @@ try {
   }
   if (-not $metadataCommit -and $packedBuild -and $packedBuild.commit -cmatch '^[0-9a-f]{40}$') { $metadataCommit = $packedBuild.commit }
   if ($metadataCommit) { $metadata.commit = $metadataCommit }
-  $metadataJson = $metadata | ConvertTo-Json -Compress
-  $metadataJson | Set-Content -LiteralPath (Join-Path $Prefix 'install.json') -NoNewline
-  # The build folder keeps its own copy - `elanous --version` reads its own build's metadata after a rollback.
-  $metadataJson | Set-Content -LiteralPath (Join-Path $versionDirectory 'install.json') -NoNewline
-
-  if (-not $NoModifyPath -and $profilePath -and -not (Read-Text $profilePath).Contains($markerStart)) {
-    Add-Content -LiteralPath $profilePath -Value ("`r`n$markerStart`r`n$pathLine`r`n$markerEnd")
+  if (-not $NoModifyPath -and $profilePath) {
+    try {
+      $profileBefore = Read-Text $profilePath
+      if (-not $profileBefore.Contains($markerStart)) {
+        if ($env:ELANOUS_TEST_FAIL_STEP -eq 'path-profile') { throw 'injected path-profile failure' }
+        Add-Content -LiteralPath $profilePath -Value ("`r`n$markerStart`r`n$pathLine`r`n$markerEnd")
+        $script:profileModifiedPath = $profilePath
+        $script:profileContentBefore = $profileBefore
+      }
+    } catch {
+      Fail "failed to update PowerShell profile PATH ($($_.Exception.Message))" 1
+    }
   }
   # The default execution policy (Restricted) skips $PROFILE in a new window - the user PATH is what a fresh shell sees.
   if (-not $NoModifyPath -and -not $env:ELANOUS_INSTALL_NO_USER_PATH) {
     $binDirectory = Join-Path $Prefix 'bin'
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $userEntries = @(($userPath -split ';') | Where-Object { $_ })
-    if ($userEntries -notcontains $binDirectory) {
-      [Environment]::SetEnvironmentVariable('Path', (@($binDirectory) + $userEntries) -join ';', 'User')
+    try {
+      $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+      $userEntries = @(($userPath -split ';') | Where-Object { $_ })
+      if ($userEntries -notcontains $binDirectory) {
+        if ($env:ELANOUS_TEST_FAIL_STEP -eq 'path-user-env') { throw 'injected path-user-env failure' }
+        [Environment]::SetEnvironmentVariable('Path', (@($binDirectory) + $userEntries) -join ';', 'User')
+        $script:previousUserPath = $userPath
+        $script:userPathModified = $true
+      }
+    } catch {
+      Fail "failed to update user PATH environment variable ($($_.Exception.Message))" 1
     }
   }
+
+  $metadataJson = $metadata | ConvertTo-Json -Compress
+  # The build folder keeps its own copy - `elanous --version` reads its own build's metadata after a rollback.
+  $metadataJson | Set-Content -LiteralPath (Join-Path $versionDirectory 'install.json') -NoNewline
+  try {
+    $script:prefixInstallJsonModified = $true
+    $metadataJson | Set-Content -LiteralPath (Join-Path $Prefix 'install.json') -NoNewline
+  } catch {
+    Fail "failed to write prefix install.json ($($_.Exception.Message))" 1
+  }
+  $asideToClean = @()
+  if ($script:bunSwap -and $script:bunSwap.aside) { $asideToClean += [string]$script:bunSwap.aside }
+  if ($script:elanousShimSwap -and $script:elanousShimSwap.aside) { $asideToClean += [string]$script:elanousShimSwap.aside }
+  if ($script:elnShimSwap -and $script:elnShimSwap.aside) { $asideToClean += [string]$script:elnShimSwap.aside }
+  try {
+    Write-AsideCleanupManifest $Prefix $asideToClean
+  } catch {
+    Fail "failed to write aside cleanup manifest ($($_.Exception.Message))" 1
+  }
+  $script:installTxCommitted = $true
   $installedMessage = Say 'Installed elanous {0} at {1}' 'elanous {0} \uc744(\ub97c) \uc124\uce58\ud588\uc2b5\ub2c8\ub2e4: {1}'
   Write-Output ($installedMessage -f $version, $shimPath)
   Write-Output ("ELN command: {0}" -f $elnShim)
@@ -527,5 +800,6 @@ try {
     Write-Output '  Install Git for Windows from https://git-scm.com/download/win, then reopen PowerShell and run: git --version'
   }
 } finally {
-  Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue
+  if (-not $script:installTxCommitted) { Invoke-InstallRollback }
+  if ($tempDirectory) { Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue }
 }

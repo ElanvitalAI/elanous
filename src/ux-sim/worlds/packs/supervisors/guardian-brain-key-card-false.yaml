@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GUARDIAN-BRAIN-KEY-CARD-FALSE, module: src/ux-sim/sim-world/supervisors/guardian-brain-key-card-false.ts }
+  - { id: GUARDIAN-BRAIN-KEY-CARD-FALSE-EDGES, module: src/ux-sim/sim-world/supervisors/guardian-brain-key-card-false.ts }
+  - { id: GUARDIAN-BRAIN-KEY-CARD-FALSE-EVENT, module: src/ux-sim/sim-world/supervisors/guardian-brain-key-card-false.ts }

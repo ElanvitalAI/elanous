@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RED-SAME-DIFF-NO-REPREGATE": {
+      "expect": "green",
+      "greenSince": "2026-12-14 RED-SAME-DIFF-NO-REPREGATE",
+      "reason": "Three main-only heads submit no pregate and return to the author and LAND-REPAIR once. Infrastructure retries once and the author's changed diff enters pregate."
+    }
+  }
+}

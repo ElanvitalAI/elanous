@@ -6,8 +6,10 @@ import { parse } from 'yaml';
 import type { Database } from 'bun:sqlite';
 import { goalHolds, listFires, listTriggers, openTriggerRegistry, parseTriggerRegistryPolicy, readTriggerDecl, registerTrigger, retryWindow, rollbackTrigger, shippedTriggerFiles,
   tickTriggers, triggerDeclDefaults, type TriggerDecl, type TriggerTickDeps } from './trigger-registry.js';
-import { readMemoStreak } from './trigger-memo.js';
+import { readMemoStreak, resultFingerprint } from './trigger-memo.js';
 import { exerciseMemoFires, type MemoBeforeTick } from '../ux-sim/sim-world/ops/loop-memo-skip-condition-fires.js';
+import { exerciseTickFailReasons } from '../ux-sim/sim-world/land/TICK-FAIL-REASON-VISIBLE.js';
+import { finishLaunch, loadRunTimeoutPolicy } from './trigger-launch.js';
 import { idleProbe, wake } from './trigger-nodes.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -465,5 +467,71 @@ describe('launch memo by fire cause', () => {
     expect(known.alarms).toEqual([]);
     expect(legacy.alarms).toEqual([expect.objectContaining({ event: 'outcome-alarm', cause: 'max-wait' })]);
     expect(legacy.rows[0]?.cause).toBeUndefined();
+  });
+});
+
+// LAND-TICK-FAIL-REASON-VISIBLE (C2): the repeated-failure card names the last launch's reason — or says no-reason aloud.
+describe('outcome alarm carries the failure why', () => {
+  test('two failed land ticks through the shipped wrapper recipe → one card ending «· why: tick: exit 3: <stderr last line, masked>»', async () => {
+    const result = await exerciseTickFailReasons(join(dir, 'tick-why'), { tick: 'loud', windows: 2 });
+    const alarms = result.cards.filter(card => card.body.startsWith('[graph-outcome alarm]'));
+    expect(alarms).toHaveLength(1);
+    expect(alarms[0]!.to).toBe('TRAIN-MANAGER'); // graphs/triggers/land-graph.yaml loop.owner (OP 12-15 05:1x · A = TRAIN-MANAGER)
+    expect(alarms[0]!.body).toStartWith('[graph-outcome alarm] sim-land-tick: same failure across 2 launches · fingerprint ');
+    expect(alarms[0]!.body).toEndWith(' · why: tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***');
+    expect(result.launches.map(launch => launch.error)).toEqual([
+      'tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***',
+      'tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***',
+    ]);
+  });
+
+  test('review core#10.0: the same failure with another pid and duration has the same result fingerprint · another rc does not', () => {
+    const state = (rc: number, why: string) => ({ path: ['tick', 'failed'], nodes: [
+      { nodeId: 'tick', ok: true, exit: 0, executed: true, output: JSON.stringify({ outcome: 'fail', rc, why }) + '\n' },
+      { nodeId: 'failed', ok: true, exit: 0, executed: true },
+    ] });
+    const none = new Set<string>();
+    const first = resultFingerprint(state(3, 'exit 3: ledger locked by pid 4242 after 913 ms'), none);
+    expect(resultFingerprint(state(3, 'exit 3: ledger locked by pid 81234 after 17 ms'), none)).toBe(first);
+    expect(resultFingerprint(state(4, 'exit 4: ledger locked by pid 4242 after 913 ms'), none)).not.toBe(first);
+  });
+
+  test('a failed launch that recorded no reason (a legacy row) → the card says «· why: no-reason» aloud', async () => {
+    const root = join(dir, 'why-legacy');
+    mkdirSync(join(root, 'graphs/triggers'), { recursive: true });
+    writeFileSync(join(root, 'graphs/triggers/sim-legacy-tick.yaml'), 'graph_id: sim-legacy-tick\n');
+    const stateRoot = join(root, 'state');
+    const reg = openTriggerRegistry(stateRoot, root);
+    const cards: string[] = [];
+    const start = Date.parse('2026-12-07T20:15:00Z');
+    let clock = start;
+    const now = () => new Date(clock);
+    // 출처: RFC-loop-agents-graph-runner-topology §19b — fixture-only policy literals (one attempt per window · live at once).
+    const onePerWindow: Partial<TriggerDecl> = { timeZone: 'UTC', maxAttempts: 1, backoffSec: [], cutoverAfter: 0 };
+    try {
+      registerTrigger(reg, decl({ graphId: 'sim-legacy-tick', file: 'graphs/triggers/sim-legacy-tick.yaml', owner: 'SIM-LAND-OWNER', cron: '*/15 * * * *',
+        ...onePerWindow }), { now: new Date(start - 60_000), packageRoot: root });
+      const deps: TriggerTickDeps = {
+        now, vars: { stateRoot, seatState: join(root, 'seat') },
+        runGraph: async () => { throw new Error('expected the detached launch path'); },
+        postCard: async (to, body) => { cards.push(`${to} ${body}`); return `card-${cards.length}`; },
+        scheduleAction: async () => {},
+        launcher: {
+          root, timeouts: loadRunTimeoutPolicy(),
+          // a launch row written before reasons were recorded: failed, same result, no error text
+          start: async launch => { finishLaunch(reg, launch.runId, 'failed', now().toISOString(), null, 'same-legacy-result'); return { pid: process.pid, pidStartedAt: now().toISOString() }; },
+          alive: () => false, stop: () => 'runner already exited',
+        },
+      };
+      for (const window of ['2026-12-07T20:15:00Z', '2026-12-07T20:30:00Z']) {
+        clock = Date.parse(window);
+        await tickTriggers(reg, deps);
+        clock += 1000;
+        await tickTriggers(reg, deps);
+      }
+    } finally { reg.close(); }
+    expect(cards.filter(card => card.includes('[graph-outcome alarm]'))).toEqual([
+      'SIM-LAND-OWNER [graph-outcome alarm] sim-legacy-tick: same failure across 2 launches · fingerprint same-legacy-result · why: no-reason',
+    ]);
   });
 });

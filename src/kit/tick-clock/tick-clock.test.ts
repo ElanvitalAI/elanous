@@ -3,7 +3,7 @@
 // tick_sign_min_sec 600 · collect_budget_sec 120 · collect_hard_budget_sec 600 · brain_timeout_sec 90) and the 12-07 11:33Z
 // last-tick.json measurement (body 559 s · ~14 min before the body).
 import { describe, expect, test } from 'bun:test';
-import { collectHardBudgetSec, createPhaseClock, signDeadlineMs, timedPorts, type TickWall } from './index.js';
+import { budget, tickTimeoutMs, withTickBudget, collectHardBudgetSec, createPhaseClock, signDeadlineMs, timedPorts, type TickWall } from './index.js';
 
 const SEC = 1000; // ms per second
 const T0 = 1_765_000_000_000; // arbitrary epoch ms for the process start (any fixed instant)
@@ -73,4 +73,20 @@ describe('JUDGE-BUTLER-PRESIGN-TIME — per-phase timing', () => {
     expect(() => pc.time('inbox', () => { now += 1500; throw new Error('x'); })).toThrow('x'); // 1.5 s then throws
     expect(pc.phases()).toEqual({ boot: 2, collect: 330, body: 559, 'port.sign': 90, inbox: 1.5 }); // 2 × 45 s signs
   });
+});
+
+test('nested calls keep the outer deadline and reconstruct saved progress', () => {
+  let now = T0;
+  let saved: string[] | undefined;
+  const options = { clock: () => now, load: () => saved, save: (state: string[]) => { saved = state; } };
+  const policy = { tick_budget_sec: 10 }; // fixture wall budget
+  const tick = budget('tick_budget_sec', policy, options);
+  now += 8 * SEC; // fixture elapsed before the call
+  const nested = budget('tick_budget_sec', policy, options);
+  expect(withTickBudget(tick, () => withTickBudget(nested, () => tickTimeoutMs(5 * SEC)))).toBe(2 * SEC);
+  tick.checkpoint(['cell-a']);
+  expect(nested.resumeFrom()).toEqual(['cell-a']);
+  now += 2 * SEC;
+  expect(tick.hasTime()).toBe(false);
+  expect(tick.timeoutMs()).toBe(0);
 });

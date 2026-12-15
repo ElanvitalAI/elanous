@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLI-WORKER-SOCKET-COMMANDS": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Real socket and CLI flags drive fake codex workers; lifecycle events, terminal and PTY edges are checked."
+    }
+  }
+}

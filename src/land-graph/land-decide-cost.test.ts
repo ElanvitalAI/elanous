@@ -101,6 +101,40 @@ test('a swept raw (RAW-MISSING) is remembered for that host ⊕ rawDir; a moved 
   expect(existsSync(join(dir2, 'focused.raw.swept'))).toBe(false);
 });
 
+test('LAND-DECIDE-HOT-PATH: a stale mirror (an earlier run under the same receipt dir) no longer costs a host read on every tick', () => {
+  const dir = tmp('decide-cost-raw-');
+  const raw = 'out\n 4 pass\n 0 fail\n';
+  const focusedSha = createHash('sha256').update(raw).digest('hex');
+  writeFileSync(join(dir, 'focused.raw'), 'earlier run\n 9 pass\n 0 fail\n');
+  const r = { dir, head: 'a'.repeat(40), host: 'h', focused: [], rawDir: '/tmp/res-5', focusedSha };
+  let asked = 0;
+  const remote = () => { asked++; return { ok: true, stdout: raw, missing: false }; };
+  expect(readFocused(r, remote)).toEqual({ pass: 4, fail: 0 });
+  expect(readFocused(r, remote)).toEqual({ pass: 4, fail: 0 });
+  expect(asked).toBe(1);
+  // the stale copy is left as it was; the verified raw sits beside it and still verifies on read
+  expect(readFileSync(join(dir, 'focused.raw'), 'utf8')).toBe('earlier run\n 9 pass\n 0 fail\n');
+  expect(readFileSync(join(dir, 'focused.raw.verified'), 'utf8')).toBe(raw);
+  writeFileSync(join(dir, 'focused.raw.verified'), ' 7 pass\n 0 fail\n'); // a tampered mirror is not believed
+  expect(readFocused(r, remote)).toEqual({ pass: 4, fail: 0 });
+  expect(asked).toBe(2);
+});
+
+test('LAND-DECIDE-HOT-PATH: RAW-MISSING under a stale copy is remembered — the same «unreadable», one host read', () => {
+  const dir = tmp('decide-cost-raw-');
+  writeFileSync(join(dir, 'focused.raw'), 'earlier run\n 9 pass\n 0 fail\n');
+  const r = { dir, head: 'a'.repeat(40), host: 'h', focused: [], rawDir: '/tmp/res-6', focusedSha: 'b'.repeat(64), focusedExit: 0 };
+  let asked = 0;
+  const remote = () => { asked++; return { ok: false, stdout: 'RAW-MISSING', missing: true }; };
+  expect(readFocused(r, remote)).toBe('unreadable');
+  expect(readFocused(r, remote)).toBe('unreadable');
+  expect(asked).toBe(1);
+  // without the stale copy the same mark answers «swept» (unchanged rule)
+  rmSync(join(dir, 'focused.raw'));
+  expect(readFocused(r, remote)).toEqual({ swept: true, exit: 0 });
+  expect(asked).toBe(1);
+});
+
 test('train queue: p0 lines ride first (file order inside each class) · a PR listed twice keeps its p0 line', () => {
   const q = parseQueue(['43408|unparked: backoff over (was: HOLD)', '43176|p1', '43402|p0', '43176|p0 key', '43325|p1', 'junk', '43617|p0'].join('\n'));
   expect(q.map(x => `${x.pr}|${x.note}`)).toEqual(['43402|p0', '43176|p0 key', '43617|p0', '43408|unparked: backoff over (was: HOLD)', '43325|p1']);

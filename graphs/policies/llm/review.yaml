@@ -74,3 +74,10 @@ review:
       - { family: grok, in: branch, re: '(^|[/_-])grok([/_-]|$)' }
     # 신호가 없으면(eln 손 등) 혼합 결정 그대로 (author=unknown) · 작성자 조회 실패 = 이번 틱 리뷰 안 함(fail closed).
     unknown_author: mix
+  # REVIEW-STICKY-REVIEWER-STRANDED: keep a PR's reviewer only while it is available.
+  sticky_reassign:
+    rule: available-only
+    pr_failure_runs: 3
+    # Allow 45 minutes for the full review (provider turns and verification), plus 15 for result delivery.
+    pending_expiry_min: 60
+    pr_failure_cooldown_min: 60

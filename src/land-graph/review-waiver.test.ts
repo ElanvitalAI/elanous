@@ -174,7 +174,7 @@ describe('LAND-REVIEW-WAIVER-DELEGATION · delegation paths', () => {
     expect(admitted(w, w.prs[0]!)).toMatchObject({ admit: false, cls: 'review-fail' });
     const r = await run(w);
     expect(r.status).toBe('done');
-    expect(r.path).toEqual(['collect', 'settle', 'judge', 'route', 'waive', 'escalate', 'digest', 'done']);
+    expect(r.path).toEqual(['collect', 'settle', 'judge', 'route', 'waive', 'escalate', 'digest', 'owner-plan', 'owner-route', 'done']);
     expect(r.waived).toHaveLength(1);
     const reason = r.waived[0]!.reason;
     expect(reason).toContain('Automatic waiver under delegation crown-test-over-strict');
@@ -539,6 +539,32 @@ describe('LAND-REVIEW-WAIVER-DELEGATION · Telegram HITL', () => {
     expect(r.escalated).toMatchObject([{ pr: 42901, head: H2 }]);
     expect(w.ledger.list({ status: 'open' }).map(e => e.refs?.[0])).toEqual([reviewWaiverRef(42901, H2)]);
     expect((await run(w)).escalated).toEqual([]);
+  });
+
+  test('LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: the card records the FAIL keys it showed and the YES signs exactly those (answers)', async () => {
+    const w = world({ review: SEC });
+    w.ports = { ...w.ports, failKeys: () => ['rf2:aaa'] };
+    await run(w); await w.service.tick();
+    const [card] = w.ledger.list({ status: 'open' });
+    expect(card!.refs).toContain('review-fail-keys:rf2:aaa');
+    await tapAs(w, card!.id, 'a:rd');
+    const r = await run(w);
+    expect(r.signed).toHaveLength(1);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toMatchObject([{ by: 'CROWN', via: 'telegram', answers: ['rf2:aaa'] }]);
+  });
+
+  test('LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C2: a FAIL key on file at the YES that the card did not show (stored after it, whatever its time) voids the YES', async () => {
+    let keys = ['rf2:aaa'];
+    const w = world({ review: SEC });
+    w.ports = { ...w.ports, failKeys: () => keys };
+    await run(w); await w.service.tick();
+    const [card] = w.ledger.list({ status: 'open' });
+    await tapAs(w, card!.id, 'a:rd');
+    keys = ['rf2:aaa', 'rf2:bbb'];
+    const r = await run(w);
+    expect(r.signed).toEqual([]);
+    expect(r.voided).toMatchObject([{ decision: card!.id, why: '카드 이후 새 리뷰 FAIL 1건 · 무효' }]);
+    expect(readReviewWaivers(w.stateRoot, HOLD, 42901)).toEqual([]);
   });
 
   test('a YES on a card whose FAIL was superseded by a newer FAIL is void and the new FAIL gets its own card', async () => {

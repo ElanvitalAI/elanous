@@ -11,6 +11,9 @@ import { desktopEntryShown } from '../../../../../src/maturity/desktop-menu-tree
 import { DESKTOP_UTILITIES } from '@/lib/desktop-utilities';
 import { utilityCommandItems } from '../../../../../src/maturity/desktop-utilities';
 
+/** The «Search ⌘K» chip's place: inside the 56 px icon rail (left-1 · w-12), above the rail's bottom row (bottom-14). */
+export const COMMAND_K_CHIP_CLASS = 'fixed bottom-14 left-1 z-20 w-12 truncate rounded border border-border bg-background px-1 py-1 text-center text-[10px]';
+
 /** `compact` — the narrow shell (bottom tab bar · composer at the bottom) has no free corner for the chip: it would sit on
  *  the first tab or the composer. There the chip is not drawn; ⌘K still opens the palette. */
 export function DesktopCommandPalette({ compact = false }: { compact?: boolean } = {}) {
@@ -80,7 +83,9 @@ export function DesktopCommandPalette({ compact = false }: { compact?: boolean }
   useEffect(() => { setPaletteKey(paletteKeyLabel(typeof navigator === 'undefined' ? '' : navigator.platform || navigator.userAgent)); }, []);
   if (!shell.desktop) return null;
   return <>
-    {!compact && <button type="button" onClick={() => { setQuery(''); setSelected(0); setOpen(true); void load(); }} className="fixed bottom-4 left-12 z-20 rounded border border-border bg-background px-2 py-1 text-xs" aria-label="Search commands">{paletteKey ? `Search ${paletteKey}` : 'Search'}</button>}
+    {/* BROWSER-PICK-MULTI-UX-1213 — the chip lives in the rail column (above its bottom row), never over the page: at
+        left-12 it covered the usage bar, the palette's last row and the canvas's left edge. The key alone fits the icon rail. */}
+    {!compact && <button type="button" data-el="desktop.command-k.chip" onClick={() => { setQuery(''); setSelected(0); setOpen(true); void load(); }} className={COMMAND_K_CHIP_CLASS} aria-label="Search commands" title={paletteKey ? `Search ${paletteKey}` : 'Search'}>{paletteKey ?? 'Search'}</button>}
     {open && <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-[10vh]" onMouseDown={e => { if (e.target === e.currentTarget) setOpen(false); }}>
       <div ref={trap} role="dialog" aria-modal="true" aria-label="Search commands" className="w-full max-w-xl rounded-lg border border-border bg-background p-3 shadow-xl" onKeyDown={e => {
         if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }

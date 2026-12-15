@@ -92,6 +92,9 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand) {
         'bun', 'run', `dist:${target}`, '--publish', 'never', ...(target === 'mac' ? ['--config.dmg.sign=false'] : [])],
       app, policy.build_timeout_ms);
     }
+    // DESKTOP-MAIN-BOOT-NODE-SAFE — the main bundle the installers carry must load under Node (Electron's runtime) before any
+    // installer is staged: a load-time throw is an app that never opens a window (12-15 · join(import.meta.dir) under Node).
+    desktopCommand(run, 'bun', ['scripts/boot-smoke.ts', 'dist/main.js'], app, policy.command_timeout_ms);
 
     mkdirSync(assetsDir);
     const installers = ['.dmg', '.exe'].map(ext => singleArtifact(output, ext));

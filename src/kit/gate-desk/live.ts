@@ -13,8 +13,8 @@ import { loadAlwaysRatchetPatterns } from '../../../scripts/ratchets/always-ratc
 import { dirname, join, resolve } from 'node:path';
 import { spawnElanous, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { makeJobScratch, removeJobScratch } from '../hand-workspace/index.js';
-import { pregateLaneDir, writePregateReceipt, type PregateLane } from '../receipt/index.js';
-import { dispatchLaneRoom, dispatchOnce, fileDeskStore, finish, isInfraOutcome, jobKindOutcomes, GATE_DESK_ACTOR, JOB_KIND_ZERO_SUCCESS, launchZeroIncidents, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, submit, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
+import { findSameHeadPregateReceipt, pregateLaneDir, writePregateReceipt, type PregateLane } from '../receipt/index.js';
+import { dispatchLaneRoom, dispatchOnce, fileDeskStore, finish, isInfraOutcome, jobKindOutcomes, GATE_DESK_ACTOR, JOB_KIND_ZERO_SUCCESS, answeredBySameHead, launchZeroIncidents, matchesHostTags, nextLaunchZero, parseJobKinds, remoteInstallPwa, requeueBusy, submit, type SameHeadReceipt, type DeskStore, type LaunchZeroState, type RepeatedWhy, type DispatchReport, type Job, type JobKind, type JobKinds, type JobResult, type RoomHost } from './index.js';
 import { decideCapacity, latestRoom, leasedRoom, parseCapacityPolicy, parseCapLedger, planScale, unanswered, type CapacityDecision, type CapacityPolicy, type CapRow, type LeaseCandidate, type ScalePlan, type ScaleState } from './capacity.js';
 
 import { fileAgentMemory, readJsonl, type AgentCase } from '../../loop-agent/memory.js';
@@ -36,6 +36,8 @@ function observeHostLive(o: { host: string; signal: 'push' | 'ssh'; ok: boolean;
   ob.recordHostObservations([ob.hostObservation({ ...o, source: 'gate-desk', by: 'gate-desk' })]);
 }
 import { deskRoot } from './paths.js';
+import { hostRoom, type LaneHost } from '../stage-slots/index.js';
+import { KNOB, resolveKnob, type KnobCarrier } from '../resource-facts/cap-knobs.js';
 export { deskRoot } from './paths.js';
 export const liveDeskStore = (stateRoot: string): DeskStore => fileDeskStore(deskRoot(stateRoot));
 
@@ -63,22 +65,33 @@ function roomWithFacts(room: readonly RoomHost[], nowMs: number): RoomHost[] {
   });
 }
 
-/** The guardian's room for one lane: route-purpose hosts × hostRoom (capacity share ⌊ncpu × scale_headroom⌋ while load ÷ ncpu stays at or under the
- *  guardian's overload line host_load_per_cpu_max — over it 0 · RES host-slot leases) — the same line the land lane and the repair hosts read. */
+/**
+ * Pure: one lane's room per host — hostRoom under the host's own headroom, bounded by its gate-remote slot cap (flock slots ON the
+ * host · shared with the land / pregate runs) · hosts without room dropped. GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: a host's ledger
+ * load_line overrides the YAML overload line. The YAML scale_headroom sets the capacity share below that line.
+ */
+export function laneRoomByHost(laneHosts: readonly LaneHost[], headroom: number, overloadLine: number, slotCapOf: (host: string) => number,
+  knobs: (host: string) => KnobCarrier | undefined): { host: string; free: number; slotCap: number }[] {
+  // GATE-DESK-UNDERFILL-1209: measured room and slot pool travel apart — dispatchLaneRoom takes the desk's runs off the pool only
+  return laneHosts.map((h) => {
+    const slotCap = slotCapOf(h.host);
+    return { host: h.host, free: Math.min(hostRoom(h, { slotsPerHost: null, headroom, roomBasis: 'capacity', overloadLine: resolveKnob(knobs(h.host), KNOB.loadLine, overloadLine).value }), slotCap), slotCap };
+  }).filter((h) => h.free > 0);
+}
+
+/** The guardian's room for one lane: route-purpose hosts × hostRoom (measured load · RES host-slot leases · scale_headroom). */
 export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string): RoomHost[] {
   try {
     const sl = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
-    const si = require('../stage-slots/index.js') as typeof import('../stage-slots/index.js');
     const g = require('../../guardian-agent/def.js') as typeof import('../../guardian-agent/def.js');
     const gr = require('../../self-implement/gate-remote.js') as typeof import('../../self-implement/gate-remote.js');
     const { getUserConfig } = require('../../user-config/reader.js') as typeof import('../../user-config/reader.js');
     const settings = (() => { try { return gr.resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { return gr.resolveGateRemoteSettings(undefined); } })();
     const headroom = g.gp('scale_headroom');
     const overloadLine = g.gp('host_load_per_cpu_max');
-    // a host's room is also bounded by its gate-remote slot cap (flock slots ON the host · shared with the land / pregate runs)
     const laneHosts = sl.liveLaneHosts(lane, nowMs);
-    // GATE-DESK-UNDERFILL-1209: measured room and slot pool travel apart — dispatchLaneRoom takes the desk's runs off the pool only
-    const base = laneHosts.map((h) => { const slotCap = gr.gateRemoteHostCap(settings, h.host); return { host: h.host, free: Math.min(si.hostRoom(h, { slotsPerHost: null, headroom, roomBasis: 'capacity', overloadLine }), slotCap), slotCap }; }).filter((h) => h.free > 0);
+    const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
+    const base = laneRoomByHost(laneHosts, headroom, overloadLine, (host) => gr.gateRemoteHostCap(settings, host), rf.liveKnobLookup());
     // GATE-DESK 2b: active hosts the guardian leased for this lane (room row) that the stage-slots room does not list yet
     const known = new Set(laneHosts.map((h) => h.host));
     const leased = leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known);
@@ -157,6 +170,19 @@ export function recordTestStageSignal(store: DeskStore, report: DispatchReport, 
   } catch { return false; }
 }
 
+/** LAND-REHOME-NO-REGATE-GREEN: the seat-state same-head GREEN read (kit/receipt) for the desk's answer check · unreadable → none. */
+function liveSameHeadGreen(): (pr: number, head: string) => SameHeadReceipt | null {
+  let seatState: string | null = null;
+  try { seatState = (require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js')).seatStateRoot(); } catch { seatState = null; }
+  return (pr, head) => {
+    if (!seatState) return null;
+    try {
+      const r = findSameHeadPregateReceipt(seatState, pr, head);
+      return r ? { dir: r.dir, mtimeMs: typeof r.mtimeMs === 'number' ? r.mtimeMs : null, localRaw: [r.dir, r.rawDir].some((d) => !!d && existsSync(join(d, 'focused.raw'))) } : null;
+    } catch { return null; }
+  };
+}
+
 /** One desk pass in this process (the gate-desk trigger graph's node · `eln job dispatch`). Never waits on a run. */
 export function liveDispatch(stateRoot: string, nowMs = Date.now(), boundary?: { room(lane: string): readonly RoomHost[]; launch(job: Job): number | null }): DispatchReport {
   const store = liveDeskStore(stateRoot);
@@ -182,6 +208,7 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now(), boundary?: {
       } catch { return new Set<string>(); }
     },
     launch: boundary?.launch ?? ((job) => liveLaunch(job)),
+    answered: (job) => answeredBySameHead(job, liveSameHeadGreen()),
   });
   recordTestStageSignal(store, report, stateRoot, nowMs, capacity.laneCap('pregate'));
   mkdirSync(deskRoot(stateRoot), { recursive: true });
@@ -616,6 +643,10 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
     "let focusedRaw = '';",
     "let changedTscRaw;",
     "let failure = steps[0].exit !== 0 ? 'diff-check' : null;",
+    // AUTOPSY-LAND-NO-FOCUSED-STAGE: a code diff with no runnable focused test used to stay grade L2 and skip the
+    // focused step (empty set → land refuses «no-focused-stage» after a green light receipt, seven repeats). The
+    // stage is missing here, before changed-tsc, so the receipt is RED no-focused-stage instead of a skipped stage.
+    "if (grade !== 'L0' && focused.length === 0) { steps.push({ name: 'no-focused-stage', exit: 1 }); if (!failure) failure = 'no-focused-stage'; }",
     "if (grade !== 'L0' && focused.length > 0) {",
     "  const fRun = run('bun', ['test', ...focused]);",
     "  focusedRaw = `${fRun.stdout || ''}${fRun.stderr || ''}`;",
@@ -626,7 +657,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
     // PREGATE-LIGHT-TSC-MISSES-TRAIN-PRETSC (12-11 #45167): the train pre-tsc checks main ⊕ car against main, so a main-side type
     // change the head never saw went RED there while light (head alone) was GREEN · changed-tsc runs on the same main ⊕ head tree
     // with main as its base whenever main moved past the merge-base and the merge is clean (a conflict keeps the head tree).
-    "if (grade !== 'L0') {",
+    "if (grade !== 'L0' && failure !== 'no-focused-stage') {",
     "  const mainSha = main.status === 0 ? main.stdout.trim() : '';",
     "  let tscTree = 'head';",
     "  let tscBase = base;",
@@ -857,7 +888,11 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
 
 /** RECEIPT-WRITE-IDENTITY live: the identity door over the HQ repo (shared disk identity store) ⊕ the receipt ledger's one write door,
  *  both behind graphs/policies/receipt-ledger.yaml `pregate_identity` (an unreadable switch = off · the receipt keeps its old shape). */
-export function pregateIdentityWriter(stateRoot: string, git: import('../../git-fs/smart-run.js').GitRun): Pick<PregateLightDeps, 'identity' | 'ledgerRow'> {
+export function pregateIdentityWriter(
+  stateRoot: string,
+  git: import('../../git-fs/smart-run.js').GitRun,
+  hqWrite?: import('../../self-implement/run-checkpoint.js').PregateHqWriteOptions,
+): Pick<PregateLightDeps, 'identity' | 'ledgerRow'> {
   const wi = require('../receipt/write-identity.js') as typeof import('../receipt/write-identity.js');
   const ri = require('../receipt-identity/index.js') as typeof import('../receipt-identity/index.js');
   const lp = require('../receipt/ledger-policy.js') as typeof import('../receipt/ledger-policy.js');
@@ -871,7 +906,11 @@ export function pregateIdentityWriter(stateRoot: string, git: import('../../git-
     ...(sw.record ? { identity: (pr: number, head: string) => wi.pregateIdentityFields(of, ws(), head, pr) } : {}),
     ...(sw.ledgerRow ? { ledgerRow: (laneDir: string) => {
       const shape = lp.loadReceiptLedgerShape();
-      const r = wi.putPregateLedgerRow(laneDir, { ledgerPath: lp.receiptLedgerPath(stateRoot, shape), shape, whitespaceCounts: ws(), of });
+      const { writePregateReceiptAtHq } = require('../../self-implement/run-checkpoint.js') as typeof import('../../self-implement/run-checkpoint.js');
+      const r = wi.putPregateLedgerRow(laneDir, {
+        ledgerPath: lp.receiptLedgerPath(stateRoot, shape), shape, whitespaceCounts: ws(), of,
+        put: (path, row) => writePregateReceiptAtHq(stateRoot, row, shape, hqWrite, path),
+      });
       return r.put ? `ledger ${r.id}${r.twin ? ' (twin)' : ''}` : `ledger skipped: ${r.why}`;
     } } : {}),
   };
@@ -1170,7 +1209,8 @@ const atomicJson = (path: string, v: unknown) => { mkdirSync(dirname(path), { re
 
 export interface ScaleTickReport { readonly at: string; readonly lanes: ScalePlan['lanes']; readonly requested: Array<{ id: string; kind: string; lane: string; slots: number }>; readonly pending: number; readonly budget: { limitSec: number; usedSec: number } }
 /** The gate-desk loop agent's main tick (node kind gate-desk.scale): demand → request rows only — never a lease, never a run. */
-export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudgetSec?: number } = {}): ScaleTickReport {
+export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudgetSec?: number } = {},
+  boundary?: { room(lane: string): readonly RoomHost[]; laneCap(lane: string): number | null }): ScaleTickReport {
   const t0 = Date.now(); const now = o.nowMs ?? t0;
   // same kinds as dispatch (the phase may change a kind's slots / lane) — else the «one room» drifts apart again
   const kinds = liveDeskPhase(stateRoot, now).kinds(loadJobKinds()); const policy = loadCapacityPolicy();
@@ -1181,10 +1221,19 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const rows = readCapRows(capacityLedgerPath(stateRoot));
   const lanes = [...new Set([...kinds.kinds.values()].filter((k) => k.room !== 'requester').map((k) => k.lane))];
   const room: Record<string, number> = {}; const hostRoom: Record<string, number> = {}; const capRoom: Record<string, number | null> = {};
-  const capacity = liveDispatchRoom(stateRoot, now);
+  const capacity = boundary ?? liveDispatchRoom(stateRoot, now);
+  const kindHostRoom: Record<string, number> = {};
   const running = jobs.filter((j) => j.status === 'running');
   for (const lane of lanes) {
-    const r = dispatchLaneRoom(lane, capacity.room(lane), running, kinds, capacity.laneCap(lane));
+    const hosts = capacity.room(lane).map((h) => ({ ...h, tags: h.tags && [...h.tags] }));
+    const r = dispatchLaneRoom(lane, hosts, running, kinds, capacity.laneCap(lane));
+    for (const kind of kinds.kinds.values()) {
+      if (kind.lane !== lane || kind.room !== 'lane' || !kind.wired || (!kind.requiredHostTag && !kind.excludedHostTag)) continue;
+      kindHostRoom[kind.id] = hosts.reduce((sum, h) => {
+        const free = r.free.get(h.host) ?? 0;
+        return sum + (free >= kind.slots && matchesHostTags(kind, h.tags) ? free : 0);
+      }, 0);
+    }
     room[lane] = r.total;
     hostRoom[lane] = [...r.free.values()].reduce((a, b) => a + b, 0);
     capRoom[lane] = r.budget ?? null;
@@ -1192,7 +1241,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const statePath = join(deskRoot(stateRoot), 'scale-state.json');
   let state: ScaleState = { lanes: {} };
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) as ScaleState; } catch { /* first tick */ }
-  const plan = planScale({ jobs, kinds, policy, room, hostRoom, capRoom, rows, state, nowMs: now });
+  const plan = planScale({ jobs, kinds, policy, room, hostRoom, kindHostRoom, capRoom, rows, state, nowMs: now });
   appendCapRows(stateRoot, plan.requests);
   atomicJson(statePath, plan.state);
   const report: ScaleTickReport = { at: new Date(now).toISOString(), lanes: plan.lanes, requested: plan.requests.map((r) => ({ id: r.id, kind: r.kind, lane: r.lane, slots: r.slots })),
@@ -1253,7 +1302,10 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
     dropped.set(l, r.dropped);
     for (const h of r.candidates) byHost.set(h.id, { host: h.id, ratePerHourUsd: h.costPerHourUsd!, lanes: [...(byHost.get(h.id)?.lanes ?? []), l] });
   }
-  const candidates: LeaseCandidate[] = [...byHost.values()];
+  const candidates: LeaseCandidate[] = unanswered(rows).some((r) => r.requiredHostTag || r.excludedHostTag)
+    ? roomWithFacts([...byHost.keys()].map((host) => ({ host, free: 0 })), nowMs)
+      .map(({ host, tags }) => ({ ...byHost.get(host)!, tags }))
+    : [...byHost.values()];
   const catalog = candidates.map((c) => ({ host: c.host, ratePerHourUsd: c.ratePerHourUsd }));
   const ready = burst.loadReady(root);
   const failures = [...leases.filter((l) => l.state === 'failed').map((l) => ({ host: l.host, at: l.stoppedAt ?? l.startedAt ?? l.requestedAt })),

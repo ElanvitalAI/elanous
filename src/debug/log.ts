@@ -625,10 +625,12 @@ class DebugLog {
     category: string,
     event: string,
     data?: unknown | (() => unknown),
-    opts?: { level?: LogLevel; compact?: CompactOpts; provenance?: Provenance },
+    opts?: { level?: LogLevel; compact?: CompactOpts; provenance?: Provenance; registeredSinks?: boolean },
   ): void {
     const lazy = typeof data === 'function';
-    if (!this.isAnySinkEnabled() || (lazy && !this.enabled)) return;
+    // Operational events can reach registered stores with local debug output disabled.
+    const registeredSinkEnabled = opts?.registeredSinks && this._extraSinks.length > 0;
+    if (!registeredSinkEnabled && (!this.isAnySinkEnabled() || (lazy && !this.enabled))) return;
     // OH9 — render-log mute (orthogonal to the level gates). Single
     // short-circuit here covers all sinks (file/chatFile/ring/mirror/
     // extra) so `elanous logs`, log/debug-*.log and log/chat-*.log are

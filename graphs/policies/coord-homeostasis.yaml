@@ -103,13 +103,19 @@ signs:
     prescribe: hand-duty-to-deputy
     deadline_min: 60
   brain:
-    means: LLM 오류 반복(401 · parse) 없음 · 자기 자신에게 올림 없음
+    means: LLM 오류 반복(401 · parse) 없음
     on_fail: sick
     # voice failures (speak refused/error rows) in the window ≥ warn / ≥ fail · error words matched case-insensitively in speak/log text
     failures_warn: 2
     failures_fail: 5
     error_words: ['401', 'unauthorized', 'parse', 'invalid json', 'refresh token']
     prescribe: swap-brain
+    deadline_min: 60
+  escalation_route:
+    means: 올림은 판단할 수 있는 다른 자리로 전달
+    self_escalations_warn: 1
+    on_fail: degraded
+    prescribe: hand-duty-to-deputy
     deadline_min: 60
 # §1b 인프라 위생 (내부 문서 `FEDERATION-HOMEOSTASIS` · 대표 08:54 «인프라적 위생 포함») — per host / account, the same grades.
 # Source = GUARDIAN's pulse world rows (<stateRoot>/<source>: kind host · account · credential) — the restorer's own observation, read

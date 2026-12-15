@@ -1,0 +1,93 @@
+# REVIEW-TRIAGE-AT-HAND-DOOR (0.4.16 P0 · owner REVIEW-LOOP · 대표 12-14 18:5x «5라운드까지 갈 이유가 없다 · 1라운드로 트리아지가 안 됐나»
+# · 19:0x «매 라운드 나눌 필요 없다 — 1라운드에서 평가하고 한 번만» · «엣지는 우주 합성 이벤트·시뮬 월드로 구현하거나 확인» · 19:1x «과한
+# 엣지 지적은 리젝도 하면서» · 18:5x «보안은 사후»). Reader: src/kit/review-loop/r1-eval.ts (one reader) · used by the hand's review door
+# (src/agent-substrate/self-review-cli.ts — `eln self review`) and the round cap (src/agent-substrate/review-cap-policy.ts).
+#
+# S: 12-14 PRs ran 5–8 review rounds (#46257 r8 · #46224 r8 · #46186 r7 · #46299 r6 · #46249 r6). The finding triage
+#    (review-finding-triage.yaml) ran only in the waiver judge in front of the train — a hand that got a FAIL from `eln self review`
+#    saw no class, fixed everything and asked again; each delta round added new [NEW-…] musts (#46257: 2 → 1 → 3 → 7 → 10), and the
+#    r5 cap (a TS literal) was opened by hand (traffic.json reviewOverCapAllow · OPS-RULES §307).
+# C: 대표's rule — the evaluation happens ONCE, on the first FAIL: the core list is fixed for the PR · later rounds only check that those
+#    cores closed · a later finding blocks only as a regression of an r1 core · valid edges are proved outside the review rounds
+#    (synthetic event · sim world scene; red → a small fix) · over-strict edges are rejected (no scene · no FU · no repair) ·
+#    security findings are post-land.
+# Q: which door applies it? A: the review door itself. On a PR's first FAIL it classifies every finding with the SAME reader as the
+#    waiver judge (review-finding-triage.yaml), maps each class to a disposition below and saves the evaluation on that review row
+#    (`r1Eval` · fixed — later rounds read it, never recompute it). From the next round the verdict is the r1 gate: FAIL only while an
+#    r1 core is open (or comes back). Past `round_cap`, a round is admitted only while an r1 core is open.
+# 세 얼굴: 관측 = the review row (`r1Eval` · `r1Gate`) ⊕ the ledger rows below ⊕ the status file (FAIL rounds p90 · edge reject ratio ·
+#          pre-land security waits · edge-blocked lands) / 판단 근거 = this file ⊕ review-finding-triage.yaml (classes) ⊕ the r1 row /
+#          수복과 인계 = core → the author fixes it in this PR · scene → the edge's proof scene (review-core-edge.yaml recipe) · reject → one
+#          PR comment with the reason · cell → a new-cell suggestion · post-land → security-review.yaml window · requirement → a decision.
+version: 1
+enabled: true
+
+# The review door's round cap (distinct PR-own diffs already reviewed). Past it, a review is admitted only while an r1 core is open;
+# with every r1 core closed the door answers «no review needed — the land door». A PR with no r1 evaluation keeps the old release
+# (OP traffic.json reviewOverCapAllow ⊕ --over-cap-reason).
+round_cap: 5
+
+# Class (graphs/policies/review-finding-triage.yaml) → what the r1 evaluation does with the finding.
+#   fix       = an r1 core: fixed in this PR — the only thing later rounds check
+#   scene     = a valid edge: proved outside the review rounds (synthetic event in the test · ops universe, or a sim world scene);
+#               a red scene → a small fix for that edge only (a follow-up commit or a new cell) — never another review round
+#   reject    = an over-strict edge (observation · docs · hygiene · «verify after landing» · 대표 12-05 «과한 지적 리젝 후 머지» ·
+#               11-29 «엣지 너무 받아주지 않기»): no scene · no FU · no repair · one reason line ⊕ a PR comment
+#   cell      = the rest of a big goal: a new cell suggestion (never a must on this PR)
+#   post-land = security-4: the post-land window (graphs/policies/security-review.yaml) — never before landing
+dispositions:
+  core: fix
+  proof-request: scene
+  scope-split: cell
+  security-post: post-land
+  edge: reject
+# A class missing above.
+default_disposition: reject
+# A finding NO triage rule matched (rule `default`) is an r1 core whatever `default_class` says — the door never drops a finding it could
+# not read as non-core (fail-safe · the same direction as REVIEW-TRIAGE-DEFAULT-NOT-EDGE #46224 «an unmatched finding always blocks»).
+unmatched_disposition: fix
+
+# A finding the reviewer labelled an edge (shouldFix) never becomes an r1 core: a blocking class there is this disposition.
+should_fix_blocking: scene
+# A later-round (r2+) finding that is no regression of an r1 core never blocks: a blocking class there is this disposition.
+late_blocking: scene
+
+# Same claim as an r1 core (a later finding blocks only then): the exact claim key, or at least this share of the larger claim's words
+# (the triage reader's tokenizer · review-finding-triage.yaml contract.token_min) — a new finding that only shares «결과가 유실된다» with
+# an r1 core is no regression, while a reworded re-raise of the core still is.
+regression_overlap: 0.6
+
+# The reason line of a rejected edge, per class (the PR comment and the evaluation row carry it).
+reject_reason:
+  edge: 'over-strict — observation · docs · hygiene or «verify after landing», not a defect of the changed behavior (12-05 상시 위임 «과한 지적 리젝 후 머지»)'
+  default: 'over-strict — no defect claim the triage policy recognizes'
+
+# 요구사항 다시 보기: an r1 core that conflicts with an existing contract or test asks for a decision (change the contract or fix the
+# test) instead of another repair round. Regex sources (JavaScript · case-insensitive) over the finding text.
+requirement_review:
+  markers:
+    - '(기존|이전|현행|다른)\s*(계약|시험|테스트|요구\s*사항|판정식|불변식).{0,60}(충돌|위반|모순|어긋|깨)'
+    - '#\d{4,6}\s*.{0,60}(시험|테스트|계약|요구).{0,40}(충돌|위반|모순|어긋|깨)'
+    - '\b(conflicts?|contradicts?|breaks?)\s+(with\s+)?(the\s+)?(existing|prior|current)\s+(contract|tests?|requirements?|invariants?)'
+  # The decision door the evaluation names (the author raises it · the owner decides — never a repair round on the same head).
+  door: 'eln decisions raise — «계약 변경 vs 시험 수정» (위임 판정 · 칸 주인)'
+
+# Ledger (state-root relative): one row per r1 evaluation · gated round · cap answer.
+ledger: review-triage/r1-eval.jsonl
+# Status (state-root relative) — the directive-conformance sweep reads it.
+status: review-triage/status.json
+metric:
+  # Window of ledger rows the status counts.
+  window_days: 7
+  # FAIL rounds per cleared PR (latest round PASS) — p90 at most this (directive 16800 check).
+  fail_rounds_p90_max: 2
+  # Edge reject ratio = rejected / (rejected + scene) over r1 evaluations. 0 % over at least this many evaluations = an info line
+  # («edges are all accepted» — too lenient), never an action.
+  edge_reject_info_min_evaluations: 5
+  # Security-4 waits / refusals before landing in the window (post-land rule — directive 16859 check) · at most this many.
+  pre_land_security_waits_max: 0
+  # Review-must-fix refusals of a PR whose latest gated round had no open r1 core (an edge blocked a landing — directive 3461 check).
+  edge_blocked_lands_max: 0
+  # The land ledger (state-root relative) the status reads for pre-land security waits and edge-blocked lands (tail only).
+  land_ledger: land-graph/ledger.jsonl
+  land_ledger_tail_bytes: 4194304

@@ -274,6 +274,8 @@ popout:
 # ELANOUS-BROWSER-CHROME (0.4.6 · 대표 12-06 «거의 브라우저에 준하는 형태로») — tabs, find, zoom, downloads list, history.
 # Keys (⌘T/W/L/R/F/N · ⌘[ ] · ⌘+/-/0 · ⌃Tab) work only while the browser has the keys (browser-keymap.ts) — never the terminal's.
 chrome:
+  # Time a person tab must spend in the background before it is eligible for sleep.
+  tab_sleep_idle_ms: 1200000
   # The tab strip row under the toolbar (shown with 2+ tabs, in the pop-out window, or while finding).
   tab_strip_height_px: 30
   # The person's tabs (the agent keeps its own one).
@@ -295,3 +297,10 @@ chrome:
   suggest_row_px: 30
   # ELANOUS-BROWSER-TABS — store the last addresses of pinned tabs.
   pinned_file: browser-pinned.json
+# BROWSER-PAGE-CONTEXT-MENU — ordered native page actions.
+context_menu:
+  labels: [Open Link in New Tab, Copy Link Address, Copy Image, Save Image As…, Copy, Paste, Ask Elanous about This, Inspect Element]
+  link_schemes: [http, https]
+  takeover_message: Take over this agent tab before using the page menu?
+  takeover_buttons: [Cancel, Take over]
+  ask_prefix: "Ask Elanous about this: "

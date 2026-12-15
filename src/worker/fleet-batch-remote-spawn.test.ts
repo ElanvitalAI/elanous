@@ -5,7 +5,7 @@ const fixture = (): RunFleetBatchInput => ({
   goals: [{ id: 'work', goal: 'Build it', cellId: 'CELL-1' }],
   kind: 'child-harness',
   host: { hostname: 'hq', totalRamMb: 4096, freeRamMb: 0, cpus: 4, load1: 4 },
-  hqHost: 'hq',
+  hqHost: 'hq', hqIdentity: 'hq',
   byHost: {
     hq: { idle: 10, working: 0 },
     'worker-first': { idle: 4, working: 0 },

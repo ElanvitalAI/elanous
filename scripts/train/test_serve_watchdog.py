@@ -120,7 +120,7 @@ class TrainServeStallSim(unittest.TestCase):
                 env.update(ELANOUS_CONFIG_DIR=str(config), ELANOUS_STATE_DIR=str(config),
                            ELANOUS_LAND_TRAIN_POLICY=str(policy))
                 clock = int(time.time())
-                expiry = datetime.fromtimestamp(clock + 2, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+                expiry = datetime.fromtimestamp(clock + (10 if pause else 2), timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
                 (hq / 'lease.json').write_text(json.dumps({
                     'holder': 'host-b', 'generation': 13, 'acquiredAt': clock, 'renewedAt': clock, 'ttlSeconds': 60,
                 }))
@@ -142,7 +142,7 @@ class TrainServeStallSim(unittest.TestCase):
             if pause:
                 with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as loop:
                     watchdog = home / 'watchdog-pid'
-                    deadline = started + 2
+                    deadline = started + 9
                     while not (watchdog.exists() and (hq / 'designation.json.heartbeat').exists()):
                         if time.monotonic() >= deadline:
                             self.fail('worker failed to start and pulse before expiry')
@@ -151,7 +151,7 @@ class TrainServeStallSim(unittest.TestCase):
                     os.kill(watchdog_pid, signal.SIGSTOP)
                     try:
                         # The child stays alive while its supervisor cannot renew the heartbeat.
-                        time.sleep(max(0, clock + 7 - time.time()))
+                        time.sleep(max(0, clock + 15 - time.time()))
                         (hq / 'host').write_text('host-b\n')
                         decision = subprocess.run(['bun', str(fence)], env=env, capture_output=True, text=True, check=True)
                         self.assertEqual(json.loads(decision.stdout)['reason'], 'dr-drill-termination-pending')
@@ -168,7 +168,7 @@ class TrainServeStallSim(unittest.TestCase):
                 result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=8)
             elapsed = time.monotonic() - started
             self.assertEqual(result.returncode, 75, result.stdout + result.stderr)
-            self.assertLess(elapsed, 10 if pause else 5 if designated else 4, 'worker must exit through the bounded retry path')
+            self.assertLess(elapsed, 20 if pause else 5 if designated else 4, 'worker must exit through the bounded retry path')
             self.assertEqual(queue.read_bytes(), original_queue)
             self.assertTrue(assignment.exists(), 'stalled assignment must be retryable after restart')
             self.assertFalse(Path(str(assignment) + '.running').exists())

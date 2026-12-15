@@ -6,7 +6,9 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { defaultDesignSystemsDir, listDesignSystems } from './design-systems.js';
 import { THEME_REGISTRY } from '../themes/index.js';
-import type { PromotedSystem } from './system-from-extract.js';
+import { createDesignBoard, type CreateDesignBoardInput } from '../../apps/desktop/src/design/design-model.js';
+import type { DesignStore } from '../../apps/desktop/src/design/design-store.js';
+import { canvasFromWebclone, type PromotedSystem } from './system-from-extract.js';
 
 const ID_PATTERN = /^[a-z0-9-]+$/;
 
@@ -54,4 +56,24 @@ export function saveCustomSystem(
   writeFileSync(join(folder, 'DESIGN.md'), system.designMd);
   writeFileSync(join(folder, 'tokens.css'), system.tokensCss);
   return { dir: folder };
+}
+
+
+export const WEBCLONE_IMPORT_ACTION = 'import-webclone';
+
+type ImportBoardIdentity = Pick<CreateDesignBoardInput, 'id' | 'projectId' | 'updatedAt'>;
+
+export function importWebcloneBoard(store: DesignStore, identity: ImportBoardIdentity, pack: unknown) {
+  let board;
+  try {
+    board = createDesignBoard({ ...identity, ...canvasFromWebclone(pack) });
+  } catch (error) {
+    return { status: 'rejected' as const, reason: error instanceof Error ? error.message : String(error), layerCount: 0 };
+  }
+  if (store.loadBoard(board.id)) return { status: 'exists' as const };
+  return {
+    status: 'imported' as const,
+    board: store.saveBoard(board),
+    guidance: 'Use the editable layers and tokens for site analysis and redesign.',
+  };
 }

@@ -1,0 +1,426 @@
+/// <reference path="./powershell-text.d.ts" />
+import { wslInstallKitMode } from '../../../src/desktop/wsl-first-run.js';
+// DESKTOP-ZERO-SETUP-DAEMON (Windows · 대표 12-03 22:40 «윈도우즈 데스크톱 쪽도 마찬가지 · 제로 셋업 doctor»):
+// the Windows side of first-run-setup.ts. Today's page asked for an admin terminal, a pasted line and «Check again» after the
+// restart; the app now runs the same WSL setup kit itself:
+//   WSL missing        → the kit elevated (one UAC prompt) → it installs WSL, registers its resume task, restarts Windows
+//   after the restart  → the kit's resume task runs at sign-in; the app follows its log (no second kit)
+//   no distro / no eln → the kit as the person (no UAC)
+//   then               → health (wake over wsl.exe, #42291 keep-alive) → keys → sign-in in the pane → app
+// The CLI runs inside WSL (`wsl.exe -d <distro> --exec bash -lc 'cd ~ && eln …'`); Windows user environment keys reach it
+// through WSLENV (names only on the command line — values travel in the environment, never in argv or a log).
+import { execFile, spawn } from 'node:child_process';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import kitScript from '../../../scripts/windows-setup.ps1' with { type: 'text' };
+import {
+  connectDaemon, decodeWslOutput, defaultWslExec, parseWslDistros, pickWslDistro, type DaemonConnection, type WslExec,
+} from './daemon-probe.js';
+import type { Detected, FirstRunPolicy, HealthAnswer, KitCliPackage, KitResult, KitRun, RunResult, SignInProcess } from './first-run-setup.js';
+import { windowsToWslPath } from './wsl-path.js';
+
+/** Windows environment variable names that may hold an API key (the CLI inside WSL keeps only catalogued ones). */
+export function keyLikeEnvNames(env: Readonly<Record<string, string | undefined>>): string[] {
+  return Object.keys(env)
+    .filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name) && /(_API_KEY|_KEY|_TOKEN|_SECRET)$/.test(name) && (env[name] ?? '').trim() !== '')
+    .sort();
+}
+
+/** WSLENV entry list so those names are visible inside WSL (`/u` = Windows → WSL only). Existing WSLENV kept. */
+export function wslEnvFor(names: readonly string[], existing = ''): string {
+  const parts = existing.split(':').filter(Boolean);
+  for (const name of names) if (!parts.some((p) => p.split('/')[0] === name)) parts.push(`${name}/u`);
+  return parts.join(':');
+}
+
+/** One shell word for bash -lc (single-quoted). */
+export function shQuote(word: string): string {
+  return `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+/** `bash -lc` line that runs eln from the WSL home (nexus commands answer for the cwd's project). */
+export function elnLine(args: readonly string[]): string {
+  return `cd ~ && eln ${args.map(shQuote).join(' ')}`;
+}
+
+/** `(Get-ScheduledTask …).State` output: the enum name is the same in every Windows language. */
+export function parseTaskRunning(stdout: string): boolean {
+  return stdout.trim() === 'Running';
+}
+
+/** The Windows ANSI code page for a locale, as a WHATWG encoding label (what PowerShell 5.1's Add-Content writes). */
+export function ansiEncodingFor(locale: string): string {
+  const l = locale.toLowerCase();
+  if (l.startsWith('ko')) return 'euc-kr';
+  if (l.startsWith('ja')) return 'shift_jis';
+  if (l.startsWith('zh-tw') || l.startsWith('zh-hk') || l.includes('hant')) return 'big5';
+  if (l.startsWith('zh')) return 'gbk';
+  return 'windows-1252';
+}
+
+/** The kit log as text: UTF-8 when it is valid UTF-8, otherwise the ANSI code page of this PC's locale. */
+export function decodeKitLog(bytes: Uint8Array, locale = Intl.DateTimeFormat().resolvedOptions().locale): string {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* not UTF-8 */ }
+  try { return new TextDecoder(ansiEncodingFor(locale)).decode(bytes); } catch { return new TextDecoder('utf-8').decode(bytes); }
+}
+
+/** Map today's Windows connection to the first-run state (and how the kit must run). */
+export function windowsState(connection: DaemonConnection, resumeRunning: boolean): Detected {
+  if (resumeRunning && connection.kind !== 'up') return { state: 'not-installed', bin: null, kitMode: 'attach' };
+  switch (connection.kind) {
+    case 'up': return { state: 'healthy', bin: 'wsl', baseUrl: connection.baseUrl };
+    case 'wsl-missing': case 'wsl-no-distro': case 'wsl-no-eln': case 'wsl-setup-incomplete':
+      return { state: 'not-installed', bin: null, kitMode: wslInstallKitMode(connection.kind) };
+    case 'wake-failed': case 'port-taken': case 'down': return { state: 'unhealthy', bin: 'wsl' };
+  }
+}
+
+function kitLogMessage(line: string): string {
+  return line.replace(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+/, '').trim();
+}
+
+/** Progress / outcome from the kit's log text. */
+export function readKitLog(policy: FirstRunPolicy, text: string): { percent: number; activity?: string; restart: boolean; failed: string | null; done: boolean } {
+  const kit = policy.windowsKit;
+  let percent = 0;
+  let activity: string | undefined;
+  let restart = false;
+  let failed: string | null = null;
+  let done = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = kitLogMessage(raw);
+    for (const mark of kit.progress) if (mark.percent > percent && mark.match.test(line)) { percent = mark.percent; activity = mark.label ?? activity; }
+    if (kit.restartMatch.test(line)) restart = true;
+    if (kit.failMatch.test(line)) failed = line;
+    if (kit.doneMatch.test(line)) { done = true; restart = false; }
+  }
+  return { percent, ...(activity ? { activity } : {}), restart: restart && !done, failed, done };
+}
+
+/** PowerShell arguments for the desktop-owned setup process. */
+export function windowsKitArgs(scriptPath: string, elevate: boolean): string[] {
+  const inner = `-NoProfile -ExecutionPolicy Bypass -NonInteractive -File "${scriptPath}"`;
+  return elevate
+    // One UAC prompt. Wait for the hidden process so its log outcome is complete.
+    ? ['-NoProfile', '-NonInteractive', '-Command', `try { $p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '${inner.replaceAll("'", "''")}'; exit $p.ExitCode } catch { Write-Output 'UAC-DECLINED'; exit 1223 }`]
+    : ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-File', scriptPath];
+}
+
+export const windowsKitCommand = (path: string, elevate: boolean) => ['powershell.exe', windowsKitArgs(path, elevate)] as const;
+
+// DESKTOP-WIN-BUNDLED-CLI (12-11): the kit installed «elanous-ready 0.4.10» (releases/latest) from a 0.4.11-dev app that
+// carries its own CLI package — no `eln ai`, the old subscription list. The app stages its own release beside the kit's log
+// (cli-source.txt: WSL paths), and the kit's step 6 installs that package with `install.sh --source`.
+export const CLI_SOURCE_FILE = 'cli-source.txt';
+
+/** cli-source.txt for the kit: the app's release and its staged package as paths inside WSL; null when a path has no WSL form. */
+export function cliSourceText(pkg: KitCliPackage): string | null {
+  const installer = windowsToWslPath(pkg.installer);
+  const tarball = windowsToWslPath(pkg.tarball);
+  if (!installer || !tarball || /[\r\n]/.test(pkg.version)) return null;
+  return `version=${pkg.version}\ninstaller=${installer}\ntarball=${tarball}\n`;
+}
+
+/** The installed CLI's version from install.json (read inside WSL), or null. */
+export function parseInstallJsonVersion(text: string): string | null {
+  try {
+    const v = (JSON.parse(text) as { version?: unknown }).version;
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
+  } catch { return null; }
+}
+
+/** DESKTOP-WIN-RESUME-OPEN-APP: the restart question the kit shows (it stays ASCII · this file carries the app's words). */
+export const RESTART_PROMPT_FILE = 'restart-prompt.txt';
+/** The person's own RunOnce value (written by this app, not elevated — the elevated kit may run as another administrator). */
+export const REOPEN_RUNONCE_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce';
+export const REOPEN_RUNONCE_VALUE = 'ElanousSetupResume';
+const RESTART_PROMPT: Readonly<Record<'en' | 'ko', { reopens: string; manual: string }>> = {
+  en: {
+    reopens: 'Windows needs to restart to finish installing WSL. Save your work first. After you sign in, Elanous opens again and continues by itself. Restart in 60 seconds?',
+    manual: 'Windows needs to restart to finish installing WSL. Save your work first. After you sign in, open Elanous from the desktop to continue. Restart in 60 seconds?',
+  },
+  ko: {
+    reopens: 'WSL 설치를 마치려면 Windows 를 다시 시작해야 해요. 열린 작업을 먼저 저장하세요. 다시 로그인하면 Elanous 가 저절로 열려 이어서 진행해요. 60초 뒤에 다시 시작할까요?',
+    manual: 'WSL 설치를 마치려면 Windows 를 다시 시작해야 해요. 열린 작업을 먼저 저장하세요. 다시 로그인한 뒤 바탕화면의 Elanous 를 열면 이어서 진행해요. 60초 뒤에 다시 시작할까요?',
+  },
+};
+/** The restart question in the app's language — it promises «opens by itself» only when the reopen was registered. */
+export function restartPromptFor(locale: string, reopens: boolean): string {
+  const t = locale.toLowerCase().startsWith('ko') ? RESTART_PROMPT.ko : RESTART_PROMPT.en;
+  return reopens ? t.reopens : t.manual;
+}
+/** `reg.exe` arguments that register / clear the one-time reopen (the quoted executable path is one REG_SZ value). */
+export function reopenRegArgs(exe: string | null): string[] {
+  return exe
+    ? ['add', REOPEN_RUNONCE_KEY, '/v', REOPEN_RUNONCE_VALUE, '/t', 'REG_SZ', '/d', `"${exe}"`, '/f']
+    : ['delete', REOPEN_RUNONCE_KEY, '/v', REOPEN_RUNONCE_VALUE, '/f'];
+}
+
+export interface WindowsHostDeps {
+  policy: FirstRunPolicy;
+  localAppData: string;
+  /** This app's executable — registered once in the person's HKCU RunOnce before the kit runs (opens again after the restart). */
+  appExe?: string;
+  /** The app's locale (the restart question's language). */
+  locale?: string;
+  /** `reg.exe` with these arguments → did it succeed (seam; default runs reg.exe as this person, not elevated). */
+  reg?: (args: readonly string[]) => Promise<boolean>;
+  /** A line for the setup log (the reopen outcome). */
+  log?: (line: string) => void;
+  env?: NodeJS.ProcessEnv;
+  wslExec?: WslExec;
+  /** Is the kit's resume task running right now (after the WSL restart)? */
+  resumeRunning?: () => Promise<boolean>;
+  /** Start the kit (elevated through UAC, or as the person); resolves when that process ends. */
+  launchKit?: (scriptPath: string, elevate: boolean) => Promise<{ code: number | null; declined: boolean }>;
+  sleep?: (ms: number) => Promise<void>;
+  fetchImpl?: typeof fetch;
+}
+
+export function createWindowsHost(deps: WindowsHostDeps) {
+  const env = deps.env ?? process.env;
+  const exec = deps.wslExec ?? defaultWslExec;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const kitDir = join(deps.localAppData, 'Elanous', 'setup-kit');
+  const logPath = join(kitDir, deps.policy.windowsKit.logFile);
+  let distro: string | null = null;
+
+  const findDistro = async (): Promise<string | null> => {
+    if (distro) return distro;
+    const list = await exec(['-l', '-v'], 10_000);
+    if (list.code !== 0) return null;
+    distro = pickWslDistro(parseWslDistros(list.stdout))?.name ?? null;
+    return distro;
+  };
+
+  // The task's State enum, not `schtasks` text: schtasks prints the status in the Windows language («실행 중» on a Korean
+  // Windows — measured 12-03 on the Azure VM, where the app started a second kit beside the resumed one).
+  const taskState = `(Get-ScheduledTask -TaskName '${deps.policy.windowsKit.resumeTask}' -ErrorAction SilentlyContinue).State`;
+  const resumeRunning = deps.resumeRunning ?? (() => new Promise<boolean>((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', taskState], { windowsHide: true, timeout: 15_000 }, (error, stdout) => { // 출처: #42315 — Get-ScheduledTask answers in ~1-2 s; 15 s for a loaded PC
+      resolve(!error && parseTaskRunning(String(stdout)));
+    });
+  }));
+
+  const launchKit = deps.launchKit ?? ((scriptPath: string, elevate: boolean) => new Promise<{ code: number | null; declined: boolean }>((resolve) => {
+    let out = '';
+    const child = spawn(...windowsKitCommand(scriptPath, elevate), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout?.on('data', (d: Buffer) => { out += d.toString('utf8'); });
+    child.once('error', () => resolve({ code: null, declined: false }));
+    child.once('close', (code) => resolve({ code, declined: /UAC-DECLINED/.test(out) || code === 1223 }));
+  }));
+
+  // The app's release, copied beside the kit (a fixed path that survives an app update and the WSL restart); no package →
+  // no file, so the kit falls back to the latest public release.
+  const stageCli = (pkg: KitCliPackage | undefined): void => {
+    const sourceFile = join(kitDir, CLI_SOURCE_FILE);
+    rmSync(sourceFile, { force: true });
+    if (!pkg) return;
+    const dir = join(kitDir, 'cli');
+    mkdirSync(dir, { recursive: true });
+    const staged = { version: pkg.version, installer: join(dir, 'install.sh'), tarball: join(dir, 'elanous.tgz') };
+    copyFileSync(pkg.installer, staged.installer);
+    copyFileSync(pkg.tarball, staged.tarball);
+    const text = cliSourceText(staged);
+    if (text) writeFileSync(sourceFile, text);
+  };
+
+  // After the WSL restart: Elanous opens again by itself (the person's RunOnce, written here — not by the elevated kit, which may run
+  // as another administrator) and the restart question says so; when it could not be registered, the question says «open Elanous».
+  const reg = deps.reg ?? ((args: readonly string[]) => new Promise<boolean>((resolve) => {
+    execFile('reg.exe', [...args], { windowsHide: true, timeout: 15_000 }, (error) => resolve(!error)); // 출처: #42315 — the same ceiling as the task-state query above (a loaded PC)
+  }));
+  /** A reopen that could not be cleared (Elanous may open once at the next sign-in) — said in the step's own words, not only the log. */
+  let reopenLeft = false;
+  const LEFT_NOTE = ' Elanous may open once by itself at your next sign-in — that is expected.';
+  /** Only a pending WSL restart keeps the one-time reopen: a declined prompt, a failed or finished kit clears it (no surprise launch). */
+  const dropReopen = async (registered: boolean): Promise<boolean> => {
+    if (!registered) return true;
+    const cleared = await reg(reopenRegArgs(null)) || await reg(reopenRegArgs(null)); // one retry
+    deps.log?.(cleared ? '[setup] no restart pending — the one-time reopen was cleared'
+      : '[setup] no restart pending, but the one-time reopen could not be cleared — Elanous may open once at the next sign-in');
+    return cleared;
+  };
+  const stageResume = async (): Promise<boolean> => {
+    let reopens = false;
+    if (deps.appExe && !/["\r\n]/.test(deps.appExe)) reopens = await reg(reopenRegArgs(deps.appExe));
+    try {
+      writeFileSync(join(kitDir, RESTART_PROMPT_FILE), `${restartPromptFor(deps.locale ?? Intl.DateTimeFormat().resolvedOptions().locale, reopens)}\n`, 'utf8');
+    } catch (error) {
+      // No question file: the kit asks in English and promises nothing — undo the reopen rather than leave it unexplained.
+      const left = reopens && !(await dropReopen(true));
+      deps.log?.(`[setup] restart question not staged: ${error instanceof Error ? error.message : String(error)}`);
+      reopenLeft = left;
+      return false;
+    }
+    deps.log?.(reopens ? '[setup] reopens after the restart (RunOnce)' : '[setup] could not register the reopen after the restart — the restart question asks the person to open Elanous');
+    return reopens;
+  };
+
+  // PowerShell 5.1 writes the kit log in the Windows ANSI code page (Korean = CP949), not UTF-8 (12-03 Azure ko VM).
+  const readLogBytes = (): Buffer => { try { return readFileSync(logPath); } catch { return Buffer.alloc(0); } };
+
+  // The CLI inside WSL (install.json under install.sh's default prefix) — an older one is raised to the app's release.
+  const installedVersion = async (d: string | undefined): Promise<string | null> => {
+    const name = d ?? await findDistro();
+    if (!name) return null;
+    const r = await exec(['-d', name, '--exec', 'bash', '-lc', 'cat "${XDG_DATA_HOME:-$HOME/.local/share}/elanous/install.json"'], 10_000);
+    return r.code === 0 ? parseInstallJsonVersion(decodeWslOutput(r.stdout)) : null;
+  };
+
+  return {
+    async detect(): Promise<Detected> {
+      const connection = await connectDaemon({ wakePolls: 5 });
+      const detected = windowsState(connection, await resumeRunning());
+      if (connection.kind === 'up') {
+        const cliVersion = await installedVersion(connection.distro);
+        const h = await this.health();
+        if (h.up && h.setupMode) return { ...detected, state: 'needs-brain', cliVersion };
+        return { ...detected, cliVersion };
+      }
+      return detected;
+    },
+
+    async health(): Promise<HealthAnswer> {
+      const connection = await connectDaemon({ wakePolls: 3 });
+      if (connection.kind !== 'up') return { up: false, reason: connection.kind };
+      if (connection.distro) distro = connection.distro;
+      try {
+        const r = await (deps.fetchImpl ?? fetch)(`${connection.baseUrl}/v1/health`, { signal: AbortSignal.timeout(3_000) });
+        const body = await r.json() as { setupMode?: unknown };
+        return { up: true, baseUrl: connection.baseUrl, setupMode: body.setupMode === true };
+      } catch (error) {
+        return { up: false, reason: error instanceof Error ? error.message : String(error) };
+      }
+    },
+
+    resolveBin(): string | null { return 'wsl'; },
+
+    async runKit(run: KitRun): Promise<KitResult> {
+      mkdirSync(kitDir, { recursive: true });
+      const startBytes = readLogBytes();
+      const start = decodeKitLog(startBytes);
+      // Following a resumed kit: judge from its own run (its header line), which may have started — or ended — before the app opened.
+      let before = run.mode === 'attach' ? Math.max(0, start.lastIndexOf('Elanous lab setup')) : start.length;
+      let seen = before;
+      let previous = startBytes;
+      const follow = () => {
+        const bytes = readLogBytes();
+        const text = decodeKitLog(bytes);
+        // Compare bytes: decoding an incomplete multibyte character can change after an append.
+        if (bytes.length < previous.length || !bytes.subarray(0, previous.length).equals(previous)) { before = 0; seen = 0; }
+        previous = bytes;
+        for (const line of text.slice(seen).split(/\r?\n/)) if (line.trim()) run.onLine(line);
+        seen = text.length;
+        const currentRun = text.slice(before);
+        const state = readKitLog(deps.policy, currentRun);
+        if (state.percent) run.onProgress(state.percent, state.activity);
+        return { ...state, text: currentRun };
+      };
+      const deadline = Date.now() + deps.policy.windowsKit.timeoutMs;
+      const resumedCheck = deps.policy.windowsKit.resumedCheckMatch;
+      const resumeCompleted = (text: string) =>
+        text.split(/\r?\n/).some((line) => resumedCheck?.test(kitLogMessage(line)));
+      let launchSucceeded = true;
+      let reopens = false;
+      if (run.mode === 'attach') {
+        // Older resume tasks can still report Running after the final check.
+        while (Date.now() < deadline && await resumeRunning()) {
+          const state = follow();
+          if (state.failed || (state.done && resumeCompleted(state.text))) break;
+          await sleep(deps.policy.windowsKit.pollMs);
+        }
+      } else {
+        const scriptPath = join(kitDir, 'windows-setup.ps1');
+        writeFileSync(scriptPath, kitScript);
+        stageCli(run.cliPackage);
+        reopenLeft = false;
+        reopens = await stageResume();
+        let finished = false;
+        const launched = launchKit(scriptPath, run.mode === 'elevate').then((r) => { finished = true; return r; });
+        while (!finished && Date.now() < deadline) { follow(); await sleep(deps.policy.windowsKit.pollMs); }
+        const outcome = await launched;
+        if (outcome.declined) {
+          if (!(await dropReopen(reopens))) reopenLeft = true;
+          return { ok: false, restartPending: false, declined: true, detail: `Windows did not get permission to install WSL (the administrator prompt was declined). Press Fix to ask again.${reopenLeft ? LEFT_NOTE : ''}` };
+        }
+        launchSucceeded = outcome.code === 0;
+      }
+      const state = follow();
+      if (run.mode !== 'attach' && launchSucceeded && !state.failed && state.restart) {
+        return { ok: false, restartPending: true, detail: reopens
+          ? 'Windows needs to restart to finish WSL. After you sign in, Elanous opens again and continues setup.'
+          : 'Windows needs to restart to finish WSL. After you sign in, open Elanous from the desktop to continue setup.' };
+      }
+      if (!(await dropReopen(reopens))) reopenLeft = true;
+      if (state.failed) return { ok: false, restartPending: false, detail: `${state.failed}${reopenLeft ? LEFT_NOTE : ''}` };
+      if (run.mode === 'attach' && !resumeCompleted(state.text)) {
+        return { ok: false, restartPending: false, detail: 'The Windows setup kit did not finish its checks after restarting.' };
+      }
+      if (!launchSucceeded || !state.done) {
+        const last = kitLogMessage(state.text.trimEnd().split(/\r?\n/).at(-1) ?? '');
+        return { ok: false, restartPending: false, detail: `${last || (launchSucceeded ? 'The Windows setup kit did not write a log.' : 'The Windows setup kit exited unsuccessfully and did not write a log.')}${reopenLeft ? LEFT_NOTE : ''}` };
+      }
+      distro = null;
+      return { ok: true, restartPending: false, ...(reopenLeft ? { detail: LEFT_NOTE.trim() } : {}) };
+    },
+
+    /** eln inside WSL; Windows env keys are visible to it through WSLENV (for `secret shell-keys`). */
+    async runCli(args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void; input?: string }): Promise<RunResult> {
+      const d = await findDistro();
+      if (!d) return { code: null, stdout: '' };
+      return runWsl(['-d', d, '--exec', 'bash', '-lc', elnLine(args)], opts, env);
+    },
+
+    async runDaemonHost(command: string, args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void }): Promise<RunResult> {
+      const d = await findDistro();
+      if (!d) return { code: null, stdout: '' };
+      return runWsl(['-d', d, '--exec', 'bash', '-lc', [command, ...args].map(shQuote).join(' ')], opts, env);
+    },
+
+    spawnSignIn(_bin: string, args: readonly string[], onLine: (line: string) => void, timeoutMs: number): SignInProcess {
+      const child = spawn('wsl.exe', ['-d', distro ?? 'Ubuntu', '--exec', 'bash', '-lc', elnLine(args)], {
+        windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...env, WSL_UTF8: '1' },
+      });
+      const timer = setTimeout(() => child.kill(), timeoutMs);
+      if (child.stdout) createInterface({ input: child.stdout }).on('line', onLine);
+      if (child.stderr) createInterface({ input: child.stderr }).on('line', (line) => onLine(JSON.stringify({ t: 'line', text: line })));
+      const done = new Promise<number | null>((resolve) => {
+        child.once('error', () => { clearTimeout(timer); resolve(null); });
+        child.once('close', (code) => { clearTimeout(timer); resolve(code); });
+      });
+      let stopped = false;
+      return {
+        answer: (id, answer) => { if (!stopped) child.stdin?.write(`${JSON.stringify({ id, answer })}\n`); },
+        stop: () => {
+          if (stopped) return;
+          stopped = true;
+          child.stdin?.end();
+          setTimeout(() => { if (child.exitCode === null) child.kill(); }, 3_000).unref?.();
+        },
+        done,
+      };
+    },
+
+    /** Setup finished: the one-time reopen is no longer needed (a PC that never restarted keeps no RunOnce value). */
+    async clearReopen(): Promise<void> { await reg(reopenRegArgs(null)); },
+
+    kitLogAge(): number | null { try { return Date.now() - statSync(logPath).mtimeMs; } catch { return null; } },
+  };
+}
+
+function runWsl(args: string[], opts: { timeoutMs: number; onLine?: (line: string) => void; input?: string }, env: NodeJS.ProcessEnv): Promise<RunResult> {
+  return new Promise((resolve) => {
+    const names = keyLikeEnvNames(env);
+    const child = spawn('wsl.exe', args, { windowsHide: true, stdio: [opts.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'], env: { ...env, WSL_UTF8: '1', WSLENV: wslEnvFor(names, env.WSLENV ?? '') } });
+    // stdin carries a member session or a recovery key into the CLI inside WSL (never argv).
+    if (opts.input !== undefined) { child.stdin?.on('error', () => undefined); child.stdin?.end(opts.input); }
+    let stdout = '';
+    const timer = setTimeout(() => child.kill(), opts.timeoutMs);
+    child.stdout?.on('data', (d: Buffer) => { stdout += decodeWslOutput(d); });
+    for (const stream of [child.stdout, child.stderr]) if (stream && opts.onLine) createInterface({ input: stream }).on('line', (l) => opts.onLine!(l));
+    child.once('error', () => { clearTimeout(timer); resolve({ code: null, stdout }); });
+    child.once('close', (code) => { clearTimeout(timer); resolve({ code, stdout }); });
+  });
+}

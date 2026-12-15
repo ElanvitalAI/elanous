@@ -19,7 +19,7 @@ export interface ElanSimPolicy {
   readonly tickMinDefault: number;
   readonly maxTicks: number;
   readonly detectors: ElanSimDetectorPolicy;
-  /** ELAN-SIM-POLICY-CHANGE-GATE watch: a policy file → the scene directory ids (loop agent · world) the pregate gate runs for it ·
+  /** ELAN-SIM-POLICY-CHANGE-GATE watch: a policy or trigger file → the scene directory ids (loop agent · world) pregate runs for it ·
    *  beside the card match (agent name = policy basename · a card that names the path). */
   readonly gateWatch: Readonly<Record<string, readonly string[]>>;
 }
@@ -63,7 +63,9 @@ function parseWatch(v: unknown): Record<string, string[]> {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('elan-sim policy: gate.watch must be a mapping (policy path → scene dir ids)');
   const out: Record<string, string[]> = {};
   for (const [path, ids] of Object.entries(v)) {
-    if (!/^graphs\/policies\/[\w./-]+\.ya?ml$/u.test(path) || path.includes('..')) throw new Error(`elan-sim policy: gate.watch key ${path} must be a graphs/policies/*.yaml path`);
+    if (!/^graphs\/(?:policies|triggers)\/[\w./-]+\.ya?ml$/u.test(path) || path.includes('..')) {
+      throw new Error(`elan-sim policy: gate.watch key ${path} must be a YAML path under graphs/policies/ or graphs/triggers/`);
+    }
     out[path] = words(ids, `gate.watch.${path}`);
   }
   return out;

@@ -48,7 +48,8 @@ export function classifyTurnFailure(error: string | undefined): string | null {
   const text = (error ?? '').toLowerCase();
   if (!text) return null;
   if (/tool schema has unsupported top-level composition|tool-schema-rejected/.test(text)) return 'A tool schema was rejected by the provider';
-  if (/\b(401|403)\b|unauthori[sz]ed|forbidden|invalid[ _-]?api[ _-]?key|authentication/.test(text)) return 'Authentication was denied';
+  // TUI-MODEL-SWITCH-EASY: Gemini answers a bad key with HTTP 400 «API key not valid» (live 12-14 · `/provider use gemini`).
+  if (/\b(401|403)\b|unauthori[sz]ed|forbidden|invalid[ _-]?api[ _-]?key|api[ _-]?key (?:is )?(?:not valid|invalid|expired)|authentication/.test(text)) return 'Authentication was denied';
   if (/\b429\b|rate[ _-]?limit|too many requests|quota|overloaded|\b529\b|한도|usage limit|subscription limit|limit reached|resource_exhausted/.test(text)) return 'Rate limit exceeded or provider overloaded';
   if (/\b50[0234]\b|bad gateway|service unavailable|gateway time-?out|internal server error/.test(text)) return 'Provider server error';
   if (/idle|timed? ?out|timeout|etimedout|시간 ?초과|stalled/.test(text)) return 'No response; timed out';

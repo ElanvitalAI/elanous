@@ -5,8 +5,10 @@
 #   serve intake: PR-owned patch proof or focused dependency proof carries GREEN; an affected or unreadable patch
 #   stays queued while the remote pregate-light desk measures its current head.
 #   intake → adapt (train manager: run-ledger signals → policy knobs · graphs/land/train-situations.yaml)
-#     → review (security-4 cars without a clear review: `eln self review` · PASS / FAIL without a security-4 defect board ·
-#               a real security-4 defect → stacked-fix request · HOLD · no verdict → the human list)
+#     → review (post-land — the standing rule of graphs/policies/security-review.yaml: every security-4 car boards with a
+#               `train.review-skipped` row and the post-land window scores the landed head · only under `mode: blocking` (a 대표
+#               decision) does a security-4 car without a clear review get `eln self review` · a real defect → HOLD · no verdict →
+#               the human list · REVIEW-TRIAGE-AT-HAND-DOOR comment fix, 대표 12-14 18:5x «보안은 사후»)
 #     → route ─idle→ idle
 #         └→ compose → build (merge-tree · a speculated next train is reused when main moved to exactly the landed train)
 #              → check (map-reduce: ratchet · tsc · isolation shards on pool hosts · a preempted spot shard = unmeasured ·
@@ -18,7 +20,8 @@
 #                                             retry → recheck · hold → hold · culprit → culprit → autopsy
 #                        ─red→ isolate (ownership first · riskiest eject · halves) → next
 #     autopsy (autopsy@1 subgraph) → lesson (one LANDING-KNOWHOW line ⊕ per-car / per-path refusal counts → carRisk) → next
-#   next ─more→ build · ─done→ verify → human-gate ─none→ done · ─hub / security car unresolved→ ask (human) → done
+#   next ─more→ build · ─done→ verify → human-gate ─none→ done · ─hub car (or, under `mode: blocking` only, a security car)
+#        unresolved→ ask (human) → done
 #
 # Node kinds: observe (intake · red-evidence) · agent = in-process code (adapt · compose · recheck · hold · culprit · lesson ·
 # unmeasured · next · heuristic) · judge (review · isolate) · decision rule (route · verdict · human-gate) · decision llm
@@ -102,7 +105,7 @@ nodes:
       mode: rule
       choices: [done, ask]
       rules:
-        - { when: 'human == 0', choice: done, rationale: 'no hub or security car is left unresolved' }
+        - { when: 'human == 0', choice: done, rationale: 'no hub car (nor, under security-review mode blocking, a security car) is left unresolved' }
       default_choice: ask
   - { node_id: ask, kind: hitl, recipe: 'approval:land-train-human', max_visits: 1 }
   - { node_id: done, kind: gate, recipe: none, max_visits: 1 }

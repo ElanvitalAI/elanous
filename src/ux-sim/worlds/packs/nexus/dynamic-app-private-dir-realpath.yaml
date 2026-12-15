@@ -1,0 +1,10 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+fixture:
+  source_head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  approval_expires_at: '2030-01-01T00:00:00.000Z'
+  now: '2026-12-15T00:00:00.000Z'
+scenarios:
+  - id: DYNAMIC-APP-PRIVATE-DIR-REALPATH
+    module: src/ux-sim/sim-world/nexus/dynamic-app-private-dir-realpath.ts

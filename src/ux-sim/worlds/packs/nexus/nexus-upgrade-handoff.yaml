@@ -1,0 +1,18 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: NEXUS-UPGRADE-HANDOFF
+    module: src/ux-sim/sim-world/nexus/nexus-upgrade-handoff.ts
+fixture:
+  incumbent: old
+  successor: new
+  job: 101
+  startupTimeoutMs: 3000
+  handoffTimeoutMs: 2000
+  pollMs: 5
+  admission: admission.json
+  gate: ready
+  drain: drained
+  lock: serve.lock
+  versions: versions
+  entry: node_modules/elanous/src/land-graph/train/upgrade-worker.ts

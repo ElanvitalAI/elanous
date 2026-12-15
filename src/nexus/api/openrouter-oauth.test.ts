@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { handleOpenRouterImportCandidates, handleOpenRouterImportConfirm, handleOpenRouterOAuthCallback, handleOpenRouterOAuthStart } from './openrouter-oauth.js';
+import { handleOpenRouterImportCandidates, handleOpenRouterImportConfirm, handleOpenRouterOAuthCallback, handleOpenRouterOAuthPasteBack, handleOpenRouterOAuthStart } from './openrouter-oauth.js';
 
 test('OpenRouter PKCE callback stores a verified key on Nexus and redirects without returning it', async () => {
   const flows = new Map();
@@ -103,7 +103,7 @@ test('OpenRouter import candidate expiry removes the retained key and rejection 
     readSelected: () => ({ 'cred:openrouter.api_key': 'short-lived-secret' }),
   };
   const response = handleOpenRouterImportCandidates(new Request('https://nexus.example.test/v1/credentials/openrouter/import'), {
-    now: () => 60_000, importCandidates: candidates, scanImports: () => scan,
+    now: () => 60_000, importCandidates: candidates, scanImports: () => scan, env: {},
     scheduleExpiry: callback => { expire = callback; return { unref() {} } as unknown as ReturnType<typeof setTimeout>; },
     cancelExpiry: () => { cancelled = true; },
   });
@@ -114,7 +114,7 @@ test('OpenRouter import candidate expiry removes the retained key and rejection 
 
   const rejectedCandidates = new Map();
   const rejected = handleOpenRouterImportCandidates(new Request('https://nexus.example.test/v1/credentials/openrouter/import'), {
-    now: () => 70_000, importCandidates: rejectedCandidates, scanImports: () => scan,
+    now: () => 70_000, importCandidates: rejectedCandidates, scanImports: () => scan, env: {},
     scheduleExpiry: callback => { expire = callback; return { unref() {} } as unknown as ReturnType<typeof setTimeout>; },
     cancelExpiry: () => { cancelled = true; },
   });
@@ -149,4 +149,39 @@ test('short OpenRouter candidate values are masked in list and confirmation resp
   const confirmedBody = await confirmed.text();
   expect(confirmedBody).not.toContain('tiny');
   expect(JSON.parse(confirmedBody)).toMatchObject({ lastFour: '••••' });
+});
+
+test('remote OpenRouter OAuth displays a one-use code without a localhost callback', async () => {
+  const flows = new Map();
+  const saves: string[] = [];
+  let exchanges = 0;
+  const deps = {
+    flows, now: () => 30_000,
+    fetch: (async (_url, init) => {
+      exchanges++;
+      expect(JSON.parse(String(init?.body)).code).toBe('fixture-code');
+      return Response.json({ key: 'fixture-private-key' });
+    }) as typeof fetch,
+    verify: async () => ({ result: 'verified' }),
+    save: async (key: string) => { saves.push(key); },
+  };
+  const start = handleOpenRouterOAuthStart(new Request('http://localhost:4321/v1/credentials/openrouter/oauth/start?remote=1', { method: 'POST' }), deps);
+  const { authorizationUrl, flowId } = await start.json() as { authorizationUrl: string; flowId: string };
+  const authorize = new URL(authorizationUrl);
+  expect(authorize.searchParams.has('callback_url')).toBe(false);
+  const complete = (id: string, code = 'fixture-code') => handleOpenRouterOAuthPasteBack(new Request('http://localhost:4321/v1/credentials/openrouter/oauth/complete', {
+    method: 'POST', body: JSON.stringify({ flowId: id, code }),
+  }), deps);
+  expect((await complete('invalid')).status).toBe(400);
+  expect((await complete(flowId, 'two codes')).status).toBe(400);
+  const direct = new Request(`http://localhost:4321/v1/credentials/openrouter/oauth/callback?state=${flowId}&code=fixture-code`);
+  expect((await handleOpenRouterOAuthCallback(direct, deps)).headers.get('location')).toContain('openrouter=failed');
+  expect(exchanges).toBe(0);
+  const [first, replay] = await Promise.all([complete(flowId), complete(flowId)]);
+  expect(first.status).toBe(200);
+  expect(first.headers.get('cache-control')).toBe('no-store');
+  expect(await first.json()).toEqual({ connected: true });
+  expect(replay.status).toBe(400);
+  expect(exchanges).toBe(1);
+  expect(saves).toEqual(['fixture-private-key']);
 });

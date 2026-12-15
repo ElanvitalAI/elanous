@@ -5,6 +5,7 @@
  * clears the owner like the veto path. Expected values are literals (rule 11); seeds 1–5 sweep random assign storms.
  */
 import { describe, expect, test } from 'bun:test';
+import { workClaim } from '../kit/stage-ledger/work-claim.js';
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import type { HandPoolEntry } from './hand-pool.js';
 import { seatAssign, type SeatAssignDeps } from './seat-assign.js';
@@ -290,4 +291,21 @@ describe('policy + takeover rule (graphs/policies/seat-assign.yaml)', () => {
     expect(HAND_STANDARD_ANSWERS.join('\n')).not.toContain('do not touch them');
     expect(HAND_STANDARD_ANSWERS[2]).toContain('take it over');
   });
+});
+
+test('OP can claim another cell while an open PR is still active', () => {
+  const cells = [
+    { id: 'OPEN-PR', title: 'OPEN-PR', status: 'yellow', owner: 'OP', updatedAt: new Date(T0).toISOString() },
+    { id: 'NEXT', title: 'NEXT', status: 'yellow', owner: 'OP', updatedAt: new Date(T0).toISOString() },
+  ] as const;
+  const writes: string[] = [];
+  const result = workClaim('OP', 'NEXT', {
+    version: '0.4.14', now: () => T0, cells: () => cells, scopeOf: () => 'OP',
+    isCoordinator: seat => seat === 'OP', isJudge: () => false, lastActiveMs: () => undefined,
+    ownPrCells: () => [{ cell: 'OPEN-PR', pr: 45451 }],
+    setWriter: id => { writes.push(id); return { outcome: 'swapped' }; },
+    swap: () => { throw new Error('coordinator ownership must stay'); },
+  });
+  expect(result).toMatchObject({ code: 0, cell: { id: 'NEXT' } });
+  expect(writes).toEqual(['NEXT']);
 });

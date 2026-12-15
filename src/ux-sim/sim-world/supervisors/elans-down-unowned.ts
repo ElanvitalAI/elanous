@@ -116,6 +116,32 @@ export async function exerciseOrganFlap(root: string, downAfterMin: number) {
     cards: sent.filter(argv => argv.at(-1)?.startsWith('[OP · 기관 재사망]')) };
 }
 
+export async function exerciseStoppedOrgans(root: string) {
+  const mandate = loadMandate();
+  for (const [address, file] of Object.entries(mandate.inputs.elan_reports!.elans!)) {
+    const path = join(root, 'loop-agents', file);
+    const stopped = address === 'RUN-DOCTOR' || address === 'JUDGE-BUTLER';
+    const at = stopped ? NOW - 60 * MINUTE : NOW;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ at: new Date(at).toISOString() }));
+    utimesSync(path, new Date(at), new Date(at));
+  }
+  const db = openTriggerRegistry(root);
+  try {
+    const insert = db.query(`INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, error)
+      VALUES (?, ?, 'live', 'exception', 1, ?, ?)`);
+    insert.run('run-doctor-agent', '2026-12-14T03:26:00.000Z', '2026-12-14T03:36:00.000Z', 'tick timeout 600000ms SIGTERM');
+    insert.run('judge-butler', '2026-12-14T03:50:00.000Z', '2026-12-14T03:50:00.000Z', 'worker exited with code 1');
+    const delay = db.query(`INSERT INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, error)
+      VALUES (?, ?, 'live', ?, 0, ?, ?)`);
+    delay.run('run-doctor-agent', '2026-12-14T03:56:00.000Z', 'retry-wait', '2026-12-14T03:56:00.000Z', 'deferred: run_concurrency');
+    delay.run('judge-butler', '2026-12-14T04:00:00.000Z', 'stale-skipped', '2026-12-14T04:00:00.000Z', 'coalesced: cap-deferred window covered by newer 2026-12-14T04:01:00.000Z');
+  } finally { db.close(); }
+  const result = await runCeoTick({ root, mandate, nowMs: NOW, version: 'sim', door: null,
+    ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }), loadPerCpu: () => 0 } });
+  return result.deviations;
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'ELANS-DOWN-UNOWNED', title: 'Owned organ deviation, bounded doctor tick, and judge admission',
@@ -154,20 +180,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'ELANS-DOWN-UNOWNED-EVENT', title: 'One-hour-old RUN-DOCTOR heartbeat through the CEO tick door',
     async run(ctx) {
-      const root = join(ctx.universeRoot, 'event');
-      const mandate = loadMandate();
-      for (const [address, file] of Object.entries(mandate.inputs.elan_reports!.elans!)) {
-        const path = join(root, 'loop-agents', file);
-        const at = address === 'RUN-DOCTOR' ? NOW - 60 * MINUTE : NOW;
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, JSON.stringify({ at: new Date(at).toISOString() }));
-        utimesSync(path, new Date(at), new Date(at));
-      }
-      const result = await runCeoTick({ root, mandate, nowMs: NOW, version: 'sim', door: null,
-        ports: { fedKpi: () => ({ landedPerHour: 50, aux: { greens: 10 } }), loadPerCpu: () => 0 } });
-      const row = result.deviations.find(d => d.key === 'elans-down:RUN-DOCTOR');
-      const ok = row?.severity === 1 && row.owner === 'RUN-DOCTOR';
-      return ok ? { ok } : { ok, reason: 'stale heartbeat produced no owned deviation', diff: JSON.stringify(result.deviations) };
+      const deviations = await exerciseStoppedOrgans(join(ctx.universeRoot, 'event'));
+      const doctor = deviations.find(row => row.key === 'elans-down:RUN-DOCTOR');
+      const judge = deviations.find(row => row.key === 'elans-down:JUDGE-BUTLER');
+      const ok = doctor?.severity === 1 && doctor.owner === 'RUN-DOCTOR' && doctor.cause === 'tick timeout 600000ms SIGTERM'
+        && judge?.severity === 1 && judge.owner === 'JUDGE-BUTLER' && judge.cause === 'worker exited with code 1';
+      return ok ? { ok } : { ok, reason: 'stale heartbeats produced no owned deviations with stop causes', diff: JSON.stringify(deviations) };
     },
   },
 ];

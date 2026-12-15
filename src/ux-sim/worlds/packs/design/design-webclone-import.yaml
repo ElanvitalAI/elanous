@@ -1,0 +1,53 @@
+schema: 1
+world: design
+scenarios:
+  - id: DESIGN-WEBCLONE-IMPORT
+    module: src/ux-sim/sim-world/design/design-webclone-import.ts
+fixture:
+  requestBase: file:///
+  boardId: synthetic-import
+  action: import-webclone
+  pack:
+    spec:
+      url: "https://site.invalid"
+      slug: site-invalid
+      title: Synthetic site
+      description: null
+      lang: null
+      colors: []
+      fontStacks: []
+      typeScale: []
+      sections: []
+      breakpoints: []
+      motion: { keyframes: [], honoursReducedMotion: false }
+      assetRefs: []
+      unresolved: []
+    tokens:
+      url: "https://final.invalid/home"
+      requestedUrl: "https://site.invalid/"
+      viewport: { w: 960, h: 640 }
+      customProperties: { --primary: "#2255cc" }
+      roles:
+        h1: { __box: { x: 12, y: 18, w: 200, h: 40 }, font-size: 24px, color: "rgb(18, 34, 56)" }
+        button: { __box: { x: 12, y: 92, w: 110, h: 42 }, background-color: "#2255cc" }
+  damagedRole: button
+  unrelatedUrl: "https://other.invalid/"
+  accents: ["#2255cc", "#2c835f", "#873e99"]
+  expected:
+    created: 201
+    refused: 400
+    missing: 404
+    frames: 1
+    layers: 2
+    refusedLayers: 0
+    unrelated: 400
+    unrelatedReason: tokens.requestedUrl
+    reason: invalid-asset-pack
+    detail: tokens.roles.button.__box
+    firstBounds: { x: 12, y: 18, width: 200, height: 40 }
+    headingFontRef: --site-role-h1--font-size
+    headingFontSize: 24px
+    headingForegroundRef: --site-role-h1--color
+    headingForeground: "rgb(18, 34, 56)"
+    buttonFillRef: --site-role-button--background-color
+    buttonFill: "#2255cc"

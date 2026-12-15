@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-IMAGE-CODEX
+    module: src/ux-sim/sim-world/desktop/atelier-image-codex.ts
+  - id: ATELIER-IMAGE-CODEX-EDGES
+    module: src/ux-sim/sim-world/desktop/atelier-image-codex.ts

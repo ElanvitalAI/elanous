@@ -5,10 +5,12 @@
 //   3) maintenance host wait (GUARDIAN) -> retarget + GUARDIAN deadline card + OP escalation past deadline
 // Verifies loop-view (loop dump) KPIs (`hand_stall_p50_min`, `stalled_hands_over_10m`), restart mark persistence,
 // resolution to operational `stalled_hands_over_10m === 0`, and dump-read failure -> unknown (`null`) KPI (no false 0).
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readHandStallPolicy, type ApprovalRequest, type HandView } from '../../../kit/hand-stall/index.js';
+import { readScreenSignatures } from '../../../kit/tab-health/index.js';
 import { createBody, type HandStallRow, type RunDoctorDeps } from '../../../loop-agent/bodies/run-doctor.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
@@ -22,6 +24,36 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
   reason,
   diff: typeof diff === 'string' ? diff : JSON.stringify(diff),
 });
+
+type GitRead = (args: string[]) => string;
+const readGit: GitRead = args => execFileSync('git', args, { encoding: 'utf8' }).trimEnd();
+
+/** Inspect one immutable main revision; fail closed if the traced restart path changes. */
+export function recordStaleBuildMainCheck(
+  record: (data: Readonly<Record<string, unknown>>) => void,
+  read: GitRead = readGit,
+): void {
+  const mainSha = read(['rev-parse', 'origin/main']).trim();
+  if (!/^[0-9a-f]{40}$/i.test(mainSha)) throw new Error('invalid origin/main SHA');
+  const owner = 'src/loop-agent/bodies/run-doctor.ts';
+  const source = read(['show', `${mainSha}:${owner}`]);
+  if (!/r\.elanKind === 'stale-build'[^\n]*action: 'restart-hand'/.test(source) ||
+      !/elan\.restart\(s\.seat, s\.address, ctx\.now\)/.test(source)) {
+    throw new Error('main stale-build restart path not found');
+  }
+  const restart = source.match(/async restart\(seatId, paneAddress, now\)\s*\{([\s\S]*?)\n\s*\},/);
+  const delegate = restart?.[1]?.match(/const \{ liveTabHealthDeps \} = await import\('([^']+)'\)/)?.[1];
+  if (!delegate || !/liveTabHealthDeps\(/.test(restart![1]!) || !/th\.restart\(seatId,/.test(restart![1]!)) {
+    throw new Error('main restart delegate not found');
+  }
+  const restartDelegate = resolve('/', 'src/loop-agent/bodies', delegate).slice(1).replace(/\.js$/, '.ts');
+  if (restartDelegate !== 'src/loop-agent/v3/tab-health-kind.ts') throw new Error(`unexpected restart delegate: ${restartDelegate}`);
+  const delegateSource = read(['show', `${mainSha}:${restartDelegate}`]);
+  if (!/export function liveTabHealthDeps\(/.test(delegateSource) || !/async restart\(seat, v, now\)/.test(delegateSource)) {
+    throw new Error('main restart delegate implementation not found');
+  }
+  record({ mainSha, owner, restartDelegate, parentDoneWhen: 'unverified: install update and MBP rail ledger not observed' });
+}
 
 async function runRunDoctorHandStall(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = mkdtempSync(join(tmpdir(), `sim-rd-hand-stall-${ctx.engine}-s${ctx.seed}-`));
@@ -265,6 +297,42 @@ async function runRunDoctorHandStall(ctx: SimWorldScenarioContext): Promise<SimW
       return fail('silent-hand-missing-dsp-card', { edgeCards });
     }
 
+    // The synthetic screen exercises the current body; main source is independently inspected below.
+    const staleRoot = join(root, 'stale-build');
+    const staleRestarts: string[] = [];
+    const staleCards: string[] = [];
+    const staleLedger: HandStallRow[] = [];
+    const staleDeps: RunDoctorDeps = {
+      ...deps,
+      handStall: {
+        ...deps.handStall!,
+        views: async () => [{ seat: 'HAND-12', address: 'mbp:w3:p1', host: 'mbp',
+          status: { state: 'WORKING', since: minAgo(5) }, activity: 'working', lastOutputAtMs: minAgo(1),
+          screen: 'tests 412 pass\n⟳ 재기동 필요 (새 판 5e1f)\n' }],
+        post: (_key, to) => { staleCards.push(to); return 1; },
+        record: row => { staleLedger.push(row); },
+        recordKpi: () => ({ ok: true, line: 'kpi' }),
+      },
+      elan: {
+        unobserved: async () => [],
+        signatures: () => readScreenSignatures(),
+        restart: async (seat, address) => { staleRestarts.push(`${seat}:${address}`); return { ok: true, line: 'same-session restart' }; },
+        release: () => ({ ok: false, line: 'unexpected release' }),
+      },
+    };
+    const stalePorts: AgentPorts = { ...ports, memory: fileAgentMemory(staleRoot, card.id, card.supervisor) };
+    await tickAgent(card, createBody({ stateRoot: staleRoot, card }, staleDeps), stalePorts, new Date(T0));
+    if (JSON.stringify(staleRestarts) !== JSON.stringify(['HAND-12:mbp:w3:p1']) ||
+        JSON.stringify(staleLedger.map(row => `${row.action}:${row.seat}:${row.ok}`)) !== JSON.stringify(['restart-hand:HAND-12:true']) ||
+        staleCards.length !== 0) {
+      return fail('stale-build-owner-mismatch', { staleRestarts, staleLedger, staleCards });
+    }
+    recordStaleBuildMainCheck(main => ctx.recorder.event('stale-build-main-check', {
+      cell: 'MBP-HAND-STALE-BUILD-AUTOHEAL-1', ...main,
+      restarts: staleRestarts,
+      actions: staleLedger.map(row => `${row.action}:${row.seat}:${row.ok}`),
+      decisionCards: staleCards,
+    }));
     return { ok: true };
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -150,7 +150,7 @@ describe('notify capability provider', () => {
       raw: { ...config.raw, outbound: { channels: [{ type: 'telegram' }], routes: { notify: ['telegram'] } } },
     }));
     let requests = 0;
-    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (_input: string | URL | Request, _init?: RequestInit) => {
       requests += 1;
       return Response.json({ ok: true, result: {} });
     }) as typeof fetch);

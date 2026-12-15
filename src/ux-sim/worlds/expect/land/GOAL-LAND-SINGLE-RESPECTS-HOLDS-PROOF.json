@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-LAND-SINGLE-RESPECTS-HOLDS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 LAND-SINGLE-RESPECTS-HOLDS",
+      "reason": "The single-PR land lane never decides land past a hold the train reads (draft, a queue drop of this head, an open-core review FAIL), also for a land decision reused from the decide cache; an older-head drop does not bind a new head and undraft or a clearing delta review releases it."
+    }
+  }
+}

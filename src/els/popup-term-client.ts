@@ -111,11 +111,14 @@ export function createPopupTerm(deps: PopupTermDeps): PopupTerm {
       const inner = w - 2;
       const pane = (layer.props as { pane?: string } | undefined)?.pane;
       const live = pane !== undefined && pane === attachedPane;
-      const help = focused ? ' ctrl+b Esc hide · ctrl+b x close · ctrl+b m to a tab ' : ' click to type ';
+      const awaitingEnter = (layer.props as { cliFocus?: { awaitingEnter?: boolean } } | undefined)?.cliFocus?.awaitingEnter === true;
+      const preparedHelp = ' Enter 실행 · ctrl+b Esc 숨기기 · ctrl+b x 닫기 · exit ';
+      const help = focused && awaitingEnter ? preparedHelp : focused ? ' ctrl+b Esc hide · ctrl+b x close · exit · ctrl+b m to a tab ' : ' click to type ';
+      const compactHelp = awaitingEnter ? ' Enter 실행 · ctrl+b x 닫기 · exit ' : ' ctrl+b x close · exit ';
       const holder = deps.popupRows().find(row => row.pane === pane)?.inputHolder;
       const title = ` ⌨ Terminal${holder ? ` · ${holder} has input` : ''}${back > 0 ? ` · ↑ ${back}` : ''} `;
       const top = `${FRAME}╭${R}${BOLD}${fitAnsi(title, Math.min(inner, Bun.stringWidth(title)))}${R}${FRAME}${'─'.repeat(Math.max(0, inner - Bun.stringWidth(title)))}╮${R}`;
-      const helpCut = Bun.stringWidth(help) <= inner ? help : '';
+      const helpCut = [help, ...(focused ? [compactHelp, ' exit '] : [])].find(text => Bun.stringWidth(text) <= inner) ?? '';
       const bottom = `${FRAME}╰${'─'.repeat(Math.max(0, inner - Bun.stringWidth(helpCut)))}${R}${DIM}${helpCut}${R}${FRAME}╯${R}`;
       const body: string[] = live ? lines : [`${DIM}${ended ?? (pane ? 'connecting…' : 'starting a shell…')}${R}`];
       const rows = [top];

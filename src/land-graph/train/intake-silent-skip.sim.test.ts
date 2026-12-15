@@ -82,7 +82,7 @@ test('busy files, stack-parent wait and resolver skips share one row per pick', 
   expect(s.events).toHaveLength(2);
 });
 
-test('unpark requeues the original p0 mark with the stack-parent mark', async () => {
+test('park preserves p0 and stack-parent marks and unpark reuses the queued line', async () => {
   const child = car(43711, 'package.json');
   const s = scene([child], '43711|p0 stack-parent:#43710');
   let now = 0;
@@ -96,5 +96,7 @@ test('unpark requeues the original p0 mark with the stack-parent mark', async ()
     ...result, sentBack: [{ pr: child.pr, why: 'hold', park: { head: child.head, backoff: true } }],
   } : result;
   await serveQueue(s.deps, policy);
-  expect(s.requeued).toEqual([{ pr: child.pr, note: expect.stringMatching(/^p0 stack-parent:#43710 .*unparked:/) }]);
+  expect(s.requeued).toEqual([{ pr: child.pr, note: 'p0 stack-parent:#43710 · parked: hold' }]);
+  expect(s.events).toContainEqual(expect.objectContaining({ event: 'train.unpark', pr: 43711, why: 'backoff' }));
+  expect(runs).toBe(2);
 });

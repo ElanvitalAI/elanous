@@ -45,7 +45,7 @@ function isResult(value: unknown): value is ElsResult {
     && (result.queued === undefined || (typeof result.queued === 'number' && Number.isInteger(result.queued) && result.queued >= 0));
 }
 
-export function requestEls(socketPath: string, request: ElsRequest, timeoutMs = REQUEST_TIMEOUT_MS, credential?: string): Promise<ElsResult> {
+export function requestEls(socketPath: string, request: ElsRequest, timeoutMs = REQUEST_TIMEOUT_MS, credential?: string | null): Promise<ElsResult> {
   const tooLong = elsSocketPathProblem(socketPath);
   if (tooLong) return Promise.resolve({ exitCode: 1, message: tooLong, transport: { outcome: 'not-sent', reason: 'path' } });
   return new Promise((resolve) => {
@@ -58,7 +58,7 @@ export function requestEls(socketPath: string, request: ElsRequest, timeoutMs = 
     let settled = false;
     // Once write is attempted, even a synchronous failure cannot prove the peer received no bytes.
     let writeAttempted = false;
-    const auth = paneAuth(socketPath, credential);
+    const auth = credential === null ? undefined : paneAuth(socketPath, credential);
     let awaitingAck = Boolean(auth);
     const done = (result: ElsResult): void => {
       if (settled) return;

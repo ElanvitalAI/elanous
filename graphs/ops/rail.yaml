@@ -137,7 +137,7 @@ nodes:
               else systemctl --user restart dev.elanous.els.service; fi
             }
             if command -v launchctl >/dev/null 2>&1 || systemctl --user cat dev.elanous.els.service >/dev/null 2>&1; then
-              if restart_local; then
+              if restart_local && eln side refresh; then
                 [ -n "$cur" ] && printf '%s\n' "$cur" > "$SHA_FILE"
                 echo "els-refresh $H · restarted=1 sha=${cur:0:12}"
                 restarted=$((restarted + 1))
@@ -151,7 +151,7 @@ nodes:
               skipped=$((skipped + 1))
             fi
           else
-            out=$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes "$H" 'if command -v launchctl >/dev/null 2>&1; then launchctl kickstart -k "gui/$(id -u)/dev.elanous.els" && echo restarted; elif systemctl --user cat dev.elanous.els.service >/dev/null 2>&1; then systemctl --user restart dev.elanous.els.service && echo restarted; else echo no-service; fi')
+            out=$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes "$H" 'if command -v launchctl >/dev/null 2>&1; then launchctl kickstart -k "gui/$(id -u)/dev.elanous.els" && bash -lc "eln side refresh" && echo restarted; elif systemctl --user cat dev.elanous.els.service >/dev/null 2>&1; then systemctl --user restart dev.elanous.els.service && bash -lc "eln side refresh" && echo restarted; else echo no-service; fi')
             rc=$?
             if [ "$rc" -eq 0 ]; then
               [ -n "$cur" ] && printf '%s\n' "$cur" > "$SHA_FILE"

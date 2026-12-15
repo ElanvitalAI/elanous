@@ -47,6 +47,11 @@ function fakeGit(mode: { fetch: 'ok' | 'timeout' | 'refused' }): LocalGitRunner 
       const n = Number(ref.split('/').pop());
       return { status: 0, stdout: `${HEAD(n)}\n`, stderr: '' };
     }
+    // GIT-PR-REFS-FOREACH (#43812): the refresh reads every PR head in one for-each-ref (this fake predated it → 3 tests red on main)
+    if (args[0] === 'for-each-ref') {
+      const prefix = String(args[args.length - 1]);
+      return { status: 0, stdout: PRS.map(n => `${HEAD(n)} ${prefix}${n}`).join('\n'), stderr: '' };
+    }
     return { status: 1, stdout: '', stderr: `unexpected git ${args.join(' ')}` };
   };
 }

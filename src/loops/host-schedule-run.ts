@@ -21,7 +21,7 @@
  *          log line / 판단 근거 = the node input (command · timeout) / 수복과 인계 = timeout stops the whole process group;
  *          `error` leaves the goal unmet → trigger registry retry/exception card to the owner (loop.owner).
  */
-import { spawn } from 'node:child_process';
+import { killTree, needsShellMessage, runnerShell, spawnScript, treeOptions, type ProcessTreeDeps } from '../platform/process-tree.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -47,6 +47,7 @@ export interface HostScheduleRunResult {
   stdoutTail: string;
   stderrTail: string;
   error?: string;
+  reason?: string;
 }
 
 const TAIL = 2_000; // not-policy: bytes of stdout/stderr kept in the result row (the full text goes to the log file)
@@ -71,7 +72,7 @@ export function expandRunTemplate(text: string, v: { home: string; runtimeRoot: 
 }
 
 /** Run one command line as cron did (`/bin/sh -c`, own process group), bounded by `timeoutSec`. */
-export function runCommandLine(input: HostScheduleRunInput, deps: { env?: NodeJS.ProcessEnv; now?: () => number; graceMs?: number } = {}): Promise<HostScheduleRunResult> {
+export function runCommandLine(input: HostScheduleRunInput, deps: { shellDeps?: ProcessTreeDeps; env?: NodeJS.ProcessEnv; now?: () => number; graceMs?: number } = {}): Promise<HostScheduleRunResult> {
   const now = deps.now ?? Date.now;
   const started = now();
   const env: NodeJS.ProcessEnv = { ...(deps.env ?? process.env), ...(input.env ?? {}) };
@@ -88,12 +89,18 @@ export function runCommandLine(input: HostScheduleRunInput, deps: { env?: NodeJS
       done({ ...r, timedOut, durationMs: now() - started,
         stdoutTail: Buffer.concat(out).toString('utf8').slice(-TAIL), stderrTail: Buffer.concat(err).toString('utf8').slice(-TAIL) });
     };
-    let child: ReturnType<typeof spawn>;
-    try { child = spawn('/bin/sh', ['-c', input.command], { cwd: input.cwd ?? homedir(), env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    const shell = runnerShell('sh', deps.shellDeps);
+    if (!shell.found) {
+      finish({ outcome: 'error', exitCode: null, signal: null, error: shell.reason, reason: needsShellMessage() });
+      return;
+    }
+    let child: ReturnType<typeof spawnScript>;
+    try { child = spawnScript(shell, input.command, { cwd: input.cwd ?? homedir(), env, stdio: ['ignore', 'pipe', 'pipe'] }, deps.shellDeps); }
     catch (e) { finish({ outcome: 'error', exitCode: null, signal: null, error: e instanceof Error ? e.message : String(e) }); return; }
-    const group = (sig: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch { /* gone */ } } };
+    const group = (sig: NodeJS.Signals) => { try { killTree(child.pid, sig, { ...deps.shellDeps, fallback: () => child.kill(sig) }); } catch { /* gone */ } };
     deadline = setTimeout(() => {
       timedOut = true; group('SIGTERM');
+      if (!treeOptions(deps.shellDeps).detached) return;
       hard = setTimeout(() => group('SIGKILL'), deps.graceMs ?? KILL_GRACE_MS);
       hard.unref?.();
     }, input.timeoutSec * 1000);
@@ -112,7 +119,7 @@ export function runCommandLine(input: HostScheduleRunInput, deps: { env?: NodeJS
 interface NodeContext { graphId?: string; runId?: string; input?: Partial<TriggerRunInput>; nodeInput?: Record<string, unknown> }
 
 /** The node: context → expanded input → run (or a dry-run line) → stamp · log · ledger row. Returns the JSON the runner routes on. */
-export async function hostScheduleRun(ctx: NodeContext, o: { dryRun?: boolean; home?: string; runtimeRoot?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Record<string, unknown>> {
+export async function hostScheduleRun(ctx: NodeContext, o: { shellDeps?: ProcessTreeDeps; dryRun?: boolean; home?: string; runtimeRoot?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Record<string, unknown>> {
   const runInput = ctx.input ?? {};
   const vars: TriggerRunInput['vars'] = { stateRoot: runInput.vars?.stateRoot ?? process.env.ELANOUS_STATE_DIR ?? effectiveInstanceRoot(),
     seatState: runInput.vars?.seatState ?? process.env.ELANOUS_SEAT_STATE ?? join(homedir(), ...DEFAULT_SEAT_STATE_SEGMENTS) };
@@ -134,7 +141,7 @@ export async function hostScheduleRun(ctx: NodeContext, o: { dryRun?: boolean; h
   }
   if (o.dryRun || runInput.stage === 'shadow') return { ...base, outcome: 'ok', dryRun: true, wouldRun: input.command, cwd: input.cwd ?? t.home, timeoutSec: input.timeoutSec };
   if (input.log) appendText(input.log, `--- ${new Date().toISOString()} ${base.graphId ?? '?'} window ${window} run ${base.runId ?? '?'}\n`);
-  const r = await runCommandLine({ ...input, cwd: input.cwd ?? t.home }, o.env ? { env: o.env } : {});
+  const r = await runCommandLine({ ...input, cwd: input.cwd ?? t.home }, { env: o.env, shellDeps: o.shellDeps });
   if (input.log && (r.stdoutTail || r.stderrTail)) appendText(input.log, `${r.stdoutTail}${r.stderrTail}${(r.stdoutTail + r.stderrTail).endsWith('\n') ? '' : '\n'}`);
   if (input.stamp && r.outcome === 'ok') touch(input.stamp);
   const row = { ...base, at: new Date().toISOString(), ...r };

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-DYNAMIC-APP-PERMISSIONS": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-NATIVE-DYNAMIC-APP-PERMISSIONS",
+      "reason": "A Windows issuer reloads its CurrentUser envelope and signs a resolvable build run."
+    },
+    "desktop/WIN-NATIVE-DYNAMIC-APP-PERMISSIONS-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-NATIVE-DYNAMIC-APP-PERMISSIONS",
+      "reason": "Foreign profiles and redirected keys disable issuance without exposing bytes. Migration replaces the plaintext."
+    }
+  }
+}

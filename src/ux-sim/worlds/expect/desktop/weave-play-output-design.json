@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WEAVE-PLAY-OUTPUT-DESIGN": {
+      "expect": "green",
+      "reason": "Play renders a generated thumbnail, links to the stored frame, and explains a missing media reference.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

@@ -10,6 +10,12 @@
 schema: 1
 
 ssh_connect_timeout_sec: 10
+# LAND-DECIDE-SLOW-PR (0.4.16 P0 · OP 12-15 02:5x): a receipt host whose ssh could not connect (exit 255 · spawn timeout) is remembered
+# down across land ticks for this long (src/land-graph/ssh-down-memory.ts · <stateRoot>/land-graph/ssh-down.json). 12-15 02:53 KST
+# the decide budget paid one 10 s connect timeout per gone host per tick (#44424 → a deleted spot VM · #42626 → a retired host) because
+# the memory lived only in the tick process. 관측 정의: 30 = one rehome window — a re-gated head has a new receipt on a live host by
+# then, and a host that comes back is asked again after it (absent key = per-process memory only, the old rule).
+ssh_down_remember_min: 30
 copy_timeout_sec: 60          # one bundle scp (head ⊕ main since their merge base)
 timeout_sec:
   tsc: 600                    # aligns the runner's wall with the train pre-tsc budget, including slot wait

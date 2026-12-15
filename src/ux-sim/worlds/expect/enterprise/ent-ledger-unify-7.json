@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENT-LEDGER-UNIFY-7": {
+      "expect": "green",
+      "greenSince": "2026-12-07 ENT-LEDGER-UNIFY-7",
+      "reason": "Admin and market adapters return the same identity and canonical organization fields from one migrated member database."
+    }
+  }
+}

@@ -5,12 +5,21 @@
 //   M2  the hidden / in-iframe / repeated picks are skipped with a reason in the note · they are not on the board
 //   M3  nothing valid selected → refused · board bytes unchanged
 //   U1  0 network requests
+//   BROWSER-PICK-MULTI-UX-1213 (mbpo 실기):
+//   X1  Pick → the FIRST click with Shift starts a selection: Pick stays on, the line says «1 selected …», nothing goes to chat
+//   X2  more Shift-clicks → «3 selected …» stays on the toolbar (the start hint does not cover it) · Pick still on
+//   X3  the sent group's layers are named by what a person sees (the element's words · its role), never the CSS selector
+//   X4  a Shift-click on a link outside Pick (window.open «new-window» with no features) is a new tab, not a 520×680 popup ·
+//       a sized window.open stays a popup — through the tab's real window-open handler (a new person tab appears)
+//   X5  Pick turned off while a Shift pick is still reading the page stays off (no late re-arm)
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { createDesignBoard } from '../../../../apps/desktop/src/design/design-model.js';
 import { createDesignStore } from '../../../../apps/desktop/src/design/design-store.js';
 import { sendPicksToDesignProject, type DesignBrowserPicksResult } from '../../../../apps/desktop/src/design/browser-pick-multi.js';
+import { popupDecision } from '../../../../apps/desktop/src/browser-spaces.js';
+import { desktopBrowserPolicy } from '../../../../apps/desktop/src/browser-pane-policy.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 import { CountingLoader, PageWc, flush, paneRig, pickedElementAction, seedRect } from './design-browser-element-pick.js';
 
@@ -58,6 +67,11 @@ export async function runBrowserPickMultiSelectScene(
     const cards = doc.querySelectorAll('.card');
 
     const { pane, views } = paneRig(home);
+    const states: Array<Record<string, unknown>> = [];
+    const push = (pane as unknown as { pushState: (s: Record<string, unknown>) => void }).pushState.bind(pane);
+    (pane as unknown as { pushState: (s: Record<string, unknown>) => void }).pushState = (st) => { states.push(st); push(st); };
+    const lastNote = (): string => String([...states].reverse().find((st) => typeof st.note === 'string')?.note ?? '');
+    const picking = (): boolean => (pane as unknown as { picking: boolean }).picking === true;
     let last: DesignBrowserPicksResult | null = null;
     let notes: string[] = [];
     pane.setDesignPicksSink(async (picks) => {
@@ -65,8 +79,14 @@ export async function runBrowserPickMultiSelectScene(
       last = out.result;
       return { note: out.note, sent: out.result?.status === 'added' };
     });
-    pane.show(false);
+    // X4 needs the tab's real window-open handler: capture it as the pane registers it (PageWc's own is a no-op).
+    type OpenHandler = (d: { url: string; disposition?: string; features?: string }) => unknown;
+    const proto = PageWc.prototype as unknown as { setWindowOpenHandler: (h: OpenHandler) => void };
+    const noOpen = proto.setWindowOpenHandler;
+    proto.setWindowOpenHandler = function (this: { openHandler?: OpenHandler }, h: OpenHandler) { this.openHandler = h; };
+    try { pane.show(false); } finally { proto.setWindowOpenHandler = noOpen; }
     const [toolbar, tab] = views as [PageWc, PageWc];
+    const openHandler = (tab as unknown as { openHandler?: OpenHandler }).openHandler;
     tab.url = pageUrl;
     tab.nodes = new Map<number, Element>([[1, cards[0]!], [2, cards[1]!], [3, doc.querySelector('.cta')!], [4, doc.querySelector('.promo')!], [5, pin]]);
 
@@ -124,6 +144,45 @@ export async function runBrowserPickMultiSelectScene(
     await click(1, false);
     const reset = await sendGroup();
 
+    // X1–X3 — BROWSER-PICK-MULTI-UX-1213: Pick, then Shift from the very first click.
+    toolbar.emit('will-navigate', { preventDefault() {} }, 'elanous-browser://pick');
+    await flush();
+    const attachedBefore = states.filter((st) => String(st.note ?? '').startsWith('Attached')).length;
+    await click(1, true);
+    const x1Note = lastNote();
+    const x1Picking = picking();
+    await click(2, true);
+    await click(3, true);
+    const x2Note = lastNote();
+    const x2Picking = picking();
+    const x1x2Attached = states.filter((st) => String(st.note ?? '').startsWith('Attached')).length - attachedBefore;
+    const xReason = await sendGroup();
+    const xGroup = store.loadBoard(BOARD)?.frames[0]?.layers.at(-1);
+    const xNames = (xGroup?.children ?? []).map((k) => k.name);
+    // X5 — Pick stopped while a Shift pick is still reading the page: it must stay off afterwards.
+    if (!picking()) { toolbar.emit('will-navigate', { preventDefault() {} }, 'elanous-browser://pick'); await flush(); }
+    const x5On = picking();
+    const send = tab.debugger.sendCommand;
+    let stopped = false;
+    (tab.debugger as { sendCommand: typeof send }).sendCommand = async (method, params) => {
+      if (!stopped && method === 'Runtime.callFunctionOn') { stopped = true; toolbar.emit('will-navigate', { preventDefault() {} }, 'elanous-browser://pick'); await flush(); }
+      return send(method, params);
+    };
+    await click(2, true);
+    (tab.debugger as { sendCommand: typeof send }).sendCommand = send;
+    const x5StayedOff = x5On && stopped && !picking() && lastNote() === '';
+    // X4 — the tab's real window-open handler: a Shift-click link opens a person tab · sized popup / sign-in = child window.
+    const tabsBefore = views.length;
+    const shiftOpen = openHandler?.({ url: 'https://rooms.sim.invalid/room/204', disposition: 'new-window', features: '' }) as { action?: string } | undefined;
+    await flush();
+    const newTabOpened = views.length === tabsBefore + 1;
+    const sizedOpen = openHandler?.({ url: 'https://rooms.sim.invalid/pay', disposition: 'new-window', features: 'width=520,height=680' }) as { action?: string; overrideBrowserWindowOptions?: { width?: number } } | undefined;
+    const signInOpen = openHandler?.({ url: 'https://accounts.google.com/o/oauth2/v2/auth', disposition: 'new-window', features: '' }) as { action?: string } | undefined;
+    const rules = desktopBrowserPolicy().handoff;
+    const shiftLink = popupDecision('https://rooms.sim.invalid/room/204', 'new-window', rules, '');
+    const sizedPopup = popupDecision('https://rooms.sim.invalid/pay', 'new-window', rules, 'width=520,height=680');
+    const signIn = popupDecision('https://accounts.google.com/o/oauth2/v2/auth', 'new-window', rules, '');
+
     const skipped = core?.status === 'added' ? core.skipped : [];
     ctx.recorder.event('design.browser-pick-multi', { cell: CELL, seed: ctx.seed, reason, refusedReason, children: kids.length, skipped: skipped.map((s) => s.code) });
     const checks: Record<string, boolean> = {
@@ -144,10 +203,19 @@ export async function runBrowserPickMultiSelectScene(
       'M4 stuck Shift re-synced': stuckShift === null,
       'M5 other page starts a new selection': crossPage === null,
       'M3 plain pick resets selection': reset === null,
+      'X1 first Shift-click starts a selection, Pick stays on': x1Note === '1 selected — Shift-click more elements to add them' && x1Picking,
+      'X2 «3 selected» stays on the toolbar, Pick still on': x2Note === '3 selected — Shift-click to add more · ⋯ › Send 3 Picks to Canvas groups them' && x2Picking,
+      'X1 nothing went to the chat': x1x2Attached === 0,
+      'X3 group sent': typeof xReason === 'string' && xGroup?.kind === 'container' && xNames.length === 3,
+      'X3 layers named by what a person sees': JSON.stringify(xNames) === JSON.stringify(['Room 204', 'Room 305', 'Book']) && xNames.every((n) => !/[>.:#]/u.test(n)),
+      'X4 Shift-click link = new tab · sized popup stays · sign-in stays': shiftLink === 'same-tab' && sizedPopup === 'child-window' && signIn === 'child-window',
+      'X4 real handler: Shift-click → a new person tab, no window': shiftOpen?.action === 'deny' && newTabOpened,
+      'X4 real handler: sized popup and sign-in stay child windows': sizedOpen?.action === 'allow' && sizedOpen.overrideBrowserWindowOptions?.width === rules.popupWidthPx && signInOpen?.action === 'allow',
+      'X5 Pick stopped during a Shift read stays off': x5StayedOff,
       'U1 network 0': loader.requests === 0 && fetchCalls === 0,
     };
     const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([n]) => n);
-    return { ok: failed.length === 0, diff: failed.length ? `failed: ${failed.join(' · ')} :: ${JSON.stringify({ notes, refusedReason, skipped, kids: kids.map((k) => [k.pickedFrom?.selector, k.bounds]), group: group?.bounds })}` : '' };
+    return { ok: failed.length === 0, diff: failed.length ? `failed: ${failed.join(' · ')} :: ${JSON.stringify({ notes, refusedReason, x1Note, x2Note, x1Picking, x2Picking, xReason, xNames, shiftLink, sizedPopup, shiftOpen, newTabOpened, sizedOpen, signInOpen, x5StayedOff, skipped, kids: kids.map((k) => [k.pickedFrom?.selector, k.bounds]), group: group?.bounds })}` : '' };
   } finally {
     dom.window.close();
     globalThis.fetch = realFetch;

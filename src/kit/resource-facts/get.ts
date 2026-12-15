@@ -9,7 +9,7 @@
 //   accounts.<provider>         account names · llm-accounts = fuel rows
 //   retryHosts                  tsc-timeout re-run order
 //   creditAccounts[.<provider>] accounts allowed to spend paid credits (absent provider = unrestricted)
-import { hostsFor, isRoutePurpose, ROUTE_PURPOSES, workerHosts } from './route.js';
+import { eligibility, hostsByTag, hostsFor, isRoutePurpose, ROUTE_PURPOSES, workerHosts } from './route.js';
 import type { ResourceFacts } from './types.js';
 import type { HostProbe } from '../../guardian-agent/hosts.js';
 
@@ -22,6 +22,17 @@ export function factGet(facts: ResourceFacts, key: string, probe?: (host: string
   switch (head) {
     case 'hosts':
       if (!tail) return facts.hosts as unknown as readonly unknown[];
+      if (tail === 'pregate-shards') {
+        const shards = new Set(hostsByTag('role:test-shard', { facts }));
+        const localOrder = new Map(facts.retryHosts.map((host, index) => [host, index]));
+        const local = (host: ResourceFacts['hosts'][number]) =>
+          !host.paid && (host.tags?.includes('cloud:local') || localOrder.has(host.host));
+        const retryRank = (host: string) => localOrder.get(host) ?? localOrder.size;
+        return facts.hosts.filter(host => shards.has(host.host) && eligibility(host, 'tsc').ok)
+          .sort((left, right) => Number(!!local(right)) - Number(!!local(left))
+            || retryRank(left.host) - retryRank(right.host) || left.priority - right.priority)
+          .map(host => host.host);
+      }
       return isRoutePurpose(tail) ? hostsFor(tail, { facts, probe }) : undefined;
     case 'workers': return workerHosts({ facts });
     case 'host': return (facts.hosts.find(h => h.host === tail) as unknown as Record<string, unknown>) ?? undefined;
@@ -44,7 +55,7 @@ export function factGet(facts: ResourceFacts, key: string, probe?: (host: string
   }
 }
 
-export const FACT_KEYS_HELP = `hosts · hosts.<${ROUTE_PURPOSES.join('|')}> · workers · host.<name> · review[.field] · caps[.name] · expiry.<name>[.epoch] · accounts[.<provider>] · llm-accounts · retryHosts · creditAccounts[.<provider>]`;
+export const FACT_KEYS_HELP = `hosts · hosts.pregate-shards · hosts.<${ROUTE_PURPOSES.join('|')}> · workers · host.<name> · review[.field] · caps[.name] · expiry.<name>[.epoch] · accounts[.<provider>] · llm-accounts · retryHosts · creditAccounts[.<provider>]`;
 
 /** Shell form: arrays space-separated, scalars as-is, objects as JSON. */
 export function formatFact(v: FactValue): string {

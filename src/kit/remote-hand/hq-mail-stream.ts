@@ -12,7 +12,25 @@
 //          판단 근거 = hq-mail.yaml (keepalive · debounce) ⊕ the HQ seat bell · 수복과 인계 = a read failure sends an `error`
 //          frame (the client keeps its last inbox and shows the banner) · nexus down → the client's ssh door read.
 import type { SeatMailMessageRead } from '../../tui/seat-message-receipts.js';
-import type { HqMailPolicy } from './hq-mail-policy.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { writeInboxBeatAtomic } from '../../loops/inbox-liveness.js';
+import { liveHqMailPolicy, type HqMailPolicy } from './hq-mail-policy.js';
+
+const presencePath = (root: string): string => join(root, 'hq-mail-stream-presence.json');
+
+/** Shared with CLI readers. Expiry bounds stale evidence after an unclean nexus shutdown. */
+export function readHqMailStreamHeartbeats(root: string, now: number): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  try {
+    const rows = JSON.parse(readFileSync(presencePath(root), 'utf8')) as Record<string, unknown>;
+    const { silenceMs } = liveHqMailPolicy();
+    for (const [seat, at] of Object.entries(rows)) {
+      if (SEAT.test(seat) && typeof at === 'number' && at <= now && now - at < silenceMs) out.set(seat, at);
+    }
+  } catch { /* absent or unreadable presence contributes no evidence */ }
+  return out;
+}
 
 export const HQ_MAIL_STREAM_PATH = '/hq/mail/stream';
 export const HQ_MAIL_STREAM_STATS_PATH = '/hq/mail/stream/stats';
@@ -27,6 +45,7 @@ export interface HqMailStreamDeps {
   /** Subscribe to the context-bus items this seat reads → unsubscribe. Absent = no bus frames. */
   readonly watchBus?: (seat: string, onItems: (items: unknown[]) => void) => () => void;
   readonly policy: () => HqMailPolicy;
+  readonly presence?: { root: string; now?: () => number; authorize: (seat: string) => boolean };
   readonly schedule?: { set: (fn: () => void, ms: number) => unknown; clear: (h: unknown) => void; every: (fn: () => void, ms: number) => unknown; cancel: (h: unknown) => void };
   readonly log?: (event: string, data: Record<string, unknown>) => void;
 }
@@ -59,12 +78,27 @@ export function createHqMailStreamServer(deps: HqMailStreamDeps): HqMailStreamSe
   };
   const counters = { open: 0, opened: 0, frames: 0, readFailures: 0 };
 
+  const connections = new Map<string, { count: number; at: number }>();
+  const publishPresence = (): void => {
+    if (!deps.presence) return;
+    try {
+      writeInboxBeatAtomic(presencePath(deps.presence.root), Object.fromEntries(
+        [...connections].map(([seat, row]) => [seat, row.at]),
+      ));
+    } catch (error) { log('presence-write-failed', { error: String(error) }); }
+  };
+
   const handle = (req: Request): Response => {
     if (req.method !== 'GET') return Response.json({ error: 'method-not-allowed' }, { status: 405 });
     const url = new URL(req.url);
     const seat = (url.searchParams.get('seat') ?? '').trim().toUpperCase();
     if (!SEAT.test(seat)) return Response.json({ error: 'seat required (A-Z0-9_-)' }, { status: 400 });
+    if (req.signal.aborted) return Response.json({ error: 'request aborted' }, { status: 400 });
+    const presence = deps.presence;
+    if (presence && !presence.authorize(seat)) return Response.json({ error: 'seat not authorized' }, { status: 403 });
     const policy = deps.policy();
+    const now = presence?.now ?? Date.now;
+    let registered = false;
     let closed = false;
     let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
     let debounce: unknown = null;
@@ -81,6 +115,11 @@ export function createHqMailStreamServer(deps: HqMailStreamDeps): HqMailStreamSe
         const read = deps.read(seat);
         counters.frames += 1;
         send(sseFrame('inbox', read));
+        if (presence && !closed && !registered) {
+          registered = true;
+          connections.set(seat, { count: (connections.get(seat)?.count ?? 0) + 1, at: now() });
+          publishPresence();
+        }
       } catch (error) {
         counters.readFailures += 1;
         log('read-failed', { seat, error: String(error).slice(0, 200) });
@@ -94,13 +133,21 @@ export function createHqMailStreamServer(deps: HqMailStreamDeps): HqMailStreamSe
     const close = (reason: string): void => {
       if (closed) return;
       closed = true;
+      if (registered) {
+        const row = connections.get(seat)!;
+        row.count -= 1;
+        if (row.count === 0) connections.delete(seat);
+        publishPresence();
+      }
       counters.open -= 1;
       if (debounce !== null) sched.clear(debounce);
       if (keepalive !== null) sched.cancel(keepalive);
       for (const stop of stops) { try { stop(); } catch { /* fail-soft */ } }
       try { controller?.close(); } catch { /* already closed */ }
+      req.signal.removeEventListener('abort', onAbort);
       log('close', { seat, reason });
     };
+    const onAbort = (): void => close('aborted');
     const body = new ReadableStream<Uint8Array>({
       start(c) {
         controller = c;
@@ -113,12 +160,18 @@ export function createHqMailStreamServer(deps: HqMailStreamDeps): HqMailStreamSe
           try { stops.push(deps.watchBus(seat, (items) => { if (items.length > 0) send(sseFrame('bus', items)); })); }
           catch (error) { log('bus-watch-failed', { seat, error: String(error).slice(0, 200) }); }
         }
-        keepalive = sched.every(() => send(': ka\n\n'), policy.keepaliveMs);
+        keepalive = sched.every(() => {
+          send(': ka\n\n');
+          if (!closed && registered) {
+            connections.get(seat)!.at = now();
+            publishPresence();
+          }
+        }, policy.keepaliveMs);
         pushInbox();
       },
       cancel() { close('client-gone'); },
     });
-    req.signal?.addEventListener?.('abort', () => close('aborted'), { once: true });
+    if (!closed) req.signal.addEventListener('abort', onAbort, { once: true });
     return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' } });
   };
 
@@ -200,7 +253,8 @@ export function liveHqMailStream(): HqMailStreamServer {
   const { readHqSeatMail } = require('./hq-mail-rest.js') as typeof import('./hq-mail-rest.js');
   const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
   const { seatBellDir } = require('../../msg/seat-bell.js') as typeof import('../../msg/seat-bell.js');
-  const { liveHqMailPolicy } = require('./hq-mail-policy.js') as typeof import('./hq-mail-policy.js');
+  const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+  const { isDeclaredFederationSeat } = require('../../msg/seat-mail-trust.js') as typeof import('../../msg/seat-mail-trust.js');
   const hub = createSharedBellHub(seatBellDir(defaultMsgStorePath()));
   live = createHqMailStreamServer({
     read: (seat) => readHqSeatMail(seat, 0),
@@ -214,7 +268,8 @@ export function liveHqMailStream(): HqMailStreamServer {
       const stops = liveBusSpacesForSeat(seat).map((s) => watchBus(root, (items) => onItems(items), { space: s.space }));
       return () => { for (const stop of stops) { try { stop(); } catch { /* gone */ } } };
     },
-    policy: () => liveHqMailPolicy(),
+    policy: liveHqMailPolicy,
+    presence: { root: effectiveInstanceRoot(), authorize: isDeclaredFederationSeat },
     log: (event, data) => {
       try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('remote-hand.mail-stream', event, data); } catch { /* fail-soft */ }
     },

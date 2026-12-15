@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-GRAPH-CARD-EMPTY-RECIPIENT": {
+      "expect": "green",
+      "reason": "Ratchet and tsc cards name the notified writer or repair owner exactly once. Failed PR discovery writes no cards and sends no mail.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

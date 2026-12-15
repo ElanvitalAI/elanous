@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-CARRY-MUST-OWN-FILES": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Both review modes pass when all three prior findings are outside the PR-owned files and emit an exclusion receipt."
+    }
+  }
+}

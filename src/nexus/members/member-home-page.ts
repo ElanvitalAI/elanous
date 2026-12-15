@@ -147,12 +147,14 @@ export function renderMemberHomePage(input: MemberHomePageInput): string {
           ? `<a class="primary" data-member-handle-step href="${href(input.handleStepUrl)}">핸들 정하기</a>`
           : webChatUrl
             ? `<a class="primary" data-member-webchat-entry href="${href(webChatUrl)}">웹채팅 시작</a>`
-            : `<p class="hint" data-member-webchat-soon>내 주소: ${html(myElanous?.handleAddress ?? "")} (곧 열림)</p>`;
+            : input.appName && !input.appName.unknown && !input.appName.slug
+              ? '<a class="primary" data-member-app-step href="#app-name">웹채팅 준비 · 앱 이름 정하기</a>'
+              : `<p class="hint" data-member-webchat-soon>내 주소: ${html(myElanous?.handleAddress ?? "")} (곧 열림)</p><a class="quiet" href="${href(input.connection.recheckUrl)}">웹채팅 상태 다시 확인하기</a>`;
   const status =
     linked === true
-      ? "이 기기를 엘라누스에 연결했어요"
+      ? "이 계정에 기기를 연결했어요"
       : linked === false
-        ? "연결 전 · 기기를 연결하면 웹채팅을 시작할 수 있어요"
+        ? "연결 전 · 먼저 이 계정에 기기를 연결하세요"
         : "연결 상태를 아직 확인하지 못했어요";
   const nonce = html(input.nonce);
   const page = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>내 계정 · Elanous</title>
@@ -164,7 +166,7 @@ ${renderConnectRequests(input.connectRequests)}
 <section class="card" aria-labelledby="account"><h2 id="account">내 계정</h2><div class="field"><span>이름<strong>${html(input.name)}</strong></span></div><div class="field"><span>이메일<strong>${html(input.email)}</strong></span></div><div class="field"><span>내 회원 아이디<strong id="public-id">${html(input.publicId)}</strong></span><button type="button" class="quiet" data-copy="public-id">아이디 복사</button></div></section>
 <section class="card" aria-labelledby="referral"><h2 id="referral">내 추천 링크</h2><div class="field"><span id="referral-url">${html(input.referralUrl)}</span><button type="button" class="quiet" data-copy="referral-url">내 추천 링크 복사</button></div></section>
 <section class="card" aria-labelledby="app-name"><h2 id="app-name">내 주소 두 가지</h2><div class="field"><span>1. 핸들 = 내 주소<strong>${html(myElanous?.handleAddress ?? "아직 정하지 않았어요")}</strong><small>한 번 정하면 바꿀 수 없어요.</small></span>${myElanous?.handleAddress ? "" : `<a class="quiet" data-member-handle-step href="${href(input.handleStepUrl)}">핸들 정하기</a>`}</div><p class="hint">2. 앱 이름 = 앱마다 붙는 이름 · ${html(myElanous?.handleAddress ? `<앱 이름>--${myElanous.handleAddress}` : "<앱 이름>--<핸들>.elanous.app")}. 앱을 처음 쓰기 전까지는 바꿀 수 있어요. 핸들을 먼저 정해야 앱 주소가 생겨요.</p><div class="field"><span>현재 이름<strong id="app-name-current">${html(input.appName?.unknown ? "확인하지 못했어요" : (input.appName?.slug ?? "아직 없음"))}</strong></span></div><form id="app-name-form"><label class="hint" for="app-name-input">새 이름 (영문 소문자·숫자·하이픈)</label><div class="secret"><input id="app-name-input" name="name" autocomplete="off" spellcheck="false" maxlength="24" required${input.appName?.unknown ? " disabled" : ""}><button type="button" class="quiet" id="app-name-check"${input.appName?.unknown ? " disabled" : ""}>사용할 수 있나요?</button><button type="submit" class="quiet" id="app-name-save"${input.appName?.unknown ? " disabled" : ""}>${input.appName?.slug ? "이름 바꾸기" : "이름 정하기"}</button></div></form><output id="app-name-feedback" role="status" aria-live="polite">${input.appName?.unknown ? "앱 이름 상태를 확인하지 못했어요. 잠시 뒤 다시 열어 주세요." : ""}</output><p class="hint" id="app-name-reconnect" hidden>이 기기에 이미 연결돼 있다면 이름이 바뀐 뒤 연결이 끊겨요. 터미널에서 eln member connect 를 다시 실행해 새 이름으로 연결하세요.</p></section>
-<section class="card" aria-labelledby="devices"><h2 id="devices">연결된 기기</h2>${devices}<p class="hint" id="connect-guide">기기 연결하는 법 · 이 기기의 터미널에서 <code>eln member connect</code> 를 실행하고 브라우저에서 승인하면 이 계정에 연결돼요. 연결되면 여기에 기기가 보이고 웹채팅을 시작할 수 있어요.</p></section>
+<section class="card" aria-labelledby="devices"><h2 id="devices">연결된 기기</h2>${devices}<p class="hint" id="connect-guide">기기 연결하는 법 · 이 기기의 터미널에서 <code>eln member connect</code> 를 실행하고 브라우저에서 승인하면 이 계정에 연결돼요. 연결을 마친 뒤 이 페이지를 새로고침하면 기기와 웹채팅 준비 상태를 볼 수 있어요.</p></section>
 <section class="card" aria-labelledby="org-membership"><h2 id="org-membership">기업 소속 · 기업 코드 입력</h2>${input.orgs && input.orgs.length > 0 ? `<ul class="rows" id="org-membership-list">${input.orgs.map((org) => `<li data-org-membership="${html(org.slug)}"><span><strong>${html(org.displayName)}</strong><small>${html(org.role === "org-admin" ? "기업 관리자" : "기업 구성원")}</small></span></li>`).join("")}</ul>` : '<p class="empty" id="org-membership-empty">아직 소속된 기업 공간이 없어요.</p><ul class="rows" id="org-membership-list" hidden></ul>'}<form id="org-code-form"><label class="hint" for="org-code-input">기업 코드 입력</label><div class="secret"><input id="org-code-input" name="code" placeholder="기업 코드 입력" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="80" required><button type="submit" class="quiet" id="org-code-save">기업 코드 등록</button></div><label class="hint"><input id="org-code-consent" name="consentAdminVisibility" type="checkbox" required> 이 기업의 관리자에게 이름·이메일이 보입니다</label></form><output id="org-code-feedback" role="status" aria-live="polite"></output></section>
 <section class="card" aria-labelledby="membership"><h2 id="membership">내 멤버십</h2><strong>${html(input.membership.label)}</strong><p class="hint">${html(input.membership.note)}</p></section>
 <output id="feedback" role="status" aria-live="polite"></output></main></div>
@@ -271,7 +273,10 @@ async function saveAppName(){
     if(result.ok&&result.payload&&result.payload.appSlot){
       appNameCurrent.textContent=result.payload.appSlot.appSlug;appNameHasSlot=true;
       appNameSave.textContent='이름 바꾸기';appNameFeedback.textContent='이름을 저장했어요: '+result.payload.appSlot.appSlug;
-      appNameReconnect.hidden=!result.payload.previousAppSlug;return
+      appNameReconnect.hidden=!result.payload.previousAppSlug;
+      // A first slot can unlock chat. Re-read the server gate before offering the handoff.
+      if(document.querySelector('[data-member-app-step]'))location.replace(location.pathname);
+      return
     }
     const code=result.payload&&result.payload.error;
     appNameFeedback.textContent=result.status===401?'로그인이 만료됐어요. 다시 로그인해 주세요.'

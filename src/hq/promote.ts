@@ -7,6 +7,8 @@ import { getUserConfig } from '../user-config/reader.js';
 import { debug } from '../debug/log.js';
 import { dirname, join, resolve } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { HQ_CONFIG_REDACTION, HQ_CONFIG_REF_ID_PATTERN, HQ_CONFIG_SECRET_FIELDS } from '../../scripts/hq-config-redacted.js';
+import { SECRET_REF_PREFIX, SECRETS_VERSION } from '../nexus/config/types.js';
 import type { InProcessHandler } from '../graph-runner/in-process-registry.js';
 import { runGraph } from '../graph-runner/runner.js';
 import { appendSeatRequestRows, listSeatRequests, withSeatRequestLedgerLock } from '../seat-dispatch/seat-request-ledger.js';
@@ -16,7 +18,7 @@ import { DEVICES_RECONCILE_NODE, parseTemporaryHoldEvents, reconcileTemporaryDev
 import { checkStandbyServicePlists, ensureStandbyServicePlists } from './standby-services.js';
 import type { SshRunner } from './lease.js';
 import { parse } from 'yaml';
-import { hqStandbyPolicyPath } from './standby-policy.js';
+import { hqStandbyPolicyPath, loadHqStandbyPolicy } from './standby-policy.js';
 import { hostPath, hostPathShell } from '../worker/host-layout.js';
 
 export interface PromoteRunner {
@@ -69,6 +71,10 @@ export function isTrustedPromotionPythonBody(source: string): boolean {
 export function mirrorAgeLimits(config: { planned?: number; emergency?: number } | undefined = getUserConfig().hq?.mirrorMaxAgeSeconds): { planned: number; emergency: number } {
   return { planned: config?.planned ?? 1800, emergency: config?.emergency ?? 86_400 };
 }
+const missingConfigStep = 'config-redacted-missing';
+const missingConfigMeasurement = 'telegram off until vault restore';
+const missingConfigWarning = `${missingConfigStep} — ${missingConfigMeasurement}`;
+
 export const FINAL_SYNC_COMMAND = 'hq-survival-backup.sh t1 --event promote (seat-state OP tools · on the HQ)';
 const stages: Array<[string, string]> = [
   ['mirror freshness', `python3 - <<'PY'
@@ -134,7 +140,7 @@ except Exception as error:
 print(json.dumps(out))
 PY`],
   ['copy to promotion universe', `python3 - <<'PY'
-import base64, json, os, pathlib, shutil, sqlite3, tempfile
+import base64, hashlib, json, os, pathlib, re, shutil, sqlite3, tempfile
 home = pathlib.Path.home()
 mirror = home / '.elanous-hqstate-mirror'
 target = home / '.elanous-hqstate'
@@ -160,8 +166,8 @@ try:
         here = pathlib.Path(root)
         rel = here.relative_to(mirror)
         if here == mirror:
-            dirs[:] = [name for name in dirs if name not in protected]
-            files = [name for name in files if name not in protected]
+            dirs[:] = [name for name in dirs if name not in protected and name != 'config.json']
+            files = [name for name in files if name not in protected and name != 'config.json']
         for entries in (dirs, files):
             for name in entries[:]:
                 if not (here / name).is_symlink():
@@ -192,27 +198,19 @@ try:
                 bad.append(str(db.relative_to(stage)))
     if bad:
         raise ValueError('copied database failed quick_check: ' + ','.join(bad[:5]))
-    config = stage / 'config.json'
-    if not config.is_file():
-        # Keep an existing promotion config first. Never overwrite the host house.
-        # A fresh cloud host can bootstrap from the mirror's redacted config;
-        # secrets are restored separately through the secret store.
-        candidates = [target / 'config.json', home / '.elanous' / 'config.json', stage / 'config.redacted.json']
-        for candidate in candidates:
-            if candidate.is_file() and not candidate.is_symlink():
-                with candidate.open() as f:
-                    parsed = json.load(f)
-                if not isinstance(parsed, dict) or not parsed:
-                    raise ValueError('promotion config is empty or invalid')
-                shutil.copy2(candidate, config)
-                break
-        else:
-            raise ValueError('promotion config missing')
-        os.chmod(config, 0o600)
     if not (stage / 'release/features.sqlite').is_file():
         raise ValueError('core promotion files missing')
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise ValueError('promotion target is not a directory')
+    config = stage / 'config.json'
+    redacted = stage / 'config.redacted.json'
+    source_home_file = stage / 'config.redacted.json.home'
+    local_config = target / config.name
+    if local_config.is_symlink() or (local_config.exists() and not local_config.is_file()):
+        raise ValueError('promotion target config is not a regular file')
+    missing_config = not redacted.exists()
+    if missing_config and not local_config.is_file():
+        raise SystemExit('config-missing-both · 해소 = DR 어댑터 config 문(대상 config 를 넣고 다시 승격)')
     target.mkdir(mode=0o700, exist_ok=True)
     # Same exclusive-create protocol as FileBackend. Fail closed while a sync
     # or any other writer owns the lock. Carry the lock through the swap.
@@ -240,13 +238,158 @@ try:
             raise ValueError('unsupported local secret-store path: ' + name)
     if marker.exists():
         try:
-            import json
             required = int(marker.read_text())
             actual = json.loads((stage / 'secrets.json').read_text()).get('syncGeneration', 0)
             if required < 1 or type(actual) is not int or actual < required:
                 raise ValueError()
         except (OSError, ValueError, AttributeError):
             raise ValueError('local secret generation is missing or stale; final sync required') from None
+    def read_object(path, label):
+        try:
+            value = json.loads(path.read_text())
+            if isinstance(value, dict):
+                return value
+        except (OSError, ValueError):
+            pass
+        raise SystemExit('promotion ' + label + ' unreadable')
+
+    current = read_object(local_config, 'target config') if local_config.is_file() else {}
+    telegram = current.get('telegram')
+    telegram_enabled = isinstance(telegram, dict) and telegram.get('enabled') is True
+    if local_config.is_file():
+        # Existing target configuration belongs to this host; do not merge
+        # mirrored values over it, including non-secret service enable flags.
+        shutil.copyfile(local_config, config)
+    else:
+        public_config = read_object(redacted, 'redacted config')
+        host_local_keys = set(${JSON.stringify(loadHqStandbyPolicy().hostLocalKeys)})
+        source_home = None
+        if source_home_file.exists():
+            try:
+                source_home = json.loads(source_home_file.read_text())
+                if not isinstance(source_home, str) or not source_home.startswith('/') or not source_home.strip('/'):
+                    raise ValueError()
+                source_home = source_home.rstrip('/')
+            except (OSError, ValueError):
+                raise SystemExit('promotion redacted config HOME unreadable') from None
+
+        # The vault restore and final secret sync populate the target-local store.
+        # Other static inline fields use declared cred slots, with field ID
+        # p_<SHA-256 of the UTF-8 JSON pointer> under the hq-config service.
+        secrets = {}
+        store_path = stage / 'secrets.json'
+        if store_path.exists():
+            store = read_object(store_path, 'local secret store')
+            if store.get('version') == ${SECRETS_VERSION} and isinstance(store.get('secrets'), dict):
+                secrets = store['secrets']
+        ref_prefix = '${SECRET_REF_PREFIX}'
+        secret_fields = set(${JSON.stringify(HQ_CONFIG_SECRET_FIELDS)}) | {'tokenref'}
+
+        def usable(value):
+            return isinstance(value, str) and bool(value.strip()) and value != '${HQ_CONFIG_REDACTION}'
+
+        def ref_id(value):
+            if isinstance(value, str) and value.startswith(ref_prefix):
+                suffix = value[len(ref_prefix):]
+                if re.fullmatch('${HQ_CONFIG_REF_ID_PATTERN}', suffix):
+                    return suffix
+            return None
+
+        def at(value, key):
+            if isinstance(value, dict):
+                return value.get(key)
+            if isinstance(value, list) and isinstance(key, int) and key < len(value):
+                return value[key]
+            return None
+
+        def pointer(path, key):
+            return path + '/' + str(key).replace('~', '~0').replace('/', '~1')
+
+        def read_tab_ref(value, tab):
+            return ref_id(at(at(at(value, 'tabs'), tab), 'tokenRef'))
+
+        def vault_value(path):
+            value = secrets.get('cred:hq-config.p_' + hashlib.sha256(path.encode('utf-8')).hexdigest())
+            if usable(value):
+                return value
+            # Legacy inline messenger configs can use the registered bot slot
+            # already present in the restored secret set.
+            for platform in ('telegram', 'discord'):
+                if path == '/' + platform + '/botToken':
+                    tab = platform + ':1'
+                    for slot in (read_tab_ref(public_config, tab), read_tab_ref(current, tab),
+                                 platform + '_1__tokenRef', 'ELANOUS_' + platform.upper() + '_BOT_TOKEN', platform):
+                        if usable(secrets.get(slot)):
+                            return secrets[slot]
+            return None
+
+        def unresolved(path):
+            raise SystemExit('config-secret-unresolved:' + path + ' · 해소 = DR 어댑터 config 문(대상 config 또는 금고 항목을 넣고 다시 승격)')
+
+        def assemble(value, local, path='', enabled=False, merge_local=True):
+            if isinstance(value, list):
+                return [assemble(item, at(local, i), pointer(path, i), enabled, False) for i, item in enumerate(value)]
+            if not isinstance(value, dict):
+                if source_home and isinstance(value, str) and (value == source_home or value.startswith(source_home + '/')):
+                    return str(home) + value[len(source_home):]
+                return value
+            # A nested explicit disabled flag exempts a unit within an enabled section.
+            if type(value.get('enabled')) is bool:
+                enabled = value['enabled']
+            result = {key: item for key, item in local.items() if key not in value} if merge_local and isinstance(local, dict) else {}
+            for key, item in value.items():
+                field_path = pointer(path, key)
+                normalized = key.lower().replace('_', '').replace('-', '')
+                if field_path in host_local_keys and isinstance(local, dict) and key in local:
+                    result[key] = local[key]
+                elif normalized not in secret_fields:
+                    result[key] = assemble(item, at(local, key), field_path, enabled, merge_local)
+                elif item in (None, '') or ref_id(item):
+                    result[key] = item
+                elif item != '${HQ_CONFIG_REDACTION}':
+                    raise SystemExit('promotion redacted config contains inline credential fields: ' + field_path)
+                else:
+                    for restored in (vault_value(field_path), at(local, key)):
+                        if usable(restored) and (normalized != 'tokenref' or ref_id(restored)):
+                            result[key] = restored
+                            break
+                    else:
+                        if enabled:
+                            unresolved(field_path)
+            return result
+
+        assembled = assemble(public_config, current)
+        for platform in ('telegram', 'discord'):
+            channel = at(assembled, platform)
+            if at(channel, 'enabled') is not True:
+                continue
+            tab = platform + ':1'
+            ref = read_tab_ref(assembled, tab)
+            if ref and usable(secrets.get(ref)):
+                continue
+            if usable(at(channel, 'botToken')):
+                continue
+            channels = at(channel, 'channels')
+            if platform == 'telegram' and isinstance(channels, list) and channels:
+                main = next((entry for entry in channels if at(entry, 'name') == 'main'), channels[0])
+                if usable(at(main, 'botToken')):
+                    continue
+            # Older mirrors can omit the main inline field altogether. The
+            # service contract identifies this path even without a placeholder.
+            if 'botToken' not in channel:
+                restored = at(at(current, platform), 'botToken')
+                if not usable(restored):
+                    restored = vault_value('/' + platform + '/botToken')
+                if usable(restored):
+                    channel['botToken'] = restored
+                    continue
+            unresolved('/tabs/' + tab + '/tokenRef')
+        with os.fdopen(os.open(config, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as dest:
+            json.dump(assembled, dest)
+            dest.write(chr(10))
+    redacted.unlink(missing_ok=True)
+    source_home_file.unlink(missing_ok=True)
+    os.chmod(config, 0o600)
     if not os.path.samestat(secret_lock.stat(), lock_stat):
         raise ValueError('secret store lock changed during promotion')
     # DR-STANDBY-UNITS-PROD-UNIVERSE C4 (12-13): entries the vault restore placed before promotion (backup-key · signing ·
@@ -287,6 +430,8 @@ try:
     if backup is not None:
         shutil.rmtree(backup)
         backup = None
+    if missing_config and not telegram_enabled:
+        print('${missingConfigWarning}')
     print('promotion files=' + str(copied) + ' bytes=' + str(bytes_count) + 'B mirror=' + tag + ' hostLocal=' + str(host_local) + (' skipped symlink ' + str(skipped_symlinks) if skipped_symlinks else ''))
 finally:
     if lock_stat is not None:
@@ -303,7 +448,12 @@ import json, os, pathlib, tempfile
 source = pathlib.Path.home() / '.elanous-hqcfg/config.json'
 target = pathlib.Path.home() / '.elanous-hqstate/config.json'
 with source.open() as f: hq = json.load(f)['hq']
-with target.open() as f: config = json.load(f)
+try:
+    with target.open() as f: config = json.load(f)
+    if not isinstance(config, dict):
+        raise ValueError()
+except (OSError, ValueError):
+    raise ValueError('promotion target config unreadable') from None
 assert isinstance(hq, dict) and hq.get('hostName') == os.environ['HQ_PROMOTE_HOST'], 'host-specific hq config mismatch'
 config['hq'] = hq
 with tempfile.NamedTemporaryFile(mode='w', dir=target.parent, prefix='config.promote-', delete=False) as f:
@@ -701,6 +851,10 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
     let measurement = (r.status === 0 ? r.stdout : r.stderr).trim() || `exit=${r.status}`;
     let ok = r.status === 0;
     if (i === 1 && ok) ok = /promotion files=\d+ bytes=\d+B/.test(r.stdout) && / mirror=(\S+)(?: hostLocal=\d+)?(?: skipped symlink \d+)?$/.exec(r.stdout.trim())?.[1] === (pinned?.tag ?? '');
+    if (i === 1 && ok && measurement.startsWith(missingConfigWarning + '\n')) {
+      result(missingConfigStep, command, 'failed', missingConfigMeasurement);
+      measurement = measurement.slice(missingConfigWarning.length + 1);
+    }
     if (i === 2 && ok) ok = r.stdout.trim() === `hq.hostName=${targetHostName}`;
     if (i === 3 && ok) ok = /health=200 port=31416 pid=\d+ listener_pid=\d+\b/.test(r.stdout);
     if (i === 4 && ok) ok = /"mode"\s*:\s*"rescue"/.test(r.stdout);

@@ -97,12 +97,14 @@ describe('assertBaseBranchOnOrigin', () => {
     const calls: unknown[] = [];
     const prManager: PrManager = {
       findPrForBranch: () => null,
+      findPrForBranchOutcome: () => ({ status: 'ok EMPTY', url: null }),
       upsertPr: (input) => {
         calls.push(input);
         return { ok: true, url: 'https://github.com/o/r/pull/42', reused: false };
       },
       closePr: () => true,
       mergePr: () => true,
+      mergePrOutcome: () => ({ ok: true, kind: 'merge-exit-0' }),
     };
     try {
       runGit(root, ['init', '--bare', remote]);
@@ -172,12 +174,14 @@ describe('self-implement PR upsert and template', () => {
     const calls: unknown[] = [];
     const prManager: PrManager = {
       findPrForBranch: () => null,
+      findPrForBranchOutcome: () => ({ status: 'ok EMPTY', url: null }),
       upsertPr: (input) => {
         calls.push(input);
         return { ok: true, url: 'https://github.com/o/r/pull/42', reused: true };
       },
       closePr: () => true,
       mergePr: () => true,
+      mergePrOutcome: () => ({ ok: true, kind: 'merge-exit-0' }),
     };
     const root = mkdtempSync(join(tmpdir(), 'elanous-pr-upsert-'));
     try {

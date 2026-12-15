@@ -1,0 +1,9 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-NOTES-EMPTY-HEADS
+    module: src/ux-sim/sim-world/release/release-notes-empty-heads.ts
+  - id: RELEASE-NOTES-EMPTY-HEADS-EDGES
+    module: src/ux-sim/sim-world/release/release-notes-empty-heads.ts
+  - id: RELEASE-NOTES-EMPTY-HEADS-EVENT
+    module: src/ux-sim/sim-world/release/release-notes-empty-heads.ts

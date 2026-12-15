@@ -14,7 +14,7 @@ test('fake CLI approval scenario runs without external services', async () => {
   const ctx = { seed: 1, engine: 'legacy', universeRoot: '/tmp', recorder: { event: (kind: string, data: unknown) => events.push({ kind, data }) } } as unknown as SimWorldScenarioContext;
   expect(await cliScenarios[0]!.run(ctx)).toEqual({ ok: true });
   expect(events).toHaveLength(2);
-  for (const event of events) expect(event).toMatchObject({ kind: 'cli-worker:result', data: { shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted: 0 } });
+  for (const event of events) expect(event).toMatchObject({ kind: 'cli-worker:result', data: { shellDoneShapeEqual: true, shellStopShapeEqual: true, credentialValuePrinted: 0, credentialLine: 'credential value printed 0' } });
   expect(JSON.stringify(events)).toContain('"credentialValuePrinted":0');
 });
 
